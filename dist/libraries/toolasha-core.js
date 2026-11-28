@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.38.1
+ * Version: 3.39.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -3684,6 +3684,16 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             restoresPerSecondLine: (p) => `Restores: ${p.amount} ${p.type}/s`,
             statsHeaderLabel: 'CONSUMABLE STATS',
         },
+        tooltipConsumption: {
+            combatLine: (p) => `Combat: ~${p.time} at your recent use rate`,
+            drinkLine: (p) => `${p.skill}: lasts ${p.time} (${p.stock} in stock)`,
+            headerLabel: 'IN USE',
+            keysLine: (p) => `Keys: ~${p.time} at your recent clear pace (last ${p.count} clears)`,
+            queueAfterLine: (p) => `Queue: uses ${p.approx}${p.used}, ${p.approx}${p.left} left after`,
+            queueRunsOutLine: (p) => `Queue: runs out in ${p.approx}${p.time}`,
+            queueRunsOutNowLine: 'Queue: not enough for the next run',
+            queueUsesLine: (p) => `Queue: uses ${p.approx}${p.used}`,
+        },
         tooltipEnhancement: {
             askBidHeader: 'Ask / Bid',
             askHeader: 'Ask',
@@ -4104,6 +4114,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     help: 'When a drop has no price on the side used for selling, Opened Loot values it at the other side of the market instead of leaving Expected partial and Luck blank. Asking prices are optimistic for something you would have to sell.',
                 },
                 showConsumTips: { label: 'HP/MP consumables: Restore speed, cost performance' },
+                itemTooltip_consumption: {
+                    label: 'Item tooltips: How long the item lasts under your running action, queue, drinks, and combat',
+                    help: 'Adds a line to the tooltip of anything your current activity uses up. Materials are checked against the running action and the queue, slotted skilling teas and coffees against their remaining time, and combat food against the use rate Combat Stats has measured while you are fighting. Nothing is shown when the result cannot be worked out reliably, and ~ marks figures that rest on an assumption (alchemy catalysts and combat use).',
+                },
                 dungeonTokenTooltips: { label: 'Currency tooltips: Show shop values for tokens, seals, and cowbells' },
                 itemTooltip_gathering: {
                     label: 'Show gathering sources and profit',
@@ -5571,6 +5585,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     help: '当掉落物在出售所用的一侧没有价格时，开箱统计会按市场另一侧的价格估值，而不是让“预期”显示为部分、“运气”留空。对于需要出售的物品，卖单价偏乐观。',
                 },
                 showConsumTips: { label: 'HP/MP 消耗品：恢复速度、性价比' },
+                itemTooltip_consumption: {
+                    label: '物品提示框：按当前行动、队列、饮品和战斗显示物品还能用多久',
+                    help: '在当前活动会消耗的物品提示框中增加一行。材料按正在进行的行动和队列计算，已装备的生产类茶和咖啡按剩余时间计算，战斗食物按战斗统计在战斗中测得的消耗速度计算。无法可靠算出时不显示；带 ~ 的数值基于假设（炼金催化剂和战斗消耗）。',
+                },
                 dungeonTokenTooltips: { label: '货币提示框：显示代币、封印、牛铃的商店价值' },
                 itemTooltip_gathering: {
                     label: '显示采集来源与利润',
@@ -8468,6 +8486,16 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             sellNowLabel: '立即出售',
             topAskAgeSubtitle: (p) => `最优卖价：~${p.age}`,
         },
+        tooltipConsumption: {
+            combatLine: (p) => `战斗：按近期消耗速度约 ${p.time}`,
+            drinkLine: (p) => `${p.skill}：可用 ${p.time}（库存 ${p.stock}）`,
+            headerLabel: '使用中',
+            keysLine: (p) => `钥匙：按近期通关速度约 ${p.time}（最近 ${p.count} 次通关）`,
+            queueAfterLine: (p) => `队列：消耗 ${p.approx}${p.used}，之后剩余 ${p.approx}${p.left}`,
+            queueRunsOutLine: (p) => `队列：${p.approx}${p.time} 后耗尽`,
+            queueRunsOutNowLine: '队列：不够进行下一次',
+            queueUsesLine: (p) => `队列：消耗 ${p.approx}${p.used}`,
+        },
         tooltipConsumables: {
             cooldownLine: (p) => `冷却：${p.seconds} 秒（每日 ${p.uses} 次）`,
             costNoDataLabel: '花费：暂无市场数据',
@@ -10467,6 +10495,13 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     label: 'HP/MP consumables: Restore speed, cost performance',
                     type: 'checkbox',
                     default: true,
+                },
+                itemTooltip_consumption: {
+                    id: 'itemTooltip_consumption',
+                    label: 'Item tooltips: How long the item lasts under your running action, queue, drinks, and combat',
+                    type: 'checkbox',
+                    default: false,
+                    help: 'Adds a line to the tooltip of anything your current activity uses up. Materials are checked against the running action and the queue, slotted skilling teas and coffees against their remaining time, and combat food against the use rate Combat Stats has measured while you are fighting. Nothing is shown when the result cannot be worked out reliably, and ~ marks figures that rest on an assumption (alchemy catalysts and combat use).',
                 },
                 dungeonTokenTooltips: {
                     id: 'dungeonTokenTooltips',
@@ -16347,6 +16382,13 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     category: 'Market',
                     description: 'Shows buff effects and durations for food/drinks',
                     settingKey: 'showConsumTips',
+                },
+                tooltipConsumption: {
+                    enabled: true,
+                    name: 'Item Run-out in Tooltips',
+                    category: 'Market',
+                    description: 'Shows how long an item lasts under the running action, queue, drinks, and combat',
+                    settingKey: 'itemTooltip_consumption',
                 },
                 dungeonTokenTooltips: {
                     enabled: true,

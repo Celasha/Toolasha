@@ -1,7 +1,7 @@
 /**
  * Toolasha Utils Library
  * All utility modules
- * Version: 3.38.1
+ * Version: 3.39.0
  * License: CC-BY-NC-SA-4.0
  */
 

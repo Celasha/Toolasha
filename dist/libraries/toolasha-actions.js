@@ -1,7 +1,7 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.38.1
+ * Version: 3.39.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -9030,6 +9030,49 @@
     }
 
     /**
+     * Alchemy Costs
+     * Per-run coin cost and catalyst use of the alchemy actions. Shared by the material-limit math and
+     * the item tooltip consumption line so both always agree.
+     */
+
+    /**
+     * Coins spent per alchemy run.
+     * @param {Object} actionDetails - Alchemy action details
+     * @param {Object|null} itemDetails - Details of the item being processed
+     * @returns {number} 0 when the action costs no coins
+     */
+    function getAlchemyCoinCost(actionDetails, itemDetails) {
+        const bulkMultiplier = itemDetails?.alchemyDetail?.bulkMultiplier || 1;
+
+        if (actionDetails.hrid?.includes('decompose') || actionDetails.hrid?.includes('unrefine')) {
+            const itemLevel = itemDetails?.itemLevel || 1;
+            return (10 + itemLevel) * 5 * bulkMultiplier;
+        }
+        if (actionDetails.hrid?.includes('transmute')) {
+            const sellPrice = itemDetails?.sellPrice || 0;
+            return Math.max(50, Math.floor(sellPrice / 5)) * bulkMultiplier;
+        }
+        return 0;
+    }
+
+    /**
+     * Base success rate the catalyst use is estimated from: the catalyst is only used up on a
+     * success, so a run uses about this many.
+     * @param {Object} actionDetails - Alchemy action details
+     * @param {Object|null} itemDetails - Details of the item being processed
+     * @returns {number}
+     */
+    function getAlchemyCatalystRate(actionDetails, itemDetails) {
+        if (actionDetails.hrid?.includes('decompose')) {
+            return 0.6;
+        }
+        if (actionDetails.hrid?.includes('transmute')) {
+            return itemDetails?.alchemyDetail?.transmuteSuccessRate || 0.5;
+        }
+        return 0.7;
+    }
+
+    /**
      * Enhancement XP Calculations
      * Based on Ultimate Enhancement Tracker formulas
      */
@@ -11487,14 +11530,7 @@
                         limitType = `material:${alchItemHrid}`;
                     }
 
-                    let alchemyCoinCost = 0;
-                    if (actionDetails.hrid?.includes('decompose') || actionDetails.hrid?.includes('unrefine')) {
-                        const itemLevel = alchItemDetails?.itemLevel || 1;
-                        alchemyCoinCost = (10 + itemLevel) * 5 * bulkMultiplier;
-                    } else if (actionDetails.hrid?.includes('transmute')) {
-                        const sellPrice = alchItemDetails?.sellPrice || 0;
-                        alchemyCoinCost = Math.max(50, Math.floor(sellPrice / 5)) * bulkMultiplier;
-                    }
+                    const alchemyCoinCost = getAlchemyCoinCost(actionDetails, alchItemDetails);
                     if (alchemyCoinCost > 0) {
                         const availableGold = byHrid['/items/coin'] || 0;
                         const maxFromGold = Math.floor(availableGold / alchemyCoinCost);
@@ -11508,12 +11544,7 @@
                         const { itemHrid: catalystHrid } = this.parseItemHash(actionObj.secondaryItemHash);
                         if (catalystHrid) {
                             const availableCatalyst = byHrid[catalystHrid] || 0;
-                            let baseSuccessRate = 0.7;
-                            if (actionDetails.hrid?.includes('decompose')) {
-                                baseSuccessRate = 0.6;
-                            } else if (actionDetails.hrid?.includes('transmute')) {
-                                baseSuccessRate = alchItemDetails?.alchemyDetail?.transmuteSuccessRate || 0.5;
-                            }
+                            const baseSuccessRate = getAlchemyCatalystRate(actionDetails, alchItemDetails);
                             if (baseSuccessRate > 0) {
                                 const maxFromCatalyst = Math.floor(availableCatalyst / baseSuccessRate);
                                 if (maxFromCatalyst < minLimit) {
