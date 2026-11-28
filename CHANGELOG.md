@@ -2,10 +2,9 @@
 
 ## [3.39.1](https://github.com/Celasha/Toolasha/compare/v3.39.0...v3.39.1) (2026-11-28)
 
-
 ### Bug Fixes
 
-* report when the queue uses up an item it was sized to exactly cover ([dc7aaf1](https://github.com/Celasha/Toolasha/commit/dc7aaf10cfe890e9ed9c93df3497e57d42f7b576))
+- report when the queue uses up an item it was sized to exactly cover ([dc7aaf1](https://github.com/Celasha/Toolasha/commit/dc7aaf10cfe890e9ed9c93df3497e57d42f7b576))
 
 ## [3.39.0](https://github.com/Celasha/Toolasha/compare/v3.38.1...v3.39.0) (2026-11-28)
 
