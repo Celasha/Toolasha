@@ -3008,6 +3008,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         combatLine: (p) => `Combat: ~${p.time} at your recent use rate`,
         drinkLine: (p) => `${p.skill}: lasts ${p.time} (${p.stock} in stock)`,
         headerLabel: 'IN USE',
+        keysLine: (p) => `Keys: ~${p.time} at your recent clear pace (last ${p.count} clears)`,
         queueAfterLine: (p) => `Queue: uses ${p.approx}${p.used}, ${p.approx}${p.left} left after`,
         queueRunsOutLine: (p) => `Queue: runs out in ${p.approx}${p.time}`,
         queueRunsOutNowLine: 'Queue: not enough for the next run',

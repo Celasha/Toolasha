@@ -9,6 +9,8 @@ const { state } = vi.hoisted(() => ({
         timings: {},
         combat: null,
         drinks: {},
+        run: null,
+        runs: [],
     },
 }));
 
@@ -42,6 +44,17 @@ vi.mock('../actions/action-time-display.js', () => ({
     },
 }));
 
+vi.mock('../combat/dungeon-tracker.js', () => ({
+    default: { getCurrentRun: vi.fn(() => state.run) },
+}));
+
+vi.mock('../combat/dungeon-tracker-storage.js', () => ({
+    default: {
+        getTeamKey: vi.fn((names) => names.sort().join(',')),
+        getAllRuns: vi.fn(async () => state.runs),
+    },
+}));
+
 vi.mock('../combat-stats/combat-stats-data-collector.js', () => ({
     default: { getLatestData: vi.fn(() => state.combat) },
 }));
@@ -66,7 +79,7 @@ vi.mock('../../core/loadout-state.js', () => ({
     default: { findSnapshotForActionType: vi.fn(() => null), getEffectiveSnapshot: vi.fn(() => null) },
 }));
 
-const { getCombatUse, getDrinkUse, getItemConsumption, getPerRunUse, getQueueUse } =
+const { getCombatUse, getDrinkUse, getItemConsumption, getKeyUse, getPerRunUse, getQueueUse } =
     await import('./item-consumption.js');
 
 const CHEESE = '/items/cheese';
@@ -104,6 +117,8 @@ beforeEach(() => {
     state.timings = {};
     state.combat = null;
     state.drinks = {};
+    state.run = null;
+    state.runs = [];
 });
 
 describe('getPerRunUse', () => {
@@ -289,5 +304,56 @@ describe('getItemConsumption', () => {
     test('has nothing for coins or when nothing applies', () => {
         expect(getItemConsumption('/items/coin')).toBeNull();
         expect(getItemConsumption(MILK)).toBeNull();
+    });
+});
+
+describe('getKeyUse', () => {
+    const KEY = '/items/chimerical_entry_key';
+    const MIN = 60 * 1000;
+
+    function clears(count, overrides = {}) {
+        return Array.from({ length: count }, (_, i) => ({
+            timestamp: new Date(Date.UTC(2026, 0, 1) + i * MIN).toISOString(),
+            duration: 10 * MIN,
+            dungeonName: 'Chimerical Den',
+            teamKey: 'Ann,Bob',
+            ...overrides,
+        }));
+    }
+
+    beforeEach(() => {
+        state.inventory = [{ itemHrid: KEY, count: 6, itemLocationHrid: INV }];
+        state.details['/actions/combat/chimerical_den'] = {
+            hrid: '/actions/combat/chimerical_den',
+            combatZoneInfo: { dungeonInfo: { keyItemHrid: KEY } },
+        };
+        state.run = {
+            dungeonHrid: '/actions/combat/chimerical_den',
+            dungeonName: 'Chimerical Den',
+            keyCountsMap: { Bob: 5, Ann: 6 },
+        };
+        state.runs = clears(5);
+    });
+
+    test('multiplies the keys you hold by the recent clear time of this dungeon and team', async () => {
+        expect(await getKeyUse(KEY)).toEqual({ seconds: 6 * 10 * 60, sampleSize: 5 });
+    });
+
+    test('ignores other teams, other dungeons and failed runs', async () => {
+        state.runs = [
+            ...clears(2),
+            ...clears(5, { teamKey: 'Ann,Cy' }),
+            ...clears(5, { dungeonName: 'Pirate Cove' }),
+            ...clears(5, { result: 'fail' }),
+        ];
+
+        expect(await getKeyUse(KEY)).toBeNull();
+    });
+
+    test('says nothing outside an active dungeon or for a different item', async () => {
+        expect(await getKeyUse('/items/pirate_entry_key')).toBeNull();
+
+        state.run = null;
+        expect(await getKeyUse(KEY)).toBeNull();
     });
 });

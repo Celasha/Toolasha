@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-const { state } = vi.hoisted(() => ({ state: { consumption: null, hrid: '/items/milk' } }));
+const { state } = vi.hoisted(() => ({ state: { consumption: null, keyUse: null, hrid: '/items/milk' } }));
 
 vi.mock('../../core/config.js', () => ({
     default: {
@@ -37,6 +37,7 @@ vi.mock('../../utils/game-lookups.js', () => ({
 
 vi.mock('./item-consumption.js', () => ({
     getItemConsumption: vi.fn(() => state.consumption),
+    getKeyUse: vi.fn(async () => state.keyUse),
 }));
 
 const { default: tooltipConsumption, buildConsumptionLines } = await import('./tooltip-consumption.js');
@@ -45,6 +46,7 @@ const { getItemConsumption } = await import('./item-consumption.js');
 function tooltip(name) {
     const el = document.createElement('div');
     el.innerHTML = `<div class="ItemTooltipText_itemTooltipText__zFq3A"><div class="ItemTooltipText_name__2JAHA">${name}</div></div>`;
+    document.body.appendChild(el);
     return el;
 }
 
@@ -82,7 +84,29 @@ describe('buildConsumptionLines', () => {
 describe('TooltipConsumption', () => {
     beforeEach(() => {
         state.consumption = { queue: { kind: 'afterQueue', used: 5, left: 10, approximate: false }, drinks: [] };
+        state.keyUse = null;
+        document.body.innerHTML = '';
         vi.mocked(getItemConsumption).mockClear();
+    });
+
+    test('adds the key line to the same block once the run history has been read', async () => {
+        state.keyUse = { seconds: 7200, sampleSize: 8 };
+        const el = tooltip('Milk');
+        await tooltipConsumption.handleTooltip(el);
+
+        expect(el.querySelectorAll('.consumption-injected')).toHaveLength(1);
+        expect(el.textContent).toContain('Queue: uses 5, 10 left after');
+        expect(el.textContent).toContain('Keys: ~2h at your recent clear pace (last 8 clears)');
+    });
+
+    test('shows the key line on its own when nothing else applies', async () => {
+        state.consumption = null;
+        state.keyUse = { seconds: 600, sampleSize: 3 };
+        const el = tooltip('Milk');
+        await tooltipConsumption.handleTooltip(el);
+
+        expect(el.querySelectorAll('.consumption-injected')).toHaveLength(1);
+        expect(el.textContent).toContain('Keys: ~10m');
     });
 
     test('adds the block once and passes the enhancement level through', () => {

@@ -400,6 +400,7 @@ export default {
         combatLine: (p) => `战斗：按近期消耗速度约 ${p.time}`,
         drinkLine: (p) => `${p.skill}：可用 ${p.time}（库存 ${p.stock}）`,
         headerLabel: '使用中',
+        keysLine: (p) => `钥匙：按近期通关速度约 ${p.time}（最近 ${p.count} 次通关）`,
         queueAfterLine: (p) => `队列：消耗 ${p.approx}${p.used}，之后剩余 ${p.approx}${p.left}`,
         queueRunsOutLine: (p) => `队列：${p.approx}${p.time} 后耗尽`,
         queueRunsOutNowLine: '队列：不够进行下一次',

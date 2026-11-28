@@ -13,6 +13,24 @@ export const KEY_RUNWAY_WINDOW = 20;
 export const KEY_RUNWAY_MIN_SAMPLES = 3;
 
 /**
+ * The saved runs that count towards a dungeon's key pace: cleared runs of this dungeon by this
+ * team, leaving out any run whose timing a hibernation may have thrown off.
+ * @param {Array<Object>} allRuns - Saved run history
+ * @param {string} dungeonName
+ * @param {string} teamKey - Sorted, comma-separated player names
+ * @returns {Array<Object>}
+ */
+export function selectKeyClears(allRuns, dungeonName, teamKey) {
+    return allRuns.filter(
+        (run) =>
+            run.dungeonName === dungeonName &&
+            run.teamKey === teamKey &&
+            (!run.result || run.result === 'success') &&
+            (!run.hibernationDetected || run.validated)
+    );
+}
+
+/**
  * @param {Array<{timestamp: string|number, duration?: number, totalTime?: number}>} clears -
  *   Successful runs for one dungeon/team (durations in milliseconds), in any order
  * @param {number} keys - Entry keys currently held

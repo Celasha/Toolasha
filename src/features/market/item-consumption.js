@@ -22,6 +22,9 @@ import {
     projectOrdinaryDeterministicInventory,
     resolveProjectionActionContext,
 } from '../character-activity/character-activity-projection.js';
+import dungeonTracker from '../combat/dungeon-tracker.js';
+import dungeonTrackerStorage from '../combat/dungeon-tracker-storage.js';
+import { estimateKeyRunway, selectKeyClears } from '../combat/dungeon-key-runway.js';
 import { resolveActionContext } from '../../utils/action-context.js';
 import { getAlchemyCatalystRate, getAlchemyCoinCost } from '../../utils/alchemy-costs.js';
 import { calculateDrinkRemainingSeconds } from '../../utils/drink-calculator.js';
@@ -218,6 +221,27 @@ export function getCombatUse(itemHrid) {
 
     const stock = actionTimeDisplay.buildInventoryLookup(dataManager.getInventory()).byHrid[itemHrid] || 0;
     return stock > 0 ? { seconds: stock / consumable.consumptionRate } : null;
+}
+
+/**
+ * How long a dungeon entry key lasts at the recent clear pace, while that dungeon is being run.
+ * Uses the Dungeon Tracker's own figures, so it matches the key estimate in its header: the keys you
+ * hold now, and the recent clears of this dungeon by the current team (at least 3 are needed).
+ * @param {string} itemHrid
+ * @returns {Promise<{seconds: number, sampleSize: number}|null>}
+ */
+export async function getKeyUse(itemHrid) {
+    const run = dungeonTracker.getCurrentRun();
+    if (!run?.dungeonHrid) return null;
+
+    const keyHrid = dataManager.getActionDetails(run.dungeonHrid)?.combatZoneInfo?.dungeonInfo?.keyItemHrid;
+    if (!keyHrid || keyHrid !== itemHrid) return null;
+
+    const keys = actionTimeDisplay.buildInventoryLookup(dataManager.getInventory()).byHrid[itemHrid] || 0;
+    const teamKey = dungeonTrackerStorage.getTeamKey(Object.keys(run.keyCountsMap || {}));
+    const clears = selectKeyClears(await dungeonTrackerStorage.getAllRuns(), run.dungeonName, teamKey);
+
+    return estimateKeyRunway(clears, keys);
 }
 
 /**

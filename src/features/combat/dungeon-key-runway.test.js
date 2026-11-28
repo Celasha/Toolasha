@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { estimateKeyRunway, KEY_RUNWAY_WINDOW, KEY_RUNWAY_MIN_SAMPLES } from './dungeon-key-runway.js';
+import { estimateKeyRunway, selectKeyClears, KEY_RUNWAY_WINDOW, KEY_RUNWAY_MIN_SAMPLES } from './dungeon-key-runway.js';
 
 const MIN = 60 * 1000;
 
@@ -38,5 +38,29 @@ describe('estimateKeyRunway', () => {
         const few = clearsWith(Array(KEY_RUNWAY_MIN_SAMPLES - 1).fill(10 * MIN));
         expect(estimateKeyRunway(few, 5)).toBeNull();
         expect(estimateKeyRunway(clearsWith([0, 0, 0, 0]), 5)).toBeNull();
+    });
+});
+
+describe('selectKeyClears', () => {
+    const base = { dungeonName: 'Den', teamKey: 'Ann,Bob' };
+
+    test('keeps cleared runs of this dungeon and team', () => {
+        const runs = [
+            { ...base },
+            { ...base, result: 'success' },
+            { ...base, dungeonName: 'Cove' },
+            { ...base, teamKey: 'Ann' },
+            { ...base, result: 'fail' },
+            { ...base, result: 'cancel' },
+        ];
+
+        expect(selectKeyClears(runs, 'Den', 'Ann,Bob')).toEqual([runs[0], runs[1]]);
+    });
+
+    test('leaves out hibernation-affected runs unless they were validated', () => {
+        const unvalidated = { ...base, hibernationDetected: true };
+        const validated = { ...base, hibernationDetected: true, validated: true };
+
+        expect(selectKeyClears([unvalidated, validated], 'Den', 'Ann,Bob')).toEqual([validated]);
     });
 });

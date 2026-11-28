@@ -14,7 +14,7 @@ import DungeonTrackerUIInteractions from './dungeon-tracker-ui-interactions.js';
 import dataManager from '../../core/data-manager.js';
 import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
-import { estimateKeyRunway } from './dungeon-key-runway.js';
+import { estimateKeyRunway, selectKeyClears } from './dungeon-key-runway.js';
 import { timeReadableCompact } from '../../utils/formatters.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { registerFloatingPanel, unregisterFloatingPanel } from '../../utils/panel-z-index.js';
@@ -589,13 +589,7 @@ class DungeonTrackerUI {
             const runway = this.container.querySelector('#mwi-dt-header-keys-runway');
             if (runway) {
                 const currentTeamKey = dungeonTrackerStorage.getTeamKey(Object.keys(run.keyCountsMap || {}));
-                const keyClears = allRuns.filter(
-                    (r) =>
-                        r.dungeonName === run.dungeonName &&
-                        r.teamKey === currentTeamKey &&
-                        (!r.result || r.result === 'success') &&
-                        (!r.hibernationDetected || r.validated)
-                );
+                const keyClears = selectKeyClears(allRuns, run.dungeonName, currentTeamKey);
                 const estimate = estimateKeyRunway(keyClears, currentKeys);
                 runway.textContent = estimate ? ` (~${timeReadableCompact(estimate.seconds)})` : '';
                 runway.title = estimate ? t('dungeonTrackerUi.keysRunwayTooltip', { count: estimate.sampleSize }) : '';

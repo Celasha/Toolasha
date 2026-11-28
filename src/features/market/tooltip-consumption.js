@@ -11,7 +11,7 @@ import dom from '../../utils/dom.js';
 import { numberFormatter, timeReadableCompact } from '../../utils/formatters.js';
 import { getActionTypeName } from '../../utils/game-i18n.js';
 import { getItemHridFromName } from '../../utils/game-lookups.js';
-import { getItemConsumption } from './item-consumption.js';
+import { getItemConsumption, getKeyUse } from './item-consumption.js';
 
 const REGEX_ENHANCEMENT_LEVEL = /\s*\+(\d+)$/;
 const REGEX_ENHANCEMENT_STRIP = /\s*\+\d+$/;
@@ -64,6 +64,18 @@ export function buildConsumptionLines(consumption) {
 }
 
 /**
+ * Tooltip line for a dungeon entry key.
+ * @param {{seconds: number, sampleSize: number}} keyUse
+ * @returns {string}
+ */
+export function buildKeyLine(keyUse) {
+    return t('tooltipConsumption.keysLine', {
+        time: timeReadableCompact(keyUse.seconds),
+        count: keyUse.sampleSize,
+    });
+}
+
+/**
  * TooltipConsumption class handles injecting consumption lines into item tooltips
  */
 class TooltipConsumption {
@@ -99,7 +111,7 @@ class TooltipConsumption {
      * Handle a tooltip element
      * @param {Element} tooltipElement - The tooltip popper element
      */
-    handleTooltip(tooltipElement) {
+    async handleTooltip(tooltipElement) {
         if (tooltipElement.dataset.consumptionProcessed) return;
         tooltipElement.dataset.consumptionProcessed = 'true';
 
@@ -113,39 +125,44 @@ class TooltipConsumption {
 
             const level = Number(itemName.match(REGEX_ENHANCEMENT_LEVEL)?.[1] || 0);
             const consumption = getItemConsumption(itemHrid, level);
-            if (!consumption) return;
+            if (consumption) this.addLines(tooltipElement, buildConsumptionLines(consumption));
 
-            const lines = buildConsumptionLines(consumption);
-            if (lines.length === 0) return;
-
-            this.injectDisplay(tooltipElement, lines);
-            dom.fixTooltipOverflow(tooltipElement);
+            // Keys need the saved run history, so their line follows once it has been read
+            const keyUse = level === 0 ? await getKeyUse(itemHrid) : null;
+            if (keyUse && tooltipElement.isConnected) this.addLines(tooltipElement, [buildKeyLine(keyUse)]);
         } catch (error) {
             console.error('[TooltipConsumption] Failed to add consumption lines:', error);
         }
     }
 
     /**
+     * Add lines to the tooltip's IN USE block, creating the block on first use.
      * @param {Element} tooltipElement - Tooltip element
      * @param {string[]} lines - Lines to show
      */
-    injectDisplay(tooltipElement, lines) {
+    addLines(tooltipElement, lines) {
         const tooltipText = tooltipElement.querySelector('.ItemTooltipText_itemTooltipText__zFq3A');
-        if (!tooltipText || tooltipText.querySelector('.consumption-injected')) return;
+        if (!tooltipText || lines.length === 0) return;
 
-        const container = dom.createStyledDiv(
-            { color: config.COLOR_TOOLTIP_INFO, marginTop: '8px' },
-            '',
-            'consumption-injected'
-        );
+        let body = tooltipText.querySelector('.consumption-injected > div');
+        if (!body) {
+            const container = dom.createStyledDiv(
+                { color: config.COLOR_TOOLTIP_INFO, marginTop: '8px' },
+                '',
+                'consumption-injected'
+            );
 
-        const body = document.createElement('div');
-        body.style.cssText = 'border-top: 1px solid rgba(255,255,255,0.2); padding-top: 8px;';
+            body = document.createElement('div');
+            body.style.cssText = 'border-top: 1px solid rgba(255,255,255,0.2); padding-top: 8px;';
 
-        const header = document.createElement('div');
-        header.style.cssText = 'font-weight: bold; margin-bottom: 4px;';
-        header.textContent = t('tooltipConsumption.headerLabel');
-        body.appendChild(header);
+            const header = document.createElement('div');
+            header.style.cssText = 'font-weight: bold; margin-bottom: 4px;';
+            header.textContent = t('tooltipConsumption.headerLabel');
+            body.appendChild(header);
+
+            container.appendChild(body);
+            tooltipText.appendChild(container);
+        }
 
         for (const text of lines) {
             const line = document.createElement('div');
@@ -153,8 +170,7 @@ class TooltipConsumption {
             body.appendChild(line);
         }
 
-        container.appendChild(body);
-        tooltipText.appendChild(container);
+        dom.fixTooltipOverflow(tooltipElement);
     }
 
     disable() {
