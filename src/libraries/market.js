@@ -9,7 +9,6 @@
 import tooltipPrices from '../features/market/tooltip-prices.js';
 import expectedValueCalculator from '../features/market/expected-value-calculator.js';
 import tooltipConsumables from '../features/market/tooltip-consumables.js';
-import tooltipConsumption from '../features/market/tooltip-consumption.js';
 import marketFilter from '../features/market/market-filter.js';
 import marketSort from '../features/market/market-sort.js';
 import autoFillPrice from '../features/market/auto-fill-price.js';
@@ -64,7 +63,6 @@ toolashaRoot.Market = {
     tooltipPrices,
     expectedValueCalculator,
     tooltipConsumables,
-    tooltipConsumption,
     marketFilter,
     marketSort,
     autoFillPrice,

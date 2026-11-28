@@ -117,6 +117,7 @@ export default dataManager;
 - Fresh structured server state outranks local cache, including an explicitly empty server map. Character switches must fail closed against prior-character state.
 - Treat accepted `init_character_data` as both character and WebSocket ownership. `loadouts_updated` does not reliably carry a character id, so reject updates from a socket other than the one that established the current accepted server state. WebSocket content deduplication must remain socket-scoped.
 - Keep the post-build `npm run check:loadout-state` gate green; it protects the production split bundles from silently reintroducing duplicate stateful loadout instances.
+- Feature singletons such as `DungeonTracker`, `CombatStatsDataCollector` and `ActionTimeDisplay` also have one owning library. A feature that needs one must live in a library loaded after the owner (Market loads before Actions and Combat, so it cannot) and reach it through a Rollup external in `rollup.config.js`. `npm run check:singletons` fails the build on a private copy; add new stateful services to its table.
 
 ### Feature Interface
 

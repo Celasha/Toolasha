@@ -193,6 +193,9 @@ jobs:
             - name: Verify combat sim singleton integrity
               run: npm run check:combat-sim
 
+            - name: Verify feature singleton integrity
+              run: npm run check:singletons
+
             - name: Verify bundle sizes
               run: |
                   limit=2097152

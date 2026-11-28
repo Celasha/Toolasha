@@ -89,7 +89,7 @@ function registerFeatures() {
             key: 'tooltipConsumption',
             name: 'Tooltip Consumption',
             category: 'Market',
-            module: Market.tooltipConsumption,
+            module: UI.tooltipConsumption,
             async: false,
         },
         {

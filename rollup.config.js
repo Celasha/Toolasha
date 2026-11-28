@@ -77,11 +77,26 @@ const utilsExternalGlobals = new Map([
     [normalize(join(__dirname, 'src/utils/enhancement-calculator.js')), 'Toolasha.Utils.enhancementCalculator'],
 ]);
 
-// Combat feature modules imported cross-library (by ui)
-// Must be external so they reference the shared Combat.* globals instead of bundling duplicates
+// Combat feature singletons imported cross-library (by ui, ui2, actions)
+// Must be external so they reference the shared Combat.* globals instead of bundling duplicates: a
+// private copy is never initialised, so it would silently report "no dungeon running / no combat data".
+// (loadout-snapshot is accessed lazily at runtime via window.Toolasha.Combat.loadoutSnapshot.)
 const combatFeatureExternals = new Map([
-    // loadout-snapshot is accessed lazily at runtime via window.Toolasha.Combat.loadoutSnapshot
-    // No entries needed here; kept as a hook for future cross-bundle combat singletons
+    [normalize(join(__dirname, 'src/features/combat/dungeon-tracker.js')), 'Toolasha.Combat.dungeonTracker'],
+    [
+        normalize(join(__dirname, 'src/features/combat/dungeon-tracker-storage.js')),
+        'Toolasha.Combat.dungeonTrackerStorage',
+    ],
+    [
+        normalize(join(__dirname, 'src/features/combat-stats/combat-stats-data-collector.js')),
+        'Toolasha.Combat.combatStatsDataCollector',
+    ],
+]);
+
+// Actions feature singletons imported cross-library (by ui, ui2)
+// Must be external so they reference the shared Actions.* global instead of bundling a private copy
+const actionsFeatureExternals = new Map([
+    [normalize(join(__dirname, 'src/features/actions/action-time-display.js')), 'Toolasha.Actions.actionTimeDisplay'],
 ]);
 
 // Simulator modules imported cross-library (by combat, ui, ui2). The Sim library owns the one copy
@@ -353,9 +368,13 @@ const prodConfig = [
             if (key !== 'sim') {
                 for (const [k, v] of simExternalGlobals) allExternals.set(k, v);
             }
-            // ui and actions also treat combat feature singletons as externals to avoid duplicate instances
+            // ui, ui2 and actions treat combat feature singletons as externals to avoid duplicate instances
             if (key === 'ui' || key === 'ui2' || key === 'actions') {
                 for (const [k, v] of combatFeatureExternals) allExternals.set(k, v);
+            }
+            // ui and ui2 load after actions, so they can reach its singletons too
+            if (key === 'ui' || key === 'ui2') {
+                for (const [k, v] of actionsFeatureExternals) allExternals.set(k, v);
             }
             external = buildExternal(allExternals);
             globals = buildGlobals(allExternals);

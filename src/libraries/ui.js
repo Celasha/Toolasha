@@ -12,6 +12,7 @@ import hideGuildBadge from '../features/ui/hide-guild-badge.js';
 import draggableModals from '../features/ui/draggable-modals.js';
 import shopMaxBuyButton from '../features/shop/shop-max-buy-button.js';
 import shopTokenValues from '../features/shop/shop-token-values.js';
+import tooltipConsumption from '../features/ui/tooltip-consumption.js';
 
 // Navigation features
 import collectionNavigation from '../features/collection/collection-navigation.js';
@@ -71,6 +72,7 @@ toolashaRoot.UI = {
     draggableModals,
     shopMaxBuyButton,
     shopTokenValues,
+    tooltipConsumption,
     collectionNavigation,
     collectionFilters,
     chatCommands,
