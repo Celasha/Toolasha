@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.39.0](https://github.com/Celasha/Toolasha/compare/v3.38.1...v3.39.0) (2026-11-28)
+
+### Features
+
+- show how long an item lasts in its tooltip ([9fc41be](https://github.com/Celasha/Toolasha/commit/9fc41bef7b20f845f897cc8a019c3d7270a77e0e))
+- show how long dungeon entry keys last in their tooltip ([26a8d6b](https://github.com/Celasha/Toolasha/commit/26a8d6b5ac26b8a4187ea35e4c072299888a6b4c))
+
+### Bug Fixes
+
+- stop hide-gathering-prompts from blocking the whole sidebar ([611f465](https://github.com/Celasha/Toolasha/commit/611f465737966ff380d05ebb3afd52cfcc36007d))
+- stop the item run-out tooltip bundling private copies of combat services ([70a456b](https://github.com/Celasha/Toolasha/commit/70a456b03a7ebcfab2d68b0a862012eb1947b0d0))
+
+### Miscellaneous Chores
+
+- default the item run-out tooltip setting to off ([8f427d1](https://github.com/Celasha/Toolasha/commit/8f427d1a411c6f0da1c1a3d47dd79044b19e6626))
+
 ## [3.38.1](https://github.com/Celasha/Toolasha/compare/v3.38.0...v3.38.1) (2026-11-28)
 
 ### Code Refactoring
