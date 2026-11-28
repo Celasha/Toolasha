@@ -110,6 +110,7 @@ export function getQueueUse(itemHrid, level = 0) {
     let approximate = false;
     let consumed = false;
     let randomlyProduced = false;
+    let lastUse = null;
 
     for (let i = 0; i < actions.length; i++) {
         const actionObj = actions[i];
@@ -149,6 +150,7 @@ export function getQueueUse(itemHrid, level = 0) {
             }
             used += use.perRun * timing.count;
             balance -= use.perRun * timing.count;
+            lastUse = { perRun: use.perRun, finishesAt: elapsed + timing.totalTime };
         }
 
         for (const output of actionDetails.outputItems || []) {
@@ -170,6 +172,11 @@ export function getQueueUse(itemHrid, level = 0) {
     }
 
     if (!consumed) return null;
+
+    // A queue sized to the stock (or one that leaves less than a run) uses the item up, so say when
+    if (!randomlyProduced && balance < lastUse.perRun) {
+        return { kind: 'depletes', seconds: lastUse.finishesAt, approximate };
+    }
     return {
         kind: 'afterQueue',
         used,

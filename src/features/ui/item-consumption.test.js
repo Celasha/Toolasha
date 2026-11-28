@@ -177,6 +177,15 @@ describe('getQueueUse', () => {
         expect(getQueueUse(MILK)).toEqual({ kind: 'depletes', seconds: 1200, approximate: false });
     });
 
+    test('reports a run-out when the queue is sized to use up the whole stock', () => {
+        state.inventory = [{ itemHrid: MILK, count: 300, itemLocationHrid: INV }];
+        state.actions = [queued('/actions/cooking/a')];
+        state.details['/actions/cooking/a'] = craft('/actions/cooking/a', [{ itemHrid: MILK, count: 3 }]);
+        state.timings['/actions/cooking/a'] = timing({ count: 100, totalTime: 900 });
+
+        expect(getQueueUse(MILK)).toEqual({ kind: 'depletes', seconds: 900, approximate: false });
+    });
+
     test('an item the queue does not use has no result', () => {
         state.inventory = [{ itemHrid: MILK, count: 50, itemLocationHrid: INV }];
         state.actions = [queued('/actions/cooking/a')];
