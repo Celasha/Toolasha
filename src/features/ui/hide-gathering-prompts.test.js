@@ -61,7 +61,8 @@ describe('hideGatheringPrompts', () => {
         state.tutorial = false;
         handlers.clear();
         document.head.innerHTML = '';
-        document.body.innerHTML = ['milking', 'foraging', 'woodcutting', 'cheesesmithing'].map(navLink).join('');
+        // The game wraps every link in a "NavigationBar_navigationLinks" container
+        document.body.innerHTML = `<div class="NavigationBar_navigationLinks__1XSSb">${['milking', 'foraging', 'woodcutting', 'cheesesmithing'].map(navLink).join('')}</div>`;
     });
 
     afterEach(() => {
@@ -78,7 +79,7 @@ describe('hideGatheringPrompts', () => {
 
     test('hides the XP readouts of the gathering skills only', () => {
         hideGatheringPrompts.initialize();
-        const links = document.querySelectorAll('[class*="NavigationBar_navigationLink"]');
+        const links = document.querySelectorAll('[class*="NavigationBar_navigationLink__"]');
         const hidden = (selector) =>
             [...links].map((link) => declarationsFor(link.querySelector(selector)).includes('display: none'));
 
@@ -91,7 +92,7 @@ describe('hideGatheringPrompts', () => {
 
     test('blocks clicks on the gathering skill links only', () => {
         hideGatheringPrompts.initialize();
-        const links = document.querySelectorAll('[class*="NavigationBar_navigationLink"]');
+        const links = document.querySelectorAll('[class*="NavigationBar_navigationLink__"]');
 
         expect([...links].map((link) => declarationsFor(link).includes('pointer-events: none'))).toEqual([
             true,
@@ -101,9 +102,16 @@ describe('hideGatheringPrompts', () => {
         ]);
     });
 
+    test('never blocks or restyles the container that holds all the links', () => {
+        hideGatheringPrompts.initialize();
+        const container = document.querySelector('[class*="NavigationBar_navigationLinks"]');
+
+        expect(declarationsFor(container)).toBe('');
+    });
+
     test('removes the tutorial glow from the gathering skill links only', () => {
         hideGatheringPrompts.initialize();
-        const links = document.querySelectorAll('[class*="NavigationBar_navigationLink"]');
+        const links = document.querySelectorAll('[class*="NavigationBar_navigationLink__"]');
         links.forEach((link) => link.classList.add('glowing'));
         const inner = links[0].querySelector('[class*="NavigationBar_label"]');
         inner.classList.add('glowing');

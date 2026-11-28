@@ -28,9 +28,11 @@ const NAV_SELECTORS = GATHERING_SKILLS.flatMap((skill) =>
     NAV_TARGETS.map((target) => `[class*="NavigationBar_nav__"]:has(use[href$="#${skill}"]) ${target}`)
 );
 
-// The whole sidebar link of each gathering skill
+// The whole sidebar link of each gathering skill. The trailing "__" matters: without it the match
+// also takes in the "NavigationBar_navigationLinks" container, which holds every link and would
+// make the entire sidebar unclickable and unscrollable.
 const LINK_SELECTORS = GATHERING_SKILLS.map(
-    (skill) => `[class*="NavigationBar_navigationLink"]:has(use[href$="#${skill}"])`
+    (skill) => `[class*="NavigationBar_navigationLink__"]:has(use[href$="#${skill}"])`
 );
 
 // The glow is the tutorial pointing at a skill (native `.glowing`, on the link or inside it)
