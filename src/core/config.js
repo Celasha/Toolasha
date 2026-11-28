@@ -109,6 +109,13 @@ class Config {
                 description: 'Shows buff effects and durations for food/drinks',
                 settingKey: 'showConsumTips',
             },
+            tooltipConsumption: {
+                enabled: true,
+                name: 'Item Run-out in Tooltips',
+                category: 'Market',
+                description: 'Shows how long an item lasts under the running action, queue, drinks, and combat',
+                settingKey: 'itemTooltip_consumption',
+            },
             dungeonTokenTooltips: {
                 enabled: true,
                 name: 'Currency Token Tooltips',

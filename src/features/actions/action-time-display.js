@@ -34,6 +34,7 @@ import {
     parseGourmetBonus,
 } from '../../utils/tea-parser.js';
 import { getAlchemySuccessBonus } from '../../utils/buff-parser.js';
+import { getAlchemyCoinCost, getAlchemyCatalystRate } from '../../utils/alchemy-costs.js';
 import {
     calculateProductionActionTotalsFromBase,
     calculateGatheringActionTotalsFromBase,
@@ -2341,14 +2342,7 @@ export class ActionTimeDisplay {
                     limitType = `material:${alchItemHrid}`;
                 }
 
-                let alchemyCoinCost = 0;
-                if (actionDetails.hrid?.includes('decompose') || actionDetails.hrid?.includes('unrefine')) {
-                    const itemLevel = alchItemDetails?.itemLevel || 1;
-                    alchemyCoinCost = (10 + itemLevel) * 5 * bulkMultiplier;
-                } else if (actionDetails.hrid?.includes('transmute')) {
-                    const sellPrice = alchItemDetails?.sellPrice || 0;
-                    alchemyCoinCost = Math.max(50, Math.floor(sellPrice / 5)) * bulkMultiplier;
-                }
+                const alchemyCoinCost = getAlchemyCoinCost(actionDetails, alchItemDetails);
                 if (alchemyCoinCost > 0) {
                     const availableGold = byHrid['/items/coin'] || 0;
                     const maxFromGold = Math.floor(availableGold / alchemyCoinCost);
@@ -2362,12 +2356,7 @@ export class ActionTimeDisplay {
                     const { itemHrid: catalystHrid } = this.parseItemHash(actionObj.secondaryItemHash);
                     if (catalystHrid) {
                         const availableCatalyst = byHrid[catalystHrid] || 0;
-                        let baseSuccessRate = 0.7;
-                        if (actionDetails.hrid?.includes('decompose')) {
-                            baseSuccessRate = 0.6;
-                        } else if (actionDetails.hrid?.includes('transmute')) {
-                            baseSuccessRate = alchItemDetails?.alchemyDetail?.transmuteSuccessRate || 0.5;
-                        }
+                        const baseSuccessRate = getAlchemyCatalystRate(actionDetails, alchItemDetails);
                         if (baseSuccessRate > 0) {
                             const maxFromCatalyst = Math.floor(availableCatalyst / baseSuccessRate);
                             if (maxFromCatalyst < minLimit) {

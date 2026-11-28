@@ -802,6 +802,13 @@ export const settingsGroups = {
                 type: 'checkbox',
                 default: true,
             },
+            itemTooltip_consumption: {
+                id: 'itemTooltip_consumption',
+                label: 'Item tooltips: How long the item lasts under your running action, queue, drinks, and combat',
+                type: 'checkbox',
+                default: true,
+                help: 'Adds a line to the tooltip of anything your current activity uses up. Materials are checked against the running action and the queue, slotted skilling teas and coffees against their remaining time, and combat food against the use rate Combat Stats has measured while you are fighting. Nothing is shown when the result cannot be worked out reliably, and ~ marks figures that rest on an assumption (alchemy catalysts and combat use).',
+            },
             dungeonTokenTooltips: {
                 id: 'dungeonTokenTooltips',
                 label: 'Currency tooltips: Show shop values for tokens, seals, and cowbells',

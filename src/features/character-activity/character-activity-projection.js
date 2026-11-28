@@ -31,12 +31,12 @@ const ATTENTION_MODE_QUEUE_INFINITE = 'queue-infinite';
 // Combat has no dedicated action type of its own - identified by hrid. Regular-zone combat never ends
 // on its own (a death revives and resumes), so it is a true-infinite tail; a dungeon can end or
 // restart on a party wipe, so it stays uncertain.
-function isInfiniteCombat(actionObj, actionDetails) {
+export function isInfiniteCombat(actionObj, actionDetails) {
     return Boolean(actionObj.actionHrid?.includes('/combat/')) && actionDetails?.combatZoneInfo?.isDungeon !== true;
 }
 
 // Combat has no dedicated action type of its own - identified by hrid, checked before the map.
-function classifyUncertainty(actionObj, actionDetails) {
+export function classifyUncertainty(actionObj, actionDetails) {
     if (actionObj.actionHrid?.includes('/combat/')) return 'combat';
     return UNCERTAIN_REASON_BY_TYPE[actionDetails?.type] || null;
 }
@@ -259,7 +259,7 @@ function resolveExplicitQueuedLoadoutContext(loadoutId, actionTypeHrid) {
  * @param {number} queuedIndex
  * @returns {{context: Object|undefined, unresolvable: false}|{context: null, unresolvable: true}}
  */
-function resolveProjectionActionContext(actionObj, actionDetails, queuedIndex) {
+export function resolveProjectionActionContext(actionObj, actionDetails, queuedIndex) {
     if (queuedIndex === 0) {
         return { context: resolveCurrentActionContext(actionDetails.type), unresolvable: false };
     }
@@ -285,7 +285,7 @@ function resolveProjectionActionContext(actionObj, actionDetails, queuedIndex) {
  * @param {Object} actionObj
  * @returns {boolean}
  */
-function isTrustworthyTimingResult(timing, actionObj) {
+export function isTrustworthyTimingResult(timing, actionObj) {
     if (!timing || timing.timingUnavailable) return false;
 
     const { count, baseActionsNeeded, materialLimit } = timing;

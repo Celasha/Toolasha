@@ -3004,6 +3004,15 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         restoresPerSecondLine: (p) => `Restores: ${p.amount} ${p.type}/s`,
         statsHeaderLabel: 'CONSUMABLE STATS',
     },
+    tooltipConsumption: {
+        combatLine: (p) => `Combat: ~${p.time} at your recent use rate`,
+        drinkLine: (p) => `${p.skill}: lasts ${p.time} (${p.stock} in stock)`,
+        headerLabel: 'IN USE',
+        queueAfterLine: (p) => `Queue: uses ${p.approx}${p.used}, ${p.approx}${p.left} left after`,
+        queueRunsOutLine: (p) => `Queue: runs out in ${p.approx}${p.time}`,
+        queueRunsOutNowLine: 'Queue: not enough for the next run',
+        queueUsesLine: (p) => `Queue: uses ${p.approx}${p.used}`,
+    },
     tooltipEnhancement: {
         askBidHeader: 'Ask / Bid',
         askHeader: 'Ask',
@@ -3424,6 +3433,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 help: 'When a drop has no price on the side used for selling, Opened Loot values it at the other side of the market instead of leaving Expected partial and Luck blank. Asking prices are optimistic for something you would have to sell.',
             },
             showConsumTips: { label: 'HP/MP consumables: Restore speed, cost performance' },
+            itemTooltip_consumption: {
+                label: 'Item tooltips: How long the item lasts under your running action, queue, drinks, and combat',
+                help: 'Adds a line to the tooltip of anything your current activity uses up. Materials are checked against the running action and the queue, slotted skilling teas and coffees against their remaining time, and combat food against the use rate Combat Stats has measured while you are fighting. Nothing is shown when the result cannot be worked out reliably, and ~ marks figures that rest on an assumption (alchemy catalysts and combat use).',
+            },
             dungeonTokenTooltips: { label: 'Currency tooltips: Show shop values for tokens, seals, and cowbells' },
             itemTooltip_gathering: {
                 label: 'Show gathering sources and profit',

@@ -86,6 +86,13 @@ function registerFeatures() {
             async: true,
         },
         {
+            key: 'tooltipConsumption',
+            name: 'Tooltip Consumption',
+            category: 'Market',
+            module: Market.tooltipConsumption,
+            async: false,
+        },
+        {
             key: 'dungeonTokenTooltips',
             name: 'Dungeon Token Tooltips',
             category: 'Inventory',

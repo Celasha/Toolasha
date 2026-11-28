@@ -396,6 +396,15 @@ export default {
         sellNowLabel: '立即出售',
         topAskAgeSubtitle: (p) => `最优卖价：~${p.age}`,
     },
+    tooltipConsumption: {
+        combatLine: (p) => `战斗：按近期消耗速度约 ${p.time}`,
+        drinkLine: (p) => `${p.skill}：可用 ${p.time}（库存 ${p.stock}）`,
+        headerLabel: '使用中',
+        queueAfterLine: (p) => `队列：消耗 ${p.approx}${p.used}，之后剩余 ${p.approx}${p.left}`,
+        queueRunsOutLine: (p) => `队列：${p.approx}${p.time} 后耗尽`,
+        queueRunsOutNowLine: '队列：不够进行下一次',
+        queueUsesLine: (p) => `队列：消耗 ${p.approx}${p.used}`,
+    },
     tooltipConsumables: {
         cooldownLine: (p) => `冷却：${p.seconds} 秒（每日 ${p.uses} 次）`,
         costNoDataLabel: '花费：暂无市场数据',
