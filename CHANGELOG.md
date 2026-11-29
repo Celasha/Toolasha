@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.39.4](https://github.com/Celasha/Toolasha/compare/v3.39.3...v3.39.4) (2026-11-29)
+
+
+### Miscellaneous Chores
+
+* add an efficiency probe and replay harness for measuring script time ([81dcf9d](https://github.com/Celasha/Toolasha/commit/81dcf9d373f8a4b3dcdd7ab87b826bd88b59cc66))
+
 ## [3.39.3](https://github.com/Celasha/Toolasha/compare/v3.39.2...v3.39.3) (2026-11-29)
 
 ### Bug Fixes
