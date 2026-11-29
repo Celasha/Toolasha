@@ -70,6 +70,10 @@ vi.mock('./storage.js', () => ({ default: {} }));
 beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    // Fake timers keep the ordering of the deferred emits and the mocked storage round trip exact. A
+    // real-time wait raced them: when the process stalled, the chained storage timer was scheduled
+    // after the clock jumped and expired later than the wait, so the assertions ran too early.
+    vi.useFakeTimers();
 });
 
 afterEach(() => {
@@ -107,8 +111,8 @@ describe('Settings cache lifecycle ownership during character switch', () => {
         dataManager.emit('character_switched', { newId: 'char-b' });
         dataManager.emit('character_initialized', { newId: 'char-b' });
 
-        // Drain both deferred emit() macrotasks and the mocked storage round trip.
-        await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+        // Drain both deferred emit() macrotasks and the mocked storage round trip, in timer order.
+        await vi.runAllTimersAsync();
 
         expect(config.settingsMap).toEqual({ myFlag: { isTrue: true } });
     });
@@ -138,7 +142,7 @@ describe('Settings cache lifecycle ownership during character switch', () => {
         dataManager.emit('character_switched', { newId: 'char-b' });
         dataManager.emit('character_initialized', { newId: 'char-b' });
 
-        await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+        await vi.runAllTimersAsync();
 
         // This is the defect: the reload already completed (via microtasks) before the
         // already-queued character_initialized macrotask ran, so the second clear wiped the
