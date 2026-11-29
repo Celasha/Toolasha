@@ -115,6 +115,9 @@ export function isMarketplaceMarketListingsSelected(tabContainer = getVisibleMar
     const selectedNativeTabs = Array.from(tabContainer.children).filter((tab) => {
         if (tab.getAttribute('role') !== 'tab') return false;
         if (tab.hasAttribute('data-mwi-custom-tab') || tab.hasAttribute('data-mwi-shrine-tab')) return false;
+        // Tabs added by the shared marketplace tab host (Market History, Wishlist) mark themselves
+        // selected while open, and the native Market Listings tab stays selected underneath
+        if (tab.hasAttribute('data-mwi-tab-order')) return false;
         return tab.getAttribute('aria-selected') === 'true' || tab.classList.contains('Mui-selected');
     });
 

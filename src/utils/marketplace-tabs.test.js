@@ -87,6 +87,19 @@ describe('marketplace-tabs', () => {
         expect(isMarketplaceMarketListingsSelected(tabs)).toBe(false);
     });
 
+    test('ignores Toolasha host tabs (Market History, Wishlist) that mark themselves selected', () => {
+        const { tabs } = makeMarketplacePanel();
+        const wishlist = document.createElement('button');
+        wishlist.setAttribute('role', 'tab');
+        wishlist.setAttribute('data-mwi-wishlist-tab', 'true');
+        wishlist.setAttribute('data-mwi-tab-order', '20');
+        wishlist.setAttribute('aria-selected', 'true');
+        wishlist.classList.add('Mui-selected');
+        tabs.appendChild(wishlist);
+
+        expect(isMarketplaceMarketListingsSelected(tabs)).toBe(true);
+    });
+
     test('clicks only the unique visible Marketplace navigation control', () => {
         const nav = document.createElement('button');
         nav.className = 'NavigationBar_nav__test';
