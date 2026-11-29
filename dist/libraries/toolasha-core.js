@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.39.1
+ * Version: 3.39.2
  * License: CC-BY-NC-SA-4.0
  */
 

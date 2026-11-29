@@ -1,7 +1,7 @@
 /**
  * Toolasha UI Library
  * UI enhancements, tasks, skills, and misc features
- * Version: 3.39.1
+ * Version: 3.39.2
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -20736,8 +20736,9 @@ ${starCSS}
                     panel.classList.add('TabPanel_hidden__26UM3');
                 });
 
-                // Deactivate all buttons
-                const allButtons = document.querySelectorAll('button[role="tab"]');
+                // Deactivate this panel's own tabs only. Every other tab bar on the page (Marketplace, chat,
+                // inventory) belongs to the game, which will not repaint a selection stripped from it.
+                const allButtons = [...existingTabs, tabButton];
                 allButtons.forEach((btn) => {
                     btn.setAttribute('aria-selected', 'false');
                     btn.setAttribute('tabindex', '-1');

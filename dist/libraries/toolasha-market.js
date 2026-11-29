@@ -1,7 +1,7 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.39.1
+ * Version: 3.39.2
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -13456,6 +13456,9 @@ self.onmessage = function (e) {
         const selectedNativeTabs = Array.from(tabContainer.children).filter((tab) => {
             if (tab.getAttribute('role') !== 'tab') return false;
             if (tab.hasAttribute('data-mwi-custom-tab') || tab.hasAttribute('data-mwi-shrine-tab')) return false;
+            // Tabs added by the shared marketplace tab host (Market History, Wishlist) mark themselves
+            // selected while open, and the native Market Listings tab stays selected underneath
+            if (tab.hasAttribute('data-mwi-tab-order')) return false;
             return tab.getAttribute('aria-selected') === 'true' || tab.classList.contains('Mui-selected');
         });
 
