@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <title>Toolasha efficiency harness</title>
+        <style>
+            body {
+                font:
+                    14px/1.45 system-ui,
+                    sans-serif;
+                margin: 24px;
+                color: #1c2430;
+                background: #f6f7f9;
+            }
+            h1 {
+                font-size: 20px;
+                margin: 0 0 4px;
+            }
+            h2 {
+                font-size: 15px;
+                margin: 24px 0 8px;
+            }
+            p {
+                margin: 4px 0 12px;
+                max-width: 78ch;
+            }
+            fieldset {
+                border: 1px solid #c9d0d9;
+                border-radius: 6px;
+                padding: 12px 16px;
+                margin: 0 0 16px;
+                background: #fff;
+            }
+            label {
+                display: inline-block;
+                margin: 4px 16px 4px 0;
+            }
+            input[type='text'],
+            input[type='number'] {
+                font: inherit;
+                padding: 3px 6px;
+            }
+            button {
+                font: inherit;
+                padding: 5px 14px;
+                cursor: pointer;
+            }
+            table {
+                border-collapse: collapse;
+                background: #fff;
+                font-variant-numeric: tabular-nums;
+            }
+            th,
+            td {
+                border: 1px solid #d6dbe2;
+                padding: 3px 10px;
+                text-align: right;
+            }
+            th:first-child,
+            td:first-child {
+                text-align: left;
+                font-family: ui-monospace, Consolas, monospace;
+                font-size: 12.5px;
+            }
+            th {
+                background: #eef1f5;
+            }
+            tr.nested td:first-child {
+                padding-left: 26px;
+                color: #5b6675;
+            }
+            .better {
+                color: #0a7a3d;
+            }
+            .worse {
+                color: #b3261e;
+            }
+            #status {
+                font-weight: 600;
+            }
+            .note {
+                color: #5b6675;
+            }
+        </style>
+    </head>
+    <body>
+        <h1>Toolasha efficiency harness</h1>
+        <p class="note">
+            Feeds a recorded test set through one Toolasha build and reports where the script time went. Run it once per
+            build with the same test set and settings, save each report, then compare the two below. Everything stays on
+            this page's own storage: nothing touches the game or your real Toolasha data. The game's own screens are not
+            here, so this measures message handling, calculations and storage; measure the on-screen work in the game
+            itself with the same probe (see README).
+        </p>
+
+        <fieldset>
+            <legend>Run</legend>
+            <label>Build <input type="text" id="build" size="38" value="../dist/Toolasha-dev.user.js" /></label>
+            <label>Test set <input type="file" id="set" accept=".json,.gz" /></label><br />
+            <label
+                >Speed
+                <input type="number" id="speed" value="10" min="0" step="1" style="width: 5em" />
+                <span class="note">1 = as recorded, 0 = as fast as possible</span></label
+            >
+            <label>From (s) <input type="number" id="from" value="0" min="0" style="width: 5em" /></label>
+            <label>Until (s) <input type="number" id="until" placeholder="end" min="0" style="width: 5em" /></label>
+            <label><input type="checkbox" id="fresh" checked /> Start from empty storage</label><br />
+            <button id="run">Run</button>
+            <button id="save" disabled>Save report</button>
+            <span id="status"></span>
+        </fieldset>
+
+        <div id="summary"></div>
+        <div id="result"></div>
+
+        <h2>Compare two saved reports</h2>
+        <fieldset>
+            <label>Before <input type="file" id="a" accept=".json" /></label>
+            <label>After <input type="file" id="b" accept=".json" /></label>
+            <button id="compare">Compare</button>
+        </fieldset>
+        <div id="comparison"></div>
+
+        <script>
+            'use strict';
+            const $ = (id) => document.getElementById(id);
+            const ms = (value) => (Math.round(value * 10) / 10).toLocaleString();
+            const status = (text) => {
+                $('status').textContent = text;
+            };
+
+            async function readJson(file) {
+                let stream = file.stream();
+                if (/\.gz$/i.test(file.name)) stream = stream.pipeThrough(new DecompressionStream('gzip'));
+                return JSON.parse(await new Response(stream).text());
+            }
+
+            function loadScript(src) {
+                return new Promise((resolve, reject) => {
+                    const script = document.createElement('script');
+                    script.src = src;
+                    script.onload = resolve;
+                    script.onerror = () => reject(new Error(`could not load ${src}`));
+                    document.head.appendChild(script);
+                });
+            }
+
+            async function emptyStorage() {
+                localStorage.clear();
+                if (indexedDB.databases) {
+                    for (const db of await indexedDB.databases()) {
+                        await new Promise((resolve) => {
+                            const request = indexedDB.deleteDatabase(db.name);
+                            request.onsuccess = request.onerror = request.onblocked = resolve;
+                        });
+                    }
+                }
+            }
+
+            // What Tampermonkey gives the script, kept on this page's own storage.
+            function installUserscriptApi() {
+                const store = (key) => `gm:${key}`;
+                window.unsafeWindow = window;
+                window.GM_getValue = (key, fallback) => {
+                    const raw = localStorage.getItem(store(key));
+                    return raw === null ? fallback : JSON.parse(raw);
+                };
+                window.GM_setValue = (key, value) => {
+                    try {
+                        localStorage.setItem(store(key), JSON.stringify(value));
+                    } catch {
+                        /* too large for this page's storage: the game data copies are, and nothing here reads them */
+                    }
+                };
+                window.GM_addStyle = (css) => {
+                    const style = document.createElement('style');
+                    style.textContent = css;
+                    document.head.appendChild(style);
+                    return style;
+                };
+                window.GM_notification = () => {};
+                // Market data and other downloads: answered as "unreachable", the same for every build.
+                const offline = (details) => {
+                    setTimeout(() => details.onerror?.({ status: 0, error: 'offline in the harness' }), 0);
+                    return { abort() {} };
+                };
+                window.GM_xmlhttpRequest = offline;
+                window.GM = { xmlHttpRequest: offline };
+            }
+
+            function table(rows, columns) {
+                const head = `<tr>${columns.map((c) => `<th>${c.title}</th>`).join('')}</tr>`;
+                const body = rows
+                    .map(
+                        (row) =>
+                            `<tr class="${row.nested ? 'nested' : ''}">${columns.map((c) => `<td class="${c.cls ? c.cls(row) : ''}">${c.cell(row)}</td>`).join('')}</tr>`
+                    )
+                    .join('');
+                return `<table>${head}${body}</table>`;
+            }
+
+            function showReport(report) {
+                const groups = Object.entries(report.groups).sort((x, y) => y[1].totalMs - x[1].totalMs);
+                $('summary').innerHTML =
+                    `<h2>Toolasha ${report.toolasha || ''}: ${ms(report.scriptMs)} ms of script time over ${ms(report.wallMs / 1000)} s ` +
+                    `(${report.replay ? `${report.replay.messages.toLocaleString()} messages at speed ${report.replay.speed}` : 'live'})</h2>` +
+                    table(
+                        groups.map(([kind, g]) => ({ kind, ...g })),
+                        [
+                            { title: 'kind', cell: (r) => r.kind },
+                            { title: 'calls', cell: (r) => r.calls.toLocaleString() },
+                            { title: 'total ms', cell: (r) => ms(r.totalMs) },
+                        ]
+                    ) +
+                    `<p class="note">Callbacks timed: ${Object.entries(report.wrapped)
+                        .map(([k, v]) => `${k} ${v}`)
+                        .join(
+                            ', '
+                        )}. Slow frames: ${report.frames.slow} of ${report.frames.count}, worst ${ms(report.frames.worstMs)} ms.</p>`;
+                $('result').innerHTML =
+                    '<h2>Rows (indented rows are inside a row above and are not added again)</h2>' +
+                    table(
+                        report.rows.slice(0, 120).map((r) => ({ ...r, nested: !r.topLevel })),
+                        [
+                            { title: 'name', cell: (r) => r.name },
+                            { title: 'calls', cell: (r) => r.calls.toLocaleString() },
+                            { title: 'total ms', cell: (r) => ms(r.totalMs) },
+                            { title: 'avg ms', cell: (r) => (Math.round(r.avgMs * 1000) / 1000).toLocaleString() },
+                            { title: 'worst ms', cell: (r) => ms(r.maxMs) },
+                        ]
+                    );
+            }
+
+            // ?build=...&set=...&speed=...&until=...&auto=1 lets a run be scripted (set is the address of an unpacked test set).
+            const query = new URLSearchParams(location.search);
+            let lastReport = null;
+            $('run').onclick = async () => {
+                try {
+                    const file = $('set').files[0];
+                    const setUrl = query.get('set');
+                    if (!file && !setUrl) throw new Error('choose a test set first');
+                    if (window.Toolasha)
+                        throw new Error('a build already ran on this page: reload it for the next run');
+                    $('run').disabled = true;
+                    status('Reading the test set…');
+                    const set = file ? await readJson(file) : await (await fetch(setUrl)).json();
+                    if (!Array.isArray(set.messages)) throw new Error('that file is not a test set');
+                    if ($('fresh').checked) await emptyStorage();
+                    localStorage.setItem('toolasha_perf', '1');
+                    installUserscriptApi();
+                    window.localStorageUtil = { getInitClientData: () => set.clientData || {} };
+                    status('Loading the build…');
+                    await loadScript('https://cdnjs.cloudflare.com/ajax/libs/mathjs/12.4.2/math.js');
+                    await loadScript('https://cdn.jsdelivr.net/npm/chart.js@3.7.0/dist/chart.min.js');
+                    await loadScript(
+                        'https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.0.0/dist/chartjs-plugin-datalabels.min.js'
+                    );
+                    await loadScript($('build').value);
+                    const probe = window.Toolasha?.Core?.perfProbe;
+                    if (!probe) throw new Error('this build has no efficiency probe (Toolasha.Core.perfProbe)');
+                    if (!probe.on) throw new Error('the probe did not switch on');
+                    const until = $('until').value === '' ? undefined : Number($('until').value) * 1000;
+                    const report = await probe.replay(set, {
+                        speed: Number($('speed').value),
+                        fromMs: Number($('from').value) * 1000,
+                        untilMs: until,
+                        onProgress: (done, total) =>
+                            status(`Replaying… ${done.toLocaleString()} of ${total.toLocaleString()} messages`),
+                    });
+                    report.harness = {
+                        build: $('build').value,
+                        testSet: file ? file.name : setUrl,
+                        freshStorage: $('fresh').checked,
+                    };
+                    lastReport = report;
+                    showReport(report);
+                    $('save').disabled = false;
+                    status('Done. Reload the page before the next run.');
+                } catch (error) {
+                    status(`Failed: ${error.message}`);
+                    console.error(error);
+                }
+            };
+
+            $('save').onclick = () => {
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(new Blob([JSON.stringify(lastReport)], { type: 'application/json' }));
+                link.download = `toolasha-perf-${lastReport.toolasha || 'build'}-${Date.now()}.json`;
+                link.click();
+            };
+
+            function compare(a, b) {
+                const byName = (report) => new Map(report.rows.map((row) => [row.name, row]));
+                const A = byName(a);
+                const B = byName(b);
+                const names = [...new Set([...A.keys(), ...B.keys()])];
+                const rows = names
+                    .map((name) => {
+                        const x = A.get(name);
+                        const y = B.get(name);
+                        return {
+                            name,
+                            nested: !(x || y).topLevel,
+                            before: x ? x.totalMs : 0,
+                            after: y ? y.totalMs : 0,
+                            callsBefore: x ? x.calls : 0,
+                            callsAfter: y ? y.calls : 0,
+                        };
+                    })
+                    .sort((p, q) => Math.abs(q.after - q.before) - Math.abs(p.after - p.before));
+                const change = (r) => r.after - r.before;
+                const tone = (r) => (change(r) < -0.05 ? 'better' : change(r) > 0.05 ? 'worse' : '');
+                const total = {
+                    name: 'ALL TOP-LEVEL ROWS',
+                    nested: false,
+                    before: a.scriptMs,
+                    after: b.scriptMs,
+                    callsBefore: '',
+                    callsAfter: '',
+                };
+                $('comparison').innerHTML =
+                    `<p>Before: Toolasha ${a.toolasha || '?'}, ${a.replay ? `${a.replay.messages} messages at speed ${a.replay.speed}` : 'live'}. ` +
+                    `After: Toolasha ${b.toolasha || '?'}, ${b.replay ? `${b.replay.messages} messages at speed ${b.replay.speed}` : 'live'}.` +
+                    (a.replay &&
+                    b.replay &&
+                    (a.replay.messages !== b.replay.messages || a.replay.speed !== b.replay.speed)
+                        ? ' <b class="worse">These two runs did not replay the same thing at the same speed: the difference is not a fair comparison.</b>'
+                        : '') +
+                    '</p>' +
+                    table(
+                        [total, ...rows.slice(0, 150)],
+                        [
+                            { title: 'name', cell: (r) => r.name },
+                            { title: 'before ms', cell: (r) => ms(r.before) },
+                            { title: 'after ms', cell: (r) => ms(r.after) },
+                            { title: 'change ms', cell: (r) => (change(r) > 0 ? '+' : '') + ms(change(r)), cls: tone },
+                            {
+                                title: 'change',
+                                cell: (r) =>
+                                    r.before > 0
+                                        ? `${change(r) > 0 ? '+' : ''}${Math.round((change(r) / r.before) * 100)}%`
+                                        : '',
+                                cls: tone,
+                            },
+                            { title: 'calls before', cell: (r) => r.callsBefore.toLocaleString() },
+                            { title: 'calls after', cell: (r) => r.callsAfter.toLocaleString() },
+                        ]
+                    );
+            }
+
+            $('compare').onclick = async () => {
+                try {
+                    if (!$('a').files[0] || !$('b').files[0]) throw new Error('choose both reports');
+                    compare(await readJson($('a').files[0]), await readJson($('b').files[0]));
+                } catch (error) {
+                    $('comparison').textContent = `Failed: ${error.message}`;
+                }
+            };
+
+            if (query.get('build')) $('build').value = query.get('build');
+            if (query.get('speed')) $('speed').value = query.get('speed');
+            if (query.get('until')) $('until').value = query.get('until');
+            if (query.get('auto')) $('run').click();
+        </script>
+    </body>
+</html>

@@ -5,6 +5,9 @@
  * Exports to: window.Toolasha.Core
  */
 
+// The efficiency probe first: when switched on it must be in place before any other module registers a callback.
+import perfProbe from '../utils/perf-probe.js';
+
 // Core modules
 import storage from '../core/storage.js';
 import config from '../core/config.js';
@@ -63,6 +66,7 @@ toolashaRoot.Core = {
     marketAPI,
     marketValuesAPI,
     performanceMonitor,
+    perfProbe,
     marketplaceSession,
     MARKETPLACE_OWNER,
 };

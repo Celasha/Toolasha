@@ -12,6 +12,12 @@ class PerformanceMonitor {
         this.snapshots = new Map();
         this.windowMs = WINDOW_MS;
         this.enabled = false;
+        // Running totals since the last resetTotals(): calls, total and worst time per metric. Unlike the rolling
+        // window they are never trimmed and keep counting while the tab is hidden, so two builds can be compared
+        // over a whole session or a replayed test set (see utils/perf-probe.js).
+        this.totalsEnabled = false;
+        this.totals = new Map();
+        this.totalsSince = Date.now();
         this._onVisibilityChange = () => {
             this._tabVisible = !document.hidden;
         };
@@ -27,6 +33,7 @@ class PerformanceMonitor {
      * @param {number} durationMs - Duration in milliseconds
      */
     record(name, durationMs) {
+        if (this.totalsEnabled) this.accumulate(name, durationMs);
         if (!this.enabled || !this._tabVisible) return;
         if (!this.measurements.has(name)) {
             this.measurements.set(name, []);
@@ -40,7 +47,60 @@ class PerformanceMonitor {
      * @param {number} durationMs - Duration in milliseconds
      */
     snapshot(name, durationMs) {
+        if (this.totalsEnabled) this.accumulate(name, durationMs);
         this.snapshots.set(name, { duration: durationMs, time: Date.now() });
+    }
+
+    /**
+     * True while anything is collecting timings (the PFormance panel's rolling window, or the running totals).
+     * Call sites use it to decide whether to read the clock at all.
+     * @returns {boolean}
+     */
+    get active() {
+        return this.enabled || this.totalsEnabled;
+    }
+
+    /**
+     * Add one measurement to the running totals
+     * @param {string} name - Metric name
+     * @param {number} durationMs - Duration in milliseconds
+     */
+    accumulate(name, durationMs) {
+        let row = this.totals.get(name);
+        if (!row) {
+            row = { calls: 0, totalMs: 0, maxMs: 0 };
+            this.totals.set(name, row);
+        }
+        row.calls++;
+        row.totalMs += durationMs;
+        if (durationMs > row.maxMs) row.maxMs = durationMs;
+    }
+
+    /**
+     * Running totals since the last resetTotals()
+     * @returns {{ sinceMs: number, rows: Array<{ name: string, calls: number, totalMs: number, avgMs: number, maxMs: number }> }}
+     */
+    getTotals() {
+        const rows = [];
+        for (const [name, row] of this.totals) {
+            rows.push({
+                name,
+                calls: row.calls,
+                totalMs: row.totalMs,
+                avgMs: row.totalMs / row.calls,
+                maxMs: row.maxMs,
+            });
+        }
+        rows.sort((a, b) => b.totalMs - a.totalMs);
+        return { sinceMs: Date.now() - this.totalsSince, rows };
+    }
+
+    /**
+     * Start the running totals again from zero
+     */
+    resetTotals() {
+        this.totals.clear();
+        this.totalsSince = Date.now();
     }
 
     /**
@@ -52,7 +112,7 @@ class PerformanceMonitor {
     wrap(name, fn) {
         const monitor = this;
         return function (...args) {
-            if (!monitor.enabled || !monitor._tabVisible) return fn.apply(this, args);
+            if (!monitor.totalsEnabled && (!monitor.enabled || !monitor._tabVisible)) return fn.apply(this, args);
             const start = performance.now();
             try {
                 const result = fn.apply(this, args);

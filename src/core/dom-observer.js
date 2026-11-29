@@ -168,7 +168,7 @@ class DOMObserver {
 
     /** @private */
     invokeHandler(handler, node, mutation, classSnapshot) {
-        const start = performanceMonitor.enabled ? performance.now() : null;
+        const start = performanceMonitor.enabled || performanceMonitor.totalsEnabled ? performance.now() : null;
         if (handler.classNames) {
             this.matchClasses(handler, node, classSnapshot);
         } else {

@@ -7,6 +7,7 @@
 
 import { setCurrentProfile } from './profile-manager.js';
 import storage from './storage.js';
+import perfProbe from '../utils/perf-probe.js';
 
 class WebSocketHook {
     constructor() {
@@ -339,9 +340,27 @@ class WebSocketHook {
             }
         }
 
+        this.dispatchMessage(message, socket);
+    }
+
+    /**
+     * Parse one message and run its handlers. Deduplication has already happened (processMessage); the efficiency
+     * probe's replay calls this directly, because a recorded test set holds only messages that passed it.
+     * @param {string} message - Raw message JSON string
+     * @param {WebSocket|Object|null} socket - Originating socket when available
+     */
+    dispatchMessage(message, socket = null) {
+        // Timing costs nothing when the probe is off: one boolean read per message.
+        const timed = perfProbe.on;
+        const started = timed ? performance.now() : 0;
+        let parsedMessageType = null;
         try {
             const data = JSON.parse(message);
-            const parsedMessageType = data.type;
+            parsedMessageType = data.type;
+            if (timed) {
+                perfProbe.add(`ws:${parsedMessageType}:(parse)`, performance.now() - started);
+                perfProbe.noteMessage(parsedMessageType, message);
+            }
 
             // Save critical data to GM storage for Combat Sim export
             this.saveCombatSimData(parsedMessageType, message);
@@ -350,6 +369,7 @@ class WebSocketHook {
             const handlers = [...(this.messageHandlers.get(parsedMessageType) || [])];
 
             for (const handler of handlers) {
+                const handlerStarted = timed ? performance.now() : 0;
                 try {
                     const result = handler(data, { socket });
                     if (result instanceof Promise) {
@@ -360,11 +380,18 @@ class WebSocketHook {
                 } catch (error) {
                     console.error(`[WebSocket] Handler error for ${parsedMessageType}:`, error);
                 }
+                if (timed) {
+                    perfProbe.add(
+                        `ws:${parsedMessageType}:${perfProbe.labelOf(handler)}`,
+                        performance.now() - handlerStarted
+                    );
+                }
             }
 
             // Call wildcard handlers (receive all messages)
             const wildcardHandlers = [...(this.messageHandlers.get('*') || [])];
             for (const handler of wildcardHandlers) {
+                const handlerStarted = timed ? performance.now() : 0;
                 try {
                     const result = handler(data, { socket });
                     if (result instanceof Promise) {
@@ -375,10 +402,14 @@ class WebSocketHook {
                 } catch (error) {
                     console.error('[WebSocket] Wildcard handler error:', error);
                 }
+                if (timed) {
+                    perfProbe.add(`ws:*:${perfProbe.labelOf(handler)}`, performance.now() - handlerStarted);
+                }
             }
         } catch (error) {
             console.error('[WebSocket] Failed to process message:', error);
         }
+        if (timed) perfProbe.add(`wsmsg:${parsedMessageType || '(unparsed)'}`, performance.now() - started);
     }
 
     /**
@@ -570,6 +601,7 @@ class WebSocketHook {
         const handlers = this.messageHandlers.get(messageType);
         if (!handlers.includes(handler)) {
             handlers.push(handler);
+            perfProbe.labelHandler(handler);
         }
     }
 
@@ -628,5 +660,6 @@ class WebSocketHook {
 }
 
 const webSocketHook = new WebSocketHook();
+perfProbe.setDispatcher((message, socket) => webSocketHook.dispatchMessage(message, socket));
 
 export default webSocketHook;
