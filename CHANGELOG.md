@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.39.2](https://github.com/Celasha/Toolasha/compare/v3.39.1...v3.39.2) (2026-11-29)
+
+### Bug Fixes
+
+- stop settings tab clicks from deselecting every tab in the game ([c1c0f2a](https://github.com/Celasha/Toolasha/commit/c1c0f2a3d7e7685a29fe9a6d047a71afd0e01601))
+- stop the Wishlist tab from ending missing-materials sessions ([27d1527](https://github.com/Celasha/Toolasha/commit/27d152747bda38cc48947e7a622f33a3759d6e76))
+
 ## [3.39.1](https://github.com/Celasha/Toolasha/compare/v3.39.0...v3.39.1) (2026-11-28)
 
 ### Bug Fixes
