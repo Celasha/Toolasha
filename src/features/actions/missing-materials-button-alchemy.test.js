@@ -44,9 +44,10 @@ vi.mock('../../core/dom-observer.js', () => ({ default: { onClass: vi.fn(() => v
 
 import { marketplaceSession } from '../../core/marketplace-session.js';
 
-vi.mock('../../utils/material-calculator.js', () => ({
+vi.mock('../../utils/material-calculator.js', async () => ({
     calculateMaterialRequirements: vi.fn(() => []),
     calculateEnhancementMaterialRequirements: vi.fn(() => []),
+    mergeMaterialsByItem: (await vi.importActual('../../utils/material-calculator.js')).mergeMaterialsByItem,
 }));
 vi.mock('../../utils/alchemy-material-calculator.js', () => ({
     calculateAlchemyMaterialRequirements: mockCalculateAlchemy,

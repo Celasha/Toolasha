@@ -27,6 +27,9 @@ const { fakeDataManager, mockCalculateMaterialRequirements, mockCalculateEnhance
                 off: (event, handler) => {
                     listeners.get(event)?.delete(handler);
                 },
+                emit: (event, data) => {
+                    for (const handler of [...(listeners.get(event) || [])]) handler(data);
+                },
                 getInitClientData: vi.fn(),
                 getCurrentActions: vi.fn(() => []),
                 getInventory: vi.fn(() => []),
@@ -47,9 +50,10 @@ vi.mock('../../core/dom-observer.js', () => ({ default: { onClass: vi.fn(() => v
 // session-active/end semantics are real, not mocked.
 import { marketplaceSession, MARKETPLACE_OWNER } from '../../core/marketplace-session.js';
 
-vi.mock('../../utils/material-calculator.js', () => ({
+vi.mock('../../utils/material-calculator.js', async () => ({
     calculateMaterialRequirements: mockCalculateMaterialRequirements,
     calculateEnhancementMaterialRequirements: mockCalculateEnhancementMaterialRequirements,
+    mergeMaterialsByItem: (await vi.importActual('../../utils/material-calculator.js')).mergeMaterialsByItem,
 }));
 vi.mock('../../utils/formatters.js', () => ({ formatWithSeparator: vi.fn((n) => String(n)) }));
 vi.mock('../../utils/timer-registry.js', () => ({
@@ -224,6 +228,64 @@ describe('Production Missing Mats — initialization/cleanup race (TLA-033)', ()
 
         expect(race.callOrder).toEqual(['navigateToMarketplace']);
         expect(marketplaceSession.getActive()).toBeNull();
+    });
+});
+
+describe('Production Missing Mats — an item that is both input and upgrade item (charms)', () => {
+    const ADVANCED = '/items/advanced_magic_charm';
+
+    function charmRows(inputMissing, upgradeMissing) {
+        return [
+            {
+                itemHrid: ADVANCED,
+                itemName: 'Advanced Magic Charm',
+                isTradeable: true,
+                required: 24,
+                missing: inputMissing,
+            },
+            {
+                itemHrid: ADVANCED,
+                itemName: 'Advanced Magic Charm',
+                isTradeable: true,
+                required: 4,
+                missing: upgradeMissing,
+                isUpgradeItem: true,
+            },
+        ];
+    }
+
+    test('shows one tab with the combined amount, and keeps it combined when the inventory changes', async () => {
+        const marketplaceTabs = await import('../../utils/marketplace-tabs.js');
+        marketplaceTabs.createMaterialTab.mockClear();
+        marketplaceTabs.updateTabBadge.mockClear();
+        // The live update finds its tabs in the document, so give the stub tab what it looks for
+        marketplaceTabs.createMaterialTab.mockImplementationOnce((material) => {
+            const tab = document.createElement('button');
+            tab.setAttribute('data-mwi-custom-tab', 'true');
+            tab.setAttribute('data-mwi-tab-owner', MARKETPLACE_OWNER.ACTIONS);
+            tab.setAttribute('data-item-hrid', material.itemHrid);
+            return tab;
+        });
+        mockCalculateMaterialRequirements.mockReturnValue(charmRows(16, 4));
+
+        buildProductionPanel('4');
+        missingMaterialsButton.initialize();
+        document.querySelector('#mwi-missing-mats-button').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(250);
+        await Promise.resolve();
+
+        expect(marketplaceTabs.createMaterialTab).toHaveBeenCalledTimes(1);
+        expect(marketplaceTabs.createMaterialTab.mock.calls[0][0]).toMatchObject({ itemHrid: ADVANCED, missing: 20 });
+
+        // The stub tablist is detached, so attach the tab the way the real tablist would hold it
+        document.body.appendChild(marketplaceTabs.createMaterialTab.mock.results[0].value);
+
+        // The player buys 4: the upgrade row used to overwrite the input row and show only its amount
+        mockCalculateMaterialRequirements.mockReturnValue(charmRows(12, 4));
+        fakeDataManager.emit('items_updated');
+
+        const lastBadgeUpdate = marketplaceTabs.updateTabBadge.mock.calls.at(-1);
+        expect(lastBadgeUpdate[1]).toMatchObject({ itemHrid: ADVANCED, missing: 16, required: 28 });
     });
 });
 

@@ -36,9 +36,10 @@ vi.mock('../../core/marketplace-session.js', () => ({
     marketplaceSession: { isActive: vi.fn(() => false), getActive: vi.fn(() => null), start: vi.fn(), end: vi.fn() },
     MARKETPLACE_OWNER: { ACTIONS: 'actions', ENHANCEMENT: 'enhancement' },
 }));
-vi.mock('../../utils/material-calculator.js', () => ({
+vi.mock('../../utils/material-calculator.js', async () => ({
     calculateMaterialRequirements: mockCalculateMaterialRequirements,
     calculateEnhancementMaterialRequirements: vi.fn(() => []),
+    mergeMaterialsByItem: (await vi.importActual('../../utils/material-calculator.js')).mergeMaterialsByItem,
 }));
 vi.mock('../../utils/formatters.js', () => ({ formatWithSeparator: vi.fn((n) => String(n)) }));
 vi.mock('../../utils/timer-registry.js', () => ({

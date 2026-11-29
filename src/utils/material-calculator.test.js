@@ -52,6 +52,7 @@ import {
     calculateMaterialRequirements,
     calculateQueuedMaterialsForAction,
     isArtisanTeaOutOfStock,
+    mergeMaterialsByItem,
 } from './material-calculator.js';
 
 const SUGAR = '/items/sugar';
@@ -225,5 +226,73 @@ describe('artisan material mode branching', () => {
         mockGetSettingValue.mockReturnValue('not-a-real-mode');
         const [sugar] = calculateMaterialRequirements(CAKE, 50, false);
         expect(sugar.required).toBe(90); // ceil(1.8 * 50), same as expected mode
+    });
+});
+
+describe('items that are both an input and the upgrade item (charms)', () => {
+    const EXPERT = '/actions/crafting/expert_magic_charm';
+    const ADVANCED = '/items/advanced_magic_charm';
+
+    function stock(count) {
+        mockGetInventory.mockReturnValue([
+            { itemHrid: ADVANCED, itemLocationHrid: '/item_locations/inventory', enhancementLevel: 0, count },
+        ]);
+    }
+
+    beforeEach(() => {
+        mockGetSettingValue.mockReturnValue('expected');
+        mockGetCurrentActions.mockReturnValue([]);
+        mockGetActionDetails.mockReturnValue({
+            hrid: EXPERT,
+            type: '/action_types/crafting',
+            inputItems: [{ itemHrid: ADVANCED, count: 6 }],
+            upgradeItemHrid: ADVANCED,
+        });
+        mockGetInitClientData.mockReturnValue({
+            itemDetailMap: { [ADVANCED]: { name: 'Advanced Magic Charm', isTradable: true } },
+        });
+        mockResolveActionContext.mockReturnValue({ equipment: new Map(), drinks: [], source: 'current' });
+        mockParseArtisanBonus.mockReturnValue(0);
+    });
+
+    test('the two rows share one stock, so their missing amounts add up to the real shortfall', () => {
+        stock(8);
+        const [input, upgrade] = calculateMaterialRequirements(EXPERT, 4, false);
+
+        expect(input).toMatchObject({ required: 24, missing: 16, isUpgradeItem: false });
+        expect(upgrade).toMatchObject({ required: 4, missing: 4, isUpgradeItem: true });
+        expect(input.missing + upgrade.missing).toBe(28 - 8);
+    });
+
+    test('a stock that covers the input row but not both is reported on the upgrade row', () => {
+        stock(26);
+        const [input, upgrade] = calculateMaterialRequirements(EXPERT, 4, false);
+
+        expect(input.missing).toBe(0);
+        expect(upgrade.missing).toBe(2);
+    });
+
+    test('nothing is missing when the stock covers both', () => {
+        stock(28);
+        const rows = calculateMaterialRequirements(EXPERT, 4, false);
+
+        expect(rows.map((row) => row.missing)).toEqual([0, 0]);
+    });
+
+    test('mergeMaterialsByItem gives one row with the combined amounts', () => {
+        stock(8);
+        const merged = mergeMaterialsByItem(calculateMaterialRequirements(EXPERT, 4, false));
+
+        expect(merged).toHaveLength(1);
+        expect(merged[0]).toMatchObject({ itemHrid: ADVANCED, required: 28, missing: 20, have: 8 });
+    });
+
+    test('mergeMaterialsByItem leaves distinct items alone and keeps their order', () => {
+        const rows = [
+            { itemHrid: '/items/a', required: 2, missing: 1, isUpgradeItem: false },
+            { itemHrid: '/items/b', required: 3, missing: 0, isUpgradeItem: true },
+        ];
+
+        expect(mergeMaterialsByItem(rows)).toEqual(rows);
     });
 });

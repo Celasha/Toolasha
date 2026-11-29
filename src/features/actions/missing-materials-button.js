@@ -16,6 +16,7 @@ import {
 } from '../../utils/action-panel-helper.js';
 import {
     calculateMaterialRequirements,
+    mergeMaterialsByItem,
     calculateEnhancementMaterialRequirements,
 } from '../../utils/material-calculator.js';
 import { calculateAlchemyMaterialRequirements } from '../../utils/alchemy-material-calculator.js';
@@ -979,13 +980,15 @@ async function handleEnhancementMissingMaterialsClick(
     }
 
     // Recalculate materials fresh (inventory may have changed since button was rendered)
-    const freshMaterials = calculateEnhancementMaterialRequirements(
-        itemHrid,
-        startLevel,
-        targetLevel,
-        protectionItemHrid,
-        protectFromLevel,
-        repeatCount
+    const freshMaterials = mergeMaterialsByItem(
+        calculateEnhancementMaterialRequirements(
+            itemHrid,
+            startLevel,
+            targetLevel,
+            protectionItemHrid,
+            protectFromLevel,
+            repeatCount
+        )
     );
 
     // Set activeWorkflowModel AFTER startSession
@@ -1308,7 +1311,7 @@ async function startMarketplaceWorkflow({ computeMaterials, returnContext }) {
     }
 
     // Recalculate materials fresh (inventory may have changed since button was rendered)
-    const freshMaterials = computeMaterials();
+    const freshMaterials = mergeMaterialsByItem(computeMaterials());
 
     // Set activeWorkflowModel AFTER startSession
     autofillManager.startSession({ sessionId: capturedSessionId, quantityProvider: null });
@@ -2035,7 +2038,11 @@ function updateTabsOnInventoryChange() {
     }
 
     if (!activeWorkflowModel) return;
-    const updatedByHrid = new Map(updatedMaterials.map((material) => [material.itemHrid, material]));
+    // One row per item, as in the model: a charm listed as both input and upgrade item must not
+    // let its upgrade row overwrite the input row's amounts
+    const updatedByHrid = new Map(
+        mergeMaterialsByItem(updatedMaterials).map((material) => [material.itemHrid, material])
+    );
     for (const modelEntry of activeWorkflowModel.materials) {
         const updated = updatedByHrid.get(modelEntry.itemHrid);
         if (updated) Object.assign(modelEntry, updated);
