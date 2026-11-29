@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.39.3](https://github.com/Celasha/Toolasha/compare/v3.39.2...v3.39.3) (2026-11-29)
+
+### Bug Fixes
+
+- show charms' missing materials as one tab with the combined amount ([dcc5ccd](https://github.com/Celasha/Toolasha/commit/dcc5ccdadaafe44ab537c5edb128b02534b034f1))
+
+### Tests
+
+- stop settings-cache-lifecycle from racing a real-time wait ([b13bbd2](https://github.com/Celasha/Toolasha/commit/b13bbd218be14b062e89c9b7297c7be12cad740d))
+
 ## [3.39.2](https://github.com/Celasha/Toolasha/compare/v3.39.1...v3.39.2) (2026-11-29)
 
 ### Bug Fixes
