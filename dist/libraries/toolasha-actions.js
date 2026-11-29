@@ -1,7 +1,7 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.39.2
+ * Version: 3.39.3
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -18919,13 +18919,15 @@
         }
 
         // Recalculate materials fresh (inventory may have changed since button was rendered)
-        const freshMaterials = materialCalculator_js.calculateEnhancementMaterialRequirements(
-            itemHrid,
-            startLevel,
-            targetLevel,
-            protectionItemHrid,
-            protectFromLevel,
-            repeatCount
+        const freshMaterials = materialCalculator_js.mergeMaterialsByItem(
+            materialCalculator_js.calculateEnhancementMaterialRequirements(
+                itemHrid,
+                startLevel,
+                targetLevel,
+                protectionItemHrid,
+                protectFromLevel,
+                repeatCount
+            )
         );
 
         // Set activeWorkflowModel AFTER startSession
@@ -19248,7 +19250,7 @@
         }
 
         // Recalculate materials fresh (inventory may have changed since button was rendered)
-        const freshMaterials = computeMaterials();
+        const freshMaterials = materialCalculator_js.mergeMaterialsByItem(computeMaterials());
 
         // Set activeWorkflowModel AFTER startSession
         autofillManager$1.startSession({ sessionId: capturedSessionId, quantityProvider: null });
@@ -19970,7 +19972,11 @@
         }
 
         if (!activeWorkflowModel$1) return;
-        const updatedByHrid = new Map(updatedMaterials.map((material) => [material.itemHrid, material]));
+        // One row per item, as in the model: a charm listed as both input and upgrade item must not
+        // let its upgrade row overwrite the input row's amounts
+        const updatedByHrid = new Map(
+            materialCalculator_js.mergeMaterialsByItem(updatedMaterials).map((material) => [material.itemHrid, material])
+        );
         for (const modelEntry of activeWorkflowModel$1.materials) {
             const updated = updatedByHrid.get(modelEntry.itemHrid);
             if (updated) Object.assign(modelEntry, updated);

@@ -1,7 +1,7 @@
 /**
  * Toolasha Utils Library
  * All utility modules
- * Version: 3.39.2
+ * Version: 3.39.3
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -4658,7 +4658,14 @@
             // Calculate queued and available amounts
             const queued = queuedMaterialsMap.get(actionDetails.upgradeItemHrid) || 0;
             const available = Math.max(0, have - queued);
-            const missingAmount = Math.max(0, totalRequired - available);
+
+            // Charms need the previous tier both as an input and as the upgrade item. Both rows draw on
+            // the same stock, so the input row's share is gone before the upgrade row looks at it;
+            // otherwise each row compares against the full stock and the missing amounts undercount.
+            const usedByInputRow = materials
+                .filter((material) => material.itemHrid === actionDetails.upgradeItemHrid)
+                .reduce((sum, material) => sum + material.required, 0);
+            const missingAmount = Math.max(0, totalRequired - Math.max(0, available - usedByInputRow));
 
             const itemDetails = gameData.itemDetailMap[actionDetails.upgradeItemHrid];
             if (itemDetails) {
@@ -4677,6 +4684,28 @@
         }
 
         return materials;
+    }
+
+    /**
+     * Combine rows for the same item into one, for workflows that buy each item once. A recipe can list an
+     * item twice (charms need the previous tier as an input and as the upgrade item); the rows already
+     * share one stock (see calculateMaterialRequirements), so required and missing simply add up.
+     * @param {Array<Object>} materials - Rows from calculateMaterialRequirements (or a sibling calculator)
+     * @returns {Array<Object>} One row per item, in first-seen order
+     */
+    function mergeMaterialsByItem(materials) {
+        const merged = new Map();
+        for (const material of materials) {
+            const existing = merged.get(material.itemHrid);
+            if (!existing) {
+                merged.set(material.itemHrid, { ...material });
+                continue;
+            }
+            existing.required += material.required;
+            existing.missing += material.missing;
+            existing.isUpgradeItem = Boolean(existing.isUpgradeItem && material.isUpgradeItem);
+        }
+        return [...merged.values()];
     }
 
     /**
@@ -4868,7 +4897,8 @@
         calculateQueuedMaterialsForAction: calculateQueuedMaterialsForAction,
         calculateTotalRequired: calculateTotalRequired,
         getArtisanMaterialMode: getArtisanMaterialMode,
-        isArtisanTeaOutOfStock: isArtisanTeaOutOfStock
+        isArtisanTeaOutOfStock: isArtisanTeaOutOfStock,
+        mergeMaterialsByItem: mergeMaterialsByItem
     });
 
     /**

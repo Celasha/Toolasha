@@ -1,7 +1,7 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.39.2
+ * Version: 3.39.3
  * License: CC-BY-NC-SA-4.0
  */
 
