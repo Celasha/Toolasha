@@ -2,7 +2,7 @@
 /**
  * Tests for Skilling Simulator/Optimizer per-Skill loadout retargeting (TLA-024/OPT-24).
  */
-import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     selectionByActionType: new Map(), // actionTypeHrid -> {status, snapshot}
@@ -20,9 +20,8 @@ vi.mock('../../core/loadout-state.js', () => ({
     },
 }));
 
-vi.mock('../../utils/dom-observer-helpers.js', () => ({ createMutationWatcher: vi.fn(() => vi.fn()) }));
-
 const { SkillingSimulatorUI } = await import('./skilling-optimizer-ui.js');
+const { default: domObserver } = await import('../../core/dom-observer.js');
 
 function usableSnapshot(name, { equipment = [], drinks = [] } = {}) {
     return { name, isUsableForCalculation: true, equipment, drinks };
@@ -511,5 +510,72 @@ describe("_groupTiers - tier cost follows the tier's first breakpoint", () => {
         ]);
 
         expect(tiers.map((tier) => tier.cost)).toEqual([1e6, 4e6]);
+    });
+});
+
+describe('tab injection watcher', () => {
+    let ui;
+
+    beforeEach(() => {
+        document.body.innerHTML = '';
+        ui = new SkillingSimulatorUI();
+    });
+
+    afterEach(() => {
+        ui.cleanup();
+        vi.restoreAllMocks();
+    });
+
+    function tabBar() {
+        const bar = document.createElement('div');
+        bar.innerHTML = '<div role="tablist"><button role="tab">Loadouts</button></div>';
+        return bar;
+    }
+
+    test('registers with the shared observer instead of watching the whole document', () => {
+        const register = vi.spyOn(domObserver, 'register');
+
+        ui.initialize();
+
+        expect(register).toHaveBeenCalledTimes(1);
+        expect(register.mock.calls[0][0]).toBe('SkillingSimulatorUI');
+    });
+
+    test('only wakes for a tab list or the Loadouts panel', () => {
+        const register = vi.spyOn(domObserver, 'register');
+        ui.initialize();
+        const { filter } = register.mock.calls[0][2];
+
+        const panel = document.createElement('div');
+        panel.className = 'LoadoutsPanel_loadoutsPanel__x1';
+        const unrelated = document.createElement('div');
+        unrelated.innerHTML = '<span class="Item_item__a">x</span>';
+
+        expect(filter(tabBar())).toBe(true);
+        expect(filter(panel)).toBe(true);
+        expect(filter(unrelated)).toBe(false);
+    });
+
+    test('adds the tab when the tab bar appears later, and not twice', () => {
+        const register = vi.spyOn(domObserver, 'register');
+        ui.initialize();
+        const callback = register.mock.calls[0][1];
+        expect(document.querySelector('.toolasha-skilling-opt-tab')).toBeNull();
+
+        document.body.appendChild(tabBar());
+        callback();
+        callback();
+
+        expect(document.querySelectorAll('.toolasha-skilling-opt-tab')).toHaveLength(1);
+    });
+
+    test('unregisters on cleanup', () => {
+        const unregister = vi.fn();
+        vi.spyOn(domObserver, 'register').mockReturnValue(unregister);
+        ui.initialize();
+
+        ui.cleanup();
+
+        expect(unregister).toHaveBeenCalledTimes(1);
     });
 });

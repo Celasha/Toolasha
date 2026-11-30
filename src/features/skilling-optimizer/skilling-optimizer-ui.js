@@ -7,7 +7,7 @@
 
 import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
+import domObserver from '../../core/dom-observer.js';
 import {
     calculateSkillPerformance,
     getSkillActionsForDisplay,
@@ -39,6 +39,8 @@ import {
 } from '../../utils/game-i18n.js';
 
 const TAB_CLASS = 'toolasha-skilling-opt-tab';
+// What the tab injection needs: the Loadouts panel or a tab list (the fallback finds the tab by its label)
+const TAB_BAR_SELECTOR = '[role="tablist"], [class*="LoadoutsPanel_loadoutsPanel"]';
 const PANEL_CLASS = 'toolasha-skilling-opt-panel';
 const INNER_CONTENT_CLASS = 'toolasha-skilling-opt-inner';
 
@@ -114,9 +116,11 @@ class SkillingSimulatorUI {
 
     initialize() {
         this.currentLevel = getPlayerSkillLevel(this.currentSkill);
-        this.watcher = createMutationWatcher(document.body, () => this._tryInjectTabButton(), {
-            childList: true,
-            subtree: true,
+        // Only changes that add a tab list or the Loadouts panel can bring the tab bar back; a document-wide
+        // watcher would search the whole page on every DOM change in the game.
+        this.watcher = domObserver.register('SkillingSimulatorUI', () => this._tryInjectTabButton(), {
+            debounce: true,
+            filter: (node) => domObserver.touchesSelector(node, TAB_BAR_SELECTOR),
         });
         this._tryInjectTabButton();
     }
