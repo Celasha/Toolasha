@@ -27,6 +27,13 @@ const foreignStack = [
     '    at replacement (https://script.test/userscript.js:6:1)',
     '    at tick (https://game.test/main.js:9:3)',
 ].join('\n');
+const helperStack = [
+    'Error',
+    '    at callSite (https://script.test/userscript.js:5:1)',
+    '    at new <anonymous> (https://script.test/userscript.js:6:1)',
+    '    at createMutationWatcher (https://script.test/userscript.js:27:9)',
+    '    at InventoryThing.start (https://script.test/userscript.js:90:4)',
+].join('\n');
 const fakeStack = { value: ownStack };
 const NativeError = globalThis.Error;
 
@@ -119,6 +126,18 @@ describe('perfProbe', () => {
             expect(ran).toHaveBeenCalledTimes(1);
             expect(perfProbe.wrapped.timer).toBe(0);
             expect(performanceMonitor.getTotals().rows.map((row) => row.name)).not.toContain('timer:tick:9');
+        });
+
+        it('names an observer after the feature that called the watcher helper', async () => {
+            const { perfProbe, performanceMonitor } = await loadProbe({ toolasha_perf: '1' }, helperStack);
+            const observer = new MutationObserver(() => {});
+            const target = document.createElement('div');
+            observer.observe(target, { childList: true });
+            target.appendChild(document.createElement('span'));
+            await new Promise((resolve) => NATIVE.setTimeout(resolve, 20));
+
+            expect(perfProbe.wrapped.mo).toBe(1);
+            expect(performanceMonitor.getTotals().rows.map((row) => row.name)).toContain('mo:InventoryThing.start:90');
         });
 
         it('hands a call the browser would reject straight through', async () => {

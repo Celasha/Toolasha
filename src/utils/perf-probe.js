@@ -76,8 +76,27 @@ function ownSource() {
 
 const SELF = ownSource();
 
+// Shared helpers that register a callback on a feature's behalf: the row is named after the feature that called them
+const REGISTRATION_HELPERS = new Set(['createMutationWatcher']);
+
 /**
- * Name a registration by the code that made it: "Class.method:line" of the first frame outside this file's helpers.
+ * Function name of one stack frame, or '' when it has none
+ * @param {string} frame
+ * @returns {string}
+ */
+function frameName(frame) {
+    const chrome = frame.match(/^\s*at\s+(?:async\s+)?(?:new\s+)?([^\s(]+)\s+\(/);
+    const firefox = frame.match(/^([^@]*)@/);
+    const name = chrome ? chrome[1] : firefox ? firefox[1] : '';
+    return name
+        .replace(/^Object\./, '')
+        .replace(/\/<$/, '')
+        .replace(/</g, '');
+}
+
+/**
+ * Name a registration by the code that made it: "Class.method:line" of the first frame outside this file's helpers
+ * and the shared registration helpers.
  * @param {number} skip - Frames of our own to skip
  * @returns {{ mine: boolean, label: string }}
  */
@@ -85,20 +104,10 @@ function callSite(skip) {
     const lines = String(new Error().stack || '').split('\n');
     // Chrome's first line is the message; Firefox has none. Drop it when it holds no location.
     const frames = lines.filter((line) => /:\d+(?::\d+)?\)?\s*$/.test(line)).slice(skip);
-    const frame = frames[0] || '';
+    const frame = frames.find((line) => !REGISTRATION_HELPERS.has(frameName(line))) || frames[0] || '';
     const mine = !SELF || frames.some((line) => line.includes(SELF));
     const location = frame.match(/:(\d+)(?::\d+)?\)?\s*$/);
-    let name = '';
-    const chrome = frame.match(/^\s*at\s+(?:async\s+)?(?:new\s+)?([^\s(]+)\s+\(/);
-    const firefox = frame.match(/^([^@]*)@/);
-    if (chrome) name = chrome[1];
-    else if (firefox) name = firefox[1];
-    name =
-        name
-            .replace(/^Object\./, '')
-            .replace(/\/<$/, '')
-            .replace(/</g, '') || '(anonymous)';
-    return { mine, label: `${name}:${location ? location[1] : '?'}` };
+    return { mine, label: `${frameName(frame) || '(anonymous)'}:${location ? location[1] : '?'}` };
 }
 
 class PerfProbe {
