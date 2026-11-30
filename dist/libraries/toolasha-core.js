@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.39.4
+ * Version: 3.39.5
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -26,6 +26,9 @@
             // window they are never trimmed and keep counting while the tab is hidden, so two builds can be compared
             // over a whole session or a replayed test set (see utils/perf-probe.js).
             this.totalsEnabled = false;
+            // Per-handler rows for the shared DOM observer. Off unless asked for: it times every handler on every added
+            // node (tens of millions of calls in a combat session), and the timing itself would show up in the totals.
+            this.handlerTotalsEnabled = false;
             this.totals = new Map();
             this.totalsSince = Date.now();
             this._onVisibilityChange = () => {
@@ -247,7 +250,8 @@
      *     wsmsg:<type>            a game message, whole: JSON.parse plus every handler
      *     ws:<type>:<handler>     one handler of that message (nested inside wsmsg)
      *     timer: / interval: / raf: / mo: / event:<type>:   callbacks Toolasha registered, named by where they were registered
-     *     dom:<handler>           a DOM observer handler (nested inside the mo: or timer: row that ran it)
+     *     dom:<handler>           a DOM observer handler (nested inside the mo: or timer: row that ran it); only with
+     *                             enable({ dom: true }), because timing every handler on every added node is itself costly
      *     init:<feature>          a feature's initialize(), start to finish: ELAPSED time, waiting included, so it is
      *                             listed but never added into the script time
      *
@@ -269,6 +273,7 @@
     const FLAG = 'toolasha_perf';
     const RECORD_FLAG = 'toolasha_perf_record';
     const KEEP_CHAT_FLAG = 'toolasha_perf_keepchat';
+    const DOM_FLAG = 'toolasha_perf_dom';
     const SLOW_FRAME_MS = 50;
     const TOP_LEVEL = ['wsmsg:', 'timer:', 'interval:', 'raf:', 'mo:', 'event:'];
     // How long start-up may take to go quiet before a replay carries on regardless.
@@ -310,8 +315,27 @@
 
     const SELF = ownSource();
 
+    // Shared helpers that register a callback on a feature's behalf: the row is named after the feature that called them
+    const REGISTRATION_HELPERS = new Set(['createMutationWatcher']);
+
     /**
-     * Name a registration by the code that made it: "Class.method:line" of the first frame outside this file's helpers.
+     * Function name of one stack frame, or '' when it has none
+     * @param {string} frame
+     * @returns {string}
+     */
+    function frameName(frame) {
+        const chrome = frame.match(/^\s*at\s+(?:async\s+)?(?:new\s+)?([^\s(]+)\s+\(/);
+        const firefox = frame.match(/^([^@]*)@/);
+        const name = chrome ? chrome[1] : firefox ? firefox[1] : '';
+        return name
+            .replace(/^Object\./, '')
+            .replace(/\/<$/, '')
+            .replace(/</g, '');
+    }
+
+    /**
+     * Name a registration by the code that made it: "Class.method:line" of the first frame outside this file's helpers
+     * and the shared registration helpers.
      * @param {number} skip - Frames of our own to skip
      * @returns {{ mine: boolean, label: string }}
      */
@@ -319,20 +343,10 @@
         const lines = String(new Error().stack || '').split('\n');
         // Chrome's first line is the message; Firefox has none. Drop it when it holds no location.
         const frames = lines.filter((line) => /:\d+(?::\d+)?\)?\s*$/.test(line)).slice(skip);
-        const frame = frames[0] || '';
+        const frame = frames.find((line) => !REGISTRATION_HELPERS.has(frameName(line))) || frames[0] || '';
         const mine = !SELF || frames.some((line) => line.includes(SELF));
         const location = frame.match(/:(\d+)(?::\d+)?\)?\s*$/);
-        let name = '';
-        const chrome = frame.match(/^\s*at\s+(?:async\s+)?(?:new\s+)?([^\s(]+)\s+\(/);
-        const firefox = frame.match(/^([^@]*)@/);
-        if (chrome) name = chrome[1];
-        else if (firefox) name = firefox[1];
-        name =
-            name
-                .replace(/^Object\./, '')
-                .replace(/\/<$/, '')
-                .replace(/</g, '') || '(anonymous)';
-        return { mine, label: `${name}:${location ? location[1] : '?'}` };
+        return { mine, label: `${frameName(frame) || '(anonymous)'}:${location ? location[1] : '?'}` };
     }
 
     class PerfProbe {
@@ -363,6 +377,7 @@
             this.startedAt = Date.now();
             this.startedClock = performance.now();
             performanceMonitor.totalsEnabled = true;
+            performanceMonitor.handlerTotalsEnabled = flag(DOM_FLAG);
             performanceMonitor.resetTotals();
             if (flag(RECORD_FLAG)) {
                 this.recording = true;
@@ -377,9 +392,13 @@
 
         // ---- switches -------------------------------------------------------------------------------------------
 
-        /** Switch the probe on from the next page load. */
-        enable() {
+        /**
+         * Switch the probe on from the next page load.
+         * @param {{ dom?: boolean }} [options] - dom: also time every DOM observer handler (adds measurement overhead)
+         */
+        enable(options = {}) {
             setFlag(FLAG, true);
+            setFlag(DOM_FLAG, !!options.dom);
             root.location?.reload();
         }
 
@@ -387,6 +406,7 @@
         disable() {
             setFlag(FLAG, false);
             setFlag(RECORD_FLAG, false);
+            setFlag(DOM_FLAG, false);
             root.location?.reload();
         }
 
@@ -600,6 +620,7 @@
                 toolasha: root.Toolasha?.version || null,
                 userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : null,
                 on: this.on,
+                domDetail: performanceMonitor.handlerTotalsEnabled,
                 startedAt: this.startedAt ? new Date(this.startedAt).toISOString() : null,
                 wallMs,
                 scriptMs,
@@ -18257,7 +18278,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
         /** @private */
         invokeHandler(handler, node, mutation, classSnapshot) {
-            const start = performanceMonitor.enabled || performanceMonitor.totalsEnabled ? performance.now() : null;
+            const start = performanceMonitor.enabled || performanceMonitor.handlerTotalsEnabled ? performance.now() : null;
             if (handler.classNames) {
                 this.matchClasses(handler, node, classSnapshot);
             } else {

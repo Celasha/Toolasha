@@ -1,7 +1,7 @@
 /**
  * Toolasha UI Library
  * UI enhancements, tasks, skills, and misc features
- * Version: 3.39.4
+ * Version: 3.39.5
  * License: CC-BY-NC-SA-4.0
  */
 
