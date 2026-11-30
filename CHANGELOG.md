@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.39.6](https://github.com/Celasha/Toolasha/compare/v3.39.5...v3.39.6) (2026-11-30)
+
+### Performance Improvements
+
+- stop the listing navigators searching the page on every DOM change ([b589697](https://github.com/Celasha/Toolasha/commit/b58969783da759c95b1f772e9a98f58b37421246))
+- stop the skilling simulator tab watcher searching the page on every DOM change ([84c5297](https://github.com/Celasha/Toolasha/commit/84c52972ce1afcdb280d4790cd241544ddaea125))
+- wake the alchemy tab watchers only when a tab list is added ([77285bd](https://github.com/Celasha/Toolasha/commit/77285bd9008cc3fbb1156091b58eb6ae983b6fcb))
+
 ## [3.39.5](https://github.com/Celasha/Toolasha/compare/v3.39.4...v3.39.5) (2026-11-30)
 
 ### Miscellaneous Chores
