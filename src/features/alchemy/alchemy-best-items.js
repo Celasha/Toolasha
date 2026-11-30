@@ -7,6 +7,7 @@
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import { t } from '../../core/i18n.js';
+import domObserver from '../../core/dom-observer.js';
 import alchemyProfitCalculator from '../market/alchemy-profit-calculator.js';
 import { calculateExperienceMultiplier } from '../../utils/experience-parser.js';
 import { formatKMB, formatWithSeparator, formatPercentage } from '../../utils/formatters.js';
@@ -17,7 +18,6 @@ import { isUntradableCape } from '../../utils/untradable-cape.js';
 import { getUntradableCapeValue } from '../enhancement/untradable-cape-value.js';
 import assetManifest from '../../utils/asset-manifest.js';
 import { resolveActionContext } from '../../utils/action-context.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { navigateToMarketplace } from '../../utils/marketplace-tabs.js';
 
 /**
@@ -226,15 +226,16 @@ export class AlchemyBestItems {
 
         // Watch for DOM changes that recreate the tablist
         if (!this.tabWatcher) {
-            this.tabWatcher = createMutationWatcher(
-                document.body,
+            // Only a change that adds a tab list can bring the tab back
+            this.tabWatcher = domObserver.register(
+                'AlchemyBestItems',
                 () => {
                     if (this.alchemyTab && !document.body.contains(this.alchemyTab)) {
                         this.alchemyTab = null;
                     }
                     ensureTabExists();
                 },
-                { childList: true, subtree: true }
+                { filter: (node) => domObserver.touchesSelector(node, '[role="tablist"]') }
             );
         }
 

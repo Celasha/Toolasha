@@ -87,10 +87,6 @@ vi.mock('./transmute-history-tracker.js', () => ({ transmuteHistoryTracker: mock
 vi.mock('./coinify-history-tracker.js', () => ({ coinifyHistoryTracker: mockCoinifyTracker }));
 vi.mock('./decompose-history-tracker.js', () => ({ decomposeHistoryTracker: mockDecomposeTracker }));
 
-vi.mock('../../utils/dom-observer-helpers.js', () => ({
-    createMutationWatcher: vi.fn(() => vi.fn()),
-}));
-
 vi.mock('../../utils/timer-registry.js', () => ({
     createTimerRegistry: vi.fn(() => ({
         registerTimeout: vi.fn(),
@@ -100,6 +96,7 @@ vi.mock('../../utils/timer-registry.js', () => ({
 }));
 
 import { AlchemyHistoryViewer } from './alchemy-history-viewer.js';
+import domObserver from '../../core/dom-observer.js';
 
 /**
  * Build a minimal fake native alchemy tab bar with the given English tab-text labels, matching
@@ -462,5 +459,29 @@ describe('CSV export per type', () => {
 
         expect(clickSpy).toHaveBeenCalledTimes(1);
         document.createElement.mockRestore();
+    });
+});
+
+describe('tab watcher', () => {
+    test('registers with the shared observer and only wakes for a tab list', () => {
+        const register = vi.spyOn(domObserver, 'register');
+        const unregister = vi.fn();
+        register.mockReturnValue(unregister);
+        const feature = new AlchemyHistoryViewer();
+
+        feature.addAlchemyTab();
+        feature.addAlchemyTab();
+
+        expect(register).toHaveBeenCalledTimes(1);
+        expect(register.mock.calls[0][0]).toBe('AlchemyHistoryViewer');
+        const { filter } = register.mock.calls[0][2];
+        const withTabs = document.createElement('div');
+        withTabs.innerHTML = '<div role="tablist"></div>';
+        const unrelated = document.createElement('div');
+        unrelated.innerHTML = '<span class="Item_item__a">x</span>';
+        expect(filter(withTabs)).toBe(true);
+        expect(filter(unrelated)).toBe(false);
+
+        register.mockRestore();
     });
 });

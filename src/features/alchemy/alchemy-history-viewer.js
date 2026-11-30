@@ -8,12 +8,12 @@
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import { t } from '../../core/i18n.js';
+import domObserver from '../../core/dom-observer.js';
 import { transmuteHistoryTracker } from './transmute-history-tracker.js';
 import { coinifyHistoryTracker } from './coinify-history-tracker.js';
 import { decomposeHistoryTracker } from './decompose-history-tracker.js';
 import { formatKMB, formatDateTime } from '../../utils/formatters.js';
 import { getItemName as getLocalizedItemName, getActionName } from '../../utils/game-i18n.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 
 const CATALYST_OF_COINIFICATION_HRID = '/items/catalyst_of_coinification';
@@ -275,8 +275,9 @@ class AlchemyHistoryViewer {
 
         // Watch for DOM changes that recreate the tablist
         if (!this.tabWatcher) {
-            this.tabWatcher = createMutationWatcher(
-                document.body,
+            // Only a change that adds a tab list can bring the tab back
+            this.tabWatcher = domObserver.register(
+                'AlchemyHistoryViewer',
                 () => {
                     // If our tab was removed from DOM, clear reference
                     if (this.alchemyTab && !document.body.contains(this.alchemyTab)) {
@@ -284,7 +285,7 @@ class AlchemyHistoryViewer {
                     }
                     ensureTabExists();
                 },
-                { childList: true, subtree: true }
+                { filter: (node) => domObserver.touchesSelector(node, '[role="tablist"]') }
             );
         }
 

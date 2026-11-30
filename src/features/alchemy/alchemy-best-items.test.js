@@ -81,15 +81,12 @@ vi.mock('../../utils/asset-manifest.js', () => ({
     default: { getSpriteUrl: vi.fn(async () => 'sprite-url') },
 }));
 
-vi.mock('../../utils/dom-observer-helpers.js', () => ({
-    createMutationWatcher: vi.fn(() => vi.fn()),
-}));
-
 vi.mock('../../utils/marketplace-tabs.js', () => ({
     navigateToMarketplace: vi.fn(),
 }));
 
 import { AlchemyBestItems } from './alchemy-best-items.js';
+import domObserver from '../../core/dom-observer.js';
 
 function buildItem(hrid, { itemLevel, name = hrid }) {
     mocks.itemDetailMap[hrid] = {
@@ -242,5 +239,29 @@ describe('AlchemyBestItems ranking context', () => {
         new AlchemyBestItems().calculateRankings('coinify');
 
         expect(calculator.calculateCoinifyProfit).toHaveBeenCalledWith('/items/a', 0, false, null, savedContext);
+    });
+});
+
+describe('tab watcher', () => {
+    test('registers with the shared observer and only wakes for a tab list', () => {
+        const register = vi.spyOn(domObserver, 'register');
+        const unregister = vi.fn();
+        register.mockReturnValue(unregister);
+        const feature = new AlchemyBestItems();
+
+        feature.addAlchemyTab();
+        feature.addAlchemyTab();
+
+        expect(register).toHaveBeenCalledTimes(1);
+        expect(register.mock.calls[0][0]).toBe('AlchemyBestItems');
+        const { filter } = register.mock.calls[0][2];
+        const withTabs = document.createElement('div');
+        withTabs.innerHTML = '<div role="tablist"></div>';
+        const unrelated = document.createElement('div');
+        unrelated.innerHTML = '<span class="Item_item__a">x</span>';
+        expect(filter(withTabs)).toBe(true);
+        expect(filter(unrelated)).toBe(false);
+
+        register.mockRestore();
     });
 });
