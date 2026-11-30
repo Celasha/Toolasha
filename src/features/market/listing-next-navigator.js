@@ -80,7 +80,8 @@ class ListingNextNavigator {
 
     _update() {
         const progress = listingRefreshNavigator.getSessionProgress();
-        const container = document.querySelector(CONTAINER_SEL);
+        // Runs on every DOM change, so leave before searching the page when there is no session
+        const container = progress ? document.querySelector(CONTAINER_SEL) : null;
 
         if (!progress || !container) {
             this._restore();

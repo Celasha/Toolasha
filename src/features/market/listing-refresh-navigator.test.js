@@ -12,6 +12,7 @@ vi.mock('../../utils/marketplace-tabs.js', () => ({
 
 const { default: listingRefreshNavigator } = await import('./listing-refresh-navigator.js');
 const { navigateToMarketplace } = await import('../../utils/marketplace-tabs.js');
+const { default: domObserver } = await import('../../core/dom-observer.js');
 
 const COUNT_CONTAINER_HTML =
     '<div class="MarketplacePanel_listingCount_abc"><button type="button">Upgrade Capacity</button></div>';
@@ -143,5 +144,37 @@ describe('listingRefreshNavigator lifecycle', () => {
         listingRefreshNavigator.cleanup();
 
         expect(listingRefreshNavigator.getSessionProgress()).toBeNull();
+    });
+});
+
+describe('listingRefreshNavigator shared-observer watcher', () => {
+    afterEach(() => {
+        domObserver.stop();
+    });
+
+    test('registers with the shared observer and only wakes for the listing count area', () => {
+        const register = vi.spyOn(domObserver, 'register');
+
+        listingRefreshNavigator.initialize();
+
+        expect(register).toHaveBeenCalledTimes(1);
+        const { filter } = register.mock.calls[0][2];
+        const countArea = document.createElement('div');
+        countArea.innerHTML = COUNT_CONTAINER_HTML;
+        const unrelated = document.createElement('div');
+        unrelated.innerHTML = '<span class="Item_item__a">x</span>';
+        expect(filter(countArea)).toBe(true);
+        expect(filter(unrelated)).toBe(false);
+    });
+
+    test('puts the button back when the game re-renders the listing count area', async () => {
+        domObserver.start();
+        listingRefreshNavigator.initialize();
+        expect(document.querySelectorAll('.MarketplacePanel_listingCount_abc button')).toHaveLength(2);
+
+        document.body.innerHTML = COUNT_CONTAINER_HTML;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(document.querySelectorAll('.MarketplacePanel_listingCount_abc button')).toHaveLength(2);
     });
 });

@@ -218,3 +218,14 @@ describe('listingNextNavigator lifecycle', () => {
         listingNextNavigator.cleanup();
     });
 });
+
+describe('listingNextNavigator._update() — page search', () => {
+    test('does not search the page for the button container while no session is active', () => {
+        listingRefreshNavigator.getSessionProgress.mockReturnValue(null);
+        const search = vi.spyOn(document, 'querySelector');
+
+        listingNextNavigator._update();
+
+        expect(search).not.toHaveBeenCalled();
+    });
+});

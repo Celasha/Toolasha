@@ -11,8 +11,8 @@
 
 import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
+import domObserver from '../../core/dom-observer.js';
 import { navigateToMarketplace } from '../../utils/marketplace-tabs.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { translateGameName } from '../../utils/game-i18n.js';
 
 const LISTING_COUNT_SEL = '[class*="MarketplacePanel_listingCount"]';
@@ -78,9 +78,9 @@ class ListingRefreshNavigator {
         };
 
         if (!this.watcher) {
-            this.watcher = createMutationWatcher(document.body, ensureButton, {
-                childList: true,
-                subtree: true,
+            // Only a change that adds the listing count area can bring the button back
+            this.watcher = domObserver.register('ListingRefreshNavigator', ensureButton, {
+                filter: (node) => domObserver.touchesSelector(node, LISTING_COUNT_SEL),
             });
         }
 
