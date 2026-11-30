@@ -17,6 +17,7 @@ In the game tab's console:
 
 ```js
 Toolasha.Core.perfProbe.enable(); // sets a flag and reloads; the probe must be in place before anything registers
+Toolasha.Core.perfProbe.enable({ dom: true }); // the same, plus a row per DOM observer handler (see below)
 ```
 
 Play for a while, then:
@@ -35,8 +36,12 @@ Row names:
 | `wsmsg:<type>`                                    | One game message, whole: parsing plus every handler                                                          |
 | `ws:<type>:<handler>`                             | One handler of that message. Inside `wsmsg`, not added again                                                 |
 | `timer:` `interval:` `raf:` `mo:` `event:<type>:` | A callback Toolasha registered, named by the function and line that registered it                            |
-| `dom:<handler>`                                   | A DOM observer handler. Inside the `mo:` or `timer:` row that ran it                                         |
+| `dom:<handler>`                                   | A DOM observer handler, only with `enable({ dom: true })`. Inside the `mo:` or `timer:` row that ran it      |
 | `init:<feature>`                                  | A feature's `initialize()`, start to finish. Elapsed time including waiting, so it is listed but never added |
+
+The shared DOM observer calls every handler for every node the game adds, which is tens of millions of calls in a
+combat session. Timing each one costs enough to show up in the `mo:` row, so the `dom:` rows are off by default. Take
+one capture without them for the honest total, and one with them to see which handler is responsible.
 
 `scriptMs` is the sum of the top-level rows only, so nothing is counted twice. The report also counts slow frames
 (over 50 ms) and long tasks for the whole page, which is what a player feels. Keep the tab visible while measuring:

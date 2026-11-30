@@ -12,7 +12,8 @@
  *     wsmsg:<type>            a game message, whole: JSON.parse plus every handler
  *     ws:<type>:<handler>     one handler of that message (nested inside wsmsg)
  *     timer: / interval: / raf: / mo: / event:<type>:   callbacks Toolasha registered, named by where they were registered
- *     dom:<handler>           a DOM observer handler (nested inside the mo: or timer: row that ran it)
+ *     dom:<handler>           a DOM observer handler (nested inside the mo: or timer: row that ran it); only with
+ *                             enable({ dom: true }), because timing every handler on every added node is itself costly
  *     init:<feature>          a feature's initialize(), start to finish: ELAPSED time, waiting included, so it is
  *                             listed but never added into the script time
  *
@@ -35,6 +36,7 @@ import performanceMonitor from './performance-monitor.js';
 const FLAG = 'toolasha_perf';
 const RECORD_FLAG = 'toolasha_perf_record';
 const KEEP_CHAT_FLAG = 'toolasha_perf_keepchat';
+const DOM_FLAG = 'toolasha_perf_dom';
 const SLOW_FRAME_MS = 50;
 const TOP_LEVEL = ['wsmsg:', 'timer:', 'interval:', 'raf:', 'mo:', 'event:'];
 // How long start-up may take to go quiet before a replay carries on regardless.
@@ -138,6 +140,7 @@ class PerfProbe {
         this.startedAt = Date.now();
         this.startedClock = performance.now();
         performanceMonitor.totalsEnabled = true;
+        performanceMonitor.handlerTotalsEnabled = flag(DOM_FLAG);
         performanceMonitor.resetTotals();
         if (flag(RECORD_FLAG)) {
             this.recording = true;
@@ -152,9 +155,13 @@ class PerfProbe {
 
     // ---- switches -------------------------------------------------------------------------------------------
 
-    /** Switch the probe on from the next page load. */
-    enable() {
+    /**
+     * Switch the probe on from the next page load.
+     * @param {{ dom?: boolean }} [options] - dom: also time every DOM observer handler (adds measurement overhead)
+     */
+    enable(options = {}) {
         setFlag(FLAG, true);
+        setFlag(DOM_FLAG, !!options.dom);
         root.location?.reload();
     }
 
@@ -162,6 +169,7 @@ class PerfProbe {
     disable() {
         setFlag(FLAG, false);
         setFlag(RECORD_FLAG, false);
+        setFlag(DOM_FLAG, false);
         root.location?.reload();
     }
 
@@ -375,6 +383,7 @@ class PerfProbe {
             toolasha: root.Toolasha?.version || null,
             userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : null,
             on: this.on,
+            domDetail: performanceMonitor.handlerTotalsEnabled,
             startedAt: this.startedAt ? new Date(this.startedAt).toISOString() : null,
             wallMs,
             scriptMs,

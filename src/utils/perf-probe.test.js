@@ -173,6 +173,16 @@ describe('perfProbe', () => {
             expect(perfProbe.labelOf(anonymous)).toMatch(/:\d+$/);
         });
 
+        it('times DOM observer handlers only when asked to', async () => {
+            const off = await loadProbe({ toolasha_perf: '1' });
+            expect(off.performanceMonitor.handlerTotalsEnabled).toBe(false);
+            expect(off.perfProbe.report().domDetail).toBe(false);
+
+            const on = await loadProbe({ toolasha_perf: '1', toolasha_perf_dom: '1' });
+            expect(on.performanceMonitor.handlerTotalsEnabled).toBe(true);
+            expect(on.perfProbe.report().domDetail).toBe(true);
+        });
+
         it('adds measurements to the running totals', async () => {
             const { perfProbe, performanceMonitor } = await loadProbe({ toolasha_perf: '1' });
 

@@ -16,6 +16,9 @@ class PerformanceMonitor {
         // window they are never trimmed and keep counting while the tab is hidden, so two builds can be compared
         // over a whole session or a replayed test set (see utils/perf-probe.js).
         this.totalsEnabled = false;
+        // Per-handler rows for the shared DOM observer. Off unless asked for: it times every handler on every added
+        // node (tens of millions of calls in a combat session), and the timing itself would show up in the totals.
+        this.handlerTotalsEnabled = false;
         this.totals = new Map();
         this.totalsSince = Date.now();
         this._onVisibilityChange = () => {
