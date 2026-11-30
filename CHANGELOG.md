@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.39.5](https://github.com/Celasha/Toolasha/compare/v3.39.4...v3.39.5) (2026-11-30)
+
+### Miscellaneous Chores
+
+- make per-handler DOM timing in the efficiency probe opt-in ([4a47041](https://github.com/Celasha/Toolasha/commit/4a47041226cfbf258d5cadddd8065aff9aa8b0b2))
+- name watcher-helper observers after the feature that registered them ([b7bf85b](https://github.com/Celasha/Toolasha/commit/b7bf85ba73191b8a65cb01bb2c2c46406fbac407))
+
 ## [3.39.4](https://github.com/Celasha/Toolasha/compare/v3.39.3...v3.39.4) (2026-11-29)
 
 ### Miscellaneous Chores
