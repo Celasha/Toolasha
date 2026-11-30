@@ -2,7 +2,7 @@
  * Toolasha UI Library 2
  * Dictionary, house, guild, leaderboard, notifications, alchemy history, risk of ruin,
  * enhancement, queue/character activity, and misc UI features
- * Version: 3.39.5
+ * Version: 3.39.6
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -13786,8 +13786,9 @@
 
             // Watch for DOM changes that recreate the tablist
             if (!this.tabWatcher) {
-                this.tabWatcher = domObserverHelpers_js.createMutationWatcher(
-                    document.body,
+                // Only a change that adds a tab list can bring the tab back
+                this.tabWatcher = domObserver.register(
+                    'AlchemyHistoryViewer',
                     () => {
                         // If our tab was removed from DOM, clear reference
                         if (this.alchemyTab && !document.body.contains(this.alchemyTab)) {
@@ -13795,7 +13796,7 @@
                         }
                         ensureTabExists();
                     },
-                    { childList: true, subtree: true }
+                    { filter: (node) => domObserver.touchesSelector(node, '[role="tablist"]') }
                 );
             }
 

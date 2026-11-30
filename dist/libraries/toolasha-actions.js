@@ -1,7 +1,7 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.39.5
+ * Version: 3.39.6
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -30796,15 +30796,16 @@
 
             // Watch for DOM changes that recreate the tablist
             if (!this.tabWatcher) {
-                this.tabWatcher = domObserverHelpers_js.createMutationWatcher(
-                    document.body,
+                // Only a change that adds a tab list can bring the tab back
+                this.tabWatcher = domObserver.register(
+                    'AlchemyBestItems',
                     () => {
                         if (this.alchemyTab && !document.body.contains(this.alchemyTab)) {
                             this.alchemyTab = null;
                         }
                         ensureTabExists();
                     },
-                    { childList: true, subtree: true }
+                    { filter: (node) => domObserver.touchesSelector(node, '[role="tablist"]') }
                 );
             }
 
@@ -32676,6 +32677,8 @@
 
 
     const TAB_CLASS = 'toolasha-skilling-opt-tab';
+    // What the tab injection needs: the Loadouts panel or a tab list (the fallback finds the tab by its label)
+    const TAB_BAR_SELECTOR = '[role="tablist"], [class*="LoadoutsPanel_loadoutsPanel"]';
     const PANEL_CLASS = 'toolasha-skilling-opt-panel';
     const INNER_CONTENT_CLASS = 'toolasha-skilling-opt-inner';
 
@@ -32751,9 +32754,11 @@
 
         initialize() {
             this.currentLevel = getPlayerSkillLevel(this.currentSkill);
-            this.watcher = domObserverHelpers_js.createMutationWatcher(document.body, () => this._tryInjectTabButton(), {
-                childList: true,
-                subtree: true,
+            // Only changes that add a tab list or the Loadouts panel can bring the tab bar back; a document-wide
+            // watcher would search the whole page on every DOM change in the game.
+            this.watcher = domObserver.register('SkillingSimulatorUI', () => this._tryInjectTabButton(), {
+                debounce: true,
+                filter: (node) => domObserver.touchesSelector(node, TAB_BAR_SELECTOR),
             });
             this._tryInjectTabButton();
         }

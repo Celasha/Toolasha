@@ -1,7 +1,7 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.39.5
+ * Version: 3.39.6
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -21098,9 +21098,9 @@ self.onmessage = function (e) {
             };
 
             if (!this.watcher) {
-                this.watcher = domObserverHelpers_js.createMutationWatcher(document.body, ensureButton, {
-                    childList: true,
-                    subtree: true,
+                // Only a change that adds the listing count area can bring the button back
+                this.watcher = domObserver.register('ListingRefreshNavigator', ensureButton, {
+                    filter: (node) => domObserver.touchesSelector(node, LISTING_COUNT_SEL),
                 });
             }
 
@@ -21259,7 +21259,8 @@ self.onmessage = function (e) {
 
         _update() {
             const progress = listingRefreshNavigator.getSessionProgress();
-            const container = document.querySelector(CONTAINER_SEL);
+            // Runs on every DOM change, so leave before searching the page when there is no session
+            const container = progress ? document.querySelector(CONTAINER_SEL) : null;
 
             if (!progress || !container) {
                 this._restore();
