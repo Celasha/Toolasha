@@ -106,6 +106,12 @@ const PANEL_CSS = `
     display: none !important;
 }
 
+/* The sort bar's own Collapse all folds those hidden category headings, so it has nothing to do here
+   and would sit beside our Collapse All. The bar sits just before the inventory items. */
+.mwi-inventory-sort-controls:has(+ .toolasha-ct-active) .mwi-inventory-collapse-all {
+    display: none;
+}
+
 /* When active, hide ALL tiles by default — _applyLayout selectively shows them.
    This prevents flash of unstyled tiles when React re-renders new elements. */
 .toolasha-ct-active [class*="Item_itemContainer"] {
