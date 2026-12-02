@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.39.7](https://github.com/Celasha/Toolasha/compare/v3.39.6...v3.39.7) (2026-12-01)
+
+### Bug Fixes
+
+- hide the sort bar's Collapse all while custom inventory tabs are active ([c0c7480](https://github.com/Celasha/Toolasha/commit/c0c748056bb85a86a76f879b2783d5ce5d2cde16))
+
 ## [3.39.6](https://github.com/Celasha/Toolasha/compare/v3.39.5...v3.39.6) (2026-11-30)
 
 ### Performance Improvements
