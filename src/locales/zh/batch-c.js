@@ -16,6 +16,11 @@ export default {
         expectedLabel: '预期',
         partialLabel: '[部分]',
         partialTooltip: '一次或多次开启/导入无法完全计价',
+        characterSummaryTitle: '全部容器',
+        characterSigmaLine: (p) => `${p.sigma}σ（正常波动范围 ± ${p.range}）`,
+        characterSigmaTooltip:
+            '实际价值与预期价值的差距，以正常波动的标准差为单位。约为 0 表示运气一般，+1 表示好于多数情况，-1 表示差于多数情况。这是估算值：使用当前价格，并假设每次开启相互独立。',
+        characterExcludedNote: (p) => `有 ${p.count} 个容器因无法计算幸运值（缺少价格或掉落数据）而未计入。`,
         luckLabel: '幸运值 ⓘ',
         luckTooltip: '幸运值 = 实际战利品价值 − 预期战利品价值，不含容器/钥匙成本，也不是开箱利润。',
         importedDataNote:

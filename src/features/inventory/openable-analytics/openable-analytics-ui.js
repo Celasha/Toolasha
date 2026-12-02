@@ -16,6 +16,7 @@ import openableAnalyticsDataCollector from './openable-analytics-data-collector.
 import openableAnalyticsModalInjector, { formatLuckPercent, luckColor } from './openable-analytics-modal-injector.js';
 import { detectImportSource, parseEdibleExport, parseCombatSuiteExport } from './openable-analytics-import-parsers.js';
 import { calculateOpeningCost, calculateEntryKeyCost } from './openable-analytics-cost.js';
+import { calculateCharacterLuck } from './openable-analytics-character.js';
 
 const INVENTORY_FILTER_CONTAINER_CLASS = 'Inventory_itemFilterContainer';
 const INVENTORY_BUTTON_CLASS = 'toolasha-openable-analytics-inventory-button';
@@ -321,6 +322,8 @@ class OpenableAnalyticsUI {
         if (containers.length === 0) {
             this.popupBody.appendChild(this.buildEmptyState());
         } else {
+            const characterSummary = this.buildCharacterSummary(containers);
+            if (characterSummary) this.popupBody.appendChild(characterSummary);
             this.popupBody.appendChild(this.buildAccordion(containers));
         }
 
@@ -371,6 +374,78 @@ class OpenableAnalyticsUI {
             this.popupBody.querySelector('.toolasha-openable-analytics-manage-data')?.scrollIntoView();
         };
         wrapper.appendChild(importLink);
+        return wrapper;
+    }
+
+    /**
+     * Character-wide Actual / Expected / Luck across every container in the current scope. A single
+     * container would only repeat its own row, so the summary needs at least two.
+     * @param {Array<string>} containers
+     * @returns {HTMLElement|null}
+     */
+    buildCharacterSummary(containers) {
+        if (containers.length < 2) return null;
+
+        const character = calculateCharacterLuck(
+            containers.map((containerHrid) => ({ containerHrid, aggregate: this.getAggregate(containerHrid) }))
+        );
+        if (character.includedCount === 0) return null;
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'toolasha-openable-analytics-character';
+        wrapper.style.cssText = 'border:1px solid #3a3a3a; border-radius:6px; padding:8px 10px; margin-bottom:14px;';
+
+        const column = (label, valueText, color) => {
+            const col = document.createElement('div');
+            col.style.textAlign = 'right';
+            const header = document.createElement('div');
+            header.style.cssText = 'opacity:0.7; font-size:11px;';
+            header.textContent = label;
+            const value = document.createElement('div');
+            value.textContent = valueText;
+            if (color) value.style.color = color;
+            col.appendChild(header);
+            col.appendChild(value);
+            return col;
+        };
+
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex; align-items:center; gap:12px; font-size:13px;';
+
+        const title = document.createElement('div');
+        title.style.cssText = 'flex:1; min-width:0; font-weight:600;';
+        title.textContent = `${t('openableAnalytics.characterSummaryTitle')} ×${formatLargeNumber(character.openings)}`;
+        row.appendChild(title);
+        row.appendChild(column(t('openableAnalytics.actualLabel'), formatLargeNumber(character.actualTotal)));
+        row.appendChild(column(t('openableAnalytics.expectedLabel'), formatLargeNumber(character.expectedTotal)));
+
+        const luckText =
+            formatSignedLargeNumber(character.luckValue) +
+            (character.luckPercent !== null ? formatLuckPercent(character.luckPercent) : '');
+        const luckCol = column(t('openableAnalytics.luckLabel'), luckText, luckColor(character.luckValue));
+        luckCol.firstChild.title = t('openableAnalytics.luckTooltip');
+        row.appendChild(luckCol);
+        wrapper.appendChild(row);
+
+        if (character.sigma !== null) {
+            const sigmaSign = character.sigma > 0 ? '+' : '';
+            const sigma = document.createElement('div');
+            sigma.style.cssText = 'font-size:11px; opacity:0.8; margin-top:4px; text-align:right;';
+            sigma.title = t('openableAnalytics.characterSigmaTooltip');
+            sigma.textContent = t('openableAnalytics.characterSigmaLine', {
+                sigma: `${sigmaSign}${character.sigma.toFixed(2)}`,
+                range: formatLargeNumber(character.stdDev),
+            });
+            wrapper.appendChild(sigma);
+        }
+
+        if (character.excludedCount > 0) {
+            const note = document.createElement('div');
+            note.style.cssText = 'font-size:11px; opacity:0.7; margin-top:4px; text-align:right;';
+            note.textContent = t('openableAnalytics.characterExcludedNote', { count: character.excludedCount });
+            wrapper.appendChild(note);
+        }
+
         return wrapper;
     }
 

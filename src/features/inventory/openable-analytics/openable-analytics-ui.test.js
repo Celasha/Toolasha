@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
     resetAllResult: true,
     openingCost: { cost: 0, complete: true },
     entryKeyCost: null,
+    characterLuck: null,
 }));
 
 vi.mock('../../../core/config.js', () => ({
@@ -81,6 +82,10 @@ vi.mock('./openable-analytics-import-parsers.js', () => ({
 vi.mock('./openable-analytics-cost.js', () => ({
     calculateOpeningCost: vi.fn(() => mocks.openingCost),
     calculateEntryKeyCost: vi.fn(() => mocks.entryKeyCost),
+}));
+
+vi.mock('./openable-analytics-character.js', () => ({
+    calculateCharacterLuck: vi.fn(() => mocks.characterLuck),
 }));
 
 vi.mock('./openable-analytics-data-collector.js', () => ({
@@ -168,6 +173,17 @@ beforeEach(() => {
     mocks.resetAllResult = true;
     mocks.openingCost = { cost: 0, complete: true };
     mocks.entryKeyCost = null;
+    mocks.characterLuck = {
+        includedCount: 2,
+        excludedCount: 0,
+        openings: 16,
+        actualTotal: 2000,
+        expectedTotal: 1500,
+        luckValue: 500,
+        luckPercent: 33.3,
+        stdDev: 250,
+        sigma: 2,
+    };
     vi.clearAllMocks();
     document.body.innerHTML = '';
     // Original Storage getter (localStorage) is jsdom-provided; clear between tests.
@@ -427,6 +443,52 @@ describe('Session vs Lifetime scope (section 9)', () => {
         openableAnalyticsUI.setScope('session');
 
         expect(accordionRow('/items/chest').open).toBe(true);
+    });
+});
+
+describe('character-wide Luck summary', () => {
+    function summary() {
+        return popup().querySelector('.toolasha-openable-analytics-character');
+    }
+
+    beforeEach(() => {
+        mocks.knownContainers = ['/items/chest', '/items/crate'];
+    });
+
+    test('shows the total, the Luck and the sigma line across containers', () => {
+        openableAnalyticsUI.showPopup();
+
+        expect(summary().textContent).toContain('All containers');
+        expect(summary().textContent).toContain('+500');
+        expect(summary().textContent).toContain('+2.00σ');
+    });
+
+    test('is not shown for a single container, which would only repeat its own row', () => {
+        mocks.knownContainers = ['/items/chest'];
+        openableAnalyticsUI.showPopup();
+
+        expect(summary()).toBeNull();
+    });
+
+    test('is not shown when no container has a trustworthy Luck', () => {
+        mocks.characterLuck = { ...mocks.characterLuck, includedCount: 0, luckValue: null };
+        openableAnalyticsUI.showPopup();
+
+        expect(summary()).toBeNull();
+    });
+
+    test('says how many containers were left out', () => {
+        mocks.characterLuck = { ...mocks.characterLuck, excludedCount: 1 };
+        openableAnalyticsUI.showPopup();
+
+        expect(summary().textContent).toContain('1 container(s) left out');
+    });
+
+    test('leaves the sigma line out when the spread cannot be modelled', () => {
+        mocks.characterLuck = { ...mocks.characterLuck, stdDev: null, sigma: null };
+        openableAnalyticsUI.showPopup();
+
+        expect(summary().textContent).not.toContain('σ');
     });
 });
 

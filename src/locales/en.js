@@ -173,6 +173,12 @@ export default {
         expectedLabel: 'Expected',
         partialLabel: '[Partial]',
         partialTooltip: 'One or more openings/imports could not be fully priced',
+        characterSummaryTitle: 'All containers',
+        characterSigmaLine: (p) => `${p.sigma}σ (typical range ± ${p.range})`,
+        characterSigmaTooltip:
+            'How far Actual is from Expected, measured in standard deviations of normal variance. About 0 is average luck, +1 is better than most, -1 is worse than most. An estimate: it uses current prices and assumes independent openings.',
+        characterExcludedNote: (p) =>
+            `${p.count} container(s) left out because their Luck can't be calculated (missing prices or loot data).`,
         luckLabel: 'Luck ⓘ',
         luckTooltip:
             'Luck is Actual loot value minus Expected loot value. It does not include the container/key cost and is not opening profit.',
