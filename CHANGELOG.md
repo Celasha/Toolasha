@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.40.0](https://github.com/Celasha/Toolasha/compare/v3.39.7...v3.40.0) (2026-12-02)
+
+### Features
+
+- show character-wide Luck and how many sigma it is across all openable containers ([d6c7165](https://github.com/Celasha/Toolasha/commit/d6c7165817ca23ed23f6da173cef74db7c72d17d))
+
 ## [3.39.7](https://github.com/Celasha/Toolasha/compare/v3.39.6...v3.39.7) (2026-12-01)
 
 ### Bug Fixes
