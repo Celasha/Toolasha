@@ -1,7 +1,7 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.39.6
+ * Version: 3.39.7
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -33288,6 +33288,12 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
 .toolasha-ct-active [class*="Inventory_label"],
 .toolasha-ct-active [class*="Inventory_categoryButton"] {
     display: none !important;
+}
+
+/* The sort bar's own Collapse all folds those hidden category headings, so it has nothing to do here
+   and would sit beside our Collapse All. The bar sits just before the inventory items. */
+.mwi-inventory-sort-controls:has(+ .toolasha-ct-active) .mwi-inventory-collapse-all {
+    display: none;
 }
 
 /* When active, hide ALL tiles by default — _applyLayout selectively shows them.
