@@ -1,7 +1,7 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.39.7
+ * Version: 3.40.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -38699,6 +38699,170 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
     }
 
     /**
+     * Openable Analytics Variance
+     * Derives the standard deviation of total income from N openings of a container, purely from
+     * its drop table (`openableLootDropMap`) - no historical sampling required. Reuses the same
+     * per-item sell-side pricing/tax convention as the Expected Value calculator so this stays
+     * consistent with the E[income] figure it's paired with.
+     */
+
+
+    /**
+     * Variance of one drop table row's value contribution to a single container opening.
+     *
+     * Modeled as X = Occurs * Q * price, where Occurs ~ Bernoulli(dropRate) and Q is a discrete
+     * uniform count over [minCount, maxCount], independent of Occurs. For independent B and Q:
+     *   Var[B*Q] = p*Var[Q] + p*(1-p)*E[Q]^2
+     * (derived from Var[B*Q] = E[B]*E[Q^2] - (E[B]*E[Q])^2 using E[B^2] = E[B] = p for a 0/1 variable)
+     * Var[Q] for a discrete uniform over n = maxCount - minCount + 1 integers is (n^2 - 1) / 12.
+     * @param {Object} drop - One `openableLootDropMap` entry
+     * @returns {number} Variance contribution in currency^2, or 0 if the drop can't be priced
+     */
+    function dropValueVariance(drop) {
+        const p = drop?.dropRate || 0;
+        if (p <= 0) return 0;
+
+        const minCount = drop?.minCount || 0;
+        const maxCount = drop?.maxCount || 0;
+        const n = maxCount - minCount + 1;
+        const countVariance = n > 1 ? (n * n - 1) / 12 : 0;
+        const avgCount = (minCount + maxCount) / 2;
+
+        const resolved = expectedValueCalculator.resolveSellSideValue(drop.itemHrid, 0, openableValuationOptions());
+        if (!resolved) return 0;
+
+        // Tax strictly follows the resolver's needsTax contract - never item tradability, which
+        // real game data omits entirely for untradeable items.
+        const perUnitValue = resolved.needsTax ? profitHelpers_js.calculatePriceAfterTax(resolved.value, profitConstants_js.MARKET_TAX) : resolved.value;
+
+        return perUnitValue * perUnitValue * (p * countVariance + p * (1 - p) * avgCount * avgCount);
+    }
+
+    /**
+     * Variance of total income from a single opening of this container, summing every drop table
+     * row's contribution under an independence assumption across rows (the same assumption the
+     * existing Expected Value calculator makes when summing each row's mean contribution).
+     * @param {string} containerHrid
+     * @returns {number|null} Variance in currency^2, or null if there's no drop table to model
+     */
+    function calculatePerOpeningVariance(containerHrid) {
+        const dropTable = dataManager.getInitClientData?.()?.openableLootDropMap?.[containerHrid];
+        if (!Array.isArray(dropTable) || dropTable.length === 0) return null;
+
+        return dropTable.reduce((sum, drop) => sum + dropValueVariance(drop), 0);
+    }
+
+    /**
+     * Standard deviation of total income from `containerCount` independent openings of this
+     * container (variance scales linearly with the number of i.i.d. openings).
+     * @param {string} containerHrid
+     * @param {number} containerCount
+     * @returns {number|null} Standard deviation in currency, or null if unavailable
+     */
+    function calculateIncomeStdDev(containerHrid, containerCount) {
+        if (!(containerCount > 0)) return null;
+        const perOpeningVariance = calculatePerOpeningVariance(containerHrid);
+        if (perOpeningVariance === null) return null;
+
+        return Math.sqrt(perOpeningVariance * containerCount);
+    }
+
+    /**
+     * Openable Analytics Character Luck
+     * Rolls every container's aggregate up into one character-wide Actual / Expected / Luck figure, plus
+     * how many standard deviations of normal variance that Luck is. Only containers whose own Luck is
+     * trustworthy are included, so a partially priced container never leaks a partial sum into the total.
+     */
+
+
+    /**
+     * Whether an aggregate's Luck can be trusted: it has valued records and every one of them was
+     * Luck-eligible (the same fail-closed rule the per-container rows use).
+     * @param {Object} aggregate
+     * @returns {boolean}
+     */
+    function isLuckEligible(aggregate) {
+        return (
+            (aggregate?.valuationRecordCount || 0) > 0 &&
+            aggregate.luckEligibleRecordCount === aggregate.valuationRecordCount
+        );
+    }
+
+    /**
+     * Character-wide Luck across containers.
+     *
+     * The spread assumes independent openings, so variances add: the character's standard deviation is
+     * sqrt(sum of openings * per-opening variance) over the included containers. It is null when any
+     * included container has no drop table to model, rather than understating the spread.
+     * @param {Array<{containerHrid: string, aggregate: Object}>} entries
+     * @returns {{
+     *   includedCount: number, excludedCount: number, openings: number,
+     *   actualTotal: number, expectedTotal: number,
+     *   luckValue: number|null, luckPercent: number|null,
+     *   stdDev: number|null, sigma: number|null
+     * }}
+     */
+    function calculateCharacterLuck(entries) {
+        let includedCount = 0;
+        let excludedCount = 0;
+        let openings = 0;
+        let actualTotal = 0;
+        let expectedTotal = 0;
+        let variance = 0;
+        let varianceKnown = true;
+
+        for (const { containerHrid, aggregate } of entries || []) {
+            if (!isLuckEligible(aggregate)) {
+                excludedCount += 1;
+                continue;
+            }
+
+            includedCount += 1;
+            openings += aggregate.containersOpened;
+            actualTotal += aggregate.actualValueTotal;
+            expectedTotal += aggregate.expectedValueTotal;
+
+            const perOpening = calculatePerOpeningVariance(containerHrid);
+            if (perOpening === null) {
+                varianceKnown = false;
+            } else {
+                variance += perOpening * aggregate.containersOpened;
+            }
+        }
+
+        if (includedCount === 0) {
+            return {
+                includedCount,
+                excludedCount,
+                openings,
+                actualTotal,
+                expectedTotal,
+                luckValue: null,
+                luckPercent: null,
+                stdDev: null,
+                sigma: null,
+            };
+        }
+
+        const luckValue = actualTotal - expectedTotal;
+        const luckPercent = expectedTotal > 0 ? (luckValue / expectedTotal) * 100 : null;
+        const stdDev = varianceKnown ? Math.sqrt(variance) : null;
+        const sigma = stdDev > 0 ? luckValue / stdDev : null;
+
+        return {
+            includedCount,
+            excludedCount,
+            openings,
+            actualTotal,
+            expectedTotal,
+            luckValue,
+            luckPercent,
+            stdDev,
+            sigma,
+        };
+    }
+
+    /**
      * Openable Analytics UI
      * Character-scoped Analytics popup: Session/Lifetime toggle, single-open accordion of containers,
      * per-container Actual/Expected/Luck + Loot table, and a collapsed Manage Data section for
@@ -39011,6 +39175,8 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             if (containers.length === 0) {
                 this.popupBody.appendChild(this.buildEmptyState());
             } else {
+                const characterSummary = this.buildCharacterSummary(containers);
+                if (characterSummary) this.popupBody.appendChild(characterSummary);
                 this.popupBody.appendChild(this.buildAccordion(containers));
             }
 
@@ -39061,6 +39227,78 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                 this.popupBody.querySelector('.toolasha-openable-analytics-manage-data')?.scrollIntoView();
             };
             wrapper.appendChild(importLink);
+            return wrapper;
+        }
+
+        /**
+         * Character-wide Actual / Expected / Luck across every container in the current scope. A single
+         * container would only repeat its own row, so the summary needs at least two.
+         * @param {Array<string>} containers
+         * @returns {HTMLElement|null}
+         */
+        buildCharacterSummary(containers) {
+            if (containers.length < 2) return null;
+
+            const character = calculateCharacterLuck(
+                containers.map((containerHrid) => ({ containerHrid, aggregate: this.getAggregate(containerHrid) }))
+            );
+            if (character.includedCount === 0) return null;
+
+            const wrapper = document.createElement('div');
+            wrapper.className = 'toolasha-openable-analytics-character';
+            wrapper.style.cssText = 'border:1px solid #3a3a3a; border-radius:6px; padding:8px 10px; margin-bottom:14px;';
+
+            const column = (label, valueText, color) => {
+                const col = document.createElement('div');
+                col.style.textAlign = 'right';
+                const header = document.createElement('div');
+                header.style.cssText = 'opacity:0.7; font-size:11px;';
+                header.textContent = label;
+                const value = document.createElement('div');
+                value.textContent = valueText;
+                if (color) value.style.color = color;
+                col.appendChild(header);
+                col.appendChild(value);
+                return col;
+            };
+
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex; align-items:center; gap:12px; font-size:13px;';
+
+            const title = document.createElement('div');
+            title.style.cssText = 'flex:1; min-width:0; font-weight:600;';
+            title.textContent = `${i18n_js.t('openableAnalytics.characterSummaryTitle')} ×${formatters_js.formatLargeNumber(character.openings)}`;
+            row.appendChild(title);
+            row.appendChild(column(i18n_js.t('openableAnalytics.actualLabel'), formatters_js.formatLargeNumber(character.actualTotal)));
+            row.appendChild(column(i18n_js.t('openableAnalytics.expectedLabel'), formatters_js.formatLargeNumber(character.expectedTotal)));
+
+            const luckText =
+                formatSignedLargeNumber(character.luckValue) +
+                (character.luckPercent !== null ? formatLuckPercent(character.luckPercent) : '');
+            const luckCol = column(i18n_js.t('openableAnalytics.luckLabel'), luckText, luckColor$1(character.luckValue));
+            luckCol.firstChild.title = i18n_js.t('openableAnalytics.luckTooltip');
+            row.appendChild(luckCol);
+            wrapper.appendChild(row);
+
+            if (character.sigma !== null) {
+                const sigmaSign = character.sigma > 0 ? '+' : '';
+                const sigma = document.createElement('div');
+                sigma.style.cssText = 'font-size:11px; opacity:0.8; margin-top:4px; text-align:right;';
+                sigma.title = i18n_js.t('openableAnalytics.characterSigmaTooltip');
+                sigma.textContent = i18n_js.t('openableAnalytics.characterSigmaLine', {
+                    sigma: `${sigmaSign}${character.sigma.toFixed(2)}`,
+                    range: formatters_js.formatLargeNumber(character.stdDev),
+                });
+                wrapper.appendChild(sigma);
+            }
+
+            if (character.excludedCount > 0) {
+                const note = document.createElement('div');
+                note.style.cssText = 'font-size:11px; opacity:0.7; margin-top:4px; text-align:right;';
+                note.textContent = i18n_js.t('openableAnalytics.characterExcludedNote', { count: character.excludedCount });
+                wrapper.appendChild(note);
+            }
+
             return wrapper;
         }
 
@@ -39888,75 +40126,6 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
     }
 
     const openableAnalyticsUI = new OpenableAnalyticsUI();
-
-    /**
-     * Openable Analytics Variance
-     * Derives the standard deviation of total income from N openings of a container, purely from
-     * its drop table (`openableLootDropMap`) - no historical sampling required. Reuses the same
-     * per-item sell-side pricing/tax convention as the Expected Value calculator so this stays
-     * consistent with the E[income] figure it's paired with.
-     */
-
-
-    /**
-     * Variance of one drop table row's value contribution to a single container opening.
-     *
-     * Modeled as X = Occurs * Q * price, where Occurs ~ Bernoulli(dropRate) and Q is a discrete
-     * uniform count over [minCount, maxCount], independent of Occurs. For independent B and Q:
-     *   Var[B*Q] = p*Var[Q] + p*(1-p)*E[Q]^2
-     * (derived from Var[B*Q] = E[B]*E[Q^2] - (E[B]*E[Q])^2 using E[B^2] = E[B] = p for a 0/1 variable)
-     * Var[Q] for a discrete uniform over n = maxCount - minCount + 1 integers is (n^2 - 1) / 12.
-     * @param {Object} drop - One `openableLootDropMap` entry
-     * @returns {number} Variance contribution in currency^2, or 0 if the drop can't be priced
-     */
-    function dropValueVariance(drop) {
-        const p = drop?.dropRate || 0;
-        if (p <= 0) return 0;
-
-        const minCount = drop?.minCount || 0;
-        const maxCount = drop?.maxCount || 0;
-        const n = maxCount - minCount + 1;
-        const countVariance = n > 1 ? (n * n - 1) / 12 : 0;
-        const avgCount = (minCount + maxCount) / 2;
-
-        const resolved = expectedValueCalculator.resolveSellSideValue(drop.itemHrid, 0, openableValuationOptions());
-        if (!resolved) return 0;
-
-        // Tax strictly follows the resolver's needsTax contract - never item tradability, which
-        // real game data omits entirely for untradeable items.
-        const perUnitValue = resolved.needsTax ? profitHelpers_js.calculatePriceAfterTax(resolved.value, profitConstants_js.MARKET_TAX) : resolved.value;
-
-        return perUnitValue * perUnitValue * (p * countVariance + p * (1 - p) * avgCount * avgCount);
-    }
-
-    /**
-     * Variance of total income from a single opening of this container, summing every drop table
-     * row's contribution under an independence assumption across rows (the same assumption the
-     * existing Expected Value calculator makes when summing each row's mean contribution).
-     * @param {string} containerHrid
-     * @returns {number|null} Variance in currency^2, or null if there's no drop table to model
-     */
-    function calculatePerOpeningVariance(containerHrid) {
-        const dropTable = dataManager.getInitClientData?.()?.openableLootDropMap?.[containerHrid];
-        if (!Array.isArray(dropTable) || dropTable.length === 0) return null;
-
-        return dropTable.reduce((sum, drop) => sum + dropValueVariance(drop), 0);
-    }
-
-    /**
-     * Standard deviation of total income from `containerCount` independent openings of this
-     * container (variance scales linearly with the number of i.i.d. openings).
-     * @param {string} containerHrid
-     * @param {number} containerCount
-     * @returns {number|null} Standard deviation in currency, or null if unavailable
-     */
-    function calculateIncomeStdDev(containerHrid, containerCount) {
-        if (!(containerCount > 0)) return null;
-        const perOpeningVariance = calculatePerOpeningVariance(containerHrid);
-        if (perOpeningVariance === null) return null;
-
-        return Math.sqrt(perOpeningVariance * containerCount);
-    }
 
     /**
      * Game Origin Utility
