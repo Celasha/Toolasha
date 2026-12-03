@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.40.1](https://github.com/Celasha/Toolasha/compare/v3.40.0...v3.40.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* join the wishlist price history points and dash the stretches with no recorded data ([98ff254](https://github.com/Celasha/Toolasha/commit/98ff254924fa6a9b7dad75bca620aed563cf2396))
+
+
+### Performance Improvements
+
+* rewrite the combat sim snapshot only when something the sim reads changed ([2a9200b](https://github.com/Celasha/Toolasha/commit/2a9200b3a0ab0cf556e9b7cfcd12602477c80fb5))
+* run one task profit pass for a burst of task cards instead of one per card ([00de317](https://github.com/Celasha/Toolasha/commit/00de317fd171c3cf320b30dac5f49a113254942c))
+* stop the task zone indices from re-triggering themselves on every card ([11fcad2](https://github.com/Celasha/Toolasha/commit/11fcad2f085800984eab88e1c8713c05b2eccdff))
+
 ## [3.40.0](https://github.com/Celasha/Toolasha/compare/v3.39.7...v3.40.0) (2026-12-02)
 
 ### Features
