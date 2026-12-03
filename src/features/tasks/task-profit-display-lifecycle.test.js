@@ -35,4 +35,37 @@ describe('TaskProfitDisplay timeout lifecycle', () => {
         expect(callback).not.toHaveBeenCalled();
         expect(feature.pendingTimeouts.size).toBe(0);
     });
+
+    test('task cards appearing together share one profit pass', () => {
+        vi.useFakeTimers();
+        const feature = new TaskProfitDisplay();
+        const update = vi.spyOn(feature, 'updateTaskProfits').mockImplementation(() => {});
+
+        for (let i = 0; i < 44; i++) {
+            feature._setupTaskNode(document.createElement('div'));
+        }
+        vi.advanceTimersByTime(100);
+
+        expect(update).toHaveBeenCalledTimes(1);
+
+        feature._setupTaskNode(document.createElement('div'));
+        vi.advanceTimersByTime(100);
+
+        expect(update).toHaveBeenCalledTimes(2);
+    });
+
+    test('disable cancels a pending shared pass and lets the next card schedule again', () => {
+        vi.useFakeTimers();
+        const feature = new TaskProfitDisplay();
+        const update = vi.spyOn(feature, 'updateTaskProfits').mockImplementation(() => {});
+
+        feature._setupTaskNode(document.createElement('div'));
+        feature.disable();
+        vi.advanceTimersByTime(100);
+        expect(update).not.toHaveBeenCalled();
+
+        feature._setupTaskNode(document.createElement('div'));
+        vi.advanceTimersByTime(100);
+        expect(update).toHaveBeenCalledTimes(1);
+    });
 });

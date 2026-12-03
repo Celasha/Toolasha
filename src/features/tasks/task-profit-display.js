@@ -393,6 +393,7 @@ class TaskProfitDisplay {
         this.eventListeners = new WeakMap(); // Store listeners for cleanup
         this.isInitialized = false;
         this.pendingTimeouts = new Set();
+        this.profitPassPending = false; // One update pass covers every task card that appeared in the same burst
         this.marketDataInitPromise = null; // Guard against duplicate market data inits
         this._simQueue = Promise.resolve();
     }
@@ -421,6 +422,20 @@ class TaskProfitDisplay {
             clearTimeout(timeoutId);
         }
         this.pendingTimeouts.clear();
+        this.profitPassPending = false;
+    }
+
+    /**
+     * Schedule one profit update pass. A pass already covers every task card on the board, so cards
+     * appearing together (a board opening with dozens of tasks) share a single pass.
+     */
+    _scheduleProfitPass() {
+        if (this.profitPassPending) return;
+        this.profitPassPending = true;
+        this._scheduleTimeout(() => {
+            this.profitPassPending = false;
+            this.updateTaskProfits();
+        }, 100);
     }
 
     /**
@@ -632,7 +647,7 @@ class TaskProfitDisplay {
      */
     _setupTaskNode(taskNode) {
         // Small delay to let task data settle
-        this._scheduleTimeout(() => this.updateTaskProfits(), 100);
+        this._scheduleProfitPass();
 
         // Merge duplicate task Go buttons: sum goalCount - currentCount across all
         // in-progress tasks with the same actionHrid/monsterHrid and overwrite the input
