@@ -108,7 +108,6 @@ export default {
         range7d: '7天',
         range30d: '30天',
         rangeAll: '全部',
-        connectGaps: '连接间隔',
         trackingSince: (p) => `记录开始于 ${p.date}`,
         statCurrent: (p) => `当前：${p.value}`,
         statLowest: (p) => `最低：${p.value}`,

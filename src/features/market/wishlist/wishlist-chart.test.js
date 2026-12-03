@@ -39,33 +39,19 @@ describe('buildChartPoints', () => {
             [now - HOUR, 3, 0],
         ];
 
-        const points = buildChartPoints(series, { rangeMs: 24 * HOUR, now, connectGaps: true });
+        const points = buildChartPoints(series, { rangeMs: 24 * HOUR, now });
 
         expect(points.map((p) => p.y)).toEqual([2, 3]);
     });
 
-    test('breaks the line across a gap, and joins it when asked to', () => {
+    test('keeps every point across a gap, so the line stays joined', () => {
         const series = [
             [now - 10 * HOUR, 100, 0],
             [now - 9 * HOUR, 110, 0],
             [now - 2 * HOUR, 120, 0],
         ];
 
-        const broken = buildChartPoints(series, { now });
-        expect(broken.map((p) => (Number.isNaN(p.y) ? 'gap' : p.y))).toEqual([100, 110, 'gap', 120]);
-        expect(broken[2].x).toBe(now - 9 * HOUR + 1);
-
-        const joined = buildChartPoints(series, { now, connectGaps: true });
-        expect(joined.map((p) => p.y)).toEqual([100, 110, 120]);
-    });
-
-    test('a gap of exactly the threshold does not break the line', () => {
-        const series = [
-            [now - 5 * HOUR, 100, 0],
-            [now - 5 * HOUR + GAP_THRESHOLD_MS, 110, 0],
-        ];
-
-        expect(buildChartPoints(series, { now })).toHaveLength(2);
+        expect(buildChartPoints(series, { now }).map((p) => p.y)).toEqual([100, 110, 120]);
     });
 
     test('an empty series gives no points', () => {
@@ -160,8 +146,8 @@ describe('WishlistChart modal', () => {
     test('a range button redraws with only that range', () => {
         const old = [[now - 40 * 24 * HOUR, 500, 0], ...series];
         chart.open({ title: 'Torch', series: old });
-        // The 40 day old point plus a break before the recent three
-        expect(charts[0].config.data.datasets[0].data).toHaveLength(5);
+        // The 40 day old point plus the recent three
+        expect(charts[0].config.data.datasets[0].data).toHaveLength(4);
 
         modal().querySelector('[data-range="24h"]').click();
 
@@ -169,19 +155,35 @@ describe('WishlistChart modal', () => {
         expect(charts[1].config.data.datasets[0].data).toHaveLength(3);
     });
 
-    test('the connect gaps toggle redraws with the line joined', () => {
-        const gappy = [
-            [now - 20 * HOUR, 100, 0],
-            [now - HOUR, 110, 0],
-        ];
-        chart.open({ title: 'Torch', series: gappy });
-        expect(charts[0].config.data.datasets[0].data).toHaveLength(3);
+    test('draws only the segments that span a gap dashed', () => {
+        chart.open({
+            title: 'Torch',
+            series: [
+                [now - 20 * HOUR, 100, 0],
+                [now - 19 * HOUR, 105, 0],
+                [now - HOUR, 110, 0],
+            ],
+        });
 
-        const toggle = modal().querySelector('.mwi-wishlist-connect-gaps');
-        toggle.checked = true;
-        toggle.dispatchEvent(new Event('change'));
+        const { data, segment } = charts[0].config.data.datasets[0];
+        expect(data).toHaveLength(3);
+        expect(segment.borderDash({ p0DataIndex: 0, p1DataIndex: 1 })).toBeUndefined();
+        expect(segment.borderDash({ p0DataIndex: 1, p1DataIndex: 2 })).toEqual([6, 6]);
+        expect(modal().querySelector('.mwi-wishlist-connect-gaps')).toBeNull();
+    });
 
-        expect(charts[1].config.data.datasets[0].data).toHaveLength(2);
+    test('a gap of exactly the threshold is not dashed', () => {
+        chart.open({
+            title: 'Torch',
+            series: [
+                [now - 5 * HOUR, 100, 0],
+                [now - 5 * HOUR + GAP_THRESHOLD_MS, 110, 0],
+            ],
+        });
+
+        expect(
+            charts[0].config.data.datasets[0].segment.borderDash({ p0DataIndex: 0, p1DataIndex: 1 })
+        ).toBeUndefined();
     });
 
     test('with no recorded history it says so instead of drawing a chart', () => {

@@ -1,14 +1,14 @@
 /**
  * Wishlist Price Chart
  * Pop-out modal with a Chart.js line chart of a wishlist item's price since it was added.
- * Prices are only recorded while the game is open, so long stretches without data are shown as
- * breaks in the line (or joined, with the "Connect gaps" toggle).
+ * Prices are only recorded while the game is open, so a stretch without data is drawn as a dashed
+ * line between the samples either side of it.
  */
 
 import { t } from '../../../core/i18n.js';
 import { formatWithSeparator, networthFormatter, formatDateTime } from '../../../utils/formatters.js';
 
-/** Gap that breaks the line (the recorder samples hourly) */
+/** Gap drawn dashed (the recorder samples hourly) */
 export const GAP_THRESHOLD_MS = 2 * 60 * 60 * 1000;
 
 export const RANGE_MS = {
@@ -28,21 +28,13 @@ const ESTIMATED_COLOR = '#f59e0b';
  * @param {Object} options
  * @param {number} [options.rangeMs=Infinity] - Only points newer than now - rangeMs
  * @param {number} [options.now=Date.now()]
- * @param {boolean} [options.connectGaps=false] - Join across gaps instead of breaking the line
- * @returns {Array<{x: number, y: number, estimated?: boolean}>} y is NaN for a break
+ * @returns {Array<{x: number, y: number, estimated?: boolean}>}
  */
-export function buildChartPoints(series, { rangeMs = Infinity, now = Date.now(), connectGaps = false } = {}) {
+export function buildChartPoints(series, { rangeMs = Infinity, now = Date.now() } = {}) {
     const cutoff = rangeMs === Infinity ? 0 : now - rangeMs;
-    const kept = series.filter((point) => point[0] >= cutoff);
-
-    const points = [];
-    kept.forEach((point, i) => {
-        if (!connectGaps && i > 0 && point[0] - kept[i - 1][0] > GAP_THRESHOLD_MS) {
-            points.push({ x: kept[i - 1][0] + 1, y: NaN });
-        }
-        points.push({ x: point[0], y: point[1], estimated: point[2] === 1 });
-    });
-    return points;
+    return series
+        .filter((point) => point[0] >= cutoff)
+        .map((point) => ({ x: point[0], y: point[1], estimated: point[2] === 1 }));
 }
 
 /**
@@ -75,7 +67,6 @@ class WishlistChart {
         this.item = null;
         this.series = [];
         this.range = 'all';
-        this.connectGaps = false;
     }
 
     /**
@@ -90,7 +81,6 @@ class WishlistChart {
         this.series = series;
         this.currentPrice = currentPrice;
         this.range = 'all';
-        this.connectGaps = false;
 
         const modal = document.createElement('div');
         modal.id = MODAL_ID;
@@ -146,17 +136,6 @@ class WishlistChart {
             });
             controls.appendChild(btn);
         }
-        const gapLabel = document.createElement('label');
-        gapLabel.style.cssText = 'margin-left: auto; display: flex; align-items: center; gap: 6px; cursor: pointer;';
-        const gapToggle = document.createElement('input');
-        gapToggle.type = 'checkbox';
-        gapToggle.className = 'mwi-wishlist-connect-gaps';
-        gapToggle.addEventListener('change', () => {
-            this.connectGaps = gapToggle.checked;
-            this.renderChart();
-        });
-        gapLabel.append(gapToggle, document.createTextNode(t('marketWishlist.connectGaps')));
-        controls.appendChild(gapLabel);
 
         const stats = document.createElement('div');
         stats.className = 'mwi-wishlist-chart-stats';
@@ -244,7 +223,7 @@ class WishlistChart {
         }
         canvas.style.display = '';
 
-        const points = buildChartPoints(this.series, { rangeMs, now, connectGaps: this.connectGaps });
+        const points = buildChartPoints(this.series, { rangeMs, now });
         const shortRange = inRange[inRange.length - 1][0] - inRange[0][0] <= 48 * 60 * 60 * 1000;
         const estimatedLabel = t('marketWishlist.estimatedPoint');
 
@@ -261,7 +240,12 @@ class WishlistChart {
                         pointHoverRadius: 5,
                         pointBackgroundColor: (ctx) => (ctx.raw?.estimated ? ESTIMATED_COLOR : LIVE_COLOR),
                         pointBorderColor: (ctx) => (ctx.raw?.estimated ? ESTIMATED_COLOR : LIVE_COLOR),
-                        spanGaps: false,
+                        segment: {
+                            borderDash: (ctx) =>
+                                points[ctx.p1DataIndex].x - points[ctx.p0DataIndex].x > GAP_THRESHOLD_MS
+                                    ? [6, 6]
+                                    : undefined,
+                        },
                         tension: 0,
                     },
                 ],
@@ -275,7 +259,6 @@ class WishlistChart {
                     legend: { display: false },
                     datalabels: { display: false },
                     tooltip: {
-                        filter: (item) => !Number.isNaN(item.raw?.y),
                         callbacks: {
                             title: (items) => formatDateTime(new Date(items[0].raw.x), { includeSeconds: false }),
                             label: (item) =>

@@ -388,7 +388,6 @@ export default {
         range7d: '7d',
         range30d: '30d',
         rangeAll: 'All',
-        connectGaps: 'Connect gaps',
         trackingSince: (p) => `Tracking since ${p.date}`,
         statCurrent: (p) => `Current: ${p.value}`,
         statLowest: (p) => `Lowest: ${p.value}`,
