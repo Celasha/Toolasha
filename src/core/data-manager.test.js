@@ -1912,6 +1912,8 @@ describe('DataManager cross-domain characterData snapshot refresh (GM storage)',
         dataManager.activeSocket = null;
         dataManager.initGeneration = 0;
         dataManager.crossDomainSnapshotTimer = null;
+        dataManager.crossDomainSnapshotForce = false;
+        dataManager.crossDomainSnapshotFingerprint = null;
     });
 
     afterEach(() => {
@@ -1952,6 +1954,92 @@ describe('DataManager cross-domain characterData snapshot refresh (GM storage)',
         vi.advanceTimersByTime(500);
 
         expect(globalThis.GM_setValue).toHaveBeenCalledTimes(1);
+    });
+
+    test('per-action updates write only when a skill level, equipped item or ability changed', async () => {
+        const { default: dataManager } = await import('./data-manager.js');
+        const socket = {};
+        await webSocketHandlers.get('init_character_data')(
+            makeCharacterPayload(5, {
+                characterSkills: [{ skillHrid: '/skills/milking', level: 10, experience: 100 }],
+                characterItems: [
+                    { itemHrid: '/items/cheese_boots', itemLocationHrid: '/item_locations/feet', enhancementLevel: 0 },
+                    { itemHrid: '/items/milk', itemLocationHrid: '/item_locations/inventory', count: 5 },
+                ],
+            }),
+            { socket }
+        );
+        const wildcardHandler = webSocketHandlers.get('*');
+        const settle = () => vi.advanceTimersByTime(500);
+
+        wildcardHandler({ type: 'action_completed' });
+        settle();
+        expect(globalThis.GM_setValue).toHaveBeenCalledTimes(1);
+
+        // XP and inventory counts move on every action, and the sim reads neither
+        dataManager.characterData.characterSkills[0].experience = 150;
+        dataManager.characterData.characterItems[1].count = 9;
+        wildcardHandler({ type: 'action_completed' });
+        wildcardHandler({ type: 'items_updated' });
+        settle();
+        expect(globalThis.GM_setValue).toHaveBeenCalledTimes(1);
+
+        dataManager.characterData.characterSkills[0].level = 11;
+        wildcardHandler({ type: 'action_completed' });
+        settle();
+        expect(globalThis.GM_setValue).toHaveBeenCalledTimes(2);
+
+        dataManager.characterData.characterItems[0].enhancementLevel = 3;
+        wildcardHandler({ type: 'items_updated' });
+        settle();
+        expect(globalThis.GM_setValue).toHaveBeenCalledTimes(3);
+    });
+
+    test('a rare update writes even when the fingerprint is unchanged', async () => {
+        await import('./data-manager.js');
+        const socket = {};
+        await webSocketHandlers.get('init_character_data')(makeCharacterPayload(6), { socket });
+        const wildcardHandler = webSocketHandlers.get('*');
+
+        wildcardHandler({ type: 'action_completed' });
+        vi.advanceTimersByTime(500);
+        wildcardHandler({ type: 'party_updated' });
+        vi.advanceTimersByTime(500);
+
+        expect(globalThis.GM_setValue).toHaveBeenCalledTimes(2);
+    });
+
+    test('a per-action update inside a rare update window does not cancel its write', async () => {
+        await import('./data-manager.js');
+        const socket = {};
+        await webSocketHandlers.get('init_character_data')(makeCharacterPayload(7), { socket });
+        const wildcardHandler = webSocketHandlers.get('*');
+        wildcardHandler({ type: 'action_completed' });
+        vi.advanceTimersByTime(500);
+
+        wildcardHandler({ type: 'party_updated' });
+        vi.advanceTimersByTime(100);
+        wildcardHandler({ type: 'action_completed' });
+        vi.advanceTimersByTime(500);
+
+        expect(globalThis.GM_setValue).toHaveBeenCalledTimes(2);
+    });
+
+    test('the snapshot leaves out chat history, which the sim never reads', async () => {
+        await import('./data-manager.js');
+        const socket = {};
+        await webSocketHandlers.get('init_character_data')(
+            makeCharacterPayload(8, { chatHistoryByChannelMap: { a: [1, 2, 3] }, guildChatHistory: [1, 2] }),
+            { socket }
+        );
+
+        webSocketHandlers.get('*')({ type: 'party_updated' });
+        vi.advanceTimersByTime(500);
+
+        const written = JSON.parse(globalThis.GM_setValue.mock.calls[0][1]);
+        expect(written.chatHistoryByChannelMap).toBeUndefined();
+        expect(written.guildChatHistory).toBeUndefined();
+        expect(written.character.id).toBe(8);
     });
 
     test('a message type unrelated to live characterData does not schedule a GM refresh', async () => {
