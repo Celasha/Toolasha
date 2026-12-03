@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.40.0
+ * Version: 3.40.1
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1946,7 +1946,6 @@
             range7d: '7d',
             range30d: '30d',
             rangeAll: 'All',
-            connectGaps: 'Connect gaps',
             trackingSince: (p) => `Tracking since ${p.date}`,
             statCurrent: (p) => `Current: ${p.value}`,
             statLowest: (p) => `Lowest: ${p.value}`,
@@ -9087,7 +9086,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             range7d: '7天',
             range30d: '30天',
             rangeAll: '全部',
-            connectGaps: '连接间隔',
             trackingSince: (p) => `记录开始于 ${p.date}`,
             statCurrent: (p) => `当前：${p.value}`,
             statLowest: (p) => `最低：${p.value}`,
@@ -15418,6 +15416,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             // Debounce timer for refreshing the cross-domain GM-stored characterData snapshot (see
             // _scheduleCrossDomainSnapshotRefresh).
             this.crossDomainSnapshotTimer = null;
+            this.crossDomainSnapshotForce = false; // A rare update is waiting in the debounce window
+            this.crossDomainSnapshotFingerprint = null; // What the stored snapshot last held, for the frequent updates
 
             // Setup WebSocket message handlers
             this.setupMessageHandlers();
@@ -15609,6 +15609,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     this.currentCharacterGameMode = data.character?.gameMode || null;
 
                     // Clear old character data
+                    this.crossDomainSnapshotFingerprint = null;
                     this.characterData = null;
                     this.characterSkills = null;
                     this.characterItems = null;
@@ -16210,10 +16211,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             // stale. Listen for every message type above that can mutate characterData and refresh
             // the GM snapshot from the current in-memory characterData shortly after, debounced so a
             // burst of updates (e.g. several items_updated in a row) writes once, not once per message.
-            const liveCharacterDataEvents = new Set([
-                'items_updated',
+            // Fires on nearly every action, and nearly always only moves XP or item counts, which the sim
+            // never reads. Those refresh only when something the sim does read changed.
+            const frequentCharacterDataEvents = new Set(['items_updated', 'action_completed']);
+            const rareCharacterDataEvents = new Set([
                 'abilities_updated',
-                'action_completed',
                 'skills_updated',
                 'character_stats_updated',
                 'party_updated',
@@ -16227,8 +16229,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 'moo_pass_buffs_updated',
             ]);
             this.webSocketHook.on('*', (data) => {
-                if (!liveCharacterDataEvents.has(data?.type)) return;
-                this._scheduleCrossDomainSnapshotRefresh();
+                if (frequentCharacterDataEvents.has(data?.type)) {
+                    this._scheduleCrossDomainSnapshotRefresh(false);
+                } else if (rareCharacterDataEvents.has(data?.type)) {
+                    this._scheduleCrossDomainSnapshotRefresh(true);
+                }
             });
         }
 
@@ -16237,19 +16242,51 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * where this is scheduled). No-ops when GM storage or a loaded characterData aren't
          * available (in-page game consumers never read this snapshot - dataManager.characterData is
          * already live for them).
+         * @param {boolean} [force=true] - Write even if the sim-relevant fingerprint is unchanged. False for the
+         *     per-action updates, which then write only when a skill level, equipped item or ability changed.
          */
-        _scheduleCrossDomainSnapshotRefresh() {
+        _scheduleCrossDomainSnapshotRefresh(force = true) {
             if (typeof GM_setValue === 'undefined' || !this.characterData) return;
 
+            if (force) this.crossDomainSnapshotForce = true;
             if (this.crossDomainSnapshotTimer) clearTimeout(this.crossDomainSnapshotTimer);
             this.crossDomainSnapshotTimer = setTimeout(() => {
                 this.crossDomainSnapshotTimer = null;
+                const forced = this.crossDomainSnapshotForce;
+                this.crossDomainSnapshotForce = false;
+                if (!this.characterData) return;
                 try {
-                    GM_setValue('toolasha_init_character_data', JSON.stringify(this.characterData));
+                    const fingerprint = this._crossDomainFingerprint();
+                    if (!forced && fingerprint === this.crossDomainSnapshotFingerprint) return;
+
+                    // The sim never reads chat, and it is the largest and most static part of the character
+                    const { chatHistoryByChannelMap, guildChatHistory, ...snapshot } = this.characterData; // eslint-disable-line no-unused-vars
+                    GM_setValue('toolasha_init_character_data', JSON.stringify(snapshot));
+                    this.crossDomainSnapshotFingerprint = fingerprint;
                 } catch {
                     /* ignore */
                 }
             }, 500);
+        }
+
+        /**
+         * The parts of characterData that change with every action but matter to the combat sim only when a
+         * level, an equipped item or an ability changes. XP and inventory counts are left out on purpose.
+         * @returns {string}
+         */
+        _crossDomainFingerprint() {
+            const data = this.characterData || {};
+            const skills = (data.characterSkills || []).map((skill) => `${skill.skillHrid}:${skill.level}`);
+            const equipment = (data.characterItems || [])
+                .filter((item) => item?.itemLocationHrid && !item.itemLocationHrid.includes('/item_locations/inventory'))
+                .map((item) => `${item.itemLocationHrid}:${item.itemHrid}:${item.enhancementLevel || 0}`);
+            const abilities = (data.characterAbilities || []).map(
+                (ability) => `${ability.abilityHrid}:${ability.level}:${ability.slotNumber}`
+            );
+            const equipped = (data.combatUnit?.combatAbilities || []).map(
+                (ability) => `${ability.abilityHrid}:${ability.level}`
+            );
+            return JSON.stringify([skills, equipment, abilities, equipped]);
         }
 
         /**

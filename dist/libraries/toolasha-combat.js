@@ -1,7 +1,7 @@
 /**
  * Toolasha Combat Library
  * Combat, abilities, and combat stats features
- * Version: 3.40.0
+ * Version: 3.40.1
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -716,8 +716,11 @@
                 {
                     debounce: true,
                     debounceDelay: 100, // Use centralized debouncing
-                    // Task cards and the combat zone list are the only places that get indices
-                    filter: (node) => domObserver.touchesSelector(node, '[class*="RandomTask_"], [class*="CombatPanel_"]'),
+                    // Task cards and the combat zone list are the only places that get indices. Our own indices
+                    // sit inside them, so they must not wake us again.
+                    filter: (node) =>
+                        !node.matches?.('span.script_taskMapIndex, span.script_mapIndex') &&
+                        domObserver.touchesSelector(node, '[class*="RandomTask_"], [class*="CombatPanel_"]'),
                 }
             );
 
@@ -804,13 +807,10 @@
             const taskNameElements = document.querySelectorAll('div[class*="RandomTask_name"]');
 
             for (const nameElement of taskNameElements) {
-                // Always remove any existing index first (in case task was rerolled)
                 const existingIndex = nameElement.querySelector('span.script_taskMapIndex');
-                if (existingIndex) {
-                    existingIndex.remove();
-                }
-
-                const taskText = nameElement.textContent;
+                const taskText = existingIndex
+                    ? nameElement.textContent.replace(existingIndex.textContent, '')
+                    : nameElement.textContent;
 
                 // Resolve the task card's quest from the React fiber. A task is a combat task
                 // iff its quest carries a monsterHrid - this is locale-independent.
@@ -821,17 +821,16 @@
                 if (quest) {
                     monsterHrid = quest.monsterHrid || null;
                     if (!monsterHrid) {
+                        existingIndex?.remove();
                         continue; // Quest resolved - this is a non-combat (skilling) task
                     }
                 } else {
                     // Fiber quest unavailable - fall back to parsing the monster name suffix from
                     // the card text and resolving it via the locale-aware monster name lookup.
                     const monsterName = this.parseCombatTaskSuffix(taskText);
-                    if (!monsterName) {
-                        continue;
-                    }
-                    monsterHrid = dataManager.getMonsterHridFromName(monsterName);
+                    monsterHrid = monsterName ? dataManager.getMonsterHridFromName(monsterName) : null;
                     if (!monsterHrid) {
+                        existingIndex?.remove();
                         continue;
                     }
                 }
@@ -845,6 +844,12 @@
                         zoneIndex = this.getZoneIndexForMonster(monsterDetailName);
                     }
                 }
+
+                // Only touch the DOM when the index changes (a reroll), so an unchanged card causes no mutation
+                if (existingIndex?.textContent === `Z${zoneIndex}`) {
+                    continue;
+                }
+                existingIndex?.remove();
 
                 if (zoneIndex) {
                     // Add index to the name element
