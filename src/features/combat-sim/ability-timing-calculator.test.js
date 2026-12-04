@@ -119,13 +119,10 @@ describe('getCurrentAbilityTimingStats', () => {
         expect(stats.castSpeed).toBeCloseTo(50 / 2000 + 0.12, 9);
     });
 
-    test('sums cast_speed across every non-equipment/house live buff map without double counting other buff types', () => {
+    test('sums cast_speed across the live buff maps the engine does not rebuild, ignoring other buff types', () => {
         mocks.characterData.personalActionTypeBuffsMap = {
-            '/action_types/combat': [{ typeHrid: '/buff_types/cast_speed', flatBoost: 0.05 }],
-        };
-        mocks.characterData.achievementActionTypeBuffsMap = {
             '/action_types/combat': [
-                { typeHrid: '/buff_types/cast_speed', flatBoost: 0.02 },
+                { typeHrid: '/buff_types/cast_speed', flatBoost: 0.05 },
                 { typeHrid: '/buff_types/rare_find', flatBoost: 0.5 }, // must be ignored
             ],
         };
@@ -135,12 +132,46 @@ describe('getCurrentAbilityTimingStats', () => {
         mocks.characterData.communityActionTypeBuffsMap = {
             '/action_types/combat': [{ typeHrid: '/buff_types/cast_speed', flatBoost: 0.01 }],
         };
+
+        const stats = getCurrentAbilityTimingStats();
+        expect(stats.castSpeed).toBeCloseTo(50 / 2000 + 0.05 + 0.01 + 0.01, 9);
+    });
+
+    test('counts a guild shrine cast speed buff once: the Player rebuilds it, so the live guild map is not added', () => {
+        mocks.gameDataPayload.guildBuffDetailMap = {
+            '/guild_buffs/tempo_combat': {
+                shrineHrid: '/guild_buildings/tempo_shrine',
+                isCombat: true,
+                buffs: [
+                    {
+                        uniqueHrid: '/buff_uniques/tempo_cast_speed',
+                        typeHrid: '/buff_types/cast_speed',
+                        ratioBoost: 0,
+                        ratioBoostLevelBonus: 0,
+                        flatBoost: 0.02,
+                        flatBoostLevelBonus: 0.005,
+                        duration: 0,
+                    },
+                ],
+            },
+        };
+        mocks.playerDTO.shrineLevels = { '/guild_buildings/tempo_shrine': 3 };
+        // The same shrine as the game reports it in the live character data
         mocks.characterData.guildActionTypeBuffsMap = {
-            '/action_types/combat': [{ typeHrid: '/buff_types/cast_speed', flatBoost: 0.01 }],
+            '/action_types/combat': [{ typeHrid: '/buff_types/cast_speed', flatBoost: 0.03 }],
         };
 
         const stats = getCurrentAbilityTimingStats();
-        expect(stats.castSpeed).toBeCloseTo(50 / 2000 + 0.05 + 0.02 + 0.01 + 0.01 + 0.01, 9);
+        expect(stats.castSpeed).toBeCloseTo(50 / 2000 + 0.03, 9);
+    });
+
+    test('counts an achievement cast speed buff once, not again from the live achievement map', () => {
+        mocks.characterData.achievementActionTypeBuffsMap = {
+            '/action_types/combat': [{ typeHrid: '/buff_types/cast_speed', flatBoost: 0.02 }],
+        };
+
+        const stats = getCurrentAbilityTimingStats();
+        expect(stats.castSpeed).toBeCloseTo(50 / 2000, 9);
     });
 
     test('ignores buffs for a different action type', () => {
