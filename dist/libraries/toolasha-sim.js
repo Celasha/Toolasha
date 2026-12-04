@@ -2,7 +2,7 @@
  * Toolasha Sim Library
  * Headless combat simulator (engine, adapter, runners, worker scripts) shared by the
  * Combat, UI and UI2 libraries so there is exactly one copy and one runner state
- * Version: 3.40.1
+ * Version: 3.40.2
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -4284,21 +4284,20 @@
     const COMBAT_ACTION_TYPE = '/action_types/combat';
     const CAST_SPEED_BUFF_TYPE = '/buff_types/cast_speed';
 
-    // House and equipment are already reconstructed by Player.generatePermanentBuffs(), so summing
-    // them again here would double-count. Only the remaining live buff-map sources are added.
+    // House, equipment, guild shrines and achievement tiers are already reconstructed by
+    // Player.generatePermanentBuffs() (shrines from the live shrine levels in the player DTO), so summing
+    // their live buff maps again here would double-count. Only the sources the engine doesn't rebuild are added.
     const LIVE_CAST_SPEED_BUFF_MAPS = [
         'consumableActionTypeBuffsMap',
         'personalActionTypeBuffsMap',
-        'achievementActionTypeBuffsMap',
         'mooPassActionTypeBuffsMap',
         'communityActionTypeBuffsMap',
-        'guildActionTypeBuffsMap',
     ];
 
     /**
      * Sum the /buff_types/cast_speed flat boost currently active for combat, across every live
-     * buff-map source other than equipment/house (those are already covered by the reconstructed
-     * Player's permanent buffs).
+     * buff-map source the reconstructed Player doesn't already cover (equipment, house, shrines and
+     * achievements are in its permanent buffs).
      * @param {Object} characterData - dataManager.characterData
      * @returns {number} Combined flat boost (e.g. 0.12 for Channeling Coffee)
      */
@@ -4319,8 +4318,8 @@
     /**
      * Compute the current character's live effective combat stats relevant to ability timing.
      * Reconstructs a Player instance from current equipment + house rooms (same engine Combat Sim
-     * uses), then adds active temporary buffs (consumables, seals, achievements, moo pass,
-     * community, guild) that the reconstruction itself doesn't cover.
+     * uses), then adds active temporary buffs (consumables, seals, moo pass,
+     * community) that the reconstruction itself doesn't cover.
      * @returns {{abilityHaste: number, castSpeed: number, attackLevel: number}|null}
      */
     function getCurrentAbilityTimingStats() {
