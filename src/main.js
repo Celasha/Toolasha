@@ -162,7 +162,7 @@ if (combatSimSite === 'metz') {
     const toolashaRoot = targetWindow.Toolasha || {};
     targetWindow.Toolasha = toolashaRoot;
 
-    toolashaRoot.version = '3.40.1';
+    toolashaRoot.version = '3.40.2';
 
     toolashaRoot.features = {
         list: () => config.getFeaturesByCategory(),

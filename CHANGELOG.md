@@ -2,10 +2,9 @@
 
 ## [3.40.2](https://github.com/Celasha/Toolasha/compare/v3.40.1...v3.40.2) (2026-12-04)
 
-
 ### Bug Fixes
 
-* stop counting guild shrine and achievement cast speed twice in ability timings ([090a0a2](https://github.com/Celasha/Toolasha/commit/090a0a2f665cb420fa3714cb04856eaaffda38f4))
+- stop counting guild shrine and achievement cast speed twice in ability timings ([090a0a2](https://github.com/Celasha/Toolasha/commit/090a0a2f665cb420fa3714cb04856eaaffda38f4))
 
 ## [3.40.1](https://github.com/Celasha/Toolasha/compare/v3.40.0...v3.40.1) (2026-12-03)
 
