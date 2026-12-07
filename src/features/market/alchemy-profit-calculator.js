@@ -249,13 +249,15 @@ function getAlchemyPriceInfo(itemHrid, options) {
 }
 
 /**
- * Value of a sold output after market tax. Assumed (untradable) values are never taxed.
+ * Value of a sold output after market tax. Assumed (untradable) values are never taxed, and
+ * nothing is when producing for personal use (profitCalc_excludeSellTax).
  * @param {number} price
- * @param {{assumedUntradeable?: boolean}} priceInfo
+ * @param {{assumedUntradeable?: boolean}} [priceInfo]
  * @returns {number}
  */
-function afterSellTax(price, priceInfo) {
-    return priceInfo.assumedUntradeable ? price : calculatePriceAfterTax(price);
+function afterSellTax(price, priceInfo = {}) {
+    if (priceInfo.assumedUntradeable || config.getSetting('profitCalc_excludeSellTax')) return price;
+    return calculatePriceAfterTax(price);
 }
 
 class AlchemyProfitCalculator {
@@ -1135,7 +1137,7 @@ class AlchemyProfitCalculator {
                 });
                 const essencePrice = essencePriceInfo.value;
                 if (essencePrice !== null) {
-                    const afterTax = calculatePriceAfterTax(essencePrice);
+                    const afterTax = afterSellTax(essencePrice);
                     const dropValue = afterTax * essenceAmount;
                     outputValue += dropValue;
 
@@ -1560,7 +1562,7 @@ class AlchemyProfitCalculator {
                 });
                 const shardPrice = shardPriceInfo.value;
                 if (shardPrice !== null) {
-                    const shardAfterTax = calculatePriceAfterTax(shardPrice);
+                    const shardAfterTax = afterSellTax(shardPrice);
                     const shardValue = shardAfterTax * shardReturn.count;
                     outputValue += shardValue;
                     dropDetails.push({

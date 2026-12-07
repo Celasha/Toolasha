@@ -187,6 +187,19 @@ describe('calculateDecomposeProfit', () => {
         const outputDrop = profit.dropRevenues.find((d) => d.itemHrid === OUTPUT_HRID);
         expect(outputDrop.count).toBe(10);
     });
+
+    test('profitCalc_excludeSellTax values the outputs untaxed', () => {
+        setup({ bulkMultiplier: 1 });
+        configMock.getSetting.mockReturnValue(true);
+        try {
+            const profit = alchemyProfitCalculator.calculateDecomposeProfit(ITEM_HRID, 0, false, 0);
+
+            const outputDrop = profit.dropRevenues.find((d) => d.itemHrid === OUTPUT_HRID);
+            expect(outputDrop.revenuePerAttempt).toBeCloseTo(500 * 10 * 0.6, 8);
+        } finally {
+            configMock.getSetting.mockReturnValue(false);
+        }
+    });
 });
 
 describe('calculateDecomposeValue', () => {
@@ -378,6 +391,18 @@ describe('calculateUnrefineProfit', () => {
         expect(shardDrop.price).toBe(20);
         // 100% success rate, so revenuePerAttempt = full after-tax value.
         expect(profit.incomePerAttempt).toBeCloseTo(400 * (1 - MARKET_TAX) + 3 * 20 * (1 - MARKET_TAX), 8);
+    });
+
+    test('profitCalc_excludeSellTax values the base item and shards untaxed', () => {
+        setup();
+        configMock.getSetting.mockReturnValue(true);
+        try {
+            const profit = alchemyProfitCalculator.calculateUnrefineProfit(REFINED_ITEM, 0, false, 0);
+
+            expect(profit.incomePerAttempt).toBeCloseTo(400 + 3 * 20, 8);
+        } finally {
+            configMock.getSetting.mockReturnValue(false);
+        }
     });
 
     test('with no shardReturn, only the base item is produced', () => {
