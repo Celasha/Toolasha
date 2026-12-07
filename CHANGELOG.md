@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.40.3](https://github.com/Celasha/Toolasha/compare/v3.40.2...v3.40.3) (2026-12-07)
+
+### Bug Fixes
+
+- honor the exclude sell tax setting in alchemy profit ([14e15de](https://github.com/Celasha/Toolasha/commit/14e15de426fcfaee8e4a031d184a3c06c7a3f3f5))
+
 ## [3.40.2](https://github.com/Celasha/Toolasha/compare/v3.40.1...v3.40.2) (2026-12-04)
 
 ### Bug Fixes
