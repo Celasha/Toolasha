@@ -1,7 +1,7 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.40.2
+ * Version: 3.40.3
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -3642,13 +3642,15 @@ self.onmessage = function (e) {
     }
 
     /**
-     * Value of a sold output after market tax. Assumed (untradable) values are never taxed.
+     * Value of a sold output after market tax. Assumed (untradable) values are never taxed, and
+     * nothing is when producing for personal use (profitCalc_excludeSellTax).
      * @param {number} price
-     * @param {{assumedUntradeable?: boolean}} priceInfo
+     * @param {{assumedUntradeable?: boolean}} [priceInfo]
      * @returns {number}
      */
-    function afterSellTax(price, priceInfo) {
-        return priceInfo.assumedUntradeable ? price : profitHelpers_js.calculatePriceAfterTax(price);
+    function afterSellTax(price, priceInfo = {}) {
+        if (priceInfo.assumedUntradeable || config.getSetting('profitCalc_excludeSellTax')) return price;
+        return profitHelpers_js.calculatePriceAfterTax(price);
     }
 
     class AlchemyProfitCalculator {
@@ -4518,7 +4520,7 @@ self.onmessage = function (e) {
                     });
                     const essencePrice = essencePriceInfo.value;
                     if (essencePrice !== null) {
-                        const afterTax = profitHelpers_js.calculatePriceAfterTax(essencePrice);
+                        const afterTax = afterSellTax(essencePrice);
                         const dropValue = afterTax * essenceAmount;
                         outputValue += dropValue;
 
@@ -4943,7 +4945,7 @@ self.onmessage = function (e) {
                     });
                     const shardPrice = shardPriceInfo.value;
                     if (shardPrice !== null) {
-                        const shardAfterTax = profitHelpers_js.calculatePriceAfterTax(shardPrice);
+                        const shardAfterTax = afterSellTax(shardPrice);
                         const shardValue = shardAfterTax * shardReturn.count;
                         outputValue += shardValue;
                         dropDetails.push({
