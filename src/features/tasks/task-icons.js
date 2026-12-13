@@ -431,11 +431,13 @@ class TaskIcons {
     addActionIcon(taskCard, taskInfo) {
         const actionHrid = this.findActionHrid(taskInfo.taskName, taskCard);
         if (!actionHrid) {
+            console.warn('[TaskIcons][debug] no action resolved for', taskInfo.fullText);
             return;
         }
 
         const action = this.actionsByHrid.get(actionHrid);
         if (!action) {
+            console.warn('[TaskIcons][debug] action missing from game data:', actionHrid);
             return;
         }
 
@@ -780,6 +782,7 @@ class TaskIcons {
 
         if (!spriteUrl) {
             // Sprite not loaded yet, skip icon
+            console.warn('[TaskIcons][debug] no sprite url for', type, iconName, this.manifestUrls);
             return;
         }
 
