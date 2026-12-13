@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.40.3
+ * Version: 3.40.4
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1783,6 +1783,7 @@
             deleteAllConfirm: (p) => `Delete ALL Openable Analytics data for ${p.characterName}? This cannot be undone.`,
             thisCharacterFallback: 'this character',
             clickForDetailsTooltip: 'Click for details',
+            closePanelTooltip: 'Close',
             cumulativeItemsHeader: 'Cumulative items received across all lifetime openings:',
             currentCardTitle: 'Current',
             dropValuationHeader: (p) =>
@@ -8366,6 +8367,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             deleteAllConfirm: (p) => `确定删除 ${p.characterName} 的全部开箱分析数据？此操作无法撤销。`,
             thisCharacterFallback: '此角色',
             clickForDetailsTooltip: '点击查看详情',
+            closePanelTooltip: '关闭',
             cumulativeItemsHeader: '所有历史开启累计获得的物品：',
             currentCardTitle: '当前',
             dropValuationHeader: (p) => `开启 ${p.amount} 次该容器时，可能掉落物品按今日市价或商店兑换价计算的价值：`,
