@@ -1,7 +1,7 @@
 /**
  * Toolasha UI Library
  * UI enhancements, tasks, skills, and misc features
- * Version: 3.40.4
+ * Version: 3.40.5
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -13352,11 +13352,13 @@ ${starCSS}
         addActionIcon(taskCard, taskInfo) {
             const actionHrid = this.findActionHrid(taskInfo.taskName, taskCard);
             if (!actionHrid) {
+                console.warn('[TaskIcons][debug] no action resolved for', taskInfo.fullText);
                 return;
             }
 
             const action = this.actionsByHrid.get(actionHrid);
             if (!action) {
+                console.warn('[TaskIcons][debug] action missing from game data:', actionHrid);
                 return;
             }
 
@@ -13701,6 +13703,7 @@ ${starCSS}
 
             if (!spriteUrl) {
                 // Sprite not loaded yet, skip icon
+                console.warn('[TaskIcons][debug] no sprite url for', type, iconName, this.manifestUrls);
                 return;
             }
 
