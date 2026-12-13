@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.40.5](https://github.com/Celasha/Toolasha/compare/v3.40.4...v3.40.5) (2026-12-13)
+
+
+### Bug Fixes
+
+* log why a task card ends up without an icon ([6ba12c5](https://github.com/Celasha/Toolasha/commit/6ba12c5ce02efc6c9433cb13fb95d52e0c199a83))
+
 ## [3.40.4](https://github.com/Celasha/Toolasha/compare/v3.40.3...v3.40.4) (2026-12-13)
 
 ### Bug Fixes
