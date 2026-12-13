@@ -2,10 +2,9 @@
 
 ## [3.40.4](https://github.com/Celasha/Toolasha/compare/v3.40.3...v3.40.4) (2026-12-13)
 
-
 ### Bug Fixes
 
-* add a close button to the openable analytics side panel ([e081e9a](https://github.com/Celasha/Toolasha/commit/e081e9acaeb23507c1dfe28025917677e33d0042))
+- add a close button to the openable analytics side panel ([e081e9a](https://github.com/Celasha/Toolasha/commit/e081e9acaeb23507c1dfe28025917677e33d0042))
 
 ## [3.40.3](https://github.com/Celasha/Toolasha/compare/v3.40.2...v3.40.3) (2026-12-07)
 
