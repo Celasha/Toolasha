@@ -442,6 +442,15 @@ function buildCard(title, stats, { keyPrefix, containerHrid, record, aggregate, 
     `;
 }
 
+/**
+ * Close button pinned to the panel's top-right corner. One button closes both cards.
+ * @returns {string}
+ */
+function buildCloseButton() {
+    const label = t('openableAnalytics.closePanelTooltip');
+    return `<button type="button" data-close-panel title="${label}" aria-label="${label}" style="position:absolute; top:4px; right:4px; width:32px; height:32px; display:flex; align-items:center; justify-content:center; background:transparent; border:none; border-radius:6px; color:${config.COLOR_TEXT_SECONDARY || '#aaa'}; font-size:20px; line-height:1; cursor:pointer;">×</button>`;
+}
+
 class OpenableAnalyticsSidePanel {
     constructor() {
         this.isInitialized = false;
@@ -449,6 +458,8 @@ class OpenableAnalyticsSidePanel {
         this.unsubscribeCollector = null;
         this.currentPanel = null;
         this.currentModal = null;
+        this.currentRecord = null;
+        this.dismissedRecord = null;
         this.stopWatchingModal = null;
         this.visibilityPollInterval = null;
         this.expandedSections = new Set();
@@ -495,6 +506,12 @@ class OpenableAnalyticsSidePanel {
             return;
         }
 
+        // Closed by the user for this opening; the next opening makes a new record and shows it again
+        if (record === this.dismissedRecord) {
+            this.removePanel();
+            return;
+        }
+
         this.renderPanel(container, record);
     }
 
@@ -517,6 +534,7 @@ class OpenableAnalyticsSidePanel {
             this.currentModal = modal;
             this.setupCleanupObserver(modal);
         }
+        this.currentRecord = record;
 
         const currentStats = computeStats(record.containerHrid, mapRecordToCardInputs(record));
         const historyStats = computeStats(record.containerHrid, mapAggregateToCardInputs(lifetimeAggregate));
@@ -537,7 +555,8 @@ class OpenableAnalyticsSidePanel {
                 aggregate: lifetimeAggregate,
                 expandedSections: this.expandedSections,
                 spriteUrl: this.itemsSpriteUrl,
-            });
+            }) +
+            buildCloseButton();
         this.positionPanel(this.currentPanel, modal);
     }
 
@@ -549,6 +568,12 @@ class OpenableAnalyticsSidePanel {
      * @param {MouseEvent} event
      */
     handlePanelClick(event) {
+        if (event.target.closest('[data-close-panel]')) {
+            this.dismissedRecord = this.currentRecord;
+            this.removePanel();
+            return;
+        }
+
         const toggle = event.target.closest('[data-toggle-key]');
         if (!toggle) return;
 
@@ -630,6 +655,7 @@ class OpenableAnalyticsSidePanel {
             this.currentPanel = null;
         }
         this.currentModal = null;
+        this.currentRecord = null;
     }
 
     cleanup() {
@@ -642,6 +668,7 @@ class OpenableAnalyticsSidePanel {
             this.unsubscribeCollector = null;
         }
         this.removePanel();
+        this.dismissedRecord = null;
         this.expandedSections.clear();
         this.itemsSpriteUrl = null;
         this.isInitialized = false;

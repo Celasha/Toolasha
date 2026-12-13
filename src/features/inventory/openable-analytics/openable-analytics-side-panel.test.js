@@ -212,6 +212,28 @@ describe('OpenableAnalyticsSidePanel', () => {
         expect(document.getElementById(PANEL_ID)).toBeNull();
     });
 
+    test('the close button removes the panel, and a data refresh does not bring it back', () => {
+        const modal = buildModal();
+        modalCallback()(modal);
+
+        document.querySelector('#' + PANEL_ID + ' [data-close-panel]').click();
+        expect(document.getElementById(PANEL_ID)).toBeNull();
+
+        modalCallback()(modal);
+        expect(document.getElementById(PANEL_ID)).toBeNull();
+    });
+
+    test('the panel shows again for the next opening after it was closed', () => {
+        const modal = buildModal();
+        modalCallback()(modal);
+        document.querySelector('#' + PANEL_ID + ' [data-close-panel]').click();
+
+        mocks.latestRecord = monetaryRecord();
+        modalCallback()(modal);
+
+        expect(document.getElementById(PANEL_ID)).not.toBeNull();
+    });
+
     test('TLA-071: a modal hidden via CSS instead of being removed from the DOM is still cleaned up, via the periodic poll', () => {
         vi.useFakeTimers();
         try {

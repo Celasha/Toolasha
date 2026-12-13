@@ -225,6 +225,7 @@ export default {
         deleteAllConfirm: (p) => `Delete ALL Openable Analytics data for ${p.characterName}? This cannot be undone.`,
         thisCharacterFallback: 'this character',
         clickForDetailsTooltip: 'Click for details',
+        closePanelTooltip: 'Close',
         cumulativeItemsHeader: 'Cumulative items received across all lifetime openings:',
         currentCardTitle: 'Current',
         dropValuationHeader: (p) =>
