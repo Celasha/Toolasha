@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.40.6](https://github.com/Celasha/Toolasha/compare/v3.40.5...v3.40.6) (2026-12-15)
+
+
+### Bug Fixes
+
+* find task icons for skilling tasks that still carry a stale zone badge ([9cddfc0](https://github.com/Celasha/Toolasha/commit/9cddfc09e84655ae410d432bffa7184f0016f96f))
+
 ## [3.40.5](https://github.com/Celasha/Toolasha/compare/v3.40.4...v3.40.5) (2026-12-13)
 
 ### Bug Fixes
