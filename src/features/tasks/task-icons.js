@@ -284,7 +284,7 @@ class TaskIcons {
             const nameElement = card.querySelector(GAME.TASK_NAME);
             if (!nameElement) return;
 
-            const taskName = nameElement.textContent.trim();
+            const taskName = this.getTaskNameText(nameElement);
 
             // Check if this card already has icons for this exact task
             const processedTaskName = card.getAttribute('data-mwi-task-processed');
@@ -299,8 +299,11 @@ class TaskIcons {
                 // Add new icons
                 this.addIconsToTaskCard(card);
 
-                // Mark card as processed with current task name
-                card.setAttribute('data-mwi-task-processed', taskName);
+                // Mark the card processed only once it has an icon, so a pass that found nothing to draw
+                // (sprites or game data not ready yet) is retried instead of skipped for good
+                if (card.querySelector('.mwi-task-icon')) {
+                    card.setAttribute('data-mwi-task-processed', taskName);
+                }
             }
         });
     }
@@ -365,6 +368,19 @@ class TaskIcons {
     }
 
     /**
+     * Read a task card's name without the zone index badge Toolasha appends to combat tasks. React reuses
+     * the card when a task is rerolled, so the badge of a previous combat task can still be in the name
+     * of a skilling task and would stop its action from being found.
+     * @param {HTMLElement} nameElement - The card's name element
+     * @returns {string} Trimmed task name text
+     */
+    getTaskNameText(nameElement) {
+        const badge = nameElement.querySelector('span.script_taskMapIndex');
+        const text = badge ? nameElement.textContent.replace(badge.textContent, '') : nameElement.textContent;
+        return text.trim();
+    }
+
+    /**
      * Parse task card to extract task information
      */
     parseTaskCard(taskCard) {
@@ -373,7 +389,7 @@ class TaskIcons {
             return null;
         }
 
-        const fullText = nameElement.textContent.trim();
+        const fullText = this.getTaskNameText(nameElement);
 
         // Format is "SkillType - TaskName" or "Defeat - MonsterName"
         const match = fullText.match(/^(.+?)\s*-\s*(.+)$/);
@@ -431,13 +447,11 @@ class TaskIcons {
     addActionIcon(taskCard, taskInfo) {
         const actionHrid = this.findActionHrid(taskInfo.taskName, taskCard);
         if (!actionHrid) {
-            console.warn('[TaskIcons][debug] no action resolved for', taskInfo.fullText);
             return;
         }
 
         const action = this.actionsByHrid.get(actionHrid);
         if (!action) {
-            console.warn('[TaskIcons][debug] action missing from game data:', actionHrid);
             return;
         }
 
@@ -782,7 +796,6 @@ class TaskIcons {
 
         if (!spriteUrl) {
             // Sprite not loaded yet, skip icon
-            console.warn('[TaskIcons][debug] no sprite url for', type, iconName, this.manifestUrls);
             return;
         }
 
