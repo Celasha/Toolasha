@@ -464,3 +464,31 @@ describe('WebSocket hook — game socket detection', () => {
         expect(webSocketHook.isGameSocket({ url })).toBe(false);
     });
 });
+
+describe('WebSocket hook — talismans_updated must not be dropped by content-hash dedup', () => {
+    test('a second change to the same talisman still reaches handlers', async () => {
+        vi.resetModules();
+        const { default: webSocketHook } = await import('./websocket.js');
+        const handler = vi.fn();
+        webSocketHook.on('talismans_updated', handler);
+
+        // The two messages share their first 100 characters and differ only in the grade
+        const message = (grade) =>
+            JSON.stringify({
+                type: 'talismans_updated',
+                endCharacterTalismans: [
+                    {
+                        id: 1234567,
+                        characterID: 123456,
+                        talismanTypeHrid: '/talisman_types/combat',
+                        modifiers: [{ hrid: '/talisman_modifiers/critical_rate', grade }],
+                    },
+                ],
+            });
+
+        webSocketHook.processMessage(message(1));
+        webSocketHook.processMessage(message(2));
+
+        expect(handler).toHaveBeenCalledTimes(2);
+    });
+});

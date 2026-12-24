@@ -278,6 +278,7 @@ class WebSocketHook {
             messageType === 'character_info_updated' ||
             messageType === 'labyrinth_updated' ||
             messageType === 'loadouts_updated' ||
+            messageType === 'talismans_updated' ||
             messageType === 'setting_updated' ||
             messageType === 'labyrinth_room_progress' ||
             messageType === 'leaderboard_updated' ||
