@@ -231,6 +231,18 @@ class DataManager {
      * Listens for game data updates
      */
     setupMessageHandlers() {
+        // The copy read from local storage at page start predates a game patch: the new data only
+        // arrives over the WebSocket, after that read. Without this, items added by the patch stay
+        // unknown until the next reload.
+        this.webSocketHook.on('init_client_data', (data) => {
+            if (!data?.itemDetailMap) return;
+
+            this.initClientData = data;
+            this.buildMonsterSortIndexMap();
+            this._saveClientDataForCrossDomain(data);
+            this.emit('client_data_updated', data);
+        });
+
         // Handle init_character_data (player data on login/refresh)
         this.webSocketHook.on('init_character_data', async (data, context) => {
             // Detect character switch

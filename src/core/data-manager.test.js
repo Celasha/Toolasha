@@ -2176,3 +2176,29 @@ describe('DataManager quest tracking', () => {
         dataManager.off('quests_updated', listener);
     });
 });
+
+describe('DataManager init_client_data', () => {
+    test('replaces the item data loaded at page start and tells listeners', async () => {
+        const { default: dataManager } = await import('./data-manager.js');
+        dataManager.initClientData = { itemDetailMap: {} };
+        const listener = vi.fn();
+        dataManager.on('client_data_updated', listener);
+
+        const payload = { itemDetailMap: { '/items/new_item': { name: 'New Item' } } };
+        webSocketHandlers.get('init_client_data')(payload);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(dataManager.getItemDetails('/items/new_item')).toEqual({ name: 'New Item' });
+        expect(listener).toHaveBeenCalledWith(payload);
+        dataManager.off('client_data_updated', listener);
+    });
+
+    test('ignores a message without item data', async () => {
+        const { default: dataManager } = await import('./data-manager.js');
+        const current = dataManager.getInitClientData();
+
+        webSocketHandlers.get('init_client_data')({});
+
+        expect(dataManager.getInitClientData()).toBe(current);
+    });
+});

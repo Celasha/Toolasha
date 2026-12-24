@@ -643,6 +643,15 @@ export default class CustomTabsUI {
         };
         dataManager.on('items_updated', this._onItemsUpdated);
 
+        // New game data means the name lookup below is out of date
+        const onClientData = () => {
+            this._nameHridCache = null;
+            this._lastRebuildComposition = null;
+            if (this._isActive) this._applyLayout();
+        };
+        dataManager.on('client_data_updated', onClientData);
+        this._unregisterHandlers.push(() => dataManager.off('client_data_updated', onClientData));
+
         // Re-apply layout when sort mode changes
         const unregisterSort = inventorySort.onModeChange(() => {
             if (this._isActive) this._applyLayout();
@@ -1462,10 +1471,7 @@ export default class CustomTabsUI {
         const map = new Map();
         const tiles = invContainer.querySelectorAll('[class*="Item_itemContainer"]');
         for (const tile of tiles) {
-            const svg = tile.querySelector('svg[aria-label]');
-            if (!svg) continue;
-            const baseName = svg.getAttribute('aria-label');
-            const hrid = this._nameToHrid(baseName);
+            const hrid = this._getBaseHridFromTile(tile);
             if (!hrid) continue;
             // Always register under base hrid (matches all enhancement levels)
             if (!map.has(hrid)) map.set(hrid, []);
@@ -1651,15 +1657,26 @@ export default class CustomTabsUI {
     }
 
     /**
+     * Item HRID of a tile, without enhancement level. The icon's sprite ID needs neither game data
+     * nor a translated name, so a newly added item is still recognised; the name is the fallback.
+     * @param {HTMLElement} tile - Item tile element
+     * @returns {string|null} HRID like "/items/sword", or null
+     */
+    _getBaseHridFromTile(tile) {
+        const svg = tile.querySelector('svg[aria-label]');
+        if (!svg) return null;
+        const href = svg.querySelector('use')?.getAttribute('href') || '';
+        const spriteId = href.includes('items_sprite') ? href.split('#')[1] : '';
+        return spriteId ? `/items/${spriteId}` : this._nameToHrid(svg.getAttribute('aria-label'));
+    }
+
+    /**
      * Extract the full HRID (including enhancement level) from a tile DOM element.
      * @param {HTMLElement} tile - Item tile element
      * @returns {string|null} HRID like "/items/sword" or "/items/sword+3", or null
      */
     _getHridFromTile(tile) {
-        const svg = tile.querySelector('svg[aria-label]');
-        if (!svg) return null;
-        const baseName = svg.getAttribute('aria-label');
-        const hrid = this._nameToHrid(baseName);
+        const hrid = this._getBaseHridFromTile(tile);
         if (!hrid) return null;
         const enhEl = tile.querySelector('[class*="Item_enhancementLevel"]');
         if (enhEl) {

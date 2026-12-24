@@ -1153,3 +1153,28 @@ describe('CustomTabsUI tab-editor search: bilingual item matching', () => {
         expect(container.querySelectorAll('.toolasha-ct-search-result')).toHaveLength(0);
     });
 });
+
+describe('CustomTabsUI tile identification', () => {
+    function tileWithSprite(label, href) {
+        const tile = makeTile(label);
+        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+        use.setAttribute('href', href);
+        tile.querySelector('svg').appendChild(use);
+        return tile;
+    }
+
+    test('recognises an item missing from the game data by its icon', () => {
+        const ui = new CustomTabsUI();
+        const tile = tileWithSprite('Brand New Item', '/static/media/items_sprite.abc.svg#brand_new_item');
+
+        expect(ui._getHridFromTile(tile)).toBe('/items/brand_new_item');
+        expect([...ui._buildTileMap(makeInvContainer([tile])).keys()]).toEqual(['/items/brand_new_item']);
+        document.body.innerHTML = '';
+    });
+
+    test('falls back to the name when the icon is not from the item sprite', () => {
+        const ui = new CustomTabsUI();
+
+        expect(ui._getHridFromTile(tileWithSprite('Milk', '/static/media/misc.svg#other'))).toBe('/items/milk');
+    });
+});
