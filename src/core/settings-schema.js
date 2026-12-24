@@ -2172,6 +2172,17 @@ export const settingsGroups = {
                 max: 32,
                 help: 'Maximum Web Worker threads for simulations (0 = auto, uses all available cores)',
             },
+            combatSim_useMetzKernel: {
+                id: 'combatSim_useMetzKernel',
+                label: 'Combat Simulator: Use the Metz kernel for combat sims',
+                type: 'checkbox',
+                default: true,
+                help:
+                    'Runs Combat Simulator, Lab Sim, Upgrade Advisor, task estimates and Labyrinth clear rates on ' +
+                    'the Metz Combat Simulator kernel, which is much faster. The kernel is downloaded once (about ' +
+                    '0.6 MB). If it cannot load, or the game has data it does not know yet, the built-in ' +
+                    'simulator runs instead. Turn this off to always use the built-in simulator.',
+            },
             combatSim_upgradeSkipSkillingRooms: {
                 id: 'combatSim_upgradeSkipSkillingRooms',
                 label: 'Combat Simulator: Upgrade Advisor - skip skilling house rooms',

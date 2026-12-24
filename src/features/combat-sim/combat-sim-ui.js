@@ -30,6 +30,7 @@ import { runUpgradeAnalysis } from './upgrade-advisor.js';
 import { SimEditor } from './sim-editor.js';
 import { createDungeonTab } from './dungeon-run-tab.js';
 import { communityDropQuantity } from './dungeon-run-planner.js';
+import { simEngineNote } from './kernel/sim-engine-note.js';
 import { getItemName, getActionName } from '../../utils/game-i18n.js';
 
 const PANEL_ID = 'mwi-combat-sim-panel';
@@ -1625,7 +1626,7 @@ class CombatSimUI {
                     partyInfo,
                     modeLabel,
                     missingNote,
-                })
+                }) + simEngineNote(simResult)
             );
         } catch (error) {
             clearInterval(this.elapsedTimer);
@@ -1771,7 +1772,7 @@ class CombatSimUI {
                     elapsed: totalElapsed,
                     count: zoneCount,
                     hours: formatWithSeparator(hours),
-                })
+                }) + simEngineNote(simResults)
             );
         } catch (error) {
             clearInterval(this.elapsedTimer);

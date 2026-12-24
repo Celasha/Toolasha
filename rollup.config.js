@@ -115,6 +115,7 @@ const simExternalGlobals = new Map([
     [normalize(join(__dirname, 'src/features/combat-sim/skilling-sim-helpers.js')), 'Toolasha.Sim.skillingSimHelpers'],
     [normalize(join(__dirname, 'src/features/combat-sim/engine/game-data.js')), 'Toolasha.Sim.engineGameData'],
     [normalize(join(__dirname, 'src/features/combat-sim/engine/player.js')), 'Toolasha.Sim.enginePlayer'],
+    [normalize(join(__dirname, 'src/features/combat-sim/kernel/kernel-service.js')), 'Toolasha.Sim.kernelService'],
 ]);
 
 // Market modules imported cross-library (by combat, actions, ui)

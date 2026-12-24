@@ -17,6 +17,7 @@ import {
 } from './combat-sim-adapter.js';
 import { runLabyrinthSimulation, cancelSimulation } from './combat-sim-runner.js';
 import { findMaxLabyrinthLevel } from './labyrinth-level-finder.js';
+import { simEngineNote } from './kernel/sim-engine-note.js';
 import {
     runLabyrinthUpgradeAnalysis,
     computeSkillingClearRatesFromEditor,
@@ -959,7 +960,7 @@ class LabSimUI {
                     <div><span style="color:#888;">${t('labSim.deathsLabel')}</span> <span style="color:${deaths > 0 ? '#f44336' : '#4caf50'};">${formatWithSeparator(deaths)}</span></div>
                     <div><span style="color:#888;">${t('labSim.simTimeLabel')}</span> ${simHours.toFixed(1)}h</div>
                 </div>
-                <div style="color:#555; font-size:10px; margin-top:6px;">${t('labSim.completedIn', { time: totalElapsed })}</div>
+                <div style="color:#555; font-size:10px; margin-top:6px;">${t('labSim.completedIn', { time: totalElapsed })}${simEngineNote(simResult)}</div>
             </div>
         `;
 

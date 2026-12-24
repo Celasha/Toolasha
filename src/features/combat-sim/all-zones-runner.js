@@ -12,12 +12,16 @@ import WORKER_SCRIPT from './combat-sim-worker-entry.js?worker';
 import MULTI_WORKER_SCRIPT from './multi-worker-entry.js?worker';
 import { calculateSimRevenue } from './combat-sim-adapter.js';
 import config from '../../core/config.js';
+import { isKernelEnabled, kernelMessageFor, prepareKernelRuns } from './kernel/kernel-service.js';
+import { postStartMessage } from './kernel/kernel-skip.js';
 
 // Checked against the production bundles by scripts/check-combat-sim-singleton.js (one owner only)
 export const ALL_ZONES_STATE_IMPLEMENTATION_ID = 'toolasha-sim-all-zones-state-v1';
 
 // Coordinator run per channel (see combat-sim-runner.js): a new run cancels only a run on its own channel
 const runs = new Map(); // channel -> { worker, reject }
+// Bumped by every cancel, so a run still waiting for the Metz kernel file knows it was replaced
+const generations = new Map(); // channel -> number
 
 /**
  * Run simulations for all specified zones in parallel via a coordinator worker.
@@ -49,6 +53,19 @@ export async function runAllZonesSimulation(params, onProgress, options = {}) {
     const availableCores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
     const maxThreadsSetting = config.getSetting('combatSim_maxThreads') || 0;
     const maxWorkers = maxThreadsSetting > 0 ? Math.min(maxThreadsSetting, availableCores) : availableCores;
+
+    // The Metz kernel's side of each zone (see kernel/kernel-service.js): a job, or why that zone
+    // stays on the built-in simulator. With the setting off nothing is added and nothing is awaited.
+    let kernelRuns;
+    if (isKernelEnabled()) {
+        const generation = generations.get(channel) || 0;
+        const prepared = await prepareKernelRuns(
+            { gameData, playerDTOs, extraBuffsByPlayer, simulationTimeLimit },
+            zones.map((zone) => ({ zoneHrid: zone.zoneHrid, difficultyTier: zone.difficultyTier }))
+        );
+        if ((generations.get(channel) || 0) !== generation) throw new Error('Cancelled');
+        kernelRuns = prepared.runs.map((run) => kernelMessageFor(prepared.module, run));
+    }
 
     return new Promise((resolve, reject) => {
         // Store reject so cancelAllZonesSimulation can unblock the promise
@@ -131,7 +148,7 @@ export async function runAllZonesSimulation(params, onProgress, options = {}) {
         };
 
         // Send the simulation worker script as a string so the multiWorker can spawn child workers
-        worker.postMessage({
+        postStartMessage(worker, {
             type: 'start_all_zones',
             workerScript: WORKER_SCRIPT,
             gameData,
@@ -141,6 +158,7 @@ export async function runAllZonesSimulation(params, onProgress, options = {}) {
             extraBuffsByPlayer,
             maxWorkers,
             useEarlyExit: !!useEarlyExit,
+            kernelRuns,
         });
     });
 }
@@ -150,6 +168,7 @@ export async function runAllZonesSimulation(params, onProgress, options = {}) {
  * @param {string} [channel] - Run slot to cancel (default: the shared default channel)
  */
 export function cancelAllZonesSimulation(channel = CHANNEL_DEFAULT) {
+    generations.set(channel, (generations.get(channel) || 0) + 1);
     const run = runs.get(channel);
     if (!run) return;
     runs.delete(channel);
