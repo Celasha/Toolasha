@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.41.2](https://github.com/Celasha/Toolasha/compare/v3.41.1...v3.41.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* add a support line with a Send a Gift button to Toolasha settings ([cec93d1](https://github.com/Celasha/Toolasha/commit/cec93d1eda10eb16e9acee167d6db3758ad2bf40))
+* **combat-sim:** move the Metz kernel to the build that carries the December 2026 patch as its own data ([e098b53](https://github.com/Celasha/Toolasha/commit/e098b53c91ccfa516b322cebe8da84a55b6f745f))
+* **combat-sim:** move the Metz kernel to the build with the December 2026 patch as its own data ([eb26193](https://github.com/Celasha/Toolasha/commit/eb26193c605e5327b7fa946dd28e7c399f186987))
+
 ## [3.41.1](https://github.com/Celasha/Toolasha/compare/v3.41.0...v3.41.1) (2026-12-24)
 
 ### Bug Fixes
