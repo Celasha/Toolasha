@@ -1,0 +1,81 @@
+{
+  "name": "metz-kernel",
+  "file": "metz-kernel.wasm",
+  "bytes": 4534512,
+  "gzipBytes": 554946,
+  "sha256": "a89932260600aaf5d645ec865b4b213a95c9fd1df41ec09eb3a0b54cf83c6169",
+  "abi": 1,
+  "fingerprintVersion": 1,
+  "features": {
+    "dungeons": true,
+    "labyrinth": true,
+    "zones": true
+  },
+  "dataHashes": [
+    {
+      "name": "itemDetailMap.json",
+      "sha256": "735ed9bcdd0461538c281e6abe63de289f33dff84cb203cd46e3493b4afbcb2c"
+    },
+    {
+      "name": "abilityDetailMap.json",
+      "sha256": "1c12e4fb90ded9eb9901355638bb825e88d2d7229a694afa70221b9004b06c77"
+    },
+    {
+      "name": "houseRoomDetailMap.json",
+      "sha256": "250727d66554f5a123d1ceb0506ffcb12e6dbfc4aa0e39892b1583d89bb1b64d"
+    },
+    {
+      "name": "enhancementLevelTotalBonusMultiplierTable.json",
+      "sha256": "c53d6564d9508fd961b9269c92219c59509540502749efab585023210f03fb79"
+    },
+    {
+      "name": "abilitySlotsLevelRequirementList.json",
+      "sha256": "6f43cbd819db5d09bb7249b9000b1e623c6a42cf3586b9abbeb4c14eae4512cf"
+    },
+    {
+      "name": "combatTriggerDependencyDetailMap.json",
+      "sha256": "5c8e60fbfabd4327ebb3ef1554ec0d65248c8240c31dfa1f182063b60bc23f41"
+    },
+    {
+      "name": "zoneDetailMap.json",
+      "sha256": "d4da04855ed07f88dc56ff07a4a9b8f89de89b8acc5c34d8fa56ffaa68085cf0"
+    },
+    {
+      "name": "combatMonsterDetailMap.json",
+      "sha256": "6186f61f7995adcfb7df0aab843b8bcdb0a111fb2fa3b152f2531625c99ff2fd"
+    },
+    {
+      "name": "combatStyleDetailMap.json",
+      "sha256": "7db956ab7132b38bf0393dceb9b3b7af5990ff640690bee5df0e5ea6592da32d"
+    },
+    {
+      "name": "talismanModifierDetailMap.json",
+      "sha256": "86417a309668e9727058eb7d7e0d485ce679b4eeee1eb007ebee032931309fcd"
+    },
+    {
+      "name": "talismanInfo.json",
+      "sha256": "6420547099713d4c6be51d7fc1896c5247b4b728e2fd65998d0c0dda1e042acd"
+    },
+    {
+      "name": "testServerOverlay.json",
+      "sha256": "3e4c0851eea957f5d95d2dae0cf4a49fdca8fe3fb4b59d232edfe7541dd37e24"
+    }
+  ],
+  "catalogCounts": {
+    "items": 646,
+    "abilities": 57,
+    "monsters": 87,
+    "labyrinthMonsters": 10,
+    "zones": 59,
+    "houseRooms": 17
+  },
+  "source": {
+    "commit": "e26f299",
+    "dirty": false
+  },
+  "strippedSections": [
+    "name",
+    "producers",
+    "target_features"
+  ]
+}
