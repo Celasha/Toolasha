@@ -27,6 +27,54 @@ const TABLES = [
     'combatTriggerDependencyDetailMap',
     'enhancementLevelTotalBonusMultiplierTable',
 ];
+// Tables only a game with talismans has; looked at when a player in the run wears a talisman
+const TALISMAN_TABLES = ['talismanInfo', 'talismanModifierDetailMap'];
+const BELT_TYPE = '/equipment_types/belt';
+const PATCH_SECTIONS = ['items', 'abilities', 'monsters', 'zones', 'tables'];
+
+// The kernel's catalog for a patched game is worked out once per catalog
+const patchedCatalogs = new WeakMap();
+
+/**
+ * The kernel's catalog for a game on the patch's data: its patch side laid over the main sections.
+ * @param {Object} catalog
+ * @returns {Object}
+ */
+function patchedCatalog(catalog) {
+    let patched = patchedCatalogs.get(catalog);
+    if (!patched) {
+        patched = { ...catalog };
+        for (const section of PATCH_SECTIONS) {
+            patched[section] = { ...catalog[section], ...catalog.patch[section] };
+        }
+        patchedCatalogs.set(catalog, patched);
+    }
+    return patched;
+}
+
+/**
+ * Which of the kernel's two games this game data is. The kernel embeds the game before the December
+ * 2026 patch and runs a job on the patch's data and rules when the job says so; its catalog lists
+ * both. The four tables tell the two apart.
+ * @param {Object} catalog - The kernel's catalog
+ * @param {Object} gameData
+ * @returns {{catalog: Object, development: boolean}|null} null when the tables are neither game's
+ */
+export function kernelRulesFor(catalog, gameData) {
+    const matches = (tables) =>
+        TABLES.every((name) => {
+            const table = gameData[name];
+            return (
+                table !== null && table !== undefined && cachedFingerprint(table, fingerprintValue) === tables?.[name]
+            );
+        });
+    if (matches(catalog.tables)) return { catalog, development: false };
+    if (catalog.patch) {
+        const patched = patchedCatalog(catalog);
+        if (matches(patched.tables)) return { catalog: patched, development: true };
+    }
+    return null;
+}
 
 // A live entry is the same object from run to run, so its fingerprint is worked out once
 const fingerprintCache = new WeakMap();
@@ -84,10 +132,18 @@ class DataCheck {
         }
     }
 
-    tables() {
-        for (const name of TABLES) {
+    tables(names = TABLES) {
+        for (const name of names) {
             this.check('tables', name, this.gameData[name], fingerprintValue);
         }
+    }
+
+    /**
+     * Name a problem that is not a catalog entry (a talisman line the game data does not have).
+     * @param {string} name
+     */
+    unknown(name) {
+        this.problems.add(name);
     }
 
     /**
@@ -181,9 +237,10 @@ function toTriggers(triggers) {
  * @param {Object} gameData
  * @param {DataCheck} check
  * @param {boolean} isLabyrinth - Food and drinks are not used in the Labyrinth
+ * @param {boolean} development - The run is on the patch's data and rules
  * @returns {{record: Object, loadout: Object}}
  */
-function buildKernelPlayer(dto, extraBuffs, gameData, check, isLabyrinth) {
+function buildKernelPlayer(dto, extraBuffs, gameData, check, isLabyrinth, development) {
     const rooms = {};
     for (const [hrid, level] of Object.entries(dto.houseRooms || {})) {
         if (!(level > 0)) continue;
@@ -192,10 +249,27 @@ function buildKernelPlayer(dto, extraBuffs, gameData, check, isLabyrinth) {
     }
 
     const equipment = [];
+    let talismanSlots = 0;
     for (const item of Object.values(dto.equipment || {})) {
         if (!item) continue;
         check.item(item.hrid);
         equipment.push({ itemHrid: item.hrid, enhancementLevel: item.enhancementLevel || 0 });
+        const detail = gameData.itemDetailMap?.[item.hrid]?.equipmentDetail;
+        if (detail?.type === BELT_TYPE) talismanSlots = Math.floor(Number(detail.combatStats?.talismanSlots) || 0);
+    }
+
+    // Talismans count only in a belt, and only as many as the belt holds, in slot order
+    const talismans = [];
+    if (development && talismanSlots > 0) {
+        for (const talisman of (dto.talismans || []).slice(0, talismanSlots)) {
+            const modifiers = [];
+            for (const modifier of talisman?.modifiers || []) {
+                if (!gameData.talismanModifierDetailMap?.[modifier.hrid]) check.unknown(modifier.hrid);
+                modifiers.push({ hrid: modifier.hrid, grade: modifier.grade });
+            }
+            if (modifiers.length > 0) talismans.push({ modifiers });
+        }
+        if (talismans.length > 0) check.tables(TALISMAN_TABLES);
     }
 
     // A trigger list of the DTO replaces the defaults; no list (null) leaves the defaults in place
@@ -261,6 +335,7 @@ function buildKernelPlayer(dto, extraBuffs, gameData, check, isLabyrinth) {
             abilityTriggers,
             food: { [COMBAT_ACTION_TYPE]: food },
             drinks: { [COMBAT_ACTION_TYPE]: drinks },
+            ...(talismans.length > 0 ? { talismans } : {}),
         },
     };
 }
@@ -315,18 +390,26 @@ export function buildKernelJob(params) {
         throw new KernelSkipError(KERNEL_SKIP.SETUP, 'no duration');
     }
 
-    const check = new DataCheck(catalog, gameData);
-    check.tables();
+    // The game before the patch, or the game on it: the kernel has both and a job says which
+    const rules = kernelRulesFor(catalog, gameData);
+    if (!rules) {
+        const check = new DataCheck(catalog, gameData);
+        check.tables();
+        check.finish();
+    }
+    const known = rules.catalog;
+    const check = new DataCheck(known, gameData);
 
     const job = {
         hours: simulationTimeLimit / ONE_HOUR_NS,
         seed: params.seed ?? randomSeed(),
         epochAnchorMs: params.now ?? Date.now(),
         players: playerDTOs.map((dto) =>
-            buildKernelPlayer(dto, extraBuffsByPlayer?.[dto.hrid], gameData, check, !!labyrinth)
+            buildKernelPlayer(dto, extraBuffsByPlayer?.[dto.hrid], gameData, check, !!labyrinth, rules.development)
         ),
         playerOptions: {},
     };
+    if (rules.development) job.development = true;
 
     if (labyrinth) {
         check.monster(labyrinth.monsterHrid);
@@ -353,7 +436,7 @@ export function buildKernelJob(params) {
         // A zone the kernel does not have, or has differently (a new zone, or a caller's own cut
         // of one, like a task estimate that spawns one monster only), is handed over whole. Its
         // monsters were checked above.
-        if (catalog.zones?.[zoneHrid] !== cachedFingerprint(action, fingerprintZone)) {
+        if (known.zones?.[zoneHrid] !== cachedFingerprint(action, fingerprintZone)) {
             job.zoneData = {
                 hrid: zoneHrid,
                 name: action.name || zoneHrid,

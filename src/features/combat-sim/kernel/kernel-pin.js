@@ -13,10 +13,10 @@
 
 export const KERNEL_PIN = {
     repository: 'Celasha/Toolasha',
-    commit: '6643943ba49d03aa12e85ec7216006950305c5e5',
+    commit: '4118a7033a7cb55262571820d38105cf81a6c562',
     file: 'metz-kernel.wasm',
-    sha256: 'a89932260600aaf5d645ec865b4b213a95c9fd1df41ec09eb3a0b54cf83c6169',
-    bytes: 4534512,
+    sha256: 'e22d7961ec087896a54180c1305213cce9130240e654cadf46f3d77a40151c05',
+    bytes: 4541403,
 };
 
 /**

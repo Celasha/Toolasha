@@ -70,4 +70,41 @@ describe.skipIf(!available)('the pinned kernel file', () => {
         expect(() => kernel.simulate({ ...job, zone: '/actions/combat/nowhere' })).toThrow();
         expect(kernel.simulate(job).killsByMonster).toEqual(first.killsByMonster);
     });
+
+    test('lists a patched game too, and runs a job on the patch rules with a belt and a talisman', async () => {
+        const kernel = await instantiateKernel(await WebAssembly.compile(bytes));
+        const { catalog } = kernel.info();
+        expect(catalog.patch.fingerprintVersion).toBe(catalog.fingerprintVersion);
+        expect(catalog.patch.tables.combatStyleDetailMap).not.toBe(catalog.tables.combatStyleDetailMap);
+        expect(catalog.patch.tables.talismanModifierDetailMap).toHaveLength(16);
+        expect(Object.keys(catalog.patch.zones)).toContain('/actions/combat/dragon_planet');
+
+        const player = (talismans) => ({
+            record: {
+                name: 'player1',
+                rooms: {},
+                levels: { stamina: 20, intelligence: 20, attack: 20, melee: 20, defense: 20, ranged: 1, magic: 1 },
+            },
+            loadout: {
+                equipment: [{ itemHrid: '/items/talisman_belt', enhancementLevel: 0 }],
+                abilities: [],
+                ...(talismans ? { talismans } : {}),
+            },
+        });
+        const job = {
+            zone: '/actions/combat/fly',
+            difficultyTier: 0,
+            hours: 1,
+            seed: 7,
+            epochAnchorMs: 1700000000000,
+            development: true,
+            players: [player([{ modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 6 }] }])],
+            playerOptions: {},
+        };
+        const result = kernel.simulate(job);
+        expect(result.encountersCleared).toBeGreaterThan(100);
+        expect(result.players[0].talismans.stats.smite).toBeGreaterThan(0);
+        // Without the switch the kernel is the game before the patch, where a talisman is refused
+        expect(() => kernel.simulate({ ...job, development: false })).toThrow();
+    });
 });
