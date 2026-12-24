@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.40.6
+ * Version: 3.41.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -2241,6 +2241,13 @@
             statusNoZonesSelected: 'No zones selected.',
             statusSimulatingZones: 'Simulating {{count}} zones... {{elapsed}}',
             statusAllZonesComplete: 'All zones complete in {{elapsed}}: {{count}} zones · {{hours}} hours each',
+            simEngineKernel: ' · Metz kernel',
+            simEngineBuiltin: ' · Built-in simulator ({{reason}})',
+            simEngineMixed: ' · Metz kernel for {{kernel}} of {{total}}, built-in simulator for the rest ({{reason}})',
+            simEngineReasonUnavailable: 'the Metz kernel could not be loaded',
+            simEngineReasonGameData: 'the game has data the Metz kernel does not know yet: {{detail}}',
+            simEngineReasonSetup: 'the Metz kernel cannot run this setup',
+            simEngineReasonFailed: 'the Metz kernel stopped on this run',
             overviewHeading: 'Overview',
             manaRunOutLabel: 'Mana Run Out',
             yesLabel: 'Yes',
@@ -5654,6 +5661,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     label: 'Combat Simulator: Max threads',
                     help: 'Maximum Web Worker threads for simulations (0 = auto, uses all available cores)',
                 },
+                combatSim_useMetzKernel: {
+                    label: 'Combat Simulator: Use the Metz kernel for combat sims',
+                    help: 'Runs Combat Simulator, Lab Sim, Upgrade Advisor, task estimates and Labyrinth clear rates on the Metz Combat Simulator kernel, which is much faster. The kernel is downloaded once (about 0.6 MB). If it cannot load, or the game has data it does not know yet, the built-in simulator runs instead. Turn this off to always use the built-in simulator.',
+                },
                 combatSim_upgradeSkipSkillingRooms: {
                     label: 'Combat Simulator: Upgrade Advisor - skip skilling house rooms',
                     help: 'House Rooms Upgrade mode: skip simulating rooms with no combat stat bonus (Brewery, Garden, etc.) to save sim time. They still get a tiny Wisdom/Rare Find bonus like every room, so turn this off to see their (usually negligible) Gold/EXP and Gold/Profit values too.',
@@ -7081,6 +7092,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     label: '战斗模拟器：最大线程数',
                     help: '模拟使用的最大 Web Worker 线程数（0 = 自动，使用所有可用核心）',
                 },
+                combatSim_useMetzKernel: {
+                    label: '战斗模拟器：使用 Metz 内核进行战斗模拟',
+                    help: '战斗模拟器、迷宫模拟、升级顾问、任务估算和迷宫通关率都改用 Metz 战斗模拟器的内核运行，速度快得多。内核只需下载一次（约 0.6 MB）。如果内核无法加载，或游戏中有它尚不认识的数据，则改用内置模拟器。关闭此选项将始终使用内置模拟器。',
+                },
                 combatSim_upgradeSkipSkillingRooms: {
                     label: '战斗模拟器：升级顾问 - 跳过生产类房屋房间',
                     help: '房屋房间升级模式：跳过模拟没有战斗属性加成的房间（酿造坊、花园等）以节省模拟时间。这些房间仍会像所有房间一样获得微小的智慧/稀有发现加成，因此关闭此选项也能查看它们（通常可忽略不计）的金币/经验和金币/利润数值。',
@@ -7639,6 +7654,13 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             statusNoZonesSelected: '未选择任何区域。',
             statusSimulatingZones: '正在模拟 {{count}} 个区域... {{elapsed}}',
             statusAllZonesComplete: '全部区域模拟完成（用时 {{elapsed}}）：{{count}} 个区域，每个 {{hours}} 小时',
+            simEngineKernel: ' · Metz 内核',
+            simEngineBuiltin: ' · 内置模拟器（{{reason}}）',
+            simEngineMixed: ' · {{total}} 个中有 {{kernel}} 个使用 Metz 内核，其余使用内置模拟器（{{reason}}）',
+            simEngineReasonUnavailable: 'Metz 内核无法加载',
+            simEngineReasonGameData: '游戏中有 Metz 内核尚不认识的数据：{{detail}}',
+            simEngineReasonSetup: 'Metz 内核无法运行此配置',
+            simEngineReasonFailed: 'Metz 内核在本次运行中停止',
             overviewHeading: '概览',
             manaRunOutLabel: '法力耗尽',
             yesLabel: '是',
@@ -12755,6 +12777,17 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     max: 32,
                     help: 'Maximum Web Worker threads for simulations (0 = auto, uses all available cores)',
                 },
+                combatSim_useMetzKernel: {
+                    id: 'combatSim_useMetzKernel',
+                    label: 'Combat Simulator: Use the Metz kernel for combat sims',
+                    type: 'checkbox',
+                    default: true,
+                    help:
+                        'Runs Combat Simulator, Lab Sim, Upgrade Advisor, task estimates and Labyrinth clear rates on ' +
+                        'the Metz Combat Simulator kernel, which is much faster. The kernel is downloaded once (about ' +
+                        '0.6 MB). If it cannot load, or the game has data it does not know yet, the built-in ' +
+                        'simulator runs instead. Turn this off to always use the built-in simulator.',
+                },
                 combatSim_upgradeSkipSkillingRooms: {
                     id: 'combatSim_upgradeSkipSkillingRooms',
                     label: 'Combat Simulator: Upgrade Advisor - skip skilling house rooms',
@@ -14568,6 +14601,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 messageType === 'character_info_updated' ||
                 messageType === 'labyrinth_updated' ||
                 messageType === 'loadouts_updated' ||
+                messageType === 'talismans_updated' ||
                 messageType === 'setting_updated' ||
                 messageType === 'labyrinth_room_progress' ||
                 messageType === 'leaderboard_updated' ||
@@ -15259,9 +15293,41 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         '/buff_types/wisdom': 0.2,
         '/buff_types/action_speed': 0.15,
         '/buff_types/rare_find': 0.6,
-        '/buff_types/processing': 0.2,
+        '/buff_types/processing': 0.16,
         '/buff_types/gourmet': 0.16,
     };
+
+    /**
+     * Talismans, as a sim player carries them.
+     *
+     * The game sends a character's talismans in init_character_data (characterTalismans, a worn one has a
+     * slotIndex above 0) and a profile's worn ones in profile.slottedTalismans. A sim player keeps the worn
+     * ones as [{ slotIndex, modifiers: [{ hrid, grade }] }], in slot order. Only the Metz kernel reads them.
+     *
+     * Pure: no DOM, no network, no module state.
+     */
+
+
+    /**
+     * A character's talismans after a talismans_updated message: the ones it ends with replace or join the
+     * list by id, the deleted ids leave it.
+     * @param {Array<Object>} current
+     * @param {Object} message - { endCharacterTalismans, deletedTalismanIds }
+     * @returns {Array<Object>}
+     */
+    function mergeCharacterTalismans(current, message) {
+        const byId = new Map();
+        for (const talisman of Array.isArray(current) ? current : []) {
+            if (talisman?.id !== undefined && talisman?.id !== null) byId.set(String(talisman.id), talisman);
+        }
+        for (const talisman of Array.isArray(message?.endCharacterTalismans) ? message.endCharacterTalismans : []) {
+            if (talisman?.id !== undefined && talisman?.id !== null) byId.set(String(talisman.id), talisman);
+        }
+        for (const id of Array.isArray(message?.deletedTalismanIds) ? message.deletedTalismanIds : []) {
+            byId.delete(String(id));
+        }
+        return [...byId.values()];
+    }
 
     /**
      * Character Data Warning
@@ -15552,6 +15618,18 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * Listens for game data updates
          */
         setupMessageHandlers() {
+            // The copy read from local storage at page start predates a game patch: the new data only
+            // arrives over the WebSocket, after that read. Without this, items added by the patch stay
+            // unknown until the next reload.
+            this.webSocketHook.on('init_client_data', (data) => {
+                if (!data?.itemDetailMap) return;
+
+                this.initClientData = data;
+                this.buildMonsterSortIndexMap();
+                this._saveClientDataForCrossDomain(data);
+                this.emit('client_data_updated', data);
+            });
+
             // Handle init_character_data (player data on login/refresh)
             this.webSocketHook.on('init_character_data', async (data, context) => {
                 // Detect character switch
@@ -15818,6 +15896,18 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 if (!this._isFromActiveSocket(context)) return;
 
                 this._mergeCharacterAbilities(data.endCharacterAbilities);
+            });
+
+            // Handle talismans_updated (a talisman made, rerolled, slotted or deleted), so the worn
+            // talismans the combat sim reads are the current ones
+            this.webSocketHook.on('talismans_updated', (data, context) => {
+                if (!this._isFromActiveSocket(context)) return;
+                if (!this.characterData) return;
+
+                this.characterData = {
+                    ...this.characterData,
+                    characterTalismans: mergeCharacterTalismans(this.characterData.characterTalismans, data),
+                };
             });
 
             // Handle items_updated (inventory/equipment changes)

@@ -1,7 +1,7 @@
 /**
  * Toolasha Combat Library
  * Combat, abilities, and combat stats features
- * Version: 3.40.6
+ * Version: 3.41.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1506,7 +1506,7 @@
         '/buff_types/wisdom': 0.2,
         '/buff_types/action_speed': 0.15,
         '/buff_types/rare_find': 0.6,
-        '/buff_types/processing': 0.2,
+        '/buff_types/processing': 0.16,
         '/buff_types/gourmet': 0.16,
     };
 
@@ -1526,7 +1526,7 @@
         '/buff_types/wisdom': 'Scroll of Wisdom (+20%)',
         '/buff_types/action_speed': 'Scroll of Action Speed (+15%)',
         '/buff_types/rare_find': 'Scroll of Rare Find (+60%)',
-        '/buff_types/processing': 'Scroll of Processing (+20%)',
+        '/buff_types/processing': 'Scroll of Processing (+16%)',
         '/buff_types/gourmet': 'Scroll of Gourmet (+16%)',
     };
 
@@ -10753,6 +10753,7 @@
     const BASE_ENHANCING_TIME = 8;
     const UPGRADE_STEP = 0.01;
     const UPGRADE_SUCCESS_STEP = 0.005;
+    const BASE_SKILLING_SUCCESS = 0.7;
     const BADGE_CLASS = 'mwi-labyrinth-clear';
     const GRID_BADGE_CLASS = 'mwi-labyrinth-grid-clear';
     const GRID_BADGE_STYLE_ID = 'mwi-labyrinth-grid-clear-style';
@@ -11257,13 +11258,20 @@
             const buffs = [];
             const actionSpeed = (totals[`${skillId}Speed`] || 0) + (totals.skillingSpeed || 0);
             const efficiency = (totals[`${skillId}Efficiency`] || 0) + (totals.skillingEfficiency || 0);
-            const success = totals[`${skillId}Success`] || 0;
+            const success =
+                (totals[`${skillId}Success`] || 0) +
+                (totals[`${skillId}ChallengeSuccess`] || 0) +
+                (totals.skillingChallengeSuccess || 0);
+            const doubleProgress = totals.skillingChallengeDoubleProgress || 0;
             const gathering = totals.gatheringQuantity || 0;
 
             if (actionSpeed) buffs.push({ typeHrid: '/buff_types/action_speed', flatBoost: actionSpeed, ratioBoost: 0 });
             if (efficiency) buffs.push({ typeHrid: '/buff_types/efficiency', flatBoost: efficiency, ratioBoost: 0 });
             if (success) buffs.push({ typeHrid: `/buff_types/${skillId}_success`, flatBoost: 0, ratioBoost: success });
             if (gathering) buffs.push({ typeHrid: '/buff_types/gathering', flatBoost: gathering, ratioBoost: 0 });
+            if (doubleProgress) {
+                buffs.push({ typeHrid: '/buff_types/labyrinth_double_progress', flatBoost: doubleProgress, ratioBoost: 0 });
+            }
 
             return buffs;
         }
@@ -11310,6 +11318,14 @@
                     if (amount === 0) continue;
                     this.applyBuff(metrics, buff.typeHrid, amount, skillLevelType, skillSuccessType, skillId);
                 }
+            }
+
+            // Challenge stats from worn gear are not sent as buffs, only as noncombat stats. A loadout
+            // already includes its own gear's above.
+            if (!loadoutId) {
+                const stats = charData.noncombatStats || {};
+                metrics.successBonus += (stats[`${skillId}ChallengeSuccess`] || 0) + (stats.skillingChallengeSuccess || 0);
+                metrics.doubleProgressBonus += stats.skillingChallengeDoubleProgress || 0;
             }
 
             const crateBuffs = this.getCrateBuffs();
@@ -11374,7 +11390,10 @@
             const effectiveLevel = baseLevel + metrics.skillLevelBonus;
             const levelDelta = effectiveLevel - roomLevel;
             const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-            const successChance = Math.min(1, Math.max(0.05, 0.8 * (1 + levelBonus + metrics.successBonus)));
+            const successChance = Math.min(
+                1,
+                Math.max(0.05, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus))
+            );
             const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus + (metrics.gatheringBonus || 0)));
 
             const workPower = effectiveLevel * (1 + metrics.efficiencyBonus);
@@ -11429,7 +11448,10 @@
             const effectiveLevel = baseLevel + metrics.skillLevelBonus;
             const levelDelta = effectiveLevel - roomLevel;
             const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-            const successChance = Math.min(1, Math.max(0.05, 0.8 * (1 + levelBonus + metrics.successBonus)));
+            const successChance = Math.min(
+                1,
+                Math.max(0.05, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus))
+            );
             const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus));
 
             const actionSeconds = BASE_ENHANCING_TIME / Math.max(0.05, 1 + metrics.actionSpeedBonus);
@@ -13351,7 +13373,10 @@
             const effectiveLevel = baseLevel + metrics.skillLevelBonus;
             const levelDelta = effectiveLevel - roomLevel;
             const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-            const successChance = Math.min(1, Math.max(0.05, 0.8 * (1 + levelBonus + metrics.successBonus)));
+            const successChance = Math.min(
+                1,
+                Math.max(0.05, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus))
+            );
             const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus + (metrics.gatheringBonus || 0)));
 
             const workPower = effectiveLevel * (1 + metrics.efficiencyBonus);
@@ -13395,7 +13420,10 @@
             const effectiveLevel = baseLevel + metrics.skillLevelBonus;
             const levelDelta = effectiveLevel - roomLevel;
             const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-            const successChance = Math.min(1, Math.max(0.05, 0.8 * (1 + levelBonus + metrics.successBonus)));
+            const successChance = Math.min(
+                1,
+                Math.max(0.05, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus))
+            );
             const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus));
 
             const actionSeconds = BASE_ENHANCING_TIME / Math.max(0.05, 1 + metrics.actionSpeedBonus);
@@ -22379,6 +22407,82 @@
     }
 
     /**
+     * Metz kernel result adapter
+     *
+     * Turns the Metz kernel's result into the shape of the built-in engine's SimResult, so every panel
+     * that reads a simulation result keeps working whichever simulator ran. Runs inside the simulation
+     * worker. Pure.
+     *
+     * What the kernel does not report is left empty rather than made up: wipeEvents (and their combat
+     * logs), maxEnrageStack, timeSpentAlive, bossSpawns, manaUsed, hitpointsGained, manapointsGained and
+     * hitpointsSpent. No panel reads the last six; Wipe Events simply has nothing to list.
+     */
+
+
+    /** Marks which simulator produced a result. Read by describeSimEngine(). */
+    const SIM_ENGINE_KERNEL = 'kernel';
+
+    /**
+     * Metz kernel: why a run stayed on the built-in simulator
+     *
+     * Shared by the main thread (which decides) and the simulation worker (which may still fall back).
+     * No imports, so it costs nothing in either bundle.
+     */
+
+    /**
+     * Why a run was not given to the kernel. Shown to the player through the simEngine locale keys.
+     */
+    const KERNEL_SKIP = {
+        /** The kernel file could not be loaded (network, integrity, no WebAssembly) */
+        UNAVAILABLE: 'unavailable',
+        /** The game has data the kernel was not built with */
+        GAME_DATA: 'gameData',
+        /** Something in this setup has no kernel equivalent */
+        SETUP: 'setup'};
+
+    /**
+     * "Which simulator ran" note
+     *
+     * A short piece of text for the end of a result's status line, saying whether the Metz kernel or
+     * the built-in simulator produced it and, when the kernel was asked for and did not run, why.
+     * A result from a run with the kernel setting off carries no mark and gets no note.
+     */
+
+
+    function reasonText(engine) {
+        switch (engine.reason) {
+            case KERNEL_SKIP.UNAVAILABLE:
+                return i18n_js.t('combatSimUi.simEngineReasonUnavailable');
+            case KERNEL_SKIP.GAME_DATA:
+                return i18n_js.t('combatSimUi.simEngineReasonGameData', { detail: engine.detail });
+            case KERNEL_SKIP.SETUP:
+                return i18n_js.t('combatSimUi.simEngineReasonSetup');
+            default:
+                return i18n_js.t('combatSimUi.simEngineReasonFailed');
+        }
+    }
+
+    /**
+     * @param {Object|Array<Object|null>} results - One SimResult, or the results of a multi-zone run
+     * @returns {string} Text to append to a status line ('' when there is nothing to say)
+     */
+    function simEngineNote(results) {
+        const engines = (Array.isArray(results) ? results : [results]).map((result) => result?.simEngine).filter(Boolean);
+        if (engines.length === 0) return '';
+
+        const builtin = engines.filter((engine) => engine.name !== SIM_ENGINE_KERNEL);
+        if (builtin.length === 0) return i18n_js.t('combatSimUi.simEngineKernel');
+
+        const reason = reasonText(builtin[0]);
+        if (builtin.length === engines.length) return i18n_js.t('combatSimUi.simEngineBuiltin', { reason });
+        return i18n_js.t('combatSimUi.simEngineMixed', {
+            kernel: engines.length - builtin.length,
+            total: engines.length,
+            reason,
+        });
+    }
+
+    /**
      * Combat Simulator UI
      * Floating panel for configuring and running combat simulations.
      */
@@ -23977,7 +24081,7 @@
                         partyInfo,
                         modeLabel,
                         missingNote,
-                    })
+                    }) + simEngineNote(simResult)
                 );
             } catch (error) {
                 clearInterval(this.elapsedTimer);
@@ -24123,7 +24227,7 @@
                         elapsed: totalElapsed,
                         count: zoneCount,
                         hours: formatters_js.formatWithSeparator(hours),
-                    })
+                    }) + simEngineNote(simResults)
                 );
             } catch (error) {
                 clearInterval(this.elapsedTimer);
@@ -27000,7 +27104,7 @@
                     <div><span style="color:#888;">${i18n_js.t('labSim.deathsLabel')}</span> <span style="color:${deaths > 0 ? '#f44336' : '#4caf50'};">${formatters_js.formatWithSeparator(deaths)}</span></div>
                     <div><span style="color:#888;">${i18n_js.t('labSim.simTimeLabel')}</span> ${simHours.toFixed(1)}h</div>
                 </div>
-                <div style="color:#555; font-size:10px; margin-top:6px;">${i18n_js.t('labSim.completedIn', { time: totalElapsed })}</div>
+                <div style="color:#555; font-size:10px; margin-top:6px;">${i18n_js.t('labSim.completedIn', { time: totalElapsed })}${simEngineNote(simResult)}</div>
             </div>
         `;
 

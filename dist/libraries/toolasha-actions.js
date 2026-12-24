@@ -1,7 +1,7 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.40.6
+ * Version: 3.41.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1108,10 +1108,9 @@
             const houseWisdom = params.houseWisdomBonus || 0;
             const communityWisdom = params.communityWisdomBonus || 0;
             const achievementWisdom = params.achievementWisdomBonus || 0;
-            const equipmentExperience = Math.max(
-                0,
-                params.experienceBonus - houseWisdom - teaWisdom - communityWisdom - achievementWisdom
-            );
+            const equipmentExperience =
+                params.equipmentExperience ??
+                Math.max(0, params.experienceBonus - houseWisdom - teaWisdom - communityWisdom - achievementWisdom);
 
             if (equipmentExperience > 0) {
                 lines.push(
@@ -1724,17 +1723,11 @@
                 // Get conversion ratio from cache (e.g., 1 Milk → 1 Cheese)
                 const conversionRatio = conversionData.conversionRatio;
 
-                // Processing Tea check happens per action:
-                // If procs (processingBonus% chance): Convert to processed + leftover
-                const processedIfProcs = Math.floor(avgAmountPerAction / conversionRatio);
-                const rawLeftoverIfProcs = avgAmountPerAction % conversionRatio;
-
-                // If doesn't proc: All stays raw
-                const rawIfNoProc = avgAmountPerAction;
-
-                // Expected value per action
-                processedPerAction = processingBonus * processedIfProcs;
-                rawPerAction = processingBonus * rawLeftoverIfProcs + (1 - processingBonus) * rawIfNoProc;
+                // Processing Tea check happens per action. If it procs, the whole drop converts at the
+                // conversion ratio; a leftover item still yields one with proportional chance, so the
+                // expected output is linear in the drop size and no raw items remain.
+                processedPerAction = processingBonus * (avgAmountPerAction / conversionRatio);
+                rawPerAction = (1 - processingBonus) * avgAmountPerAction;
 
                 const processedPrice = getCachedPrice(processedItemHrid, { context: 'profit', side: 'sell' });
                 const processedPriceMissing = processedPrice === null;
@@ -14155,7 +14148,7 @@
 
                 // XP breakdown (if any bonuses exist)
                 if (xpData.totalWisdom > 0 || xpData.charmExperience > 0) {
-                    const totalXPBonus = xpData.totalWisdom + xpData.charmExperience;
+                    const totalXPBonus = (xpData.totalMultiplier - 1) * 100;
                     lines.push(i18n_js.t('alchemyProfitDisplay.totalXpBonusLine', { value: totalXPBonus.toFixed(2) }));
 
                     // List all sources that contribute
@@ -23629,6 +23622,17 @@
     const alchemyProfit = new AlchemyProfit();
 
     /**
+     * Combine Wisdom with Action Experience (skill-specific XP from equipment). The game multiplies
+     * the two: (1 + wisdom) × (1 + action experience).
+     * @param {number} wisdomPercent - Total Wisdom as a percentage (e.g. 20 for 20%)
+     * @param {number} actionPercent - Total Action Experience as a percentage
+     * @returns {number} XP multiplier
+     */
+    function combineExperienceMultiplier(wisdomPercent, actionPercent) {
+        return (1 + (wisdomPercent || 0) / 100) * (1 + (actionPercent || 0) / 100);
+    }
+
+    /**
      * Tea Optimizer Utility
      * Calculates optimal tea combinations for XP or Gold optimization
      */
@@ -23923,7 +23927,7 @@
 
         const totalWisdomWithOurTea = xpData.totalWisdom + buffs.wisdom;
         const charmExperience = xpData.charmExperience || 0;
-        const xpMultiplier = 1 + totalWisdomWithOurTea / 100 + charmExperience / 100;
+        const xpMultiplier = combineExperienceMultiplier(totalWisdomWithOurTea, charmExperience);
 
         // XP per hour
         const baseXp = actionDetails.experienceGain.value;
@@ -24013,12 +24017,9 @@
                     const processedPrice = processedPriceInfo.value || 0;
                     const conversionRatio = processedData.conversionRatio;
 
-                    // Processing Tea check happens per action:
-                    // If procs (processingBonus% chance): Convert to processed
-                    const processedIfProcs = Math.floor(avgAmountPerAction / conversionRatio);
-
-                    // Expected processed items per action
-                    const processedPerAction = processingChance * processedIfProcs;
+                    // Processing Tea check happens per action. If it procs, the whole drop converts,
+                    // including a proportional chance for the leftover item.
+                    const processedPerAction = processingChance * (avgAmountPerAction / conversionRatio);
 
                     // Net processing bonus = processed value - cost of raw converted
                     const processingNetValue =
@@ -24368,7 +24369,7 @@
         });
         const totalWisdomWithOurTea = xpData.totalWisdom + buffs.wisdom;
         const charmExperience = xpData.charmExperience || 0;
-        const wisdomMultiplier = 1 + totalWisdomWithOurTea / 100 + charmExperience / 100;
+        const wisdomMultiplier = combineExperienceMultiplier(totalWisdomWithOurTea, charmExperience);
 
         const fullXP = baseXP * wisdomMultiplier;
         const xpPerAction = successRate * fullXP + (1 - successRate) * fullXP * 0.1;
@@ -30225,7 +30226,7 @@
 
                 // XP breakdown (if any bonuses exist)
                 if (xpData.totalWisdom > 0 || xpData.charmExperience > 0) {
-                    const totalXPBonus = xpData.totalWisdom + xpData.charmExperience;
+                    const totalXPBonus = (xpData.totalMultiplier - 1) * 100;
                     lines.push(i18n_js.t('alchemyProfitDisplay.totalXpBonusLine', { value: totalXPBonus.toFixed(2) }));
 
                     // Equipment skill-specific XP (e.g., alchemy-specific equipment)

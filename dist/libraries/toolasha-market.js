@@ -1,7 +1,7 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.40.6
+ * Version: 3.41.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -5780,17 +5780,11 @@ self.onmessage = function (e) {
                 // Get conversion ratio from cache (e.g., 1 Milk → 1 Cheese)
                 const conversionRatio = conversionData.conversionRatio;
 
-                // Processing Tea check happens per action:
-                // If procs (processingBonus% chance): Convert to processed + leftover
-                const processedIfProcs = Math.floor(avgAmountPerAction / conversionRatio);
-                const rawLeftoverIfProcs = avgAmountPerAction % conversionRatio;
-
-                // If doesn't proc: All stays raw
-                const rawIfNoProc = avgAmountPerAction;
-
-                // Expected value per action
-                processedPerAction = processingBonus * processedIfProcs;
-                rawPerAction = processingBonus * rawLeftoverIfProcs + (1 - processingBonus) * rawIfNoProc;
+                // Processing Tea check happens per action. If it procs, the whole drop converts at the
+                // conversion ratio; a leftover item still yields one with proportional chance, so the
+                // expected output is linear in the drop size and no raw items remain.
+                processedPerAction = processingBonus * (avgAmountPerAction / conversionRatio);
+                rawPerAction = (1 - processingBonus) * avgAmountPerAction;
 
                 const processedPrice = getCachedPrice(processedItemHrid, { context: 'profit', side: 'sell' });
                 const processedPriceMissing = processedPrice === null;
@@ -33812,6 +33806,15 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             };
             dataManager.on('items_updated', this._onItemsUpdated);
 
+            // New game data means the name lookup below is out of date
+            const onClientData = () => {
+                this._nameHridCache = null;
+                this._lastRebuildComposition = null;
+                if (this._isActive) this._applyLayout();
+            };
+            dataManager.on('client_data_updated', onClientData);
+            this._unregisterHandlers.push(() => dataManager.off('client_data_updated', onClientData));
+
             // Re-apply layout when sort mode changes
             const unregisterSort = inventorySort.onModeChange(() => {
                 if (this._isActive) this._applyLayout();
@@ -34631,10 +34634,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             const map = new Map();
             const tiles = invContainer.querySelectorAll('[class*="Item_itemContainer"]');
             for (const tile of tiles) {
-                const svg = tile.querySelector('svg[aria-label]');
-                if (!svg) continue;
-                const baseName = svg.getAttribute('aria-label');
-                const hrid = this._nameToHrid(baseName);
+                const hrid = this._getBaseHridFromTile(tile);
                 if (!hrid) continue;
                 // Always register under base hrid (matches all enhancement levels)
                 if (!map.has(hrid)) map.set(hrid, []);
@@ -34818,15 +34818,26 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
         }
 
         /**
+         * Item HRID of a tile, without enhancement level. The icon's sprite ID needs neither game data
+         * nor a translated name, so a newly added item is still recognised; the name is the fallback.
+         * @param {HTMLElement} tile - Item tile element
+         * @returns {string|null} HRID like "/items/sword", or null
+         */
+        _getBaseHridFromTile(tile) {
+            const svg = tile.querySelector('svg[aria-label]');
+            if (!svg) return null;
+            const href = svg.querySelector('use')?.getAttribute('href') || '';
+            const spriteId = href.includes('items_sprite') ? href.split('#')[1] : '';
+            return spriteId ? `/items/${spriteId}` : this._nameToHrid(svg.getAttribute('aria-label'));
+        }
+
+        /**
          * Extract the full HRID (including enhancement level) from a tile DOM element.
          * @param {HTMLElement} tile - Item tile element
          * @returns {string|null} HRID like "/items/sword" or "/items/sword+3", or null
          */
         _getHridFromTile(tile) {
-            const svg = tile.querySelector('svg[aria-label]');
-            if (!svg) return null;
-            const baseName = svg.getAttribute('aria-label');
-            const hrid = this._nameToHrid(baseName);
+            const hrid = this._getBaseHridFromTile(tile);
             if (!hrid) return null;
             const enhEl = tile.querySelector('[class*="Item_enhancementLevel"]');
             if (enhEl) {

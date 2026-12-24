@@ -1,7 +1,7 @@
 /**
  * Toolasha UI Library
  * UI enhancements, tasks, skills, and misc features
- * Version: 3.40.6
+ * Version: 3.41.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -8224,17 +8224,11 @@ ${starCSS}
                 // Get conversion ratio from cache (e.g., 1 Milk → 1 Cheese)
                 const conversionRatio = conversionData.conversionRatio;
 
-                // Processing Tea check happens per action:
-                // If procs (processingBonus% chance): Convert to processed + leftover
-                const processedIfProcs = Math.floor(avgAmountPerAction / conversionRatio);
-                const rawLeftoverIfProcs = avgAmountPerAction % conversionRatio;
-
-                // If doesn't proc: All stays raw
-                const rawIfNoProc = avgAmountPerAction;
-
-                // Expected value per action
-                processedPerAction = processingBonus * processedIfProcs;
-                rawPerAction = processingBonus * rawLeftoverIfProcs + (1 - processingBonus) * rawIfNoProc;
+                // Processing Tea check happens per action. If it procs, the whole drop converts at the
+                // conversion ratio; a leftover item still yields one with proportional chance, so the
+                // expected output is linear in the drop size and no raw items remain.
+                processedPerAction = processingBonus * (avgAmountPerAction / conversionRatio);
+                rawPerAction = (1 - processingBonus) * avgAmountPerAction;
 
                 const processedPrice = getCachedPrice(processedItemHrid, { context: 'profit', side: 'sell' });
                 const processedPriceMissing = processedPrice === null;
@@ -18702,7 +18696,7 @@ ${starCSS}
         '/buff_types/wisdom': 0.2,
         '/buff_types/action_speed': 0.15,
         '/buff_types/rare_find': 0.6,
-        '/buff_types/processing': 0.2,
+        '/buff_types/processing': 0.16,
         '/buff_types/gourmet': 0.16,
     };
 
@@ -18722,7 +18716,7 @@ ${starCSS}
         '/buff_types/wisdom': 'Scroll of Wisdom (+20%)',
         '/buff_types/action_speed': 'Scroll of Action Speed (+15%)',
         '/buff_types/rare_find': 'Scroll of Rare Find (+60%)',
-        '/buff_types/processing': 'Scroll of Processing (+20%)',
+        '/buff_types/processing': 'Scroll of Processing (+16%)',
         '/buff_types/gourmet': 'Scroll of Gourmet (+16%)',
     };
 

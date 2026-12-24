@@ -2,7 +2,7 @@
  * Toolasha UI Library 2
  * Dictionary, house, guild, leaderboard, notifications, alchemy history, risk of ruin,
  * enhancement, queue/character activity, and misc UI features
- * Version: 3.40.6
+ * Version: 3.41.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -17085,8 +17085,31 @@
     }
 
     /**
+     * Action Experience buffs for enhancing (skill-specific XP from equipment)
+     * @returns {number} Bonus as decimal
+     */
+    function getActionExperienceBuff() {
+        const charData = dataManager.characterData;
+        const maps = [
+            charData?.communityActionTypeBuffsMap,
+            charData?.equipmentActionTypeBuffsMap,
+            charData?.houseActionTypeBuffsMap,
+            charData?.guildActionTypeBuffsMap,
+            charData?.consumableActionTypeBuffsMap,
+        ];
+
+        let total = 0;
+        for (const map of maps) {
+            for (const buff of map?.['/action_types/enhancing'] || []) {
+                if (buff.typeHrid === '/buff_types/action_experience') total += buff.ratioBoost || 0;
+            }
+        }
+        return total;
+    }
+
+    /**
      * Calculate XP gained from successful enhancement
-     * Formula: 1.4 × (1 + wisdom) × enhancementMultiplier × (10 + baseItemLevel)
+     * Formula: 1.4 × (1 + wisdom) × (1 + actionExperience) × enhancementMultiplier × (10 + baseItemLevel)
      * @param {number} previousLevel - Enhancement level before success
      * @param {string} itemHrid - Item HRID
      * @returns {number} XP gained
@@ -17101,7 +17124,9 @@
                 ? 1.0 // Base value for unenhanced items
                 : previousLevel + 1; // Normal progression
 
-        return Math.floor(1.4 * (1 + wisdomBuff) * enhancementMultiplier * (10 + baseLevel));
+        const xpMultiplier = (1 + wisdomBuff) * (1 + getActionExperienceBuff());
+
+        return Math.floor(1.4 * xpMultiplier * enhancementMultiplier * (10 + baseLevel));
     }
 
     /**

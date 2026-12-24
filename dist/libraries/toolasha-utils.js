@@ -1,7 +1,7 @@
 /**
  * Toolasha Utils Library
  * All utility modules
- * Version: 3.40.6
+ * Version: 3.41.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1077,6 +1077,30 @@
     }
 
     /**
+     * Parse Labyrinth/guild trial challenge stats from equipment
+     * @param {Map} characterEquipment - Equipment map
+     * @param {string} actionTypeHrid - e.g. "/action_types/woodcutting"
+     * @param {Object} itemDetailMap - Item details from init_client_data
+     * @returns {{success: number, doubleProgress: number}} Bonuses as decimals
+     */
+    function parseEquipmentChallengeBonuses(characterEquipment, actionTypeHrid, itemDetailMap) {
+        const skillId = actionTypeHrid.replace('/action_types/', '');
+
+        return {
+            success: parseEquipmentStat(characterEquipment, itemDetailMap, {
+                skillSpecificField: `${skillId}ChallengeSuccess`,
+                genericField: 'skillingChallengeSuccess',
+                returnAsPercentage: false,
+            }),
+            doubleProgress: parseEquipmentStat(characterEquipment, itemDetailMap, {
+                skillSpecificField: null,
+                genericField: 'skillingChallengeDoubleProgress',
+                returnAsPercentage: false,
+            }),
+        };
+    }
+
+    /**
      * Parse Essence Find bonus from equipment
      * @param {Map} characterEquipment - Equipment map from dataManager.getEquipment()
      * @param {Object} itemDetailMap - Item details from init_client_data
@@ -1279,6 +1303,7 @@
     var equipmentParser = /*#__PURE__*/Object.freeze({
         __proto__: null,
         debugEquipmentSpeedBonuses: debugEquipmentSpeedBonuses,
+        parseEquipmentChallengeBonuses: parseEquipmentChallengeBonuses,
         parseEquipmentEfficiencyBonuses: parseEquipmentEfficiencyBonuses,
         parseEquipmentEfficiencyBreakdown: parseEquipmentEfficiencyBreakdown,
         parseEquipmentSpeedBonuses: parseEquipmentSpeedBonuses,
@@ -3492,6 +3517,7 @@
             speedBonus: 0,
             rareFindBonus: 0,
             experienceBonus: 0,
+            actionExperienceBonus: 0,
 
             // Per-slot breakdown for display
             slotBreakdown: [],
@@ -3574,6 +3600,7 @@
                 speedBonus: (allStats[speedStat] || 0) + (allStats.skillingSpeed || 0), // Combine speed sources
                 rareFindBonus: (allStats[rareFindStat] || 0) + (allStats.skillingRareFind || 0),
                 experienceBonus: (allStats[experienceStat] || 0) + (allStats.skillingExperience || 0), // Combine experience sources
+                actionExperienceBonus: allStats[experienceStat] || 0, // Multiplies with Wisdom
                 // Generic access to all stats
                 allStats: allStats,
             };
@@ -3638,6 +3665,7 @@
             gear.speedBonus += best.speedBonus;
             gear.rareFindBonus += best.rareFindBonus;
             gear.experienceBonus += best.experienceBonus;
+            gear.actionExperienceBonus += best.actionExperienceBonus;
             gear.slotBreakdown.push({
                 itemHrid: best.item?.itemHrid || best.itemDetails?.hrid || '',
                 name: best.itemDetails.name,
@@ -3752,6 +3780,17 @@
         getEnhancingTeaLevelBonus: getEnhancingTeaLevelBonus,
         getEnhancingTeaSpeedBonus: getEnhancingTeaSpeedBonus
     });
+
+    /**
+     * Combine Wisdom with Action Experience (skill-specific XP from equipment). The game multiplies
+     * the two: (1 + wisdom) × (1 + action experience).
+     * @param {number} wisdomPercent - Total Wisdom as a percentage (e.g. 20 for 20%)
+     * @param {number} actionPercent - Total Action Experience as a percentage
+     * @returns {number} XP multiplier
+     */
+    function combineExperienceMultiplier(wisdomPercent, actionPercent) {
+        return (1 + (wisdomPercent || 0) / 100) * (1 + (actionPercent || 0) / 100);
+    }
 
     /**
      * Enhancement Configuration Manager
@@ -3896,9 +3935,16 @@
         const totalSpeedBonus = gear.speedBonus + houseSpeedBonus + communitySpeedBonus + teaSpeedBonus;
 
         // Calculate total experience bonus
-        // Equipment + house wisdom + tea wisdom + community wisdom + achievement wisdom
-        const totalExperienceBonus =
-            gear.experienceBonus + houseWisdomBonus + teaWisdomBonus + communityWisdomBonus + achievementWisdomBonus;
+        // Wisdom (equipment + house + tea + community + achievement), multiplied by Action Experience
+        const actionExperience = gear.actionExperienceBonus || 0;
+        const wisdomBonus =
+            gear.experienceBonus -
+            actionExperience +
+            houseWisdomBonus +
+            teaWisdomBonus +
+            communityWisdomBonus +
+            achievementWisdomBonus;
+        const totalExperienceBonus = (combineExperienceMultiplier(wisdomBonus, actionExperience) - 1) * 100;
 
         // Calculate guzzling bonus multiplier (1.0 at level 0, scales with drink concentration)
         const guzzlingBonus = 1 + drinkConcentration / 100;
@@ -4155,6 +4201,7 @@
         let equipmentSpeedBonus = 0;
         let equipmentRareFind = 0;
         let equipmentExperience = 0;
+        let equipmentActionExperience = 0;
         let drinkConcentration = 0;
         const slotBreakdown = [];
 
@@ -4167,6 +4214,7 @@
             equipmentSpeedBonus += bonus.speed;
             equipmentRareFind += bonus.rareFind;
             equipmentExperience += bonus.experience;
+            equipmentActionExperience += bonus.actionExperience;
             const details = itemDetailMap[hrid];
             slotBreakdown.push({
                 name: details?.name || 'Enhancer',
@@ -4184,6 +4232,7 @@
             const bonus = getGearSlotBonus(FIXED_GEAR.gloves, gloves.level, itemDetailMap);
             equipmentSpeedBonus += bonus.speed;
             equipmentExperience += bonus.experience;
+            equipmentActionExperience += bonus.actionExperience;
             const details = itemDetailMap[FIXED_GEAR.gloves];
             slotBreakdown.push({
                 name: details?.name || 'Gloves',
@@ -4202,6 +4251,7 @@
             equipmentSpeedBonus += bonus.speed;
             equipmentRareFind += bonus.rareFind;
             equipmentExperience += bonus.experience;
+            equipmentActionExperience += bonus.actionExperience;
             const details = itemDetailMap[FIXED_GEAR.top];
             slotBreakdown.push({
                 name: details?.name || 'Top',
@@ -4219,6 +4269,7 @@
             const bonus = getGearSlotBonus(FIXED_GEAR.bottoms, bottoms.level, itemDetailMap);
             equipmentSpeedBonus += bonus.speed;
             equipmentExperience += bonus.experience;
+            equipmentActionExperience += bonus.actionExperience;
             const details = itemDetailMap[FIXED_GEAR.bottoms];
             slotBreakdown.push({
                 name: details?.name || 'Bottoms',
@@ -4238,6 +4289,7 @@
             equipmentSpeedBonus += bonus.speed;
             equipmentRareFind += bonus.rareFind;
             equipmentExperience += bonus.experience;
+            equipmentActionExperience += bonus.actionExperience;
             const details = itemDetailMap[hrid];
             slotBreakdown.push({
                 name: details?.name || 'Necklace',
@@ -4257,6 +4309,7 @@
             equipmentSpeedBonus += bonus.speed;
             equipmentRareFind += bonus.rareFind;
             equipmentExperience += bonus.experience;
+            equipmentActionExperience += bonus.actionExperience;
             const details = itemDetailMap[hrid];
             slotBreakdown.push({
                 name: details?.name || 'Ring',
@@ -4276,6 +4329,7 @@
             equipmentSpeedBonus += bonus.speed;
             equipmentRareFind += bonus.rareFind;
             equipmentExperience += bonus.experience;
+            equipmentActionExperience += bonus.actionExperience;
             const details = itemDetailMap[hrid];
             slotBreakdown.push({
                 name: details?.name || 'Earrings',
@@ -4294,6 +4348,7 @@
             const bonus = getGearSlotBonus(hrid, cape.level, itemDetailMap);
             equipmentSpeedBonus += bonus.speed;
             equipmentExperience += bonus.experience;
+            equipmentActionExperience += bonus.actionExperience;
             const details = itemDetailMap[hrid];
             slotBreakdown.push({
                 name: details?.name || 'Cape',
@@ -4318,6 +4373,7 @@
             const hrid = CHARM_TIERS[charm.tier] || CHARM_TIERS.grandmaster;
             const bonus = getGearSlotBonus(hrid, charm.level, itemDetailMap);
             equipmentExperience += bonus.experience;
+            equipmentActionExperience += bonus.actionExperience;
             const details = itemDetailMap[hrid];
             slotBreakdown.push({
                 name: details?.name || 'Charm',
@@ -4391,8 +4447,14 @@
         // --- TOTALS ---
         const totalToolBonus = equipmentSuccessBonus + houseSuccessBonus + achievementSuccessBonus;
         const totalSpeedBonus = equipmentSpeedBonus + houseSpeedBonus + communitySpeedBonus + scaledTeaSpeedBonus;
-        const totalExperienceBonus =
-            equipmentExperience + houseWisdomBonus + teaWisdomBonus + communityWisdomBonus + achievementWisdomBonus;
+        const wisdomBonus =
+            equipmentExperience -
+            equipmentActionExperience +
+            houseWisdomBonus +
+            teaWisdomBonus +
+            communityWisdomBonus +
+            achievementWisdomBonus;
+        const totalExperienceBonus = (combineExperienceMultiplier(wisdomBonus, equipmentActionExperience) - 1) * 100;
         const guzzlingBonus = 1 + drinkConcentration / 100;
 
         return {
@@ -4402,6 +4464,7 @@
             speedBonus: totalSpeedBonus,
             rareFindBonus: equipmentRareFind,
             experienceBonus: totalExperienceBonus,
+            equipmentExperience: equipmentExperience,
             guzzlingBonus: guzzlingBonus,
             teas: teas,
 
@@ -4442,6 +4505,7 @@
             speed: ((stats.enhancingSpeed || 0) + (stats.skillingSpeed || 0)) * 100 * multiplier,
             rareFind: ((stats.enhancingRareFind || 0) + (stats.skillingRareFind || 0)) * 100 * multiplier,
             experience: ((stats.enhancingExperience || 0) + (stats.skillingExperience || 0)) * 100 * multiplier,
+            actionExperience: (stats.enhancingExperience || 0) * 100 * multiplier,
             drinkConc: (stats.drinkConcentration || 0) * 100 * multiplier,
         };
     }
@@ -8545,7 +8609,7 @@ self.onmessage = function (e) {
      * Parses wisdom and experience bonuses from all sources
      *
      * Experience Formula (Skilling):
-     * Final XP = Base XP × (1 + Wisdom + Charm Experience)
+     * Final XP = Base XP × (1 + Wisdom) × (1 + Charm Experience)
      *
      * Where Wisdom and Charm Experience are ADDITIVE
      */
@@ -8795,8 +8859,7 @@ self.onmessage = function (e) {
         const charmData = parseCharmExperience(equipment, skillHrid, itemDetailMap);
         const charmExperience = charmData.total;
 
-        // Total multiplier (additive)
-        const totalMultiplier = 1 + totalWisdom / 100 + charmExperience / 100;
+        const totalMultiplier = combineExperienceMultiplier(totalWisdom, charmExperience);
 
         return {
             totalMultiplier,
