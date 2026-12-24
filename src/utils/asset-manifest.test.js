@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 describe('asset-manifest skills sprite resolution', () => {
     beforeEach(() => {
@@ -67,5 +67,53 @@ describe('asset-manifest skills sprite resolution', () => {
         const { default: assetManifest } = await import('./asset-manifest.js');
 
         expect(await assetManifest.getSpriteUrl('skills')).toBeNull();
+    });
+});
+
+describe('asset-manifest sprite resolution from the game bundle', () => {
+    const NAMES = ['actions', 'items', 'combat_monsters', 'misc', 'abilities', 'skills'];
+    const manifest = {
+        files: Object.fromEntries(
+            NAMES.map((n) => [`static/media/${n}_sprite.0ld.svg`, `/static/media/${n}_sprite.0ld.svg`])
+        ),
+    };
+
+    function stubFetch(bundle) {
+        const fetchMock = vi.fn(async (url) => ({
+            ok: true,
+            text: async () => bundle,
+            json: async () => (url.endsWith('asset-manifest.json') ? manifest : {}),
+        }));
+        vi.stubGlobal('fetch', fetchMock);
+        return fetchMock;
+    }
+
+    beforeEach(() => {
+        vi.resetModules();
+        vi.stubGlobal('document', {
+            querySelector: () => ({ src: 'https://example.test/static/js/main.abc.chunk.js' }),
+        });
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    test('prefers the files the running bundle names over a stale manifest', async () => {
+        const fetchMock = stubFetch(NAMES.map((n) => `a.p+"static/media/${n}_sprite.cf5.svg"`).join(','));
+
+        const { default: assetManifest } = await import('./asset-manifest.js');
+
+        expect(await assetManifest.getSpriteUrl('monsters')).toBe('/static/media/combat_monsters_sprite.cf5.svg');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    test('falls back to the manifest for a sprite the bundle does not name', async () => {
+        stubFetch('a.p+"static/media/items_sprite.cf5.svg"');
+
+        const { default: assetManifest } = await import('./asset-manifest.js');
+
+        expect(await assetManifest.getSpriteUrl('items')).toBe('/static/media/items_sprite.cf5.svg');
+        expect(await assetManifest.getSpriteUrl('monsters')).toBe('/static/media/combat_monsters_sprite.0ld.svg');
     });
 });
