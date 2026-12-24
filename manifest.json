@@ -1,11 +1,12 @@
 {
   "name": "metz-kernel",
   "file": "metz-kernel.wasm",
-  "bytes": 4534512,
-  "gzipBytes": 554946,
-  "sha256": "a89932260600aaf5d645ec865b4b213a95c9fd1df41ec09eb3a0b54cf83c6169",
+  "bytes": 4541403,
+  "gzipBytes": 557370,
+  "sha256": "e22d7961ec087896a54180c1305213cce9130240e654cadf46f3d77a40151c05",
   "abi": 1,
   "fingerprintVersion": 1,
+  "patchGameVersion": "v1.20260927.0",
   "features": {
     "dungeons": true,
     "labyrinth": true,
@@ -70,7 +71,7 @@
     "houseRooms": 17
   },
   "source": {
-    "commit": "e26f299",
+    "commit": "30580ea",
     "dirty": false
   },
   "strippedSections": [
