@@ -25,6 +25,7 @@ import ironCowMode, { IRON_COW_SETTINGS } from './iron-cow-mode.js';
 import { getDetectedGearSettings, getEnhancingParams } from '../../utils/enhancement-config.js';
 import { getItemName } from '../../utils/game-i18n.js';
 import pformancePanel from '../dev/pformance-panel.js';
+import { isSteamClient, openSupportGift, SUPPORT_CHARACTER_NAME } from './support-gift.js';
 import {
     getCustomPriceOverrides,
     getCustomPriceOverridesAsync,
@@ -384,7 +385,10 @@ class SettingsUI {
         card.className = 'toolasha-settings-card';
         card.id = 'toolasha-settings-content';
 
-        // Add search box at the top
+        // Support line, above everything else
+        this.addSupportNotice(card);
+
+        // Add search box
         this.addSearchBox(card);
 
         // Add Iron Cow mode toggle banner
@@ -866,6 +870,40 @@ class SettingsUI {
             default:
                 return `<span style="color: red;">${t('settings.unknownSettingType', { type })}</span>`;
         }
+    }
+
+    /**
+     * Add the one-line "support Toolasha" notice. Its button opens the game's gift window with the
+     * name filled in, or copies the name if the window can't be opened. Steam sells no gifts, so
+     * the line has no button there.
+     * @param {HTMLElement} container - Container element
+     */
+    addSupportNotice(container) {
+        const notice = document.createElement('div');
+        notice.className = 'toolasha-support-notice';
+        notice.style.cssText = 'display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px;';
+
+        const text = document.createElement('span');
+        text.textContent = t('settings.supportNotice', { name: SUPPORT_CHARACTER_NAME });
+        notice.appendChild(text);
+
+        if (!isSteamClient()) {
+            const giftBtn = document.createElement('button');
+            giftBtn.textContent = t('settings.supportSendGift');
+            giftBtn.className = 'toolasha-utility-button';
+            giftBtn.addEventListener('click', async () => {
+                if (openSupportGift()) return;
+                try {
+                    await navigator.clipboard.writeText(SUPPORT_CHARACTER_NAME);
+                    giftBtn.textContent = t('settings.supportNameCopied');
+                } catch (error) {
+                    console.error('[SettingsUI] Failed to copy the character name:', error);
+                }
+            });
+            notice.appendChild(giftBtn);
+        }
+
+        container.appendChild(notice);
     }
 
     /**

@@ -20,6 +20,10 @@ export default {
         restoreButton: 'Restore',
         pformanceButton: 'PFormance',
         refreshNotice: 'Some settings require a page refresh to take effect',
+        supportNotice: (p) =>
+            `💜 Enjoying Toolasha? Gift ${p.name} Cowbells or MooPass: Cowbell Store → Send a Gift (web only)`,
+        supportSendGift: 'Send a Gift',
+        supportNameCopied: 'Name copied!',
         toolashaTabTitle: (p) => `⚙️ Toolasha ${p.version ? `v${p.version} ` : ''}Settings (refresh to apply)`,
         nativeSettingsTabTitle: 'Settings',
         copySettingsToTitle: 'Copy Settings To',
