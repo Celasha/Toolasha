@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.41.1
+ * Version: 3.41.2
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1578,6 +1578,10 @@
             restoreButton: 'Restore',
             pformanceButton: 'PFormance',
             refreshNotice: 'Some settings require a page refresh to take effect',
+            supportNotice: (p) =>
+                `💜 Enjoying Toolasha? Gift ${p.name} Cowbells or MooPass: Cowbell Store → Send a Gift (web only)`,
+            supportSendGift: 'Send a Gift',
+            supportNameCopied: 'Name copied!',
             toolashaTabTitle: (p) => `⚙️ Toolasha ${p.version ? `v${p.version} ` : ''}Settings (refresh to apply)`,
             nativeSettingsTabTitle: 'Settings',
             copySettingsToTitle: 'Copy Settings To',
@@ -7501,6 +7505,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             restoreButton: '恢复',
             pformanceButton: 'PFormance',
             refreshNotice: '部分设置需刷新页面后生效',
+            supportNotice: (p) => `💜 喜欢 Toolasha？欢迎向 ${p.name} 赠送牛铃或 MooPass：牛铃商店 → 赠送礼物（仅网页版）`,
+            supportSendGift: '赠送礼物',
+            supportNameCopied: '已复制名称！',
             toolashaTabTitle: (p) => `⚙️ Toolasha ${p.version ? `v${p.version} ` : ''}设置（刷新后生效）`,
             nativeSettingsTabTitle: '设置',
             copySettingsToTitle: '复制设置至',

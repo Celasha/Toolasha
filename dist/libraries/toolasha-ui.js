@@ -1,7 +1,7 @@
 /**
  * Toolasha UI Library
  * UI enhancements, tasks, skills, and misc features
- * Version: 3.41.1
+ * Version: 3.41.2
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -19750,6 +19750,53 @@ ${starCSS}
     const pformancePanel = new PFormancePanel();
 
     /**
+     * Opens the game's Send a Gift window with Toolasha's character name filled in.
+     *
+     * Nothing is sent to the game server: the window is opened without a recipient (naming one makes
+     * the game look it up straight away) and the name is only typed into the box. Pressing Next is
+     * left to the player.
+     */
+
+
+    // The character who receives gifts from players who want to support Toolasha
+    const SUPPORT_CHARACTER_NAME = 'Celasha';
+
+    const NAME_INPUT_SELECTOR = '[class*="GiftModal_recipientInput"] input';
+    const INPUT_WAIT_STEP_MS = 100;
+    const INPUT_WAIT_ATTEMPTS = 20;
+
+    /**
+     * @returns {boolean} True in the Steam client, where the game does not sell gifts
+     */
+    function isSteamClient() {
+        const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+        return Boolean(page.electronAPI?.isSteam);
+    }
+
+    /**
+     * Open the gift window and fill in the name
+     * @returns {boolean} False if the game's gift window can't be opened from here
+     */
+    function openSupportGift() {
+        const game = getGameObject$2();
+        if (!game?.handleOpenGift) return false;
+
+        game.handleOpenGift('');
+        fillNameWhenShown(INPUT_WAIT_ATTEMPTS);
+        return true;
+    }
+
+    // The window is rendered after the call returns, so wait briefly for its input
+    function fillNameWhenShown(attemptsLeft) {
+        const input = document.querySelector(NAME_INPUT_SELECTOR);
+        if (input) {
+            reactInput_js.setReactInputValue(input, SUPPORT_CHARACTER_NAME);
+        } else if (attemptsLeft > 0) {
+            setTimeout(() => fillNameWhenShown(attemptsLeft - 1), INPUT_WAIT_STEP_MS);
+        }
+    }
+
+    /**
      * Settings UI Module
      * Injects Toolasha settings tab into the game's settings panel
      * Based on MWITools Extended approach
@@ -20107,7 +20154,10 @@ ${starCSS}
             card.className = 'toolasha-settings-card';
             card.id = 'toolasha-settings-content';
 
-            // Add search box at the top
+            // Support line, above everything else
+            this.addSupportNotice(card);
+
+            // Add search box
             this.addSearchBox(card);
 
             // Add Iron Cow mode toggle banner
@@ -20589,6 +20639,40 @@ ${starCSS}
                 default:
                     return `<span style="color: red;">${i18n_js.t('settings.unknownSettingType', { type })}</span>`;
             }
+        }
+
+        /**
+         * Add the one-line "support Toolasha" notice. Its button opens the game's gift window with the
+         * name filled in, or copies the name if the window can't be opened. Steam sells no gifts, so
+         * the line has no button there.
+         * @param {HTMLElement} container - Container element
+         */
+        addSupportNotice(container) {
+            const notice = document.createElement('div');
+            notice.className = 'toolasha-support-notice';
+            notice.style.cssText = 'display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px;';
+
+            const text = document.createElement('span');
+            text.textContent = i18n_js.t('settings.supportNotice', { name: SUPPORT_CHARACTER_NAME });
+            notice.appendChild(text);
+
+            if (!isSteamClient()) {
+                const giftBtn = document.createElement('button');
+                giftBtn.textContent = i18n_js.t('settings.supportSendGift');
+                giftBtn.className = 'toolasha-utility-button';
+                giftBtn.addEventListener('click', async () => {
+                    if (openSupportGift()) return;
+                    try {
+                        await navigator.clipboard.writeText(SUPPORT_CHARACTER_NAME);
+                        giftBtn.textContent = i18n_js.t('settings.supportNameCopied');
+                    } catch (error) {
+                        console.error('[SettingsUI] Failed to copy the character name:', error);
+                    }
+                });
+                notice.appendChild(giftBtn);
+            }
+
+            container.appendChild(notice);
         }
 
         /**
