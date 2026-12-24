@@ -32,6 +32,7 @@ const implementationMarkers = [
     ['CombatSimulator engine class', /class\s+CombatSimulator\b/],
     ['combat-sim-runner worker state', /toolasha-sim-runner-state-v1/],
     ['all-zones-runner worker state', /toolasha-sim-all-zones-state-v1/],
+    ['Metz kernel state', /toolasha-sim-kernel-state-v1/],
     ['runSimulation', /function\s+runSimulation\s*\(/],
     ['runAllZonesSimulation', /function\s+runAllZonesSimulation\s*\(/],
 ];

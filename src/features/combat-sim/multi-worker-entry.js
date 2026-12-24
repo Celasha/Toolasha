@@ -15,6 +15,8 @@
  * is false, the next tier is enqueued; if true, remaining tiers for that zone are skipped.
  */
 
+import { postStartMessage } from './kernel/kernel-skip.js';
+
 let simWorkerBlobURL = null;
 let taskIdCounter = 0;
 
@@ -34,6 +36,8 @@ onmessage = async function (event) {
             extraBuffsByPlayer,
             maxWorkers,
             useEarlyExit,
+            // Per zone (same order as `zones`): the Metz kernel's side of that run, passed on untouched
+            kernelRuns,
         } = event.data;
 
         // Create Blob URL for simulation workers from the bundled script string
@@ -114,7 +118,7 @@ onmessage = async function (event) {
                             reject(new Error(error.message || 'Worker error'));
                         };
 
-                        worker.postMessage({
+                        postStartMessage(worker, {
                             type: 'start_simulation',
                             taskId,
                             gameData,
@@ -123,6 +127,7 @@ onmessage = async function (event) {
                             difficultyTier: task.difficultyTier,
                             simulationTimeLimit,
                             extraBuffsByPlayer,
+                            kernel: kernelRuns?.[task.index],
                         });
                     });
                 } catch (error) {

@@ -10,6 +10,8 @@
 
 // The ?worker suffix is handled by rollup's workerBundlePlugin at build time
 import WORKER_SCRIPT from './combat-sim-worker-entry.js?worker';
+import { isKernelEnabled, kernelMessageFor, prepareKernelRuns } from './kernel/kernel-service.js';
+import { postStartMessage } from './kernel/kernel-skip.js';
 
 let workerBlobURL = null;
 let taskIdCounter = 0;
@@ -25,15 +27,44 @@ export const RUNNER_STATE_IMPLEMENTATION_ID = 'toolasha-sim-runner-state-v1';
 // bundling their own copy of it has to be explicit.
 export const CHANNEL_DEFAULT = 'default';
 export const CHANNEL_TASKS = 'tasks';
-const slots = new Map(); // channel -> { workers: Worker[], rejects: Function[] }
+const slots = new Map(); // channel -> { workers: Worker[], rejects: Function[], generation: number }
 
 function getSlot(channel = CHANNEL_DEFAULT) {
     let slot = slots.get(channel);
     if (!slot) {
-        slot = { workers: [], rejects: [] };
+        slot = { workers: [], rejects: [], generation: 0 };
         slots.set(channel, slot);
     }
     return slot;
+}
+
+/**
+ * Attach the Metz kernel's side of each run to its worker message (see kernel/kernel-service.js).
+ * Only called with the setting on (with it off a run starts its worker at once, exactly as before).
+ * The kernel file may have to be fetched first; a run that is cancelled or replaced on its channel
+ * in the meantime ends as 'Cancelled', like any other.
+ * @param {string} channel
+ * @param {Array<Object>} messages - start_simulation messages that share players and game data
+ * @returns {Promise<void>}
+ */
+async function attachKernel(channel, messages) {
+    const slot = getSlot(channel);
+    const generation = slot.generation;
+    const first = messages[0];
+    const prepared = await prepareKernelRuns(
+        { gameData: first.gameData, playerDTOs: first.playerDTOs, extraBuffsByPlayer: first.extraBuffsByPlayer },
+        messages.map((message) => ({
+            zoneHrid: message.zoneHrid,
+            difficultyTier: message.difficultyTier,
+            simulationTimeLimit: message.simulationTimeLimit,
+            labyrinth: message.labyrinth,
+        }))
+    );
+    if (slot.generation !== generation) throw new Error('Cancelled');
+    messages.forEach((message, index) => {
+        const kernel = kernelMessageFor(prepared.module, prepared.runs[index]);
+        if (kernel) message.kernel = kernel;
+    });
 }
 
 /**
@@ -161,7 +192,7 @@ export function runWorkerChunk(message, onProgress, channel = CHANNEL_DEFAULT) {
             reject(new Error(error.message || 'Worker error'));
         };
 
-        worker.postMessage(message);
+        postStartMessage(worker, message);
     });
 }
 
@@ -205,6 +236,7 @@ export async function runSimulation(params, onProgress, options = {}) {
         extraBuffsByPlayer,
     };
 
+    if (isKernelEnabled()) await attachKernel(channel, [message]);
     const result = await runWorkerChunk(message, onProgress, channel);
 
     if (onProgress) onProgress(100);
@@ -289,6 +321,7 @@ export async function runLabyrinthSimulation(params, onProgress) {
         },
     };
 
+    if (isKernelEnabled()) await attachKernel(CHANNEL_DEFAULT, [message]);
     const result = await runWorkerChunk(message, onProgress);
 
     if (onProgress) onProgress(100);
@@ -369,21 +402,19 @@ export async function runLabyrinthAttempts(params) {
     cancelSimulation();
 
     const shares = splitAttempts(attempts, params.workers || getAttemptWorkerCount());
-    const results = await Promise.all(
-        shares.map((share) =>
-            runWorkerChunk({
-                type: 'start_simulation',
-                taskId: ++taskIdCounter,
-                gameData,
-                playerDTOs,
-                zoneHrid,
-                difficultyTier: 0,
-                simulationTimeLimit: (share + 1) * LABYRINTH_ATTEMPT_CEILING_NS,
-                extraBuffsByPlayer,
-                labyrinth: { monsterHrid, roomLevel, crates: crates || [], maxAttempts: share },
-            })
-        )
-    );
+    const messages = shares.map((share) => ({
+        type: 'start_simulation',
+        taskId: ++taskIdCounter,
+        gameData,
+        playerDTOs,
+        zoneHrid,
+        difficultyTier: 0,
+        simulationTimeLimit: (share + 1) * LABYRINTH_ATTEMPT_CEILING_NS,
+        extraBuffsByPlayer,
+        labyrinth: { monsterHrid, roomLevel, crates: crates || [], maxAttempts: share },
+    }));
+    if (isKernelEnabled()) await attachKernel(CHANNEL_DEFAULT, messages);
+    const results = await Promise.all(messages.map((message) => runWorkerChunk(message)));
 
     return mergeLabyrinthResults(results);
 }
@@ -394,6 +425,8 @@ export async function runLabyrinthAttempts(params) {
  */
 export function cancelSimulation(channel = CHANNEL_DEFAULT) {
     const slot = getSlot(channel);
+    // Also ends a run on this channel that is still waiting for the kernel file (attachKernel)
+    slot.generation++;
     for (const worker of slot.workers) {
         worker.terminate();
     }

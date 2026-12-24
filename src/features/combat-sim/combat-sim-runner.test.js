@@ -11,6 +11,10 @@ import {
     CHANNEL_TASKS,
 } from './combat-sim-runner.js';
 
+// These tests are about runs on the built-in simulator, where a worker starts at once. Runs with the
+// Metz kernel setting on have their own file (combat-sim-runner.kernel.test.js).
+vi.mock('./kernel/kernel-service.js', () => ({ isKernelEnabled: () => false }));
+
 describe('buildExtraBuffs (CSIM-AUD-019/021) - no longer carries guild/Shrine buffs', () => {
     test('hasMooPass=true contributes the MooPass wisdom buff', () => {
         const buffs = buildExtraBuffs({}, true);

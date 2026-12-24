@@ -683,6 +683,13 @@ export default {
         statusNoZonesSelected: 'No zones selected.',
         statusSimulatingZones: 'Simulating {{count}} zones... {{elapsed}}',
         statusAllZonesComplete: 'All zones complete in {{elapsed}}: {{count}} zones · {{hours}} hours each',
+        simEngineKernel: ' · Metz kernel',
+        simEngineBuiltin: ' · Built-in simulator ({{reason}})',
+        simEngineMixed: ' · Metz kernel for {{kernel}} of {{total}}, built-in simulator for the rest ({{reason}})',
+        simEngineReasonUnavailable: 'the Metz kernel could not be loaded',
+        simEngineReasonGameData: 'the game has data the Metz kernel does not know yet: {{detail}}',
+        simEngineReasonSetup: 'the Metz kernel cannot run this setup',
+        simEngineReasonFailed: 'the Metz kernel stopped on this run',
         overviewHeading: 'Overview',
         manaRunOutLabel: 'Mana Run Out',
         yesLabel: 'Yes',
@@ -4095,6 +4102,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             combatSim_maxThreads: {
                 label: 'Combat Simulator: Max threads',
                 help: 'Maximum Web Worker threads for simulations (0 = auto, uses all available cores)',
+            },
+            combatSim_useMetzKernel: {
+                label: 'Combat Simulator: Use the Metz kernel for combat sims',
+                help: 'Runs Combat Simulator, Lab Sim, Upgrade Advisor, task estimates and Labyrinth clear rates on the Metz Combat Simulator kernel, which is much faster. The kernel is downloaded once (about 0.6 MB). If it cannot load, or the game has data it does not know yet, the built-in simulator runs instead. Turn this off to always use the built-in simulator.',
             },
             combatSim_upgradeSkipSkillingRooms: {
                 label: 'Combat Simulator: Upgrade Advisor - skip skilling house rooms',
