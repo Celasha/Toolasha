@@ -304,6 +304,30 @@ export function parseEquipmentSuccessBonuses(characterEquipment, actionTypeHrid,
 }
 
 /**
+ * Parse Labyrinth/guild trial challenge stats from equipment
+ * @param {Map} characterEquipment - Equipment map
+ * @param {string} actionTypeHrid - e.g. "/action_types/woodcutting"
+ * @param {Object} itemDetailMap - Item details from init_client_data
+ * @returns {{success: number, doubleProgress: number}} Bonuses as decimals
+ */
+export function parseEquipmentChallengeBonuses(characterEquipment, actionTypeHrid, itemDetailMap) {
+    const skillId = actionTypeHrid.replace('/action_types/', '');
+
+    return {
+        success: parseEquipmentStat(characterEquipment, itemDetailMap, {
+            skillSpecificField: `${skillId}ChallengeSuccess`,
+            genericField: 'skillingChallengeSuccess',
+            returnAsPercentage: false,
+        }),
+        doubleProgress: parseEquipmentStat(characterEquipment, itemDetailMap, {
+            skillSpecificField: null,
+            genericField: 'skillingChallengeDoubleProgress',
+            returnAsPercentage: false,
+        }),
+    };
+}
+
+/**
  * Parse Essence Find bonus from equipment
  * @param {Map} characterEquipment - Equipment map from dataManager.getEquipment()
  * @param {Object} itemDetailMap - Item details from init_client_data

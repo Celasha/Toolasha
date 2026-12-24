@@ -8,6 +8,7 @@ import {
     parseEquipmentSpeedBonuses,
     parseEquipmentEfficiencyBonuses,
     parseEquipmentSuccessBonuses,
+    parseEquipmentChallengeBonuses,
 } from '../../utils/equipment-parser.js';
 
 const PRODUCTION_SKILLS = [
@@ -59,7 +60,16 @@ export function buildEquipmentBuffsForSkill(editorEquipment, actionTypeHrid, ite
         buffs.push({ typeHrid: '/buff_types/efficiency', flatBoost: efficiencyBonus / 100, ratioBoost: 0 });
     }
 
-    const successBonus = parseEquipmentSuccessBonuses(equipMap, actionTypeHrid, itemDetailMap);
+    const challenge = parseEquipmentChallengeBonuses(equipMap, actionTypeHrid, itemDetailMap);
+    if (challenge.doubleProgress > 0) {
+        buffs.push({
+            typeHrid: '/buff_types/labyrinth_double_progress',
+            flatBoost: challenge.doubleProgress,
+            ratioBoost: 0,
+        });
+    }
+
+    const successBonus = parseEquipmentSuccessBonuses(equipMap, actionTypeHrid, itemDetailMap) + challenge.success;
     if (successBonus > 0) {
         const skillId = actionTypeHrid.replace('/action_types/', '');
         buffs.push({ typeHrid: `/buff_types/${skillId}_success`, flatBoost: 0, ratioBoost: successBonus });

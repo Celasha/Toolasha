@@ -12,7 +12,7 @@ export const SCROLL_BUFF_VALUES = {
     '/buff_types/wisdom': 0.2,
     '/buff_types/action_speed': 0.15,
     '/buff_types/rare_find': 0.6,
-    '/buff_types/processing': 0.2,
+    '/buff_types/processing': 0.16,
     '/buff_types/gourmet': 0.16,
 };
 
@@ -32,7 +32,7 @@ export const SCROLL_BUFF_LABELS = {
     '/buff_types/wisdom': 'Scroll of Wisdom (+20%)',
     '/buff_types/action_speed': 'Scroll of Action Speed (+15%)',
     '/buff_types/rare_find': 'Scroll of Rare Find (+60%)',
-    '/buff_types/processing': 'Scroll of Processing (+20%)',
+    '/buff_types/processing': 'Scroll of Processing (+16%)',
     '/buff_types/gourmet': 'Scroll of Gourmet (+16%)',
 };
 

@@ -14,6 +14,7 @@ import {
     getEnhancingTeaSpeedBonus,
 } from './enhancement-gear-detector.js';
 import { getEnhancementMultiplier } from './enhancement-multipliers.js';
+import { combineExperienceMultiplier } from './experience-multiplier.js';
 
 /**
  * Get enhancing parameters (auto-detected or manual)
@@ -150,9 +151,16 @@ export function getAutoDetectedParams() {
     const totalSpeedBonus = gear.speedBonus + houseSpeedBonus + communitySpeedBonus + teaSpeedBonus;
 
     // Calculate total experience bonus
-    // Equipment + house wisdom + tea wisdom + community wisdom + achievement wisdom
-    const totalExperienceBonus =
-        gear.experienceBonus + houseWisdomBonus + teaWisdomBonus + communityWisdomBonus + achievementWisdomBonus;
+    // Wisdom (equipment + house + tea + community + achievement), multiplied by Action Experience
+    const actionExperience = gear.actionExperienceBonus || 0;
+    const wisdomBonus =
+        gear.experienceBonus -
+        actionExperience +
+        houseWisdomBonus +
+        teaWisdomBonus +
+        communityWisdomBonus +
+        achievementWisdomBonus;
+    const totalExperienceBonus = (combineExperienceMultiplier(wisdomBonus, actionExperience) - 1) * 100;
 
     // Calculate guzzling bonus multiplier (1.0 at level 0, scales with drink concentration)
     const guzzlingBonus = 1 + drinkConcentration / 100;
@@ -409,6 +417,7 @@ function getManualParams() {
     let equipmentSpeedBonus = 0;
     let equipmentRareFind = 0;
     let equipmentExperience = 0;
+    let equipmentActionExperience = 0;
     let drinkConcentration = 0;
     const slotBreakdown = [];
 
@@ -421,6 +430,7 @@ function getManualParams() {
         equipmentSpeedBonus += bonus.speed;
         equipmentRareFind += bonus.rareFind;
         equipmentExperience += bonus.experience;
+        equipmentActionExperience += bonus.actionExperience;
         const details = itemDetailMap[hrid];
         slotBreakdown.push({
             name: details?.name || 'Enhancer',
@@ -438,6 +448,7 @@ function getManualParams() {
         const bonus = getGearSlotBonus(FIXED_GEAR.gloves, gloves.level, itemDetailMap);
         equipmentSpeedBonus += bonus.speed;
         equipmentExperience += bonus.experience;
+        equipmentActionExperience += bonus.actionExperience;
         const details = itemDetailMap[FIXED_GEAR.gloves];
         slotBreakdown.push({
             name: details?.name || 'Gloves',
@@ -456,6 +467,7 @@ function getManualParams() {
         equipmentSpeedBonus += bonus.speed;
         equipmentRareFind += bonus.rareFind;
         equipmentExperience += bonus.experience;
+        equipmentActionExperience += bonus.actionExperience;
         const details = itemDetailMap[FIXED_GEAR.top];
         slotBreakdown.push({
             name: details?.name || 'Top',
@@ -473,6 +485,7 @@ function getManualParams() {
         const bonus = getGearSlotBonus(FIXED_GEAR.bottoms, bottoms.level, itemDetailMap);
         equipmentSpeedBonus += bonus.speed;
         equipmentExperience += bonus.experience;
+        equipmentActionExperience += bonus.actionExperience;
         const details = itemDetailMap[FIXED_GEAR.bottoms];
         slotBreakdown.push({
             name: details?.name || 'Bottoms',
@@ -492,6 +505,7 @@ function getManualParams() {
         equipmentSpeedBonus += bonus.speed;
         equipmentRareFind += bonus.rareFind;
         equipmentExperience += bonus.experience;
+        equipmentActionExperience += bonus.actionExperience;
         const details = itemDetailMap[hrid];
         slotBreakdown.push({
             name: details?.name || 'Necklace',
@@ -511,6 +525,7 @@ function getManualParams() {
         equipmentSpeedBonus += bonus.speed;
         equipmentRareFind += bonus.rareFind;
         equipmentExperience += bonus.experience;
+        equipmentActionExperience += bonus.actionExperience;
         const details = itemDetailMap[hrid];
         slotBreakdown.push({
             name: details?.name || 'Ring',
@@ -530,6 +545,7 @@ function getManualParams() {
         equipmentSpeedBonus += bonus.speed;
         equipmentRareFind += bonus.rareFind;
         equipmentExperience += bonus.experience;
+        equipmentActionExperience += bonus.actionExperience;
         const details = itemDetailMap[hrid];
         slotBreakdown.push({
             name: details?.name || 'Earrings',
@@ -548,6 +564,7 @@ function getManualParams() {
         const bonus = getGearSlotBonus(hrid, cape.level, itemDetailMap);
         equipmentSpeedBonus += bonus.speed;
         equipmentExperience += bonus.experience;
+        equipmentActionExperience += bonus.actionExperience;
         const details = itemDetailMap[hrid];
         slotBreakdown.push({
             name: details?.name || 'Cape',
@@ -572,6 +589,7 @@ function getManualParams() {
         const hrid = CHARM_TIERS[charm.tier] || CHARM_TIERS.grandmaster;
         const bonus = getGearSlotBonus(hrid, charm.level, itemDetailMap);
         equipmentExperience += bonus.experience;
+        equipmentActionExperience += bonus.actionExperience;
         const details = itemDetailMap[hrid];
         slotBreakdown.push({
             name: details?.name || 'Charm',
@@ -645,8 +663,14 @@ function getManualParams() {
     // --- TOTALS ---
     const totalToolBonus = equipmentSuccessBonus + houseSuccessBonus + achievementSuccessBonus;
     const totalSpeedBonus = equipmentSpeedBonus + houseSpeedBonus + communitySpeedBonus + scaledTeaSpeedBonus;
-    const totalExperienceBonus =
-        equipmentExperience + houseWisdomBonus + teaWisdomBonus + communityWisdomBonus + achievementWisdomBonus;
+    const wisdomBonus =
+        equipmentExperience -
+        equipmentActionExperience +
+        houseWisdomBonus +
+        teaWisdomBonus +
+        communityWisdomBonus +
+        achievementWisdomBonus;
+    const totalExperienceBonus = (combineExperienceMultiplier(wisdomBonus, equipmentActionExperience) - 1) * 100;
     const guzzlingBonus = 1 + drinkConcentration / 100;
 
     return {
@@ -656,6 +680,7 @@ function getManualParams() {
         speedBonus: totalSpeedBonus,
         rareFindBonus: equipmentRareFind,
         experienceBonus: totalExperienceBonus,
+        equipmentExperience: equipmentExperience,
         guzzlingBonus: guzzlingBonus,
         teas: teas,
 
@@ -696,6 +721,7 @@ function getGearSlotBonus(itemHrid, enhancementLevel, itemDetailMap) {
         speed: ((stats.enhancingSpeed || 0) + (stats.skillingSpeed || 0)) * 100 * multiplier,
         rareFind: ((stats.enhancingRareFind || 0) + (stats.skillingRareFind || 0)) * 100 * multiplier,
         experience: ((stats.enhancingExperience || 0) + (stats.skillingExperience || 0)) * 100 * multiplier,
+        actionExperience: (stats.enhancingExperience || 0) * 100 * multiplier,
         drinkConc: (stats.drinkConcentration || 0) * 100 * multiplier,
     };
 }

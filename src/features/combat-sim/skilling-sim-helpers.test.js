@@ -144,3 +144,29 @@ describe('buildEquipmentBuffsForSkill - equipment success chance stats (e.g. Enh
         expect(buffs.some((b) => b.typeHrid.endsWith('_success'))).toBe(false);
     });
 });
+
+describe('buildEquipmentBuffsForSkill challenge stats', () => {
+    const itemDetailMap = {
+        '/items/explorers_hat': {
+            equipmentDetail: {
+                type: '/equipment_types/head',
+                noncombatStats: { milkingChallengeSuccess: 0.06, skillingChallengeDoubleProgress: 0.02 },
+            },
+        },
+    };
+
+    test('counts Challenge Success and Challenge Double Progress from gear', () => {
+        const buffs = buildEquipmentBuffsForSkill(
+            { '/equipment_types/head': { hrid: '/items/explorers_hat', enhancementLevel: 0 } },
+            '/action_types/milking',
+            itemDetailMap
+        );
+
+        expect(buffs).toEqual(
+            expect.arrayContaining([
+                { typeHrid: '/buff_types/milking_success', flatBoost: 0, ratioBoost: 0.06 },
+                { typeHrid: '/buff_types/labyrinth_double_progress', flatBoost: 0.02, ratioBoost: 0 },
+            ])
+        );
+    });
+});

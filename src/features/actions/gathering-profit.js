@@ -214,17 +214,11 @@ export async function calculateGatheringProfit(actionHrid, options = {}) {
             // Get conversion ratio from cache (e.g., 1 Milk → 1 Cheese)
             const conversionRatio = conversionData.conversionRatio;
 
-            // Processing Tea check happens per action:
-            // If procs (processingBonus% chance): Convert to processed + leftover
-            const processedIfProcs = Math.floor(avgAmountPerAction / conversionRatio);
-            const rawLeftoverIfProcs = avgAmountPerAction % conversionRatio;
-
-            // If doesn't proc: All stays raw
-            const rawIfNoProc = avgAmountPerAction;
-
-            // Expected value per action
-            processedPerAction = processingBonus * processedIfProcs;
-            rawPerAction = processingBonus * rawLeftoverIfProcs + (1 - processingBonus) * rawIfNoProc;
+            // Processing Tea check happens per action. If it procs, the whole drop converts at the
+            // conversion ratio; a leftover item still yields one with proportional chance, so the
+            // expected output is linear in the drop size and no raw items remain.
+            processedPerAction = processingBonus * (avgAmountPerAction / conversionRatio);
+            rawPerAction = (1 - processingBonus) * avgAmountPerAction;
 
             const processedPrice = getCachedPrice(processedItemHrid, { context: 'profit', side: 'sell' });
             const processedPriceMissing = processedPrice === null;

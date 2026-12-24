@@ -928,10 +928,9 @@ function formatEnhancementDisplay(
         const houseWisdom = params.houseWisdomBonus || 0;
         const communityWisdom = params.communityWisdomBonus || 0;
         const achievementWisdom = params.achievementWisdomBonus || 0;
-        const equipmentExperience = Math.max(
-            0,
-            params.experienceBonus - houseWisdom - teaWisdom - communityWisdom - achievementWisdom
-        );
+        const equipmentExperience =
+            params.equipmentExperience ??
+            Math.max(0, params.experienceBonus - houseWisdom - teaWisdom - communityWisdom - achievementWisdom);
 
         if (equipmentExperience > 0) {
             lines.push(

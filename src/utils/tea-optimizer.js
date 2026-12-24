@@ -10,6 +10,7 @@ import {
     getActionEfficiencyContext,
 } from './efficiency.js';
 import { calculateExperienceMultiplier } from './experience-parser.js';
+import { combineExperienceMultiplier } from './experience-multiplier.js';
 import { getDrinkConcentration } from './tea-parser.js';
 import {
     parseEquipmentSpeedBonuses,
@@ -312,7 +313,7 @@ function calculateXpPerHour(actionDetails, buffs, playerLevel, otherEfficiency, 
 
     const totalWisdomWithOurTea = xpData.totalWisdom + buffs.wisdom;
     const charmExperience = xpData.charmExperience || 0;
-    const xpMultiplier = 1 + totalWisdomWithOurTea / 100 + charmExperience / 100;
+    const xpMultiplier = combineExperienceMultiplier(totalWisdomWithOurTea, charmExperience);
 
     // XP per hour
     const baseXp = actionDetails.experienceGain.value;
@@ -402,12 +403,9 @@ function calculateGatheringGoldPerHour(actionDetails, buffs, playerLevel, otherE
                 const processedPrice = processedPriceInfo.value || 0;
                 const conversionRatio = processedData.conversionRatio;
 
-                // Processing Tea check happens per action:
-                // If procs (processingBonus% chance): Convert to processed
-                const processedIfProcs = Math.floor(avgAmountPerAction / conversionRatio);
-
-                // Expected processed items per action
-                const processedPerAction = processingChance * processedIfProcs;
+                // Processing Tea check happens per action. If it procs, the whole drop converts,
+                // including a proportional chance for the leftover item.
+                const processedPerAction = processingChance * (avgAmountPerAction / conversionRatio);
 
                 // Net processing bonus = processed value - cost of raw converted
                 const processingNetValue =
@@ -757,7 +755,7 @@ function calculateAlchemyXpPerHour(alchemyContext, buffs, playerLevel, otherEffi
     });
     const totalWisdomWithOurTea = xpData.totalWisdom + buffs.wisdom;
     const charmExperience = xpData.charmExperience || 0;
-    const wisdomMultiplier = 1 + totalWisdomWithOurTea / 100 + charmExperience / 100;
+    const wisdomMultiplier = combineExperienceMultiplier(totalWisdomWithOurTea, charmExperience);
 
     const fullXP = baseXP * wisdomMultiplier;
     const xpPerAction = successRate * fullXP + (1 - successRate) * fullXP * 0.1;

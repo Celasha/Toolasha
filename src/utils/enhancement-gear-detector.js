@@ -21,6 +21,7 @@ export function detectSkillGear(skillName, equipment, itemDetailMap) {
         speedBonus: 0,
         rareFindBonus: 0,
         experienceBonus: 0,
+        actionExperienceBonus: 0,
 
         // Per-slot breakdown for display
         slotBreakdown: [],
@@ -103,6 +104,7 @@ export function detectSkillGear(skillName, equipment, itemDetailMap) {
             speedBonus: (allStats[speedStat] || 0) + (allStats.skillingSpeed || 0), // Combine speed sources
             rareFindBonus: (allStats[rareFindStat] || 0) + (allStats.skillingRareFind || 0),
             experienceBonus: (allStats[experienceStat] || 0) + (allStats.skillingExperience || 0), // Combine experience sources
+            actionExperienceBonus: allStats[experienceStat] || 0, // Multiplies with Wisdom
             // Generic access to all stats
             allStats: allStats,
         };
@@ -167,6 +169,7 @@ export function detectSkillGear(skillName, equipment, itemDetailMap) {
         gear.speedBonus += best.speedBonus;
         gear.rareFindBonus += best.rareFindBonus;
         gear.experienceBonus += best.experienceBonus;
+        gear.actionExperienceBonus += best.actionExperienceBonus;
         gear.slotBreakdown.push({
             itemHrid: best.item?.itemHrid || best.itemDetails?.hrid || '',
             name: best.itemDetails.name,
