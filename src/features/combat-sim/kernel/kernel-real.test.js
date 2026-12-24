@@ -77,7 +77,9 @@ describe.skipIf(!available)('the pinned kernel file', () => {
         expect(catalog.patch.fingerprintVersion).toBe(catalog.fingerprintVersion);
         expect(catalog.patch.tables.combatStyleDetailMap).not.toBe(catalog.tables.combatStyleDetailMap);
         expect(catalog.patch.tables.talismanModifierDetailMap).toHaveLength(16);
-        expect(Object.keys(catalog.patch.zones)).toContain('/actions/combat/dragon_planet');
+        // Since the December 2026 patch went live the kernel's own data is that game: the patch's zones are
+        // in the main list, and the patch side carries only the tables and abilities that tell the games apart
+        expect(Object.keys(catalog.zones)).toContain('/actions/combat/dragon_planet');
 
         const player = (talismans) => ({
             record: {
@@ -104,7 +106,9 @@ describe.skipIf(!available)('the pinned kernel file', () => {
         const result = kernel.simulate(job);
         expect(result.encountersCleared).toBeGreaterThan(100);
         expect(result.players[0].talismans.stats.smite).toBeGreaterThan(0);
-        // Without the switch the kernel is the game before the patch, where a talisman is refused
-        expect(() => kernel.simulate({ ...job, development: false })).toThrow();
+        // The switch no longer changes a run: the patch's rules are the kernel's rules
+        const plain = kernel.simulate({ ...job, development: false });
+        expect(plain.killsByMonster).toEqual(result.killsByMonster);
+        expect(plain.players[0].talismans.stats.smite).toBe(result.players[0].talismans.stats.smite);
     });
 });
