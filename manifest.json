@@ -1,12 +1,12 @@
 {
   "name": "metz-kernel",
   "file": "metz-kernel.wasm",
-  "bytes": 4541403,
-  "gzipBytes": 557370,
-  "sha256": "e22d7961ec087896a54180c1305213cce9130240e654cadf46f3d77a40151c05",
+  "bytes": 4218692,
+  "gzipBytes": 543375,
+  "sha256": "4d7a970b003cf79135a102ff1bb86df013cc9db307d8bc7d9bd0cf63713fc733",
   "abi": 1,
   "fingerprintVersion": 1,
-  "patchGameVersion": "v1.20260927.0",
+  "patchGameVersion": "v1.20261223.0",
   "features": {
     "dungeons": true,
     "labyrinth": true,
@@ -15,11 +15,11 @@
   "dataHashes": [
     {
       "name": "itemDetailMap.json",
-      "sha256": "735ed9bcdd0461538c281e6abe63de289f33dff84cb203cd46e3493b4afbcb2c"
+      "sha256": "7da731316088d00c347921365c73585621477e7d6b8579f61704310659443703"
     },
     {
       "name": "abilityDetailMap.json",
-      "sha256": "1c12e4fb90ded9eb9901355638bb825e88d2d7229a694afa70221b9004b06c77"
+      "sha256": "1d67d0964fb7c24361ee3efb7d541f4a09fc9272496e264bd09ee31e10381cd0"
     },
     {
       "name": "houseRoomDetailMap.json",
@@ -39,11 +39,11 @@
     },
     {
       "name": "zoneDetailMap.json",
-      "sha256": "d4da04855ed07f88dc56ff07a4a9b8f89de89b8acc5c34d8fa56ffaa68085cf0"
+      "sha256": "859fe658ffbb694ac27ece1d4a11141a60830566ad147457024a4c9bf02abfac"
     },
     {
       "name": "combatMonsterDetailMap.json",
-      "sha256": "6186f61f7995adcfb7df0aab843b8bcdb0a111fb2fa3b152f2531625c99ff2fd"
+      "sha256": "5749110d886f99ef788f4e9fdc2845fcc4261d3a51be6fac1730ba5d2a380caf"
     },
     {
       "name": "combatStyleDetailMap.json",
@@ -59,19 +59,19 @@
     },
     {
       "name": "testServerOverlay.json",
-      "sha256": "3e4c0851eea957f5d95d2dae0cf4a49fdca8fe3fb4b59d232edfe7541dd37e24"
+      "sha256": "f5bea40f3945cc5ba5ed2a8cf18da32d874da1773734d92433c45c536e7498e3"
     }
   ],
   "catalogCounts": {
     "items": 646,
-    "abilities": 57,
-    "monsters": 87,
+    "abilities": 59,
+    "monsters": 97,
     "labyrinthMonsters": 10,
-    "zones": 59,
+    "zones": 64,
     "houseRooms": 17
   },
   "source": {
-    "commit": "30580ea",
+    "commit": "d252d75",
     "dirty": false
   },
   "strippedSections": [
