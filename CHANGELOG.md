@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.41.1](https://github.com/Celasha/Toolasha/compare/v3.41.0...v3.41.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* load sprite files from the running game build after a patch ([765d472](https://github.com/Celasha/Toolasha/commit/765d4728ffd78b9e8b9af69ca915bf81d65850d2))
+
 ## [3.41.0](https://github.com/Celasha/Toolasha/compare/v3.40.6...v3.41.0) (2026-12-24)
 
 ### Features
