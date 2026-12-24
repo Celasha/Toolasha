@@ -12,6 +12,7 @@ import storage from './storage.js';
 import { mergeMarketListings } from '../utils/market-listings.js';
 import { SCROLL_BUFF_VALUES } from '../utils/scroll-buff-values.js';
 import { getMonsterName } from '../utils/game-i18n.js';
+import { mergeCharacterTalismans } from '../utils/talismans.js';
 import { showCharacterDataWarning, hideCharacterDataWarning } from './character-data-warning.js';
 
 const LOGIN_SCREEN_SELECTORS = [
@@ -509,6 +510,18 @@ class DataManager {
             if (!this._isFromActiveSocket(context)) return;
 
             this._mergeCharacterAbilities(data.endCharacterAbilities);
+        });
+
+        // Handle talismans_updated (a talisman made, rerolled, slotted or deleted), so the worn
+        // talismans the combat sim reads are the current ones
+        this.webSocketHook.on('talismans_updated', (data, context) => {
+            if (!this._isFromActiveSocket(context)) return;
+            if (!this.characterData) return;
+
+            this.characterData = {
+                ...this.characterData,
+                characterTalismans: mergeCharacterTalismans(this.characterData.characterTalismans, data),
+            };
         });
 
         // Handle items_updated (inventory/equipment changes)

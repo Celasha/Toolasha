@@ -15,6 +15,7 @@ import { MARKET_TAX } from '../../utils/profit-constants.js';
 import { calculateRawCombatLevel } from '../../utils/combat-level-progress-calculator.js';
 import { getItemName } from '../../utils/game-i18n.js';
 import { getKeyPriceInfo } from '../../utils/dungeon-key-cost.js';
+import { toSimTalismans } from '../../utils/talismans.js';
 import {
     COMBAT_SHRINE_HRIDS,
     getCombatGuildBuffHridForShrine,
@@ -51,6 +52,8 @@ export function buildGameDataPayload() {
         abilitySlotsLevelRequirementList: clientData.abilitySlotsLevelRequirementList,
         openableLootDropMap: clientData.openableLootDropMap,
         labyrinthCrateDetailMap: clientData.labyrinthCrateDetailMap,
+        talismanInfo: clientData.talismanInfo,
+        talismanModifierDetailMap: clientData.talismanModifierDetailMap,
         guildBuffDetailMap: clientData.guildBuffDetailMap,
         guildShrineDetailMap: clientData.guildShrineDetailMap,
         achievementDetailMap: clientData.achievementDetailMap,
@@ -231,6 +234,8 @@ export function buildPlayerDTO() {
     dto.characterAchievements = characterData.characterAchievements || [];
     dto.personalCombatBuffs = getSelfPersonalCombatBuffContext();
     dto.taskEligibleMonsterHrids = resolveTaskEligibleMonsterHrids();
+    // The talismans worn in the belt (the Metz kernel reads them; the built-in simulator does not)
+    dto.talismans = toSimTalismans(characterData.characterTalismans, { wornOnly: true });
 
     // Extract equipped items → keyed by equipment type
     // Prefer the always-current characterEquipment Map (updated on every items_updated WS message)
@@ -625,6 +630,7 @@ function buildPartyMemberDTO(profile, clientData, battleData) {
     }
     dto.hasMooPass = profile.profile?.sharableCharacter?.hasMooPass ?? false;
     dto.characterAchievements = profile.profile?.characterAchievements || [];
+    dto.talismans = toSimTalismans(profile.profile?.slottedTalismans);
 
     // Extract equipment from wearableItemMap → keyed by equipmentDetail.type
     if (profile.profile?.wearableItemMap) {
