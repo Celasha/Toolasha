@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.41.0](https://github.com/Celasha/Toolasha/compare/v3.40.6...v3.41.0) (2026-12-24)
+
+### Features
+
+- run combat sims on the Metz kernel, with the built-in simulator as fallback ([ac4f839](https://github.com/Celasha/Toolasha/commit/ac4f8399f4236c891cbda023f7413355697c202c))
+- run combat sims on the Metz kernel, with the built-in simulator as fallback ([b04f053](https://github.com/Celasha/Toolasha/commit/b04f053713be4cb702d3d02837bde43cd34a66dd))
+
+### Bug Fixes
+
+- **combat-sim:** run sims on the Metz kernel on a patched game ([cd14d3d](https://github.com/Celasha/Toolasha/commit/cd14d3d2ed940f8d794f59f2f4a3e05355320771))
+- **combat-sim:** run sims on the Metz kernel on a patched game ([1aa2762](https://github.com/Celasha/Toolasha/commit/1aa2762bcacdc64bfa5f699c17a098eb5b3d8abc))
+- keep talisman updates that share the same message prefix ([094799f](https://github.com/Celasha/Toolasha/commit/094799f028e06a4a82045f0fd7f11b886909c1eb))
+- recognise items added by a game patch without a second reload ([e6d34f6](https://github.com/Celasha/Toolasha/commit/e6d34f6f5a9c1f934d48438377890e7616e73b1b))
+- update experience, labyrinth and processing calculations for the new patch ([143f3cb](https://github.com/Celasha/Toolasha/commit/143f3cb1b24e0aba9387138fac9fc6a32fb521fb))
+
 ## [3.40.6](https://github.com/Celasha/Toolasha/compare/v3.40.5...v3.40.6) (2026-12-15)
 
 ### Bug Fixes
