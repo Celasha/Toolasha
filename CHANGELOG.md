@@ -2,10 +2,9 @@
 
 ## [3.42.2](https://github.com/Celasha/Toolasha/compare/v3.42.1...v3.42.2) (2026-12-25)
 
-
 ### Bug Fixes
 
-* improve the combat statistics window layout and detail ([f5fcd5e](https://github.com/Celasha/Toolasha/commit/f5fcd5e709a75e0e2d69170557766d0436d6fe1a))
+- improve the combat statistics window layout and detail ([f5fcd5e](https://github.com/Celasha/Toolasha/commit/f5fcd5e709a75e0e2d69170557766d0436d6fe1a))
 
 ## [3.42.1](https://github.com/Celasha/Toolasha/compare/v3.42.0...v3.42.1) (2026-12-25)
 
