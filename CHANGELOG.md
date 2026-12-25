@@ -2,13 +2,12 @@
 
 ## [3.42.1](https://github.com/Celasha/Toolasha/compare/v3.42.0...v3.42.1) (2026-12-25)
 
-
 ### Bug Fixes
 
-* keep newly revealed tasks at the top of a sorted task list ([715a717](https://github.com/Celasha/Toolasha/commit/715a71752aa25919e29d0bfdf244129d41debcc6))
-* let players be hidden in the combat statistics window, and let it be resized ([3c346fb](https://github.com/Celasha/Toolasha/commit/3c346fb37a35f1cfe9aeee07af25c4cf974ceceb))
-* show rare drop totals for the level-100 actions and add them to matching output totals ([e4517ff](https://github.com/Celasha/Toolasha/commit/e4517ff82533e44eab8c8e70c043c7e0dd2fa164))
-* show the DPS badge on the leftmost player when the players area is pinned ([2b63031](https://github.com/Celasha/Toolasha/commit/2b63031efa1a0dea95f3162f80c2bda518a4d161))
+- keep newly revealed tasks at the top of a sorted task list ([715a717](https://github.com/Celasha/Toolasha/commit/715a71752aa25919e29d0bfdf244129d41debcc6))
+- let players be hidden in the combat statistics window, and let it be resized ([3c346fb](https://github.com/Celasha/Toolasha/commit/3c346fb37a35f1cfe9aeee07af25c4cf974ceceb))
+- show rare drop totals for the level-100 actions and add them to matching output totals ([e4517ff](https://github.com/Celasha/Toolasha/commit/e4517ff82533e44eab8c8e70c043c7e0dd2fa164))
+- show the DPS badge on the leftmost player when the players area is pinned ([2b63031](https://github.com/Celasha/Toolasha/commit/2b63031efa1a0dea95f3162f80c2bda518a4d161))
 
 ## [3.42.0](https://github.com/Celasha/Toolasha/compare/v3.41.2...v3.42.0) (2026-12-25)
 
