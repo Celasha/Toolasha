@@ -42,6 +42,38 @@ export function containerHasEssenceItem(container) {
     return false;
 }
 
+/**
+ * Item HRID of a drop row, read from its item icon.
+ * @param {Element} row - A drop row
+ * @returns {string|null}
+ */
+export function getRowItemHrid(row) {
+    const icon = row?.querySelector?.('use');
+    const href = icon?.getAttribute('href') || icon?.getAttribute('xlink:href');
+    return getItemHridFromIconHref(href);
+}
+
+/**
+ * True if every item in a drop table container is one of the action's rare drops. Catches rare
+ * tables whose first chance is 5% or more (the level-100 actions), which the percentage check misses.
+ * @param {HTMLElement} container - Drop table container
+ * @param {Set<string>} rareHrids - Item HRIDs of the action's rare drop table
+ * @returns {boolean}
+ */
+export function containerIsRareTable(container, rareHrids) {
+    if (!container || rareHrids.size === 0) return false;
+    const hrids = Array.from(container.children)
+        .map((row) => getRowItemHrid(row))
+        .filter(Boolean);
+    return hrids.length > 0 && hrids.every((hrid) => rareHrids.has(hrid));
+}
+
+const formatTotal = (value) =>
+    value.toLocaleString(undefined, {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+    });
+
 class OutputTotals {
     constructor() {
         this.observedInputs = new Map(); // input element → cleanup function
@@ -174,6 +206,10 @@ class OutputTotals {
         // Process Essences and Rares - find all dropTable containers
         // Note: essences and rares are NOT affected by success rate (drop on every action)
         const allDropTables = detailPanel.querySelectorAll('[class*="SkillActionDetail_dropTable"]');
+        const actionHrid = this.getActionHridFromPanel(detailPanel);
+        const rareDropTable = (actionHrid && dataManager.getActionDetails(actionHrid)?.rareDropTable) || [];
+        const rareHrids = new Set(rareDropTable.map((drop) => drop.itemHrid));
+        const rareContainers = [];
 
         allDropTables.forEach((container) => {
             if (processedContainers.has(container)) {
@@ -187,18 +223,50 @@ class OutputTotals {
                 return;
             }
 
-            // Check for rares (< 5% drop rate, not essences)
-            if (container.innerText.includes('%')) {
+            // Check for rares (< 5% drop rate, not essences), or a table holding only the action's rare drops
+            let isRare = containerIsRareTable(container, rareHrids);
+            if (!isRare && container.innerText.includes('%')) {
                 const percentageMatch = container.innerText.match(/([\d.]+)%/);
-                if (percentageMatch && parseFloat(percentageMatch[1]) < 5) {
-                    this.processDropContainer(container, amount, isIndeterminate, placeholderLabel);
-                    processedContainers.add(container);
-                }
+                isRare = Boolean(percentageMatch && parseFloat(percentageMatch[1]) < 5);
+            }
+            if (isRare) {
+                this.processDropContainer(container, amount, isIndeterminate, placeholderLabel);
+                processedContainers.add(container);
+                rareContainers.push(container);
             }
         });
 
+        if (!isIndeterminate) {
+            this.addRareToOutputTotals(dropTable, rareContainers);
+        }
+
         // Process XP element
         this.processXpElement(detailPanel, amount, isIndeterminate, placeholderLabel);
+    }
+
+    /**
+     * When an item is both a main output and a rare drop (Eternal Milk from Eternal Holy Cow), add the
+     * rare total to the output's total: "567.6 + 221.2 (788.8)".
+     * @param {HTMLElement} outputContainer - Main output container
+     * @param {HTMLElement[]} rareContainers - Rare drop containers
+     */
+    addRareToOutputTotals(outputContainer, rareContainers) {
+        const rareTotals = new Map();
+        for (const container of rareContainers) {
+            for (const clone of container.querySelectorAll('.mwi-output-total')) {
+                const hrid = clone.dataset.itemHrid;
+                if (!hrid) continue;
+                rareTotals.set(hrid, (rareTotals.get(hrid) || 0) + Number(clone.dataset.total));
+            }
+        }
+        if (rareTotals.size === 0 || !outputContainer) return;
+
+        for (const clone of outputContainer.querySelectorAll('.mwi-output-total')) {
+            const rareTotal = rareTotals.get(clone.dataset.itemHrid);
+            if (!rareTotal) continue;
+            const outputTotal = Number(clone.dataset.total);
+            clone.innerText = `${clone.innerText} + ${formatTotal(rareTotal)} (${formatTotal(outputTotal + rareTotal)})`;
+        }
     }
 
     /**
@@ -279,6 +347,8 @@ class OutputTotals {
         // Create styled clone (same as MWIT-E)
         const clone = outputElement.cloneNode(true);
         clone.classList.add('mwi-output-total');
+        const itemHrid = getRowItemHrid(child);
+        if (itemHrid) clone.dataset.itemHrid = itemHrid;
 
         const color = config.COLOR_TEXT_SECONDARY;
 
@@ -317,6 +387,7 @@ class OutputTotals {
                 }
             );
             clone.innerText = `${expectedMin} - ${expectedMax} (${expectedAvg})`;
+            clone.dataset.total = String(((minOutput + maxOutput) / 2) * amount * dropRate * successRate);
         } else {
             // Single value output
             const value = parseFloat(output[0].trim());
@@ -325,6 +396,7 @@ class OutputTotals {
                 maximumFractionDigits: 1,
             });
             clone.innerText = `${expectedValue}`;
+            clone.dataset.total = String(value * amount * dropRate * successRate);
         }
 
         return clone;
