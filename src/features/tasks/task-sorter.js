@@ -21,6 +21,11 @@ class TaskSorter {
         this.unregisterObserver = null;
         this.timerRegistry = createTimerRegistry();
 
+        // Cards that arrive after a sort (e.g. revealed with Read) are pinned to the top until the next sort
+        this.knownCards = new WeakSet();
+        this.pinnedCards = [];
+        this.newCardObserver = null;
+
         // Task type ordering (combat tasks go to bottom)
         this.TASK_ORDER = {
             Milking: 1,
@@ -332,6 +337,8 @@ class TaskSorter {
         // Re-append in sorted order
         taskCards.forEach((card) => taskList.appendChild(card));
 
+        this.watchForNewCards(taskList, taskCards);
+
         // After sorting, React may re-render task cards and remove our icons
         // Clear the processed markers and force icon re-processing
         if (config.isFeatureEnabled('taskIcons')) {
@@ -348,6 +355,53 @@ class TaskSorter {
     }
 
     /**
+     * After a sort, the game inserts new cards next to cards we have moved, which buries them.
+     * Remember the sorted cards and pin any later arrival to the top of the list until the next sort.
+     * @param {Element} taskList - The task list element
+     * @param {Element[]} taskCards - The cards that were just sorted
+     */
+    watchForNewCards(taskList, taskCards) {
+        this.knownCards = new WeakSet(taskCards);
+        this.pinnedCards = [];
+        this.newCardObserver?.disconnect();
+
+        this.newCardObserver = new MutationObserver((mutations) => {
+            const added = [];
+            for (const mutation of mutations) {
+                for (const node of mutation.addedNodes) {
+                    if (node.nodeType !== Node.ELEMENT_NODE || !node.matches(GAME.TASK_CARD)) continue;
+                    if (this.knownCards.has(node)) continue;
+                    this.knownCards.add(node);
+                    added.push(node);
+                }
+            }
+            if (added.length === 0) return;
+            this.pinNewCards(taskList, added);
+        });
+        this.newCardObserver.observe(taskList, { childList: true });
+    }
+
+    /**
+     * Move newly arrived cards to the top of the task cards, newest batch first.
+     * @param {Element} taskList - The task list element
+     * @param {Element[]} added - Cards that arrived in this batch
+     */
+    pinNewCards(taskList, added) {
+        const inDomOrder = Array.from(taskList.children).filter((child) => added.includes(child));
+        this.pinnedCards = [...inDomOrder, ...this.pinnedCards.filter((card) => card.parentNode === taskList)];
+
+        // Insert from the last pinned card to the first, each in front of the current first card,
+        // so the other blocks the game puts above the cards stay where they are
+        for (let i = this.pinnedCards.length - 1; i >= 0; i--) {
+            const card = this.pinnedCards[i];
+            const firstCard = taskList.querySelector(`:scope > ${GAME.TASK_CARD}`);
+            if (card !== firstCard) {
+                taskList.insertBefore(card, firstCard);
+            }
+        }
+    }
+
+    /**
      * Cleanup
      */
     cleanup() {
@@ -360,6 +414,9 @@ class TaskSorter {
             this.sortButton.remove();
         }
         this.sortButton = null;
+        this.newCardObserver?.disconnect();
+        this.newCardObserver = null;
+        this.pinnedCards = [];
         this.timerRegistry.clearAll();
         this.initialized = false;
     }
