@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.42.0](https://github.com/Celasha/Toolasha/compare/v3.41.2...v3.42.0) (2026-12-25)
+
+
+### Features
+
+* make the combat statistics window movable and update it live ([566ee57](https://github.com/Celasha/Toolasha/commit/566ee57d132b250555d70fc4c84db33a5ccee564))
+
 ## [3.41.2](https://github.com/Celasha/Toolasha/compare/v3.41.1...v3.41.2) (2026-12-24)
 
 ### Bug Fixes
