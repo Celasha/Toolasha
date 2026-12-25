@@ -1,7 +1,7 @@
 /**
  * Toolasha Combat Library
  * Combat, abilities, and combat stats features
- * Version: 3.42.1
+ * Version: 3.42.2
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -81,6 +81,7 @@
     const getItemName = (hrid, fallback = '') => translateGameName('itemNames', hrid, fallback);
     const getActionName = (hrid, fallback = '') => translateGameName('actionNames', hrid, fallback);
     const getMonsterName = (hrid, fallback = '') => translateGameName('monsterNames', hrid, fallback);
+    const getSkillName = (hrid, fallback = '') => translateGameName('skillNames', hrid, fallback);
     const getAbilityName = (hrid, fallback = '') => translateGameName('abilityNames', hrid, fallback);
     const getHouseRoomName = (hrid, fallback = '') => translateGameName('houseRoomNames', hrid, fallback);
     const getAchievementName = (hrid, fallback = '') => translateGameName('achievementNames', hrid, fallback);
@@ -29057,6 +29058,46 @@
     }
 
     /**
+     * Value of one unit of a drop, priced the same way as the Income row.
+     * @param {string} itemHrid - Item HRID
+     * @param {Object|null} itemDetails - Item details from game data
+     * @returns {{ask: number, bid: number}|null} Per-unit value, or null when the item has no price
+     */
+    function getLootValueEach(itemHrid, itemDetails) {
+        if (itemHrid === '/items/coin') {
+            return { ask: 1, bid: 1 };
+        }
+        if (itemDetails?.isOpenable) {
+            const ev =
+                expectedValueCalculator.getCachedValue(itemHrid) ||
+                expectedValueCalculator.calculateSingleContainer(itemHrid);
+            return ev !== null && ev > 0 ? { ask: ev, bid: ev } : null;
+        }
+        const prices = marketData_js.getItemPrices(itemHrid);
+        return prices ? { ask: prices.ask, bid: prices.bid } : null;
+    }
+
+    /**
+     * Experience gained per skill, largest first.
+     * @param {Object} experienceMap - totalSkillExperienceMap from player data
+     * @param {number} durationSeconds - Elapsed time in seconds
+     * @returns {Array<{skillHrid: string, exp: number, expPerHour: number}>} Skills with experience gained
+     */
+    function calculateExperienceBreakdown(experienceMap, durationSeconds) {
+        if (!experienceMap) {
+            return [];
+        }
+        return Object.entries(experienceMap)
+            .filter(([, exp]) => exp > 0)
+            .map(([skillHrid, exp]) => ({
+                skillHrid,
+                exp,
+                expPerHour: durationSeconds > 0 ? (exp / durationSeconds) * 3600 : 0,
+            }))
+            .sort((a, b) => b.exp - a.exp);
+    }
+
+    /**
      * Format loot items for display
      * @param {Object} lootMap - totalLootMap from player data
      * @returns {Array} Array of { count, itemHrid, itemName, rarity }
@@ -29094,6 +29135,7 @@
                 itemName: itemDetails?.name || i18n_js.t('combatStatsCalculator.unknownItemFallback'),
                 rarity: itemDetails?.rarity || 0,
                 totalValue,
+                valueEach: getLootValueEach(loot.itemHrid, itemDetails),
             });
         }
 
@@ -29167,6 +29209,7 @@
 
         // Calculate experience per hour
         const expPerHour = duration > 0 ? (totalExp / duration) * 3600 : 0;
+        const expBreakdown = calculateExperienceBreakdown(playerData.experience, duration);
 
         // Calculate deaths per hour
         const deathsPerHour = duration > 0 ? (playerData.deathCount / duration) * 3600 : 0;
@@ -29265,6 +29308,7 @@
             },
             totalExp,
             expPerHour,
+            expBreakdown,
             deathCount: playerData.deathCount,
             deathsPerHour,
             lootList,
@@ -29667,6 +29711,7 @@
     const POSITION_STORAGE_KEY = 'combatStatsPopupPosition';
     const POSITION_STORE_NAME = 'settings';
     const HIDDEN_PLAYERS_STORAGE_KEY = 'combatStatsHiddenPlayers';
+    const COLLAPSED_DROPS_STORAGE_KEY = 'combatStatsCollapsedDrops';
     const LIVE_REFRESH_MS = 1000;
 
     const YEAR_SECONDS = 365 * 86400;
@@ -29843,6 +29888,7 @@
             this.hiddenBar = null;
             this.lastPlayerStats = [];
             this.hiddenPlayers = null; // Set of player names, loaded on first open
+            this.collapsedDrops = null; // Set of player names whose Drops section is collapsed
             this.savedPosition = undefined; // undefined = not loaded yet, null = never moved
             this.settingChangeHandler = null;
         }
@@ -30096,6 +30142,10 @@
                 const hidden = await storage.get(HIDDEN_PLAYERS_STORAGE_KEY, POSITION_STORE_NAME, []);
                 this.hiddenPlayers = new Set(Array.isArray(hidden) ? hidden : []);
             }
+            if (!this.collapsedDrops) {
+                const collapsed = await storage.get(COLLAPSED_DROPS_STORAGE_KEY, POSITION_STORE_NAME, []);
+                this.collapsedDrops = new Set(Array.isArray(collapsed) ? collapsed : []);
+            }
 
             // Create and show popup
             this.createPopup(
@@ -30257,6 +30307,21 @@
         }
 
         /**
+         * Collapse or expand a player's Drops section and remember it across redraws and sessions.
+         * @param {string} name - Player name
+         * @param {boolean} collapsed - Whether the section is collapsed
+         */
+        setDropsCollapsed(name, collapsed) {
+            if (!this.collapsedDrops) this.collapsedDrops = new Set();
+            if (collapsed) {
+                this.collapsedDrops.add(name);
+            } else {
+                this.collapsedDrops.delete(name);
+            }
+            storage.set(COLLAPSED_DROPS_STORAGE_KEY, [...this.collapsedDrops], POSITION_STORE_NAME);
+        }
+
+        /**
          * Remember the size after the user drags the popup's resize corner.
          * @param {HTMLElement} popup - Popup element
          */
@@ -30304,6 +30369,16 @@
         }
 
         /**
+         * Set the popup's top and let it shrink when it nears the bottom edge, as it already does on the right.
+         * @param {HTMLElement} popup - Popup element
+         * @param {number} top - Top in pixels
+         */
+        setPopupTop(popup, top) {
+            popup.style.top = `${top}px`;
+            popup.style.maxHeight = `min(90vh, ${Math.max(window.innerHeight - top, 0)}px)`;
+        }
+
+        /**
          * Place the popup at its saved position, or centered if it has never been moved.
          * @param {HTMLElement} popup - Popup element (already in the DOM)
          */
@@ -30317,7 +30392,7 @@
             const top = this.savedPosition ? this.savedPosition.top : (window.innerHeight - rect.height) / 2;
             const clamped = this.clampPosition(popup, left, top);
             popup.style.left = `${clamped.left}px`;
-            popup.style.top = `${clamped.top}px`;
+            this.setPopupTop(popup, clamped.top);
         }
 
         /**
@@ -30332,7 +30407,7 @@
             const onMouseMove = (e) => {
                 const clamped = this.clampPosition(popup, e.clientX - dragOffsetX, e.clientY - dragOffsetY);
                 popup.style.left = `${clamped.left}px`;
-                popup.style.top = `${clamped.top}px`;
+                this.setPopupTop(popup, clamped.top);
             };
 
             const onMouseUp = () => {
@@ -30667,7 +30742,10 @@
                     label: i18n_js.t('combatStatsUi.durationLabel'),
                     value: stats.durationFormatted || i18n_js.t('combatStatsUi.durationFallback'),
                 },
-                { label: i18n_js.t('combatStatsUi.encountersPerHourLabel'), value: formatNum(stats.encountersPerHour) },
+                {
+                    label: i18n_js.t('combatStatsUi.encountersPerHourLabel'),
+                    value: (stats.encountersPerHour || 0).toFixed(2),
+                },
                 {
                     label: i18n_js.t('combatStatsUi.incomeLabel'),
                     value: formatNum(stats.income[priceKey]),
@@ -30820,6 +30898,7 @@
                 {
                     label: i18n_js.t('combatStatsUi.expPerHourLabel'),
                     value: i18n_js.t('combatStatsUi.perHourSuffix', { value: formatNum(stats.expPerHour) }),
+                    ...(stats.expBreakdown?.length > 0 ? { expandable: true, expBreakdown: stats.expBreakdown } : {}),
                 },
                 { label: i18n_js.t('combatStatsUi.deathCountLabel'), value: `${stats.deathCount}` },
                 {
@@ -30975,6 +31054,47 @@
                                         count: row.unvaluedItemHrids.length,
                                     });
                                     breakdownDiv.appendChild(partialNote);
+                                }
+                            } else if (row.expBreakdown) {
+                                const gridStyle = `
+                                display: grid;
+                                grid-template-columns: 2fr 1fr 1fr;
+                                gap: 10px;
+                                color: ${textColor};
+                            `;
+                                const expHeader = document.createElement('div');
+                                expHeader.style.cssText = `${gridStyle}
+                                font-weight: bold;
+                                margin-bottom: 5px;
+                                padding-bottom: 5px;
+                                border-bottom: 1px solid #4a4a4a;
+                            `;
+                                expHeader.innerHTML = `
+                                <span>${i18n_js.t('combatStatsUi.skillColumnHeader')}</span>
+                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.expColumnHeader')}</span>
+                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.expPerHourColumnHeader')}</span>
+                            `;
+                                breakdownDiv.appendChild(expHeader);
+
+                                for (const skill of row.expBreakdown) {
+                                    const fallbackName = skill.skillHrid.split('/').pop().replace(/_/g, ' ');
+                                    const skillName = getSkillName(
+                                        skill.skillHrid,
+                                        dataManager.getInitClientData()?.skillDetailMap?.[skill.skillHrid]?.name ||
+                                            fallbackName
+                                    );
+                                    const skillRow = document.createElement('div');
+                                    skillRow.style.cssText = `${gridStyle} margin-bottom: 3px;`;
+                                    const nameSpan = document.createElement('span');
+                                    nameSpan.textContent = skillName;
+                                    const expSpan = document.createElement('span');
+                                    expSpan.style.textAlign = 'right';
+                                    expSpan.textContent = formatNum(skill.exp);
+                                    const rateSpan = document.createElement('span');
+                                    rateSpan.style.textAlign = 'right';
+                                    rateSpan.textContent = formatNum(skill.expPerHour);
+                                    skillRow.append(nameSpan, expSpan, rateSpan);
+                                    breakdownDiv.appendChild(skillRow);
                                 }
                             } else if (row.incomeBreakdown) {
                                 // Pricing mode label
@@ -31343,8 +31463,11 @@
             // Drop list
             if (stats.lootList && stats.lootList.length > 0) {
                 const dropHeader = document.createElement('div');
-                dropHeader.textContent = i18n_js.t('combatStatsUi.dropsHeading');
+                const dropsCollapsed = this.collapsedDrops?.has(stats.name) ?? false;
+                dropHeader.textContent = `${dropsCollapsed ? '▶' : '▼'} ${i18n_js.t('combatStatsUi.dropsHeading')}`;
                 dropHeader.style.cssText = `
+                cursor: pointer;
+                user-select: none;
                 font-weight: bold;
                 margin-top: 10px;
                 margin-bottom: 5px;
@@ -31362,19 +31485,59 @@
                 overflow-y: auto;
                 padding-right: 5px;
             `;
+                if (dropsCollapsed) dropList.style.display = 'none';
+
+                dropHeader.addEventListener('click', () => {
+                    const collapse = dropList.style.display !== 'none';
+                    dropList.style.display = collapse ? 'none' : '';
+                    dropHeader.textContent = `${collapse ? '▶' : '▼'} ${i18n_js.t('combatStatsUi.dropsHeading')}`;
+                    this.setDropsCollapsed(stats.name, collapse);
+                });
 
                 // Get current items sprite URL from DOM (to handle webpack hash changes)
                 const itemsSpriteUrl = this.getItemsSpriteUrl();
+
+                // Value columns use the same price side as the Income row
+                const dropGridColumns = 'minmax(0, 1fr) 64px 64px';
+                const dropColumnsHeader = document.createElement('div');
+                dropColumnsHeader.style.cssText = `
+                display: grid;
+                grid-template-columns: ${dropGridColumns};
+                gap: 6px;
+                position: sticky;
+                top: 0;
+                background: #2a2a2a;
+                font-size: 11px;
+                color: #aaa;
+                padding-bottom: 3px;
+                margin-bottom: 3px;
+                border-bottom: 1px solid #3a3a3a;
+            `;
+                dropColumnsHeader.innerHTML = `
+                <span></span>
+                <span style="text-align: right;">${i18n_js.t('combatStatsUi.valueEachColumnHeader')}</span>
+                <span style="text-align: right;">${i18n_js.t('combatStatsUi.totalValueColumnHeader')}</span>
+            `;
+                dropList.appendChild(dropColumnsHeader);
 
                 // Show ALL items with icons
                 for (const item of stats.lootList) {
                     const itemDiv = document.createElement('div');
                     itemDiv.style.cssText = `
                     margin-bottom: 3px;
+                    display: grid;
+                    grid-template-columns: ${dropGridColumns};
+                    gap: 6px;
+                    align-items: center;
+                `;
+                    const nameCell = document.createElement('div');
+                    nameCell.style.cssText = `
                     display: flex;
                     align-items: center;
                     gap: 5px;
+                    min-width: 0;
                 `;
+                    itemDiv.appendChild(nameCell);
 
                     // Create item icon
                     if (item.itemHrid && itemsSpriteUrl) {
@@ -31403,14 +31566,23 @@
                         use.setAttribute('href', `${itemsSpriteUrl}#${iconName}`);
                         iconSvg.appendChild(use);
 
-                        itemDiv.appendChild(iconSvg);
+                        nameCell.appendChild(iconSvg);
                     }
 
                     // Create text content with KMB formatting
                     const textSpan = document.createElement('span');
                     const rarityColor = this.getRarityColor(item.rarity);
                     textSpan.innerHTML = `<span style="color: ${textColor};">${formatNum(item.count)}</span> <span style="color: ${rarityColor};">× ${getItemName(item.itemHrid, item.itemName)}</span>`;
-                    itemDiv.appendChild(textSpan);
+                    nameCell.appendChild(textSpan);
+
+                    const each = item.valueEach ? item.valueEach[priceKey] : null;
+                    const eachCell = document.createElement('span');
+                    eachCell.style.cssText = `text-align: right; color: ${textColor};`;
+                    eachCell.textContent = each !== null && each !== undefined ? formatNum(each) : '—';
+                    const totalCell = document.createElement('span');
+                    totalCell.style.cssText = `text-align: right; color: ${textColor};`;
+                    totalCell.textContent = each !== null && each !== undefined ? formatNum(each * item.count) : '—';
+                    itemDiv.append(eachCell, totalCell);
 
                     // Attach EV tooltip for openable containers (chests, crates, etc.)
                     if (

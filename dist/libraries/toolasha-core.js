@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.42.1
+ * Version: 3.42.2
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -2745,6 +2745,11 @@
             receivedColumnHeader: 'Received',
             evEachColumnHeader: 'EV Each',
             totalEvColumnHeader: 'Total EV',
+            skillColumnHeader: 'Skill',
+            expColumnHeader: 'EXP',
+            expPerHourColumnHeader: 'EXP/hour',
+            valueEachColumnHeader: 'Value ea.',
+            totalValueColumnHeader: 'Total value',
             avgQtyColumnHeader: 'Avg Qty',
             evColumnHeader: 'EV',
             keyPricingLabelBid: 'Bid (patient buy)',
@@ -8056,6 +8061,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             receivedColumnHeader: '获得数量',
             evEachColumnHeader: '单件期望值',
             totalEvColumnHeader: '期望总值',
+            skillColumnHeader: '技能',
+            expColumnHeader: '经验',
+            expPerHourColumnHeader: '经验/时',
+            valueEachColumnHeader: '单价',
+            totalValueColumnHeader: '总价值',
             avgQtyColumnHeader: '平均数量',
             evColumnHeader: '期望值',
             keyPricingLabelBid: '买价（耐心购买）',
