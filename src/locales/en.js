@@ -1127,6 +1127,9 @@ export default {
             'Reset consumable tracking? This will clear all tracked consumption data and start fresh.',
         marketDataUnavailableAlert: 'Market data not available. Please try again.',
         noCombatDataAlert: 'No combat data available. Start a combat run first.',
+        hidePlayerTooltip: 'Hide this player',
+        hiddenPlayersLabel: 'Hidden:',
+        showPlayerTooltip: 'Show {name} again',
         connectionInterruptedBanner:
             '⚠️ Connection was interrupted during this session — some events may have been missed, so these numbers may be incomplete.',
         defaultChatMessageTemplate: 'Combat Stats: {income} income | {dailyProfit} profit/d | {exp} exp/h',
