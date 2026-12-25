@@ -370,6 +370,46 @@ export function calculateDailyRate(total, durationSeconds) {
 }
 
 /**
+ * Value of one unit of a drop, priced the same way as the Income row.
+ * @param {string} itemHrid - Item HRID
+ * @param {Object|null} itemDetails - Item details from game data
+ * @returns {{ask: number, bid: number}|null} Per-unit value, or null when the item has no price
+ */
+export function getLootValueEach(itemHrid, itemDetails) {
+    if (itemHrid === '/items/coin') {
+        return { ask: 1, bid: 1 };
+    }
+    if (itemDetails?.isOpenable) {
+        const ev =
+            expectedValueCalculator.getCachedValue(itemHrid) ||
+            expectedValueCalculator.calculateSingleContainer(itemHrid);
+        return ev !== null && ev > 0 ? { ask: ev, bid: ev } : null;
+    }
+    const prices = getItemPrices(itemHrid);
+    return prices ? { ask: prices.ask, bid: prices.bid } : null;
+}
+
+/**
+ * Experience gained per skill, largest first.
+ * @param {Object} experienceMap - totalSkillExperienceMap from player data
+ * @param {number} durationSeconds - Elapsed time in seconds
+ * @returns {Array<{skillHrid: string, exp: number, expPerHour: number}>} Skills with experience gained
+ */
+export function calculateExperienceBreakdown(experienceMap, durationSeconds) {
+    if (!experienceMap) {
+        return [];
+    }
+    return Object.entries(experienceMap)
+        .filter(([, exp]) => exp > 0)
+        .map(([skillHrid, exp]) => ({
+            skillHrid,
+            exp,
+            expPerHour: durationSeconds > 0 ? (exp / durationSeconds) * 3600 : 0,
+        }))
+        .sort((a, b) => b.exp - a.exp);
+}
+
+/**
  * Format loot items for display
  * @param {Object} lootMap - totalLootMap from player data
  * @returns {Array} Array of { count, itemHrid, itemName, rarity }
@@ -407,6 +447,7 @@ export function formatLootList(lootMap) {
             itemName: itemDetails?.name || t('combatStatsCalculator.unknownItemFallback'),
             rarity: itemDetails?.rarity || 0,
             totalValue,
+            valueEach: getLootValueEach(loot.itemHrid, itemDetails),
         });
     }
 
@@ -480,6 +521,7 @@ export function calculatePlayerStats(playerData, durationSeconds = null, expecte
 
     // Calculate experience per hour
     const expPerHour = duration > 0 ? (totalExp / duration) * 3600 : 0;
+    const expBreakdown = calculateExperienceBreakdown(playerData.experience, duration);
 
     // Calculate deaths per hour
     const deathsPerHour = duration > 0 ? (playerData.deathCount / duration) * 3600 : 0;
@@ -578,6 +620,7 @@ export function calculatePlayerStats(playerData, durationSeconds = null, expecte
         },
         totalExp,
         expPerHour,
+        expBreakdown,
         deathCount: playerData.deathCount,
         deathsPerHour,
         lootList,

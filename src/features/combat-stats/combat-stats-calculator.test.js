@@ -42,6 +42,8 @@ import {
     calculateValuedRevenue,
     calculateKeyCosts,
     calculateIncome,
+    calculateExperienceBreakdown,
+    getLootValueEach,
 } from './combat-stats-calculator.js';
 import expectedValueCalculator from '../market/expected-value-calculator.js';
 import dataManager from '../../core/data-manager.js';
@@ -620,5 +622,35 @@ describe('calculatePlayerStats - daily market tax', () => {
 
         expect(stats.dailyMarketTax.ask).toBe(0);
         expect(stats.dailyProfit.ask).toBeCloseTo(stats.dailyIncome.ask, 5);
+    });
+});
+
+describe('calculateExperienceBreakdown', () => {
+    test('lists skills with experience, largest first, as per-hour rates', () => {
+        const rows = calculateExperienceBreakdown(
+            { '/skills/attack': 100, '/skills/stamina': 300, '/skills/magic': 0 },
+            1800
+        );
+        expect(rows).toEqual([
+            { skillHrid: '/skills/stamina', exp: 300, expPerHour: 600 },
+            { skillHrid: '/skills/attack', exp: 100, expPerHour: 200 },
+        ]);
+    });
+
+    test('handles a missing map and zero duration', () => {
+        expect(calculateExperienceBreakdown(null, 100)).toEqual([]);
+        expect(calculateExperienceBreakdown({ '/skills/attack': 50 }, 0)[0].expPerHour).toBe(0);
+    });
+});
+
+describe('getLootValueEach', () => {
+    test('values coins at face value', () => {
+        expect(getLootValueEach('/items/coin', null)).toEqual({ ask: 1, bid: 1 });
+    });
+
+    test('uses expected value for openables and null when there is none', () => {
+        expectedValueCalculator.getCachedValue.mockReturnValueOnce(1234);
+        expect(getLootValueEach('/items/chest', { isOpenable: true })).toEqual({ ask: 1234, bid: 1234 });
+        expect(getLootValueEach('/items/chest', { isOpenable: true })).toBeNull();
     });
 });

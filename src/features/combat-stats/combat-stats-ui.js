@@ -23,13 +23,14 @@ import expectedValueCalculator from '../market/expected-value-calculator.js';
 import { getKeyPricingModeSetting, KEY_PRICING_MODE_CHEAPEST } from '../../utils/dungeon-key-cost.js';
 import { renderCraftingPlanBreakdown } from '../crafting-plan/crafting-plan-tree-renderer.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
-import { getItemName } from '../../utils/game-i18n.js';
+import { getItemName, getSkillName } from '../../utils/game-i18n.js';
 import { getPricingMode } from '../../utils/market-data.js';
 import { registerFloatingPanel, unregisterFloatingPanel, bringPanelToFront } from '../../utils/panel-z-index.js';
 
 const POSITION_STORAGE_KEY = 'combatStatsPopupPosition';
 const POSITION_STORE_NAME = 'settings';
 const HIDDEN_PLAYERS_STORAGE_KEY = 'combatStatsHiddenPlayers';
+const COLLAPSED_DROPS_STORAGE_KEY = 'combatStatsCollapsedDrops';
 const LIVE_REFRESH_MS = 1000;
 
 const YEAR_SECONDS = 365 * 86400;
@@ -206,6 +207,7 @@ class CombatStatsUI {
         this.hiddenBar = null;
         this.lastPlayerStats = [];
         this.hiddenPlayers = null; // Set of player names, loaded on first open
+        this.collapsedDrops = null; // Set of player names whose Drops section is collapsed
         this.savedPosition = undefined; // undefined = not loaded yet, null = never moved
         this.settingChangeHandler = null;
     }
@@ -459,6 +461,10 @@ class CombatStatsUI {
             const hidden = await storage.get(HIDDEN_PLAYERS_STORAGE_KEY, POSITION_STORE_NAME, []);
             this.hiddenPlayers = new Set(Array.isArray(hidden) ? hidden : []);
         }
+        if (!this.collapsedDrops) {
+            const collapsed = await storage.get(COLLAPSED_DROPS_STORAGE_KEY, POSITION_STORE_NAME, []);
+            this.collapsedDrops = new Set(Array.isArray(collapsed) ? collapsed : []);
+        }
 
         // Create and show popup
         this.createPopup(
@@ -620,6 +626,21 @@ class CombatStatsUI {
     }
 
     /**
+     * Collapse or expand a player's Drops section and remember it across redraws and sessions.
+     * @param {string} name - Player name
+     * @param {boolean} collapsed - Whether the section is collapsed
+     */
+    setDropsCollapsed(name, collapsed) {
+        if (!this.collapsedDrops) this.collapsedDrops = new Set();
+        if (collapsed) {
+            this.collapsedDrops.add(name);
+        } else {
+            this.collapsedDrops.delete(name);
+        }
+        storage.set(COLLAPSED_DROPS_STORAGE_KEY, [...this.collapsedDrops], POSITION_STORE_NAME);
+    }
+
+    /**
      * Remember the size after the user drags the popup's resize corner.
      * @param {HTMLElement} popup - Popup element
      */
@@ -667,6 +688,16 @@ class CombatStatsUI {
     }
 
     /**
+     * Set the popup's top and let it shrink when it nears the bottom edge, as it already does on the right.
+     * @param {HTMLElement} popup - Popup element
+     * @param {number} top - Top in pixels
+     */
+    setPopupTop(popup, top) {
+        popup.style.top = `${top}px`;
+        popup.style.maxHeight = `min(90vh, ${Math.max(window.innerHeight - top, 0)}px)`;
+    }
+
+    /**
      * Place the popup at its saved position, or centered if it has never been moved.
      * @param {HTMLElement} popup - Popup element (already in the DOM)
      */
@@ -680,7 +711,7 @@ class CombatStatsUI {
         const top = this.savedPosition ? this.savedPosition.top : (window.innerHeight - rect.height) / 2;
         const clamped = this.clampPosition(popup, left, top);
         popup.style.left = `${clamped.left}px`;
-        popup.style.top = `${clamped.top}px`;
+        this.setPopupTop(popup, clamped.top);
     }
 
     /**
@@ -695,7 +726,7 @@ class CombatStatsUI {
         const onMouseMove = (e) => {
             const clamped = this.clampPosition(popup, e.clientX - dragOffsetX, e.clientY - dragOffsetY);
             popup.style.left = `${clamped.left}px`;
-            popup.style.top = `${clamped.top}px`;
+            this.setPopupTop(popup, clamped.top);
         };
 
         const onMouseUp = () => {
@@ -1030,7 +1061,10 @@ class CombatStatsUI {
                 label: t('combatStatsUi.durationLabel'),
                 value: stats.durationFormatted || t('combatStatsUi.durationFallback'),
             },
-            { label: t('combatStatsUi.encountersPerHourLabel'), value: formatNum(stats.encountersPerHour) },
+            {
+                label: t('combatStatsUi.encountersPerHourLabel'),
+                value: (stats.encountersPerHour || 0).toFixed(2),
+            },
             {
                 label: t('combatStatsUi.incomeLabel'),
                 value: formatNum(stats.income[priceKey]),
@@ -1183,6 +1217,7 @@ class CombatStatsUI {
             {
                 label: t('combatStatsUi.expPerHourLabel'),
                 value: t('combatStatsUi.perHourSuffix', { value: formatNum(stats.expPerHour) }),
+                ...(stats.expBreakdown?.length > 0 ? { expandable: true, expBreakdown: stats.expBreakdown } : {}),
             },
             { label: t('combatStatsUi.deathCountLabel'), value: `${stats.deathCount}` },
             {
@@ -1338,6 +1373,47 @@ class CombatStatsUI {
                                     count: row.unvaluedItemHrids.length,
                                 });
                                 breakdownDiv.appendChild(partialNote);
+                            }
+                        } else if (row.expBreakdown) {
+                            const gridStyle = `
+                                display: grid;
+                                grid-template-columns: 2fr 1fr 1fr;
+                                gap: 10px;
+                                color: ${textColor};
+                            `;
+                            const expHeader = document.createElement('div');
+                            expHeader.style.cssText = `${gridStyle}
+                                font-weight: bold;
+                                margin-bottom: 5px;
+                                padding-bottom: 5px;
+                                border-bottom: 1px solid #4a4a4a;
+                            `;
+                            expHeader.innerHTML = `
+                                <span>${t('combatStatsUi.skillColumnHeader')}</span>
+                                <span style="text-align: right;">${t('combatStatsUi.expColumnHeader')}</span>
+                                <span style="text-align: right;">${t('combatStatsUi.expPerHourColumnHeader')}</span>
+                            `;
+                            breakdownDiv.appendChild(expHeader);
+
+                            for (const skill of row.expBreakdown) {
+                                const fallbackName = skill.skillHrid.split('/').pop().replace(/_/g, ' ');
+                                const skillName = getSkillName(
+                                    skill.skillHrid,
+                                    dataManager.getInitClientData()?.skillDetailMap?.[skill.skillHrid]?.name ||
+                                        fallbackName
+                                );
+                                const skillRow = document.createElement('div');
+                                skillRow.style.cssText = `${gridStyle} margin-bottom: 3px;`;
+                                const nameSpan = document.createElement('span');
+                                nameSpan.textContent = skillName;
+                                const expSpan = document.createElement('span');
+                                expSpan.style.textAlign = 'right';
+                                expSpan.textContent = formatNum(skill.exp);
+                                const rateSpan = document.createElement('span');
+                                rateSpan.style.textAlign = 'right';
+                                rateSpan.textContent = formatNum(skill.expPerHour);
+                                skillRow.append(nameSpan, expSpan, rateSpan);
+                                breakdownDiv.appendChild(skillRow);
                             }
                         } else if (row.incomeBreakdown) {
                             // Pricing mode label
@@ -1706,8 +1782,11 @@ class CombatStatsUI {
         // Drop list
         if (stats.lootList && stats.lootList.length > 0) {
             const dropHeader = document.createElement('div');
-            dropHeader.textContent = t('combatStatsUi.dropsHeading');
+            const dropsCollapsed = this.collapsedDrops?.has(stats.name) ?? false;
+            dropHeader.textContent = `${dropsCollapsed ? '▶' : '▼'} ${t('combatStatsUi.dropsHeading')}`;
             dropHeader.style.cssText = `
+                cursor: pointer;
+                user-select: none;
                 font-weight: bold;
                 margin-top: 10px;
                 margin-bottom: 5px;
@@ -1725,19 +1804,59 @@ class CombatStatsUI {
                 overflow-y: auto;
                 padding-right: 5px;
             `;
+            if (dropsCollapsed) dropList.style.display = 'none';
+
+            dropHeader.addEventListener('click', () => {
+                const collapse = dropList.style.display !== 'none';
+                dropList.style.display = collapse ? 'none' : '';
+                dropHeader.textContent = `${collapse ? '▶' : '▼'} ${t('combatStatsUi.dropsHeading')}`;
+                this.setDropsCollapsed(stats.name, collapse);
+            });
 
             // Get current items sprite URL from DOM (to handle webpack hash changes)
             const itemsSpriteUrl = this.getItemsSpriteUrl();
+
+            // Value columns use the same price side as the Income row
+            const dropGridColumns = 'minmax(0, 1fr) 64px 64px';
+            const dropColumnsHeader = document.createElement('div');
+            dropColumnsHeader.style.cssText = `
+                display: grid;
+                grid-template-columns: ${dropGridColumns};
+                gap: 6px;
+                position: sticky;
+                top: 0;
+                background: #2a2a2a;
+                font-size: 11px;
+                color: #aaa;
+                padding-bottom: 3px;
+                margin-bottom: 3px;
+                border-bottom: 1px solid #3a3a3a;
+            `;
+            dropColumnsHeader.innerHTML = `
+                <span></span>
+                <span style="text-align: right;">${t('combatStatsUi.valueEachColumnHeader')}</span>
+                <span style="text-align: right;">${t('combatStatsUi.totalValueColumnHeader')}</span>
+            `;
+            dropList.appendChild(dropColumnsHeader);
 
             // Show ALL items with icons
             for (const item of stats.lootList) {
                 const itemDiv = document.createElement('div');
                 itemDiv.style.cssText = `
                     margin-bottom: 3px;
+                    display: grid;
+                    grid-template-columns: ${dropGridColumns};
+                    gap: 6px;
+                    align-items: center;
+                `;
+                const nameCell = document.createElement('div');
+                nameCell.style.cssText = `
                     display: flex;
                     align-items: center;
                     gap: 5px;
+                    min-width: 0;
                 `;
+                itemDiv.appendChild(nameCell);
 
                 // Create item icon
                 if (item.itemHrid && itemsSpriteUrl) {
@@ -1766,14 +1885,23 @@ class CombatStatsUI {
                     use.setAttribute('href', `${itemsSpriteUrl}#${iconName}`);
                     iconSvg.appendChild(use);
 
-                    itemDiv.appendChild(iconSvg);
+                    nameCell.appendChild(iconSvg);
                 }
 
                 // Create text content with KMB formatting
                 const textSpan = document.createElement('span');
                 const rarityColor = this.getRarityColor(item.rarity);
                 textSpan.innerHTML = `<span style="color: ${textColor};">${formatNum(item.count)}</span> <span style="color: ${rarityColor};">× ${getItemName(item.itemHrid, item.itemName)}</span>`;
-                itemDiv.appendChild(textSpan);
+                nameCell.appendChild(textSpan);
+
+                const each = item.valueEach ? item.valueEach[priceKey] : null;
+                const eachCell = document.createElement('span');
+                eachCell.style.cssText = `text-align: right; color: ${textColor};`;
+                eachCell.textContent = each !== null && each !== undefined ? formatNum(each) : '—';
+                const totalCell = document.createElement('span');
+                totalCell.style.cssText = `text-align: right; color: ${textColor};`;
+                totalCell.textContent = each !== null && each !== undefined ? formatNum(each * item.count) : '—';
+                itemDiv.append(eachCell, totalCell);
 
                 // Attach EV tooltip for openable containers (chests, crates, etc.)
                 if (
