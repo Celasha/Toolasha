@@ -2,7 +2,7 @@
  * Toolasha UI Library 2
  * Dictionary, house, guild, leaderboard, notifications, alchemy history, risk of ruin,
  * enhancement, queue/character activity, and misc UI features
- * Version: 3.42.0
+ * Version: 3.42.1
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -2808,10 +2808,13 @@
             const style = window.getComputedStyle(node);
             const clipsX = style.overflowX !== 'visible';
             const clipsY = style.overflowY !== 'visible';
-            if (!clipsX && !clipsY) continue;
-            const box = node.getBoundingClientRect();
-            if (clipsX && (rect.left < box.left - TOLERANCE || rect.right > box.right + TOLERANCE)) return true;
-            if (clipsY && (rect.top < box.top - TOLERANCE || rect.bottom > box.bottom + TOLERANCE)) return true;
+            if (clipsX || clipsY) {
+                const box = node.getBoundingClientRect();
+                if (clipsX && (rect.left < box.left - TOLERANCE || rect.right > box.right + TOLERANCE)) return true;
+                if (clipsY && (rect.top < box.top - TOLERANCE || rect.bottom > box.bottom + TOLERANCE)) return true;
+            }
+            // A pinned element (another script can pin the players area) is not clipped by the boxes it sits in
+            if (style.position === 'fixed') break;
         }
         return false;
     }

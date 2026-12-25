@@ -1,7 +1,7 @@
 /**
  * Toolasha Combat Library
  * Combat, abilities, and combat stats features
- * Version: 3.42.0
+ * Version: 3.42.1
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -29666,6 +29666,7 @@
 
     const POSITION_STORAGE_KEY = 'combatStatsPopupPosition';
     const POSITION_STORE_NAME = 'settings';
+    const HIDDEN_PLAYERS_STORAGE_KEY = 'combatStatsHiddenPlayers';
     const LIVE_REFRESH_MS = 1000;
 
     const YEAR_SECONDS = 365 * 86400;
@@ -29838,6 +29839,10 @@
             this.popupSnapshot = null;
             this.popupIsLive = false;
             this.dragCleanup = null;
+            this.resizeCleanup = null;
+            this.hiddenBar = null;
+            this.lastPlayerStats = [];
+            this.hiddenPlayers = null; // Set of player names, loaded on first open
             this.savedPosition = undefined; // undefined = not loaded yet, null = never moved
             this.settingChangeHandler = null;
         }
@@ -30087,6 +30092,10 @@
             if (this.savedPosition === undefined) {
                 this.savedPosition = await storage.get(POSITION_STORAGE_KEY, POSITION_STORE_NAME, null);
             }
+            if (!this.hiddenPlayers) {
+                const hidden = await storage.get(HIDDEN_PLAYERS_STORAGE_KEY, POSITION_STORE_NAME, []);
+                this.hiddenPlayers = new Set(Array.isArray(hidden) ? hidden : []);
+            }
 
             // Create and show popup
             this.createPopup(
@@ -30160,19 +30169,7 @@
             try {
                 // A snapshot opened from storage stays non-live until a new battle replaces it
                 const isLive = this.popupIsLive || combatData !== this.popupSnapshot;
-                const playerStats = this.computePlayerStats(combatData, isLive);
-                const dropScrolls = Array.from(this.cardsContainer.querySelectorAll('.toolasha-combat-stats-drops')).map(
-                    (el) => el.scrollTop
-                );
-
-                this.cardsContainer.replaceChildren(
-                    ...playerStats.map((stats) => this.createPlayerCard(stats, config.COLOR_TEXT_PRIMARY))
-                );
-
-                const dropLists = this.cardsContainer.querySelectorAll('.toolasha-combat-stats-drops');
-                dropLists.forEach((el, i) => {
-                    if (dropScrolls[i]) el.scrollTop = dropScrolls[i];
-                });
+                this.renderCards(this.computePlayerStats(combatData, isLive));
 
                 if (this.banner) {
                     this.banner.style.display = combatStatsDataCollector.isConnectionInterrupted() ? '' : 'none';
@@ -30180,6 +30177,115 @@
             } catch (error) {
                 console.error('[Combat Stats] Live refresh failed:', error);
             }
+        }
+
+        /**
+         * Draw a card for every player that is not hidden, and list the hidden ones so they can be
+         * shown again. Keeps each drop list's scroll position across the redraw.
+         * @param {Array} playerStats - Player statistics
+         */
+        renderCards(playerStats) {
+            if (!this.cardsContainer) return;
+            this.lastPlayerStats = playerStats;
+            const hidden = this.hiddenPlayers || new Set();
+
+            const dropScrolls = new Map();
+            for (const el of this.cardsContainer.querySelectorAll('.toolasha-combat-stats-drops')) {
+                dropScrolls.set(el.dataset.player, el.scrollTop);
+            }
+
+            this.cardsContainer.replaceChildren(
+                ...playerStats
+                    .filter((stats) => !hidden.has(stats.name))
+                    .map((stats) => this.createPlayerCard(stats, config.COLOR_TEXT_PRIMARY))
+            );
+
+            for (const el of this.cardsContainer.querySelectorAll('.toolasha-combat-stats-drops')) {
+                const scrollTop = dropScrolls.get(el.dataset.player);
+                if (scrollTop) el.scrollTop = scrollTop;
+            }
+
+            this.renderHiddenBar(playerStats.filter((stats) => hidden.has(stats.name)).map((stats) => stats.name));
+        }
+
+        /**
+         * @param {string[]} names - Hidden players in the current data
+         */
+        renderHiddenBar(names) {
+            if (!this.hiddenBar) return;
+            this.hiddenBar.replaceChildren();
+            this.hiddenBar.style.display = names.length > 0 ? 'flex' : 'none';
+            if (names.length === 0) return;
+
+            const label = document.createElement('span');
+            label.textContent = i18n_js.t('combatStatsUi.hiddenPlayersLabel');
+            label.style.color = '#888';
+            this.hiddenBar.appendChild(label);
+
+            for (const name of names) {
+                const chip = document.createElement('button');
+                chip.textContent = `${name} 👁`;
+                chip.title = i18n_js.t('combatStatsUi.showPlayerTooltip', { name });
+                chip.style.cssText = `
+                background: #2a2a2a;
+                border: 1px solid #4a4a4a;
+                color: ${config.COLOR_TEXT_PRIMARY};
+                font-size: 12px;
+                cursor: pointer;
+                padding: 3px 8px;
+                border-radius: 4px;
+            `;
+                chip.onclick = () => this.setPlayerHidden(name, false);
+                this.hiddenBar.appendChild(chip);
+            }
+        }
+
+        /**
+         * Hide or show one player's card, remembered across sessions.
+         * @param {string} name - Player name
+         * @param {boolean} hidden - Whether to hide the card
+         */
+        setPlayerHidden(name, hidden) {
+            if (!this.hiddenPlayers) this.hiddenPlayers = new Set();
+            if (hidden) {
+                this.hiddenPlayers.add(name);
+            } else {
+                this.hiddenPlayers.delete(name);
+            }
+            storage.set(HIDDEN_PLAYERS_STORAGE_KEY, [...this.hiddenPlayers], POSITION_STORE_NAME);
+            this.renderCards(this.lastPlayerStats);
+        }
+
+        /**
+         * Remember the size after the user drags the popup's resize corner.
+         * @param {HTMLElement} popup - Popup element
+         */
+        trackResize(popup) {
+            let startWidth = 0;
+            let startHeight = 0;
+
+            const onMouseDown = () => {
+                startWidth = popup.offsetWidth;
+                startHeight = popup.offsetHeight;
+                document.addEventListener('mouseup', onMouseUp);
+            };
+
+            const onMouseUp = () => {
+                document.removeEventListener('mouseup', onMouseUp);
+                const width = popup.offsetWidth;
+                const height = popup.offsetHeight;
+                // The browser's resize corner writes the new size into the inline style
+                if (!popup.style.width || (width === startWidth && height === startHeight)) return;
+                const rect = popup.getBoundingClientRect();
+                this.savedPosition = { left: rect.left, top: rect.top, width, height };
+                storage.set(POSITION_STORAGE_KEY, this.savedPosition, POSITION_STORE_NAME);
+            };
+
+            popup.addEventListener('mousedown', onMouseDown);
+            this.resizeCleanup = () => {
+                popup.removeEventListener('mousedown', onMouseDown);
+                document.removeEventListener('mouseup', onMouseUp);
+            };
         }
 
         /**
@@ -30202,6 +30308,10 @@
          * @param {HTMLElement} popup - Popup element (already in the DOM)
          */
         applyInitialPosition(popup) {
+            if (this.savedPosition?.width && this.savedPosition?.height) {
+                popup.style.width = `${this.savedPosition.width}px`;
+                popup.style.height = `${this.savedPosition.height}px`;
+            }
             const rect = popup.getBoundingClientRect();
             const left = this.savedPosition ? this.savedPosition.left : (window.innerWidth - rect.width) / 2;
             const top = this.savedPosition ? this.savedPosition.top : (window.innerHeight - rect.height) / 2;
@@ -30230,7 +30340,7 @@
                 document.removeEventListener('mouseup', onMouseUp);
                 handle.style.cursor = 'grab';
                 const rect = popup.getBoundingClientRect();
-                this.savedPosition = { left: rect.left, top: rect.top };
+                this.savedPosition = { ...this.savedPosition, left: rect.left, top: rect.top };
                 storage.set(POSITION_STORAGE_KEY, this.savedPosition, POSITION_STORE_NAME);
             };
 
@@ -30285,8 +30395,11 @@
             padding: 20px;
             max-width: 90vw;
             max-height: 90vh;
+            min-width: 220px;
+            min-height: 120px;
             box-sizing: border-box;
-            overflow-y: auto;
+            overflow: auto;
+            resize: both;
             color: ${textColor};
         `;
 
@@ -30386,14 +30499,18 @@
             display: flex;
             flex-wrap: wrap;
             gap: 20px;
-            justify-content: center;
+            justify-content: safe center;
         `;
 
-            // Create a card for each player
-            for (const stats of playerStats) {
-                const card = this.createPlayerCard(stats, textColor);
-                cardsContainer.appendChild(card);
-            }
+            const hiddenBar = document.createElement('div');
+            hiddenBar.style.cssText = `
+            display: none;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 12px;
+            font-size: 12px;
+        `;
 
             // Assemble popup
             popup.appendChild(header);
@@ -30412,18 +30529,23 @@
                 banner.style.display = 'none';
             }
             popup.appendChild(banner);
+            popup.appendChild(hiddenBar);
             popup.appendChild(cardsContainer);
 
             // Add to page
+            this.cardsContainer = cardsContainer;
+            this.hiddenBar = hiddenBar;
+            this.renderCards(playerStats);
+
             document.body.appendChild(popup);
             this.applyInitialPosition(popup);
             this.makeDraggable(popup, header);
+            this.trackResize(popup);
             registerFloatingPanel(popup);
             bringPanelToFront(popup);
             popup.addEventListener('mousedown', () => bringPanelToFront(popup));
 
             this.popup = popup;
-            this.cardsContainer = cardsContainer;
             this.banner = banner;
         }
 
@@ -30499,6 +30621,7 @@
             const nameHeader = document.createElement('div');
             nameHeader.textContent = stats.name;
             nameHeader.style.cssText = `
+            position: relative;
             font-size: 20px;
             font-weight: bold;
             margin-bottom: 15px;
@@ -30507,6 +30630,26 @@
             border-bottom: 1px solid #4a4a4a;
             padding-bottom: 8px;
         `;
+
+            const hideButton = document.createElement('button');
+            hideButton.textContent = '🙈';
+            hideButton.title = i18n_js.t('combatStatsUi.hidePlayerTooltip');
+            hideButton.style.cssText = `
+            position: absolute;
+            right: 0;
+            top: 0;
+            background: none;
+            border: none;
+            font-size: 14px;
+            cursor: pointer;
+            padding: 2px;
+            opacity: 0.6;
+        `;
+            hideButton.onclick = (e) => {
+                e.stopPropagation();
+                this.setPlayerHidden(stats.name, true);
+            };
+            nameHeader.appendChild(hideButton);
 
             // Statistics rows
             // Use K/M/B formatting if enabled, otherwise use separators
@@ -31212,6 +31355,7 @@
 
                 const dropList = document.createElement('div');
                 dropList.className = 'toolasha-combat-stats-drops';
+                dropList.dataset.player = stats.name;
                 dropList.style.cssText = `
                 font-size: 13px;
                 max-height: 200px;
@@ -31466,12 +31610,17 @@
                 this.dragCleanup();
                 this.dragCleanup = null;
             }
+            if (this.resizeCleanup) {
+                this.resizeCleanup();
+                this.resizeCleanup = null;
+            }
             if (this.popup) {
                 unregisterFloatingPanel(this.popup);
                 this.popup.remove();
                 this.popup = null;
             }
             this.cardsContainer = null;
+            this.hiddenBar = null;
             this.banner = null;
         }
 

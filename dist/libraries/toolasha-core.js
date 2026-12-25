@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.42.0
+ * Version: 3.42.1
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -2685,6 +2685,9 @@
                 'Reset consumable tracking? This will clear all tracked consumption data and start fresh.',
             marketDataUnavailableAlert: 'Market data not available. Please try again.',
             noCombatDataAlert: 'No combat data available. Start a combat run first.',
+            hidePlayerTooltip: 'Hide this player',
+            hiddenPlayersLabel: 'Hidden:',
+            showPlayerTooltip: 'Show {name} again',
             connectionInterruptedBanner:
                 '⚠️ Connection was interrupted during this session — some events may have been missed, so these numbers may be incomplete.',
             defaultChatMessageTemplate: 'Combat Stats: {income} income | {dailyProfit} profit/d | {exp} exp/h',
@@ -7995,6 +7998,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             resetConsumableTrackingConfirm: '确定重置消耗品追踪吗？这将清除所有已追踪的消耗数据并重新开始。',
             marketDataUnavailableAlert: '市场数据不可用，请重试。',
             noCombatDataAlert: '暂无战斗数据，请先开始一场战斗。',
+            hidePlayerTooltip: '隐藏此玩家',
+            hiddenPlayersLabel: '已隐藏：',
+            showPlayerTooltip: '重新显示 {name}',
             connectionInterruptedBanner: '⚠️ 本次会话期间连接曾中断，部分事件可能已丢失，因此这些数据可能不完整。',
             defaultChatMessageTemplate: '战斗统计：{income} 收入 | {dailyProfit} 利润/天 | {exp} 经验/时',
             runwayNoUsage: '暂无消耗记录',
