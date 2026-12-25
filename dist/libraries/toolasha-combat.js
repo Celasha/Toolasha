@@ -1,7 +1,7 @@
 /**
  * Toolasha Combat Library
  * Combat, abilities, and combat stats features
- * Version: 3.41.2
+ * Version: 3.42.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -29664,6 +29664,10 @@
      */
 
 
+    const POSITION_STORAGE_KEY = 'combatStatsPopupPosition';
+    const POSITION_STORE_NAME = 'settings';
+    const LIVE_REFRESH_MS = 1000;
+
     const YEAR_SECONDS = 365 * 86400;
 
     /**
@@ -29828,6 +29832,13 @@
             this.isInitialized = false;
             this.observer = null;
             this.popup = null;
+            this.cardsContainer = null;
+            this.banner = null;
+            this.refreshTimer = null;
+            this.popupSnapshot = null;
+            this.popupIsLive = false;
+            this.dragCleanup = null;
+            this.savedPosition = undefined; // undefined = not loaded yet, null = never moved
             this.settingChangeHandler = null;
         }
 
@@ -30073,6 +30084,27 @@
                 return;
             }
 
+            if (this.savedPosition === undefined) {
+                this.savedPosition = await storage.get(POSITION_STORAGE_KEY, POSITION_STORE_NAME, null);
+            }
+
+            // Create and show popup
+            this.createPopup(
+                this.computePlayerStats(combatData, isLive),
+                combatStatsDataCollector.isConnectionInterrupted()
+            );
+            this.popupSnapshot = combatData;
+            this.popupIsLive = isLive;
+            this.startLiveRefresh();
+        }
+
+        /**
+         * Calculate per-player statistics for a combat snapshot.
+         * @param {Object} combatData - Snapshot from the data collector
+         * @param {boolean} isLive - Whether the snapshot came from a new_battle message this page session
+         * @returns {Array} Player statistics
+         */
+        computePlayerStats(combatData, isLive) {
             // Calculate duration:
             // - Live data: recalculate from combatStartTime (real-time, always correct)
             // - Stored fallback: use snapshot durationSeconds (avoids inflated duration when
@@ -30095,10 +30127,133 @@
                       dataManager.getActionDetails(runLuckSnapshot.zoneHrid)?.combatZoneInfo?.fightInfo
                   )
                 : null;
-            const playerStats = calculateAllPlayerStats(combatData, durationSeconds, expectedLootData);
+            return calculateAllPlayerStats(combatData, durationSeconds, expectedLootData);
+        }
 
-            // Create and show popup
-            this.createPopup(playerStats, combatStatsDataCollector.isConnectionInterrupted());
+        /**
+         * Recalculate and redraw the open popup every second, so it stays live while combat runs.
+         */
+        startLiveRefresh() {
+            this.stopLiveRefresh();
+            this.refreshTimer = setInterval(() => this.refreshPopup(), LIVE_REFRESH_MS);
+        }
+
+        stopLiveRefresh() {
+            if (this.refreshTimer) {
+                clearInterval(this.refreshTimer);
+                this.refreshTimer = null;
+            }
+        }
+
+        /**
+         * Redraw the player cards in place with fresh numbers. Skipped while the user has a row
+         * expanded or a chest tooltip open, so a redraw never collapses what they are reading.
+         */
+        refreshPopup() {
+            if (!this.popup || !this.cardsContainer) return;
+            if (this.chestTooltip) return;
+            if (this.cardsContainer.querySelector('.toolasha-combat-stats-breakdown')) return;
+
+            const combatData = combatStatsDataCollector.getLatestData();
+            if (!combatData?.players?.length) return;
+
+            try {
+                // A snapshot opened from storage stays non-live until a new battle replaces it
+                const isLive = this.popupIsLive || combatData !== this.popupSnapshot;
+                const playerStats = this.computePlayerStats(combatData, isLive);
+                const dropScrolls = Array.from(this.cardsContainer.querySelectorAll('.toolasha-combat-stats-drops')).map(
+                    (el) => el.scrollTop
+                );
+
+                this.cardsContainer.replaceChildren(
+                    ...playerStats.map((stats) => this.createPlayerCard(stats, config.COLOR_TEXT_PRIMARY))
+                );
+
+                const dropLists = this.cardsContainer.querySelectorAll('.toolasha-combat-stats-drops');
+                dropLists.forEach((el, i) => {
+                    if (dropScrolls[i]) el.scrollTop = dropScrolls[i];
+                });
+
+                if (this.banner) {
+                    this.banner.style.display = combatStatsDataCollector.isConnectionInterrupted() ? '' : 'none';
+                }
+            } catch (error) {
+                console.error('[Combat Stats] Live refresh failed:', error);
+            }
+        }
+
+        /**
+         * Keep a popup position inside the viewport so its title bar can always be grabbed again.
+         * @param {HTMLElement} popup - Popup element
+         * @param {number} left - Desired left
+         * @param {number} top - Desired top
+         * @returns {{left: number, top: number}} Clamped position
+         */
+        clampPosition(popup, left, top) {
+            const rect = popup.getBoundingClientRect();
+            const minVisible = 60;
+            const clampedLeft = Math.min(Math.max(left, minVisible - rect.width), window.innerWidth - minVisible);
+            const clampedTop = Math.min(Math.max(top, 0), window.innerHeight - 40);
+            return { left: clampedLeft, top: clampedTop };
+        }
+
+        /**
+         * Place the popup at its saved position, or centered if it has never been moved.
+         * @param {HTMLElement} popup - Popup element (already in the DOM)
+         */
+        applyInitialPosition(popup) {
+            const rect = popup.getBoundingClientRect();
+            const left = this.savedPosition ? this.savedPosition.left : (window.innerWidth - rect.width) / 2;
+            const top = this.savedPosition ? this.savedPosition.top : (window.innerHeight - rect.height) / 2;
+            const clamped = this.clampPosition(popup, left, top);
+            popup.style.left = `${clamped.left}px`;
+            popup.style.top = `${clamped.top}px`;
+        }
+
+        /**
+         * Make the popup draggable by its header and remember where it was left.
+         * @param {HTMLElement} popup - Popup element
+         * @param {HTMLElement} handle - Drag handle (header)
+         */
+        makeDraggable(popup, handle) {
+            let dragOffsetX = 0;
+            let dragOffsetY = 0;
+
+            const onMouseMove = (e) => {
+                const clamped = this.clampPosition(popup, e.clientX - dragOffsetX, e.clientY - dragOffsetY);
+                popup.style.left = `${clamped.left}px`;
+                popup.style.top = `${clamped.top}px`;
+            };
+
+            const onMouseUp = () => {
+                document.removeEventListener('mousemove', onMouseMove);
+                document.removeEventListener('mouseup', onMouseUp);
+                handle.style.cursor = 'grab';
+                const rect = popup.getBoundingClientRect();
+                this.savedPosition = { left: rect.left, top: rect.top };
+                storage.set(POSITION_STORAGE_KEY, this.savedPosition, POSITION_STORE_NAME);
+            };
+
+            const onMouseDown = (e) => {
+                if (e.button !== 0 || e.target.closest('button')) return;
+                const rect = popup.getBoundingClientRect();
+                dragOffsetX = e.clientX - rect.left;
+                dragOffsetY = e.clientY - rect.top;
+                handle.style.cursor = 'grabbing';
+                document.addEventListener('mousemove', onMouseMove);
+                document.addEventListener('mouseup', onMouseUp);
+                e.preventDefault();
+            };
+
+            handle.style.cursor = 'grab';
+            handle.title = i18n_js.t('dragToMoveTooltip');
+            handle.addEventListener('mousedown', onMouseDown);
+
+            this.dragCleanup = () => {
+                handle.removeEventListener('mousedown', onMouseDown);
+                document.removeEventListener('mousemove', onMouseMove);
+                document.removeEventListener('mouseup', onMouseUp);
+            };
         }
 
         /**
@@ -30116,32 +30271,21 @@
             // Get text color from config
             const textColor = config.COLOR_TEXT_PRIMARY;
 
-            // Create overlay
-            const overlay = document.createElement('div');
-            overlay.className = 'toolasha-combat-stats-overlay';
-            overlay.style.cssText = `
-            position: fixed;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            background: rgba(0, 0, 0, 0.7);
-            z-index: 10000;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        `;
-
-            // Create popup container
+            // Create popup container - a floating, draggable window (no backdrop, so the game stays usable)
             const popup = document.createElement('div');
             popup.className = 'toolasha-combat-stats-popup';
             popup.style.cssText = `
+            position: fixed;
+            top: 0;
+            left: 0;
+            z-index: ${config.Z_FLOATING_PANEL};
             background: #1a1a1a;
             border: 2px solid #3a3a3a;
             border-radius: 8px;
             padding: 20px;
-            max-width: 90%;
-            max-height: 90%;
+            max-width: 90vw;
+            max-height: 90vh;
+            box-sizing: border-box;
             overflow-y: auto;
             color: ${textColor};
         `;
@@ -30253,34 +30397,34 @@
 
             // Assemble popup
             popup.appendChild(header);
-            if (connectionInterrupted) {
-                const banner = document.createElement('div');
-                banner.textContent = i18n_js.t('combatStatsUi.connectionInterruptedBanner');
-                banner.style.cssText = `
-                background: #4a3a1a;
-                border: 1px solid #8a6a2a;
-                border-radius: 4px;
-                padding: 8px 12px;
-                margin-bottom: 16px;
-                font-size: 13px;
-                color: #ffcc66;
-            `;
-                popup.appendChild(banner);
+            const banner = document.createElement('div');
+            banner.textContent = i18n_js.t('combatStatsUi.connectionInterruptedBanner');
+            banner.style.cssText = `
+            background: #4a3a1a;
+            border: 1px solid #8a6a2a;
+            border-radius: 4px;
+            padding: 8px 12px;
+            margin-bottom: 16px;
+            font-size: 13px;
+            color: #ffcc66;
+        `;
+            if (!connectionInterrupted) {
+                banner.style.display = 'none';
             }
+            popup.appendChild(banner);
             popup.appendChild(cardsContainer);
-            overlay.appendChild(popup);
 
             // Add to page
-            document.body.appendChild(overlay);
+            document.body.appendChild(popup);
+            this.applyInitialPosition(popup);
+            this.makeDraggable(popup, header);
+            registerFloatingPanel(popup);
+            bringPanelToFront(popup);
+            popup.addEventListener('mousedown', () => bringPanelToFront(popup));
 
-            // Close on overlay click
-            overlay.onclick = (e) => {
-                if (e.target === overlay) {
-                    this.closePopup();
-                }
-            };
-
-            this.popup = overlay;
+            this.popup = popup;
+            this.cardsContainer = cardsContainer;
+            this.banner = banner;
         }
 
         /**
@@ -30618,6 +30762,7 @@
                         if (isExpanded) {
                             // Create breakdown
                             breakdownDiv = document.createElement('div');
+                            breakdownDiv.className = 'toolasha-combat-stats-breakdown';
                             breakdownDiv.style.cssText = `
                             margin-left: 20px;
                             margin-top: 5px;
@@ -31066,6 +31211,7 @@
             `;
 
                 const dropList = document.createElement('div');
+                dropList.className = 'toolasha-combat-stats-drops';
                 dropList.style.cssText = `
                 font-size: 13px;
                 max-height: 200px;
@@ -31314,11 +31460,19 @@
          * Close the popup
          */
         closePopup() {
+            this.stopLiveRefresh();
             this.hideChestTooltip();
+            if (this.dragCleanup) {
+                this.dragCleanup();
+                this.dragCleanup = null;
+            }
             if (this.popup) {
+                unregisterFloatingPanel(this.popup);
                 this.popup.remove();
                 this.popup = null;
             }
+            this.cardsContainer = null;
+            this.banner = null;
         }
 
         /**
