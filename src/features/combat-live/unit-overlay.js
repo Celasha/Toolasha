@@ -72,10 +72,13 @@ export function isOutOfView(el, rect) {
         const style = window.getComputedStyle(node);
         const clipsX = style.overflowX !== 'visible';
         const clipsY = style.overflowY !== 'visible';
-        if (!clipsX && !clipsY) continue;
-        const box = node.getBoundingClientRect();
-        if (clipsX && (rect.left < box.left - TOLERANCE || rect.right > box.right + TOLERANCE)) return true;
-        if (clipsY && (rect.top < box.top - TOLERANCE || rect.bottom > box.bottom + TOLERANCE)) return true;
+        if (clipsX || clipsY) {
+            const box = node.getBoundingClientRect();
+            if (clipsX && (rect.left < box.left - TOLERANCE || rect.right > box.right + TOLERANCE)) return true;
+            if (clipsY && (rect.top < box.top - TOLERANCE || rect.bottom > box.bottom + TOLERANCE)) return true;
+        }
+        // A pinned element (another script can pin the players area) is not clipped by the boxes it sits in
+        if (style.position === 'fixed') break;
     }
     return false;
 }

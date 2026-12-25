@@ -298,6 +298,31 @@ describe('UnitOverlay', () => {
             overlay.update();
             expect(displays().every((display) => display === 'none')).toBe(true);
         });
+
+        describe('a scroll box above a pinned players area', () => {
+            const wrapPlayers = (pinned) => {
+                const area = document.querySelector('.BattlePanel_playersArea__x');
+                const outer = document.createElement('div');
+                outer.style.overflowX = 'auto';
+                // Starts right of the first player's row (x 100-210), so it would cut that row off
+                outer.getBoundingClientRect = () => ({ left: 150, right: 900, top: 0, bottom: 900, width: 750 });
+                area.before(outer);
+                outer.appendChild(area);
+                if (pinned) area.style.position = 'fixed';
+            };
+
+            test('does not hide a player, because a pinned element is not clipped by the boxes it sits in', () => {
+                wrapPlayers(true);
+                overlay.update();
+                expect(displays()).toEqual(['flex', 'flex', 'flex', 'flex']);
+            });
+
+            test('still hides the player when the area is not pinned', () => {
+                wrapPlayers(false);
+                overlay.update();
+                expect(displays()).toEqual(['none', 'flex', 'flex', 'flex']);
+            });
+        });
     });
 
     describe('covered units', () => {
