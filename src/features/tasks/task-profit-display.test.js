@@ -2,8 +2,9 @@
  * Tests for Task Profit Display helpers
  */
 
-import { describe, test, expect } from 'vitest';
-import {
+import { describe, test, expect, vi, afterEach } from 'vitest';
+import dataManager from '../../core/data-manager.js';
+import taskProfitDisplay, {
     calculateTaskCompletionSeconds,
     calculateTaskEfficiencyRating,
     getRelativeEfficiencyGradientColor,
@@ -39,6 +40,10 @@ const createProfitData = ({
     totalProfit,
 });
 
+afterEach(() => {
+    vi.restoreAllMocks();
+});
+
 describe('calculateTaskCompletionSeconds', () => {
     test('returns null when required data is missing', () => {
         expect(calculateTaskCompletionSeconds({})).toBe(null);
@@ -60,6 +65,40 @@ describe('calculateTaskCompletionSeconds', () => {
         });
 
         expect(calculateTaskCompletionSeconds(profitData)).toBe(180);
+    });
+
+    test('does not let task speed push actions below the minimum action time', () => {
+        vi.spyOn(dataManager, 'getTaskSpeedBonus').mockReturnValue(20);
+        const profitData = createProfitData({ actionsPerHour: 1200, quantity: 100 });
+
+        expect(calculateTaskCompletionSeconds(profitData)).toBe(300);
+    });
+});
+
+describe('task badge time saved', () => {
+    const buildFor = (baseTimeSeconds, badgeSpeed) => {
+        vi.spyOn(dataManager, 'getInitClientData').mockReturnValue({
+            actionDetailMap: {
+                '/actions/milking/cow': { type: '/action_types/milking', baseTimeCost: baseTimeSeconds * 1e9 },
+            },
+            itemDetailMap: {},
+        });
+        vi.spyOn(dataManager, 'getSkills').mockReturnValue([]);
+        vi.spyOn(dataManager, 'getEquipment').mockReturnValue(new Map());
+        vi.spyOn(dataManager, 'isTaskAction').mockReturnValue(true);
+        vi.spyOn(dataManager, 'getTaskSpeedBonus').mockReturnValue(badgeSpeed);
+
+        return taskProfitDisplay.buildSpeedTimeHTML({
+            taskInfo: { actionHrid: '/actions/milking/cow', quantity: 100, currentProgress: 0 },
+        });
+    };
+
+    test('shows the time the badge saves over the remaining actions', () => {
+        expect(buildFor(12, 20)).toContain('Time saved by task badge');
+    });
+
+    test('hides the line when the action is already at the minimum time', () => {
+        expect(buildFor(3, 20)).not.toContain('Time saved by task badge');
     });
 });
 

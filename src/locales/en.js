@@ -1834,6 +1834,7 @@ export default {
         speedBonusLine: (p) => `Speed: +${p.pct} | ${p.rate}/hr`,
         scrollOfActionSpeedLine: (p) => `Scroll of Action Speed: +${p.pct}`,
         taskSpeedMultiplicativeLine: (p) => `Task Speed (multiplicative): +${p.pct}%`,
+        taskBadgeTimeSavedLine: (p) => `Time saved by task badge: ${p.time}`,
         efficiencyOutputLine: (p) => `Efficiency: +${p.pct}% → Output: ×${p.mult} (${p.rate}/hr)`,
         levelEfficiencyLine: (p) => `Level: +${p.pct}%`,
         rawLevelDeltaLine: (p) =>

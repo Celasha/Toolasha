@@ -223,6 +223,7 @@ export default {
         speedBonusLine: (p) => `速度：+${p.pct} | ${p.rate}/时`,
         scrollOfActionSpeedLine: (p) => `动作速度卷轴：+${p.pct}`,
         taskSpeedMultiplicativeLine: (p) => `任务速度（乘算）：+${p.pct}%`,
+        taskBadgeTimeSavedLine: (p) => `任务徽章节省时间：${p.time}`,
         efficiencyOutputLine: (p) => `效率：+${p.pct}% → 产出：×${p.mult}（${p.rate}/时）`,
         levelEfficiencyLine: (p) => `等级：+${p.pct}%`,
         rawLevelDeltaLine: (p) => `原始等级差：+${p.pct}%（${p.skillLevel} - ${p.baseRequirement} 基础需求）`,

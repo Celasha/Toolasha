@@ -62,6 +62,16 @@ const HOUSE_ROOM_MAP = {
 };
 
 /**
+ * Apply the task badge speed to an action rate, without exceeding the game's minimum action time
+ * @param {number} actionsPerHour - Rate without task speed
+ * @returns {number} Rate with task speed
+ */
+function applyTaskSpeed(actionsPerHour) {
+    const taskSpeedBonus = dataManager.getTaskSpeedBonus();
+    return Math.min(actionsPerHour * (1 + taskSpeedBonus / 100), calculateActionsPerHour(MIN_ACTION_TIME_SECONDS));
+}
+
+/**
  * Calculate task completion time in seconds based on task progress and action rates
  * @param {Object} profitData - Profit calculation result
  * @returns {number|null} Completion time in seconds or null if unavailable
@@ -83,10 +93,7 @@ function calculateTaskCompletionSeconds(profitData) {
     const efficiencyMultiplier = profitData.action.details.efficiencyMultiplier || 1;
     const baseActionsNeeded = Math.ceil(remainingActions / (efficiencyMultiplier > 0 ? efficiencyMultiplier : 1));
 
-    const taskSpeedBonus = dataManager.getTaskSpeedBonus();
-    const adjustedActionsPerHour = actionsPerHour * (1 + taskSpeedBonus / 100);
-
-    return calculateSecondsForActions(baseActionsNeeded, adjustedActionsPerHour);
+    return calculateSecondsForActions(baseActionsNeeded, applyTaskSpeed(actionsPerHour));
 }
 
 /**
@@ -106,10 +113,7 @@ function calculateTaskTotalSeconds(profitData) {
     const efficiencyMultiplier = profitData.action?.details?.efficiencyMultiplier || 1;
     const baseActionsNeeded = Math.ceil(totalQuantity / (efficiencyMultiplier > 0 ? efficiencyMultiplier : 1));
 
-    const taskSpeedBonus = dataManager.getTaskSpeedBonus();
-    const adjustedActionsPerHour = actionsPerHour * (1 + taskSpeedBonus / 100);
-
-    return calculateSecondsForActions(baseActionsNeeded, adjustedActionsPerHour);
+    return calculateSecondsForActions(baseActionsNeeded, applyTaskSpeed(actionsPerHour));
 }
 
 /**
@@ -2371,6 +2375,12 @@ class TaskProfitDisplay {
                         `<div style="margin-left: 10px;">- ${getItemName(trinketSlot.itemHrid, badgeDetails.name)}${enhText}: +${taskSpeedBonus.toFixed(2)}%${detailText}</div>`
                     );
                 }
+            }
+            const savedSeconds = baseActionsNeeded * (displayTimeAfterEquip - finalActionTime);
+            if (savedSeconds > 0) {
+                lines.push(
+                    `<div>${t('taskProfitDisplay.taskBadgeTimeSavedLine', { time: timeReadable(savedSeconds) })}</div>`
+                );
             }
         }
 
