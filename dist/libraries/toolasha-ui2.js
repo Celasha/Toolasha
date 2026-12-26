@@ -2,7 +2,7 @@
  * Toolasha UI Library 2
  * Dictionary, house, guild, leaderboard, notifications, alchemy history, risk of ruin,
  * enhancement, queue/character activity, and misc UI features
- * Version: 3.42.2
+ * Version: 3.42.3
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -1974,7 +1974,8 @@
      *   - a unit dying clears what was on it, and a new wave clears the monsters;
      *   - curse is counted from the hits of the player who holds it (their curse stat is in `new_battle`);
      *   - weaken is counted from the attacks on the player who holds it, and lands on the monster that attacked
-     *     (their weaken stat is in `new_battle`).
+     *     (their weaken stat is in `new_battle`);
+     *   - expose (from Provoke) lands on whoever attacks a unit while that unit's expose buff is up.
      *
      * The timers are predictions from the moment the cast was seen, so they can drift from the server's by a
      * little. Pure logic: feed it tracker events.
@@ -1995,6 +1996,12 @@
     const WEAKEN_ID = 'weaken';
     const WEAKEN_MAX_STACKS = 5;
     const WEAKEN_DURATION_MS = 15000;
+
+    // Expose (a buff Provoke gives its caster): an enemy that attacks the holder loses armor and resistances for
+    // 6s. Per the game's own description of the buff. It does not stack; each attack refreshes it.
+    const EXPOSE_BUFF_TYPE = '/buff_types/expose';
+    const EXPOSE_ID = 'expose';
+    const EXPOSE_DURATION_MS = 6000;
 
     const KIND_BUFF = 'buff';
     const KIND_DEBUFF = 'debuff';
@@ -2019,6 +2026,8 @@
             this.units = new Map();
             // `${unitKey}|${status}` -> {durationMs, at}: how long a status should last, from the cast behind it
             this.pending = new Map();
+            // unitKey -> {expiresAt, abilityHrid}: units whose expose buff is up, and the ability that gave it
+            this.exposeHolders = new Map();
         }
 
         /**
@@ -2035,6 +2044,9 @@
             for (const key of [...this.units.keys()]) {
                 if (key.startsWith(`${SIDE_MONSTER}:`)) this.units.delete(key);
             }
+            for (const key of [...this.exposeHolders.keys()]) {
+                if (key.startsWith(`${SIDE_MONSTER}:`)) this.exposeHolders.delete(key);
+            }
             this.pending.clear();
         }
 
@@ -2046,7 +2058,9 @@
          */
         record(events, at, roster) {
             for (const event of events) {
-                if (event.type === 'death') this.units.delete(unitKey(event.side, event.index));
+                if (event.type !== 'death') continue;
+                this.units.delete(unitKey(event.side, event.index));
+                this.exposeHolders.delete(unitKey(event.side, event.index));
             }
 
             const damaged = { [SIDE_PLAYER]: [], [SIDE_MONSTER]: [] };
@@ -2059,6 +2073,7 @@
             }
             this.applyCurse(events, at, roster, damaged);
             this.applyWeaken(events, at, roster);
+            this.applyExpose(events, at);
             for (const event of events) {
                 if (event.type === 'status') this.applyStatus(event, at);
             }
@@ -2126,6 +2141,34 @@
         }
 
         /**
+         * Expose, like weaken: one message has one attacker, so when it attacked a unit whose expose buff is up,
+         * the attacker is exposed. A miss counts, as the attack is what triggers it. Several actors at once leaves
+         * it alone.
+         * @param {Object[]} events
+         * @param {number} at
+         */
+        applyExpose(events, at) {
+            if (this.exposeHolders.size === 0) return;
+            const attackers = events.filter((event) => event.type === 'attack');
+            if (attackers.length !== 1) return;
+            const { side, index } = attackers[0];
+            // An attacker that died in this message has nothing left to show
+            if (events.some((e) => e.type === 'death' && e.side === side && e.index === index)) return;
+
+            const holder = events
+                .filter((e) => e.type === 'damage' && e.side === opposite(side))
+                .map((e) => this.exposeHolders.get(unitKey(e.side, e.index)))
+                .find((h) => h && h.expiresAt > at);
+            if (!holder) return;
+            this.add({ side, index }, EXPOSE_ID, {
+                kind: KIND_DEBUFF,
+                abilityHrid: holder.abilityHrid,
+                durationMs: EXPOSE_DURATION_MS,
+                at,
+            });
+        }
+
+        /**
          * Add one stack of a stacking debuff to a unit, refreshing the timer of all its stacks.
          * @param {string} side
          * @param {number} index
@@ -2165,6 +2208,14 @@
                 for (const buff of effect.buffs || []) {
                     const durationMs = (buff.duration || 0) / NS_PER_MS;
                     if (!(durationMs > 0)) continue;
+                    if (buff.typeHrid === EXPOSE_BUFF_TYPE && friendly) {
+                        for (const target of targets) {
+                            this.exposeHolders.set(unitKey(target.side, target.index), {
+                                expiresAt: at + durationMs,
+                                abilityHrid: cast.abilityHrid,
+                            });
+                        }
+                    }
                     for (const target of targets) {
                         this.add(target, buff.uniqueHrid || `${cast.abilityHrid}:${buff.typeHrid}`, {
                             kind: friendly ? KIND_BUFF : KIND_DEBUFF,
