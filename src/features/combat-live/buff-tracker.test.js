@@ -37,6 +37,15 @@ const EFFECTS = {
             ],
         },
     ],
+    '/abilities/provoke': [
+        {
+            targetType: 'self',
+            buffs: [
+                { uniqueHrid: '/buff_uniques/provoke', typeHrid: '/buff_types/threat', duration: 65 * SEC },
+                { uniqueHrid: '/buff_uniques/provoke', typeHrid: '/buff_types/expose', duration: 65 * SEC },
+            ],
+        },
+    ],
     '/abilities/firestorm': [{ targetType: 'allEnemies', damageOverTimeRatio: 1, damageOverTimeDuration: 6 * SEC }],
     '/abilities/stunning_blow': [{ targetType: 'enemy', stunChance: 0.7, stunDuration: 3 * SEC }],
 };
@@ -389,5 +398,61 @@ describe('BuffTracker weaken', () => {
 
         expect(weaken(buffs, 0, 2000)).toBeUndefined();
         expect(weaken(buffs, 1, 2000)).toBeUndefined();
+    });
+});
+
+describe('BuffTracker expose (Provoke)', () => {
+    const SEC_MS = 1000;
+    const swing = (side, index) => ({ type: 'attack', side, index, abilityHrid: '', auto: true });
+    const miss = (side, index) => ({ type: 'damage', side, index, amount: 0, miss: true });
+    const exposed = (buffs, side, index, now) =>
+        buffs
+            .getUnit(side, index, now)
+            .find((buff) => buff.kind === 'debuff' && buff.abilityHrid === '/abilities/provoke');
+
+    test('a monster that attacks the Provoke caster is exposed for 6s, with the Provoke icon', () => {
+        const buffs = tracker();
+        buffs.record([cast('p', 0, '/abilities/provoke')], 0, roster());
+        buffs.record([swing('m', 1), hit('p', 0)], 10 * SEC_MS, roster());
+
+        expect(exposed(buffs, 'm', 1, 12 * SEC_MS)).toMatchObject({ remainingMs: 4000, durationMs: 6000 });
+        expect(exposed(buffs, 'm', 0, 12 * SEC_MS)).toBeUndefined();
+        expect(exposed(buffs, 'm', 1, 16 * SEC_MS)).toBeUndefined();
+    });
+
+    test('a miss counts, and each attack refreshes the timer', () => {
+        const buffs = tracker();
+        buffs.record([cast('p', 0, '/abilities/provoke')], 0, roster());
+        buffs.record([swing('m', 0), miss('p', 0)], 1 * SEC_MS, roster());
+        buffs.record([swing('m', 0), hit('p', 0)], 5 * SEC_MS, roster());
+
+        expect(exposed(buffs, 'm', 0, 10 * SEC_MS).remainingMs).toBe(1000);
+    });
+
+    test('attacking someone else, or the caster after Provoke ends, exposes nothing', () => {
+        const buffs = tracker();
+        buffs.record([cast('p', 0, '/abilities/provoke')], 0, roster());
+        buffs.record([swing('m', 0), hit('p', 1)], 1 * SEC_MS, roster());
+        buffs.record([swing('m', 1), hit('p', 0)], 66 * SEC_MS, roster());
+
+        expect(exposed(buffs, 'm', 0, 2 * SEC_MS)).toBeUndefined();
+        expect(exposed(buffs, 'm', 1, 67 * SEC_MS)).toBeUndefined();
+    });
+
+    test('the caster dying ends it', () => {
+        const buffs = tracker();
+        buffs.record([cast('p', 0, '/abilities/provoke')], 0, roster());
+        buffs.record([{ type: 'death', side: 'p', index: 0 }], 1 * SEC_MS, roster());
+        buffs.record([swing('m', 0), hit('p', 0)], 2 * SEC_MS, roster());
+
+        expect(exposed(buffs, 'm', 0, 3 * SEC_MS)).toBeUndefined();
+    });
+
+    test('a monster casting Provoke exposes the player that attacks it', () => {
+        const buffs = tracker();
+        buffs.record([cast('m', 0, '/abilities/provoke')], 0, roster());
+        buffs.record([swing('p', 1), hit('m', 0)], 1 * SEC_MS, roster());
+
+        expect(exposed(buffs, 'p', 1, 2 * SEC_MS)).toBeDefined();
     });
 });
