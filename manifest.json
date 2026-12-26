@@ -1,9 +1,9 @@
 {
   "name": "metz-kernel",
   "file": "metz-kernel.wasm",
-  "bytes": 4218692,
-  "gzipBytes": 543375,
-  "sha256": "4d7a970b003cf79135a102ff1bb86df013cc9db307d8bc7d9bd0cf63713fc733",
+  "bytes": 4219317,
+  "gzipBytes": 543328,
+  "sha256": "fca382ae54b824f7e68fe065521d08e2c2d598a7667dab343f8fe5033a1997b5",
   "abi": 1,
   "fingerprintVersion": 1,
   "patchGameVersion": "v1.20261223.0",
@@ -71,7 +71,7 @@
     "houseRooms": 17
   },
   "source": {
-    "commit": "d252d75",
+    "commit": "fd1dfcc",
     "dirty": false
   },
   "strippedSections": [
