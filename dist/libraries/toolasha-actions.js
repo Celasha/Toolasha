@@ -1,7 +1,7 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.42.3
+ * Version: 3.42.4
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -21620,6 +21620,42 @@
     }
 
     /**
+     * Build one shopping list row. With an inventory status it reads "have/needed": green when enough
+     * is owned, red when some still has to be bought, grey when none is needed because owned
+     * intermediates already cover it.
+     * @param {Object} item - Aggregated buy item
+     * @param {{have: number, missing: number}|null} status
+     * @returns {HTMLElement}
+     */
+    function createShoppingRow(item, status) {
+        const qty = Math.ceil(item.quantity);
+        const cost = formatters_js.formatKMB(Math.round(item.totalCost));
+        const unit = formatters_js.formatWithSeparator(Math.round(item.unitCost));
+        const outlierSuffix = item.isOutlier ? ' ⚠' : '';
+        const name = getItemName(item.itemHrid, item.itemName);
+        const titles = item.isOutlier ? [i18n_js.t('marketData.outlierPriceWarningTooltip')] : [];
+
+        let amount = `x${formatters_js.formatWithSeparator(qty)}`;
+        let leftColor;
+        if (status) {
+            amount = `${formatters_js.formatWithSeparator(status.have)}/${formatters_js.formatWithSeparator(qty)}`;
+            if (status.have >= qty) {
+                leftColor = '#4ade80';
+            } else if (status.missing > 0) {
+                leftColor = '#f87171';
+            } else {
+                leftColor = 'var(--text-color-secondary, #888)';
+                titles.push(i18n_js.t('craftingPlanTreeRenderer.coveredByOwnedTooltip'));
+            }
+        }
+
+        return createRow(`${name} ${amount}${outlierSuffix}`, `${cost} (${unit}/ea)`, {
+            title: titles.join('\n') || undefined,
+            leftColor,
+        });
+    }
+
+    /**
      * Render the Shopping List (materials to buy) and Crafting Steps sections for a computed plan.
      * Read-only breakdown — no marketplace/Buy-workflow wiring. Callers that need a "Buy Missing
      * Materials" button (the action-panel BCP display) append their own after the shopping list via
@@ -21628,6 +21664,8 @@
      * @param {Object} [options]
      * @param {Object} [options.craftMetrics] - Precomputed { steps, totalCraftSeconds, totalXP }. When
      *   omitted, it's derived from the plan via collectCraftSteps + calculateCraftingPlanMetrics.
+     * @param {(itemHrid: string) => ({have: number, missing: number}|null)} [options.getInventoryStatus]
+     *   When given, shopping list rows show owned against needed quantities.
      * @param {(shoppingListContainer: HTMLElement, buyItems: Array) => void} [options.onShoppingListRendered]
      *   Called with the shopping list's container (already holding the header/rows/total) and the
      *   sorted buy-items array, so a caller can append its own controls (e.g. a Buy button).
@@ -21667,19 +21705,8 @@
             const sortedItems = [...buyItems.values()].sort((a, b) => b.totalCost - a.totalCost);
 
             for (const item of sortedItems) {
-                const qty = Math.ceil(item.quantity);
-                const cost = formatters_js.formatKMB(Math.round(item.totalCost));
-                const unit = formatters_js.formatWithSeparator(Math.round(item.unitCost));
-                const outlierSuffix = item.isOutlier ? ' ⚠' : '';
-                shoppingListContainer.appendChild(
-                    createRow(
-                        `${getItemName(item.itemHrid, item.itemName)} x${formatters_js.formatWithSeparator(qty)}${outlierSuffix}`,
-                        `${cost} (${unit}/ea)`,
-                        {
-                            title: item.isOutlier ? i18n_js.t('marketData.outlierPriceWarningTooltip') : undefined,
-                        }
-                    )
-                );
+                const status = options.getInventoryStatus?.(item.itemHrid) ?? null;
+                shoppingListContainer.appendChild(createShoppingRow(item, status));
             }
 
             // Total buy cost
@@ -22268,9 +22295,23 @@
             return compactActionPanelSection(section);
         }
 
+        const computeFulfillment = (numActions) =>
+            computeInventoryAwareMissingMaterials({
+                rootActionHrid: actionHrid,
+                rootItemHrid: output.itemHrid,
+                rootOutputCount: output.count || 1,
+                numActions,
+                mode,
+                buyRawOnly: buyIntermediates,
+                forceRootCraft: taskMode,
+                timeCostPerHour: timeCostEnabled ? goldPerHour : 0,
+                skipProcessing: noProcessing,
+            });
+
         // === Shopping List + Crafting Steps (shared renderer, also used by Combat Stats) ===
         const breakdown = renderCraftingPlanBreakdown(plan, {
             craftMetrics,
+            getInventoryStatus: buildInventoryStatusLookup(() => computeFulfillment(requestedActions)),
             onShoppingListRendered: (shoppingListContainer) => {
                 const divider = document.createElement('div');
                 divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
@@ -22293,24 +22334,23 @@
                         const panel = buyButton.closest('[class*="SkillActionDetail_skillActionDetail"]');
                         const inputField = actionPanelHelper_js.findActionInput(panel);
                         const numActions = parseInt(inputField?.value) || 1;
-                        const outputCount = output.count || 1;
-
-                        const fulfillment = computeInventoryAwareMissingMaterials({
-                            rootActionHrid: actionHrid,
-                            rootItemHrid: output.itemHrid,
-                            rootOutputCount: outputCount,
-                            numActions,
-                            mode,
-                            buyRawOnly: buyIntermediates,
-                            forceRootCraft: taskMode,
-                            timeCostPerHour: timeCostEnabled ? goldPerHour : 0,
-                            skipProcessing: noProcessing,
-                        });
+                        const fulfillment = computeFulfillment(numActions);
                         const missingMaterials = fulfillment.filter(
                             (material) => material.isTradeable && material.missing > 0
                         );
 
-                        if (missingMaterials.length === 0) return;
+                        if (missingMaterials.length === 0) {
+                            const stillMissing = fulfillment.some((material) => material.missing > 0);
+                            showTemporaryButtonLabel(
+                                buyButton,
+                                i18n_js.t(
+                                    stillMissing
+                                        ? 'craftingPlanDisplay.nothingTradeableToBuy'
+                                        : 'craftingPlanDisplay.nothingToBuy'
+                                )
+                            );
+                            return;
+                        }
 
                         // Claim session before the first await.
                         capturedSessionId = marketplaceSession_js.marketplaceSession.start({
@@ -22450,6 +22490,40 @@
         compactActionPanelSection(section);
 
         return section;
+    }
+
+    /**
+     * Build the shopping list's owned-quantity lookup: unenhanced inventory counts, plus what the
+     * inventory-aware calculation says still has to be bought.
+     * @param {() => Array<{itemHrid: string, missing: number}>} computeFulfillment
+     * @returns {((itemHrid: string) => {have: number, missing: number})|undefined} Undefined when the
+     *   calculation fails, so the list keeps its plain quantities.
+     */
+    function buildInventoryStatusLookup(computeFulfillment) {
+        try {
+            const missing = new Map(computeFulfillment().map((material) => [material.itemHrid, material.missing]));
+            const owned = new Map();
+            for (const item of dataManager.getInventory() || []) {
+                if (item.itemLocationHrid !== '/item_locations/inventory' || item.enhancementLevel) continue;
+                owned.set(item.itemHrid, (owned.get(item.itemHrid) || 0) + (item.count || 0));
+            }
+            return (itemHrid) => ({ have: owned.get(itemHrid) || 0, missing: missing.get(itemHrid) || 0 });
+        } catch (error) {
+            console.error('[CraftingPlan] Inventory status failed:', error);
+            return undefined;
+        }
+    }
+
+    /**
+     * Show a message on a button for a few seconds, then restore its label.
+     * @param {HTMLButtonElement} button
+     * @param {string} label
+     */
+    function showTemporaryButtonLabel(button, label) {
+        button.textContent = label;
+        setTimeout(() => {
+            button.textContent = i18n_js.t('craftingPlanDisplay.buyMissingMaterialsButton');
+        }, 3000);
     }
 
     /**

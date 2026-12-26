@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.42.3
+ * Version: 3.42.4
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -3706,6 +3706,8 @@
             totalLine: (p) => `Total: ${p.value}`,
             bestCraftingPlanTitle: 'Best Crafting Plan',
             buyMissingMaterialsButton: 'Buy Missing Materials',
+            nothingToBuy: 'Nothing to buy, you have all the materials',
+            nothingTradeableToBuy: 'Nothing to buy, what is missing is not tradable',
             savingsHeader: (p) => `Savings vs buying (×${p.quantity})`,
             savingsBuyLabel: 'Buy it from the market',
             savingsCraftLabel: 'Craft it yourself',
@@ -3934,6 +3936,7 @@
             popupDescription:
                 'Select which item categories to protect from each alchemy action. Protected items require a 3-second confirmation before the action proceeds.',
             categoryItemCountLabel: (p) => `${p.name} (${p.count} items)`,
+            enhancedOnlyLabel: 'Only protect enhanced items (+1 and up)',
         },
         enhancementProtectionMarketplace: {
             buyCheapestButtonLabel: '🛒 Buy Cheapest: {{name}} ({{price}})',
@@ -4272,6 +4275,7 @@
             totalCraftTimeLabel: 'Total craft time',
             totalMaterialCostLabel: 'Total material cost',
             totalXpLabel: 'Total XP',
+            coveredByOwnedTooltip: 'None needed: the items you already own cover this.',
         },
         performancePanel: {
             title: 'PFormance',
@@ -8842,6 +8846,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             popupTitle: '炼金动作保护',
             popupDescription: '选择要为每个炼金动作保护的物品分类。受保护物品需经 3 秒确认后，动作才会执行。',
             categoryItemCountLabel: (p) => `${p.name}（${p.count} 件物品）`,
+            enhancedOnlyLabel: '仅保护已强化物品（+1 及以上）',
         },
         xpTracker: {
             tillNextLevel: (p) => `距下一等级还需 ${p.time}`,
@@ -10133,6 +10138,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             totalLine: (p) => `总计：${p.value}`,
             bestCraftingPlanTitle: '最佳制作方案',
             buyMissingMaterialsButton: '购买缺少材料',
+            nothingToBuy: '无需购买，材料已齐全',
+            nothingTradeableToBuy: '无需购买，缺少的材料无法交易',
             savingsHeader: (p) => `与直接购买相比的节省（×${p.quantity}）`,
             savingsBuyLabel: '从市场购买',
             savingsCraftLabel: '自己制作',
@@ -10367,6 +10374,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             totalCraftTimeLabel: '总制作时间',
             totalMaterialCostLabel: '材料总成本',
             totalXpLabel: '总经验',
+            coveredByOwnedTooltip: '无需购买：你已拥有的物品足以覆盖此项。',
         },
         performancePanel: {
             title: 'PFormance',
