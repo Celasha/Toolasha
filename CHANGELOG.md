@@ -2,10 +2,9 @@
 
 ## [3.42.3](https://github.com/Celasha/Toolasha/compare/v3.42.2...v3.42.3) (2026-12-26)
 
-
 ### Bug Fixes
 
-* show the Provoke expose debuff on enemies that attack the caster ([3c33211](https://github.com/Celasha/Toolasha/commit/3c3321125b0385daa14b23c1f71f54ad42f4a79b))
+- show the Provoke expose debuff on enemies that attack the caster ([3c33211](https://github.com/Celasha/Toolasha/commit/3c3321125b0385daa14b23c1f71f54ad42f4a79b))
 
 ## [3.42.2](https://github.com/Celasha/Toolasha/compare/v3.42.1...v3.42.2) (2026-12-25)
 
