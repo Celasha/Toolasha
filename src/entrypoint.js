@@ -1117,7 +1117,7 @@ if (combatSimSite === 'metz') {
     // Expose minimal user-facing API
     const targetWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
-    targetWindow.Toolasha.version = '3.42.4';
+    targetWindow.Toolasha.version = '3.42.5';
 
     // Feature toggle API (for users to manage settings via console)
     targetWindow.Toolasha.features = {

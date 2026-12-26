@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.42.5](https://github.com/Celasha/Toolasha/compare/v3.42.4...v3.42.5) (2026-12-26)
+
+### Bug Fixes
+
+- show which crafting plan steps are done and how many are left ([df17db3](https://github.com/Celasha/Toolasha/commit/df17db306c7046bb14094ed97e6bd13995cc027d))
+
 ## [3.42.4](https://github.com/Celasha/Toolasha/compare/v3.42.3...v3.42.4) (2026-12-26)
 
 ### Bug Fixes
