@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.42.4
+ * Version: 3.42.5
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -4276,6 +4276,8 @@
             totalMaterialCostLabel: 'Total material cost',
             totalXpLabel: 'Total XP',
             coveredByOwnedTooltip: 'None needed: the items you already own cover this.',
+            stepDoneLabel: 'done',
+            stepRemainingLabel: (p) => `${p.count} left`,
         },
         performancePanel: {
             title: 'PFormance',
@@ -10375,6 +10377,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             totalMaterialCostLabel: '材料总成本',
             totalXpLabel: '总经验',
             coveredByOwnedTooltip: '无需购买：你已拥有的物品足以覆盖此项。',
+            stepDoneLabel: '已完成',
+            stepRemainingLabel: (p) => `还需 ${p.count}`,
         },
         performancePanel: {
             title: 'PFormance',

@@ -1,7 +1,7 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.42.4
+ * Version: 3.42.5
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -21330,6 +21330,8 @@
      * @param {boolean} params.forceRootCraft - Task mode; applies only to the root, never recursive deficits
      * @param {number} params.timeCostPerHour - Gold value per hour of player time (0 = disabled)
      * @param {boolean} params.skipProcessing - "No processing" setting
+     * @param {Map<string, number>} [params.craftQuantities] - Filled with how many of each item still
+     *   have to be crafted, after what is already owned
      * @returns {{itemHrid: string, itemName: string, required: number, missing: number, isTradeable: boolean}[]}
      */
     function computeInventoryAwareMissingMaterials({
@@ -21342,6 +21344,7 @@
         forceRootCraft,
         timeCostPerHour,
         skipProcessing,
+        craftQuantities,
     }) {
         const gameData = dataManager.getInitClientData();
         const actionDetailMap = gameData?.actionDetailMap || {};
@@ -21414,6 +21417,8 @@
             }
 
             const actionsNeeded = isRoot ? forcedActions : Math.ceil(remaining / recipe.outputCount);
+
+            craftQuantities?.set(itemHrid, (craftQuantities.get(itemHrid) || 0) + actionsNeeded * recipe.outputCount);
 
             visited.add(itemHrid);
             for (const input of recipe.inputItems) {
@@ -21620,38 +21625,93 @@
     }
 
     /**
-     * Build one shopping list row. With an inventory status it reads "have/needed": green when enough
+     * Write a shopping list row. With an inventory status it reads "have/needed": green when enough
      * is owned, red when some still has to be bought, grey when none is needed because owned
      * intermediates already cover it.
+     * @param {HTMLElement} row - Row from createRow
      * @param {Object} item - Aggregated buy item
      * @param {{have: number, missing: number}|null} status
-     * @returns {HTMLElement}
      */
-    function createShoppingRow(item, status) {
+    function paintShoppingRow(row, item, status) {
         const qty = Math.ceil(item.quantity);
-        const cost = formatters_js.formatKMB(Math.round(item.totalCost));
-        const unit = formatters_js.formatWithSeparator(Math.round(item.unitCost));
         const outlierSuffix = item.isOutlier ? ' ⚠' : '';
         const name = getItemName(item.itemHrid, item.itemName);
         const titles = item.isOutlier ? [i18n_js.t('marketData.outlierPriceWarningTooltip')] : [];
 
         let amount = `x${formatters_js.formatWithSeparator(qty)}`;
-        let leftColor;
+        let color = '';
         if (status) {
             amount = `${formatters_js.formatWithSeparator(status.have)}/${formatters_js.formatWithSeparator(qty)}`;
             if (status.have >= qty) {
-                leftColor = '#4ade80';
+                color = '#4ade80';
             } else if (status.missing > 0) {
-                leftColor = '#f87171';
+                color = '#f87171';
             } else {
-                leftColor = 'var(--text-color-secondary, #888)';
+                color = 'var(--text-color-secondary, #888)';
                 titles.push(i18n_js.t('craftingPlanTreeRenderer.coveredByOwnedTooltip'));
             }
         }
 
-        return createRow(`${name} ${amount}${outlierSuffix}`, `${cost} (${unit}/ea)`, {
-            title: titles.join('\n') || undefined,
-            leftColor,
+        row.firstChild.textContent = `${name} ${amount}${outlierSuffix}`;
+        row.firstChild.style.color = color;
+        row.title = titles.join('\n');
+    }
+
+    /**
+     * Join repeated crafts of the same item (one per branch) into a single step, kept at the first
+     * position, which stays after everything it is made from.
+     * @param {Array<Object>} steps
+     * @returns {Array<Object>}
+     */
+    function mergeCraftSteps(steps) {
+        const merged = new Map();
+        for (const step of steps) {
+            const existing = merged.get(step.actionHrid);
+            if (existing) {
+                existing.quantity += step.quantity;
+                existing.actionsNeeded += step.actionsNeeded;
+                existing.totalSeconds += step.totalSeconds;
+            } else {
+                merged.set(step.actionHrid, { ...step });
+            }
+        }
+        return [...merged.values()];
+    }
+
+    /**
+     * Write the crafting step rows. With inventory progress each row says how many are left or that it
+     * is done, and the first unfinished one is marked as next.
+     * @param {Array<{row: HTMLElement, step: Object}>} stepRows
+     * @param {Function|null} getCraftRemaining - itemHrid → quantity still to craft
+     */
+    function paintCraftSteps(stepRows, getCraftRemaining) {
+        let nextMarked = false;
+        stepRows.forEach(({ row, step }, index) => {
+            const remaining = getCraftRemaining ? getCraftRemaining(step.itemHrid) : null;
+            const done = remaining === 0;
+            const isNext = remaining > 0 && !nextMarked;
+            if (isNext) nextMarked = true;
+
+            const seconds = remaining === null ? step.totalSeconds : (step.totalSeconds * remaining) / (step.quantity || 1);
+            const details = [];
+            if (seconds > 0) details.push(formatters_js.timeReadable(seconds));
+            if (step.expPerHour > 0) details.push(`${formatters_js.formatKMB(step.expPerHour)} xp/hr`);
+            const suffix = details.length > 0 ? ` (${details.join(' · ')})` : '';
+
+            const marker = done ? '✓ ' : isNext ? '▶ ' : '';
+            const name = getItemName(step.itemHrid, step.itemName);
+            row.firstChild.textContent = `${marker}${index + 1}. ${name}`;
+
+            let amount = `x${formatters_js.formatWithSeparator(step.quantity)}${suffix}`;
+            if (done) {
+                amount = i18n_js.t('craftingPlanTreeRenderer.stepDoneLabel');
+            } else if (remaining !== null) {
+                const count = formatters_js.formatWithSeparator(remaining);
+                amount = `${i18n_js.t('craftingPlanTreeRenderer.stepRemainingLabel', { count })}${suffix}`;
+            }
+            row.lastChild.textContent = amount;
+
+            row.style.color = done ? 'var(--text-color-secondary, #888)' : isNext ? '#fbbf24' : '';
         });
     }
 
@@ -21664,8 +21724,9 @@
      * @param {Object} [options]
      * @param {Object} [options.craftMetrics] - Precomputed { steps, totalCraftSeconds, totalXP }. When
      *   omitted, it's derived from the plan via collectCraftSteps + calculateCraftingPlanMetrics.
-     * @param {(itemHrid: string) => ({have: number, missing: number}|null)} [options.getInventoryStatus]
-     *   When given, shopping list rows show owned against needed quantities.
+     * @param {() => ({getStatus: Function, getCraftRemaining: Function}|null)} [options.getInventoryProgress]
+     *   When given, shopping list rows show owned against needed quantities and crafting steps show
+     *   what is left. The returned container then has `refreshInventory()` to re-read both.
      * @param {(shoppingListContainer: HTMLElement, buyItems: Array) => void} [options.onShoppingListRendered]
      *   Called with the shopping list's container (already holding the header/rows/total) and the
      *   sorted buy-items array, so a caller can append its own controls (e.g. a Buy button).
@@ -21684,6 +21745,9 @@
         }
 
         const container = document.createElement('div');
+        const progress = options.getInventoryProgress?.() ?? null;
+        const shoppingRows = [];
+        const stepRows = [];
 
         // === Shopping List (what to buy) ===
         const buyItems = new Map();
@@ -21705,8 +21769,12 @@
             const sortedItems = [...buyItems.values()].sort((a, b) => b.totalCost - a.totalCost);
 
             for (const item of sortedItems) {
-                const status = options.getInventoryStatus?.(item.itemHrid) ?? null;
-                shoppingListContainer.appendChild(createShoppingRow(item, status));
+                const cost = formatters_js.formatKMB(Math.round(item.totalCost));
+                const unit = formatters_js.formatWithSeparator(Math.round(item.unitCost));
+                const row = createRow('', `${cost} (${unit}/ea)`);
+                paintShoppingRow(row, item, progress?.getStatus(item.itemHrid) ?? null);
+                shoppingRows.push({ row, item });
+                shoppingListContainer.appendChild(row);
             }
 
             // Total buy cost
@@ -21747,20 +21815,13 @@
             stepsHeader.textContent = i18n_js.t('craftingPlanTreeRenderer.craftingStepsHeader');
             container.appendChild(stepsHeader);
 
-            for (let i = 0; i < craftMetrics.steps.length; i++) {
-                const step = craftMetrics.steps[i];
-                const qty = formatters_js.formatWithSeparator(step.quantity);
-                let timeStr = step.totalSeconds > 0 ? ` (${formatters_js.timeReadable(step.totalSeconds)}` : '';
-                const xpStr = step.expPerHour > 0 ? ` · ${formatters_js.formatKMB(step.expPerHour)} xp/hr` : '';
-                if (timeStr) {
-                    timeStr += `${xpStr})`;
-                } else if (xpStr) {
-                    timeStr = ` (${xpStr.slice(3)})`;
-                }
-                container.appendChild(
-                    createRow(`${i + 1}. ${getItemName(step.itemHrid, step.itemName)}`, `x${qty}${timeStr}`)
-                );
+            const steps = progress ? mergeCraftSteps(craftMetrics.steps) : craftMetrics.steps;
+            for (const step of steps) {
+                const row = createRow('', '');
+                stepRows.push({ row, step });
+                container.appendChild(row);
             }
+            paintCraftSteps(stepRows, progress?.getCraftRemaining ?? null);
 
             if (craftMetrics.totalCraftSeconds > 0) {
                 const totalTimeRow = createRow(
@@ -21783,6 +21844,15 @@
                     })
                 );
             }
+        }
+
+        if (options.getInventoryProgress) {
+            container.refreshInventory = () => {
+                const latest = options.getInventoryProgress();
+                if (!latest) return;
+                for (const { row, item } of shoppingRows) paintShoppingRow(row, item, latest.getStatus(item.itemHrid));
+                paintCraftSteps(stepRows, latest.getCraftRemaining);
+            };
         }
 
         return container;
@@ -22295,8 +22365,9 @@
             return compactActionPanelSection(section);
         }
 
-        const computeFulfillment = (numActions) =>
+        const computeFulfillment = (numActions, craftQuantities) =>
             computeInventoryAwareMissingMaterials({
+                craftQuantities,
                 rootActionHrid: actionHrid,
                 rootItemHrid: output.itemHrid,
                 rootOutputCount: output.count || 1,
@@ -22311,7 +22382,7 @@
         // === Shopping List + Crafting Steps (shared renderer, also used by Combat Stats) ===
         const breakdown = renderCraftingPlanBreakdown(plan, {
             craftMetrics,
-            getInventoryStatus: buildInventoryStatusLookup(() => computeFulfillment(requestedActions)),
+            getInventoryProgress: () => buildInventoryProgress((craft) => computeFulfillment(requestedActions, craft)),
             onShoppingListRendered: (shoppingListContainer) => {
                 const divider = document.createElement('div');
                 divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
@@ -22487,30 +22558,35 @@
         );
         section.id = UI_ID;
         section.className = 'mwi-crafting-plan-section';
+        section.refreshInventoryProgress = breakdown.refreshInventory;
         compactActionPanelSection(section);
 
         return section;
     }
 
     /**
-     * Build the shopping list's owned-quantity lookup: unenhanced inventory counts, plus what the
-     * inventory-aware calculation says still has to be bought.
-     * @param {() => Array<{itemHrid: string, missing: number}>} computeFulfillment
-     * @returns {((itemHrid: string) => {have: number, missing: number})|undefined} Undefined when the
-     *   calculation fails, so the list keeps its plain quantities.
+     * Read the player's progress through the plan: unenhanced inventory counts, what the
+     * inventory-aware calculation says still has to be bought, and what still has to be crafted.
+     * @param {(craftQuantities: Map<string, number>) => Array<{itemHrid: string, missing: number}>} computeFulfillment
+     * @returns {{getStatus: Function, getCraftRemaining: Function}|null} Null when the calculation
+     *   fails, so the lists keep their plain quantities.
      */
-    function buildInventoryStatusLookup(computeFulfillment) {
+    function buildInventoryProgress(computeFulfillment) {
         try {
-            const missing = new Map(computeFulfillment().map((material) => [material.itemHrid, material.missing]));
+            const craft = new Map();
+            const missing = new Map(computeFulfillment(craft).map((material) => [material.itemHrid, material.missing]));
             const owned = new Map();
             for (const item of dataManager.getInventory() || []) {
                 if (item.itemLocationHrid !== '/item_locations/inventory' || item.enhancementLevel) continue;
                 owned.set(item.itemHrid, (owned.get(item.itemHrid) || 0) + (item.count || 0));
             }
-            return (itemHrid) => ({ have: owned.get(itemHrid) || 0, missing: missing.get(itemHrid) || 0 });
+            return {
+                getStatus: (itemHrid) => ({ have: owned.get(itemHrid) || 0, missing: missing.get(itemHrid) || 0 }),
+                getCraftRemaining: (itemHrid) => craft.get(itemHrid) || 0,
+            };
         } catch (error) {
-            console.error('[CraftingPlan] Inventory status failed:', error);
-            return undefined;
+            console.error('[CraftingPlan] Inventory progress failed:', error);
+            return null;
         }
     }
 
@@ -22742,6 +22818,13 @@
                 this._processActionPanels()
             );
             this.unregisterHandlers.push(unregister);
+
+            // Redraw owned and remaining quantities in place as the inventory changes
+            const refreshProgress = () => {
+                document.querySelectorAll(`#${UI_ID}`).forEach((section) => section.refreshInventoryProgress?.());
+            };
+            dataManager.on('items_updated', refreshProgress);
+            this.unregisterHandlers.push(() => dataManager.off('items_updated', refreshProgress));
         }
 
         _processActionPanels() {
