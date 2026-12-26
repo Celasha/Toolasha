@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.42.4](https://github.com/Celasha/Toolasha/compare/v3.42.3...v3.42.4) (2026-12-26)
+
+
+### Bug Fixes
+
+* let alchemy protection apply to enhanced equipment only ([2d1a743](https://github.com/Celasha/Toolasha/commit/2d1a743cc7a738ea932f0de3e97715c66cfcb2ba))
+* show owned quantities and explain an empty Buy Missing Materials in the crafting plan ([fef455d](https://github.com/Celasha/Toolasha/commit/fef455d41f5188096beaa2412c10b044ef31c5b0))
+
 ## [3.42.3](https://github.com/Celasha/Toolasha/compare/v3.42.2...v3.42.3) (2026-12-26)
 
 ### Bug Fixes
