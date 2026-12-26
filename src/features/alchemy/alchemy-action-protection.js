@@ -21,12 +21,19 @@ const ALCHEMY_TYPE_LABEL_KEYS = {
 };
 
 const STORAGE_KEY_PREFIX = 'alchemyProtectedCategories';
+const ENHANCED_ONLY_KEY_PREFIX = 'alchemyProtectedEnhancedOnly';
 const LOCKDOWN_MS = 3000;
 const CONFIRM_WINDOW_MS = 3000;
 
 function getStorageKey() {
     const charId = dataManager.getCurrentCharacterId() || 'default';
     return `${STORAGE_KEY_PREFIX}_${charId}`;
+}
+
+// Kept apart from the protected categories so older versions can still read those
+function getEnhancedOnlyStorageKey() {
+    const charId = dataManager.getCurrentCharacterId() || 'default';
+    return `${ENHANCED_ONLY_KEY_PREFIX}_${charId}`;
 }
 
 const DEFAULT_PROTECTION = {
@@ -39,6 +46,8 @@ class AlchemyActionProtection {
     constructor() {
         this.isInitialized = false;
         this.protectedMap = new Map();
+        this.enhancedOnlyMap = new Map();
+        this.popupBackdrop = null;
         this.unregisterHandlers = [];
         this.confirmTimer = null;
         this.lockdownTimer = null;
@@ -61,6 +70,11 @@ class AlchemyActionProtection {
                 this.protectedMap.set(type, new Set(categories));
             }
             await this._saveProtection();
+        }
+
+        const enhancedOnly = await storage.getJSON(getEnhancedOnlyStorageKey(), 'settings', null);
+        for (const [type, categories] of Object.entries(enhancedOnly || {})) {
+            this.enhancedOnlyMap.set(type, new Set(categories));
         }
 
         this._setupClickInterceptor();
@@ -93,6 +107,9 @@ class AlchemyActionProtection {
 
             const categoryHrid = itemDetails.categoryHrid;
             if (!protectedCategories.has(categoryHrid)) return;
+            if (this.enhancedOnlyMap.get(alchemyType)?.has(categoryHrid) && this._getSelectedEnhancementLevel() === 0) {
+                return;
+            }
 
             // Item is in a protected category — apply state machine
             if (alchemyPanel.dataset.mwiAlchemyConfirmed === '1') {
@@ -321,6 +338,14 @@ class AlchemyActionProtection {
         return itemId ? `/items/${itemId}` : null;
     }
 
+    _getSelectedEnhancementLevel() {
+        const badge = document.querySelector(
+            '[class*="SkillActionDetail_itemRequirements"] [class*="Item_itemContainer"] [class*="Item_enhancementLevel"]'
+        );
+        const match = badge?.textContent.match(/\+(\d+)/);
+        return match ? parseInt(match[1], 10) : 0;
+    }
+
     _updateGoldSummary(alchemyComponent) {
         if (this._updatingGold) return;
         this._updatingGold = true;
@@ -456,9 +481,8 @@ class AlchemyActionProtection {
     }
 
     async openConfigPopup() {
-        const existing = document.getElementById('mwi-alchemy-protection-popup');
-        if (existing) {
-            existing.remove();
+        if (document.getElementById('mwi-alchemy-protection-popup')) {
+            this._closePopup();
             return;
         }
 
@@ -490,7 +514,7 @@ class AlchemyActionProtection {
         closeBtn.textContent = '\u2715';
         closeBtn.style.cssText =
             'background:#a33; color:#fff; border:none; cursor:pointer; font-size:16px; padding:2px 8px; border-radius:4px;';
-        closeBtn.addEventListener('click', () => popup.remove());
+        closeBtn.addEventListener('click', () => this._closePopup());
         header.appendChild(closeBtn);
         popup.appendChild(header);
 
@@ -524,7 +548,9 @@ class AlchemyActionProtection {
                 checkbox.type = 'checkbox';
                 checkbox.checked = protectedSet.has(cat.hrid);
                 checkbox.style.cssText = 'cursor:pointer;';
+                let enhancedOnlyCheckbox = null;
                 checkbox.addEventListener('change', async () => {
+                    if (enhancedOnlyCheckbox) enhancedOnlyCheckbox.disabled = !checkbox.checked;
                     if (checkbox.checked) {
                         protectedSet.add(cat.hrid);
                     } else {
@@ -543,6 +569,35 @@ class AlchemyActionProtection {
                 row.appendChild(checkbox);
                 row.appendChild(label);
                 section.appendChild(row);
+
+                if (cat.enhanceable) {
+                    const subRow = document.createElement('label');
+                    subRow.style.cssText =
+                        'display:flex; align-items:center; gap:8px; padding:2px 0 2px 22px; cursor:pointer; color:#999;';
+
+                    enhancedOnlyCheckbox = document.createElement('input');
+                    enhancedOnlyCheckbox.type = 'checkbox';
+                    enhancedOnlyCheckbox.checked = this.enhancedOnlyMap.get(type)?.has(cat.hrid) || false;
+                    enhancedOnlyCheckbox.disabled = !checkbox.checked;
+                    enhancedOnlyCheckbox.style.cssText = 'cursor:pointer;';
+                    enhancedOnlyCheckbox.addEventListener('change', async (event) => {
+                        const set = this.enhancedOnlyMap.get(type) || new Set();
+                        if (event.target.checked) {
+                            set.add(cat.hrid);
+                        } else {
+                            set.delete(cat.hrid);
+                        }
+                        this.enhancedOnlyMap.set(type, set);
+                        await this._saveEnhancedOnly();
+                    });
+
+                    const subLabel = document.createElement('span');
+                    subLabel.textContent = t('alchemyActionProtection.enhancedOnlyLabel');
+
+                    subRow.appendChild(enhancedOnlyCheckbox);
+                    subRow.appendChild(subLabel);
+                    section.appendChild(subRow);
+                }
             }
 
             popup.appendChild(section);
@@ -551,13 +606,17 @@ class AlchemyActionProtection {
         // Click outside to close
         const backdrop = document.createElement('div');
         backdrop.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; z-index:100000;';
-        backdrop.addEventListener('click', () => {
-            popup.remove();
-            backdrop.remove();
-        });
+        backdrop.addEventListener('click', () => this._closePopup());
+        this.popupBackdrop = backdrop;
 
         document.body.appendChild(backdrop);
         document.body.appendChild(popup);
+    }
+
+    _closePopup() {
+        document.getElementById('mwi-alchemy-protection-popup')?.remove();
+        this.popupBackdrop?.remove();
+        this.popupBackdrop = null;
     }
 
     _getAlchemizableCategories() {
@@ -566,10 +625,13 @@ class AlchemyActionProtection {
 
         const result = { transmute: {}, decompose: {}, coinify: {} };
 
+        const enhanceable = new Set();
+
         for (const item of Object.values(gameData.itemDetailMap)) {
             if (!item.alchemyDetail || !item.categoryHrid) continue;
 
             const cat = item.categoryHrid;
+            if (item.enhancementCosts?.length) enhanceable.add(cat);
 
             if (item.alchemyDetail.transmuteDropTable) {
                 if (!result.transmute[cat]) result.transmute[cat] = 0;
@@ -591,6 +653,7 @@ class AlchemyActionProtection {
                     hrid,
                     name: this._getCategoryDisplayName(hrid),
                     count,
+                    enhanceable: enhanceable.has(hrid),
                 }))
                 .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -609,6 +672,14 @@ class AlchemyActionProtection {
         await storage.setJSON(getStorageKey(), obj, 'settings');
     }
 
+    async _saveEnhancedOnly() {
+        const obj = {};
+        for (const [type, set] of this.enhancedOnlyMap) {
+            obj[type] = [...set];
+        }
+        await storage.setJSON(getEnhancedOnlyStorageKey(), obj, 'settings');
+    }
+
     disable() {
         for (const unregister of this.unregisterHandlers) {
             unregister();
@@ -620,11 +691,11 @@ class AlchemyActionProtection {
 
         this.isInitialized = false;
         this.protectedMap.clear();
+        this.enhancedOnlyMap.clear();
 
         const warning = document.querySelector('.mwi-alchemy-protection-warning');
         if (warning) warning.remove();
-        const popup = document.getElementById('mwi-alchemy-protection-popup');
-        if (popup) popup.remove();
+        this._closePopup();
         const iconRow = document.querySelector('.mwi-alchemy-icon-row');
         if (iconRow) iconRow.remove();
         const goldSummary = document.querySelector('.mwi-alchemy-gold-summary');

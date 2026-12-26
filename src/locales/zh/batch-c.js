@@ -494,6 +494,7 @@ export default {
         popupTitle: '炼金动作保护',
         popupDescription: '选择要为每个炼金动作保护的物品分类。受保护物品需经 3 秒确认后，动作才会执行。',
         categoryItemCountLabel: (p) => `${p.name}（${p.count} 件物品）`,
+        enhancedOnlyLabel: '仅保护已强化物品（+1 及以上）',
     },
     xpTracker: {
         tillNextLevel: (p) => `距下一等级还需 ${p.time}`,

@@ -2376,6 +2376,7 @@ export default {
         popupDescription:
             'Select which item categories to protect from each alchemy action. Protected items require a 3-second confirmation before the action proceeds.',
         categoryItemCountLabel: (p) => `${p.name} (${p.count} items)`,
+        enhancedOnlyLabel: 'Only protect enhanced items (+1 and up)',
     },
     enhancementProtectionMarketplace: {
         buyCheapestButtonLabel: '🛒 Buy Cheapest: {{name}} ({{price}})',
