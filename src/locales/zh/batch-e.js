@@ -525,6 +525,8 @@ export default {
         totalMaterialCostLabel: '材料总成本',
         totalXpLabel: '总经验',
         coveredByOwnedTooltip: '无需购买：你已拥有的物品足以覆盖此项。',
+        stepDoneLabel: '已完成',
+        stepRemainingLabel: (p) => `还需 ${p.count}`,
     },
     performancePanel: {
         title: 'PFormance',

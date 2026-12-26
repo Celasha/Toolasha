@@ -74,6 +74,8 @@ function resolveRecipe(actionDetailMap, actionHrid, itemHrid) {
  * @param {boolean} params.forceRootCraft - Task mode; applies only to the root, never recursive deficits
  * @param {number} params.timeCostPerHour - Gold value per hour of player time (0 = disabled)
  * @param {boolean} params.skipProcessing - "No processing" setting
+ * @param {Map<string, number>} [params.craftQuantities] - Filled with how many of each item still
+ *   have to be crafted, after what is already owned
  * @returns {{itemHrid: string, itemName: string, required: number, missing: number, isTradeable: boolean}[]}
  */
 export function computeInventoryAwareMissingMaterials({
@@ -86,6 +88,7 @@ export function computeInventoryAwareMissingMaterials({
     forceRootCraft,
     timeCostPerHour,
     skipProcessing,
+    craftQuantities,
 }) {
     const gameData = dataManager.getInitClientData();
     const actionDetailMap = gameData?.actionDetailMap || {};
@@ -158,6 +161,8 @@ export function computeInventoryAwareMissingMaterials({
         }
 
         const actionsNeeded = isRoot ? forcedActions : Math.ceil(remaining / recipe.outputCount);
+
+        craftQuantities?.set(itemHrid, (craftQuantities.get(itemHrid) || 0) + actionsNeeded * recipe.outputCount);
 
         visited.add(itemHrid);
         for (const input of recipe.inputItems) {

@@ -257,3 +257,21 @@ describe('Crafting Plan — owned quantities and nothing-to-buy message', () => 
         expect(buyButton.textContent).toBe('Buy Missing Materials');
     });
 });
+
+describe('Crafting Plan — crafting step progress', () => {
+    test('shows what is left per step and updates when the inventory changes', () => {
+        setInventory({ [LEATHER]: 100, [BEAST_TUNIC]: 1 });
+        const panel = buildActionPanel();
+        craftingPlanDisplay.initialize();
+        const refresh = mockDataManager.on.mock.calls.filter(([event]) => event === 'items_updated').at(-1)[1];
+        capturedPanelCallback();
+
+        expect(panel.textContent).toContain('▶ 1. Umbral Leather44 left');
+
+        setInventory({ [LEATHER]: 144, [BEAST_TUNIC]: 1 });
+        refresh();
+
+        expect(panel.textContent).toContain('✓ 1. Umbral Leatherdone');
+        expect(panel.textContent).toContain('▶ 2. Umbral Tunic1 left');
+    });
+});

@@ -544,8 +544,9 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
         return compactActionPanelSection(section);
     }
 
-    const computeFulfillment = (numActions) =>
+    const computeFulfillment = (numActions, craftQuantities) =>
         computeInventoryAwareMissingMaterials({
+            craftQuantities,
             rootActionHrid: actionHrid,
             rootItemHrid: output.itemHrid,
             rootOutputCount: output.count || 1,
@@ -560,7 +561,7 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     // === Shopping List + Crafting Steps (shared renderer, also used by Combat Stats) ===
     const breakdown = renderCraftingPlanBreakdown(plan, {
         craftMetrics,
-        getInventoryStatus: buildInventoryStatusLookup(() => computeFulfillment(requestedActions)),
+        getInventoryProgress: () => buildInventoryProgress((craft) => computeFulfillment(requestedActions, craft)),
         onShoppingListRendered: (shoppingListContainer) => {
             const divider = document.createElement('div');
             divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
@@ -736,30 +737,35 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     );
     section.id = UI_ID;
     section.className = 'mwi-crafting-plan-section';
+    section.refreshInventoryProgress = breakdown.refreshInventory;
     compactActionPanelSection(section);
 
     return section;
 }
 
 /**
- * Build the shopping list's owned-quantity lookup: unenhanced inventory counts, plus what the
- * inventory-aware calculation says still has to be bought.
- * @param {() => Array<{itemHrid: string, missing: number}>} computeFulfillment
- * @returns {((itemHrid: string) => {have: number, missing: number})|undefined} Undefined when the
- *   calculation fails, so the list keeps its plain quantities.
+ * Read the player's progress through the plan: unenhanced inventory counts, what the
+ * inventory-aware calculation says still has to be bought, and what still has to be crafted.
+ * @param {(craftQuantities: Map<string, number>) => Array<{itemHrid: string, missing: number}>} computeFulfillment
+ * @returns {{getStatus: Function, getCraftRemaining: Function}|null} Null when the calculation
+ *   fails, so the lists keep their plain quantities.
  */
-function buildInventoryStatusLookup(computeFulfillment) {
+function buildInventoryProgress(computeFulfillment) {
     try {
-        const missing = new Map(computeFulfillment().map((material) => [material.itemHrid, material.missing]));
+        const craft = new Map();
+        const missing = new Map(computeFulfillment(craft).map((material) => [material.itemHrid, material.missing]));
         const owned = new Map();
         for (const item of dataManager.getInventory() || []) {
             if (item.itemLocationHrid !== '/item_locations/inventory' || item.enhancementLevel) continue;
             owned.set(item.itemHrid, (owned.get(item.itemHrid) || 0) + (item.count || 0));
         }
-        return (itemHrid) => ({ have: owned.get(itemHrid) || 0, missing: missing.get(itemHrid) || 0 });
+        return {
+            getStatus: (itemHrid) => ({ have: owned.get(itemHrid) || 0, missing: missing.get(itemHrid) || 0 }),
+            getCraftRemaining: (itemHrid) => craft.get(itemHrid) || 0,
+        };
     } catch (error) {
-        console.error('[CraftingPlan] Inventory status failed:', error);
-        return undefined;
+        console.error('[CraftingPlan] Inventory progress failed:', error);
+        return null;
     }
 }
 
@@ -995,6 +1001,13 @@ class CraftingPlanDisplay {
             this._processActionPanels()
         );
         this.unregisterHandlers.push(unregister);
+
+        // Redraw owned and remaining quantities in place as the inventory changes
+        const refreshProgress = () => {
+            document.querySelectorAll(`#${UI_ID}`).forEach((section) => section.refreshInventoryProgress?.());
+        };
+        dataManager.on('items_updated', refreshProgress);
+        this.unregisterHandlers.push(() => dataManager.off('items_updated', refreshProgress));
     }
 
     _processActionPanels() {

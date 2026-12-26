@@ -2718,6 +2718,8 @@ export default {
         totalMaterialCostLabel: 'Total material cost',
         totalXpLabel: 'Total XP',
         coveredByOwnedTooltip: 'None needed: the items you already own cover this.',
+        stepDoneLabel: 'done',
+        stepRemainingLabel: (p) => `${p.count} left`,
     },
     performancePanel: {
         title: 'PFormance',
