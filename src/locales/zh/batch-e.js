@@ -288,6 +288,8 @@ export default {
         totalLine: (p) => `总计：${p.value}`,
         bestCraftingPlanTitle: '最佳制作方案',
         buyMissingMaterialsButton: '购买缺少材料',
+        nothingToBuy: '无需购买，材料已齐全',
+        nothingTradeableToBuy: '无需购买，缺少的材料无法交易',
         savingsHeader: (p) => `与直接购买相比的节省（×${p.quantity}）`,
         savingsBuyLabel: '从市场购买',
         savingsCraftLabel: '自己制作',
@@ -522,6 +524,7 @@ export default {
         totalCraftTimeLabel: '总制作时间',
         totalMaterialCostLabel: '材料总成本',
         totalXpLabel: '总经验',
+        coveredByOwnedTooltip: '无需购买：你已拥有的物品足以覆盖此项。',
     },
     performancePanel: {
         title: 'PFormance',

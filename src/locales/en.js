@@ -2148,6 +2148,8 @@ export default {
         totalLine: (p) => `Total: ${p.value}`,
         bestCraftingPlanTitle: 'Best Crafting Plan',
         buyMissingMaterialsButton: 'Buy Missing Materials',
+        nothingToBuy: 'Nothing to buy, you have all the materials',
+        nothingTradeableToBuy: 'Nothing to buy, what is missing is not tradable',
         savingsHeader: (p) => `Savings vs buying (×${p.quantity})`,
         savingsBuyLabel: 'Buy it from the market',
         savingsCraftLabel: 'Craft it yourself',
@@ -2715,6 +2717,7 @@ export default {
         totalCraftTimeLabel: 'Total craft time',
         totalMaterialCostLabel: 'Total material cost',
         totalXpLabel: 'Total XP',
+        coveredByOwnedTooltip: 'None needed: the items you already own cover this.',
     },
     performancePanel: {
         title: 'PFormance',

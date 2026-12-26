@@ -235,3 +235,25 @@ describe('Crafting Plan — Buy Missing Materials end-to-end (TLA-042 CP-MM01/20
         expect(lastCall[1]).toMatchObject({ itemHrid: HIDE, required: 16, missing: 5 });
     });
 });
+
+describe('Crafting Plan — owned quantities and nothing-to-buy message', () => {
+    test('shows owned/needed in the shopping list', () => {
+        setInventory({ [HIDE]: 7 });
+        const panel = buildActionPanel();
+        craftingPlanDisplay.initialize();
+        capturedPanelCallback();
+
+        expect(panel.textContent).toMatch(/Umbral Hide 7\/288/);
+    });
+
+    test('says there is nothing to buy instead of doing nothing, then restores the label', async () => {
+        setInventory({ [LEATHER]: 144, [BEAST_TUNIC]: 1 });
+        const buyButton = renderAndClickBuyButton();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(buyButton.textContent).toBe('Nothing to buy, you have all the materials');
+        expect(marketplaceSession.getActive()).toBeNull();
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(buyButton.textContent).toBe('Buy Missing Materials');
+    });
+});
