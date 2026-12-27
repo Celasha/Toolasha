@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('../../api/marketplace.js', () => ({
     default: {
@@ -24,6 +24,7 @@ vi.mock('../market/expected-value-calculator.js', () => ({
         isInitialized: false,
         getCachedValue: vi.fn(() => null),
         calculateSingleContainer: vi.fn(() => null),
+        getContainerTax: vi.fn(() => 0),
         calculateExpectedValue: vi.fn(() => null),
         resolveSellSideValue: vi.fn(() => null),
     },
@@ -622,6 +623,39 @@ describe('calculatePlayerStats - daily market tax', () => {
 
         expect(stats.dailyMarketTax.ask).toBe(0);
         expect(stats.dailyProfit.ask).toBeCloseTo(stats.dailyIncome.ask, 5);
+    });
+});
+
+describe('calculatePlayerStats - market tax on chests', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        getPricingMode.mockImplementation(() => 'ask');
+        dataManager.getItemDetails.mockReset().mockReturnValue({ name: 'Chest', isOpenable: true });
+        // A chest worth 960 after tax, with 40 of tax taken off inside it
+        expectedValueCalculator.getCachedValue.mockReturnValue(960);
+        expectedValueCalculator.getContainerTax.mockReturnValue(40);
+        expectedValueCalculator.resolveSellSideValue.mockReturnValue({
+            value: 960,
+            source: 'expectedValue',
+            needsTax: false,
+        });
+    });
+
+    afterEach(() => {
+        expectedValueCalculator.getCachedValue.mockReturnValue(null);
+        expectedValueCalculator.getContainerTax.mockReturnValue(0);
+    });
+
+    test('counts a chest before tax and shows its tax, leaving profit where it was', () => {
+        const player = { name: 'A', loot: { a: { itemHrid: '/items/small_crate', count: 3 } }, consumables: [] };
+
+        const stats = calculatePlayerStats(player, 86400);
+
+        expect(stats.income.ask).toBeCloseTo(3000);
+        expect(stats.dailyMarketTax.ask).toBeCloseTo(120);
+        expect(stats.dailyProfit.ask).toBeCloseTo(2880);
+        expect(stats.lootList[0].valueEach.ask).toBeCloseTo(1000);
+        expect(stats.lootList[0].totalValue).toBeCloseTo(3000);
     });
 });
 

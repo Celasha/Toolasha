@@ -696,6 +696,50 @@ describe('getDropBreakdown (regression - tax application unchanged by the resolv
     });
 });
 
+describe('getContainerTax', () => {
+    beforeEach(() => {
+        mockGetItemPrice.mockReset();
+        expectedValueCalculator.containerCache.clear();
+        mockGetItemDetails.mockImplementation((hrid) => ({ name: hrid, isOpenable: false }));
+        mockGetItemPrice.mockImplementation((hrid) => (hrid === '/items/cheese' ? 100 : null));
+    });
+
+    test('is the tax on the drops that are sold, and none on Coin', () => {
+        mockGetInitClientData.mockReturnValue({
+            openableLootDropMap: {
+                '/items/test_chest': [
+                    { itemHrid: '/items/coin', dropRate: 1, minCount: 100, maxCount: 100 },
+                    { itemHrid: '/items/cheese', dropRate: 0.5, minCount: 10, maxCount: 10 },
+                ],
+            },
+        });
+
+        const tax = expectedValueCalculator.getContainerTax('/items/test_chest');
+        const ev = expectedValueCalculator.calculateSingleContainer('/items/test_chest');
+
+        expect(tax).toBeCloseTo(0.5 * 10 * 100 * 0.04);
+        // Expected value plus the tax in it is the value before tax
+        expect(ev + tax).toBeCloseTo(100 + 0.5 * 10 * 100);
+    });
+
+    test('includes the tax inside a container it holds', () => {
+        mockGetInitClientData.mockReturnValue({
+            openableLootDropMap: {
+                '/items/inner_chest': [{ itemHrid: '/items/cheese', dropRate: 1, minCount: 1, maxCount: 1 }],
+                '/items/outer_chest': [{ itemHrid: '/items/inner_chest', dropRate: 0.5, minCount: 2, maxCount: 2 }],
+            },
+        });
+        expectedValueCalculator.calculateSingleContainer('/items/inner_chest');
+
+        expect(expectedValueCalculator.getContainerTax('/items/outer_chest')).toBeCloseTo(0.5 * 2 * 100 * 0.04);
+    });
+
+    test('is 0 for something that is not a container', () => {
+        mockGetInitClientData.mockReturnValue({ openableLootDropMap: {} });
+        expect(expectedValueCalculator.getContainerTax('/items/cheese')).toBe(0);
+    });
+});
+
 describe('getDropPriceInfo', () => {
     beforeEach(() => {
         mockGetItemPrice.mockReset();
