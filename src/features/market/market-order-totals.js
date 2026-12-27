@@ -144,12 +144,18 @@ class MarketOrderTotals {
             return;
         }
 
-        // Create display container
+        // Create display container. It wraps inside its header column, but takes one row of height whatever
+        // it holds: a second row is drawn below it without growing the header. A header that got a line
+        // taller each time the unclaimed number widened moved the whole page under it.
         this.displayElement = document.createElement('div');
         this.displayElement.classList.add('mwi-market-order-totals');
         this.displayElement.style.cssText = `
             display: flex;
             flex-wrap: wrap;
+            align-content: flex-start;
+            box-sizing: content-box;
+            height: 20px;
+            overflow: visible;
             gap: 2px 8px;
             font-size: 0.85em;
             color: #aaa;
