@@ -24,7 +24,10 @@ vi.mock('../../core/data-manager.js', () => ({ default: { getCurrentCharacterId:
 vi.mock('../../core/storage.js', () => ({ default: { get: vi.fn(), set: vi.fn() } }));
 vi.mock('../../core/websocket.js', () => ({ default: { on: vi.fn(), off: vi.fn() } }));
 vi.mock('./score-calculator.js', () => ({ calculateCombatScore: vi.fn() }));
-vi.mock('../../utils/formatters.js', () => ({ numberFormatter: (v) => String(v) }));
+vi.mock('../../utils/formatters.js', () => ({
+    numberFormatter: (v) => String(v),
+    localizeDecimal: (text) => String(text),
+}));
 vi.mock('../combat/combat-sim-export.js', () => ({ constructExportObject: vi.fn() }));
 vi.mock('../combat/milkonomy-export.js', () => ({ constructMilkonomyExport: vi.fn() }));
 vi.mock('./character-card-button.js', () => ({

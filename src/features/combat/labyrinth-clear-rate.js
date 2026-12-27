@@ -15,6 +15,7 @@ import loadoutState from '../../core/loadout-state.js';
 import storage from '../../core/storage.js';
 import { addStyles, removeStyles } from '../../utils/dom.js';
 import { getMonsterName, translateGameName } from '../../utils/game-i18n.js';
+import { formatFixed } from '../../utils/formatters.js';
 
 const ROOM_DURATION = 120;
 const BASE_SKILLING_TIME = 10;
@@ -2100,7 +2101,7 @@ class LabyrinthClearRate {
             host.appendChild(node);
         }
 
-        const chancePct = (estimate.clearChance * 100).toFixed(1);
+        const chancePct = formatFixed(estimate.clearChance * 100, 1);
         if (estimate.isEnhancing) {
             node.textContent = t('labyrinthClearRate.liveClearEnhancing', {
                 pct: chancePct,
@@ -2118,8 +2119,8 @@ class LabyrinthClearRate {
         const tooltipLines = [
             t('labyrinthClearRate.liveClearChanceLine', { pct: chancePct }),
             t('labyrinthClearRate.successDoubleLine', {
-                success: (estimate.successChance * 100).toFixed(1),
-                double: (estimate.doubleChance * 100).toFixed(1),
+                success: formatFixed(estimate.successChance * 100, 1),
+                double: formatFixed(estimate.doubleChance * 100, 1),
             }),
             t('labyrinthClearRate.liveActionsLine', {
                 current: estimate.actionCounter,
@@ -2482,7 +2483,7 @@ class LabyrinthClearRate {
 
     formatTooltip(result, roomLevel) {
         if (result?.error) return result.error;
-        const pct = (v) => (v * 100).toFixed(1);
+        const pct = (v) => formatFixed(v * 100, 1);
 
         if (result.type === 'skilling') {
             return [
@@ -2492,7 +2493,7 @@ class LabyrinthClearRate {
                 }),
                 t('labyrinthClearRate.tooltipActionsLine', {
                     attempts: result.attempts,
-                    seconds: result.actionSeconds.toFixed(2),
+                    seconds: formatFixed(result.actionSeconds, 2),
                 }),
                 t('labyrinthClearRate.tooltipWorkPowerProgress', {
                     workPower: Math.floor(result.workPower),
@@ -2519,7 +2520,7 @@ class LabyrinthClearRate {
                 }),
                 t('labyrinthClearRate.tooltipActionsLine', {
                     attempts: result.attempts,
-                    seconds: result.actionSeconds.toFixed(2),
+                    seconds: formatFixed(result.actionSeconds, 2),
                 }),
                 t('labyrinthClearRate.tooltipEnhancingTarget', {
                     targetLevel: result.targetLevel,

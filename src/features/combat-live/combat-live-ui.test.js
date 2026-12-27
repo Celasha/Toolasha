@@ -11,6 +11,8 @@ vi.mock('../../core/i18n.js', () => ({
 vi.mock('../../utils/formatters.js', () => ({
     formatLargeNumber: (value, decimals) => (decimals ? Number(value).toFixed(decimals) : String(value)),
     timeReadable: (seconds) => `${seconds}s`,
+    formatFixed: (value, digits) => value.toFixed(digits),
+    localizeDecimal: (text) => String(text),
 }));
 vi.mock('../../utils/game-i18n.js', () => ({
     getMonsterName: (hrid, fallback) => fallback,

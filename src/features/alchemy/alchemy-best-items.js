@@ -10,7 +10,7 @@ import { t } from '../../core/i18n.js';
 import domObserver from '../../core/dom-observer.js';
 import alchemyProfitCalculator from '../market/alchemy-profit-calculator.js';
 import { calculateExperienceMultiplier } from '../../utils/experience-parser.js';
-import { formatKMB, formatWithSeparator, formatPercentage } from '../../utils/formatters.js';
+import { formatKMB, formatWithSeparator, formatPercentage, formatFixed } from '../../utils/formatters.js';
 import { getItemPrice } from '../../utils/market-data.js';
 import { getItemName, getActionName } from '../../utils/game-i18n.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
@@ -913,7 +913,7 @@ export class AlchemyBestItems {
                 const dropsDisplay =
                     drop.dropsPerHour >= 10000
                         ? formatKMB(Math.round(drop.dropsPerHour))
-                        : drop.dropsPerHour.toFixed(2);
+                        : formatFixed(drop.dropsPerHour, 2);
 
                 const text = t('alchemyProfitDisplay.normalDropLine', {
                     itemName: LINK_MARKER,

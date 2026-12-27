@@ -15,7 +15,7 @@ import dataManager from '../../core/data-manager.js';
 import config from '../../core/config.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
-import { formatPercentage, formatLargeNumber } from '../../utils/formatters.js';
+import { formatPercentage, formatLargeNumber, formatFixed } from '../../utils/formatters.js';
 import { getItemName } from '../../utils/game-i18n.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { registerFloatingPanel, unregisterFloatingPanel, bringPanelToFront } from '../../utils/panel-z-index.js';
@@ -890,8 +890,8 @@ class EnhancementUI {
             // Format with appropriate precision (more decimals for small values)
             const formatFactor = (val) => {
                 if (val === null) return null;
-                if (val < 0.01) return val.toFixed(3);
-                return val.toFixed(2);
+                if (val < 0.01) return formatFixed(val, 3);
+                return formatFixed(val, 2);
             };
 
             const attFactor = formatFactor(rawAttFactor);
@@ -947,12 +947,12 @@ class EnhancementUI {
             const luckSign = overallLuck.luckPercent >= 0 ? '+' : '';
             const luckTooltip = t('enhancementUi.luckTooltip', {
                 actualSuccesses: overallLuck.actualSuccesses,
-                expectedSuccesses: overallLuck.expectedSuccesses.toFixed(2),
+                expectedSuccesses: formatFixed(overallLuck.expectedSuccesses, 2),
             });
             html += `
             <div style="margin-top: 8px; display: flex; justify-content: space-between; font-size: 13px;">
                 <span>${t('enhancementUi.enhancingLuckLabel')}</span>
-                <strong style="color: ${luckColor};" title="${luckTooltip}">${luckSign}${overallLuck.luckPercent.toFixed(1)}%</strong>
+                <strong style="color: ${luckColor};" title="${luckTooltip}">${luckSign}${formatFixed(overallLuck.luckPercent, 1)}%</strong>
             </div>
             `;
         }

@@ -38,6 +38,8 @@ vi.mock('../../utils/profit-constants.js', () => ({ MIN_ACTION_TIME_SECONDS: 0.4
 vi.mock('../../utils/formatters.js', () => ({
     timeReadable: vi.fn((value) => String(value)),
     formatLargeNumber: vi.fn((value) => String(value)),
+    formatFixed: (value, digits) => value.toFixed(digits),
+    localizeDecimal: (text) => String(text),
 }));
 vi.mock('../../api/marketplace.js', () => ({ default: { getPrice: vi.fn() } }));
 vi.mock('../../utils/market-data.js', () => ({

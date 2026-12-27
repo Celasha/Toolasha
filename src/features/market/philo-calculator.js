@@ -12,7 +12,7 @@ import storage from '../../core/storage.js';
 import marketAPI from '../../api/marketplace.js';
 import { getCustomPrice, getCustomPriceOverrides, setCustomPriceOverride } from '../settings/custom-price-overrides.js';
 import { getItemPriceOutlierInfo } from '../../utils/market-data.js';
-import { formatLargeNumber, formatPercentage, timeReadable } from '../../utils/formatters.js';
+import { formatLargeNumber, formatPercentage, timeReadable, formatFixed } from '../../utils/formatters.js';
 import { getEnhancementMultiplier } from '../../utils/enhancement-multipliers.js';
 import { getItemName as getLocalizedItemName } from '../../utils/game-i18n.js';
 
@@ -1053,7 +1053,7 @@ class PhiloCalculator {
                         td.textContent = formatLargeNumber(Math.round(value));
                         break;
                     case 'itemsPerAction':
-                        td.textContent = value.toFixed(2);
+                        td.textContent = formatFixed(value, 2);
                         break;
                     default:
                         td.textContent = formatLargeNumber(Math.round(value));

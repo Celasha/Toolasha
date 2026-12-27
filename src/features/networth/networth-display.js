@@ -9,7 +9,7 @@ import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
-import { networthFormatter, formatKMB } from '../../utils/formatters.js';
+import { networthFormatter, formatKMB, formatFixed } from '../../utils/formatters.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 import networthHistoryChart from './networth-history-chart.js';
 import expectedValueCalculator from '../market/expected-value-calculator.js';
@@ -912,7 +912,7 @@ class NetworthInventoryDisplay {
         if (pricedDrops.length > 0) {
             html += '<div style="margin-top: 3px;">';
             for (const drop of pricedDrops) {
-                const pct = (drop.dropRate * 100).toFixed(1);
+                const pct = formatFixed(drop.dropRate * 100, 1);
                 html += `<div>\u2022 ${getItemName(drop.itemHrid, drop.itemName)} (${pct}%): ${networthFormatter(Math.round(drop.expectedValue))}${buildOutlierPriceWarningIcon(drop.isOutlier)}</div>`;
             }
             html += '</div>';

@@ -9,7 +9,7 @@ import dataManager from '../../core/data-manager.js';
 import storage from '../../core/storage.js';
 import webSocketHook from '../../core/websocket.js';
 import { calculateCombatScore } from './score-calculator.js';
-import { numberFormatter, formatRelativeTime } from '../../utils/formatters.js';
+import { numberFormatter, formatRelativeTime, localizeDecimal } from '../../utils/formatters.js';
 import {
     constructMetzCharacterExport,
     constructMetzTeamExport,
@@ -311,7 +311,7 @@ class CombatScore {
             ? ` <span title="${item.reason.replace(/"/g, '&quot;')}" style="cursor: help; opacity: 0.7;">ⓘ</span>`
             : '';
         if (item.value === null) return `${t('combatSimUi.notAvailableLabel')}${reasonInfo}`;
-        return `${item.value}${item.complete === false ? '+' : ''}${buildOutlierPriceWarningIcon(item.isOutlier)}${reasonInfo}`;
+        return `${item.value === null ? null : localizeDecimal(item.value)}${item.complete === false ? '+' : ''}${buildOutlierPriceWarningIcon(item.isOutlier)}${reasonInfo}`;
     }
 
     /**

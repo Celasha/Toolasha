@@ -24,7 +24,7 @@ import {
     runSkillingUpgradeAnalysis,
 } from './upgrade-advisor.js';
 import { registerFloatingPanel, unregisterFloatingPanel, bringPanelToFront } from '../../utils/panel-z-index.js';
-import { formatWithSeparator } from '../../utils/formatters.js';
+import { formatWithSeparator, formatFixed, localizeDecimal } from '../../utils/formatters.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 import { getMonsterName } from '../../utils/game-i18n.js';
 import { SimEditor } from './sim-editor.js';
@@ -48,7 +48,7 @@ const ACCENT_BTN_BORDER = 'rgba(74, 158, 255, 0.4)';
  * @returns {string}
  */
 function formatElapsed(seconds) {
-    if (seconds < 60) return `${seconds.toFixed(1)}s`;
+    if (seconds < 60) return `${formatFixed(seconds, 1)}s`;
     const m = Math.floor(seconds / 60);
     const s = (seconds % 60).toFixed(0);
     return `${m}m ${s}s`;
@@ -955,10 +955,10 @@ class LabSimUI {
                     ${t('labSim.resultMonsterLevel', { monster: monsterName, level: roomLevel })}
                 </div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px 20px; font-size:12px;">
-                    <div><span style="color:#888;">${t('labSim.winRateLabel')}</span> <span style="color:${parseFloat(winRate) >= 95 ? '#4caf50' : parseFloat(winRate) >= 50 ? '#ff9800' : '#f44336'}; font-weight:600;">${winRate}%</span></div>
+                    <div><span style="color:#888;">${t('labSim.winRateLabel')}</span> <span style="color:${parseFloat(winRate) >= 95 ? '#4caf50' : parseFloat(winRate) >= 50 ? '#ff9800' : '#f44336'}; font-weight:600;">${localizeDecimal(winRate)}%</span></div>
                     <div><span style="color:#888;">${t('labSim.encountersLabel')}</span> ${formatWithSeparator(attempts)}</div>
                     <div><span style="color:#888;">${t('labSim.deathsLabel')}</span> <span style="color:${deaths > 0 ? '#f44336' : '#4caf50'};">${formatWithSeparator(deaths)}</span></div>
-                    <div><span style="color:#888;">${t('labSim.simTimeLabel')}</span> ${simHours.toFixed(1)}h</div>
+                    <div><span style="color:#888;">${t('labSim.simTimeLabel')}</span> ${formatFixed(simHours, 1)}h</div>
                 </div>
                 <div style="color:#555; font-size:10px; margin-top:6px;">${t('labSim.completedIn', { time: totalElapsed })}${simEngineNote(simResult)}</div>
             </div>
@@ -986,7 +986,7 @@ class LabSimUI {
                     ${t('labSim.levelValue', { level: maxResult.maxLevel })}
                 </div>
                 <div style="font-size:12px; color:#888;">
-                    ${t('labSim.winRateLabel')} <span style="color:#e0e0e0; font-weight:600;">${(maxResult.winRate * 100).toFixed(1)}%</span>
+                    ${t('labSim.winRateLabel')} <span style="color:#e0e0e0; font-weight:600;">${formatFixed(maxResult.winRate * 100, 1)}%</span>
                     ${t('labSim.atLevelSuffix', { level: maxResult.maxLevel })}
                 </div>
                 <div style="font-size:12px; color:#888; margin-top:4px;">
@@ -999,7 +999,7 @@ class LabSimUI {
         this._setStatus(
             t('labSim.statusMaxBeatableLevel', {
                 level: maxResult.maxLevel,
-                winRate: (maxResult.winRate * 100).toFixed(1),
+                winRate: formatFixed(maxResult.winRate * 100, 1),
             })
         );
     }
@@ -1120,7 +1120,7 @@ class LabSimUI {
             if (r.metricType === 'clearRate') {
                 rateVal = (r.clearRate || 0) * 100;
                 deltaVal = (r.clearRateDelta || 0) * 100;
-                rateStr = rateVal.toFixed(1) + '%';
+                rateStr = formatFixed(rateVal, 1) + '%';
             } else if (r.metricType === 'experience') {
                 rateVal = 0;
                 deltaVal = r.xpDeltaPct || 0;
@@ -1128,11 +1128,11 @@ class LabSimUI {
             } else {
                 rateVal = (r.winRate || 0) * 100;
                 deltaVal = (r.winRateDelta || 0) * 100;
-                rateStr = rateVal.toFixed(2) + '%';
+                rateStr = formatFixed(rateVal, 2) + '%';
             }
 
             const deltaColor = deltaVal > 0 ? '#4caf50' : deltaVal < 0 ? '#f44336' : '#888';
-            const deltaStr = (deltaVal >= 0 ? '+' : '') + deltaVal.toFixed(2) + '%';
+            const deltaStr = (deltaVal >= 0 ? '+' : '') + formatFixed(deltaVal, 2) + '%';
 
             const tokenCost = r.tokenCost || 0;
             const tokensPerPct = deltaVal > 0 ? Math.round(tokenCost / deltaVal) : Infinity;
@@ -1164,9 +1164,9 @@ class LabSimUI {
                 costStr: cost ? formatWithSeparator(cost) : '\u2014',
                 isOutlier: r.candidate?.isOutlier || false,
                 winRate,
-                winRateStr: winRate.toFixed(2) + '%',
+                winRateStr: formatFixed(winRate, 2) + '%',
                 deltaVal: delta,
-                deltaStr: (delta >= 0 ? '+' : '') + delta.toFixed(2) + '%',
+                deltaStr: (delta >= 0 ? '+' : '') + formatFixed(delta, 2) + '%',
                 deltaColor,
                 goldPerPct,
                 goldPerPctStr: delta > 0 && cost ? formatWithSeparator(goldPerPct) : '\u2014',
@@ -1478,7 +1478,7 @@ class LabSimUI {
         let html = `<div style="color:${ACCENT}; font-weight:700; font-size:13px; margin-bottom:6px;">
             ${t('labSim.skillingRoomLevelTitle', { level: roomLevel })}
             <span style="color:#888; font-weight:400; font-size:11px; margin-left:8px;">
-                ${t('labSim.avgClearLabel')} <span style="color:${avgClearRate >= 0.95 ? '#4caf50' : avgClearRate >= 0.5 ? '#ff9800' : '#f44336'}; font-weight:600;">${(avgClearRate * 100).toFixed(1)}%</span>
+                ${t('labSim.avgClearLabel')} <span style="color:${avgClearRate >= 0.95 ? '#4caf50' : avgClearRate >= 0.5 ? '#ff9800' : '#f44336'}; font-weight:600;">${formatFixed(avgClearRate * 100, 1)}%</span>
             </span>
         </div>`;
 
@@ -1494,8 +1494,8 @@ class LabSimUI {
 
         for (const r of results) {
             const clearColor = r.clearChance >= 0.95 ? '#4caf50' : r.clearChance >= 0.5 ? '#ff9800' : '#f44336';
-            const successPct = ((r.successChance || 0) * 100).toFixed(1);
-            const clearPct = ((r.clearChance || 0) * 100).toFixed(1);
+            const successPct = formatFixed((r.successChance || 0) * 100, 1);
+            const clearPct = formatFixed((r.clearChance || 0) * 100, 1);
 
             html += `<tr style="border-bottom:1px solid #1a1a1a;">
                 <td style="padding:3px 4px; color:#e0e0e0;">${r.skillName}</td>
@@ -1610,9 +1610,9 @@ class LabSimUI {
                 desc: r.candidate?.description || '',
                 tokenCost,
                 clearRate,
-                clearRateStr: clearRate.toFixed(1) + '%',
+                clearRateStr: formatFixed(clearRate, 1) + '%',
                 deltaVal,
-                deltaStr: (deltaVal >= 0 ? '+' : '') + deltaVal.toFixed(2) + '%',
+                deltaStr: (deltaVal >= 0 ? '+' : '') + formatFixed(deltaVal, 2) + '%',
                 deltaColor,
                 tokensPerPct,
                 tokensPerPctStr: deltaVal > 0 ? formatWithSeparator(tokensPerPct) : '\u2014',
@@ -1632,9 +1632,9 @@ class LabSimUI {
                 costStr: cost ? formatWithSeparator(cost) : '\u2014',
                 isOutlier: r.candidate?.isOutlier || false,
                 clearRate,
-                clearRateStr: clearRate.toFixed(1) + '%',
+                clearRateStr: formatFixed(clearRate, 1) + '%',
                 deltaVal,
-                deltaStr: (deltaVal >= 0 ? '+' : '') + deltaVal.toFixed(2) + '%',
+                deltaStr: (deltaVal >= 0 ? '+' : '') + formatFixed(deltaVal, 2) + '%',
                 deltaColor,
                 goldPerPct,
                 goldPerPctStr: deltaVal > 0 && cost ? formatWithSeparator(goldPerPct) : '\u2014',
@@ -1720,7 +1720,7 @@ class LabSimUI {
             sortRows(tokenRows, sortState.token.key, sortState.token.dir);
             sortRows(goldRows, sortState.gold.key, sortState.gold.dir);
             let html = `<div style="color:#888; font-size:11px; margin-bottom:8px;">
-                ${t('labSim.baselineAvgClear')} <span style="color:#e0e0e0; font-weight:600;">${((baseline?.clearRate || 0) * 100).toFixed(1)}%</span>
+                ${t('labSim.baselineAvgClear')} <span style="color:#e0e0e0; font-weight:600;">${formatFixed((baseline?.clearRate || 0) * 100, 1)}%</span>
             </div>`;
             if (tokenRows.length > 0) html += renderTokenTable();
             if (goldRows.length > 0) html += renderGoldTable();

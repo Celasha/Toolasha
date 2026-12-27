@@ -19,7 +19,7 @@ import actionPanelSort from './action-panel-sort.js';
 import actionFilter from './action-filter.js';
 import { calculateGatheringProfit } from './gathering-profit.js';
 import { calculateProductionProfit } from './production-profit.js';
-import { formatKMB } from '../../utils/formatters.js';
+import { formatKMB, formatFixed } from '../../utils/formatters.js';
 import { calculateExpPerHour } from '../../utils/experience-calculator.js';
 import { getDrinkConcentration, parseArtisanBonus } from '../../utils/tea-parser.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
@@ -834,8 +834,8 @@ class MaxProduceable {
                         bestProfitName,
                         bestProfit: formatKMB(bestProfit),
                         bestProfitExp: formatKMB(bestProfitExp || 0),
-                        ratio: ratio.toFixed(2),
-                        ratioPlus1: (1 + ratio).toFixed(2),
+                        ratio: formatFixed(ratio, 2),
+                        ratioPlus1: formatFixed(1 + ratio, 2),
                         effXp: formatKMB(effXp),
                     });
                 } else {

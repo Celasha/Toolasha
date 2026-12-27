@@ -5,6 +5,7 @@
 
 import { t } from '../../core/i18n.js';
 import { calculateTimeToLevel, calculateLevelsAfterDays, getLevelFromExp } from './skill-calculator-logic.js';
+import { formatFixed } from '../../utils/formatters.js';
 
 const SKILL_NAME_KEYS = {
     stamina: 'simEditor.skillStamina',
@@ -242,7 +243,7 @@ function updateCalculatorResults(
             }
 
             html += `<div style="margin-top: 4px; font-weight: bold;">${t('skillCalculatorUi.combatLevelLine', {
-                level: projected.combatLevel.toFixed(1),
+                level: formatFixed(projected.combatLevel, 1),
             })}</div>`;
             resultsContent.innerHTML = html;
         } else {

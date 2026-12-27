@@ -10,7 +10,7 @@ import config from '../../../core/config.js';
 import { t } from '../../../core/i18n.js';
 import dataManager from '../../../core/data-manager.js';
 import domObserver from '../../../core/dom-observer.js';
-import { formatLargeNumber } from '../../../utils/formatters.js';
+import { formatLargeNumber, formatFixed } from '../../../utils/formatters.js';
 import { getItemName } from '../../../utils/game-i18n.js';
 import openableAnalyticsDataCollector from './openable-analytics-data-collector.js';
 import openableAnalyticsModalInjector, { formatLuckPercent, luckColor } from './openable-analytics-modal-injector.js';
@@ -433,7 +433,7 @@ class OpenableAnalyticsUI {
             sigma.style.cssText = 'font-size:11px; opacity:0.8; margin-top:4px; text-align:right;';
             sigma.title = t('openableAnalytics.characterSigmaTooltip');
             sigma.textContent = t('openableAnalytics.characterSigmaLine', {
-                sigma: `${sigmaSign}${character.sigma.toFixed(2)}`,
+                sigma: `${sigmaSign}${formatFixed(character.sigma, 2)}`,
                 range: formatLargeNumber(character.stdDev),
             });
             wrapper.appendChild(sigma);

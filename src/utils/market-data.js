@@ -7,6 +7,7 @@ import marketAPI from '../api/marketplace.js';
 import marketValuesAPI from '../api/market-values.js';
 import config from '../core/config.js';
 import { getCustomPrice, getCustomPriceOverrides } from './custom-price-overrides.js';
+import { formatFixed } from './formatters.js';
 
 export * from './custom-price-overrides.js';
 
@@ -181,13 +182,13 @@ export function formatPrice(amount, options = {}) {
     const sign = amount < 0 ? '-' : '';
 
     if (absAmount >= 1_000_000_000) {
-        return `${sign}${(absAmount / 1_000_000_000).toFixed(decimals)}B`;
+        return `${sign}${formatFixed(absAmount / 1_000_000_000, decimals)}B`;
     } else if (absAmount >= 1_000_000) {
-        return `${sign}${(absAmount / 1_000_000).toFixed(decimals)}M`;
+        return `${sign}${formatFixed(absAmount / 1_000_000, decimals)}M`;
     } else if (absAmount >= 1_000) {
-        return `${sign}${(absAmount / 1_000).toFixed(decimals)}K`;
+        return `${sign}${formatFixed(absAmount / 1_000, decimals)}K`;
     } else {
-        return `${sign}${absAmount.toFixed(decimals)}`;
+        return `${sign}${formatFixed(absAmount, decimals)}`;
     }
 }
 

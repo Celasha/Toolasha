@@ -22,7 +22,7 @@ import profitCalculator from '../market/profit-calculator.js';
 import alchemyProfitCalculator from '../market/alchemy-profit-calculator.js';
 import { calculateActionStats } from '../../utils/action-calculator.js';
 import { resolveActionContext, resolveCurrentActionContext } from '../../utils/action-context.js';
-import { timeReadable, formatWithSeparator, formatDateTime } from '../../utils/formatters.js';
+import { timeReadable, formatWithSeparator, formatDateTime, formatFixed } from '../../utils/formatters.js';
 import { calculateEfficiencyMultiplier } from '../../utils/efficiency.js';
 import { createCleanupRegistry } from '../../utils/cleanup-registry.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
@@ -1538,7 +1538,7 @@ export class ActionTimeDisplay {
 
         // Time per action
         if (config.getSetting('actionBar_showActionDuration')) {
-            statsToAppend.push(t('actionTimeDisplay.secondsPerAction', { time: actionTime.toFixed(2) }));
+            statsToAppend.push(t('actionTimeDisplay.secondsPerAction', { time: formatFixed(actionTime, 2) }));
         }
 
         // Actions/hr and items/hr
@@ -1795,9 +1795,9 @@ export class ActionTimeDisplay {
         const statsToAppend = [];
 
         if (config.getSetting('actionBar_showActionDuration')) {
-            statsToAppend.push(t('actionTimeDisplay.secondsPerAction', { time: perActionTime.toFixed(2) }));
+            statsToAppend.push(t('actionTimeDisplay.secondsPerAction', { time: formatFixed(perActionTime, 2) }));
         }
-        statsToAppend.push(t('actionTimeDisplay.successRate', { rate: actualSuccessRate.toFixed(1) }));
+        statsToAppend.push(t('actionTimeDisplay.successRate', { rate: formatFixed(actualSuccessRate, 1) }));
         statsToAppend.push(t('actionTimeDisplay.toTarget', { count: formatWithSeparator(effectiveAttempts) }));
 
         if (protectFrom > 0 && effectiveProtections > 0) {
@@ -2224,9 +2224,9 @@ export class ActionTimeDisplay {
         if (num < 10000) {
             return num.toLocaleString(); // Under 10K: show full number with commas
         } else if (num < 1000000) {
-            return (num / 1000).toFixed(1) + 'K'; // 10K-999K: show with K
+            return formatFixed(num / 1000, 1) + 'K'; // 10K-999K: show with K
         } else {
-            return (num / 1000000).toFixed(2) + 'M'; // 1M+: show with M
+            return formatFixed(num / 1000000, 2) + 'M'; // 1M+: show with M
         }
     }
 

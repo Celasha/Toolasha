@@ -93,12 +93,30 @@ export function parseItemCount(text, defaultValue = 1) {
 }
 
 const separatorCache = new Map();
+let localeOverride;
+
+/**
+ * Pin the number locale, for tests. Omit to go back to the browser's default.
+ * @param {string} [locale]
+ */
+export function setNumberLocale(locale) {
+    localeOverride = locale;
+}
+
+/**
+ * The locale numbers are shown and read in: the browser's default, as in the game. This is not the
+ * language of Toolasha's words, which follows the game's language setting.
+ * @returns {string|undefined}
+ */
+export function getNumberLocale() {
+    return localeOverride;
+}
 
 /**
  * @param {string} [locale] - Omit for the browser's default, which is what the game formats with
  * @returns {{group: string, decimal: string}}
  */
-function getSeparators(locale) {
+export function getSeparators(locale = localeOverride) {
     let separators = separatorCache.get(locale);
     if (!separators) {
         const parts = new Intl.NumberFormat(locale).formatToParts(12345.6);

@@ -21,6 +21,7 @@ import { getCheapestProtectionPrice, getProductionCost } from '../enhancement/to
 import { calculateAbilityLevelUpCost } from '../../utils/ability-cost-calculator.js';
 import { buildOverridesForSkill } from './skilling-sim-helpers.js';
 import { getItemName, getAbilityName, getHouseRoomName } from '../../utils/game-i18n.js';
+import { formatFixed } from '../../utils/formatters.js';
 
 /** Enhancement breakpoints by slot type */
 const BREAKPOINTS_DEFAULT = [7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
@@ -1617,7 +1618,7 @@ export async function runLabyrinthUpgradeAnalysis(params, onProgress, options = 
     onProgress?.({
         current,
         total,
-        description: t('combatSimUi.statusBaselineWinRate', { winRate: (baselineWinRate * 100).toFixed(1) }),
+        description: t('combatSimUi.statusBaselineWinRate', { winRate: formatFixed(baselineWinRate * 100, 1) }),
     });
 
     const results = [];
@@ -2000,7 +2001,7 @@ export function runSkillingUpgradeAnalysis(params, onProgress, options = {}) {
     onProgress?.({
         current,
         total,
-        description: t('combatSimUi.statusBaselineClearRate', { clearRate: (baselineClearRate * 100).toFixed(1) }),
+        description: t('combatSimUi.statusBaselineClearRate', { clearRate: formatFixed(baselineClearRate * 100, 1) }),
     });
 
     const results = [];

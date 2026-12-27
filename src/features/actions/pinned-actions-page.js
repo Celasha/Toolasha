@@ -14,7 +14,7 @@ import { calculateGatheringProfit } from './gathering-profit.js';
 import { calculateProductionProfit } from './production-profit.js';
 import { calculateExpPerHour } from '../../utils/experience-calculator.js';
 import { calculateExperienceMultiplier } from '../../utils/experience-parser.js';
-import { numberFormatter } from '../../utils/formatters.js';
+import { numberFormatter, formatFixed } from '../../utils/formatters.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { calculateMaterialRequirements } from '../../utils/material-calculator.js';
 import assetManifest from '../../utils/asset-manifest.js';
@@ -79,11 +79,11 @@ function formatCompact(value) {
     const abs = Math.abs(value);
     let formatted;
     if (abs >= 1e9) {
-        formatted = (value / 1e9).toFixed(1) + 'B';
+        formatted = formatFixed(value / 1e9, 1) + 'B';
     } else if (abs >= 1e6) {
-        formatted = (value / 1e6).toFixed(1) + 'M';
+        formatted = formatFixed(value / 1e6, 1) + 'M';
     } else if (abs >= 1e3) {
-        formatted = (value / 1e3).toFixed(1) + 'K';
+        formatted = formatFixed(value / 1e3, 1) + 'K';
     } else {
         formatted = numberFormatter(value);
     }

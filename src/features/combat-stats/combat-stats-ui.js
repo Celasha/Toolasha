@@ -18,6 +18,8 @@ import {
     formatKMB,
     formatPercentage,
     isAbbreviationEnabled,
+    formatFixed,
+    localizeDecimal,
 } from '../../utils/formatters.js';
 import expectedValueCalculator from '../market/expected-value-calculator.js';
 import { getKeyPricingModeSetting, KEY_PRICING_MODE_CHEAPEST } from '../../utils/dungeon-key-cost.js';
@@ -26,6 +28,7 @@ import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 import { getItemName, getSkillName } from '../../utils/game-i18n.js';
 import { getPricingMode } from '../../utils/market-data.js';
 import { registerFloatingPanel, unregisterFloatingPanel, bringPanelToFront } from '../../utils/panel-z-index.js';
+import { getNumberLocale } from '../../utils/number-parser.js';
 
 const POSITION_STORAGE_KEY = 'combatStatsPopupPosition';
 const POSITION_STORE_NAME = 'settings';
@@ -142,10 +145,10 @@ export function formatQuantity(num, formatNum) {
         return num > 0 ? '<0.01' : '>-0.01';
     }
     if (abs < 1) {
-        return num.toFixed(2);
+        return formatFixed(num, 2);
     }
     if (abs < 10) {
-        return num.toFixed(1);
+        return formatFixed(num, 1);
     }
     return formatNum(num);
 }
@@ -184,7 +187,8 @@ const LUCK_RATING_COLORS = {
  * @returns {string}
  */
 function formatLuckModifiers(modifiers) {
-    const percent = (value) => `${value >= 0 ? '+' : ''}${(value * 100).toFixed(1).replace(/\.0$/, '')}%`;
+    const percent = (value) =>
+        `${value >= 0 ? '+' : ''}${localizeDecimal((value * 100).toFixed(1).replace(/\.0$/, ''))}%`;
     return t('combatStatsUi.lootLuckModifiersValue', {
         dropRate: percent((modifiers.dropRateMultiplier || 1) - 1),
         rareFind: percent((modifiers.rareFindMultiplier || 1) - 1),
@@ -1052,7 +1056,10 @@ class CombatStatsUI {
         const formatNumDecimals = (num) =>
             useKMB
                 ? coinFormatter(Math.round(num))
-                : new Intl.NumberFormat('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(num);
+                : new Intl.NumberFormat(getNumberLocale(), {
+                      minimumFractionDigits: 3,
+                      maximumFractionDigits: 3,
+                  }).format(num);
 
         const priceKey = resolveDisplayPriceKey();
 
@@ -1063,7 +1070,7 @@ class CombatStatsUI {
             },
             {
                 label: t('combatStatsUi.encountersPerHourLabel'),
-                value: (stats.encountersPerHour || 0).toFixed(2),
+                value: formatFixed(stats.encountersPerHour || 0, 2),
             },
             {
                 label: t('combatStatsUi.incomeLabel'),
@@ -1170,7 +1177,7 @@ class CombatStatsUI {
                           },
                           {
                               label: t('combatStatsUi.lootLuckLabel'),
-                              value: `${formatNum(stats.actualVsExpected.rngDeltaValue)} (${stats.actualVsExpected.rngDeltaPercent >= 0 ? '+' : ''}${stats.actualVsExpected.rngDeltaPercent.toFixed(1)}%)${stats.actualVsExpected.isPartial ? ' *' : ''}`,
+                              value: `${formatNum(stats.actualVsExpected.rngDeltaValue)} (${stats.actualVsExpected.rngDeltaPercent >= 0 ? '+' : ''}${formatFixed(stats.actualVsExpected.rngDeltaPercent, 1)}%)${stats.actualVsExpected.isPartial ? ' *' : ''}`,
                               color: stats.actualVsExpected.rngDeltaValue >= 0 ? '#51cf66' : '#ff6b6b',
                               expandable: true,
                               itemDeltas: stats.actualVsExpected.itemDeltas,
@@ -1182,7 +1189,7 @@ class CombatStatsUI {
                                     {
                                         label: t('combatStatsUi.lootLuckRatingLabel'),
                                         value: t('combatStatsUi.lootLuckRatingValue', {
-                                            z: `${stats.actualVsExpected.luckZScore >= 0 ? '+' : ''}${stats.actualVsExpected.luckZScore.toFixed(1)}`,
+                                            z: `${stats.actualVsExpected.luckZScore >= 0 ? '+' : ''}${formatFixed(stats.actualVsExpected.luckZScore, 1)}`,
                                             rating: t(
                                                 `combatStatsUi.lootLuckRating_${stats.actualVsExpected.luckRating}`
                                             ),
@@ -1222,7 +1229,7 @@ class CombatStatsUI {
             { label: t('combatStatsUi.deathCountLabel'), value: `${stats.deathCount}` },
             {
                 label: t('combatStatsUi.deathsPerHrLabel'),
-                value: t('combatStatsUi.perHourSuffix', { value: stats.deathsPerHour.toFixed(2) }),
+                value: t('combatStatsUi.perHourSuffix', { value: formatFixed(stats.deathsPerHour, 2) }),
             },
         ];
 
@@ -1526,7 +1533,7 @@ class CombatStatsUI {
                                             dropRow.innerHTML = `
                                                 <span>${getItemName(drop.itemHrid, drop.itemName)}</span>
                                                 <span style="text-align: right;">${formatPercentage(drop.dropRate, 1)}</span>
-                                                <span style="text-align: right;">${drop.avgCount.toFixed(2)}</span>
+                                                <span style="text-align: right;">${formatFixed(drop.avgCount, 2)}</span>
                                                 <span style="text-align: right;">${drop.hasPriceData ? formatNum(drop.priceEach) : '—'}</span>
                                                 <span style="text-align: right;">${drop.hasPriceData ? formatNum(drop.expectedValue) : '—'}</span>
                                             `;
@@ -1991,14 +1998,14 @@ class CombatStatsUI {
                     html += `<div style="color:${config.COLOR_TEXT_SECONDARY};">${t('combatStatsUi.dropLineNoPrice', {
                         itemName: drop.itemName,
                         dropRate: formatPercentage(drop.dropRate, 2),
-                        avgCount: drop.avgCount.toFixed(2),
+                        avgCount: formatFixed(drop.avgCount, 2),
                     })}</div>`;
                 } else {
                     const dropRatePercent = formatPercentage(drop.dropRate, 2);
                     html += `<div>${t('combatStatsUi.dropLineWithValue', {
                         itemName: drop.itemName,
                         dropRate: dropRatePercent,
-                        avgCount: drop.avgCount.toFixed(2),
+                        avgCount: formatFixed(drop.avgCount, 2),
                         value: formatPrice(drop.expectedValue),
                     })}</div>`;
                 }

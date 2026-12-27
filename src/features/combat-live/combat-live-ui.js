@@ -12,7 +12,7 @@ import storage from '../../core/storage.js';
 import { t } from '../../core/i18n.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import performanceMonitor from '../../utils/performance-monitor.js';
-import { formatLargeNumber, timeReadable } from '../../utils/formatters.js';
+import { formatLargeNumber, timeReadable, formatFixed } from '../../utils/formatters.js';
 import { summaryToText } from './combat-live-text.js';
 import { optimizeManaFood } from './mana-food-optimizer.js';
 import { getAbilityName, getItemName, getMonsterName } from '../../utils/game-i18n.js';
@@ -162,7 +162,7 @@ export function buildTabModel(summary, tab, options = {}) {
                 number(monster.damage),
                 monster.dps > 0 ? rate(monster.dps) : '–',
                 Number.isFinite(monster.killTime)
-                    ? t('combatLive.seconds', { value: monster.killTime.toFixed(1) })
+                    ? t('combatLive.seconds', { value: formatFixed(monster.killTime, 1) })
                     : '–',
                 String(monster.kills),
             ],

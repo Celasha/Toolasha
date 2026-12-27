@@ -9,7 +9,7 @@ import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import storage from '../../core/storage.js';
 import { t } from '../../core/i18n.js';
-import { networthFormatter, formatDateTime } from '../../utils/formatters.js';
+import { networthFormatter, formatDateTime, formatFixed } from '../../utils/formatters.js';
 import { getItemName, getHouseRoomName, getAbilityName } from '../../utils/game-i18n.js';
 
 const RANGE_MS = {
@@ -989,7 +989,7 @@ class NetworthHistoryChart {
                         color,
                         sign,
                         value: networthFormatter(Math.round(rangeChange)),
-                        percent: rangePercent.toFixed(1),
+                        percent: formatFixed(rangePercent, 1),
                         arrow: breakdownArrow,
                     })}</span>`
                 );

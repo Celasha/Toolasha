@@ -12,7 +12,7 @@ import domObserver from '../../core/dom-observer.js';
 import { transmuteHistoryTracker } from './transmute-history-tracker.js';
 import { coinifyHistoryTracker } from './coinify-history-tracker.js';
 import { decomposeHistoryTracker } from './decompose-history-tracker.js';
-import { formatKMB, formatDateTime } from '../../utils/formatters.js';
+import { formatKMB, formatDateTime, formatFixed } from '../../utils/formatters.js';
 import { getItemName as getLocalizedItemName, getActionName } from '../../utils/game-i18n.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 
@@ -815,7 +815,7 @@ class AlchemyHistoryViewer {
             const rateCell = document.createElement('td');
             rateCell.textContent =
                 session.totalAttempts > 0
-                    ? `${((session.totalSuccesses / session.totalAttempts) * 100).toFixed(1)}%`
+                    ? `${formatFixed((session.totalSuccesses / session.totalAttempts) * 100, 1)}%`
                     : activeConfig.successRateZeroDisplay;
             rateCell.style.padding = '6px 10px';
             row.appendChild(rateCell);

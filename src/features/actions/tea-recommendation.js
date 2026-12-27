@@ -15,7 +15,7 @@ import {
     getRelevantTeas,
     normalizeSkillDisplayName,
 } from '../../utils/tea-optimizer.js';
-import { formatKMB } from '../../utils/formatters.js';
+import { formatKMB, formatFixed } from '../../utils/formatters.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { getItemName, getActionName, translateGameName } from '../../utils/game-i18n.js';
@@ -436,7 +436,7 @@ class TeaRecommendation {
                 dcPercent: 0,
             });
         } else if (alchemyContext) {
-            const dcPercent = result.drinkConcentration ? (result.drinkConcentration * 100).toFixed(2) : 0;
+            const dcPercent = result.drinkConcentration ? formatFixed(result.drinkConcentration * 100, 2) : 0;
             header.textContent = t('teaRecommendation.headerTitle', {
                 goalLabel,
                 target: getAlchemyTargetLabel(alchemyContext),
@@ -444,7 +444,7 @@ class TeaRecommendation {
             });
         } else {
             const displayName = locationTab || skillName;
-            const dcPercent = result.drinkConcentration ? (result.drinkConcentration * 100).toFixed(2) : 0;
+            const dcPercent = result.drinkConcentration ? formatFixed(result.drinkConcentration * 100, 2) : 0;
             header.textContent = t('teaRecommendation.headerTitle', { goalLabel, target: displayName, dcPercent });
         }
         popup.appendChild(header);
@@ -773,7 +773,7 @@ class TeaRecommendation {
                 `;
                 const cells = [
                     { text: getItemName(tea.hrid, tea.name), align: 'left' },
-                    { text: tea.unitsPerHour.toFixed(1), align: 'right' },
+                    { text: formatFixed(tea.unitsPerHour, 1), align: 'right' },
                     { text: formatKMB(tea.unitPrice), align: 'right' },
                     { text: formatKMB(tea.costPerHour), align: 'right', color: config.COLOR_GOLD },
                 ];

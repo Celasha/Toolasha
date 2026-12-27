@@ -19,7 +19,7 @@ import {
     getZoneEstimatePercentile,
 } from './task-zone-estimate-percentile.js';
 import expectedValueCalculator from '../market/expected-value-calculator.js';
-import { timeReadable, formatPercentage, formatKMB } from '../../utils/formatters.js';
+import { timeReadable, formatPercentage, formatKMB, formatFixed } from '../../utils/formatters.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 import { GAME, TOOLASHA } from '../../utils/selectors.js';
 import {
@@ -1386,7 +1386,7 @@ class TaskProfitDisplay {
                 const taskCount = d.countPerHour * completionHours;
                 const taskTotal = d.totalValue * completionHours;
                 lines.push(
-                    `<div style="margin-left: 10px;">${d.name}: ${taskCount.toFixed(1)} @ ${formatKMB(Math.round(d.unitValue))}${buildOutlierPriceWarningIcon(d.isOutlier)} = ${formatKMB(Math.round(taskTotal))}</div>`
+                    `<div style="margin-left: 10px;">${d.name}: ${formatFixed(taskCount, 1)} @ ${formatKMB(Math.round(d.unitValue))}${buildOutlierPriceWarningIcon(d.isOutlier)} = ${formatKMB(Math.round(taskTotal))}</div>`
                 );
             }
         }
@@ -1400,7 +1400,7 @@ class TaskProfitDisplay {
                 const taskCount = c.countPerHour * completionHours;
                 const taskTotal = c.totalCost * completionHours;
                 lines.push(
-                    `<div style="margin-left: 10px;">${c.name}: ${taskCount.toFixed(1)} @ ${formatKMB(Math.round(c.unitCost))}${buildOutlierPriceWarningIcon(c.isOutlier)} = -${formatKMB(Math.round(taskTotal))}</div>`
+                    `<div style="margin-left: 10px;">${c.name}: ${formatFixed(taskCount, 1)} @ ${formatKMB(Math.round(c.unitCost))}${buildOutlierPriceWarningIcon(c.isOutlier)} = -${formatKMB(Math.round(taskTotal))}</div>`
                 );
             }
         }
@@ -1924,7 +1924,7 @@ class TaskProfitDisplay {
                         lines.push(
                             `<div>• ${t('taskProfitDisplay.baseOutputItemLine', {
                                 name: output.name,
-                                items: itemsForTask.toFixed(1),
+                                items: formatFixed(itemsForTask, 1),
                                 price: formatKMB(Math.round(output.priceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatKMB(Math.round(revenueForTask)),
@@ -1944,7 +1944,7 @@ class TaskProfitDisplay {
                             `<div>• ${t('taskProfitDisplay.gourmetOutputItemLine', {
                                 name: output.name,
                                 pct: formatPercentage(details.gourmetBonus || 0, 1),
-                                items: itemsForTask.toFixed(1),
+                                items: formatFixed(itemsForTask, 1),
                                 price: formatKMB(Math.round(output.priceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatKMB(Math.round(revenueForTask)),
@@ -1976,7 +1976,7 @@ class TaskProfitDisplay {
                         lines.push(
                             `<div style="margin-left: 10px;">• ${t('taskProfitDisplay.materialConsumedLine', {
                                 name: conversion.rawItem,
-                                amount: totalConsumed.toFixed(1),
+                                amount: formatFixed(totalConsumed, 1),
                                 price: formatKMB(Math.round(conversion.rawPriceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatKMB(Math.round(consumedRevenue)),
@@ -1985,7 +1985,7 @@ class TaskProfitDisplay {
                         lines.push(
                             `<div style="margin-left: 10px;">• ${t('taskProfitDisplay.materialProducedLine', {
                                 name: conversion.processedItem,
-                                amount: totalProduced.toFixed(1),
+                                amount: formatFixed(totalProduced, 1),
                                 price: formatKMB(Math.round(conversion.processedPriceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatKMB(Math.round(producedRevenue)),
@@ -2019,7 +2019,7 @@ class TaskProfitDisplay {
                             lines.push(
                                 `<div>• ${t('taskProfitDisplay.dropLine', {
                                     name: drop.itemName,
-                                    drops: dropsForTask.toFixed(2),
+                                    drops: formatFixed(dropsForTask, 2),
                                     price: formatKMB(Math.round(drop.priceEach)),
                                     missingNote: missingPriceNote,
                                     total: formatKMB(Math.round(revenueForTask)),
@@ -2043,7 +2043,7 @@ class TaskProfitDisplay {
                             lines.push(
                                 `<div>• ${t('taskProfitDisplay.dropLine', {
                                     name: drop.itemName,
-                                    drops: dropsForTask.toFixed(2),
+                                    drops: formatFixed(dropsForTask, 2),
                                     price: formatKMB(Math.round(drop.priceEach)),
                                     missingNote: missingPriceNote,
                                     total: formatKMB(Math.round(revenueForTask)),
@@ -2094,7 +2094,7 @@ class TaskProfitDisplay {
                 lines.push(
                     `<div>• ${t('taskProfitDisplay.baseOutputItemLine', {
                         name: details.itemName,
-                        items: totalItems.toFixed(1),
+                        items: formatFixed(totalItems, 1),
                         price: formatKMB(details.priceEach),
                         missingNote: outputPriceNote,
                         total: formatKMB(Math.round(totalItems * details.priceEach)),
@@ -2107,7 +2107,7 @@ class TaskProfitDisplay {
                         `<div>• ${t('taskProfitDisplay.gourmetOutputItemLinePlus', {
                             name: details.itemName,
                             pct: formatPercentage(details.gourmetBonus, 1),
-                            items: bonusItems.toFixed(1),
+                            items: formatFixed(bonusItems, 1),
                             price: formatKMB(details.priceEach),
                             missingNote: outputPriceNote,
                             total: formatKMB(Math.round(bonusItems * details.priceEach)),
@@ -2135,7 +2135,7 @@ class TaskProfitDisplay {
                         lines.push(
                             `<div>• ${t('taskProfitDisplay.dropLine', {
                                 name: drop.itemName,
-                                drops: dropsForTask.toFixed(2),
+                                drops: formatFixed(dropsForTask, 2),
                                 price: formatKMB(Math.round(drop.priceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatKMB(Math.round(revenueForTask)),
@@ -2159,7 +2159,7 @@ class TaskProfitDisplay {
                         lines.push(
                             `<div>• ${t('taskProfitDisplay.dropLine', {
                                 name: drop.itemName,
-                                drops: dropsForTask.toFixed(2),
+                                drops: formatFixed(dropsForTask, 2),
                                 price: formatKMB(Math.round(drop.priceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatKMB(Math.round(revenueForTask)),
@@ -2185,7 +2185,7 @@ class TaskProfitDisplay {
                     const totalCost = mat.totalCost * actionsNeeded;
                     const missingPriceNote = mat.missingPrice ? ' ⚠' : '';
                     lines.push(
-                        `<div>• ${mat.itemName}: ${totalAmount.toFixed(1)} @ ${formatKMB(Math.round(mat.askPrice))}${missingPriceNote} = ${formatKMB(Math.round(totalCost))}</div>`
+                        `<div>• ${mat.itemName}: ${formatFixed(totalAmount, 1)} @ ${formatKMB(Math.round(mat.askPrice))}${missingPriceNote} = ${formatKMB(Math.round(totalCost))}</div>`
                     );
                 }
 
@@ -2197,7 +2197,7 @@ class TaskProfitDisplay {
                         lines.push(
                             `<div>• ${t('taskProfitDisplay.teaDrinksLine', {
                                 name: tea.itemName,
-                                drinks: drinksNeeded.toFixed(1),
+                                drinks: formatFixed(drinksNeeded, 1),
                                 price: formatKMB(Math.round(tea.pricePerDrink)),
                                 missingNote: missingPriceNote,
                                 total: formatKMB(Math.round(totalCost)),
@@ -2304,7 +2304,7 @@ class TaskProfitDisplay {
 
         // Speed
         lines.push(
-            `<div>${t('taskProfitDisplay.baseSpeedLine', { base: baseTime.toFixed(2), after: displayTimeAfterEquip.toFixed(2) })}</div>`
+            `<div>${t('taskProfitDisplay.baseSpeedLine', { base: formatFixed(baseTime, 2), after: formatFixed(displayTimeAfterEquip, 2) })}</div>`
         );
         if (speedBonus + personalSpeedBonus > 0) {
             lines.push(
@@ -2338,10 +2338,10 @@ class TaskProfitDisplay {
         // Task Speed
         if (isTaskAction && taskSpeedBonus > 0) {
             lines.push(
-                `<div style="margin-top: 4px; font-weight: 500; color: #ccc;">${t('taskProfitDisplay.taskSpeedMultiplicativeLine', { pct: taskSpeedBonus.toFixed(2) })}</div>`
+                `<div style="margin-top: 4px; font-weight: 500; color: #ccc;">${t('taskProfitDisplay.taskSpeedMultiplicativeLine', { pct: formatFixed(taskSpeedBonus, 2) })}</div>`
             );
             lines.push(
-                `<div>${displayTimeAfterEquip.toFixed(2)}s → ${finalActionTime.toFixed(2)}s | ${actionsPerHour.toFixed(0)}/hr</div>`
+                `<div>${formatFixed(displayTimeAfterEquip, 2)}s → ${formatFixed(finalActionTime, 2)}s | ${actionsPerHour.toFixed(0)}/hr</div>`
             );
             const trinketSlot = equipment.get('/item_locations/trinket');
             if (trinketSlot?.itemHrid) {
@@ -2352,9 +2352,9 @@ class TaskProfitDisplay {
                     // Whatever the badge gives beyond its base comes from enhancement
                     const enhBonus = taskSpeedBonus - baseTaskSpeed * 100;
                     const detailText =
-                        enhBonus > 0 ? ` (${(baseTaskSpeed * 100).toFixed(2)}% + ${enhBonus.toFixed(2)}%)` : '';
+                        enhBonus > 0 ? ` (${formatFixed(baseTaskSpeed * 100, 2)}% + ${formatFixed(enhBonus, 2)}%)` : '';
                     lines.push(
-                        `<div style="margin-left: 10px;">- ${getItemName(trinketSlot.itemHrid, badgeDetails.name)}${enhText}: +${taskSpeedBonus.toFixed(2)}%${detailText}</div>`
+                        `<div style="margin-left: 10px;">- ${getItemName(trinketSlot.itemHrid, badgeDetails.name)}${enhText}: +${formatFixed(taskSpeedBonus, 2)}%${detailText}</div>`
                     );
                 }
             }
@@ -2371,20 +2371,20 @@ class TaskProfitDisplay {
             `<div style="margin-top: 4px; font-weight: 500; color: #ccc;">${t(
                 'taskProfitDisplay.efficiencyOutputLine',
                 {
-                    pct: totalEfficiency.toFixed(2),
-                    mult: efficiencyMultiplier.toFixed(2),
+                    pct: formatFixed(totalEfficiency, 2),
+                    mult: formatFixed(efficiencyMultiplier, 2),
                     rate: Math.round(effectiveAPH),
                 }
             )}</div>`
         );
         if (eb.levelEfficiency > 0 || eb.actionLevelBreakdown?.length > 0) {
             lines.push(
-                `<div style="margin-left: 10px;">- ${t('taskProfitDisplay.levelEfficiencyLine', { pct: eb.levelEfficiency.toFixed(2) })}</div>`
+                `<div style="margin-left: 10px;">- ${t('taskProfitDisplay.levelEfficiencyLine', { pct: formatFixed(eb.levelEfficiency, 2) })}</div>`
             );
             const rawLevelDelta = eb.skillLevel - eb.baseRequirement;
             lines.push(
                 `<div style="margin-left: 20px;">- ${t('taskProfitDisplay.rawLevelDeltaLine', {
-                    pct: rawLevelDelta.toFixed(2),
+                    pct: formatFixed(rawLevelDelta, 2),
                     skillLevel: eb.skillLevel,
                     baseRequirement: eb.baseRequirement,
                 })}</div>`
@@ -2394,12 +2394,12 @@ class TaskProfitDisplay {
                     lines.push(
                         `<div style="margin-left: 20px;">- ${t('taskProfitDisplay.levelImpactLine', {
                             name: tea.name,
-                            pct: (-tea.baseActionLevel).toFixed(2),
+                            pct: formatFixed(-tea.baseActionLevel, 2),
                         })}</div>`
                     );
                     if (tea.dcContribution > 0) {
                         lines.push(
-                            `<div style="margin-left: 30px;">- ${t('taskProfitDisplay.drinkConcentrationLine', { pct: (-tea.dcContribution).toFixed(2) })}</div>`
+                            `<div style="margin-left: 30px;">- ${t('taskProfitDisplay.drinkConcentrationLine', { pct: formatFixed(-tea.dcContribution, 2) })}</div>`
                         );
                     }
                 }
@@ -2419,25 +2419,27 @@ class TaskProfitDisplay {
                 roomLabel = t('taskProfitDisplay.roomLevelLabel', { roomName, level: room?.level || 0 });
             }
             lines.push(
-                `<div style="margin-left: 10px;">- ${t('taskProfitDisplay.houseEfficiencyLine', { pct: eb.houseEfficiency.toFixed(2), roomLabel })}</div>`
+                `<div style="margin-left: 10px;">- ${t('taskProfitDisplay.houseEfficiencyLine', { pct: formatFixed(eb.houseEfficiency, 2), roomLabel })}</div>`
             );
         }
         if (eb.equipmentEfficiency > 0) {
             lines.push(
-                `<div style="margin-left: 10px;">- ${t('taskProfitDisplay.equipmentEfficiencyLine', { pct: eb.equipmentEfficiency.toFixed(2) })}</div>`
+                `<div style="margin-left: 10px;">- ${t('taskProfitDisplay.equipmentEfficiencyLine', { pct: formatFixed(eb.equipmentEfficiency, 2) })}</div>`
             );
         }
         if (eb.achievementEfficiency > 0) {
             lines.push(
-                `<div style="margin-left: 10px;">- ${t('taskProfitDisplay.achievementEfficiencyLine', { pct: eb.achievementEfficiency.toFixed(2) })}</div>`
+                `<div style="margin-left: 10px;">- ${t('taskProfitDisplay.achievementEfficiencyLine', { pct: formatFixed(eb.achievementEfficiency, 2) })}</div>`
             );
         }
         if (eb.teaBreakdown?.length > 0) {
             for (const tea of eb.teaBreakdown) {
-                lines.push(`<div style="margin-left: 10px;">- ${tea.name}: +${tea.baseEfficiency.toFixed(2)}%</div>`);
+                lines.push(
+                    `<div style="margin-left: 10px;">- ${tea.name}: +${formatFixed(tea.baseEfficiency, 2)}%</div>`
+                );
                 if (tea.dcContribution > 0) {
                     lines.push(
-                        `<div style="margin-left: 20px;">- ${t('taskProfitDisplay.drinkConcentrationLine', { pct: `+${tea.dcContribution.toFixed(2)}` })}</div>`
+                        `<div style="margin-left: 20px;">- ${t('taskProfitDisplay.drinkConcentrationLine', { pct: `+${formatFixed(tea.dcContribution, 2)}` })}</div>`
                     );
                 }
             }
@@ -2446,14 +2448,14 @@ class TaskProfitDisplay {
             const communityBuffLevel = dataManager.getCommunityBuffLevel('/community_buff_types/production_efficiency');
             lines.push(
                 `<div style="margin-left: 10px;">- ${t('taskProfitDisplay.communityEfficiencyLine', {
-                    pct: eb.communityEfficiency.toFixed(2),
+                    pct: formatFixed(eb.communityEfficiency, 2),
                     tier: communityBuffLevel,
                 })}</div>`
             );
         }
         if (eb.personalEfficiency > 0) {
             lines.push(
-                `<div style="margin-left: 10px;">- ${t('taskProfitDisplay.sealEfficiencyLine', { pct: eb.personalEfficiency.toFixed(2) })}</div>`
+                `<div style="margin-left: 10px;">- ${t('taskProfitDisplay.sealEfficiencyLine', { pct: formatFixed(eb.personalEfficiency, 2) })}</div>`
             );
         }
 

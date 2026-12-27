@@ -8,6 +8,7 @@ import config from '../../core/config.js';
 import domObserver from '../../core/dom-observer.js';
 import dataManager from '../../core/data-manager.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
+import { formatFixed } from '../../utils/formatters.js';
 
 const UPDATE_INTERVAL_MS = 100; // Display precision is 0.1s; faster updates only add style/DOM work.
 
@@ -182,7 +183,7 @@ class ActionCountdown {
 
         if (remaining !== undefined) {
             remaining = Math.max(0, remaining);
-            span.textContent = remaining.toFixed(1) + 's / ' + this.totalTime.toFixed(1) + 's';
+            span.textContent = formatFixed(remaining, 1) + 's / ' + formatFixed(this.totalTime, 1) + 's';
         }
     }
 
@@ -195,7 +196,7 @@ class ActionCountdown {
         if (this.textEl && this.totalTime) {
             const span = this.spanEl?.isConnected ? this.spanEl : this.textEl.querySelector('span');
             if (span) {
-                span.textContent = this.totalTime.toFixed(1) + 's';
+                span.textContent = formatFixed(this.totalTime, 1) + 's';
             }
         }
         if (this.actionCompletedHandler) {

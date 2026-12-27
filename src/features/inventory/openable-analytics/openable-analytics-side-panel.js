@@ -18,7 +18,7 @@ import { openableValuationOptions } from './openable-analytics-pricing.js';
 import expectedValueCalculator from '../../market/expected-value-calculator.js';
 import assetManifest from '../../../utils/asset-manifest.js';
 import { createMutationWatcher } from '../../../utils/dom-observer-helpers.js';
-import { coinFormatter, formatWithSeparator } from '../../../utils/formatters.js';
+import { coinFormatter, formatWithSeparator, localizeDecimal } from '../../../utils/formatters.js';
 import { getItemName } from '../../../utils/game-i18n.js';
 import { buildOutlierPriceWarningIcon } from '../../../utils/warning-icon.js';
 
@@ -46,7 +46,7 @@ function formatPercent(percent) {
     let rounded = percent.toFixed(1);
     if (rounded === '-0.0') rounded = '0.0';
     const sign = parseFloat(rounded) > 0 ? '+' : '';
-    return `${sign}${rounded}%`;
+    return `${sign}${localizeDecimal(rounded)}%`;
 }
 
 function luckColor(value) {

@@ -5,6 +5,27 @@
 
 import config from '../core/config.js';
 import i18n from '../core/i18n.js';
+import { getNumberLocale, getSeparators } from './number-parser.js';
+
+/**
+ * Put the browser's decimal separator into a plain number string.
+ * @param {string} text - e.g. the output of toFixed()
+ * @returns {string} "1.5" → "1,5" in a German browser
+ */
+export function localizeDecimal(text) {
+    return String(text).replace('.', getSeparators().decimal);
+}
+
+/**
+ * toFixed() for display: the browser's decimal separator, no thousands separators.
+ * Not for values that are parsed, stored, or used in CSS.
+ * @param {number} num
+ * @param {number} digits
+ * @returns {string}
+ */
+export function formatFixed(num, digits) {
+    return localizeDecimal(num.toFixed(digits));
+}
 
 /**
  * Check if number abbreviation (K/M/B) is enabled based on user settings.
@@ -38,7 +59,7 @@ export function numberFormatter(num, digits = 0) {
     const rounded = digits > 0 ? num.toFixed(digits) : Math.round(num);
 
     // Format with thousand separators
-    return new Intl.NumberFormat(i18n.getLocale()).format(rounded);
+    return new Intl.NumberFormat(getNumberLocale()).format(rounded);
 }
 
 /**
@@ -157,7 +178,7 @@ export function timeReadableCompact(sec) {
 export function formatWithSeparator(num, decimals) {
     const options =
         decimals !== undefined ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals } : undefined;
-    return new Intl.NumberFormat(i18n.getLocale(), options).format(num);
+    return new Intl.NumberFormat(getNumberLocale(), options).format(num);
 }
 
 /**
@@ -180,11 +201,11 @@ export function formatKMB(num, decimals = 1) {
     const sign = num < 0 ? '-' : '';
 
     if (absNum >= 1e9) {
-        return sign + (absNum / 1e9).toFixed(decimals) + 'B';
+        return sign + formatFixed(absNum / 1e9, decimals) + 'B';
     } else if (absNum >= 1e6) {
-        return sign + (absNum / 1e6).toFixed(decimals) + 'M';
+        return sign + formatFixed(absNum / 1e6, decimals) + 'M';
     } else if (absNum >= 1e3) {
-        return sign + (absNum / 1e3).toFixed(decimals) + 'K';
+        return sign + formatFixed(absNum / 1e3, decimals) + 'K';
     } else {
         return sign + absNum.toFixed(0);
     }
@@ -199,7 +220,7 @@ export function formatItemCount(count) {
     if (count === null || count === undefined) {
         return null;
     }
-    return Math.abs(count) >= 1000 ? formatKMB(count) : count.toFixed(1);
+    return Math.abs(count) >= 1000 ? formatKMB(count) : formatFixed(count, 1);
 }
 
 /**
@@ -239,29 +260,29 @@ export function formatKMB3Digits(num) {
         let decimals = 2;
         if (rounded >= 100) decimals = 0;
         else if (rounded >= 10) decimals = 1;
-        return sign + value.toFixed(decimals) + 'B';
+        return sign + formatFixed(value, decimals) + 'B';
     } else if (absNum >= 1e6) {
         const value = absNum / 1e6;
         const rounded = parseFloat(value.toFixed(2));
         if (rounded >= 1000) {
             // Promote to B (e.g., 999999999 -> 1.00B not 1000M)
-            return sign + (value / 1000).toFixed(2) + 'B';
+            return sign + formatFixed(value / 1000, 2) + 'B';
         }
         let decimals = 2;
         if (rounded >= 100) decimals = 0;
         else if (rounded >= 10) decimals = 1;
-        return sign + value.toFixed(decimals) + 'M';
+        return sign + formatFixed(value, decimals) + 'M';
     } else if (absNum >= 1e3) {
         const value = absNum / 1e3;
         const rounded = parseFloat(value.toFixed(2));
         if (rounded >= 1000) {
             // Promote to M (e.g., 999999 -> 1.00M not 1000K)
-            return sign + (value / 1000).toFixed(2) + 'M';
+            return sign + formatFixed(value / 1000, 2) + 'M';
         }
         let decimals = 2;
         if (rounded >= 100) decimals = 0;
         else if (rounded >= 10) decimals = 1;
-        return sign + value.toFixed(decimals) + 'K';
+        return sign + formatFixed(value, decimals) + 'K';
     } else {
         return sign + Math.floor(absNum).toString();
     }
@@ -307,29 +328,29 @@ export function coinFormatter(num) {
     }
     // 1,000-9,999: comma format
     if (absNum < 10000) {
-        return sign + new Intl.NumberFormat(i18n.getLocale()).format(Math.floor(absNum));
+        return sign + new Intl.NumberFormat(getNumberLocale()).format(Math.floor(absNum));
     }
     // 10K-9,999K (10,000 to 9,999,999)
     if (absNum < 10000000) {
         const val = Math.floor(absNum / 1000);
-        const formatted = val >= 1000 ? new Intl.NumberFormat(i18n.getLocale()).format(val) : val;
+        const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
         return sign + formatted + 'K';
     }
     // 10M-9,999M (10,000,000 to 9,999,999,999)
     if (absNum < 10000000000) {
         const val = Math.floor(absNum / 1000000);
-        const formatted = val >= 1000 ? new Intl.NumberFormat(i18n.getLocale()).format(val) : val;
+        const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
         return sign + formatted + 'M';
     }
     // 10B-9,999B (10,000,000,000 to 9,999,999,999,999)
     if (absNum < 10000000000000) {
         const val = Math.floor(absNum / 1000000000);
-        const formatted = val >= 1000 ? new Intl.NumberFormat(i18n.getLocale()).format(val) : val;
+        const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
         return sign + formatted + 'B';
     }
     // 10T+ (10,000,000,000,000+)
     const val = Math.floor(absNum / 1000000000000);
-    const formatted = val >= 1000 ? new Intl.NumberFormat(i18n.getLocale()).format(val) : val;
+    const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
     return sign + formatted + 'T';
 }
 
@@ -389,14 +410,14 @@ export function networthFormatter(num) {
     }
     // 1,000-999,999: K with 2 decimals
     if (absNum < 1000000) {
-        return sign + (absNum / 1000).toFixed(2) + 'K';
+        return sign + formatFixed(absNum / 1000, 2) + 'K';
     }
     // 1M-999,999,999: M with 2 decimals
     if (absNum < 1000000000) {
-        return sign + (absNum / 1000000).toFixed(2) + 'M';
+        return sign + formatFixed(absNum / 1000000, 2) + 'M';
     }
     // 1B+: B with 2 decimals
-    return sign + (absNum / 1000000000).toFixed(2) + 'B';
+    return sign + formatFixed(absNum / 1000000000, 2) + 'B';
 }
 
 /**
@@ -417,7 +438,7 @@ export function formatPercentage(value, decimals = 1) {
     }
 
     const percentage = value * 100;
-    const formatted = new Intl.NumberFormat(i18n.getLocale(), {
+    const formatted = new Intl.NumberFormat(getNumberLocale(), {
         minimumFractionDigits: decimals,
         maximumFractionDigits: decimals,
     }).format(percentage);
@@ -496,7 +517,7 @@ export function formatThreshold(num, decimals = 1) {
     const sign = num < 0 ? '-' : '';
 
     if (absNum < 10000) {
-        return sign + new Intl.NumberFormat().format(Math.round(absNum));
+        return sign + new Intl.NumberFormat(getNumberLocale()).format(Math.round(absNum));
     }
 
     return sign + _abbreviate(absNum, decimals);
@@ -508,11 +529,11 @@ export function formatThreshold(num, decimals = 1) {
  */
 function _abbreviate(absNum, decimals) {
     if (absNum >= 1e9) {
-        return (absNum / 1e9).toFixed(decimals) + 'B';
+        return formatFixed(absNum / 1e9, decimals) + 'B';
     } else if (absNum >= 1e6) {
-        return (absNum / 1e6).toFixed(decimals) + 'M';
+        return formatFixed(absNum / 1e6, decimals) + 'M';
     } else if (absNum >= 1e3) {
-        return (absNum / 1e3).toFixed(decimals) + 'K';
+        return formatFixed(absNum / 1e3, decimals) + 'K';
     }
     return absNum.toFixed(0);
 }

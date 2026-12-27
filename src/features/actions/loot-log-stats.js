@@ -10,7 +10,7 @@ import domObserver from '../../core/dom-observer.js';
 import webSocketHook from '../../core/websocket.js';
 import dataManager from '../../core/data-manager.js';
 import { getItemPrices } from '../../utils/market-data.js';
-import { formatLargeNumber, numberFormatter, formatDateTime } from '../../utils/formatters.js';
+import { formatLargeNumber, numberFormatter, formatDateTime, formatFixed } from '../../utils/formatters.js';
 import { parseItemCount } from '../../utils/number-parser.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import expectedValueCalculator from '../market/expected-value-calculator.js';
@@ -338,7 +338,7 @@ class LootLogStats {
      */
     formatDuration(seconds) {
         if (seconds === 0 || !seconds) return '—';
-        if (seconds < 60) return t('lootLogStats.durationSubSecond', { seconds: seconds.toFixed(2) });
+        if (seconds < 60) return t('lootLogStats.durationSubSecond', { seconds: formatFixed(seconds, 2) });
 
         const h = Math.floor(seconds / 3600);
         const m = Math.floor((seconds % 3600) / 60);

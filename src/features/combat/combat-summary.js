@@ -9,7 +9,7 @@ import dataManager from '../../core/data-manager.js';
 import webSocketHook from '../../core/websocket.js';
 import { t } from '../../core/i18n.js';
 import expectedValueCalculator from '../market/expected-value-calculator.js';
-import { formatLargeNumber } from '../../utils/formatters.js';
+import { formatLargeNumber, formatFixed } from '../../utils/formatters.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { getItemPrices } from '../../utils/market-data.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
@@ -240,7 +240,7 @@ class CombatSummary {
                     battleDurationSec = days * 86400 + hours * 3600 + minutes * 60 + seconds;
 
                     // Calculate encounters per hour
-                    const encountersPerHour = ((battles / battleDurationSec) * 3600).toFixed(1);
+                    const encountersPerHour = formatFixed((battles / battleDurationSec) * 3600, 1);
 
                     elem.insertAdjacentHTML(
                         'beforeend',

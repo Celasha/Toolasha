@@ -8,6 +8,7 @@ import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { registerFloatingPanel, unregisterFloatingPanel, bringPanelToFront } from '../../utils/panel-z-index.js';
+import { formatFixed } from '../../utils/formatters.js';
 
 function getPerformanceMonitor() {
     return window.Toolasha?.Core?.performanceMonitor;
@@ -331,12 +332,12 @@ class PFormancePanel {
 
             if (title === 'Feature Init') {
                 row.appendChild(this._cell(entry.name, 'left'));
-                row.appendChild(this._cell(entry.totalMs.toFixed(1), 'right'));
+                row.appendChild(this._cell(formatFixed(entry.totalMs, 1), 'right'));
             } else {
-                const callsPerSec = (entry.calls / ((getPerformanceMonitor()?.windowMs || 5000) / 1000)).toFixed(1);
+                const callsPerSec = formatFixed(entry.calls / ((getPerformanceMonitor()?.windowMs || 5000) / 1000), 1);
                 row.appendChild(this._cell(entry.name, 'left'));
                 row.appendChild(this._cell(callsPerSec, 'right'));
-                row.appendChild(this._cell(entry.totalMs.toFixed(1), 'right'));
+                row.appendChild(this._cell(formatFixed(entry.totalMs, 1), 'right'));
                 row.appendChild(this._cpuCell(entry.cpuPercent));
             }
 
@@ -365,7 +366,7 @@ class PFormancePanel {
 
     _cpuCell(percent) {
         const td = document.createElement('td');
-        td.textContent = percent.toFixed(2) + '%';
+        td.textContent = formatFixed(percent, 2) + '%';
         Object.assign(td.style, {
             padding: '2px 5px',
             textAlign: 'right',

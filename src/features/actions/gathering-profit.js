@@ -12,7 +12,7 @@
 
 import dataManager from '../../core/data-manager.js';
 import config from '../../core/config.js';
-import { formatWithSeparator, formatPercentage } from '../../utils/formatters.js';
+import { formatWithSeparator, formatPercentage, formatFixed } from '../../utils/formatters.js';
 import { calculateBonusRevenue } from '../../utils/bonus-revenue-calculator.js';
 import { getItemPrice, getItemPriceOutlierInfo } from '../../utils/market-data.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
@@ -419,36 +419,36 @@ export function formatProfitDisplay(profitData) {
 
     // Show efficiency breakdown
     lines.push(`<br><span style="font-size: 0.9em; opacity: 0.8;">`);
-    lines.push(`(+${profitData.totalEfficiency.toFixed(1)}% efficiency: `);
+    lines.push(`(+${formatFixed(profitData.totalEfficiency, 1)}% efficiency: `);
 
     const effParts = [];
     if (profitData.details.levelEfficiency > 0) {
         effParts.push(`${profitData.details.levelEfficiency}% level`);
     }
     if (profitData.details.houseEfficiency > 0) {
-        effParts.push(`${profitData.details.houseEfficiency.toFixed(1)}% house`);
+        effParts.push(`${formatFixed(profitData.details.houseEfficiency, 1)}% house`);
     }
     if (profitData.details.teaEfficiency > 0) {
-        effParts.push(`${profitData.details.teaEfficiency.toFixed(1)}% tea`);
+        effParts.push(`${formatFixed(profitData.details.teaEfficiency, 1)}% tea`);
     }
     if (profitData.details.equipmentEfficiency > 0) {
-        effParts.push(`${profitData.details.equipmentEfficiency.toFixed(1)}% equip`);
+        effParts.push(`${formatFixed(profitData.details.equipmentEfficiency, 1)}% equip`);
     }
     if (profitData.details.achievementEfficiency > 0) {
-        effParts.push(`${profitData.details.achievementEfficiency.toFixed(1)}% achievement`);
+        effParts.push(`${formatFixed(profitData.details.achievementEfficiency, 1)}% achievement`);
     }
     if (profitData.details.personalEfficiency > 0) {
-        effParts.push(`${profitData.details.personalEfficiency.toFixed(1)}% seal`);
+        effParts.push(`${formatFixed(profitData.details.personalEfficiency, 1)}% seal`);
     }
     if (profitData.details.gourmetBonus > 0) {
-        effParts.push(`${profitData.details.gourmetBonus.toFixed(1)}% gourmet`);
+        effParts.push(`${formatFixed(profitData.details.gourmetBonus, 1)}% gourmet`);
     }
 
     lines.push(effParts.join(', '));
     lines.push(`)</span>`);
 
     // Show actions per hour
-    lines.push(`<br>Actions: ${profitData.actionsPerHour.toFixed(1)}/hour`);
+    lines.push(`<br>Actions: ${formatFixed(profitData.actionsPerHour, 1)}/hour`);
 
     // Show primary drop quantities (base + gourmet + processing)
     if (profitData.baseOutputs && profitData.baseOutputs.length > 0) {
@@ -458,10 +458,10 @@ export function formatProfitDisplay(profitData) {
             const decimals = output.itemsPerHour < 1 ? 2 : 1;
             if (output.dropRate < 1.0) {
                 lines.push(
-                    `• ${output.name} (Base): ~${output.itemsPerHour.toFixed(decimals)}/hour (${formatPercentage(output.dropRate, 1)} drop rate)`
+                    `• ${output.name} (Base): ~${formatFixed(output.itemsPerHour, decimals)}/hour (${formatPercentage(output.dropRate, 1)} drop rate)`
                 );
             } else {
-                lines.push(`• ${output.name} (Base): ~${output.itemsPerHour.toFixed(decimals)}/hour`);
+                lines.push(`• ${output.name} (Base): ~${formatFixed(output.itemsPerHour, decimals)}/hour`);
             }
             lines.push(`</span>`);
         }
@@ -472,7 +472,7 @@ export function formatProfitDisplay(profitData) {
             lines.push(`<br><span style="font-size: 0.85em; opacity: 0.7; margin-left: 10px;">`);
             const decimals = output.itemsPerHour < 1 ? 2 : 1;
             lines.push(
-                `• ${output.name} (Gourmet ${formatPercentage(profitData.gourmetBonus || 0, 1)}): ~${output.itemsPerHour.toFixed(decimals)}/hour`
+                `• ${output.name} (Gourmet ${formatPercentage(profitData.gourmetBonus || 0, 1)}): ~${formatFixed(output.itemsPerHour, decimals)}/hour`
             );
             lines.push(`</span>`);
         }
@@ -488,12 +488,12 @@ export function formatProfitDisplay(profitData) {
         for (const conversion of profitData.processingConversions) {
             lines.push(`<br><span style="font-size: 0.85em; opacity: 0.7; margin-left: 20px;">`);
             lines.push(
-                `• ${conversion.rawItem} consumed: -${conversion.rawConsumedPerHour.toFixed(1)}/hour @ ${formatWithSeparator(Math.round(conversion.rawPriceEach))}`
+                `• ${conversion.rawItem} consumed: -${formatFixed(conversion.rawConsumedPerHour, 1)}/hour @ ${formatWithSeparator(Math.round(conversion.rawPriceEach))}`
             );
             lines.push(`</span>`);
             lines.push(`<br><span style="font-size: 0.85em; opacity: 0.7; margin-left: 20px;">`);
             lines.push(
-                `• ${conversion.processedItem} produced: ${conversion.conversionsPerHour.toFixed(1)}/hour @ ${formatWithSeparator(Math.round(conversion.processedPriceEach))}`
+                `• ${conversion.processedItem} produced: ${formatFixed(conversion.conversionsPerHour, 1)}/hour @ ${formatWithSeparator(Math.round(conversion.processedPriceEach))}`
             );
             lines.push(`</span>`);
         }
@@ -508,7 +508,7 @@ export function formatProfitDisplay(profitData) {
             for (const drink of profitData.drinkCosts) {
                 lines.push(`<br><span style="font-size: 0.85em; opacity: 0.7; margin-left: 10px;">`);
                 lines.push(
-                    `• ${drink.name}: ${formatWithSeparator(Math.round(drink.priceEach))} each × ${drink.drinksPerHour.toFixed(1)}/hour → ${formatWithSeparator(Math.round(drink.costPerHour))}/hour`
+                    `• ${drink.name}: ${formatWithSeparator(Math.round(drink.priceEach))} each × ${formatFixed(drink.drinksPerHour, 1)}/hour → ${formatWithSeparator(Math.round(drink.costPerHour))}/hour`
                 );
                 lines.push(`</span>`);
             }
@@ -524,27 +524,27 @@ export function formatProfitDisplay(profitData) {
 
         const bonusParts = [];
         if (profitData.bonusRevenue.essenceFindBonus > 0) {
-            bonusParts.push(`${profitData.bonusRevenue.essenceFindBonus.toFixed(1)}% essence find`);
+            bonusParts.push(`${formatFixed(profitData.bonusRevenue.essenceFindBonus, 1)}% essence find`);
         }
         if (profitData.bonusRevenue.rareFindBonus > 0) {
             const rareFindBreakdown = profitData.bonusRevenue.rareFindBreakdown || {};
             const rareFindParts = [];
             if (rareFindBreakdown.equipment > 0) {
-                rareFindParts.push(`${rareFindBreakdown.equipment.toFixed(1)}% equip`);
+                rareFindParts.push(`${formatFixed(rareFindBreakdown.equipment, 1)}% equip`);
             }
             if (rareFindBreakdown.house > 0) {
-                rareFindParts.push(`${rareFindBreakdown.house.toFixed(1)}% house`);
+                rareFindParts.push(`${formatFixed(rareFindBreakdown.house, 1)}% house`);
             }
             if (rareFindBreakdown.achievement > 0) {
-                rareFindParts.push(`${rareFindBreakdown.achievement.toFixed(1)}% achievement`);
+                rareFindParts.push(`${formatFixed(rareFindBreakdown.achievement, 1)}% achievement`);
             }
 
             if (rareFindParts.length > 0) {
                 bonusParts.push(
-                    `${profitData.bonusRevenue.rareFindBonus.toFixed(1)}% rare find (${rareFindParts.join(', ')})`
+                    `${formatFixed(profitData.bonusRevenue.rareFindBonus, 1)}% rare find (${rareFindParts.join(', ')})`
                 );
             } else {
-                bonusParts.push(`${profitData.bonusRevenue.rareFindBonus.toFixed(1)}% rare find`);
+                bonusParts.push(`${formatFixed(profitData.bonusRevenue.rareFindBonus, 1)}% rare find`);
             }
         }
 
@@ -559,7 +559,7 @@ export function formatProfitDisplay(profitData) {
                 const decimals = drop.dropsPerHour < 1 ? 2 : 1;
                 const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 lines.push(
-                    `• ${drop.itemName}: ${dropRatePct} drop, ~${drop.dropsPerHour.toFixed(decimals)}/hour → ${formatWithSeparator(Math.round(drop.revenuePerHour))}/hour${buildOutlierPriceWarningIcon(drop.isOutlier)}`
+                    `• ${drop.itemName}: ${dropRatePct} drop, ~${formatFixed(drop.dropsPerHour, decimals)}/hour → ${formatWithSeparator(Math.round(drop.revenuePerHour))}/hour${buildOutlierPriceWarningIcon(drop.isOutlier)}`
                 );
                 lines.push(`</span>`);
             }

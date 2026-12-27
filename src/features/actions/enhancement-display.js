@@ -11,12 +11,13 @@ import dataManager from '../../core/data-manager.js';
 import { getEnhancingParams } from '../../utils/enhancement-config.js';
 import { calculateEnhancement, BASE_SUCCESS_RATES } from '../../utils/enhancement-calculator.js';
 import { MIN_ACTION_TIME_SECONDS } from '../../utils/profit-constants.js';
-import { timeReadable, formatLargeNumber } from '../../utils/formatters.js';
+import { timeReadable, formatLargeNumber, formatFixed } from '../../utils/formatters.js';
 import { getItemPriceOutlierInfo } from '../../utils/market-data.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { removeInlineXpRate, renderInlineXpRate } from './inline-xp-rate.js';
 import { getItemName, translateGameName } from '../../utils/game-i18n.js';
+import { getNumberLocale } from '../../utils/number-parser.js';
 
 /**
  * Labels of the enhancing panel's "Target Level" input label. The game localizes label
@@ -52,7 +53,7 @@ function getCurrentActionTabLabels() {
  * @returns {string} Formatted number (e.g., "1,234.56")
  */
 function formatAttempts(num) {
-    return new Intl.NumberFormat('en-US', {
+    return new Intl.NumberFormat(getNumberLocale(), {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
     }).format(num);
@@ -689,7 +690,7 @@ function formatEnhancementDisplay(
     // Left column
     lines.push('<div>');
     lines.push(
-        `<div style="color: #ccc;"><span style="color: #888;">${t('skillingOptimizer.levelLabel')}</span> ${Math.round(params.enhancingLevel - params.detectedTeaBonus)}${params.detectedTeaBonus > 0 ? ` <span style="color: #88ff88;">${t('enhancementDisplay.teaBonusSuffix', { value: params.detectedTeaBonus.toFixed(1) })}</span>` : ''}</div>`
+        `<div style="color: #ccc;"><span style="color: #888;">${t('skillingOptimizer.levelLabel')}</span> ${Math.round(params.enhancingLevel - params.detectedTeaBonus)}${params.detectedTeaBonus > 0 ? ` <span style="color: #88ff88;">${t('enhancementDisplay.teaBonusSuffix', { value: formatFixed(params.detectedTeaBonus, 1) })}</span>` : ''}</div>`
     );
     lines.push(
         `<div style="color: #ccc;"><span style="color: #888;">${t('enhancementDisplay.houseLabel')}</span> ${t('enhancementDisplay.observatoryLevelValue', { level: params.houseLevel })}</div>`
@@ -735,7 +736,7 @@ function formatEnhancementDisplay(
 
     if (totalSuccess > 0) {
         lines.push(
-            `<div class="mwi-enh-toggle" data-target="mwi-enh-success" style="color: #88ff88; cursor: pointer;"><span style="color: #888;">${t('enhancementDisplay.successLabel')}</span> +${totalSuccess.toFixed(2)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
+            `<div class="mwi-enh-toggle" data-target="mwi-enh-success" style="color: #88ff88; cursor: pointer;"><span style="color: #888;">${t('enhancementDisplay.successLabel')}</span> +${formatFixed(totalSuccess, 2)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
         );
         lines.push('<div id="mwi-enh-success" style="display: none;">');
 
@@ -769,7 +770,7 @@ function formatEnhancementDisplay(
             const successMultiplier = 1 + totalSuccess / 100;
             const finalRate = Math.min(100, baseRate * successMultiplier);
             lines.push(
-                `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">+${currentLevel} → +${currentLevel + 1}:</span> ${baseRate}% → ${finalRate.toFixed(2)}%</div>`
+                `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">+${currentLevel} → +${currentLevel + 1}:</span> ${baseRate}% → ${formatFixed(finalRate, 2)}%</div>`
             );
         }
 
@@ -779,31 +780,31 @@ function formatEnhancementDisplay(
 
         if (equipmentSuccess > 0) {
             lines.push(
-                `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.equipmentLabel')}</span> +${equipmentSuccess.toFixed(2)}%</div>`
+                `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.equipmentLabel')}</span> +${formatFixed(equipmentSuccess, 2)}%</div>`
             );
             const successSlots = (params.slotBreakdown || []).filter((s) => s.success > 0);
             for (const slot of successSlots) {
                 const label =
                     slot.enhancementLevel > 0 ? `${slotName(slot)} +${slot.enhancementLevel}` : slotName(slot);
                 lines.push(
-                    `<div style="color: #88ff88; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${slot.success.toFixed(2)}%</div>`
+                    `<div style="color: #88ff88; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${formatFixed(slot.success, 2)}%</div>`
                 );
             }
         }
         if (houseSuccess > 0) {
             lines.push(
-                `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.houseObservatoryLabel')}</span> +${houseSuccess.toFixed(2)}%</div>`
+                `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.houseObservatoryLabel')}</span> +${formatFixed(houseSuccess, 2)}%</div>`
             );
         }
         const achievementSuccess = params.achievementSuccessBonus || 0;
         if (achievementSuccess > 0) {
             lines.push(
-                `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.achievementLabel')}</span> +${achievementSuccess.toFixed(2)}%</div>`
+                `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.achievementLabel')}</span> +${formatFixed(achievementSuccess, 2)}%</div>`
             );
         }
         if (successLevelAdvantage > 0) {
             lines.push(
-                `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.levelAdvantageLabel')}</span> +${successLevelAdvantage.toFixed(2)}%</div>`
+                `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.levelAdvantageLabel')}</span> +${formatFixed(successLevelAdvantage, 2)}%</div>`
             );
         }
         lines.push('</div>');
@@ -814,47 +815,47 @@ function formatEnhancementDisplay(
 
     if (totalSpeed > 0) {
         lines.push(
-            `<div class="mwi-enh-toggle" data-target="mwi-enh-speed" style="color: #88ccff; cursor: pointer;"><span style="color: #888;">${t('settings.enhanceSimSpeed')}</span> +${totalSpeed.toFixed(1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
+            `<div class="mwi-enh-toggle" data-target="mwi-enh-speed" style="color: #88ccff; cursor: pointer;"><span style="color: #888;">${t('settings.enhanceSimSpeed')}</span> +${formatFixed(totalSpeed, 1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
         );
         lines.push('<div id="mwi-enh-speed" style="display: none;">');
 
         // Show breakdown from buff maps (each value is decimal, convert to %)
         if (speedBreakdown.equipment > 0) {
             lines.push(
-                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.equipmentLabel')}</span> +${(speedBreakdown.equipment * 100).toFixed(1)}%</div>`
+                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.equipmentLabel')}</span> +${formatFixed(speedBreakdown.equipment * 100, 1)}%</div>`
             );
             const speedSlots = (params.slotBreakdown || []).filter((s) => s.speed > 0);
             for (const slot of speedSlots) {
                 const label =
                     slot.enhancementLevel > 0 ? `${slotName(slot)} +${slot.enhancementLevel}` : slotName(slot);
                 lines.push(
-                    `<div style="color: #aaddff; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${slot.speed.toFixed(1)}%</div>`
+                    `<div style="color: #aaddff; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${formatFixed(slot.speed, 1)}%</div>`
                 );
             }
         }
         if (speedBreakdown.house > 0) {
             lines.push(
-                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.houseObservatoryLabel')}</span> +${(speedBreakdown.house * 100).toFixed(1)}%</div>`
+                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.houseObservatoryLabel')}</span> +${formatFixed(speedBreakdown.house * 100, 1)}%</div>`
             );
         }
         if (speedBreakdown.community > 0) {
             lines.push(
-                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.communityLabel')}</span> +${(speedBreakdown.community * 100).toFixed(1)}%</div>`
+                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.communityLabel')}</span> +${formatFixed(speedBreakdown.community * 100, 1)}%</div>`
             );
         }
         if (speedBreakdown.consumable > 0) {
             lines.push(
-                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.teaLabel')}</span> +${(speedBreakdown.consumable * 100).toFixed(1)}%</div>`
+                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.teaLabel')}</span> +${formatFixed(speedBreakdown.consumable * 100, 1)}%</div>`
             );
         }
         if (speedBreakdown.personal > 0) {
             lines.push(
-                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.labyrinthLabel')}</span> +${(speedBreakdown.personal * 100).toFixed(1)}%</div>`
+                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.labyrinthLabel')}</span> +${formatFixed(speedBreakdown.personal * 100, 1)}%</div>`
             );
         }
         if (speedBreakdown.levelAdvantage > 0) {
             lines.push(
-                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.levelAdvantageLabel')}</span> +${(speedBreakdown.levelAdvantage * 100).toFixed(1)}%</div>`
+                `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.levelAdvantageLabel')}</span> +${formatFixed(speedBreakdown.levelAdvantage * 100, 1)}%</div>`
             );
         }
         lines.push('</div>');
@@ -866,13 +867,13 @@ function formatEnhancementDisplay(
 
     // Base → effective action time
     lines.push(
-        `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.baseLabel')}</span> ${baseTime.toFixed(2)}s → ${perActionTime.toFixed(2)}s</div>`
+        `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.baseLabel')}</span> ${formatFixed(baseTime, 2)}s → ${formatFixed(perActionTime, 2)}s</div>`
     );
 
     if (params.teas.blessed) {
         const blessedBonus = 1.1;
         lines.push(
-            `<div class="mwi-enh-toggle" data-target="mwi-enh-blessed" style="color: #ffdd88; cursor: pointer;"><span style="color: #888;">${t('enhancementDisplay.blessedLabel')}</span> +${blessedBonus.toFixed(1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
+            `<div class="mwi-enh-toggle" data-target="mwi-enh-blessed" style="color: #ffdd88; cursor: pointer;"><span style="color: #888;">${t('enhancementDisplay.blessedLabel')}</span> +${formatFixed(blessedBonus, 1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
         );
         lines.push('<div id="mwi-enh-blessed" style="display: none;">');
         lines.push(
@@ -882,7 +883,7 @@ function formatEnhancementDisplay(
     }
     if (params.rareFindBonus > 0) {
         lines.push(
-            `<div class="mwi-enh-toggle" data-target="mwi-enh-rarefind" style="color: #ffaa55; cursor: pointer;"><span style="color: #888;">${t('settings.enhanceSimRareFind')}</span> +${params.rareFindBonus.toFixed(1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
+            `<div class="mwi-enh-toggle" data-target="mwi-enh-rarefind" style="color: #ffaa55; cursor: pointer;"><span style="color: #888;">${t('settings.enhanceSimRareFind')}</span> +${formatFixed(params.rareFindBonus, 1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
         );
         lines.push('<div id="mwi-enh-rarefind" style="display: none;">');
 
@@ -894,32 +895,32 @@ function formatEnhancementDisplay(
         );
         if (equipmentRareFind > 0) {
             lines.push(
-                `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.equipmentLabel')}</span> +${equipmentRareFind.toFixed(1)}%</div>`
+                `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.equipmentLabel')}</span> +${formatFixed(equipmentRareFind, 1)}%</div>`
             );
             const rfSlots = (params.slotBreakdown || []).filter((s) => s.rareFind > 0);
             for (const slot of rfSlots) {
                 const label =
                     slot.enhancementLevel > 0 ? `${slotName(slot)} +${slot.enhancementLevel}` : slotName(slot);
                 lines.push(
-                    `<div style="color: #ffaa55; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${slot.rareFind.toFixed(1)}%</div>`
+                    `<div style="color: #ffaa55; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${formatFixed(slot.rareFind, 1)}%</div>`
                 );
             }
         }
         if (params.houseRareFindBonus > 0) {
             lines.push(
-                `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.houseRoomsLabel')}</span> +${params.houseRareFindBonus.toFixed(1)}%</div>`
+                `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.houseRoomsLabel')}</span> +${formatFixed(params.houseRareFindBonus, 1)}%</div>`
             );
         }
         if (achievementRareFind > 0) {
             lines.push(
-                `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.achievementLabel')}</span> +${achievementRareFind.toFixed(1)}%</div>`
+                `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.achievementLabel')}</span> +${formatFixed(achievementRareFind, 1)}%</div>`
             );
         }
         lines.push('</div>');
     }
     if (params.experienceBonus > 0) {
         lines.push(
-            `<div class="mwi-enh-toggle" data-target="mwi-enh-experience" style="color: #ffdd88; cursor: pointer;"><span style="color: #888;">${t('settings.enhanceSimExperience')}</span> +${params.experienceBonus.toFixed(1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
+            `<div class="mwi-enh-toggle" data-target="mwi-enh-experience" style="color: #ffdd88; cursor: pointer;"><span style="color: #888;">${t('settings.enhanceSimExperience')}</span> +${formatFixed(params.experienceBonus, 1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
         );
         lines.push('<div id="mwi-enh-experience" style="display: none;">');
 
@@ -934,36 +935,36 @@ function formatEnhancementDisplay(
 
         if (equipmentExperience > 0) {
             lines.push(
-                `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.equipmentLabel')}</span> +${equipmentExperience.toFixed(1)}%</div>`
+                `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.equipmentLabel')}</span> +${formatFixed(equipmentExperience, 1)}%</div>`
             );
             const expSlots = (params.slotBreakdown || []).filter((s) => s.experience > 0);
             for (const slot of expSlots) {
                 const label =
                     slot.enhancementLevel > 0 ? `${slotName(slot)} +${slot.enhancementLevel}` : slotName(slot);
                 lines.push(
-                    `<div style="color: #ffdd88; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${slot.experience.toFixed(1)}%</div>`
+                    `<div style="color: #ffdd88; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${formatFixed(slot.experience, 1)}%</div>`
                 );
             }
         }
         if (houseWisdom > 0) {
             lines.push(
-                `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.houseRoomsWisdomLabel')}</span> +${houseWisdom.toFixed(1)}%</div>`
+                `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.houseRoomsWisdomLabel')}</span> +${formatFixed(houseWisdom, 1)}%</div>`
             );
         }
         if (communityWisdom > 0) {
             const wisdomLevel = params.communityWisdomLevel || 0;
             lines.push(
-                `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.communityWisdomLabel', { level: wisdomLevel })}</span> +${communityWisdom.toFixed(1)}%</div>`
+                `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.communityWisdomLabel', { level: wisdomLevel })}</span> +${formatFixed(communityWisdom, 1)}%</div>`
             );
         }
         if (teaWisdom > 0) {
             lines.push(
-                `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.wisdomTeaLabel')}</span> +${teaWisdom.toFixed(1)}%</div>`
+                `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.wisdomTeaLabel')}</span> +${formatFixed(teaWisdom, 1)}%</div>`
             );
         }
         if (achievementWisdom > 0) {
             lines.push(
-                `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.achievementLabel')}</span> +${achievementWisdom.toFixed(1)}%</div>`
+                `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.achievementLabel')}</span> +${formatFixed(achievementWisdom, 1)}%</div>`
             );
         }
         lines.push('</div>');
@@ -1067,8 +1068,8 @@ function formatEnhancementDisplay(
 
     lines.push(
         t('enhancementDisplay.actionTimeNote', {
-            time: perActionTime.toFixed(2),
-            percent: (speedBreakdown.total * 100).toFixed(1),
+            time: formatFixed(perActionTime, 2),
+            percent: formatFixed(speedBreakdown.total * 100, 1),
         })
     );
     lines.push('</div>');

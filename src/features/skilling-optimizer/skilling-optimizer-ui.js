@@ -24,7 +24,7 @@ import {
     SKILL_TOOL_LOCATION,
 } from './skilling-optimizer-engine.js';
 import { SKILL_TO_ACTION_TYPE } from '../../utils/tea-optimizer.js';
-import { formatKMB, timeReadableCompact } from '../../utils/formatters.js';
+import { formatKMB, timeReadableCompact, formatFixed } from '../../utils/formatters.js';
 import { buildOwnedEnhancementLevelMap } from '../../utils/owned-enhancement-map.js';
 import loadoutState from '../../core/loadout-state.js';
 import { registerFloatingPanel, unregisterFloatingPanel, bringPanelToFront } from '../../utils/panel-z-index.js';
@@ -2281,7 +2281,7 @@ class SkillingSimulatorUI {
      */
     _makeDeltaCell(delta, baseline, spriteUrl) {
         if (!(baseline > 0 && delta > 0)) return this._dashCell();
-        const pct = ((delta / baseline) * 100).toFixed(1);
+        const pct = formatFixed((delta / baseline) * 100, 1);
         const td = document.createElement('td');
         td.style.cssText = 'padding: 4px 8px; white-space: nowrap; color: rgba(140,210,140,0.85);';
         if (spriteUrl !== null) {

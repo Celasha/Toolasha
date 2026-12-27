@@ -8,7 +8,7 @@ import { t } from '../../core/i18n.js';
 import dataManager from '../../core/data-manager.js';
 import expectedValueCalculator from '../market/expected-value-calculator.js';
 import { registerFloatingPanel, unregisterFloatingPanel, bringPanelToFront } from '../../utils/panel-z-index.js';
-import { formatWithSeparator, formatKMB } from '../../utils/formatters.js';
+import { formatWithSeparator, formatKMB, formatFixed, localizeDecimal } from '../../utils/formatters.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 import { getItemPriceOutlierInfo } from '../../utils/market-data.js';
 import {
@@ -46,7 +46,7 @@ const ACCENT_BTN_BORDER = 'rgba(74, 158, 255, 0.4)';
  * @returns {string}
  */
 function formatElapsed(seconds) {
-    if (seconds < 60) return t('combatSimUi.durationSeconds', { seconds: seconds.toFixed(1) });
+    if (seconds < 60) return t('combatSimUi.durationSeconds', { seconds: formatFixed(seconds, 1) });
     const m = Math.floor(seconds / 60);
     const s = (seconds % 60).toFixed(0);
     return t('combatSimUi.durationMinutesSeconds', { minutes: m, seconds: s });
@@ -928,7 +928,7 @@ class CombatSimUI {
                             display = `T${val}`;
                             style += ' color:#888; text-align:center;';
                         } else if (col.key === 'deaths') {
-                            display = val.toFixed(2);
+                            display = formatFixed(val, 2);
                             style += ' text-align:right; font-variant-numeric:tabular-nums;';
 
                             const bestVal = minVals[col.key];
@@ -1322,7 +1322,7 @@ class CombatSimUI {
                         } else if (col.key === 'tier') {
                             display = String(row.zone.difficultyTier);
                         } else if (col.key === 'itemsPerHour') {
-                            display = row.itemsPerHour.toFixed(3);
+                            display = formatFixed(row.itemsPerHour, 3);
                             highlight = row.itemsPerHour === bestItemsPerHour;
                         } else if (col.key === 'profitPerHour') {
                             display = formatKMB(row.profitPerHour);
@@ -1888,7 +1888,7 @@ class CombatSimUI {
             const oomPercent = computeOomPercent(simResult, activeTab);
             html += `<div style="${rowStyle}">`;
             html += `<span style="${labelStyle}">${t('combatSimUi.runOutRatioLabel')}</span>`;
-            html += `<span style="color:#ff6b6b; font-weight:600;">${oomPercent.toFixed(2)}%</span>`;
+            html += `<span style="color:#ff6b6b; font-weight:600;">${formatFixed(oomPercent, 2)}%</span>`;
             html += '</div>';
         }
 
@@ -1970,7 +1970,7 @@ class CombatSimUI {
                 const avgTimeSec = avgTimeNs / 1e9;
                 let avgTimeStr;
                 if (config.getSettingValue('combatSim_decimalMinutes', false)) {
-                    avgTimeStr = t('combatSimUi.durationDecimalMinutes', { value: (avgTimeSec / 60).toFixed(2) });
+                    avgTimeStr = t('combatSimUi.durationDecimalMinutes', { value: formatFixed(avgTimeSec / 60, 2) });
                 } else {
                     const avgMin = Math.floor(avgTimeSec / 60);
                     const avgSec = Math.round(avgTimeSec % 60);
@@ -2096,11 +2096,11 @@ class CombatSimUI {
                     const itemDetails = dataManager.getItemDetails(drop.itemHrid);
                     const name = getItemName(drop.itemHrid, itemDetails?.name || drop.itemHrid.split('/').pop());
 
-                    const perHrStr = perHr >= 1 ? formatWithSeparator(Math.round(perHr)) : perHr.toFixed(2);
+                    const perHrStr = perHr >= 1 ? formatWithSeparator(Math.round(perHr)) : formatFixed(perHr, 2);
                     const perDay = perHr * 24;
-                    const perDayStr = perDay >= 1 ? formatWithSeparator(Math.round(perDay)) : perDay.toFixed(2);
+                    const perDayStr = perDay >= 1 ? formatWithSeparator(Math.round(perDay)) : formatFixed(perDay, 2);
                     const totalStr =
-                        drop.total >= 1 ? formatWithSeparator(Math.round(drop.total)) : drop.total.toFixed(2);
+                        drop.total >= 1 ? formatWithSeparator(Math.round(drop.total)) : formatFixed(drop.total, 2);
 
                     const goldPerHr = perHr * drop.unitValue;
                     dropGoldPerHr += goldPerHr;
@@ -2258,9 +2258,10 @@ class CombatSimUI {
 
             for (const key of dungeonKeyCosts) {
                 const perHr = key.count / hours;
-                const perHrStr = perHr >= 1 ? formatWithSeparator(Math.round(perHr)) : perHr.toFixed(2);
+                const perHrStr = perHr >= 1 ? formatWithSeparator(Math.round(perHr)) : formatFixed(perHr, 2);
                 const perDayStr = formatWithSeparator(Math.round(perHr * 24));
-                const totalStr = key.count >= 1 ? formatWithSeparator(Math.round(key.count)) : key.count.toFixed(2);
+                const totalStr =
+                    key.count >= 1 ? formatWithSeparator(Math.round(key.count)) : formatFixed(key.count, 2);
 
                 const costPerHr = perHr * key.unitCost;
                 const costHrStr =
@@ -2353,7 +2354,7 @@ class CombatSimUI {
             for (let wi = 0; wi < wipeEvents.length; wi++) {
                 const event = wipeEvents[wi];
                 const wave = event.wave ?? '?';
-                const timeSec = ((event.simulationTime || 0) / 1e9).toFixed(2);
+                const timeSec = formatFixed((event.simulationTime || 0) / 1e9, 2);
                 const eventId = `mwi-wipe-${wi}`;
                 html += `<div style="margin-bottom:6px; border:1px solid #333; border-radius:4px; overflow:hidden;">`;
                 html += `<div id="${eventId}-header" data-wipe-toggle="${wi}" style="
@@ -2380,7 +2381,7 @@ class CombatSimUI {
 
                 const baseTime = groups.length > 0 ? groups[0].time : 0;
                 for (const group of groups) {
-                    const rel = ((group.time - baseTime) / 1e9).toFixed(2);
+                    const rel = formatFixed((group.time - baseTime) / 1e9, 2);
                     html += `<div style="margin-top:6px; color:#666; border-top:1px solid #222; padding-top:4px;">[+${rel}s] Wave ${group.wave ?? '?'}</div>`;
                     const damagedPlayers = new Set(group.logs.map((l) => l.target));
                     for (const log of group.logs) {
@@ -2773,7 +2774,7 @@ class CombatSimUI {
         if (hasDungeon) {
             html +=
                 '<td style="text-align:right; padding:2px 4px; color:#e0e0e0;">' +
-                (baseM?.successRate != null ? (baseM.successRate * 100).toFixed(1) + '%' : '—') +
+                (baseM?.successRate != null ? formatFixed(baseM.successRate * 100, 1) + '%' : '—') +
                 '</td>';
         }
         html += '<td></td>';
@@ -2831,7 +2832,7 @@ class CombatSimUI {
                         : '';
                 html +=
                     '<td style="text-align:right; padding:2px 4px; color:#e0e0e0;">' +
-                    (m?.successRate != null ? (m.successRate * 100).toFixed(1) + '%' : '—') +
+                    (m?.successRate != null ? formatFixed(m.successRate * 100, 1) + '%' : '—') +
                     successDelta +
                     '</td>';
             }
@@ -2903,8 +2904,8 @@ class CombatSimUI {
      */
     _formatDeaths(value) {
         if (value === 0) return '0';
-        if (value < 0.1) return value.toFixed(2);
-        if (value < 1) return value.toFixed(1);
+        if (value < 0.1) return formatFixed(value, 2);
+        if (value < 1) return formatFixed(value, 1);
         return formatWithSeparator(Math.round(value));
     }
 
@@ -2916,8 +2917,8 @@ class CombatSimUI {
      */
     _formatRate(value) {
         if (value === 0) return '0';
-        if (value < 0.1) return value.toFixed(2);
-        return (Math.round(value * 10) / 10).toString();
+        if (value < 0.1) return formatFixed(value, 2);
+        return localizeDecimal(Math.round(value * 10) / 10);
     }
 
     /**
@@ -3108,7 +3109,7 @@ class CombatSimUI {
         if (oomPercent == null) return { text: '—', color: NEUTRAL };
         if (oomPercent === 0) return { text: t('combatSimUi.noLabel'), color: NEUTRAL };
         if (oomPercent < 0.1) return { text: t('combatSimUi.lessThanTenthPercent'), color: NEUTRAL };
-        return { text: oomPercent.toFixed(1) + '%', color: WARNING };
+        return { text: formatFixed(oomPercent, 1) + '%', color: WARNING };
     }
 
     /**
@@ -3345,7 +3346,7 @@ class CombatSimUI {
             };
             const fmtDeltaSmall = (val) => {
                 if (Math.abs(val) < 0.01) return '—';
-                return (val >= 0 ? '+' : '') + val.toFixed(1);
+                return (val >= 0 ? '+' : '') + formatFixed(val, 1);
             };
             const deltaColor = (val) => (val > 0.5 ? '#4caf50' : val < -0.5 ? '#f44336' : '#888');
             // For deaths, lower is better (inverted color)
@@ -3366,26 +3367,26 @@ class CombatSimUI {
                                 : `<div>
                             <div style="color:#888;">${t('combatSimUi.colDps')}</div>
                             <div style="color:#e0e0e0;">${formatWithSeparator(r.metrics.dps, 3)}</div>
-                            <div style="color:${deltaColor(dpsValueDelta)};">${fmtDpsDelta(dpsValueDelta)} (${r.deltas.dps >= 0 ? '+' : ''}${r.deltas.dps.toFixed(2)}%)</div>
+                            <div style="color:${deltaColor(dpsValueDelta)};">${fmtDpsDelta(dpsValueDelta)} (${r.deltas.dps >= 0 ? '+' : ''}${formatFixed(r.deltas.dps, 2)}%)</div>
                         </div>`
                         }
                         <div>
                             <div style="color:#888;">${t('combatSimUi.colExpPerHr')}</div>
                             <div style="color:#e0e0e0;">${formatKMB(r.metrics.xpPerHour)}</div>
-                            <div style="color:${deltaColor(xpValueDelta)};">${fmtDelta(xpValueDelta)} (${r.deltas.xp >= 0 ? '+' : ''}${r.deltas.xp.toFixed(2)}%)</div>
+                            <div style="color:${deltaColor(xpValueDelta)};">${fmtDelta(xpValueDelta)} (${r.deltas.xp >= 0 ? '+' : ''}${formatFixed(r.deltas.xp, 2)}%)</div>
                         </div>
                         <div>
                             <div style="color:#888;">${t('combatSimUi.colProfitPerHr')}</div>
                             <div style="color:#e0e0e0;">${formatKMB(r.metrics.profitPerHour)}</div>
-                            <div style="color:${deltaColor(profitValueDelta)};">${fmtDelta(profitValueDelta)} (${r.deltas.profit >= 0 ? '+' : ''}${r.deltas.profit.toFixed(2)}%)</div>
+                            <div style="color:${deltaColor(profitValueDelta)};">${fmtDelta(profitValueDelta)} (${r.deltas.profit >= 0 ? '+' : ''}${formatFixed(r.deltas.profit, 2)}%)</div>
                         </div>
                         ${
                             naCombatMetrics
                                 ? naBlock(t('combatSimUi.colEph'))
                                 : `<div>
                             <div style="color:#888;">${t('combatSimUi.colEph')}</div>
-                            <div style="color:#e0e0e0;">${r.metrics.encountersPerHour.toFixed(1)}</div>
-                            <div style="color:${deltaColor(ephDelta)};">${fmtDeltaSmall(ephDelta)} (${r.deltas.encounters >= 0 ? '+' : ''}${r.deltas.encounters.toFixed(2)}%)</div>
+                            <div style="color:#e0e0e0;">${formatFixed(r.metrics.encountersPerHour, 1)}</div>
+                            <div style="color:${deltaColor(ephDelta)};">${fmtDeltaSmall(ephDelta)} (${r.deltas.encounters >= 0 ? '+' : ''}${formatFixed(r.deltas.encounters, 2)}%)</div>
                         </div>`
                         }
                         ${
@@ -3393,8 +3394,8 @@ class CombatSimUI {
                                 ? naBlock(t('combatSimUi.colDph'))
                                 : `<div>
                             <div style="color:#888;">${t('combatSimUi.colDph')}</div>
-                            <div style="color:#e0e0e0;">${r.metrics.deathsPerHour.toFixed(1)}</div>
-                            <div style="color:${deathDeltaColor(dphDelta)};">${fmtDeltaSmall(dphDelta)} (${r.deltas.deaths >= 0 ? '+' : ''}${r.deltas.deaths.toFixed(2)}%)</div>
+                            <div style="color:#e0e0e0;">${formatFixed(r.metrics.deathsPerHour, 1)}</div>
+                            <div style="color:${deathDeltaColor(dphDelta)};">${fmtDeltaSmall(dphDelta)} (${r.deltas.deaths >= 0 ? '+' : ''}${formatFixed(r.deltas.deaths, 2)}%)</div>
                         </div>`
                         }
                     </div>
@@ -3403,8 +3404,8 @@ class CombatSimUI {
                             dps: formatWithSeparator(results.baseline.dps, 3),
                             exp: formatKMB(results.baseline.xpPerHour),
                             profit: formatKMB(results.baseline.profitPerHour),
-                            eph: results.baseline.encountersPerHour.toFixed(1),
-                            dph: results.baseline.deathsPerHour.toFixed(1),
+                            eph: formatFixed(results.baseline.encountersPerHour, 1),
+                            dph: formatFixed(results.baseline.deathsPerHour, 1),
                         })}
                     </div>
                 </td>

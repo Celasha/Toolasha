@@ -20,6 +20,7 @@ import {
     formatKMB,
     formatKMB3Digits,
     isAbbreviationEnabled,
+    formatFixed,
 } from '../../utils/formatters.js';
 import { getItemPrice, getItemPrices, getItemPriceOutlierInfo } from '../../utils/market-data.js';
 import { getItemName } from '../../utils/game-i18n.js';
@@ -1438,11 +1439,11 @@ export function buildEnhancementTooltipHTML(enhancementData) {
         html += `<div>${t('tooltipEnhancement.timeMinutesLine', { value: minutes })}</div>`;
     } else if (totalSeconds < 86400) {
         // Less than 1 day: show hours
-        const hours = (totalSeconds / 3600).toFixed(1);
+        const hours = formatFixed(totalSeconds / 3600, 1);
         html += `<div>${t('tooltipEnhancement.timeHoursLine', { value: hours })}</div>`;
     } else {
         // 1 day or more: show days
-        const days = (totalSeconds / 86400).toFixed(1);
+        const days = formatFixed(totalSeconds / 86400, 1);
         html += `<div>${t('tooltipEnhancement.timeDaysLine', { value: days })}</div>`;
     }
 

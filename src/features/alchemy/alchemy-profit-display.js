@@ -9,7 +9,13 @@ import dataManager from '../../core/data-manager.js';
 import { t } from '../../core/i18n.js';
 import alchemyProfit from './alchemy-profit.js';
 import alchemyProfitCalculator from '../market/alchemy-profit-calculator.js';
-import { formatWithSeparator, formatPercentage, formatLargeNumber, timeReadable } from '../../utils/formatters.js';
+import {
+    formatWithSeparator,
+    formatPercentage,
+    formatLargeNumber,
+    timeReadable,
+    formatFixed,
+} from '../../utils/formatters.js';
 import { getItemName, getActionName } from '../../utils/game-i18n.js';
 import { createCollapsibleSection } from '../../utils/ui-components.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
@@ -719,7 +725,7 @@ export class AlchemyProfitDisplay {
                 const dropsDisplay =
                     drop.dropsPerHour >= 10000
                         ? formatLargeNumber(Math.round(drop.dropsPerHour))
-                        : drop.dropsPerHour.toFixed(decimals);
+                        : formatFixed(drop.dropsPerHour, decimals);
 
                 const line = document.createElement('div');
                 line.style.marginLeft = '8px';
@@ -774,7 +780,7 @@ export class AlchemyProfitDisplay {
                 line.textContent =
                     t('alchemyProfitDisplay.dropLineNoSuccessImpact', {
                         itemName,
-                        drops: drop.dropsPerHour.toFixed(decimals),
+                        drops: formatFixed(drop.dropsPerHour, decimals),
                         dropRate: dropRatePct,
                         price: formatWithSeparator(Math.round(drop.price)),
                         revenue: formatLargeNumber(Math.round(drop.revenuePerHour)),
@@ -821,10 +827,10 @@ export class AlchemyProfitDisplay {
 
                 // Show both base and effective drop rate (not affected by success rate)
                 if (profitData.rareFindBreakdown && profitData.rareFindBreakdown.total > 0) {
-                    const rareFindBonus = `${profitData.rareFindBreakdown.total.toFixed(2)}%`;
+                    const rareFindBonus = `${formatFixed(profitData.rareFindBreakdown.total, 2)}%`;
                     line.textContent = t('alchemyProfitDisplay.rareDropLineWithBonus', {
                         itemName,
-                        drops: drop.dropsPerHour.toFixed(decimals),
+                        drops: formatFixed(drop.dropsPerHour, decimals),
                         baseRate: baseDropRatePct,
                         bonus: rareFindBonus,
                         effectiveRate: effectiveDropRatePct,
@@ -834,7 +840,7 @@ export class AlchemyProfitDisplay {
                 } else {
                     line.textContent = t('alchemyProfitDisplay.dropLineNoSuccessImpact', {
                         itemName,
-                        drops: drop.dropsPerHour.toFixed(decimals),
+                        drops: formatFixed(drop.dropsPerHour, decimals),
                         dropRate: baseDropRatePct,
                         price: formatWithSeparator(Math.round(drop.price)),
                         revenue: formatLargeNumber(Math.round(drop.revenuePerHour)),
@@ -1089,7 +1095,7 @@ export class AlchemyProfitDisplay {
                 const line = document.createElement('div');
                 line.style.marginLeft = '8px';
                 line.textContent = t('alchemyProfitDisplay.levelBonusLine', {
-                    value: `${effBreakdown.levelEfficiency.toFixed(2)}%`,
+                    value: `${formatFixed(effBreakdown.levelEfficiency, 2)}%`,
                 });
                 effContent.appendChild(line);
             }
@@ -1098,7 +1104,7 @@ export class AlchemyProfitDisplay {
                 const line = document.createElement('div');
                 line.style.marginLeft = '8px';
                 line.textContent = t('alchemyProfitDisplay.houseBonusLine', {
-                    value: `${effBreakdown.houseEfficiency.toFixed(2)}%`,
+                    value: `${formatFixed(effBreakdown.houseEfficiency, 2)}%`,
                 });
                 effContent.appendChild(line);
             }
@@ -1107,7 +1113,7 @@ export class AlchemyProfitDisplay {
                 const line = document.createElement('div');
                 line.style.marginLeft = '8px';
                 line.textContent = t('alchemyProfitDisplay.teaBonusLine', {
-                    value: `${effBreakdown.teaEfficiency.toFixed(2)}%`,
+                    value: `${formatFixed(effBreakdown.teaEfficiency, 2)}%`,
                 });
                 effContent.appendChild(line);
             }
@@ -1116,7 +1122,7 @@ export class AlchemyProfitDisplay {
                 const line = document.createElement('div');
                 line.style.marginLeft = '8px';
                 line.textContent = t('alchemyProfitDisplay.equipmentBonusLine', {
-                    value: `${effBreakdown.equipmentEfficiency.toFixed(2)}%`,
+                    value: `${formatFixed(effBreakdown.equipmentEfficiency, 2)}%`,
                 });
                 effContent.appendChild(line);
             }
@@ -1125,7 +1131,7 @@ export class AlchemyProfitDisplay {
                 const line = document.createElement('div');
                 line.style.marginLeft = '8px';
                 line.textContent = t('alchemyProfitDisplay.communityBuffLine', {
-                    value: `${effBreakdown.communityEfficiency.toFixed(2)}%`,
+                    value: `${formatFixed(effBreakdown.communityEfficiency, 2)}%`,
                 });
                 effContent.appendChild(line);
             }
@@ -1134,7 +1140,7 @@ export class AlchemyProfitDisplay {
                 const line = document.createElement('div');
                 line.style.marginLeft = '8px';
                 line.textContent = t('alchemyProfitDisplay.achievementBonusLine', {
-                    value: `${effBreakdown.achievementEfficiency.toFixed(2)}%`,
+                    value: `${formatFixed(effBreakdown.achievementEfficiency, 2)}%`,
                 });
                 effContent.appendChild(line);
             }
@@ -1204,7 +1210,7 @@ export class AlchemyProfitDisplay {
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
                     line.textContent = t('alchemyProfitDisplay.equipmentBonusLine', {
-                        value: `${rareBreakdown.equipment.toFixed(2)}%`,
+                        value: `${formatFixed(rareBreakdown.equipment, 2)}%`,
                     });
                     rareContent.appendChild(line);
                 }
@@ -1213,7 +1219,7 @@ export class AlchemyProfitDisplay {
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
                     line.textContent = t('alchemyProfitDisplay.houseBonusLine', {
-                        value: `${rareBreakdown.house.toFixed(2)}%`,
+                        value: `${formatFixed(rareBreakdown.house, 2)}%`,
                     });
                     rareContent.appendChild(line);
                 }
@@ -1222,7 +1228,7 @@ export class AlchemyProfitDisplay {
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
                     line.textContent = t('alchemyProfitDisplay.achievementBonusLine', {
-                        value: `${rareBreakdown.achievement.toFixed(2)}%`,
+                        value: `${formatFixed(rareBreakdown.achievement, 2)}%`,
                     });
                     rareContent.appendChild(line);
                 }
@@ -1230,7 +1236,7 @@ export class AlchemyProfitDisplay {
                 const rareSection = this.createTrackedCollapsible(
                     '',
                     t('alchemyProfitDisplay.rareFindSectionTitle', {
-                        value: `${rareBreakdown.total.toFixed(2)}%`,
+                        value: `${formatFixed(rareBreakdown.total, 2)}%`,
                     }),
                     null,
                     rareContent,
@@ -1252,7 +1258,7 @@ export class AlchemyProfitDisplay {
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
                     line.textContent = t('alchemyProfitDisplay.equipmentBonusLine', {
-                        value: `${essenceBreakdown.equipment.toFixed(2)}%`,
+                        value: `${formatFixed(essenceBreakdown.equipment, 2)}%`,
                     });
                     essenceContent.appendChild(line);
                 }
@@ -1260,7 +1266,7 @@ export class AlchemyProfitDisplay {
                 const essenceSection = this.createTrackedCollapsible(
                     '',
                     t('alchemyProfitDisplay.essenceFindSectionTitle', {
-                        value: `${essenceBreakdown.total.toFixed(2)}%`,
+                        value: `${formatFixed(essenceBreakdown.total, 2)}%`,
                     }),
                     null,
                     essenceContent,
@@ -1298,7 +1304,7 @@ export class AlchemyProfitDisplay {
         const summaryLines = document.createElement('div');
         summaryLines.innerHTML = `
             <div style="margin-bottom: 4px;">${t('alchemyProfitDisplay.actionsSuccessRateLine', {
-                actions: profitData.actionsPerHour.toFixed(2),
+                actions: formatFixed(profitData.actionsPerHour, 2),
                 rate: formatPercentage(profitData.successRate, 2),
             })}</div>
         `;
@@ -1459,7 +1465,10 @@ export class AlchemyProfitDisplay {
             // Base time and speed
             const baseTime = 20;
             lines.push(
-                t('alchemyProfitDisplay.baseTimeLine', { base: baseTime.toFixed(2), time: actionTime.toFixed(2) })
+                t('alchemyProfitDisplay.baseTimeLine', {
+                    base: formatFixed(baseTime, 2),
+                    time: formatFixed(actionTime, 2),
+                })
             );
 
             // Always show actions/hr
@@ -1521,8 +1530,8 @@ export class AlchemyProfitDisplay {
                 `<span style="font-weight: 500; color: var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY});">${t(
                     'alchemyProfitDisplay.efficiencyOutputLine',
                     {
-                        efficiency: (profitData.efficiency * 100).toFixed(2),
-                        multiplier: efficiencyMultiplier.toFixed(2),
+                        efficiency: formatFixed(profitData.efficiency * 100, 2),
+                        multiplier: formatFixed(efficiencyMultiplier, 2),
                         actionsPerHour: effectiveActionsPerHour,
                     }
                 )}</span>`
@@ -1531,37 +1540,41 @@ export class AlchemyProfitDisplay {
             const effBreakdown = profitData.efficiencyBreakdown;
             if (effBreakdown.levelEfficiency > 0) {
                 lines.push(
-                    t('alchemyProfitDisplay.effLevelDetailLine', { value: effBreakdown.levelEfficiency.toFixed(2) })
+                    t('alchemyProfitDisplay.effLevelDetailLine', {
+                        value: formatFixed(effBreakdown.levelEfficiency, 2),
+                    })
                 );
             }
             if (effBreakdown.houseEfficiency > 0) {
                 lines.push(
-                    t('alchemyProfitDisplay.effHouseDetailLine', { value: effBreakdown.houseEfficiency.toFixed(2) })
+                    t('alchemyProfitDisplay.effHouseDetailLine', {
+                        value: formatFixed(effBreakdown.houseEfficiency, 2),
+                    })
                 );
             }
             if (effBreakdown.equipmentEfficiency > 0) {
                 lines.push(
                     t('alchemyProfitDisplay.effEquipmentDetailLine', {
-                        value: effBreakdown.equipmentEfficiency.toFixed(2),
+                        value: formatFixed(effBreakdown.equipmentEfficiency, 2),
                     })
                 );
             }
             if (effBreakdown.teaEfficiency > 0) {
                 lines.push(
-                    t('alchemyProfitDisplay.effTeaDetailLine', { value: effBreakdown.teaEfficiency.toFixed(2) })
+                    t('alchemyProfitDisplay.effTeaDetailLine', { value: formatFixed(effBreakdown.teaEfficiency, 2) })
                 );
             }
             if (effBreakdown.achievementEfficiency > 0) {
                 lines.push(
                     t('alchemyProfitDisplay.effAchievementDetailLine', {
-                        value: effBreakdown.achievementEfficiency.toFixed(2),
+                        value: formatFixed(effBreakdown.achievementEfficiency, 2),
                     })
                 );
             }
             if (effBreakdown.communityEfficiency > 0) {
                 lines.push(
                     t('alchemyProfitDisplay.effCommunityDetailLine', {
-                        value: effBreakdown.communityEfficiency.toFixed(2),
+                        value: formatFixed(effBreakdown.communityEfficiency, 2),
                     })
                 );
             }
@@ -1713,7 +1726,7 @@ export class AlchemyProfitDisplay {
             lines.push(
                 t('alchemyProfitDisplay.currentLevelProgress', {
                     level: currentLevel,
-                    percent: progressPercent.toFixed(2),
+                    percent: formatFixed(progressPercent, 2),
                     nextLevel,
                 })
             );
@@ -1732,7 +1745,7 @@ export class AlchemyProfitDisplay {
                 t('alchemyProfitDisplay.xpPerActionLine', {
                     base: formatWithSeparator(baseXP.toFixed(2)),
                     modified: formatWithSeparator(modifiedXPSuccess.toFixed(2)),
-                    multiplier: wisdomMultiplier.toFixed(3),
+                    multiplier: formatFixed(wisdomMultiplier, 3),
                 })
             );
 
@@ -1749,7 +1762,7 @@ export class AlchemyProfitDisplay {
             // XP breakdown (if any bonuses exist)
             if (xpData.totalWisdom > 0 || xpData.charmExperience > 0) {
                 const totalXPBonus = (xpData.totalMultiplier - 1) * 100;
-                lines.push(t('alchemyProfitDisplay.totalXpBonusLine', { value: totalXPBonus.toFixed(2) }));
+                lines.push(t('alchemyProfitDisplay.totalXpBonusLine', { value: formatFixed(totalXPBonus, 2) }));
 
                 // Equipment skill-specific XP (e.g., alchemy-specific equipment)
                 if (xpData.charmBreakdown && xpData.charmBreakdown.length > 0) {
@@ -1759,7 +1772,7 @@ export class AlchemyProfitDisplay {
                             t('alchemyProfitDisplay.xpItemBonusLine', {
                                 name: getItemName(item.itemHrid, item.name),
                                 enh: enhText,
-                                value: item.value.toFixed(2),
+                                value: formatFixed(item.value, 2),
                             })
                         );
                     }
@@ -1773,7 +1786,7 @@ export class AlchemyProfitDisplay {
                             t('alchemyProfitDisplay.xpItemBonusLine', {
                                 name: getItemName(item.itemHrid, item.name),
                                 enh: enhText,
-                                value: item.value.toFixed(2),
+                                value: formatFixed(item.value, 2),
                             })
                         );
                     }
@@ -1782,7 +1795,9 @@ export class AlchemyProfitDisplay {
                 // House rooms
                 if (xpData.breakdown.houseWisdom > 0) {
                     lines.push(
-                        t('alchemyProfitDisplay.xpHouseRoomsLine', { value: xpData.breakdown.houseWisdom.toFixed(2) })
+                        t('alchemyProfitDisplay.xpHouseRoomsLine', {
+                            value: formatFixed(xpData.breakdown.houseWisdom, 2),
+                        })
                     );
                 }
 
@@ -1790,7 +1805,7 @@ export class AlchemyProfitDisplay {
                 if (xpData.breakdown.communityWisdom > 0) {
                     lines.push(
                         t('alchemyProfitDisplay.xpCommunityBuffLine', {
-                            value: xpData.breakdown.communityWisdom.toFixed(2),
+                            value: formatFixed(xpData.breakdown.communityWisdom, 2),
                         })
                     );
                 }
@@ -1799,7 +1814,7 @@ export class AlchemyProfitDisplay {
                 if (xpData.breakdown.consumableWisdom > 0) {
                     lines.push(
                         t('alchemyProfitDisplay.xpWisdomTeaLine', {
-                            value: xpData.breakdown.consumableWisdom.toFixed(2),
+                            value: formatFixed(xpData.breakdown.consumableWisdom, 2),
                         })
                     );
                 }
@@ -1808,7 +1823,7 @@ export class AlchemyProfitDisplay {
                 if (xpData.breakdown.achievementWisdom > 0) {
                     lines.push(
                         t('alchemyProfitDisplay.xpAchievementLine', {
-                            value: xpData.breakdown.achievementWisdom.toFixed(2),
+                            value: formatFixed(xpData.breakdown.achievementWisdom, 2),
                         })
                     );
                 }
@@ -1816,7 +1831,9 @@ export class AlchemyProfitDisplay {
                 // MooPass wisdom
                 if (xpData.breakdown.mooPassWisdom > 0) {
                     lines.push(
-                        t('alchemyProfitDisplay.xpMooPassLine', { value: xpData.breakdown.mooPassWisdom.toFixed(2) })
+                        t('alchemyProfitDisplay.xpMooPassLine', {
+                            value: formatFixed(xpData.breakdown.mooPassWisdom, 2),
+                        })
                     );
                 }
             }

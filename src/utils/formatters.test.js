@@ -3,7 +3,7 @@
  * Testing pure functions for formatting numbers and time
  */
 
-import { describe, test, expect, vi } from 'vitest';
+import { describe, test, expect, vi, afterEach } from 'vitest';
 import {
     numberFormatter,
     timeReadable,
@@ -22,7 +22,9 @@ import {
     formatLargeNumber,
     isSameLocalDay,
     formatActivityStatusTime,
+    formatFixed,
 } from './formatters.js';
+import { setNumberLocale } from './number-parser.js';
 
 // Mock config module for formatLargeNumber tests
 vi.mock('../core/config.js', () => ({
@@ -519,5 +521,26 @@ describe('formatMarketplacePrice', () => {
         expect(formatMarketplacePrice(null)).toBeNull();
         expect(formatMarketplacePrice(-150500)).toBe('-150.5K');
         expect(formatMarketplacePrice(2e15)).toBe('Lots!');
+    });
+});
+
+describe('browser number format', () => {
+    afterEach(() => setNumberLocale());
+
+    test('uses a decimal comma in a German browser', () => {
+        setNumberLocale('de-DE');
+        expect(formatFixed(1.25, 2)).toBe('1,25');
+        expect(formatKMB(1500)).toBe('1,5K');
+        expect(formatKMB3Digits(8210)).toBe('8,21K');
+        expect(networthFormatter(1234567)).toBe('1,23M');
+        expect(formatPercentage(0.125)).toBe('12,5%');
+        expect(formatWithSeparator(1234567.5)).toBe('1.234.567,5');
+        expect(coinFormatter(1500)).toBe('1.500');
+    });
+
+    test('keeps the period in an English browser', () => {
+        setNumberLocale('en-US');
+        expect(formatFixed(1.25, 2)).toBe('1.25');
+        expect(formatWithSeparator(1234567.5)).toBe('1,234,567.5');
     });
 });

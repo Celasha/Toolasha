@@ -13,7 +13,7 @@ import { t } from '../../core/i18n.js';
 import storage from '../../core/storage.js';
 import marketAPI from '../../api/marketplace.js';
 import { getActionEfficiencyContext } from '../../utils/efficiency.js';
-import { formatRelativeTime } from '../../utils/formatters.js';
+import { formatRelativeTime, formatFixed } from '../../utils/formatters.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 // ---------------------------------------------------------------------------
@@ -190,15 +190,15 @@ function formatCount(n) {
     if (typeof n !== 'number') return 'NaN';
     if (n === 0) return '0';
     if (Math.abs(n) < 10_000) {
-        return n % 1 === 0 ? String(n) : n.toFixed(1);
+        return n % 1 === 0 ? String(n) : formatFixed(n, 1);
     }
     if (Math.abs(n) <= 1_000_000) {
         const k = n / 1000;
-        return k % 1 === 0 ? k + 'K' : k.toFixed(1) + 'K';
+        return k % 1 === 0 ? k + 'K' : formatFixed(k, 1) + 'K';
     }
     const m = n / 1_000_000;
-    if (m % 0.01 === 0) return m.toFixed(m % 1 === 0 ? 0 : m % 0.1 === 0 ? 1 : 2) + 'M';
-    return m.toFixed(2) + 'M';
+    if (m % 0.01 === 0) return formatFixed(m, m % 1 === 0 ? 0 : m % 0.1 === 0 ? 1 : 2) + 'M';
+    return formatFixed(m, 2) + 'M';
 }
 
 /**

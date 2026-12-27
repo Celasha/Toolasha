@@ -27,6 +27,7 @@ import {
     networthFormatter,
     formatPercentage,
     isAbbreviationEnabled,
+    formatFixed,
 } from '../../utils/formatters.js';
 import { getItemPrices } from '../../utils/market-data.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
@@ -883,13 +884,13 @@ class TooltipPrices {
             for (const drop of dropsToShow) {
                 if (!drop.hasPriceData) {
                     // Show item without price data in gray
-                    html += `<div style="color: ${config.COLOR_TEXT_SECONDARY};">${t('tooltipPrices.dropNoPriceLine', { itemName: drop.itemName, dropRate: formatPercentage(drop.dropRate, 2), avgCount: drop.avgCount.toFixed(2) })}</div>`;
+                    html += `<div style="color: ${config.COLOR_TEXT_SECONDARY};">${t('tooltipPrices.dropNoPriceLine', { itemName: drop.itemName, dropRate: formatPercentage(drop.dropRate, 2), avgCount: formatFixed(drop.avgCount, 2) })}</div>`;
                 } else {
                     // Format drop rate percentage
                     const dropRatePercent = formatPercentage(drop.dropRate, 2);
 
                     // Show full drop breakdown
-                    html += `<div>${t('tooltipPrices.dropWithPriceLine', { itemName: drop.itemName, dropRate: dropRatePercent, avgCount: drop.avgCount.toFixed(2), value: formatTooltipPrice(drop.expectedValue) })}${buildOutlierPriceWarningIcon(drop.isOutlier)}</div>`;
+                    html += `<div>${t('tooltipPrices.dropWithPriceLine', { itemName: drop.itemName, dropRate: dropRatePercent, avgCount: formatFixed(drop.avgCount, 2), value: formatTooltipPrice(drop.expectedValue) })}${buildOutlierPriceWarningIcon(drop.isOutlier)}</div>`;
                 }
             }
 
@@ -1079,12 +1080,13 @@ class TooltipPrices {
             for (const action of zoneActions) {
                 // Use more decimal places for very rare drops (< 0.1%)
                 const percentValue = action.dropRate * 100;
-                const dropRatePercent = percentValue < 0.1 ? percentValue.toFixed(4) : percentValue.toFixed(1);
+                const dropRatePercent =
+                    percentValue < 0.1 ? formatFixed(percentValue, 4) : formatFixed(percentValue, 1);
 
                 // Show items/day for rare drops (< 1%), items/hr for regular drops
                 let itemsDisplay;
                 if (action.isRareDrop) {
-                    const itemsPerDayStr = action.itemsPerDay ? action.itemsPerDay.toFixed(2) : '?';
+                    const itemsPerDayStr = action.itemsPerDay ? formatFixed(action.itemsPerDay, 2) : '?';
                     itemsDisplay = t('tooltipPrices.itemsPerDayUnit', { value: itemsPerDayStr });
                 } else {
                     const itemsPerHourStr = action.itemsPerHour ? Math.round(action.itemsPerHour) : '?';

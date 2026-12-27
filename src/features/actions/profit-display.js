@@ -11,7 +11,7 @@ import { t } from '../../core/i18n.js';
 import dataManager from '../../core/data-manager.js';
 import { calculateGatheringProfit } from './gathering-profit.js';
 import { calculateProductionProfit } from './production-profit.js';
-import { formatWithSeparator, formatPercentage, formatLargeNumber } from '../../utils/formatters.js';
+import { formatWithSeparator, formatPercentage, formatLargeNumber, formatFixed } from '../../utils/formatters.js';
 import { createCollapsibleSection } from '../../utils/ui-components.js';
 import { compactActionPanelSection } from './production-tools-layout.js';
 import { findActionInput, attachInputListeners } from '../../utils/action-panel-helper.js';
@@ -116,7 +116,7 @@ export const getBonusDropTotalsForActions = (drop, actionsCount, actionsPerHour)
 };
 const formatRareFindBonusSummary = (bonusRevenue) => {
     const rareFindBonus = bonusRevenue?.rareFindBonus || 0;
-    return t('profitDisplay.rareFindBonusSummary', { value: rareFindBonus.toFixed(2) });
+    return t('profitDisplay.rareFindBonusSummary', { value: formatFixed(rareFindBonus, 2) });
 };
 
 /**
@@ -212,7 +212,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
             line.textContent = t('profitDisplay.baseOutputLine', {
                 name: output.name,
-                rate: `${output.itemsPerHour.toFixed(decimals)}${t('profitDisplay.hrSuffix')}`,
+                rate: `${formatFixed(output.itemsPerHour, decimals)}${t('profitDisplay.hrSuffix')}`,
                 price: formatWithSeparator(output.priceEach),
                 missingNote: missingPriceNote,
                 revenue: `${formatLargeNumber(Math.round(output.revenuePerHour))}${t('profitDisplay.hrSuffix')}`,
@@ -230,7 +230,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             line.textContent = t('profitDisplay.gourmetOutputLine', {
                 name: output.name,
                 pct: formatPercentage(profitData.gourmetBonus || 0, 1),
-                rate: `${output.itemsPerHour.toFixed(decimals)}${t('profitDisplay.hrSuffix')}`,
+                rate: `${formatFixed(output.itemsPerHour, decimals)}${t('profitDisplay.hrSuffix')}`,
                 price: formatWithSeparator(output.priceEach),
                 missingNote: missingPriceNote,
                 revenue: `${formatLargeNumber(Math.round(output.revenuePerHour))}${t('profitDisplay.hrSuffix')}`,
@@ -254,7 +254,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             const consumedRevenue = conversion.rawConsumedPerHour * conversion.rawPriceEach;
             consumedLine.textContent = t('profitDisplay.processingConsumedLine', {
                 item: conversion.rawItem,
-                rate: `${conversion.rawConsumedPerHour.toFixed(2)}${t('profitDisplay.hrSuffix')}`,
+                rate: `${formatFixed(conversion.rawConsumedPerHour, 2)}${t('profitDisplay.hrSuffix')}`,
                 price: formatWithSeparator(conversion.rawPriceEach),
                 missingNote: consumedMissingNote,
                 revenue: `${formatLargeNumber(Math.round(consumedRevenue))}${t('profitDisplay.hrSuffix')}`,
@@ -267,7 +267,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             const producedRevenue = conversion.conversionsPerHour * conversion.processedPriceEach;
             producedLine.textContent = t('profitDisplay.processingProducedLine', {
                 item: conversion.processedItem,
-                rate: `${conversion.conversionsPerHour.toFixed(2)}${t('profitDisplay.hrSuffix')}`,
+                rate: `${formatFixed(conversion.conversionsPerHour, 2)}${t('profitDisplay.hrSuffix')}`,
                 price: formatWithSeparator(conversion.processedPriceEach),
                 missingNote: producedMissingNote,
                 revenue: `${formatLargeNumber(Math.round(producedRevenue))}${t('profitDisplay.hrSuffix')}`,
@@ -326,7 +326,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${dropsPerHour.toFixed(decimals)}${t('profitDisplay.hrSuffix')}`,
+                rate: `${formatFixed(dropsPerHour, decimals)}${t('profitDisplay.hrSuffix')}`,
                 pct: dropRatePct,
                 revenue: `${formatLargeNumber(Math.round(revenuePerHour))}${t('profitDisplay.hrSuffix')}`,
             });
@@ -344,7 +344,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             t('profitDisplay.essenceDropsHeader', {
                 label: `${essenceRevenueLabel}${t('profitDisplay.hrSuffix')}`,
                 count: essenceDrops.length,
-                pct: essenceFindBonus.toFixed(2),
+                pct: formatFixed(essenceFindBonus, 2),
             }),
             null,
             essenceContent,
@@ -365,7 +365,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${dropsPerHour.toFixed(decimals)}${t('profitDisplay.hrSuffix')}`,
+                rate: `${formatFixed(dropsPerHour, decimals)}${t('profitDisplay.hrSuffix')}`,
                 pct: dropRatePct,
                 revenue: `${formatLargeNumber(Math.round(revenuePerHour))}${t('profitDisplay.hrSuffix')}`,
             });
@@ -414,7 +414,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             const missingPriceNote = getMissingPriceIndicator(drink.missingPrice || drink.isOutlier);
             line.textContent = t('profitDisplay.drinkCostLineNoEach', {
                 name: getItemName(drink.hrid, drink.name),
-                rate: `${drink.drinksPerHour.toFixed(2)}${t('profitDisplay.hrSuffix')}`,
+                rate: `${formatFixed(drink.drinksPerHour, 2)}${t('profitDisplay.hrSuffix')}`,
                 price: formatWithSeparator(drink.priceEach),
                 missingNote: missingPriceNote,
                 revenue: `${formatLargeNumber(Math.round(drink.costPerHour))}${t('profitDisplay.hrSuffix')}`,
@@ -484,7 +484,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: '',
-                value: profitData.details.levelEfficiency.toFixed(2),
+                value: formatFixed(profitData.details.levelEfficiency, 2),
                 label: t('profitDisplay.levelAdvantageLabel'),
             })
         );
@@ -493,7 +493,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: '',
-                value: profitData.details.houseEfficiency.toFixed(2),
+                value: formatFixed(profitData.details.houseEfficiency, 2),
                 label: t('profitDisplay.houseRoomLabel'),
             })
         );
@@ -502,7 +502,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: '',
-                value: profitData.details.teaEfficiency.toFixed(2),
+                value: formatFixed(profitData.details.teaEfficiency, 2),
                 label: t('profitDisplay.teaLabel'),
             })
         );
@@ -510,13 +510,13 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
     if ((profitData.details.equipmentEfficiencyItems || []).length > 0) {
         for (const item of profitData.details.equipmentEfficiencyItems) {
             const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-            effRows.push(`+${item.value.toFixed(2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
+            effRows.push(`+${formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
         }
     } else if (profitData.details.equipmentEfficiency > 0) {
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: '',
-                value: profitData.details.equipmentEfficiency.toFixed(2),
+                value: formatFixed(profitData.details.equipmentEfficiency, 2),
                 label: t('profitDisplay.equipmentLabel'),
             })
         );
@@ -525,7 +525,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: '',
-                value: profitData.details.communityEfficiency.toFixed(2),
+                value: formatFixed(profitData.details.communityEfficiency, 2),
                 label: t('profitDisplay.communityBuffLabel'),
             })
         );
@@ -534,7 +534,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: '',
-                value: profitData.details.achievementEfficiency.toFixed(2),
+                value: formatFixed(profitData.details.achievementEfficiency, 2),
                 label: t('profitDisplay.achievementLabel'),
             })
         );
@@ -546,19 +546,19 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon,
-                value: profitData.details.personalEfficiency.toFixed(2),
+                value: formatFixed(profitData.details.personalEfficiency, 2),
                 label: t('profitDisplay.scrollOfEfficiencyLabel'),
             })
         );
     }
     if (effRows.length > 0) {
         modifierSummaryParts.push(
-            t('profitDisplay.modifierSummaryEff', { value: profitData.totalEfficiency.toFixed(2) })
+            t('profitDisplay.modifierSummaryEff', { value: formatFixed(profitData.totalEfficiency, 2) })
         );
         modifierSubSections.push(
             makeModifierSection(
                 t('profitDisplay.efficiencyLabel'),
-                `${profitData.totalEfficiency.toFixed(2)}%`,
+                `${formatFixed(profitData.totalEfficiency, 2)}%`,
                 effRows
             )
         );
@@ -571,7 +571,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             gatherRows.push(
                 t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: (profitData.details.communityBuffQuantity * 100).toFixed(2),
+                    value: formatFixed(profitData.details.communityBuffQuantity * 100, 2),
                     label: t('profitDisplay.communityBuffLabel'),
                 })
             );
@@ -580,7 +580,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             gatherRows.push(
                 t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: (profitData.details.gatheringTeaBonus * 100).toFixed(2),
+                    value: formatFixed(profitData.details.gatheringTeaBonus * 100, 2),
                     label: t('profitDisplay.teaLabel'),
                 })
             );
@@ -589,7 +589,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             gatherRows.push(
                 t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: (profitData.details.achievementGathering * 100).toFixed(2),
+                    value: formatFixed(profitData.details.achievementGathering * 100, 2),
                     label: t('profitDisplay.achievementLabel'),
                 })
             );
@@ -601,14 +601,14 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             gatherRows.push(
                 t('profitDisplay.modifierRow', {
                     icon,
-                    value: (profitData.details.personalGathering * 100).toFixed(2),
+                    value: formatFixed(profitData.details.personalGathering * 100, 2),
                     label: t('profitDisplay.scrollOfGatheringLabel'),
                 })
             );
         }
-        const gatherTotal = `${(profitData.gatheringQuantity * 100).toFixed(2)}%`;
+        const gatherTotal = `${formatFixed(profitData.gatheringQuantity * 100, 2)}%`;
         modifierSummaryParts.push(
-            t('profitDisplay.modifierSummaryGather', { value: (profitData.gatheringQuantity * 100).toFixed(2) })
+            t('profitDisplay.modifierSummaryGather', { value: formatFixed(profitData.gatheringQuantity * 100, 2) })
         );
         modifierSubSections.push(
             makeModifierSection(t('profitDisplay.gatheringQuantityLabel'), gatherTotal, gatherRows)
@@ -622,13 +622,13 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
         const rareRows = [];
         for (const item of rareFindBreakdown.equipmentItems || []) {
             const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-            rareRows.push(`+${item.value.toFixed(2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
+            rareRows.push(`+${formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
         }
         if (rareFindBreakdown.house > 0) {
             rareRows.push(
                 t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: rareFindBreakdown.house.toFixed(2),
+                    value: formatFixed(rareFindBreakdown.house, 2),
                     label: t('profitDisplay.houseRoomsPluralLabel'),
                 })
             );
@@ -637,7 +637,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             rareRows.push(
                 t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: rareFindBreakdown.achievement.toFixed(2),
+                    value: formatFixed(rareFindBreakdown.achievement, 2),
                     label: t('profitDisplay.achievementLabel'),
                 })
             );
@@ -649,7 +649,7 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             rareRows.push(
                 t('profitDisplay.modifierRow', {
                     icon,
-                    value: rareFindBreakdown.personal.toFixed(2),
+                    value: formatFixed(rareFindBreakdown.personal, 2),
                     label: t('profitDisplay.scrollOfRareFindLabel'),
                 })
             );
@@ -658,14 +658,14 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
             rareRows.push(
                 t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: rareFindBreakdown.guild.toFixed(2),
+                    value: formatFixed(rareFindBreakdown.guild, 2),
                     label: t('profitDisplay.guildShrineLabel'),
                 })
             );
         }
-        modifierSummaryParts.push(t('profitDisplay.modifierSummaryRare', { value: rareFindBonus.toFixed(2) }));
+        modifierSummaryParts.push(t('profitDisplay.modifierSummaryRare', { value: formatFixed(rareFindBonus, 2) }));
         modifierSubSections.push(
-            makeModifierSection(t('profitDisplay.rareFindLabel'), `${rareFindBonus.toFixed(2)}%`, rareRows)
+            makeModifierSection(t('profitDisplay.rareFindLabel'), `${formatFixed(rareFindBonus, 2)}%`, rareRows)
         );
     }
 
@@ -693,8 +693,8 @@ export async function displayGatheringProfit(panel, actionHrid, dropTableSelecto
     const topLevelContent = document.createElement('div');
     topLevelContent.innerHTML = `
         <div style="margin-bottom: 4px;">${t('profitDisplay.actionsEfficiencyLine', {
-            actions: `${profitData.actionsPerHour.toFixed(2)}${t('profitDisplay.hrSuffix')}`,
-            efficiency: profitData.totalEfficiency.toFixed(2),
+            actions: `${formatFixed(profitData.actionsPerHour, 2)}${t('profitDisplay.hrSuffix')}`,
+            efficiency: formatFixed(profitData.totalEfficiency, 2),
         })}</div>
     `;
 
@@ -1009,7 +1009,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
     );
     baseOutputLine.textContent = t('profitDisplay.baseOutputLine', {
         name: profitData.itemName,
-        rate: `${profitData.itemsPerHour.toFixed(2)}${t('profitDisplay.hrSuffix')}`,
+        rate: `${formatFixed(profitData.itemsPerHour, 2)}${t('profitDisplay.hrSuffix')}`,
         price: formatWithSeparator(Math.round(profitData.outputPrice)),
         missingNote: baseOutputMissingNote,
         revenue: `${formatLargeNumber(Math.round(profitData.itemsPerHour * profitData.outputPrice))}${t('profitDisplay.hrSuffix')}`,
@@ -1022,7 +1022,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
         gourmetLine.textContent = t('profitDisplay.gourmetOutputLinePlus', {
             name: profitData.itemName,
             pct: formatPercentage(profitData.gourmetBonus, 1),
-            rate: `${profitData.gourmetBonusItems.toFixed(2)}${t('profitDisplay.hrSuffix')}`,
+            rate: `${formatFixed(profitData.gourmetBonusItems, 2)}${t('profitDisplay.hrSuffix')}`,
             price: formatWithSeparator(Math.round(profitData.outputPrice)),
             missingNote: baseOutputMissingNote,
             revenue: `${formatLargeNumber(Math.round(profitData.gourmetBonusItems * profitData.outputPrice))}${t('profitDisplay.hrSuffix')}`,
@@ -1068,7 +1068,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${dropsPerHour.toFixed(decimals)}${t('profitDisplay.hrSuffix')}`,
+                rate: `${formatFixed(dropsPerHour, decimals)}${t('profitDisplay.hrSuffix')}`,
                 pct: dropRatePct,
                 revenue: `${formatLargeNumber(Math.round(revenuePerHour))}${t('profitDisplay.hrSuffix')}`,
             });
@@ -1086,7 +1086,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
             t('profitDisplay.essenceDropsHeader', {
                 label: `${essenceRevenueLabel}${t('profitDisplay.hrSuffix')}`,
                 count: essenceDrops.length,
-                pct: essenceFindBonus.toFixed(2),
+                pct: formatFixed(essenceFindBonus, 2),
             }),
             null,
             essenceContent,
@@ -1107,7 +1107,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${dropsPerHour.toFixed(decimals)}${t('profitDisplay.hrSuffix')}`,
+                rate: `${formatFixed(dropsPerHour, decimals)}${t('profitDisplay.hrSuffix')}`,
                 pct: dropRatePct,
                 revenue: `${formatLargeNumber(Math.round(revenuePerHour))}${t('profitDisplay.hrSuffix')}`,
             });
@@ -1164,7 +1164,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
             if (profitData.artisanBonus > 0 && material.baseAmount && material.amount !== material.baseAmount) {
                 const baseAmountPerHour = material.baseAmount * profitData.actionsPerHour * efficiencyMultiplier;
                 artisanNote = t('profitDisplay.artisanReductionNote', {
-                    baseAmount: baseAmountPerHour.toFixed(2),
+                    baseAmount: formatFixed(baseAmountPerHour, 2),
                     pct: formatPercentage(profitData.artisanBonus, 1),
                 });
             }
@@ -1174,7 +1174,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
 
             line.textContent = t('profitDisplay.materialCostLine', {
                 name: material.itemName,
-                rate: `${amountPerHour.toFixed(2)}${t('profitDisplay.hrSuffix')}`,
+                rate: `${formatFixed(amountPerHour, 2)}${t('profitDisplay.hrSuffix')}`,
                 artisanNote,
                 price: formatWithSeparator(Math.round(material.askPrice)),
                 missingNote: missingPriceNote,
@@ -1211,7 +1211,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
             const missingPriceNote = getMissingPriceIndicator(tea.missingPrice || tea.isOutlier);
             line.textContent = t('profitDisplay.drinkCostLineNoEach', {
                 name: tea.itemName,
-                rate: `${tea.drinksPerHour.toFixed(2)}${t('profitDisplay.hrSuffix')}`,
+                rate: `${formatFixed(tea.drinksPerHour, 2)}${t('profitDisplay.hrSuffix')}`,
                 price: formatWithSeparator(Math.round(tea.pricePerDrink)),
                 missingNote: missingPriceNote,
                 revenue: `${formatLargeNumber(Math.round(tea.totalCost))}${t('profitDisplay.hrSuffix')}`,
@@ -1292,7 +1292,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: '',
-                value: profitData.houseEfficiency.toFixed(2),
+                value: formatFixed(profitData.houseEfficiency, 2),
                 label: t('profitDisplay.houseRoomLabel'),
             })
         );
@@ -1301,7 +1301,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: '',
-                value: profitData.teaEfficiency.toFixed(2),
+                value: formatFixed(profitData.teaEfficiency, 2),
                 label: t('profitDisplay.teaLabel'),
             })
         );
@@ -1309,13 +1309,13 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
     if ((profitData.equipmentEfficiencyItems || []).length > 0) {
         for (const item of profitData.equipmentEfficiencyItems) {
             const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-            effRows.push(`+${item.value.toFixed(2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
+            effRows.push(`+${formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
         }
     } else if (profitData.equipmentEfficiency > 0) {
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: '',
-                value: profitData.equipmentEfficiency.toFixed(2),
+                value: formatFixed(profitData.equipmentEfficiency, 2),
                 label: t('profitDisplay.equipmentLabel'),
             })
         );
@@ -1324,7 +1324,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: '',
-                value: profitData.communityEfficiency.toFixed(2),
+                value: formatFixed(profitData.communityEfficiency, 2),
                 label: t('profitDisplay.communityBuffLabel'),
             })
         );
@@ -1333,7 +1333,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: '',
-                value: profitData.achievementEfficiency.toFixed(2),
+                value: formatFixed(profitData.achievementEfficiency, 2),
                 label: t('profitDisplay.achievementLabel'),
             })
         );
@@ -1345,19 +1345,19 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
         effRows.push(
             t('profitDisplay.modifierRow', {
                 icon: simSprite,
-                value: profitData.personalEfficiency.toFixed(2),
+                value: formatFixed(profitData.personalEfficiency, 2),
                 label: t('profitDisplay.scrollOfEfficiencyLabel'),
             })
         );
     }
     if (effRows.length > 0) {
         modifierSummaryParts.push(
-            t('profitDisplay.modifierSummaryEff', { value: profitData.totalEfficiency.toFixed(2) })
+            t('profitDisplay.modifierSummaryEff', { value: formatFixed(profitData.totalEfficiency, 2) })
         );
         modifierSubSections.push(
             makeModifierSectionProd(
                 t('profitDisplay.efficiencyLabel'),
-                `${profitData.totalEfficiency.toFixed(2)}%`,
+                `${formatFixed(profitData.totalEfficiency, 2)}%`,
                 effRows
             )
         );
@@ -1370,13 +1370,13 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
         const rareRows = [];
         for (const item of productionRareFindBreakdown.equipmentItems || []) {
             const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-            rareRows.push(`+${item.value.toFixed(2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
+            rareRows.push(`+${formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
         }
         if (productionRareFindBreakdown.house > 0) {
             rareRows.push(
                 t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: productionRareFindBreakdown.house.toFixed(2),
+                    value: formatFixed(productionRareFindBreakdown.house, 2),
                     label: t('profitDisplay.houseRoomsPluralLabel'),
                 })
             );
@@ -1385,7 +1385,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
             rareRows.push(
                 t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: productionRareFindBreakdown.achievement.toFixed(2),
+                    value: formatFixed(productionRareFindBreakdown.achievement, 2),
                     label: t('profitDisplay.achievementLabel'),
                 })
             );
@@ -1397,18 +1397,18 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
             rareRows.push(
                 t('profitDisplay.modifierRow', {
                     icon: simSprite,
-                    value: productionRareFindBreakdown.personal.toFixed(2),
+                    value: formatFixed(productionRareFindBreakdown.personal, 2),
                     label: t('profitDisplay.scrollOfRareFindLabel'),
                 })
             );
         }
         modifierSummaryParts.push(
-            t('profitDisplay.modifierSummaryRare', { value: productionRareFindBonus.toFixed(2) })
+            t('profitDisplay.modifierSummaryRare', { value: formatFixed(productionRareFindBonus, 2) })
         );
         modifierSubSections.push(
             makeModifierSectionProd(
                 t('profitDisplay.rareFindLabel'),
-                `${productionRareFindBonus.toFixed(2)}%`,
+                `${formatFixed(productionRareFindBonus, 2)}%`,
                 rareRows
             )
         );
@@ -1481,7 +1481,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
     const effectiveActionsPerHour = profitData.actionsPerHour * profitData.efficiencyMultiplier;
     topLevelContent.innerHTML = `
         <div style="margin-bottom: 4px;">${t('profitDisplay.actionsLine', {
-            actions: `${effectiveActionsPerHour.toFixed(2)}${t('profitDisplay.hrSuffix')}`,
+            actions: `${formatFixed(effectiveActionsPerHour, 2)}${t('profitDisplay.hrSuffix')}`,
         })}</div>
     `;
 
@@ -1669,10 +1669,10 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
 function formatPerAction(value) {
     const abs = Math.abs(value);
     if (abs >= 1000) return formatLargeNumber(Math.round(value));
-    if (abs >= 10) return value.toFixed(2);
-    if (abs >= 1) return value.toFixed(2);
+    if (abs >= 10) return formatFixed(value, 2);
+    if (abs >= 1) return formatFixed(value, 2);
     if (abs === 0) return '0';
-    return value.toFixed(2);
+    return formatFixed(value, 2);
 }
 
 /**
@@ -1725,7 +1725,7 @@ function buildGatheringPerActionBreakdown(profitData) {
             const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
             line.textContent = t('profitDisplay.baseOutputLine', {
                 name: output.name,
-                rate: `${itemsPerAction.toFixed(2)}${t('profitDisplay.actionSuffix')}`,
+                rate: `${formatFixed(itemsPerAction, 2)}${t('profitDisplay.actionSuffix')}`,
                 price: formatWithSeparator(output.priceEach),
                 missingNote: missingPriceNote,
                 revenue: `${formatPerAction(revPerAction)}${t('profitDisplay.actionSuffix')}`,
@@ -1744,7 +1744,7 @@ function buildGatheringPerActionBreakdown(profitData) {
             line.textContent = t('profitDisplay.gourmetOutputLine', {
                 name: output.name,
                 pct: formatPercentage(profitData.gourmetBonus || 0, 1),
-                rate: `${itemsPerAction.toFixed(2)}${t('profitDisplay.actionSuffix')}`,
+                rate: `${formatFixed(itemsPerAction, 2)}${t('profitDisplay.actionSuffix')}`,
                 price: formatWithSeparator(output.priceEach),
                 missingNote: missingPriceNote,
                 revenue: `${formatPerAction(revPerAction)}${t('profitDisplay.actionSuffix')}`,
@@ -1774,7 +1774,7 @@ function buildGatheringPerActionBreakdown(profitData) {
             consumedLine.style.marginLeft = '8px';
             consumedLine.textContent = t('profitDisplay.processingConsumedLine', {
                 item: conversion.rawItem,
-                rate: `${rawConsumedPerAction.toFixed(2)}${t('profitDisplay.actionSuffix')}`,
+                rate: `${formatFixed(rawConsumedPerAction, 2)}${t('profitDisplay.actionSuffix')}`,
                 price: formatWithSeparator(conversion.rawPriceEach),
                 missingNote: missingPriceNote,
                 revenue: `${formatPerAction(consumedRevenuePerAction)}${t('profitDisplay.actionSuffix')}`,
@@ -1785,7 +1785,7 @@ function buildGatheringPerActionBreakdown(profitData) {
             producedLine.style.marginLeft = '8px';
             producedLine.textContent = t('profitDisplay.processingProducedLine', {
                 item: conversion.processedItem,
-                rate: `${conversionsPerAction.toFixed(2)}${t('profitDisplay.actionSuffix')}`,
+                rate: `${formatFixed(conversionsPerAction, 2)}${t('profitDisplay.actionSuffix')}`,
                 price: formatWithSeparator(conversion.processedPriceEach),
                 missingNote: missingPriceNote,
                 revenue: `${formatPerAction(producedRevenuePerAction)}${t('profitDisplay.actionSuffix')}`,
@@ -1848,7 +1848,7 @@ function buildGatheringPerActionBreakdown(profitData) {
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${dropsPA.toFixed(4)}${t('profitDisplay.actionSuffix')}`,
+                rate: `${formatFixed(dropsPA, 4)}${t('profitDisplay.actionSuffix')}`,
                 pct: dropRatePct,
                 revenue: `${formatPerAction(revenuePA)}${t('profitDisplay.actionSuffix')}`,
             });
@@ -1869,7 +1869,7 @@ function buildGatheringPerActionBreakdown(profitData) {
             t('profitDisplay.essenceDropsHeader', {
                 label: essenceRevenueLabel,
                 count: essenceDrops.length,
-                pct: essenceFindBonus.toFixed(2),
+                pct: formatFixed(essenceFindBonus, 2),
             }),
             null,
             essenceContent,
@@ -1890,7 +1890,7 @@ function buildGatheringPerActionBreakdown(profitData) {
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${dropsPA.toFixed(4)}${t('profitDisplay.actionSuffix')}`,
+                rate: `${formatFixed(dropsPA, 4)}${t('profitDisplay.actionSuffix')}`,
                 pct: dropRatePct,
                 revenue: `${formatPerAction(revenuePA)}${t('profitDisplay.actionSuffix')}`,
             });
@@ -1947,7 +1947,7 @@ function buildGatheringPerActionBreakdown(profitData) {
             const missingPriceNote = getMissingPriceIndicator(drink.missingPrice || drink.isOutlier);
             line.textContent = t('profitDisplay.drinkCostLineEach', {
                 name: getItemName(drink.hrid, drink.name),
-                rate: `${drinksPA.toFixed(2)}${t('profitDisplay.actionSuffix')}`,
+                rate: `${formatFixed(drinksPA, 2)}${t('profitDisplay.actionSuffix')}`,
                 price: formatWithSeparator(drink.priceEach),
                 missingNote: missingPriceNote,
                 revenue: `${formatPerAction(costPA)}${t('profitDisplay.actionSuffix')}`,
@@ -2103,7 +2103,7 @@ function buildProductionPerActionBreakdown(profitData) {
     );
     baseOutputLine.textContent = t('profitDisplay.baseOutputLine', {
         name: profitData.itemName,
-        rate: `${baseItemsPerAction.toFixed(2)}${t('profitDisplay.actionSuffix')}`,
+        rate: `${formatFixed(baseItemsPerAction, 2)}${t('profitDisplay.actionSuffix')}`,
         price: formatWithSeparator(Math.round(profitData.outputPrice)),
         missingNote: baseOutputMissingNote,
         revenue: `${formatPerAction(baseRevenuePerAction)}${t('profitDisplay.actionSuffix')}`,
@@ -2116,7 +2116,7 @@ function buildProductionPerActionBreakdown(profitData) {
         gourmetLine.textContent = t('profitDisplay.gourmetOutputLinePlus', {
             name: profitData.itemName,
             pct: formatPercentage(profitData.gourmetBonus, 1),
-            rate: `${gourmetItemsPerAction.toFixed(2)}${t('profitDisplay.actionSuffix')}`,
+            rate: `${formatFixed(gourmetItemsPerAction, 2)}${t('profitDisplay.actionSuffix')}`,
             price: formatWithSeparator(Math.round(profitData.outputPrice)),
             missingNote: baseOutputMissingNote,
             revenue: `${formatPerAction(gourmetRevenuePerAction)}${t('profitDisplay.actionSuffix')}`,
@@ -2160,7 +2160,7 @@ function buildProductionPerActionBreakdown(profitData) {
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${dropsPA.toFixed(4)}${t('profitDisplay.actionSuffix')}`,
+                rate: `${formatFixed(dropsPA, 4)}${t('profitDisplay.actionSuffix')}`,
                 pct: dropRatePct,
                 revenue: `${formatPerAction(revenuePA)}${t('profitDisplay.actionSuffix')}`,
             });
@@ -2181,7 +2181,7 @@ function buildProductionPerActionBreakdown(profitData) {
             t('profitDisplay.essenceDropsHeader', {
                 label: essenceRevenueLabel,
                 count: essenceDrops.length,
-                pct: essenceFindBonus.toFixed(2),
+                pct: formatFixed(essenceFindBonus, 2),
             }),
             null,
             essenceContent,
@@ -2202,7 +2202,7 @@ function buildProductionPerActionBreakdown(profitData) {
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${dropsPA.toFixed(4)}${t('profitDisplay.actionSuffix')}`,
+                rate: `${formatFixed(dropsPA, 4)}${t('profitDisplay.actionSuffix')}`,
                 pct: dropRatePct,
                 revenue: `${formatPerAction(revenuePA)}${t('profitDisplay.actionSuffix')}`,
             });
@@ -2259,7 +2259,7 @@ function buildProductionPerActionBreakdown(profitData) {
             if (profitData.artisanBonus > 0 && material.baseAmount && material.amount !== material.baseAmount) {
                 const baseAmountPerAction = material.baseAmount; // per-action quantity is fixed, unaffected by efficiency
                 artisanNote = t('profitDisplay.artisanReductionNote', {
-                    baseAmount: baseAmountPerAction.toFixed(2),
+                    baseAmount: formatFixed(baseAmountPerAction, 2),
                     pct: formatPercentage(profitData.artisanBonus, 1),
                 });
             }
@@ -2269,7 +2269,7 @@ function buildProductionPerActionBreakdown(profitData) {
 
             line.textContent = t('profitDisplay.materialCostLine', {
                 name: material.itemName,
-                rate: `${amountPerAction.toFixed(2)}${t('profitDisplay.actionSuffix')}`,
+                rate: `${formatFixed(amountPerAction, 2)}${t('profitDisplay.actionSuffix')}`,
                 artisanNote,
                 price: formatWithSeparator(Math.round(material.askPrice)),
                 missingNote: missingPriceNote,
@@ -2307,7 +2307,7 @@ function buildProductionPerActionBreakdown(profitData) {
             const missingPriceNote = getMissingPriceIndicator(tea.missingPrice || tea.isOutlier);
             line.textContent = t('profitDisplay.drinkCostLineEach', {
                 name: tea.itemName,
-                rate: `${drinksPA.toFixed(2)}${t('profitDisplay.actionSuffix')}`,
+                rate: `${formatFixed(drinksPA, 2)}${t('profitDisplay.actionSuffix')}`,
                 price: formatWithSeparator(Math.round(tea.pricePerDrink)),
                 missingNote: missingPriceNote,
                 revenue: `${formatPerAction(costPA)}${t('profitDisplay.actionSuffix')}`,
@@ -2462,7 +2462,7 @@ function buildGatheringActionsBreakdown(profitData, actionsCount) {
             const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
             line.textContent = t('profitDisplay.baseOutputLine', {
                 name: output.name,
-                rate: `${totalItems.toFixed(2)} ${t('profitDisplay.itemsUnit')}`,
+                rate: `${formatFixed(totalItems, 2)} ${t('profitDisplay.itemsUnit')}`,
                 price: formatWithSeparator(output.priceEach),
                 missingNote: missingPriceNote,
                 revenue: formatLargeNumber(Math.round(totalRevenueLine)),
@@ -2483,7 +2483,7 @@ function buildGatheringActionsBreakdown(profitData, actionsCount) {
             line.textContent = t('profitDisplay.gourmetOutputLine', {
                 name: output.name,
                 pct: formatPercentage(profitData.gourmetBonus || 0, 1),
-                rate: `${totalItems.toFixed(2)} ${t('profitDisplay.itemsUnit')}`,
+                rate: `${formatFixed(totalItems, 2)} ${t('profitDisplay.itemsUnit')}`,
                 price: formatWithSeparator(output.priceEach),
                 missingNote: missingPriceNote,
                 revenue: formatLargeNumber(Math.round(totalRevenueLine)),
@@ -2515,7 +2515,7 @@ function buildGatheringActionsBreakdown(profitData, actionsCount) {
             consumedLine.style.marginLeft = '8px';
             consumedLine.textContent = t('profitDisplay.processingConsumedLine', {
                 item: conversion.rawItem,
-                rate: `${totalConsumed.toFixed(2)} ${t('profitDisplay.itemsUnit')}`,
+                rate: `${formatFixed(totalConsumed, 2)} ${t('profitDisplay.itemsUnit')}`,
                 price: formatWithSeparator(conversion.rawPriceEach),
                 missingNote: missingPriceNote,
                 revenue: formatLargeNumber(Math.round(consumedRevenue)),
@@ -2526,7 +2526,7 @@ function buildGatheringActionsBreakdown(profitData, actionsCount) {
             producedLine.style.marginLeft = '8px';
             producedLine.textContent = t('profitDisplay.processingProducedLine', {
                 item: conversion.processedItem,
-                rate: `${totalProduced.toFixed(2)} ${t('profitDisplay.itemsUnit')}`,
+                rate: `${formatFixed(totalProduced, 2)} ${t('profitDisplay.itemsUnit')}`,
                 price: formatWithSeparator(conversion.processedPriceEach),
                 missingNote: missingPriceNote,
                 revenue: formatLargeNumber(Math.round(producedRevenue)),
@@ -2589,7 +2589,7 @@ function buildGatheringActionsBreakdown(profitData, actionsCount) {
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${totalDrops.toFixed(2)} ${t('profitDisplay.dropsUnit')}`,
+                rate: `${formatFixed(totalDrops, 2)} ${t('profitDisplay.dropsUnit')}`,
                 pct: dropRatePct,
                 revenue: formatLargeNumber(Math.round(totalRevenue)),
             });
@@ -2606,7 +2606,7 @@ function buildGatheringActionsBreakdown(profitData, actionsCount) {
             t('profitDisplay.essenceDropsHeader', {
                 label: essenceRevenueLabel,
                 count: essenceDrops.length,
-                pct: essenceFindBonus.toFixed(2),
+                pct: formatFixed(essenceFindBonus, 2),
             }),
             null,
             essenceContent,
@@ -2630,7 +2630,7 @@ function buildGatheringActionsBreakdown(profitData, actionsCount) {
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${totalDrops.toFixed(2)} ${t('profitDisplay.dropsUnit')}`,
+                rate: `${formatFixed(totalDrops, 2)} ${t('profitDisplay.dropsUnit')}`,
                 pct: dropRatePct,
                 revenue: formatLargeNumber(Math.round(totalRevenue)),
             });
@@ -2680,7 +2680,7 @@ function buildGatheringActionsBreakdown(profitData, actionsCount) {
             const missingPriceNote = getMissingPriceIndicator(drink.missingPrice || drink.isOutlier);
             line.textContent = t('profitDisplay.drinkCostLineNoEach', {
                 name: getItemName(drink.hrid, drink.name),
-                rate: `${totalDrinks.toFixed(2)} ${t('profitDisplay.drinksUnit')}`,
+                rate: `${formatFixed(totalDrinks, 2)} ${t('profitDisplay.drinksUnit')}`,
                 price: formatWithSeparator(drink.priceEach),
                 missingNote: missingPriceNote,
                 revenue: formatLargeNumber(Math.round(totalCostLine)),
@@ -2829,7 +2829,7 @@ function buildProductionActionsBreakdown(profitData, actionsCount) {
     );
     baseOutputLine.textContent = t('profitDisplay.baseOutputLine', {
         name: profitData.itemName,
-        rate: `${totalBaseItems.toFixed(2)} ${t('profitDisplay.itemsUnit')}`,
+        rate: `${formatFixed(totalBaseItems, 2)} ${t('profitDisplay.itemsUnit')}`,
         price: formatWithSeparator(Math.round(profitData.outputPrice)),
         missingNote: baseOutputMissingNote,
         revenue: formatLargeNumber(Math.round(totalBaseRevenue)),
@@ -2844,7 +2844,7 @@ function buildProductionActionsBreakdown(profitData, actionsCount) {
         gourmetLine.textContent = t('profitDisplay.gourmetOutputLinePlus', {
             name: profitData.itemName,
             pct: formatPercentage(profitData.gourmetBonus, 1),
-            rate: `${totalGourmetItems.toFixed(2)} ${t('profitDisplay.itemsUnit')}`,
+            rate: `${formatFixed(totalGourmetItems, 2)} ${t('profitDisplay.itemsUnit')}`,
             price: formatWithSeparator(Math.round(profitData.outputPrice)),
             missingNote: baseOutputMissingNote,
             revenue: formatLargeNumber(Math.round(totalGourmetRevenue)),
@@ -2892,7 +2892,7 @@ function buildProductionActionsBreakdown(profitData, actionsCount) {
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${totalDrops.toFixed(2)} ${t('profitDisplay.dropsUnit')}`,
+                rate: `${formatFixed(totalDrops, 2)} ${t('profitDisplay.dropsUnit')}`,
                 pct: dropRatePct,
                 revenue: formatLargeNumber(Math.round(totalRevenueLine)),
             });
@@ -2911,7 +2911,7 @@ function buildProductionActionsBreakdown(profitData, actionsCount) {
             t('profitDisplay.essenceDropsHeader', {
                 label: essenceRevenueLabel,
                 count: essenceDrops.length,
-                pct: essenceFindBonus.toFixed(2),
+                pct: formatFixed(essenceFindBonus, 2),
             }),
             null,
             essenceContent,
@@ -2936,7 +2936,7 @@ function buildProductionActionsBreakdown(profitData, actionsCount) {
             const dropRatePct = formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
             line.textContent = t('profitDisplay.dropLine', {
                 itemName: drop.itemName,
-                rate: `${totalDrops.toFixed(2)} ${t('profitDisplay.dropsUnit')}`,
+                rate: `${formatFixed(totalDrops, 2)} ${t('profitDisplay.dropsUnit')}`,
                 pct: dropRatePct,
                 revenue: formatLargeNumber(Math.round(totalRevenueLine)),
             });
@@ -2990,7 +2990,7 @@ function buildProductionActionsBreakdown(profitData, actionsCount) {
             if (profitData.artisanBonus > 0 && material.baseAmount && material.amount !== material.baseAmount) {
                 const baseTotalAmount = material.baseAmount * actionsCount;
                 artisanNote = t('profitDisplay.artisanReductionNote', {
-                    baseAmount: baseTotalAmount.toFixed(2),
+                    baseAmount: formatFixed(baseTotalAmount, 2),
                     pct: formatPercentage(profitData.artisanBonus, 1),
                 });
             }
@@ -3000,7 +3000,7 @@ function buildProductionActionsBreakdown(profitData, actionsCount) {
 
             line.textContent = t('profitDisplay.materialCostLine', {
                 name: material.itemName,
-                rate: `${totalMaterial.toFixed(2)} ${t('profitDisplay.itemsUnit')}`,
+                rate: `${formatFixed(totalMaterial, 2)} ${t('profitDisplay.itemsUnit')}`,
                 artisanNote,
                 price: formatWithSeparator(Math.round(material.askPrice)),
                 missingNote: missingPriceNote,
@@ -3036,7 +3036,7 @@ function buildProductionActionsBreakdown(profitData, actionsCount) {
             const missingPriceNote = getMissingPriceIndicator(tea.missingPrice || tea.isOutlier);
             line.textContent = t('profitDisplay.drinkCostLineNoEach', {
                 name: tea.itemName,
-                rate: `${totalDrinks.toFixed(2)} ${t('profitDisplay.drinksUnit')}`,
+                rate: `${formatFixed(totalDrinks, 2)} ${t('profitDisplay.drinksUnit')}`,
                 price: formatWithSeparator(Math.round(tea.pricePerDrink)),
                 missingNote: missingPriceNote,
                 revenue: formatLargeNumber(Math.round(totalTeaCost)),

@@ -6,7 +6,7 @@
  */
 
 import { t } from '../../../core/i18n.js';
-import { formatWithSeparator, networthFormatter, formatDateTime } from '../../../utils/formatters.js';
+import { formatWithSeparator, networthFormatter, formatDateTime, formatFixed } from '../../../utils/formatters.js';
 
 /** Gap drawn dashed (the recorder samples hourly) */
 export const GAP_THRESHOLD_MS = 2 * 60 * 60 * 1000;
@@ -316,7 +316,7 @@ class WishlistChart {
             const sign = summary.change > 0 ? '+' : '';
             parts.push(
                 t('marketWishlist.statChange', {
-                    value: `${sign}${formatWithSeparator(summary.change)} (${sign}${summary.changePercent.toFixed(1)}%)`,
+                    value: `${sign}${formatWithSeparator(summary.change)} (${sign}${formatFixed(summary.changePercent, 1)}%)`,
                 })
             );
         }

@@ -23,6 +23,7 @@ import { calculateBonusRevenue } from './bonus-revenue-calculator.js';
 import alchemyProfitCalculator from '../features/market/alchemy-profit-calculator.js';
 import { MARKET_TAX } from './profit-constants.js';
 import { translateGameName } from './game-i18n.js';
+import { formatFixed } from './formatters.js';
 
 // Skill name to action type mapping
 export const SKILL_TO_ACTION_TYPE = {
@@ -1616,8 +1617,8 @@ export function getTeaBuffDescription(teaHrid, drinkConcentration = 0) {
 function formatBuffWithDC(scaledValue, dcBonus, suffix, isPercent) {
     // Format the main value
     const mainFormatted = isPercent
-        ? `+${Number.isInteger(scaledValue) ? scaledValue : scaledValue.toFixed(1)}${suffix}`
-        : `+${Number.isInteger(scaledValue) ? scaledValue : scaledValue.toFixed(1)}${suffix}`;
+        ? `+${Number.isInteger(scaledValue) ? scaledValue : formatFixed(scaledValue, 1)}${suffix}`
+        : `+${Number.isInteger(scaledValue) ? scaledValue : formatFixed(scaledValue, 1)}${suffix}`;
 
     // If no DC bonus, just return the main value
     if (dcBonus === 0) {
@@ -1626,8 +1627,8 @@ function formatBuffWithDC(scaledValue, dcBonus, suffix, isPercent) {
 
     // Format the DC bonus (with % suffix if percentage)
     const dcFormatted = isPercent
-        ? `(+${dcBonus < 1 ? dcBonus.toFixed(1) : dcBonus.toFixed(0)}%)`
-        : `(+${dcBonus < 1 ? dcBonus.toFixed(1) : dcBonus.toFixed(0)})`;
+        ? `(+${dcBonus < 1 ? formatFixed(dcBonus, 1) : dcBonus.toFixed(0)}%)`
+        : `(+${dcBonus < 1 ? formatFixed(dcBonus, 1) : dcBonus.toFixed(0)})`;
 
     return `${mainFormatted} ${dcFormatted}`;
 }

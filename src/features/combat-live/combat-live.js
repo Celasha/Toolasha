@@ -9,7 +9,7 @@
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import webSocketHook from '../../core/websocket.js';
-import { formatLargeNumber } from '../../utils/formatters.js';
+import { formatLargeNumber, formatFixed } from '../../utils/formatters.js';
 import { getItemPriceOutlierInfo, getPricingMode } from '../../utils/market-data.js';
 import { findManaFoods } from './mana-food-optimizer.js';
 import performanceMonitor from '../../utils/performance-monitor.js';
@@ -137,7 +137,7 @@ class CombatLive {
         if (!name) return null;
         const { dps, hps } = this.stats.getBadge(name);
         // One decimal below a thousand, where the numbers are small enough to be worth it
-        const rate = (value) => (value < 1000 ? value.toFixed(1) : formatLargeNumber(value, 1));
+        const rate = (value) => (value < 1000 ? formatFixed(value, 1) : formatLargeNumber(value, 1));
         return {
             text: `${rate(dps)} dps`,
             healText: hps > 0.05 ? `${rate(hps)} hps` : '',

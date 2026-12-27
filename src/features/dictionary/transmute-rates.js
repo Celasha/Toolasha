@@ -8,6 +8,7 @@ import domObserver from '../../core/dom-observer.js';
 import dataManager from '../../core/data-manager.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { getItemName } from '../../utils/game-i18n.js';
+import { formatFixed } from '../../utils/formatters.js';
 
 /**
  * TransmuteRates class manages success rate display in Item Dictionary
@@ -175,7 +176,7 @@ class TransmuteRates {
             const effectiveRate = includeBaseRate
                 ? transmuteSuccessRate * dropEntry.dropRate // Total probability
                 : dropEntry.dropRate; // Conditional probability
-            const percentageText = `${(effectiveRate * 100).toFixed((effectiveRate * 100) % 1 === 0 ? 1 : 2)}%`;
+            const percentageText = `${formatFixed(effectiveRate * 100, (effectiveRate * 100) % 1 === 0 ? 1 : 2)}%`;
 
             // Create rate element
             const rateElem = document.createElement('span');

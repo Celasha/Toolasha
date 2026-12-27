@@ -10,7 +10,7 @@ import domObserver from '../../../core/dom-observer.js';
 import config from '../../../core/config.js';
 import { t } from '../../../core/i18n.js';
 import openableAnalyticsDataCollector from './openable-analytics-data-collector.js';
-import { coinFormatter, formatKMB3Digits, formatWithSeparator } from '../../../utils/formatters.js';
+import { coinFormatter, formatKMB3Digits, formatWithSeparator, localizeDecimal } from '../../../utils/formatters.js';
 import { getItemName } from '../../../utils/game-i18n.js';
 
 const MODAL_CONTENT_CLASS = 'Inventory_modalContent';
@@ -74,7 +74,7 @@ function formatLuckPercent(percent) {
     let rounded = percent.toFixed(1);
     if (rounded === '-0.0') rounded = '0.0';
     const sign = parseFloat(rounded) > 0 ? '+' : '';
-    return ` (${sign}${rounded}%)`;
+    return ` (${sign}${localizeDecimal(rounded)}%)`;
 }
 
 function luckColor(luckValue) {

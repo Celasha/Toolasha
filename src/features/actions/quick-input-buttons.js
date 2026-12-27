@@ -21,7 +21,7 @@ import { calculateActionStats } from '../../utils/action-calculator.js';
 import { resolveActionContext } from '../../utils/action-context.js';
 import { parseEquipmentSpeedBonuses, debugEquipmentSpeedBonuses } from '../../utils/equipment-parser.js';
 import { parseArtisanBonus, getDrinkConcentration } from '../../utils/tea-parser.js';
-import { formatPercentage, timeReadable, formatWithSeparator, formatKMB } from '../../utils/formatters.js';
+import { formatPercentage, timeReadable, formatWithSeparator, formatKMB, formatFixed } from '../../utils/formatters.js';
 import { calculateExperienceMultiplier } from '../../utils/experience-parser.js';
 import { setReactInputValue } from '../../utils/react-input.js';
 import {
@@ -469,12 +469,12 @@ class QuickInputButtons {
                 const timeAfterEquipment = baseTime / (1 + speedBonus);
                 const displayTimeAfterEquipment = Math.max(MIN_ACTION_TIME_SECONDS, timeAfterEquipment);
                 const equipmentClampSuffix =
-                    timeAfterEquipment < MIN_ACTION_TIME_SECONDS ? ` (${timeAfterEquipment.toFixed(2)}s)` : '';
+                    timeAfterEquipment < MIN_ACTION_TIME_SECONDS ? ` (${formatFixed(timeAfterEquipment, 2)}s)` : '';
 
                 speedLines.push(
                     t('taskProfitDisplay.baseSpeedLine', {
-                        base: baseTime.toFixed(2),
-                        after: displayTimeAfterEquipment.toFixed(2),
+                        base: formatFixed(baseTime, 2),
+                        after: formatFixed(displayTimeAfterEquipment, 2),
                     }) + equipmentClampSuffix
                 );
                 if (speedBonus > 0) {
@@ -520,13 +520,13 @@ class QuickInputButtons {
                     for (const item of speedBreakdown.consumables) {
                         const detailText =
                             item.drinkConcentration > 0
-                                ? ` (${item.baseSpeed.toFixed(2)}% × ${(1 + item.drinkConcentration / 100).toFixed(2)})`
+                                ? ` (${formatFixed(item.baseSpeed, 2)}% × ${formatFixed(1 + item.drinkConcentration / 100, 2)})`
                                 : '';
                         speedLines.push(
                             t('alchemyProfitDisplay.speedDetailLine', {
                                 name: getItemName(item.hrid, item.name),
                                 enh: '',
-                                value: `${item.speed.toFixed(2)}%`,
+                                value: `${formatFixed(item.speed, 2)}%`,
                             }) + detailText
                         );
                     }
@@ -548,7 +548,7 @@ class QuickInputButtons {
                     }
                     if (speedBreakdown.guild > 0) {
                         speedLines.push(
-                            t('quickInputButtons.guildShrineBonusLine', { pct: speedBreakdown.guild.toFixed(1) })
+                            t('quickInputButtons.guildShrineBonusLine', { pct: formatFixed(speedBreakdown.guild, 1) })
                         );
                     }
                 }
@@ -557,13 +557,13 @@ class QuickInputButtons {
                 if (isTaskAction && taskSpeedBonus > 0) {
                     speedLines.push(''); // Empty line separator
                     speedLines.push(
-                        `<span style="font-weight: 500;">${t('taskProfitDisplay.taskSpeedMultiplicativeLine', { pct: taskSpeedBonus.toFixed(2) })}</span>`
+                        `<span style="font-weight: 500;">${t('taskProfitDisplay.taskSpeedMultiplicativeLine', { pct: formatFixed(taskSpeedBonus, 2) })}</span>`
                     );
                     speedLines.push(
                         t('quickInputButtons.taskSpeedTimeChangeLine', {
-                            before: displayTimeAfterEquipment.toFixed(2),
+                            before: formatFixed(displayTimeAfterEquipment, 2),
                             clampSuffix: equipmentClampSuffix,
-                            after: actionTime.toFixed(2),
+                            after: formatFixed(actionTime, 2),
                             rate: calculateActionsPerHour(actionTime).toFixed(0),
                         })
                     );
@@ -581,14 +581,14 @@ class QuickInputButtons {
                             const enhancementBonus = taskSpeedBonus - baseTaskSpeed * 100;
                             const detailText =
                                 enhancementBonus > 0
-                                    ? ` (${(baseTaskSpeed * 100).toFixed(2)}% + ${enhancementBonus.toFixed(2)}%)`
+                                    ? ` (${formatFixed(baseTaskSpeed * 100, 2)}% + ${formatFixed(enhancementBonus, 2)}%)`
                                     : '';
 
                             speedLines.push(
                                 t('alchemyProfitDisplay.speedDetailLine', {
                                     name: getItemName(trinketSlot.itemHrid, itemDetails.name),
                                     enh: enhText,
-                                    value: `${taskSpeedBonus.toFixed(2)}%`,
+                                    value: `${formatFixed(taskSpeedBonus, 2)}%`,
                                 }) + detailText
                             );
                         }
@@ -598,7 +598,7 @@ class QuickInputButtons {
                 // Add Efficiency breakdown
                 speedLines.push(''); // Empty line
                 speedLines.push(
-                    `<span style="font-weight: 500; color: var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY});">${t('alchemyProfitDisplay.efficiencyOutputLine', { efficiency: totalEfficiency.toFixed(2), multiplier: efficiencyMultiplier.toFixed(2), actionsPerHour: Math.round(calculateActionsPerHour(actionTime) * efficiencyMultiplier) })}</span>`
+                    `<span style="font-weight: 500; color: var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY});">${t('alchemyProfitDisplay.efficiencyOutputLine', { efficiency: formatFixed(totalEfficiency, 2), multiplier: formatFixed(efficiencyMultiplier, 2), actionsPerHour: Math.round(calculateActionsPerHour(actionTime) * efficiencyMultiplier) })}</span>`
                 );
 
                 // Detailed efficiency breakdown
@@ -612,7 +612,7 @@ class QuickInputButtons {
                     // Show final level efficiency
                     speedLines.push(
                         t('alchemyProfitDisplay.effLevelDetailLine', {
-                            value: efficiencyBreakdown.levelEfficiency.toFixed(2),
+                            value: formatFixed(efficiencyBreakdown.levelEfficiency, 2),
                         })
                     );
 
@@ -620,7 +620,7 @@ class QuickInputButtons {
                     speedLines.push(
                         '    - ' +
                             t('taskProfitDisplay.rawLevelDeltaLine', {
-                                pct: rawLevelDelta.toFixed(2),
+                                pct: formatFixed(rawLevelDelta, 2),
                                 skillLevel: efficiencyBreakdown.skillLevel,
                                 baseRequirement: efficiencyBreakdown.baseRequirement,
                             })
@@ -638,7 +638,7 @@ class QuickInputButtons {
                                 '    - ' +
                                     t('taskProfitDisplay.levelImpactLine', {
                                         name: getItemName(tea.itemHrid, tea.name),
-                                        pct: baseTeaImpact.toFixed(2),
+                                        pct: formatFixed(baseTeaImpact, 2),
                                     })
                             );
 
@@ -647,7 +647,7 @@ class QuickInputButtons {
                                 const dcImpact = -tea.dcContribution;
                                 speedLines.push(
                                     '      - ' +
-                                        t('taskProfitDisplay.drinkConcentrationLine', { pct: dcImpact.toFixed(2) })
+                                        t('taskProfitDisplay.drinkConcentrationLine', { pct: formatFixed(dcImpact, 2) })
                                 );
                             }
                         }
@@ -659,7 +659,7 @@ class QuickInputButtons {
                     speedLines.push(
                         '  - ' +
                             t('taskProfitDisplay.houseEfficiencyLine', {
-                                pct: efficiencyBreakdown.houseEfficiency.toFixed(2),
+                                pct: formatFixed(efficiencyBreakdown.houseEfficiency, 2),
                                 roomLabel: houseRoomName,
                             })
                     );
@@ -668,7 +668,7 @@ class QuickInputButtons {
                     speedLines.push(
                         '  - ' +
                             t('taskProfitDisplay.equipmentEfficiencyLine', {
-                                pct: efficiencyBreakdown.equipmentEfficiency.toFixed(2),
+                                pct: formatFixed(efficiencyBreakdown.equipmentEfficiency, 2),
                             })
                     );
                 }
@@ -676,7 +676,7 @@ class QuickInputButtons {
                     speedLines.push(
                         '  - ' +
                             t('taskProfitDisplay.achievementEfficiencyLine', {
-                                pct: efficiencyBreakdown.achievementEfficiency.toFixed(2),
+                                pct: formatFixed(efficiencyBreakdown.achievementEfficiency, 2),
                             })
                     );
                 }
@@ -688,7 +688,7 @@ class QuickInputButtons {
                             t('alchemyProfitDisplay.speedDetailLine', {
                                 name: getItemName(tea.itemHrid, tea.name),
                                 enh: '',
-                                value: `${tea.baseEfficiency.toFixed(2)}%`,
+                                value: `${formatFixed(tea.baseEfficiency, 2)}%`,
                             })
                         );
                         // Show DC contribution as sub-line if > 0
@@ -696,7 +696,7 @@ class QuickInputButtons {
                             speedLines.push(
                                 '    - ' +
                                     t('taskProfitDisplay.drinkConcentrationLine', {
-                                        pct: `+${tea.dcContribution.toFixed(2)}`,
+                                        pct: `+${formatFixed(tea.dcContribution, 2)}`,
                                     })
                             );
                         }
@@ -709,7 +709,7 @@ class QuickInputButtons {
                     speedLines.push(
                         '  - ' +
                             t('taskProfitDisplay.communityEfficiencyLine', {
-                                pct: efficiencyBreakdown.communityEfficiency.toFixed(2),
+                                pct: formatFixed(efficiencyBreakdown.communityEfficiency, 2),
                                 tier: communityBuffLevel,
                             })
                     );
@@ -721,14 +721,14 @@ class QuickInputButtons {
                     speedLines.push(
                         `  - ${simSprite}` +
                             t('taskProfitDisplay.sealEfficiencyLine', {
-                                pct: efficiencyBreakdown.personalEfficiency.toFixed(2),
+                                pct: formatFixed(efficiencyBreakdown.personalEfficiency, 2),
                             })
                     );
                 }
                 if (efficiencyBreakdown.guildEfficiency > 0) {
                     speedLines.push(
                         t('quickInputButtons.guildShrineBonusLine', {
-                            pct: efficiencyBreakdown.guildEfficiency.toFixed(2),
+                            pct: formatFixed(efficiencyBreakdown.guildEfficiency, 2),
                         })
                     );
                 }
@@ -1429,7 +1429,7 @@ class QuickInputButtons {
             lines.push(
                 t('alchemyProfitDisplay.currentLevelProgress', {
                     level: currentLevel,
-                    percent: progressPercent.toFixed(2),
+                    percent: formatFixed(progressPercent, 2),
                     nextLevel,
                 })
             );
@@ -1440,14 +1440,14 @@ class QuickInputButtons {
                 t('alchemyProfitDisplay.xpPerActionLine', {
                     base: formatWithSeparator(baseXP.toFixed(2)),
                     modified: formatWithSeparator(modifiedXP.toFixed(2)),
-                    multiplier: xpData.totalMultiplier.toFixed(2),
+                    multiplier: formatFixed(xpData.totalMultiplier, 2),
                 })
             );
 
             // XP breakdown (if any bonuses exist)
             if (xpData.totalWisdom > 0 || xpData.charmExperience > 0) {
                 const totalXPBonus = (xpData.totalMultiplier - 1) * 100;
-                lines.push(t('alchemyProfitDisplay.totalXpBonusLine', { value: totalXPBonus.toFixed(2) }));
+                lines.push(t('alchemyProfitDisplay.totalXpBonusLine', { value: formatFixed(totalXPBonus, 2) }));
 
                 // List all sources that contribute
 
@@ -1459,7 +1459,7 @@ class QuickInputButtons {
                             t('alchemyProfitDisplay.xpItemBonusLine', {
                                 name: getItemName(item.itemHrid, item.name),
                                 enh: enhText,
-                                value: item.value.toFixed(2),
+                                value: formatFixed(item.value, 2),
                             })
                         );
                     }
@@ -1473,7 +1473,7 @@ class QuickInputButtons {
                             t('alchemyProfitDisplay.xpItemBonusLine', {
                                 name: getItemName(item.itemHrid, item.name),
                                 enh: enhText,
-                                value: item.value.toFixed(2),
+                                value: formatFixed(item.value, 2),
                             })
                         );
                     }
@@ -1482,7 +1482,9 @@ class QuickInputButtons {
                 // House rooms
                 if (xpData.breakdown.houseWisdom > 0) {
                     lines.push(
-                        t('alchemyProfitDisplay.xpHouseRoomsLine', { value: xpData.breakdown.houseWisdom.toFixed(2) })
+                        t('alchemyProfitDisplay.xpHouseRoomsLine', {
+                            value: formatFixed(xpData.breakdown.houseWisdom, 2),
+                        })
                     );
                 }
 
@@ -1490,7 +1492,7 @@ class QuickInputButtons {
                 if (xpData.breakdown.communityWisdom > 0) {
                     lines.push(
                         t('alchemyProfitDisplay.xpCommunityBuffLine', {
-                            value: xpData.breakdown.communityWisdom.toFixed(2),
+                            value: formatFixed(xpData.breakdown.communityWisdom, 2),
                         })
                     );
                 }
@@ -1499,7 +1501,7 @@ class QuickInputButtons {
                 if (xpData.breakdown.consumableWisdom > 0) {
                     lines.push(
                         t('alchemyProfitDisplay.xpWisdomTeaLine', {
-                            value: xpData.breakdown.consumableWisdom.toFixed(2),
+                            value: formatFixed(xpData.breakdown.consumableWisdom, 2),
                         })
                     );
                 }
@@ -1508,7 +1510,7 @@ class QuickInputButtons {
                 if (xpData.breakdown.achievementWisdom > 0) {
                     lines.push(
                         t('alchemyProfitDisplay.xpAchievementLine', {
-                            value: xpData.breakdown.achievementWisdom.toFixed(2),
+                            value: formatFixed(xpData.breakdown.achievementWisdom, 2),
                         })
                     );
                 }
@@ -1516,7 +1518,9 @@ class QuickInputButtons {
                 // MooPass wisdom
                 if (xpData.breakdown.mooPassWisdom > 0) {
                     lines.push(
-                        t('alchemyProfitDisplay.xpMooPassLine', { value: xpData.breakdown.mooPassWisdom.toFixed(2) })
+                        t('alchemyProfitDisplay.xpMooPassLine', {
+                            value: formatFixed(xpData.breakdown.mooPassWisdom, 2),
+                        })
                     );
                 }
 
@@ -1528,14 +1532,16 @@ class QuickInputButtons {
                     lines.push(
                         `    • ${simSprite}` +
                             t('quickInputButtons.xpScrollOfWisdomLine', {
-                                value: xpData.breakdown.personalWisdom.toFixed(2),
+                                value: formatFixed(xpData.breakdown.personalWisdom, 2),
                             })
                     );
                 }
                 if (xpData.breakdown.guildWisdom > 0) {
                     lines.push(
                         `    • ` +
-                            t('quickInputButtons.xpGuildShrineLine', { value: xpData.breakdown.guildWisdom.toFixed(2) })
+                            t('quickInputButtons.xpGuildShrineLine', {
+                                value: formatFixed(xpData.breakdown.guildWisdom, 2),
+                            })
                     );
                 }
             }
@@ -1664,7 +1670,7 @@ class QuickInputButtons {
                     ${t('quickInputButtons.actionsToLevelResult', {
                         actions: formatWithSeparator(actionCount),
                         level: result.finalLevel,
-                        percent: result.percentToNext.toFixed(2),
+                        percent: formatFixed(result.percentToNext, 2),
                         time: timeReadable(result.timeElapsed),
                     })}
                 `;

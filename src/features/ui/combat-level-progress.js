@@ -14,6 +14,7 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
 import { calculateCombatLevelFromSkills } from '../../utils/combat-level-progress-calculator.js';
+import { localizeDecimal } from '../../utils/formatters.js';
 
 const CSS_CLASS = 'mwi-combat-level-precise';
 
@@ -112,7 +113,7 @@ class CombatLevelProgress {
         }
 
         const decimalText = rawCombatLevel.toFixed(1).split('.')[1];
-        span.textContent = `.${decimalText}`;
+        span.textContent = localizeDecimal(`.${decimalText}`);
         span.title = t('combatLevelProgress.decimalTooltip', { nativeLevel: Math.floor(rawCombatLevel) });
     }
 

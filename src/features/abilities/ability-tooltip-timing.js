@@ -14,6 +14,7 @@ import {
     getCurrentAbilityTimingStats,
     calculateEffectiveAbilityTiming,
 } from '../combat-sim/ability-timing-calculator.js';
+import { localizeDecimal } from '../../utils/formatters.js';
 
 const INJECTED_CLASS = 'mwi-ability-timing-injected';
 const SUBSCRIBER_NAME = 'AbilityTooltipTiming';
@@ -154,7 +155,7 @@ class AbilityTooltipTiming {
 
         const span = dom.createStyledSpan(
             { color: config.COLOR_TOOLTIP_INFO },
-            ` (${effectiveValue}s)`,
+            ` (${localizeDecimal(effectiveValue)}s)`,
             INJECTED_CLASS
         );
         lineElement.appendChild(span);

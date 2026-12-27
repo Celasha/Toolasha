@@ -33,6 +33,7 @@ import {
     removeCustomPriceOverride,
     initCustomPriceOverrides,
 } from './custom-price-overrides.js';
+import { localizeDecimal } from '../../utils/formatters.js';
 
 const COLLAPSED_GROUPS_KEY = 'toolasha_collapsedGroups';
 
@@ -1381,7 +1382,7 @@ class SettingsUI {
     buildEnhanceSimSummaryHTML() {
         try {
             const params = getEnhancingParams();
-            const fmt = (v) => (typeof v === 'number' ? v.toFixed(2).replace(/\.?0+$/, '') : v);
+            const fmt = (v) => (typeof v === 'number' ? localizeDecimal(v.toFixed(2).replace(/\.?0+$/, '')) : v);
             return `
                 <span style="color:#6b9fff; font-weight:bold;">${t('settings.enhanceSimStatsHeader')}</span><br>
                 ${t('settings.enhanceSimEffectiveLevel')} <span style="color:#e0e0e0;">${fmt(params.enhancingLevel)}</span> &nbsp;|&nbsp;
