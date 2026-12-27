@@ -2,15 +2,14 @@
 
 ## [3.42.7](https://github.com/Celasha/Toolasha/compare/v3.42.6...v3.42.7) (2026-12-27)
 
-
 ### Bug Fixes
 
-* **combat-sim:** move the Metz kernel to the build that draws Constellation Temple waves as the game does ([d4148da](https://github.com/Celasha/Toolasha/commit/d4148daac6d2396ead5cebdb70aa6799bd294bb5))
-* **combat-sim:** move the Metz kernel to the build that draws Constellation Temple waves as the game does ([85b8662](https://github.com/Celasha/Toolasha/commit/85b866290c3f7035f2775efe38781c0c900ada15))
-* count the new material on level 100 gathering tiles instead of the level 80 resource ([f83f6fe](https://github.com/Celasha/Toolasha/commit/f83f6fe1947036adeb62e821d5af6cfc9a24396a))
-* read game numbers correctly in browsers that use a decimal comma ([26d0afb](https://github.com/Celasha/Toolasha/commit/26d0afb10bbf8d99f170dbed69c634464495cdbb))
-* scale task badge speed by the enhancement multiplier ([237c730](https://github.com/Celasha/Toolasha/commit/237c730a35f292e3ac8b4ad5a836a7dfcb2dbbe7))
-* show numbers in the browser's number format, as the game does ([7386566](https://github.com/Celasha/Toolasha/commit/7386566a0505ea9f34602b62dc9109d4185ed846))
+- **combat-sim:** move the Metz kernel to the build that draws Constellation Temple waves as the game does ([d4148da](https://github.com/Celasha/Toolasha/commit/d4148daac6d2396ead5cebdb70aa6799bd294bb5))
+- **combat-sim:** move the Metz kernel to the build that draws Constellation Temple waves as the game does ([85b8662](https://github.com/Celasha/Toolasha/commit/85b866290c3f7035f2775efe38781c0c900ada15))
+- count the new material on level 100 gathering tiles instead of the level 80 resource ([f83f6fe](https://github.com/Celasha/Toolasha/commit/f83f6fe1947036adeb62e821d5af6cfc9a24396a))
+- read game numbers correctly in browsers that use a decimal comma ([26d0afb](https://github.com/Celasha/Toolasha/commit/26d0afb10bbf8d99f170dbed69c634464495cdbb))
+- scale task badge speed by the enhancement multiplier ([237c730](https://github.com/Celasha/Toolasha/commit/237c730a35f292e3ac8b4ad5a836a7dfcb2dbbe7))
+- show numbers in the browser's number format, as the game does ([7386566](https://github.com/Celasha/Toolasha/commit/7386566a0505ea9f34602b62dc9109d4185ed846))
 
 ## [3.42.6](https://github.com/Celasha/Toolasha/compare/v3.42.5...v3.42.6) (2026-12-27)
 
