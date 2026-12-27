@@ -1311,7 +1311,11 @@ class CombatStatsUI {
                         // Create breakdown
                         breakdownDiv = document.createElement('div');
                         breakdownDiv.className = 'toolasha-combat-stats-breakdown';
+                        // Like the Drops list, an open breakdown fills its card and never widens it
                         breakdownDiv.style.cssText = `
+                            box-sizing: border-box;
+                            width: 0;
+                            min-width: calc(100% - 20px);
                             margin-left: 20px;
                             margin-top: 5px;
                             margin-bottom: 10px;
