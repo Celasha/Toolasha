@@ -1,4 +1,4 @@
-import { parseItemCount } from './number-parser.js';
+import { parseItemCount, normalizeGameNumbers } from './number-parser.js';
 
 describe('parseItemCount', () => {
     describe('plain numbers', () => {
@@ -59,5 +59,33 @@ describe('parseItemCount', () => {
         test('returns default on empty string', () => expect(parseItemCount('', 0)).toBe(0));
         test('returns default on null', () => expect(parseItemCount(null, 0)).toBe(0));
         test('returns default on unparseable', () => expect(parseItemCount('abc', 0)).toBe(0));
+    });
+});
+
+describe('normalizeGameNumbers', () => {
+    test('reads English numbers', () => {
+        expect(normalizeGameNumbers('1,234,567.5', 'en-US')).toBe('1234567.5');
+        expect(normalizeGameNumbers('~7.29%', 'en-US')).toBe('~7.29%');
+    });
+
+    test('reads German numbers', () => {
+        expect(normalizeGameNumbers('1.234.567,5', 'de-DE')).toBe('1234567.5');
+        expect(normalizeGameNumbers('~7,29%', 'de-DE')).toBe('~7.29%');
+        expect(normalizeGameNumbers('1,5K / 12.500', 'de-DE')).toBe('1.5K / 12500');
+        expect(normalizeGameNumbers('1,3 - 4', 'de-DE')).toBe('1.3 - 4');
+    });
+
+    test('leaves period decimals alone in a comma-decimal locale', () => {
+        expect(normalizeGameNumbers('7.29% (12.5)', 'de-DE')).toBe('7.29% (12.5)');
+    });
+
+    test('reads space, apostrophe and lakh grouping', () => {
+        expect(normalizeGameNumbers('1\u202f234,5', 'fr-FR')).toBe('1234.5');
+        expect(normalizeGameNumbers("1'234.5", 'de-CH')).toBe('1234.5');
+        expect(normalizeGameNumbers('12,34,567', 'en-IN')).toBe('1234567');
+    });
+
+    test('returns an empty string for missing text', () => {
+        expect(normalizeGameNumbers(undefined)).toBe('');
     });
 });

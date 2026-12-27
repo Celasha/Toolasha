@@ -11,6 +11,7 @@ import { t } from '../../core/i18n.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { translateGameName } from '../../utils/game-i18n.js';
 import { parseChatTimestamp } from '../../utils/chat-timestamp.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 // Locale-aware markers for the party system chat messages this module parses
 // when scanning the chat DOM (the WebSocket path uses message.m keys, which are
@@ -843,10 +844,11 @@ class DungeonTracker {
         const regex = /\[([^[\]-]+?)\s*-\s*([\d,]+)\]/g;
         let match;
 
-        while ((match = regex.exec(messageText)) !== null) {
+        const text = normalizeGameNumbers(messageText);
+
+        while ((match = regex.exec(text)) !== null) {
             const playerName = match[1].trim();
-            // Remove commas before parsing
-            const keyCount = parseInt(match[2].replace(/,/g, ''), 10);
+            const keyCount = parseInt(match[2], 10);
             keyCountsMap[playerName] = keyCount;
         }
 

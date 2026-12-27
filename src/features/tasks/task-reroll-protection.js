@@ -21,6 +21,7 @@ import {
     getTaskTypeLabel,
 } from './task-skill-groups.js';
 import { getActionName, getMonsterName } from '../../utils/game-i18n.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 const STORAGE_KEY_PREFIX = 'taskProtectedHrids';
 const SKILL_STORAGE_KEY_PREFIX = 'taskProtectedSkillTypes';
@@ -521,9 +522,9 @@ class TaskRerollProtection {
      * @private
      */
     _isRerollAtCap(btnText) {
-        const match = btnText.match(/([\d,]+)(K?)/);
+        const match = normalizeGameNumbers(btnText).match(/([\d.]+)(K?)/);
         if (!match) return false;
-        const raw = parseInt(match[1].replace(/,/g, ''), 10);
+        const raw = parseFloat(match[1]);
         const cost = match[2] === 'K' ? raw * 1000 : raw;
         if (cost >= 1000) return cost >= this.coinThreshold;
         return cost >= this.cowbellThreshold;

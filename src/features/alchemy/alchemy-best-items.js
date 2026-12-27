@@ -19,6 +19,7 @@ import { getUntradableCapeValue } from '../enhancement/untradable-cape-value.js'
 import assetManifest from '../../utils/asset-manifest.js';
 import { resolveActionContext } from '../../utils/action-context.js';
 import { navigateToMarketplace } from '../../utils/marketplace-tabs.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 /**
  * Append the ⚠ that marks a price substituted by the outlier guard, with its explanation on hover
@@ -521,7 +522,7 @@ export class AlchemyBestItems {
 
         const parseFilterValue = (val) => {
             if (!val) return null;
-            val = val.trim().toLowerCase();
+            val = normalizeGameNumbers(val).trim().toLowerCase().replace(',', '.');
             const multipliers = { k: 1e3, m: 1e6, b: 1e9 };
             const match = val.match(/^(-?[\d.]+)\s*([kmb])?$/);
             if (!match) return null;

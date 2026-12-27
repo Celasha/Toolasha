@@ -14,6 +14,7 @@ import { formatDateTime, timeReadable } from '../../utils/formatters.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { fNum, rankBadge, addColumn, makeColumnSortable } from '../../utils/table-columns.js';
 import { translateGameName } from '../../utils/game-i18n.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 const CSS_PREFIX = 'mwi-guild-xp';
 // Markers on native elements themselves (never the `mwi-guild-xp` class used by removable
@@ -1010,9 +1011,9 @@ class GuildXPDisplay {
      * @returns {number}
      */
     _parseWeeklyXP(raw) {
-        const m = raw.match(/^([\d,.]+)(K|M)?$/i);
+        const m = normalizeGameNumbers(raw).match(/^([\d.]+)(K|M)?$/i);
         if (!m) return 0;
-        const num = parseFloat(m[1].replace(/,/g, ''));
+        const num = parseFloat(m[1]);
         const mult = m[2]?.toUpperCase() === 'M' ? 1_000_000 : m[2]?.toUpperCase() === 'K' ? 1_000 : 1;
         return num * mult;
     }

@@ -45,6 +45,7 @@ import { calculateEnhancementPredictions } from '../enhancement/enhancement-xp.j
 import { BASE_SUCCESS_RATES, isMathJsAvailable } from '../../utils/enhancement-calculator.js';
 import { translateGameName, getActionName, getItemName } from '../../utils/game-i18n.js';
 import { getItemHridFromName } from '../../utils/game-lookups.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 /**
  * Format a completion Date as a clock string, respecting user's time/date format settings.
@@ -1104,8 +1105,8 @@ export class ActionTimeDisplay {
         }
 
         // Extract inventory count from parentheses (e.g., "Coinify: Item (4312)" -> 4312)
-        const inventoryCountMatch = actionNameText.match(/\(([\d,]+)\)$/);
-        const inventoryCount = inventoryCountMatch ? parseInt(inventoryCountMatch[1].replace(/,/g, ''), 10) : null;
+        const inventoryCountMatch = normalizeGameNumbers(actionNameText).match(/\((\d+)\)$/);
+        const inventoryCount = inventoryCountMatch ? parseInt(inventoryCountMatch[1], 10) : null;
 
         // Find the matching action in cache
         const cachedActions = dataManager.getCurrentActions();

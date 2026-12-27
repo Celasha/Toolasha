@@ -24,6 +24,7 @@ import { createCleanupRegistry } from '../../utils/cleanup-registry.js';
 import { MARKET_TAX, COWBELL_BAG_HRID, COWBELL_BAG_TAX } from '../../utils/profit-constants.js';
 import { applyOutlierGuardToPriceCache } from '../../utils/price-cache-outlier-guard.js';
 import { translateGameName } from '../../utils/game-i18n.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 /**
  * Create a styled table cell for the listings table.
@@ -835,7 +836,7 @@ class ListingPriceDisplay {
             let text = quantityCell.textContent.trim();
             // Strip leading enhancement level prefix (e.g., "+7" from "+70 / 1")
             text = text.replace(/^\+\d+\s*/, '');
-            const match = text.match(/([0-9,.]+)\s*([KMB]?)\s*\/\s*([0-9,.]+)\s*([KMB]?)/i);
+            const match = normalizeGameNumbers(text).match(/([0-9,.]+)\s*([KMB]?)\s*\/\s*([0-9,.]+)\s*([KMB]?)/i);
             if (match) {
                 const getSuffixMultiplier = (s) => {
                     if (!s) return 1;
@@ -857,7 +858,7 @@ class ListingPriceDisplay {
                 priceNode.firstChild && priceNode.firstChild.textContent
                     ? priceNode.firstChild.textContent
                     : priceNode.textContent;
-            text = String(text).trim();
+            text = normalizeGameNumbers(String(text).trim());
 
             // Handle K/M/B suffixes (e.g., "340K" = 340000, "1.5M" = 1500000, "24B" = 24000000000)
             let multiplier = 1;

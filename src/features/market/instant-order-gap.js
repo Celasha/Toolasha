@@ -16,6 +16,7 @@ import { t } from '../../core/i18n.js';
 import { createCleanupRegistry } from '../../utils/cleanup-registry.js';
 import { formatWithSeparator } from '../../utils/formatters.js';
 import { getMarketplaceRuntimeComponentFromElement } from '../../utils/marketplace-autofill.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 // The game's price bins: [upper bound of the leading two digits, step unit]; 40 above the last bound
 const BIN_GAP_UNIT_TIERS = [
@@ -88,10 +89,10 @@ export function countPriceSteps(low, high, enhancementLevel = 0) {
  * @returns {number} The quantity, 0 when it is empty or not a number
  */
 export function parseQuantity(text) {
-    const match = String(text || '')
+    const match = normalizeGameNumbers(String(text || ''))
         .trim()
         .toLowerCase()
-        .replace(/,/g, '')
+        .replace(',', '.')
         .match(/^(\d+(?:\.\d+)?)([kmb]?)$/);
     if (!match) return 0;
     const unit = { '': 1, k: 1e3, m: 1e6, b: 1e9 }[match[2]];

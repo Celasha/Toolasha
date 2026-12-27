@@ -15,6 +15,7 @@ import { t } from '../../core/i18n.js';
 import marketAPI from '../../api/marketplace.js';
 import { formatRelativeTime, formatDateTime } from '../../utils/formatters.js';
 import { translateGameName } from '../../utils/game-i18n.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 // Own listings render a Cancel action that other players' rows never have.
 // Order book rows render it as a warning-styled button (Button_warning); the
@@ -549,7 +550,7 @@ class EstimatedListingAge {
     parsePrice(priceText) {
         if (!priceText) return null;
 
-        const normalized = priceText.trim().toUpperCase();
+        const normalized = normalizeGameNumbers(priceText).trim().toUpperCase();
         const match = normalized.match(/^([\d,.]+)([KMB])?$/);
 
         if (!match) return null;
@@ -839,7 +840,8 @@ class EstimatedListingAge {
      * @param {string} text - Quantity text
      * @returns {number} Quantity value
      */
-    parseQuantity(text) {
+    parseQuantity(rawText) {
+        let text = normalizeGameNumbers(rawText);
         let multiplier = 1;
         if (text.toUpperCase().includes('K')) {
             multiplier = 1000;

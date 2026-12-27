@@ -16,6 +16,7 @@ import { setReactInputValue } from '../../utils/react-input.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { getActionHridFromName, getActionHridFromFiber } from '../../utils/game-lookups.js';
 import { getOrCreateProductionToolsBlock, normalizeProductionToolsBlock } from './production-tools-layout.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 const PRODUCTION_TYPES = [
     '/action_types/brewing',
@@ -35,7 +36,7 @@ const COIN_HRID = '/items/coin';
  * @returns {number} Parsed value, or NaN if invalid
  */
 function parseKMB(str) {
-    const s = str.trim().toLowerCase();
+    const s = normalizeGameNumbers(str).trim().toLowerCase().replace(',', '.');
     const match = s.match(/^(\d+\.?\d*)\s*([kmb]?)$/);
     if (!match) return NaN;
     const multipliers = { k: 1e3, m: 1e6, b: 1e9 };

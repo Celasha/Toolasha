@@ -7,6 +7,7 @@
 import config from '../../core/config.js';
 import domObserver from '../../core/dom-observer.js';
 import dataManager from '../../core/data-manager.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 const UPDATE_INTERVAL_MS = 100; // Display precision is 0.1s; faster updates only add style/DOM work.
 
@@ -73,7 +74,7 @@ class ActionCountdown {
         if (!span) return;
         this.spanEl = span;
 
-        const values = span.textContent.match(/\d+(?:\.\d+)?/g);
+        const values = normalizeGameNumbers(span.textContent).match(/\d+(?:\.\d+)?/g);
         if (!values?.length) return;
 
         // When the span already contains our own "remaining / total" rendering,

@@ -18,6 +18,7 @@ import { installMarketplaceTab } from '../../utils/marketplace-tab-host.js';
 import estimatedListingAge from './estimated-listing-age.js';
 import { t } from '../../core/i18n.js';
 import { getItemName as getLocalizedItemName, translateGameName } from '../../utils/game-i18n.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 /**
  * Check whether trimmed rendered game UI text equals an English label or its translation.
@@ -285,7 +286,7 @@ class MarketHistoryViewer {
     parsePrice(priceText) {
         if (!priceText) return null;
 
-        const normalized = priceText.trim().toUpperCase();
+        const normalized = normalizeGameNumbers(priceText).trim().toUpperCase();
         const match = normalized.match(/^([\d.]+)([KMB])?$/);
 
         if (!match) return null;

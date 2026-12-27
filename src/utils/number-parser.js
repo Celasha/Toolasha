@@ -91,3 +91,49 @@ export function parseItemCount(text, defaultValue = 1) {
     const parsed = parseFloat(text);
     return isNaN(parsed) ? defaultValue : parsed;
 }
+
+const separatorCache = new Map();
+
+/**
+ * @param {string} [locale] - Omit for the browser's default, which is what the game formats with
+ * @returns {{group: string, decimal: string}}
+ */
+function getSeparators(locale) {
+    let separators = separatorCache.get(locale);
+    if (!separators) {
+        const parts = new Intl.NumberFormat(locale).formatToParts(12345.6);
+        separators = {
+            group: parts.find((part) => part.type === 'group')?.value ?? '',
+            decimal: parts.find((part) => part.type === 'decimal')?.value ?? '.',
+        };
+        separatorCache.set(locale, separators);
+    }
+    return separators;
+}
+
+/**
+ * Rewrite the numbers in game-displayed (or typed) text to plain form, "1.234,5K" → "1234.5K" in a
+ * German browser, so that they can be read with parseFloat. Surrounding text is left alone.
+ *
+ * A mark only counts as a thousands separator when a full group of digits follows it, so Toolasha's
+ * own period decimals ("7.29%") survive in a comma-decimal browser.
+ *
+ * @param {string} text - Text containing numbers
+ * @param {string} [locale] - Omit for the browser's default
+ * @returns {string}
+ */
+export function normalizeGameNumbers(text, locale) {
+    if (!text) return '';
+
+    const { group, decimal } = getSeparators(locale);
+    let result = String(text);
+
+    if (group) {
+        // Space and apostrophe separators each have look-alikes that mean the same thing
+        const mark = /\s/.test(group) ? '[\\u00a0\\u202f]' : group === '’' ? "[’']" : group.replace('.', '\\.');
+        // The optional pairs cover lakh grouping ("12,34,567")
+        result = result.replace(new RegExp(`(?<=\\d)${mark}(?=(?:\\d{2}${mark})*\\d{3}(?!\\d))`, 'g'), '');
+    }
+
+    return decimal === '.' ? result : result.replace(new RegExp(`(?<=\\d)${decimal}(?=\\d)`, 'g'), '.');
+}

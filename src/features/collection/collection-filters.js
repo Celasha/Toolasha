@@ -14,6 +14,7 @@ import storage from '../../core/storage.js';
 import marketAPI from '../../api/marketplace.js';
 import { getActionEfficiencyContext } from '../../utils/efficiency.js';
 import { formatRelativeTime } from '../../utils/formatters.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -172,7 +173,7 @@ const ACTION_TO_ITEM = {
  */
 function unformatNumber(s) {
     if (!s) return 0;
-    const t = s.trim();
+    const t = normalizeGameNumbers(s).trim();
     if (t.endsWith('T')) return parseFloat(t) * 1_000_000_000_000;
     if (t.endsWith('B')) return parseFloat(t) * 1_000_000_000;
     if (t.endsWith('M')) return parseFloat(t) * 1_000_000;

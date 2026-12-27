@@ -14,6 +14,7 @@ import { parseEquipmentSpeedBonuses, parseEquipmentEfficiencyBonuses } from '../
 import { parseTeaEfficiency, getDrinkConcentration, parseTeaSkillLevelBonus } from '../../utils/tea-parser.js';
 import { calculateEfficiencyBreakdown } from '../../utils/efficiency.js';
 import { calculatePriceAfterTax } from '../../utils/profit-helpers.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 class AlchemyProfit {
     constructor() {
@@ -117,7 +118,7 @@ class AlchemyProfit {
             if (!element) return null;
 
             const text = element.textContent.trim();
-            const match = text.match(/(\d+\.?\d*)/);
+            const match = normalizeGameNumbers(text).match(/(\d+\.?\d*)/);
             if (!match) return null;
 
             const totalSuccessRate = parseFloat(match[1]) / 100;
@@ -784,12 +785,11 @@ class AlchemyProfit {
                 if (countElements[index]) {
                     const text = countElements[index].textContent.trim();
                     // Extract number after the "/" character (format: "/ 2" or "/ 450")
-                    const match = text.match(/\/\s*([\d,]+)/);
+                    const match = normalizeGameNumbers(text).match(/\/\s*([\d.]+)/);
                     let parsedCount = 1;
 
                     if (match) {
-                        const cleaned = match[1].replace(/,/g, '');
-                        parsedCount = parseFloat(cleaned);
+                        parsedCount = parseFloat(match[1]);
                     }
 
                     result.count = parsedCount || 1;
@@ -823,7 +823,7 @@ class AlchemyProfit {
 
                         if (dropItemHrid === itemHrid) {
                             // Found the matching drop element
-                            const text = dropElement.textContent.trim();
+                            const text = normalizeGameNumbers(dropElement.textContent.trim());
 
                             // Extract count (at start of text)
                             const countMatch = text.match(/^([\d\s,.]+)/);

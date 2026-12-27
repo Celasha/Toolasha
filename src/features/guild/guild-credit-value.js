@@ -39,6 +39,7 @@ import {
 } from '../../utils/guild-credit-conversion.js';
 import { MARKET_TAX } from '../../utils/profit-constants.js';
 import { setReactInputValue } from '../../utils/react-input.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 /**
  * Check whether a marketplace tab label is the native "My Listings" tab. The label is
@@ -181,7 +182,7 @@ function pickBestRow(rows) {
  * @returns {number} Batch count (>= 1)
  */
 function resolveBatches(giveValue, itemCount) {
-    const units = parseInt(String(giveValue ?? '').replace(/,/g, ''), 10);
+    const units = parseInt(normalizeGameNumbers(String(giveValue ?? '')), 10);
     if (!Number.isFinite(units) || !(itemCount > 0)) return 1;
     return Math.max(1, Math.floor(units / itemCount));
 }

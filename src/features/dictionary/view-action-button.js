@@ -16,6 +16,7 @@ import {
     getActionHridFromFiber,
     getItemHridFromIconHref,
 } from '../../utils/game-lookups.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 /**
  * ViewActionButton class manages action button in Item Dictionary
@@ -239,14 +240,14 @@ class ViewActionButton {
 
             const children = [...parent.children].filter((c) => c !== itemContainer && !c.contains(itemContainer));
             for (let i = 0; i < children.length; i++) {
-                const haveText = children[i].textContent.trim();
-                const needText = children[i + 1]?.textContent.trim();
+                const haveText = normalizeGameNumbers(children[i].textContent.trim());
+                const needText = normalizeGameNumbers(children[i + 1]?.textContent.trim());
                 if (!needText) continue;
-                const haveMatch = haveText.match(/^[\d,]+(?:\.\d+)?$/);
-                const needMatch = needText.match(/^\/\s*([\d,]+(?:\.\d+)?)$/);
+                const haveMatch = haveText.match(/^\d+(?:\.\d+)?$/);
+                const needMatch = needText.match(/^\/\s*(\d+(?:\.\d+)?)$/);
                 if (haveMatch && needMatch) {
-                    const have = parseFloat(haveText.replace(/,/g, ''));
-                    const need = parseFloat(needMatch[1].replace(/,/g, ''));
+                    const have = parseFloat(haveText);
+                    const need = parseFloat(needMatch[1]);
                     if (!isNaN(have) && !isNaN(need) && need > 0) {
                         const missing = Math.ceil(need - have);
                         return missing > 0 ? missing : null;

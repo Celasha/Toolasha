@@ -16,6 +16,7 @@ import dataManager from '../../core/data-manager.js';
 import { findActionInput, attachInputListeners, performInitialUpdate } from '../../utils/action-panel-helper.js';
 import { calculateExperienceMultiplier } from '../../utils/experience-parser.js';
 import { getActionHridFromName, getActionHridFromFiber, getItemHridFromIconHref } from '../../utils/game-lookups.js';
+import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
 const RESOURCE_CATEGORY_HRID = '/item_categories/resource';
 
@@ -165,9 +166,9 @@ class OutputTotals {
             '[class*="SkillActionDetail_successRate"] [class*="SkillActionDetail_value"]'
         );
         if (!el) return 1;
-        const match = el.textContent.trim().match(/([\d,.]+)%/);
+        const match = normalizeGameNumbers(el.textContent.trim()).match(/([\d,.]+)%/);
         if (!match) return 1;
-        return parseFloat(match[1].replace(',', '.')) / 100;
+        return parseFloat(match[1]) / 100;
     }
 
     /**
@@ -226,7 +227,7 @@ class OutputTotals {
             // Check for rares (< 5% drop rate, not essences), or a table holding only the action's rare drops
             let isRare = containerIsRareTable(container, rareHrids);
             if (!isRare && container.innerText.includes('%')) {
-                const percentageMatch = container.innerText.match(/([\d.]+)%/);
+                const percentageMatch = normalizeGameNumbers(container.innerText).match(/([\d.]+)%/);
                 isRare = Boolean(percentageMatch && parseFloat(percentageMatch[1]) < 5);
             }
             if (isRare) {
@@ -340,7 +341,7 @@ class OutputTotals {
         if (!outputElement) return null;
 
         // Extract drop rate from the child's text
-        const dropRateText = child.innerText;
+        const dropRateText = normalizeGameNumbers(child.innerText);
         const rateMatch = dropRateText.match(/~?([\d.]+)%/);
         const dropRate = rateMatch ? parseFloat(rateMatch[1]) / 100 : 1; // Default to 100%
 
@@ -364,7 +365,7 @@ class OutputTotals {
         }
 
         // Parse output values
-        const output = outputElement.innerText.split('-');
+        const output = normalizeGameNumbers(outputElement.innerText).split('-');
 
         // Calculate and set the expected output
         if (output.length > 1) {

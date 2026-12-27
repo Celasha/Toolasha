@@ -41,6 +41,7 @@ import {
     calculateSimRevenue,
 } from '../combat-sim/combat-sim-adapter.js';
 import loadoutState from '../../core/loadout-state.js';
+import { parseItemCount } from '../../utils/number-parser.js';
 
 // Compiled regex pattern (created once, reused for performance).
 // Language-neutral: matches the "current / total" progress pair regardless of the
@@ -980,12 +981,12 @@ class TaskProfitDisplay {
             if (href.includes('coin')) {
                 const countNode = container.querySelector(GAME.ITEM_COUNT);
                 if (countNode) {
-                    coinReward = this.parseItemCount(countNode.textContent);
+                    coinReward = parseItemCount(countNode.textContent, 0);
                 }
             } else if (href.includes('task_token')) {
                 const countNode = container.querySelector(GAME.ITEM_COUNT);
                 if (countNode) {
-                    taskTokenReward = this.parseItemCount(countNode.textContent);
+                    taskTokenReward = parseItemCount(countNode.textContent, 0);
                 }
             }
         }
@@ -1009,23 +1010,6 @@ class TaskProfitDisplay {
         };
 
         return taskData;
-    }
-
-    /**
-     * Parse item count from text (handles K/M suffixes)
-     * @param {string} text - Count text (e.g., "1.5K")
-     * @returns {number} Parsed count
-     */
-    parseItemCount(text) {
-        text = text.trim();
-
-        if (text.includes('K')) {
-            return parseFloat(text.replace('K', '')) * 1000;
-        } else if (text.includes('M')) {
-            return parseFloat(text.replace('M', '')) * 1000000;
-        }
-
-        return parseFloat(text) || 0;
     }
 
     /**
