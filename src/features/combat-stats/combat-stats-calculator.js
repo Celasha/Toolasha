@@ -474,9 +474,17 @@ export function formatLootList(lootMap) {
  *   no meaningful "expected" concept for a party member Toolasha did not simulate); null/omitted
  *   for every other player. `sampleSize` is the waves of the current run and `elapsedSeconds` its
  *   age; `actualLoot` is the run's cumulative loot over that same window.
+ * @param {number} [dungeonLootSeconds=0] - Seconds the dungeon chests on record cover (see
+ *   resolveDungeonLootSeconds); when set on a dungeon run, income, market tax and key costs are
+ *   rated over it instead of all elapsed time
  * @returns {Object} Calculated statistics
  */
-export function calculatePlayerStats(playerData, durationSeconds = null, expectedLootData = null) {
+export function calculatePlayerStats(
+    playerData,
+    durationSeconds = null,
+    expectedLootData = null,
+    dungeonLootSeconds = 0
+) {
     // Calculate income
     const income = calculateIncome(playerData.loot);
     const incomeBreakdownData = calculateIncomeBreakdown(playerData.loot);
@@ -484,9 +492,12 @@ export function calculatePlayerStats(playerData, durationSeconds = null, expecte
     // Use provided duration or default to 0 (will show 0 for rates if no duration)
     const duration = durationSeconds || 0;
 
+    // Dungeon loot is rated over the time its chests cover, not over the run still in progress
+    const lootDuration = incomeBreakdownData.isDungeonRun && dungeonLootSeconds > 0 ? dungeonLootSeconds : duration;
+
     // Calculate daily income
-    const dailyIncomeAsk = duration > 0 ? calculateDailyRate(income.ask, duration) : 0;
-    const dailyIncomeBid = duration > 0 ? calculateDailyRate(income.bid, duration) : 0;
+    const dailyIncomeAsk = lootDuration > 0 ? calculateDailyRate(income.ask, lootDuration) : 0;
+    const dailyIncomeBid = lootDuration > 0 ? calculateDailyRate(income.bid, lootDuration) : 0;
 
     // Calculate consumable costs based on ACTUAL consumption
     const consumableData = calculateConsumableCosts(playerData.consumables, duration);
@@ -500,7 +511,7 @@ export function calculatePlayerStats(playerData, durationSeconds = null, expecte
     );
 
     // Calculate entry key costs (1:1 with regular dungeon chests dropped)
-    const keyData = calculateKeyCosts(playerData.loot, duration);
+    const keyData = calculateKeyCosts(playerData.loot, lootDuration);
     const keyCosts = { ask: keyData.ask, bid: keyData.bid };
     const dailyKeyCosts = keyData.dailyCost;
     const keyBreakdown = keyData.breakdown;
@@ -688,7 +699,12 @@ export function calculateAllPlayerStats(combatData, durationSeconds = null, expe
     const encountersPerHour = duration > 0 ? (3600 * (battleId - 1)) / duration : 0;
 
     return combatData.players.map((player) => {
-        const stats = calculatePlayerStats(player, durationSeconds, player.isCurrentPlayer ? expectedLootData : null);
+        const stats = calculatePlayerStats(
+            player,
+            durationSeconds,
+            player.isCurrentPlayer ? expectedLootData : null,
+            combatData.dungeonLootSeconds || 0
+        );
         // Add EPH and formatted duration to each player's stats
         stats.encountersPerHour = encountersPerHour;
         stats.durationFormatted = formatDuration(duration);
