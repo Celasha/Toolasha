@@ -1805,11 +1805,17 @@ class CombatStatsUI {
             const dropList = document.createElement('div');
             dropList.className = 'toolasha-combat-stats-drops';
             dropList.dataset.player = stats.name;
+            // width: 0 with min-width: 100% keeps the list out of the card's own width: it fills whatever
+            // the rows above make the card, and long item names wrap. Without it an open Drops list
+            // widened every card to its maximum and five players no longer fitted on one row.
             dropList.style.cssText = `
                 font-size: 13px;
                 max-height: 200px;
                 overflow-y: auto;
                 padding-right: 5px;
+                box-sizing: border-box;
+                width: 0;
+                min-width: 100%;
             `;
             if (dropsCollapsed) dropList.style.display = 'none';
 
