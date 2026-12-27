@@ -2220,6 +2220,8 @@ export default {
     },
     listingPriceDisplay: {
         topOrderPriceHeader: 'Top Order Price',
+        topOrderPriceHeaderTooltip:
+            "Best order from another player. Your own orders are skipped once this item's order book has been viewed",
         topOrderAgeHeader: 'Top Order Age',
         topOrderAgeHeaderTooltip: 'Estimated age of the top competing order',
         totalPriceHeader: 'Total Price',

@@ -417,6 +417,7 @@ export default {
     },
     listingPriceDisplay: {
         topOrderPriceHeader: '最优订单价格',
+        topOrderPriceHeaderTooltip: '其他玩家的最优订单。查看过该物品的订单簿后，会排除你自己的订单',
         topOrderAgeHeader: '最优订单时长',
         topOrderAgeHeaderTooltip: '预估最优竞争订单的挂单时长',
         totalPriceHeader: '总价',

@@ -2,7 +2,9 @@
 
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-vi.mock('../../core/data-manager.js', () => ({ default: { getMarketListings: vi.fn(() => []) } }));
+vi.mock('../../core/data-manager.js', () => ({
+    default: { getMarketListings: vi.fn(() => []), on: vi.fn(), off: vi.fn() },
+}));
 vi.mock('../../core/dom-observer.js', () => ({ default: { register: vi.fn() } }));
 vi.mock('../../core/config.js', () => ({
     default: { getSetting: vi.fn(() => false), getSettingValue: vi.fn((key, fallback) => fallback) },
@@ -23,6 +25,7 @@ vi.mock('./estimated-listing-age.js', () => ({
 import listingPriceDisplay from './listing-price-display.js';
 import estimatedListingAge from './estimated-listing-age.js';
 import config from '../../core/config.js';
+import dataManager from '../../core/data-manager.js';
 
 describe('ListingPriceDisplay - outlier guard propagation (Top Order Price)', () => {
     beforeEach(() => {
@@ -105,5 +108,22 @@ describe('ListingPriceDisplay - outlier guard propagation (Top Order Price)', ()
         );
         expect(build().textContent).toContain('80.10K');
         config.getSettingValue.mockImplementation((key, fallback) => fallback);
+    });
+});
+
+describe('ListingPriceDisplay - redraw after an order book visit', () => {
+    test('redraws the mounted My Listings table even with Top Order Age off', () => {
+        vi.useFakeTimers();
+        document.body.innerHTML = '<table class="MarketplacePanel_myListingsTable__x mwi-listing-prices-set"></table>';
+        const updateTable = vi.spyOn(listingPriceDisplay, 'updateTable').mockImplementation(() => {});
+
+        listingPriceDisplay.setupWebSocketListeners();
+        const [, handler] = dataManager.on.mock.calls.find(([event]) => event === 'market_item_order_books_updated');
+        handler({ marketItemOrderBooks: { itemHrid: '/items/ore', orderBooks: [] } });
+        vi.runAllTimers();
+
+        expect(updateTable).toHaveBeenCalledWith(document.querySelector('table'));
+        updateTable.mockRestore();
+        vi.useRealTimers();
     });
 });
