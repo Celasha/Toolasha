@@ -2,13 +2,12 @@
 
 ## [3.42.6](https://github.com/Celasha/Toolasha/compare/v3.42.5...v3.42.6) (2026-12-27)
 
-
 ### Bug Fixes
 
-* **combat-sim:** move the Metz kernel to the build where a miss costs Fury at once ([6770b0b](https://github.com/Celasha/Toolasha/commit/6770b0bc3e3242c210f3d2951046a538bb69e5a6))
-* **combat-sim:** move the Metz kernel to the build where a miss costs Fury at once ([b4af9e0](https://github.com/Celasha/Toolasha/commit/b4af9e01f51936fd971bd2df770acac59bfb8b01))
-* redraw Top Order Price after an order book visit and explain that it skips your own orders ([cafac18](https://github.com/Celasha/Toolasha/commit/cafac1858ee8cc0a3112aab75946093dc966452b))
-* show time saved by the task badge and respect the minimum action time on task cards ([751c613](https://github.com/Celasha/Toolasha/commit/751c613e0328d9767ce3b21d70526fc629befdcc))
+- **combat-sim:** move the Metz kernel to the build where a miss costs Fury at once ([6770b0b](https://github.com/Celasha/Toolasha/commit/6770b0bc3e3242c210f3d2951046a538bb69e5a6))
+- **combat-sim:** move the Metz kernel to the build where a miss costs Fury at once ([b4af9e0](https://github.com/Celasha/Toolasha/commit/b4af9e01f51936fd971bd2df770acac59bfb8b01))
+- redraw Top Order Price after an order book visit and explain that it skips your own orders ([cafac18](https://github.com/Celasha/Toolasha/commit/cafac1858ee8cc0a3112aab75946093dc966452b))
+- show time saved by the task badge and respect the minimum action time on task cards ([751c613](https://github.com/Celasha/Toolasha/commit/751c613e0328d9767ce3b21d70526fc629befdcc))
 
 ## [3.42.5](https://github.com/Celasha/Toolasha/compare/v3.42.4...v3.42.5) (2026-12-26)
 
