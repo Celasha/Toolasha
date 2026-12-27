@@ -14,6 +14,7 @@ import { SCROLL_BUFF_VALUES } from '../utils/scroll-buff-values.js';
 import { getMonsterName } from '../utils/game-i18n.js';
 import { mergeCharacterTalismans } from '../utils/talismans.js';
 import { showCharacterDataWarning, hideCharacterDataWarning } from './character-data-warning.js';
+import { getEnhancementMultiplier } from '../utils/enhancement-multipliers.js';
 
 const LOGIN_SCREEN_SELECTORS = [
     '[class*="AuthComponent_authComponent"]',
@@ -1713,14 +1714,9 @@ class DataManager {
             return 0;
         }
 
-        // Calculate enhancement bonus
-        // Note: noncombatEnhancementBonuses already includes slot multiplier (5× for trinket)
-        const enhancementLevel = equippedItem.enhancementLevel || 0;
-        const enhancementBonus = itemDetail.equipmentDetail.noncombatEnhancementBonuses?.taskSpeed || 0;
-        const totalEnhancementBonus = enhancementBonus * enhancementLevel;
-
-        // Total taskSpeed = base + enhancement
-        totalTaskSpeed = (taskSpeed + totalEnhancementBonus) * 100; // Convert to percentage
+        // Enhancement scales the base stat non-linearly (5× for trinkets), not by a flat step per level
+        const multiplier = getEnhancementMultiplier(itemDetail, equippedItem.enhancementLevel || 0);
+        totalTaskSpeed = taskSpeed * multiplier * 100; // Convert to percentage
 
         return totalTaskSpeed;
     }

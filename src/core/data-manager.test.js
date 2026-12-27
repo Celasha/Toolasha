@@ -2202,3 +2202,26 @@ describe('DataManager init_client_data', () => {
         expect(dataManager.getInitClientData()).toBe(current);
     });
 });
+
+describe('DataManager task badge speed', () => {
+    test('scales the badge by the enhancement multiplier table, not a flat step per level', async () => {
+        const { default: dataManager } = await import('./data-manager.js');
+        const previousEquipment = dataManager.characterEquipment;
+        const previousClientData = dataManager.initClientData;
+        dataManager.characterEquipment = new Map([
+            ['/item_locations/trinket', { itemHrid: '/items/expert_task_badge', enhancementLevel: 8 }],
+        ]);
+        dataManager.initClientData = {
+            itemDetailMap: {
+                '/items/expert_task_badge': {
+                    equipmentDetail: { type: '/equipment_types/trinket', noncombatStats: { taskSpeed: 0.15 } },
+                },
+            },
+        };
+
+        expect(dataManager.getTaskSpeedBonus()).toBeCloseTo(31.2, 5);
+
+        dataManager.characterEquipment = previousEquipment;
+        dataManager.initClientData = previousClientData;
+    });
+});

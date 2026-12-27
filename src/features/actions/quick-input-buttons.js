@@ -577,13 +577,11 @@ class QuickInputButtons {
 
                             // Calculate breakdown
                             const baseTaskSpeed = itemDetails.equipmentDetail?.noncombatStats?.taskSpeed || 0;
-                            const enhancementBonus =
-                                itemDetails.equipmentDetail?.noncombatEnhancementBonuses?.taskSpeed || 0;
-                            const enhancementLevel = trinketSlot.enhancementLevel || 0;
-
+                            // Whatever the badge gives beyond its base comes from enhancement
+                            const enhancementBonus = taskSpeedBonus - baseTaskSpeed * 100;
                             const detailText =
                                 enhancementBonus > 0
-                                    ? ` (${(baseTaskSpeed * 100).toFixed(2)}% + ${(enhancementBonus * enhancementLevel * 100).toFixed(2)}%)`
+                                    ? ` (${(baseTaskSpeed * 100).toFixed(2)}% + ${enhancementBonus.toFixed(2)}%)`
                                     : '';
 
                             speedLines.push(

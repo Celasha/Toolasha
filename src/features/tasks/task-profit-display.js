@@ -2365,12 +2365,10 @@ class TaskProfitDisplay {
                 if (badgeDetails) {
                     const enhText = trinketSlot.enhancementLevel > 0 ? ` +${trinketSlot.enhancementLevel}` : '';
                     const baseTaskSpeed = badgeDetails.equipmentDetail?.noncombatStats?.taskSpeed || 0;
-                    const enhBonus = badgeDetails.equipmentDetail?.noncombatEnhancementBonuses?.taskSpeed || 0;
-                    const enhLevel = trinketSlot.enhancementLevel || 0;
+                    // Whatever the badge gives beyond its base comes from enhancement
+                    const enhBonus = taskSpeedBonus - baseTaskSpeed * 100;
                     const detailText =
-                        enhBonus > 0
-                            ? ` (${(baseTaskSpeed * 100).toFixed(2)}% + ${(enhBonus * enhLevel * 100).toFixed(2)}%)`
-                            : '';
+                        enhBonus > 0 ? ` (${(baseTaskSpeed * 100).toFixed(2)}% + ${enhBonus.toFixed(2)}%)` : '';
                     lines.push(
                         `<div style="margin-left: 10px;">- ${getItemName(trinketSlot.itemHrid, badgeDetails.name)}${enhText}: +${taskSpeedBonus.toFixed(2)}%${detailText}</div>`
                     );
