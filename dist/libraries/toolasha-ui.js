@@ -1,7 +1,7 @@
 /**
  * Toolasha UI Library
  * UI enhancements, tasks, skills, and misc features
- * Version: 3.42.5
+ * Version: 3.42.6
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -9106,6 +9106,16 @@ ${starCSS}
     };
 
     /**
+     * Apply the task badge speed to an action rate, without exceeding the game's minimum action time
+     * @param {number} actionsPerHour - Rate without task speed
+     * @returns {number} Rate with task speed
+     */
+    function applyTaskSpeed(actionsPerHour) {
+        const taskSpeedBonus = dataManager.getTaskSpeedBonus();
+        return Math.min(actionsPerHour * (1 + taskSpeedBonus / 100), profitHelpers_js.calculateActionsPerHour(profitConstants_js.MIN_ACTION_TIME_SECONDS));
+    }
+
+    /**
      * Calculate task completion time in seconds based on task progress and action rates
      * @param {Object} profitData - Profit calculation result
      * @returns {number|null} Completion time in seconds or null if unavailable
@@ -9127,10 +9137,7 @@ ${starCSS}
         const efficiencyMultiplier = profitData.action.details.efficiencyMultiplier || 1;
         const baseActionsNeeded = Math.ceil(remainingActions / (efficiencyMultiplier > 0 ? efficiencyMultiplier : 1));
 
-        const taskSpeedBonus = dataManager.getTaskSpeedBonus();
-        const adjustedActionsPerHour = actionsPerHour * (1 + taskSpeedBonus / 100);
-
-        return profitHelpers_js.calculateSecondsForActions(baseActionsNeeded, adjustedActionsPerHour);
+        return profitHelpers_js.calculateSecondsForActions(baseActionsNeeded, applyTaskSpeed(actionsPerHour));
     }
 
     /**
@@ -9150,10 +9157,7 @@ ${starCSS}
         const efficiencyMultiplier = profitData.action?.details?.efficiencyMultiplier || 1;
         const baseActionsNeeded = Math.ceil(totalQuantity / (efficiencyMultiplier > 0 ? efficiencyMultiplier : 1));
 
-        const taskSpeedBonus = dataManager.getTaskSpeedBonus();
-        const adjustedActionsPerHour = actionsPerHour * (1 + taskSpeedBonus / 100);
-
-        return profitHelpers_js.calculateSecondsForActions(baseActionsNeeded, adjustedActionsPerHour);
+        return profitHelpers_js.calculateSecondsForActions(baseActionsNeeded, applyTaskSpeed(actionsPerHour));
     }
 
     /**
@@ -11415,6 +11419,12 @@ ${starCSS}
                             `<div style="margin-left: 10px;">- ${getItemName(trinketSlot.itemHrid, badgeDetails.name)}${enhText}: +${taskSpeedBonus.toFixed(2)}%${detailText}</div>`
                         );
                     }
+                }
+                const savedSeconds = baseActionsNeeded * (displayTimeAfterEquip - finalActionTime);
+                if (savedSeconds > 0) {
+                    lines.push(
+                        `<div>${i18n_js.t('taskProfitDisplay.taskBadgeTimeSavedLine', { time: formatters_js.timeReadable(savedSeconds) })}</div>`
+                    );
                 }
             }
 

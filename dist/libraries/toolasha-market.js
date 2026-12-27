@@ -1,7 +1,7 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.42.5
+ * Version: 3.42.6
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -11006,30 +11006,26 @@ self.onmessage = function (e) {
             dataManager.on('character_initialized', initHandler);
             dataManager.on('market_listings_updated', updateHandler);
 
-            // Handle order book updates to re-render with populated cache (if Top Order Age enabled)
-            let orderBookHandler = null;
-            if (config.getSetting('market_showTopOrderAge')) {
-                orderBookHandler = (data) => {
-                    if (data.marketItemOrderBooks) {
-                        // Delay re-render to let estimatedListingAge populate cache first (race condition)
-                        setTimeout(() => {
-                            document.querySelectorAll('[class*="MarketplacePanel_myListingsTable"]').forEach((table) => {
-                                table.classList.remove('mwi-listing-prices-set');
-                                this.updateTable(table);
-                            });
-                        }, 10);
-                    }
-                };
-                dataManager.on('market_item_order_books_updated', orderBookHandler);
-            }
+            // The game keeps the My Listings table mounted while an order book is viewed, so redraw it
+            // here or Top Order Price/Age keep showing what they did before the visit
+            const orderBookHandler = (data) => {
+                if (data.marketItemOrderBooks) {
+                    // Delay re-render to let estimatedListingAge populate cache first (race condition)
+                    setTimeout(() => {
+                        document.querySelectorAll('[class*="MarketplacePanel_myListingsTable"]').forEach((table) => {
+                            table.classList.remove('mwi-listing-prices-set');
+                            this.updateTable(table);
+                        });
+                    }, 10);
+                }
+            };
+            dataManager.on('market_item_order_books_updated', orderBookHandler);
 
             // Store for cleanup
             this.unregisterWebSocket = () => {
                 dataManager.off('character_initialized', initHandler);
                 dataManager.off('market_listings_updated', updateHandler);
-                if (orderBookHandler) {
-                    dataManager.off('market_item_order_books_updated', orderBookHandler);
-                }
+                dataManager.off('market_item_order_books_updated', orderBookHandler);
             };
 
             this.cleanupRegistry.registerCleanup(() => {
@@ -11212,6 +11208,10 @@ self.onmessage = function (e) {
             // Add table headers
             this.addTableHeaders(tableNode);
             this.wireHeaderSorting(tableNode);
+            // The headers were just rebuilt, so put the sort arrow back
+            if (this.activeSortColumn) {
+                this._updateHeaderIndicator(this.activeSortColumn, this.activeSortDirection);
+            }
 
             // Add data to rows
             this.addDataToRows(tbody);
@@ -11256,6 +11256,7 @@ self.onmessage = function (e) {
             const topOrderHeader = document.createElement('th');
             topOrderHeader.classList.add('mwi-listing-price-header');
             topOrderHeader.textContent = i18n_js.t('listingPriceDisplay.topOrderPriceHeader');
+            topOrderHeader.title = i18n_js.t('listingPriceDisplay.topOrderPriceHeaderTooltip');
 
             // Create "Top Order Age" header (if setting enabled)
             let topOrderAgeHeader = null;
@@ -11334,7 +11335,8 @@ self.onmessage = function (e) {
                 th.dataset.mwiSortable = 'true';
                 th.style.cursor = 'pointer';
                 th.style.userSelect = 'none';
-                th.title = i18n_js.t('listingPriceDisplay.clickToSortByTooltip', { text: rawText });
+                const sortHint = i18n_js.t('listingPriceDisplay.clickToSortByTooltip', { text: rawText });
+                th.title = th.title ? `${th.title}\n${sortHint}` : sortHint;
 
                 th.addEventListener('click', () => this._handleHeaderClick(colKey, tableNode));
             }

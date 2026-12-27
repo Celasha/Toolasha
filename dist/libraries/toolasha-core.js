@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.42.5
+ * Version: 3.42.6
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -3392,6 +3392,7 @@
             speedBonusLine: (p) => `Speed: +${p.pct} | ${p.rate}/hr`,
             scrollOfActionSpeedLine: (p) => `Scroll of Action Speed: +${p.pct}`,
             taskSpeedMultiplicativeLine: (p) => `Task Speed (multiplicative): +${p.pct}%`,
+            taskBadgeTimeSavedLine: (p) => `Time saved by task badge: ${p.time}`,
             efficiencyOutputLine: (p) => `Efficiency: +${p.pct}% → Output: ×${p.mult} (${p.rate}/hr)`,
             levelEfficiencyLine: (p) => `Level: +${p.pct}%`,
             rawLevelDeltaLine: (p) =>
@@ -3777,6 +3778,8 @@
         },
         listingPriceDisplay: {
             topOrderPriceHeader: 'Top Order Price',
+            topOrderPriceHeaderTooltip:
+                "Best order from another player. Your own orders are skipped once this item's order book has been viewed",
             topOrderAgeHeader: 'Top Order Age',
             topOrderAgeHeaderTooltip: 'Estimated age of the top competing order',
             totalPriceHeader: 'Total Price',
@@ -9449,6 +9452,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         },
         listingPriceDisplay: {
             topOrderPriceHeader: '最优订单价格',
+            topOrderPriceHeaderTooltip: '其他玩家的最优订单。查看过该物品的订单簿后，会排除你自己的订单',
             topOrderAgeHeader: '最优订单时长',
             topOrderAgeHeaderTooltip: '预估最优竞争订单的挂单时长',
             totalPriceHeader: '总价',
@@ -10075,6 +10079,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             speedBonusLine: (p) => `速度：+${p.pct} | ${p.rate}/时`,
             scrollOfActionSpeedLine: (p) => `动作速度卷轴：+${p.pct}`,
             taskSpeedMultiplicativeLine: (p) => `任务速度（乘算）：+${p.pct}%`,
+            taskBadgeTimeSavedLine: (p) => `任务徽章节省时间：${p.time}`,
             efficiencyOutputLine: (p) => `效率：+${p.pct}% → 产出：×${p.mult}（${p.rate}/时）`,
             levelEfficiencyLine: (p) => `等级：+${p.pct}%`,
             rawLevelDeltaLine: (p) => `原始等级差：+${p.pct}%（${p.skillLevel} - ${p.baseRequirement} 基础需求）`,

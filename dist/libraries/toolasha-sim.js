@@ -2,7 +2,7 @@
  * Toolasha Sim Library
  * Headless combat simulator (engine, adapter, runners, worker scripts) shared by the
  * Combat, UI and UI2 libraries so there is exactly one copy and one runner state
- * Version: 3.42.5
+ * Version: 3.42.6
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -3018,10 +3018,10 @@
 
     const KERNEL_PIN = {
         repository: 'Celasha/Toolasha',
-        commit: 'aa9e22b55116a62584026d73387ce7415e44d32e',
+        commit: '897ea1b8c9690ef18708132e0fd8f41626d61d90',
         file: 'metz-kernel.wasm',
-        sha256: '4d7a970b003cf79135a102ff1bb86df013cc9db307d8bc7d9bd0cf63713fc733',
-        bytes: 4218692,
+        sha256: 'fca382ae54b824f7e68fe065521d08e2c2d598a7667dab343f8fe5033a1997b5',
+        bytes: 4219317,
     };
 
     /**
