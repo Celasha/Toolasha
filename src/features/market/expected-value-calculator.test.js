@@ -101,13 +101,13 @@ describe('resolveSellSideValue', () => {
             'profitCalc_pricingMode',
             'expectedValue_respectPricingMode'
         );
-        expect(result).toEqual({ value: 42, source: 'dungeonToken', needsTax: false, isOutlier: false });
+        expect(result).toEqual({ value: 42, source: 'dungeonToken', needsTax: true, isOutlier: false });
     });
 
     test('dungeon tokens surface isOutlier when the winning shop item price was substituted', () => {
         mockCalculateDungeonTokenValue.mockReturnValue({ value: 42, isOutlier: true });
         const result = expectedValueCalculator.resolveSellSideValue('/items/chimerical_token');
-        expect(result).toEqual({ value: 42, source: 'dungeonToken', needsTax: false, isOutlier: true });
+        expect(result).toEqual({ value: 42, source: 'dungeonToken', needsTax: true, isOutlier: true });
     });
 
     test('dungeon tokens resolve to null when the shop value is unavailable', () => {
@@ -670,7 +670,7 @@ describe('getDropBreakdown (regression - tax application unchanged by the resolv
         expect(drops[0].isOutlier).toBe(true);
     });
 
-    test('special-currency drops are untaxed even when isTradable is omitted (real data shape)', () => {
+    test('dungeon token drops pay market tax even when isTradable is omitted (real data shape)', () => {
         mockGetInitClientData.mockReturnValue({
             openableLootDropMap: {
                 '/items/test_chest': [{ itemHrid: '/items/sinister_token', dropRate: 1, minCount: 1, maxCount: 1 }],
@@ -681,7 +681,8 @@ describe('getDropBreakdown (regression - tax application unchanged by the resolv
 
         const drops = expectedValueCalculator.getDropBreakdown('/items/test_chest');
 
-        expect(drops[0].expectedValue).toBe(7);
+        // A token becomes gold only by selling the shop item it buys, and that sale is taxed
+        expect(drops[0].expectedValue).toBeCloseTo(7 * 0.96);
     });
 
     test('calculateSingleContainer keeps the same needsTax basis when isTradable is omitted', () => {
@@ -692,7 +693,7 @@ describe('getDropBreakdown (regression - tax application unchanged by the resolv
         });
         mockCalculateDungeonTokenValue.mockReturnValue({ value: 7, isOutlier: false });
 
-        expect(expectedValueCalculator.calculateSingleContainer('/items/test_chest')).toBe(7);
+        expect(expectedValueCalculator.calculateSingleContainer('/items/test_chest')).toBeCloseTo(7 * 0.96);
     });
 });
 
@@ -806,7 +807,7 @@ describe('worker-path price map', () => {
 
         const priceMap = expectedValueCalculator.buildPriceMap(['/items/test_chest'], initData);
 
-        expect(priceMap['/items/sinister_token']).toEqual({ price: 7, needsTax: false });
+        expect(priceMap['/items/sinister_token']).toEqual({ price: 7, needsTax: true });
         expect(priceMap['/items/cheese']).toEqual({ price: 100, needsTax: true });
         expect(priceMap['/items/coin']).toEqual({ price: 1, needsTax: false });
     });
@@ -823,7 +824,7 @@ describe('worker-path price map', () => {
         await expectedValueCalculator.calculateNestedContainers();
 
         const payload = mockCalculateEVBatch.mock.calls[0][0];
-        expect(payload[0].priceMap['/items/sinister_token']).toEqual({ price: 7, needsTax: false });
+        expect(payload[0].priceMap['/items/sinister_token']).toEqual({ price: 7, needsTax: true });
     });
 
     test('buildPriceMap prices unpriced shop-currency drops through the indirect chain (worker convergence)', () => {
