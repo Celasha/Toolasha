@@ -42,6 +42,7 @@ export const DUNGEON_ENTRY_KEYS = {
     '/items/sinister_chest': '/items/sinister_entry_key',
     '/items/enchanted_chest': '/items/enchanted_entry_key',
     '/items/pirate_chest': '/items/pirate_entry_key',
+    '/items/constellation_chest': '/items/constellation_entry_key',
 };
 
 // Maps dungeon chest HRIDs (regular + refinement) to their chest key HRIDs
@@ -50,8 +51,10 @@ export const DUNGEON_CHEST_KEYS = {
     '/items/sinister_chest': '/items/sinister_chest_key',
     '/items/enchanted_chest': '/items/enchanted_chest_key',
     '/items/pirate_chest': '/items/pirate_chest_key',
+    '/items/constellation_chest': '/items/constellation_chest_key',
     '/items/chimerical_refinement_chest': '/items/chimerical_chest_key',
     '/items/sinister_refinement_chest': '/items/sinister_chest_key',
     '/items/enchanted_refinement_chest': '/items/enchanted_chest_key',
     '/items/pirate_refinement_chest': '/items/pirate_chest_key',
+    '/items/constellation_refinement_chest': '/items/constellation_chest_key',
 };

@@ -8,16 +8,17 @@ import dataManager from '../core/data-manager.js';
 import { getItemPriceOutlierInfo } from './market-data.js';
 
 /**
- * The four dungeon currency tokens (Pirate Cove, Chimerical Dungeon, Sinister Dungeon,
- * Enchanted Dungeon) - none trade directly on the market, but each is spendable in its own
- * Token Shop for an item that does, so calculateDungeonTokenValue can derive a gold-per-token
- * rate for all four.
+ * The dungeon currency tokens (Pirate Cove, Chimerical Dungeon, Sinister Dungeon, Enchanted
+ * Dungeon, Constellation Temple) - none trade directly on the market, but each is spendable in its
+ * own Token Shop for an item that does, so calculateDungeonTokenValue can derive a gold-per-token
+ * rate for each.
  */
 export const DUNGEON_TOKEN_HRIDS = new Set([
     '/items/chimerical_token',
     '/items/sinister_token',
     '/items/enchanted_token',
     '/items/pirate_token',
+    '/items/constellation_token',
 ]);
 
 /**
@@ -89,6 +90,7 @@ export function calculateDungeonTokenValue(
             '/items/sinister_token': '/items/sinister_essence',
             '/items/enchanted_token': '/items/enchanted_essence',
             '/items/pirate_token': '/items/pirate_essence',
+            '/items/constellation_token': '/items/constellation_essence',
         };
 
         const essenceHrid = essenceMap[tokenHrid];

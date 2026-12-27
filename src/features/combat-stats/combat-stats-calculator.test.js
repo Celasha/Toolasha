@@ -590,6 +590,28 @@ describe('calculateKeyCosts - cheapest pricing mode (buy vs craft)', () => {
     });
 });
 
+describe('calculateKeyCosts - Constellation Temple', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        dataManager.getItemDetails.mockReturnValue({ name: 'Constellation Key' });
+    });
+
+    test('charges an entry key per chest and a chest key per chest and refinement chest', () => {
+        config.getSettingValue.mockReturnValue('cheapest');
+        computeBestCraftingPlan.mockReturnValue({ strategy: 'buy', unitCost: 100, children: [] });
+
+        const lootMap = {
+            a: { itemHrid: '/items/constellation_chest', count: 3 },
+            b: { itemHrid: '/items/constellation_refinement_chest', count: 3 },
+        };
+        const { breakdown, ask } = calculateKeyCosts(lootMap, 0);
+
+        const counts = Object.fromEntries(breakdown.map((row) => [row.itemHrid, row.count]));
+        expect(counts).toEqual({ '/items/constellation_entry_key': 3, '/items/constellation_chest_key': 6 });
+        expect(ask).toBe(900);
+    });
+});
+
 describe('calculatePlayerStats - daily market tax', () => {
     beforeEach(() => {
         vi.clearAllMocks();

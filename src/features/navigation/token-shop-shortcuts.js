@@ -51,6 +51,7 @@ const TOKEN_SHOPS = {
     '/items/sinister_token': DESTINATIONS.dungeon,
     '/items/enchanted_token': DESTINATIONS.dungeon,
     '/items/pirate_token': DESTINATIONS.dungeon,
+    '/items/constellation_token': DESTINATIONS.dungeon,
     '/items/labyrinth_token': DESTINATIONS.labyrinth,
     '/items/task_token': DESTINATIONS.task,
     '/items/guild_token': DESTINATIONS.guild,
