@@ -2,11 +2,11 @@
  * Toolasha UI Library 2
  * Dictionary, house, guild, leaderboard, notifications, alchemy history, risk of ruin,
  * enhancement, queue/character activity, and misc UI features
- * Version: 3.42.6
+ * Version: 3.42.7
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (config, dataManager, domObserver, i18n_js, webSocketHook, formatters_js, marketData_js, performanceMonitor, timerRegistry_js, storage, dom_js, marketplaceSession_js, expectedValueCalculator, marketAPI, warningIcon_js, domObserverHelpers_js, cleanupRegistry_js, reactInput_js, materialCalculator_js, enhancementCalculator_js, enhancementConfig_js, profitConstants_js, teaParser_js, marketValuesAPI, profitHelpers_js, actionCalculator_js, efficiency_js, alchemyProfitCalculator, actionTimeDisplay, loadoutState) {
+(function (config, dataManager, domObserver, i18n_js, formatters_js, webSocketHook, marketData_js, performanceMonitor, timerRegistry_js, storage, dom_js, marketplaceSession_js, expectedValueCalculator, marketAPI, warningIcon_js, domObserverHelpers_js, cleanupRegistry_js, reactInput_js, materialCalculator_js, enhancementCalculator_js, enhancementConfig_js, profitConstants_js, teaParser_js, marketValuesAPI, profitHelpers_js, actionCalculator_js, efficiency_js, alchemyProfitCalculator, actionTimeDisplay, loadoutState) {
     'use strict';
 
     /**
@@ -701,7 +701,7 @@
             }
 
             const decimalText = rawCombatLevel.toFixed(1).split('.')[1];
-            span.textContent = `.${decimalText}`;
+            span.textContent = formatters_js.localizeDecimal(`.${decimalText}`);
             span.title = i18n_js.t('combatLevelProgress.decimalTooltip', { nativeLevel: Math.floor(rawCombatLevel) });
         }
 
@@ -3802,7 +3802,7 @@
                     number(monster.damage),
                     monster.dps > 0 ? rate(monster.dps) : '–',
                     Number.isFinite(monster.killTime)
-                        ? i18n_js.t('combatLive.seconds', { value: monster.killTime.toFixed(1) })
+                        ? i18n_js.t('combatLive.seconds', { value: formatters_js.formatFixed(monster.killTime, 1) })
                         : '–',
                     String(monster.kills),
                 ],
@@ -5291,7 +5291,7 @@
             if (!name) return null;
             const { dps, hps } = this.stats.getBadge(name);
             // One decimal below a thousand, where the numbers are small enough to be worth it
-            const rate = (value) => (value < 1000 ? value.toFixed(1) : formatters_js.formatLargeNumber(value, 1));
+            const rate = (value) => (value < 1000 ? formatters_js.formatFixed(value, 1) : formatters_js.formatLargeNumber(value, 1));
             return {
                 text: `${rate(dps)} dps`,
                 healText: hps > 0.05 ? `${rate(hps)} hps` : '',
@@ -7261,6 +7261,53 @@
         return isNaN(parsed) ? defaultValue : parsed;
     }
 
+    const separatorCache = new Map();
+    let localeOverride;
+
+    /**
+     * @param {string} [locale] - Omit for the browser's default, which is what the game formats with
+     * @returns {{group: string, decimal: string}}
+     */
+    function getSeparators(locale = localeOverride) {
+        let separators = separatorCache.get(locale);
+        if (!separators) {
+            const parts = new Intl.NumberFormat(locale).formatToParts(12345.6);
+            separators = {
+                group: parts.find((part) => part.type === 'group')?.value ?? '',
+                decimal: parts.find((part) => part.type === 'decimal')?.value ?? '.',
+            };
+            separatorCache.set(locale, separators);
+        }
+        return separators;
+    }
+
+    /**
+     * Rewrite the numbers in game-displayed (or typed) text to plain form, "1.234,5K" → "1234.5K" in a
+     * German browser, so that they can be read with parseFloat. Surrounding text is left alone.
+     *
+     * A mark only counts as a thousands separator when a full group of digits follows it, so Toolasha's
+     * own period decimals ("7.29%") survive in a comma-decimal browser.
+     *
+     * @param {string} text - Text containing numbers
+     * @param {string} [locale] - Omit for the browser's default
+     * @returns {string}
+     */
+    function normalizeGameNumbers(text, locale) {
+        if (!text) return '';
+
+        const { group, decimal } = getSeparators(locale);
+        let result = String(text);
+
+        if (group) {
+            // Space and apostrophe separators each have look-alikes that mean the same thing
+            const mark = /\s/.test(group) ? '[\\u00a0\\u202f]' : group === '’' ? "[’']" : group.replace('.', '\\.');
+            // The optional pairs cover lakh grouping ("12,34,567")
+            result = result.replace(new RegExp(`(?<=\\d)${mark}(?=(?:\\d{2}${mark})*\\d{3}(?!\\d))`, 'g'), '');
+        }
+
+        return decimal === '.' ? result : result.replace(new RegExp(`(?<=\\d)${decimal}(?=\\d)`, 'g'), '.');
+    }
+
     /**
      * Loot Log Analytics
      * Pure aggregation logic for the Loot & XP Log pivot table (current session + stored history).
@@ -7868,7 +7915,7 @@
          */
         formatDuration(seconds) {
             if (seconds === 0 || !seconds) return '—';
-            if (seconds < 60) return i18n_js.t('lootLogStats.durationSubSecond', { seconds: seconds.toFixed(2) });
+            if (seconds < 60) return i18n_js.t('lootLogStats.durationSubSecond', { seconds: formatters_js.formatFixed(seconds, 2) });
 
             const h = Math.floor(seconds / 3600);
             const m = Math.floor((seconds % 3600) / 60);
@@ -11994,7 +12041,7 @@
                 const effectiveRate = includeBaseRate
                     ? transmuteSuccessRate * dropEntry.dropRate // Total probability
                     : dropEntry.dropRate; // Conditional probability
-                const percentageText = `${(effectiveRate * 100).toFixed((effectiveRate * 100) % 1 === 0 ? 1 : 2)}%`;
+                const percentageText = `${formatters_js.formatFixed(effectiveRate * 100, (effectiveRate * 100) % 1 === 0 ? 1 : 2)}%`;
 
                 // Create rate element
                 const rateElem = document.createElement('span');
@@ -12286,14 +12333,14 @@
 
                 const children = [...parent.children].filter((c) => c !== itemContainer && !c.contains(itemContainer));
                 for (let i = 0; i < children.length; i++) {
-                    const haveText = children[i].textContent.trim();
-                    const needText = children[i + 1]?.textContent.trim();
+                    const haveText = normalizeGameNumbers(children[i].textContent.trim());
+                    const needText = normalizeGameNumbers(children[i + 1]?.textContent.trim());
                     if (!needText) continue;
-                    const haveMatch = haveText.match(/^[\d,]+(?:\.\d+)?$/);
-                    const needMatch = needText.match(/^\/\s*([\d,]+(?:\.\d+)?)$/);
+                    const haveMatch = haveText.match(/^\d+(?:\.\d+)?$/);
+                    const needMatch = needText.match(/^\/\s*(\d+(?:\.\d+)?)$/);
                     if (haveMatch && needMatch) {
-                        const have = parseFloat(haveText.replace(/,/g, ''));
-                        const need = parseFloat(needMatch[1].replace(/,/g, ''));
+                        const have = parseFloat(haveText);
+                        const need = parseFloat(needMatch[1]);
                         if (!isNaN(have) && !isNaN(need) && need > 0) {
                             const missing = Math.ceil(need - have);
                             return missing > 0 ? missing : null;
@@ -14380,7 +14427,7 @@
                 const rateCell = document.createElement('td');
                 rateCell.textContent =
                     session.totalAttempts > 0
-                        ? `${((session.totalSuccesses / session.totalAttempts) * 100).toFixed(1)}%`
+                        ? `${formatters_js.formatFixed((session.totalSuccesses / session.totalAttempts) * 100, 1)}%`
                         : activeConfig.successRateZeroDisplay;
                 rateCell.style.padding = '6px 10px';
                 row.appendChild(rateCell);
@@ -18805,8 +18852,8 @@
                 // Format with appropriate precision (more decimals for small values)
                 const formatFactor = (val) => {
                     if (val === null) return null;
-                    if (val < 0.01) return val.toFixed(3);
-                    return val.toFixed(2);
+                    if (val < 0.01) return formatters_js.formatFixed(val, 3);
+                    return formatters_js.formatFixed(val, 2);
                 };
 
                 const attFactor = formatFactor(rawAttFactor);
@@ -18862,12 +18909,12 @@
                 const luckSign = overallLuck.luckPercent >= 0 ? '+' : '';
                 const luckTooltip = i18n_js.t('enhancementUi.luckTooltip', {
                     actualSuccesses: overallLuck.actualSuccesses,
-                    expectedSuccesses: overallLuck.expectedSuccesses.toFixed(2),
+                    expectedSuccesses: formatters_js.formatFixed(overallLuck.expectedSuccesses, 2),
                 });
                 html += `
             <div style="margin-top: 8px; display: flex; justify-content: space-between; font-size: 13px;">
                 <span>${i18n_js.t('enhancementUi.enhancingLuckLabel')}</span>
-                <strong style="color: ${luckColor};" title="${luckTooltip}">${luckSign}${overallLuck.luckPercent.toFixed(1)}%</strong>
+                <strong style="color: ${luckColor};" title="${luckTooltip}">${luckSign}${formatters_js.formatFixed(overallLuck.luckPercent, 1)}%</strong>
             </div>
             `;
             }
@@ -20481,7 +20528,7 @@
                 <td style="${tdL}" title="${r.name}${r.protectionItemName ? ` (${r.protectionItemName})` : ''}">${i + 1}. ${r.name}${r.protectionItemName ? ` <span style="color:#888; font-size:11px;">(${r.protectionItemName})</span>` : ''}</td>
                 <td style="${tdR} color:#00c896;">${formatters_js.formatWithSeparator(r.xph)}</td>
                 <td style="${tdR}${r.goldPerXP === null ? ' color:#444;' : ''}">
-                    ${r.goldPerXP !== null ? `${r.goldPerXP.toFixed(3)}${r.costPartial ? '*' : ''}${warningIcon_js.buildOutlierPriceWarningIcon(r.isOutlier)}` : '—'}
+                    ${r.goldPerXP !== null ? `${formatters_js.formatFixed(r.goldPerXP, 3)}${r.costPartial ? '*' : ''}${warningIcon_js.buildOutlierPriceWarningIcon(r.isOutlier)}` : '—'}
                 </td>
                 <td style="${tdR}${r.costPerHour === null ? ' color:#444;' : ''}">
                     ${r.costPerHour !== null ? `${formatters_js.formatKMB(Math.round(r.costPerHour))}${r.costPartial ? '*' : ''}${warningIcon_js.buildOutlierPriceWarningIcon(r.isOutlier)}` : '—'}
@@ -24253,7 +24300,7 @@ self.onmessage = function (e) {
                     const currentIndex = Array.from(theadTr.children).indexOf(th);
                     const cell = currentIndex >= 0 ? trEl.children[currentIndex] : undefined;
                     if (cell && cell._sortValue !== undefined) return cell._sortValue;
-                    const text = cell?.textContent?.replace(/[^\d.-]/g, '');
+                    const text = normalizeGameNumbers(cell?.textContent ?? '').replace(/[^\d.-]/g, '');
                     return text ? parseFloat(text) : 0;
                 },
             });
@@ -25262,9 +25309,9 @@ self.onmessage = function (e) {
          * @returns {number}
          */
         _parseWeeklyXP(raw) {
-            const m = raw.match(/^([\d,.]+)(K|M)?$/i);
+            const m = normalizeGameNumbers(raw).match(/^([\d.]+)(K|M)?$/i);
             if (!m) return 0;
-            const num = parseFloat(m[1].replace(/,/g, ''));
+            const num = parseFloat(m[1]);
             const mult = m[2]?.toUpperCase() === 'M' ? 1_000_000 : m[2]?.toUpperCase() === 'K' ? 1_000 : 1;
             return num * mult;
         }
@@ -25712,7 +25759,7 @@ self.onmessage = function (e) {
      * @returns {number} Batch count (>= 1)
      */
     function resolveBatches(giveValue, itemCount) {
-        const units = parseInt(String(giveValue ?? '').replace(/,/g, ''), 10);
+        const units = parseInt(normalizeGameNumbers(String(giveValue ?? '')), 10);
         if (!Number.isFinite(units) || !(itemCount > 0)) return 1;
         return Math.max(1, Math.floor(units / itemCount));
     }
@@ -29250,4 +29297,4 @@ self.onmessage = function (e) {
 
     console.log('[Toolasha] UI library 2 loaded');
 
-})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Core.webSocketHook, Toolasha.Utils.formatters, Toolasha.Utils.marketData, Toolasha.Core.performanceMonitor, Toolasha.Utils.timerRegistry, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Market.expectedValueCalculator, Toolasha.Core.marketAPI, Toolasha.Utils.warningIcon, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.reactInput, Toolasha.Utils.materialCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.profitConstants, Toolasha.Utils.teaParser, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Market.alchemyProfitCalculator, Toolasha.Actions.actionTimeDisplay, Toolasha.Core.loadoutState);
+})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.formatters, Toolasha.Core.webSocketHook, Toolasha.Utils.marketData, Toolasha.Core.performanceMonitor, Toolasha.Utils.timerRegistry, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Market.expectedValueCalculator, Toolasha.Core.marketAPI, Toolasha.Utils.warningIcon, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.reactInput, Toolasha.Utils.materialCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.profitConstants, Toolasha.Utils.teaParser, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Market.alchemyProfitCalculator, Toolasha.Actions.actionTimeDisplay, Toolasha.Core.loadoutState);

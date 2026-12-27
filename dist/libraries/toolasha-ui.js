@@ -1,7 +1,7 @@
 /**
  * Toolasha UI Library
  * UI enhancements, tasks, skills, and misc features
- * Version: 3.42.6
+ * Version: 3.42.7
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -3208,6 +3208,147 @@
     };
 
     /**
+     * Number Parser Utility
+     * Shared utilities for parsing numeric values from text, including item counts
+     */
+
+    /**
+     * Parse item count from text
+     * Handles various formats including:
+     * - Plain numbers: "100", "1000"
+     * - K/M/B/T suffixes: "1.5K", "2M", "3B", "1.2T"
+     * - International formats with separators: "1,000", "1 000", "1.000"
+     * - Mixed decimal formats: "1.234,56" (European) or "1,234.56" (US)
+     * - Prefixed formats: "x5", "Amount: 1000", "Amount: 1 000"
+     *
+     * @param {string} text - Text containing a number
+     * @param {number} defaultValue - Value to return if parsing fails (default: 1)
+     * @returns {number} Parsed numeric value
+     */
+    function parseItemCount(text, defaultValue = 1) {
+        if (!text) {
+            return defaultValue;
+        }
+
+        // Convert to string and normalize
+        text = String(text).toLowerCase().trim();
+
+        // Extract number from common patterns like "x5", "Amount: 1000"
+        const prefixMatch = text.match(/x([\d,\s.kmb]+)|amount:\s*([\d,\s.kmb]+)/i);
+        if (prefixMatch) {
+            text = prefixMatch[1] || prefixMatch[2];
+        }
+
+        // Determine whether periods and commas are thousands separators or decimal points.
+        // Rules:
+        // 1. If both exist: the one appearing first (or multiple times) is the thousands separator.
+        //    e.g. "1.234,56" → period is thousands, comma is decimal → 1234.56
+        //    e.g. "1,234.56" → comma is thousands, period is decimal → 1234.56
+        // 2. If only commas exist and comma is followed by exactly 3 digits at end: thousands separator.
+        //    e.g. "1,234" → 1234
+        // 3. If only periods exist and period is followed by exactly 3 digits at end: thousands separator.
+        //    e.g. "1.234" → 1234
+        // 4. Otherwise treat as decimal separator.
+        //    e.g. "1.5" → 1.5,  "1,5" → 1.5
+
+        const hasPeriod = text.includes('.');
+        const hasComma = text.includes(',');
+
+        if (hasPeriod && hasComma) {
+            // Both present — whichever comes last is the decimal separator
+            const lastPeriod = text.lastIndexOf('.');
+            const lastComma = text.lastIndexOf(',');
+            if (lastPeriod > lastComma) {
+                // Period is decimal: remove commas as thousands separators
+                text = text.replace(/,/g, '');
+            } else {
+                // Comma is decimal: remove periods as thousands separators, replace comma with period
+                text = text.replace(/\./g, '').replace(',', '.');
+            }
+        } else if (hasComma) {
+            // Only commas: thousands separator if followed by exactly 3 digits at end, else decimal
+            if (/,\d{3}$/.test(text)) {
+                text = text.replace(/,/g, '');
+            } else {
+                text = text.replace(',', '.');
+            }
+        } else if (hasPeriod) {
+            // Only periods: thousands separator if followed by exactly 3 digits at end, else decimal
+            if (/\.\d{3}$/.test(text)) {
+                text = text.replace(/\./g, '');
+            }
+            // else leave as-is (valid decimal like "1.5")
+        }
+
+        // Remove remaining whitespace separators
+        text = text.replace(/\s/g, '');
+
+        // Handle K/M/B/T suffixes (must end with the suffix letter)
+        if (/\d[kmbt]$/.test(text)) {
+            if (text.endsWith('k')) {
+                return parseFloat(text) * 1000;
+            } else if (text.endsWith('m')) {
+                return parseFloat(text) * 1000000;
+            } else if (text.endsWith('b')) {
+                return parseFloat(text) * 1000000000;
+            } else if (text.endsWith('t')) {
+                return parseFloat(text) * 1000000000000;
+            }
+        }
+
+        // Parse plain number
+        const parsed = parseFloat(text);
+        return isNaN(parsed) ? defaultValue : parsed;
+    }
+
+    const separatorCache = new Map();
+    let localeOverride;
+
+    /**
+     * @param {string} [locale] - Omit for the browser's default, which is what the game formats with
+     * @returns {{group: string, decimal: string}}
+     */
+    function getSeparators(locale = localeOverride) {
+        let separators = separatorCache.get(locale);
+        if (!separators) {
+            const parts = new Intl.NumberFormat(locale).formatToParts(12345.6);
+            separators = {
+                group: parts.find((part) => part.type === 'group')?.value ?? '',
+                decimal: parts.find((part) => part.type === 'decimal')?.value ?? '.',
+            };
+            separatorCache.set(locale, separators);
+        }
+        return separators;
+    }
+
+    /**
+     * Rewrite the numbers in game-displayed (or typed) text to plain form, "1.234,5K" → "1234.5K" in a
+     * German browser, so that they can be read with parseFloat. Surrounding text is left alone.
+     *
+     * A mark only counts as a thousands separator when a full group of digits follows it, so Toolasha's
+     * own period decimals ("7.29%") survive in a comma-decimal browser.
+     *
+     * @param {string} text - Text containing numbers
+     * @param {string} [locale] - Omit for the browser's default
+     * @returns {string}
+     */
+    function normalizeGameNumbers(text, locale) {
+        if (!text) return '';
+
+        const { group, decimal } = getSeparators(locale);
+        let result = String(text);
+
+        if (group) {
+            // Space and apostrophe separators each have look-alikes that mean the same thing
+            const mark = /\s/.test(group) ? '[\\u00a0\\u202f]' : group === '’' ? "[’']" : group.replace('.', '\\.');
+            // The optional pairs cover lakh grouping ("12,34,567")
+            result = result.replace(new RegExp(`(?<=\\d)${mark}(?=(?:\\d{2}${mark})*\\d{3}(?!\\d))`, 'g'), '');
+        }
+
+        return decimal === '.' ? result : result.replace(new RegExp(`(?<=\\d)${decimal}(?=\\d)`, 'g'), '.');
+    }
+
+    /**
      * Collection Filters
      * Adds count-range filter checkboxes, dungeon/skilling-outfit filters,
      * favorites (star buttons), and skilling-badge overlays to the Collections panel.
@@ -3373,7 +3514,7 @@
      */
     function unformatNumber(s) {
         if (!s) return 0;
-        const t = s.trim();
+        const t = normalizeGameNumbers(s).trim();
         if (t.endsWith('T')) return parseFloat(t) * 1_000_000_000_000;
         if (t.endsWith('B')) return parseFloat(t) * 1_000_000_000;
         if (t.endsWith('M')) return parseFloat(t) * 1_000_000;
@@ -3390,15 +3531,15 @@
         if (typeof n !== 'number') return 'NaN';
         if (n === 0) return '0';
         if (Math.abs(n) < 10_000) {
-            return n % 1 === 0 ? String(n) : n.toFixed(1);
+            return n % 1 === 0 ? String(n) : formatters_js.formatFixed(n, 1);
         }
         if (Math.abs(n) <= 1_000_000) {
             const k = n / 1000;
-            return k % 1 === 0 ? k + 'K' : k.toFixed(1) + 'K';
+            return k % 1 === 0 ? k + 'K' : formatters_js.formatFixed(k, 1) + 'K';
         }
         const m = n / 1_000_000;
-        if (m % 0.01 === 0) return m.toFixed(m % 1 === 0 ? 0 : m % 0.1 === 0 ? 1 : 2) + 'M';
-        return m.toFixed(2) + 'M';
+        if (m % 0.01 === 0) return formatters_js.formatFixed(m, m % 1 === 0 ? 0 : m % 0.1 === 0 ? 1 : 2) + 'M';
+        return formatters_js.formatFixed(m, 2) + 'M';
     }
 
     /**
@@ -10024,12 +10165,12 @@ ${starCSS}
                 if (href.includes('coin')) {
                     const countNode = container.querySelector(selectors_js.GAME.ITEM_COUNT);
                     if (countNode) {
-                        coinReward = this.parseItemCount(countNode.textContent);
+                        coinReward = parseItemCount(countNode.textContent, 0);
                     }
                 } else if (href.includes('task_token')) {
                     const countNode = container.querySelector(selectors_js.GAME.ITEM_COUNT);
                     if (countNode) {
-                        taskTokenReward = this.parseItemCount(countNode.textContent);
+                        taskTokenReward = parseItemCount(countNode.textContent, 0);
                     }
                 }
             }
@@ -10053,23 +10194,6 @@ ${starCSS}
             };
 
             return taskData;
-        }
-
-        /**
-         * Parse item count from text (handles K/M suffixes)
-         * @param {string} text - Count text (e.g., "1.5K")
-         * @returns {number} Parsed count
-         */
-        parseItemCount(text) {
-            text = text.trim();
-
-            if (text.includes('K')) {
-                return parseFloat(text.replace('K', '')) * 1000;
-            } else if (text.includes('M')) {
-                return parseFloat(text.replace('M', '')) * 1000000;
-            }
-
-            return parseFloat(text) || 0;
         }
 
         /**
@@ -10446,7 +10570,7 @@ ${starCSS}
                     const taskCount = d.countPerHour * completionHours;
                     const taskTotal = d.totalValue * completionHours;
                     lines.push(
-                        `<div style="margin-left: 10px;">${d.name}: ${taskCount.toFixed(1)} @ ${formatters_js.formatKMB(Math.round(d.unitValue))}${warningIcon_js.buildOutlierPriceWarningIcon(d.isOutlier)} = ${formatters_js.formatKMB(Math.round(taskTotal))}</div>`
+                        `<div style="margin-left: 10px;">${d.name}: ${formatters_js.formatFixed(taskCount, 1)} @ ${formatters_js.formatKMB(Math.round(d.unitValue))}${warningIcon_js.buildOutlierPriceWarningIcon(d.isOutlier)} = ${formatters_js.formatKMB(Math.round(taskTotal))}</div>`
                     );
                 }
             }
@@ -10460,7 +10584,7 @@ ${starCSS}
                     const taskCount = c.countPerHour * completionHours;
                     const taskTotal = c.totalCost * completionHours;
                     lines.push(
-                        `<div style="margin-left: 10px;">${c.name}: ${taskCount.toFixed(1)} @ ${formatters_js.formatKMB(Math.round(c.unitCost))}${warningIcon_js.buildOutlierPriceWarningIcon(c.isOutlier)} = -${formatters_js.formatKMB(Math.round(taskTotal))}</div>`
+                        `<div style="margin-left: 10px;">${c.name}: ${formatters_js.formatFixed(taskCount, 1)} @ ${formatters_js.formatKMB(Math.round(c.unitCost))}${warningIcon_js.buildOutlierPriceWarningIcon(c.isOutlier)} = -${formatters_js.formatKMB(Math.round(taskTotal))}</div>`
                     );
                 }
             }
@@ -10984,7 +11108,7 @@ ${starCSS}
                             lines.push(
                                 `<div>• ${i18n_js.t('taskProfitDisplay.baseOutputItemLine', {
                                 name: output.name,
-                                items: itemsForTask.toFixed(1),
+                                items: formatters_js.formatFixed(itemsForTask, 1),
                                 price: formatters_js.formatKMB(Math.round(output.priceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatters_js.formatKMB(Math.round(revenueForTask)),
@@ -11004,7 +11128,7 @@ ${starCSS}
                                 `<div>• ${i18n_js.t('taskProfitDisplay.gourmetOutputItemLine', {
                                 name: output.name,
                                 pct: formatters_js.formatPercentage(details.gourmetBonus || 0, 1),
-                                items: itemsForTask.toFixed(1),
+                                items: formatters_js.formatFixed(itemsForTask, 1),
                                 price: formatters_js.formatKMB(Math.round(output.priceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatters_js.formatKMB(Math.round(revenueForTask)),
@@ -11036,7 +11160,7 @@ ${starCSS}
                             lines.push(
                                 `<div style="margin-left: 10px;">• ${i18n_js.t('taskProfitDisplay.materialConsumedLine', {
                                 name: conversion.rawItem,
-                                amount: totalConsumed.toFixed(1),
+                                amount: formatters_js.formatFixed(totalConsumed, 1),
                                 price: formatters_js.formatKMB(Math.round(conversion.rawPriceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatters_js.formatKMB(Math.round(consumedRevenue)),
@@ -11045,7 +11169,7 @@ ${starCSS}
                             lines.push(
                                 `<div style="margin-left: 10px;">• ${i18n_js.t('taskProfitDisplay.materialProducedLine', {
                                 name: conversion.processedItem,
-                                amount: totalProduced.toFixed(1),
+                                amount: formatters_js.formatFixed(totalProduced, 1),
                                 price: formatters_js.formatKMB(Math.round(conversion.processedPriceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatters_js.formatKMB(Math.round(producedRevenue)),
@@ -11079,7 +11203,7 @@ ${starCSS}
                                 lines.push(
                                     `<div>• ${i18n_js.t('taskProfitDisplay.dropLine', {
                                     name: drop.itemName,
-                                    drops: dropsForTask.toFixed(2),
+                                    drops: formatters_js.formatFixed(dropsForTask, 2),
                                     price: formatters_js.formatKMB(Math.round(drop.priceEach)),
                                     missingNote: missingPriceNote,
                                     total: formatters_js.formatKMB(Math.round(revenueForTask)),
@@ -11103,7 +11227,7 @@ ${starCSS}
                                 lines.push(
                                     `<div>• ${i18n_js.t('taskProfitDisplay.dropLine', {
                                     name: drop.itemName,
-                                    drops: dropsForTask.toFixed(2),
+                                    drops: formatters_js.formatFixed(dropsForTask, 2),
                                     price: formatters_js.formatKMB(Math.round(drop.priceEach)),
                                     missingNote: missingPriceNote,
                                     total: formatters_js.formatKMB(Math.round(revenueForTask)),
@@ -11154,7 +11278,7 @@ ${starCSS}
                     lines.push(
                         `<div>• ${i18n_js.t('taskProfitDisplay.baseOutputItemLine', {
                         name: details.itemName,
-                        items: totalItems.toFixed(1),
+                        items: formatters_js.formatFixed(totalItems, 1),
                         price: formatters_js.formatKMB(details.priceEach),
                         missingNote: outputPriceNote,
                         total: formatters_js.formatKMB(Math.round(totalItems * details.priceEach)),
@@ -11167,7 +11291,7 @@ ${starCSS}
                             `<div>• ${i18n_js.t('taskProfitDisplay.gourmetOutputItemLinePlus', {
                             name: details.itemName,
                             pct: formatters_js.formatPercentage(details.gourmetBonus, 1),
-                            items: bonusItems.toFixed(1),
+                            items: formatters_js.formatFixed(bonusItems, 1),
                             price: formatters_js.formatKMB(details.priceEach),
                             missingNote: outputPriceNote,
                             total: formatters_js.formatKMB(Math.round(bonusItems * details.priceEach)),
@@ -11195,7 +11319,7 @@ ${starCSS}
                             lines.push(
                                 `<div>• ${i18n_js.t('taskProfitDisplay.dropLine', {
                                 name: drop.itemName,
-                                drops: dropsForTask.toFixed(2),
+                                drops: formatters_js.formatFixed(dropsForTask, 2),
                                 price: formatters_js.formatKMB(Math.round(drop.priceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatters_js.formatKMB(Math.round(revenueForTask)),
@@ -11219,7 +11343,7 @@ ${starCSS}
                             lines.push(
                                 `<div>• ${i18n_js.t('taskProfitDisplay.dropLine', {
                                 name: drop.itemName,
-                                drops: dropsForTask.toFixed(2),
+                                drops: formatters_js.formatFixed(dropsForTask, 2),
                                 price: formatters_js.formatKMB(Math.round(drop.priceEach)),
                                 missingNote: missingPriceNote,
                                 total: formatters_js.formatKMB(Math.round(revenueForTask)),
@@ -11245,7 +11369,7 @@ ${starCSS}
                         const totalCost = mat.totalCost * actionsNeeded;
                         const missingPriceNote = mat.missingPrice ? ' ⚠' : '';
                         lines.push(
-                            `<div>• ${mat.itemName}: ${totalAmount.toFixed(1)} @ ${formatters_js.formatKMB(Math.round(mat.askPrice))}${missingPriceNote} = ${formatters_js.formatKMB(Math.round(totalCost))}</div>`
+                            `<div>• ${mat.itemName}: ${formatters_js.formatFixed(totalAmount, 1)} @ ${formatters_js.formatKMB(Math.round(mat.askPrice))}${missingPriceNote} = ${formatters_js.formatKMB(Math.round(totalCost))}</div>`
                         );
                     }
 
@@ -11257,7 +11381,7 @@ ${starCSS}
                             lines.push(
                                 `<div>• ${i18n_js.t('taskProfitDisplay.teaDrinksLine', {
                                 name: tea.itemName,
-                                drinks: drinksNeeded.toFixed(1),
+                                drinks: formatters_js.formatFixed(drinksNeeded, 1),
                                 price: formatters_js.formatKMB(Math.round(tea.pricePerDrink)),
                                 missingNote: missingPriceNote,
                                 total: formatters_js.formatKMB(Math.round(totalCost)),
@@ -11364,7 +11488,7 @@ ${starCSS}
 
             // Speed
             lines.push(
-                `<div>${i18n_js.t('taskProfitDisplay.baseSpeedLine', { base: baseTime.toFixed(2), after: displayTimeAfterEquip.toFixed(2) })}</div>`
+                `<div>${i18n_js.t('taskProfitDisplay.baseSpeedLine', { base: formatters_js.formatFixed(baseTime, 2), after: formatters_js.formatFixed(displayTimeAfterEquip, 2) })}</div>`
             );
             if (speedBonus + personalSpeedBonus > 0) {
                 lines.push(
@@ -11398,10 +11522,10 @@ ${starCSS}
             // Task Speed
             if (isTaskAction && taskSpeedBonus > 0) {
                 lines.push(
-                    `<div style="margin-top: 4px; font-weight: 500; color: #ccc;">${i18n_js.t('taskProfitDisplay.taskSpeedMultiplicativeLine', { pct: taskSpeedBonus.toFixed(2) })}</div>`
+                    `<div style="margin-top: 4px; font-weight: 500; color: #ccc;">${i18n_js.t('taskProfitDisplay.taskSpeedMultiplicativeLine', { pct: formatters_js.formatFixed(taskSpeedBonus, 2) })}</div>`
                 );
                 lines.push(
-                    `<div>${displayTimeAfterEquip.toFixed(2)}s → ${finalActionTime.toFixed(2)}s | ${actionsPerHour.toFixed(0)}/hr</div>`
+                    `<div>${formatters_js.formatFixed(displayTimeAfterEquip, 2)}s → ${formatters_js.formatFixed(finalActionTime, 2)}s | ${actionsPerHour.toFixed(0)}/hr</div>`
                 );
                 const trinketSlot = equipment.get('/item_locations/trinket');
                 if (trinketSlot?.itemHrid) {
@@ -11409,14 +11533,12 @@ ${starCSS}
                     if (badgeDetails) {
                         const enhText = trinketSlot.enhancementLevel > 0 ? ` +${trinketSlot.enhancementLevel}` : '';
                         const baseTaskSpeed = badgeDetails.equipmentDetail?.noncombatStats?.taskSpeed || 0;
-                        const enhBonus = badgeDetails.equipmentDetail?.noncombatEnhancementBonuses?.taskSpeed || 0;
-                        const enhLevel = trinketSlot.enhancementLevel || 0;
+                        // Whatever the badge gives beyond its base comes from enhancement
+                        const enhBonus = taskSpeedBonus - baseTaskSpeed * 100;
                         const detailText =
-                            enhBonus > 0
-                                ? ` (${(baseTaskSpeed * 100).toFixed(2)}% + ${(enhBonus * enhLevel * 100).toFixed(2)}%)`
-                                : '';
+                            enhBonus > 0 ? ` (${formatters_js.formatFixed(baseTaskSpeed * 100, 2)}% + ${formatters_js.formatFixed(enhBonus, 2)}%)` : '';
                         lines.push(
-                            `<div style="margin-left: 10px;">- ${getItemName(trinketSlot.itemHrid, badgeDetails.name)}${enhText}: +${taskSpeedBonus.toFixed(2)}%${detailText}</div>`
+                            `<div style="margin-left: 10px;">- ${getItemName(trinketSlot.itemHrid, badgeDetails.name)}${enhText}: +${formatters_js.formatFixed(taskSpeedBonus, 2)}%${detailText}</div>`
                         );
                     }
                 }
@@ -11433,20 +11555,20 @@ ${starCSS}
                 `<div style="margin-top: 4px; font-weight: 500; color: #ccc;">${i18n_js.t(
                 'taskProfitDisplay.efficiencyOutputLine',
                 {
-                    pct: totalEfficiency.toFixed(2),
-                    mult: efficiencyMultiplier.toFixed(2),
+                    pct: formatters_js.formatFixed(totalEfficiency, 2),
+                    mult: formatters_js.formatFixed(efficiencyMultiplier, 2),
                     rate: Math.round(effectiveAPH),
                 }
             )}</div>`
             );
             if (eb.levelEfficiency > 0 || eb.actionLevelBreakdown?.length > 0) {
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.levelEfficiencyLine', { pct: eb.levelEfficiency.toFixed(2) })}</div>`
+                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.levelEfficiencyLine', { pct: formatters_js.formatFixed(eb.levelEfficiency, 2) })}</div>`
                 );
                 const rawLevelDelta = eb.skillLevel - eb.baseRequirement;
                 lines.push(
                     `<div style="margin-left: 20px;">- ${i18n_js.t('taskProfitDisplay.rawLevelDeltaLine', {
-                    pct: rawLevelDelta.toFixed(2),
+                    pct: formatters_js.formatFixed(rawLevelDelta, 2),
                     skillLevel: eb.skillLevel,
                     baseRequirement: eb.baseRequirement,
                 })}</div>`
@@ -11456,12 +11578,12 @@ ${starCSS}
                         lines.push(
                             `<div style="margin-left: 20px;">- ${i18n_js.t('taskProfitDisplay.levelImpactLine', {
                             name: tea.name,
-                            pct: (-tea.baseActionLevel).toFixed(2),
+                            pct: formatters_js.formatFixed(-tea.baseActionLevel, 2),
                         })}</div>`
                         );
                         if (tea.dcContribution > 0) {
                             lines.push(
-                                `<div style="margin-left: 30px;">- ${i18n_js.t('taskProfitDisplay.drinkConcentrationLine', { pct: (-tea.dcContribution).toFixed(2) })}</div>`
+                                `<div style="margin-left: 30px;">- ${i18n_js.t('taskProfitDisplay.drinkConcentrationLine', { pct: formatters_js.formatFixed(-tea.dcContribution, 2) })}</div>`
                             );
                         }
                     }
@@ -11481,25 +11603,27 @@ ${starCSS}
                     roomLabel = i18n_js.t('taskProfitDisplay.roomLevelLabel', { roomName, level: room?.level || 0 });
                 }
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.houseEfficiencyLine', { pct: eb.houseEfficiency.toFixed(2), roomLabel })}</div>`
+                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.houseEfficiencyLine', { pct: formatters_js.formatFixed(eb.houseEfficiency, 2), roomLabel })}</div>`
                 );
             }
             if (eb.equipmentEfficiency > 0) {
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.equipmentEfficiencyLine', { pct: eb.equipmentEfficiency.toFixed(2) })}</div>`
+                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.equipmentEfficiencyLine', { pct: formatters_js.formatFixed(eb.equipmentEfficiency, 2) })}</div>`
                 );
             }
             if (eb.achievementEfficiency > 0) {
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.achievementEfficiencyLine', { pct: eb.achievementEfficiency.toFixed(2) })}</div>`
+                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.achievementEfficiencyLine', { pct: formatters_js.formatFixed(eb.achievementEfficiency, 2) })}</div>`
                 );
             }
             if (eb.teaBreakdown?.length > 0) {
                 for (const tea of eb.teaBreakdown) {
-                    lines.push(`<div style="margin-left: 10px;">- ${tea.name}: +${tea.baseEfficiency.toFixed(2)}%</div>`);
+                    lines.push(
+                        `<div style="margin-left: 10px;">- ${tea.name}: +${formatters_js.formatFixed(tea.baseEfficiency, 2)}%</div>`
+                    );
                     if (tea.dcContribution > 0) {
                         lines.push(
-                            `<div style="margin-left: 20px;">- ${i18n_js.t('taskProfitDisplay.drinkConcentrationLine', { pct: `+${tea.dcContribution.toFixed(2)}` })}</div>`
+                            `<div style="margin-left: 20px;">- ${i18n_js.t('taskProfitDisplay.drinkConcentrationLine', { pct: `+${formatters_js.formatFixed(tea.dcContribution, 2)}` })}</div>`
                         );
                     }
                 }
@@ -11508,14 +11632,14 @@ ${starCSS}
                 const communityBuffLevel = dataManager.getCommunityBuffLevel('/community_buff_types/production_efficiency');
                 lines.push(
                     `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.communityEfficiencyLine', {
-                    pct: eb.communityEfficiency.toFixed(2),
+                    pct: formatters_js.formatFixed(eb.communityEfficiency, 2),
                     tier: communityBuffLevel,
                 })}</div>`
                 );
             }
             if (eb.personalEfficiency > 0) {
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.sealEfficiencyLine', { pct: eb.personalEfficiency.toFixed(2) })}</div>`
+                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.sealEfficiencyLine', { pct: formatters_js.formatFixed(eb.personalEfficiency, 2) })}</div>`
                 );
             }
 
@@ -14545,9 +14669,9 @@ ${starCSS}
          * @private
          */
         _isRerollAtCap(btnText) {
-            const match = btnText.match(/([\d,]+)(K?)/);
+            const match = normalizeGameNumbers(btnText).match(/([\d.]+)(K?)/);
             if (!match) return false;
-            const raw = parseInt(match[1].replace(/,/g, ''), 10);
+            const raw = parseFloat(match[1]);
             const cost = match[2] === 'K' ? raw * 1000 : raw;
             if (cost >= 1000) return cost >= this.coinThreshold;
             return cost >= this.cowbellThreshold;
@@ -15359,100 +15483,6 @@ ${starCSS}
     }
 
     const taskSorter = new TaskSorter();
-
-    /**
-     * Number Parser Utility
-     * Shared utilities for parsing numeric values from text, including item counts
-     */
-
-    /**
-     * Parse item count from text
-     * Handles various formats including:
-     * - Plain numbers: "100", "1000"
-     * - K/M/B/T suffixes: "1.5K", "2M", "3B", "1.2T"
-     * - International formats with separators: "1,000", "1 000", "1.000"
-     * - Mixed decimal formats: "1.234,56" (European) or "1,234.56" (US)
-     * - Prefixed formats: "x5", "Amount: 1000", "Amount: 1 000"
-     *
-     * @param {string} text - Text containing a number
-     * @param {number} defaultValue - Value to return if parsing fails (default: 1)
-     * @returns {number} Parsed numeric value
-     */
-    function parseItemCount(text, defaultValue = 1) {
-        if (!text) {
-            return defaultValue;
-        }
-
-        // Convert to string and normalize
-        text = String(text).toLowerCase().trim();
-
-        // Extract number from common patterns like "x5", "Amount: 1000"
-        const prefixMatch = text.match(/x([\d,\s.kmb]+)|amount:\s*([\d,\s.kmb]+)/i);
-        if (prefixMatch) {
-            text = prefixMatch[1] || prefixMatch[2];
-        }
-
-        // Determine whether periods and commas are thousands separators or decimal points.
-        // Rules:
-        // 1. If both exist: the one appearing first (or multiple times) is the thousands separator.
-        //    e.g. "1.234,56" → period is thousands, comma is decimal → 1234.56
-        //    e.g. "1,234.56" → comma is thousands, period is decimal → 1234.56
-        // 2. If only commas exist and comma is followed by exactly 3 digits at end: thousands separator.
-        //    e.g. "1,234" → 1234
-        // 3. If only periods exist and period is followed by exactly 3 digits at end: thousands separator.
-        //    e.g. "1.234" → 1234
-        // 4. Otherwise treat as decimal separator.
-        //    e.g. "1.5" → 1.5,  "1,5" → 1.5
-
-        const hasPeriod = text.includes('.');
-        const hasComma = text.includes(',');
-
-        if (hasPeriod && hasComma) {
-            // Both present — whichever comes last is the decimal separator
-            const lastPeriod = text.lastIndexOf('.');
-            const lastComma = text.lastIndexOf(',');
-            if (lastPeriod > lastComma) {
-                // Period is decimal: remove commas as thousands separators
-                text = text.replace(/,/g, '');
-            } else {
-                // Comma is decimal: remove periods as thousands separators, replace comma with period
-                text = text.replace(/\./g, '').replace(',', '.');
-            }
-        } else if (hasComma) {
-            // Only commas: thousands separator if followed by exactly 3 digits at end, else decimal
-            if (/,\d{3}$/.test(text)) {
-                text = text.replace(/,/g, '');
-            } else {
-                text = text.replace(',', '.');
-            }
-        } else if (hasPeriod) {
-            // Only periods: thousands separator if followed by exactly 3 digits at end, else decimal
-            if (/\.\d{3}$/.test(text)) {
-                text = text.replace(/\./g, '');
-            }
-            // else leave as-is (valid decimal like "1.5")
-        }
-
-        // Remove remaining whitespace separators
-        text = text.replace(/\s/g, '');
-
-        // Handle K/M/B/T suffixes (must end with the suffix letter)
-        if (/\d[kmbt]$/.test(text)) {
-            if (text.endsWith('k')) {
-                return parseFloat(text) * 1000;
-            } else if (text.endsWith('m')) {
-                return parseFloat(text) * 1000000;
-            } else if (text.endsWith('b')) {
-                return parseFloat(text) * 1000000000;
-            } else if (text.endsWith('t')) {
-                return parseFloat(text) * 1000000000000;
-            }
-        }
-
-        // Parse plain number
-        const parsed = parseFloat(text);
-        return isNaN(parsed) ? defaultValue : parsed;
-    }
 
     /**
      * Task Inventory Highlighter
@@ -19760,12 +19790,12 @@ ${starCSS}
 
                 if (title === 'Feature Init') {
                     row.appendChild(this._cell(entry.name, 'left'));
-                    row.appendChild(this._cell(entry.totalMs.toFixed(1), 'right'));
+                    row.appendChild(this._cell(formatters_js.formatFixed(entry.totalMs, 1), 'right'));
                 } else {
-                    const callsPerSec = (entry.calls / ((getPerformanceMonitor()?.windowMs || 5000) / 1000)).toFixed(1);
+                    const callsPerSec = formatters_js.formatFixed(entry.calls / ((getPerformanceMonitor()?.windowMs || 5000) / 1000), 1);
                     row.appendChild(this._cell(entry.name, 'left'));
                     row.appendChild(this._cell(callsPerSec, 'right'));
-                    row.appendChild(this._cell(entry.totalMs.toFixed(1), 'right'));
+                    row.appendChild(this._cell(formatters_js.formatFixed(entry.totalMs, 1), 'right'));
                     row.appendChild(this._cpuCell(entry.cpuPercent));
                 }
 
@@ -19794,7 +19824,7 @@ ${starCSS}
 
         _cpuCell(percent) {
             const td = document.createElement('td');
-            td.textContent = percent.toFixed(2) + '%';
+            td.textContent = formatters_js.formatFixed(percent, 2) + '%';
             Object.assign(td.style, {
                 padding: '2px 5px',
                 textAlign: 'right',
@@ -21217,7 +21247,7 @@ ${starCSS}
         buildEnhanceSimSummaryHTML() {
             try {
                 const params = enhancementConfig_js.getEnhancingParams();
-                const fmt = (v) => (typeof v === 'number' ? v.toFixed(2).replace(/\.?0+$/, '') : v);
+                const fmt = (v) => (typeof v === 'number' ? formatters_js.localizeDecimal(v.toFixed(2).replace(/\.?0+$/, '')) : v);
                 return `
                 <span style="color:#6b9fff; font-weight:bold;">${i18n_js.t('settings.enhanceSimStatsHeader')}</span><br>
                 ${i18n_js.t('settings.enhanceSimEffectiveLevel')} <span style="color:#e0e0e0;">${fmt(params.enhancingLevel)}</span> &nbsp;|&nbsp;

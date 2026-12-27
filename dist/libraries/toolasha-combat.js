@@ -1,7 +1,7 @@
 /**
  * Toolasha Combat Library
  * Combat, abilities, and combat stats features
- * Version: 3.42.6
+ * Version: 3.42.7
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -2634,6 +2634,68 @@
     }
 
     /**
+     * Number Parser Utility
+     * Shared utilities for parsing numeric values from text, including item counts
+     */
+
+
+    const separatorCache = new Map();
+    let localeOverride;
+
+    /**
+     * The locale numbers are shown and read in: the browser's default, as in the game. This is not the
+     * language of Toolasha's words, which follows the game's language setting.
+     * @returns {string|undefined}
+     */
+    function getNumberLocale() {
+        return localeOverride;
+    }
+
+    /**
+     * @param {string} [locale] - Omit for the browser's default, which is what the game formats with
+     * @returns {{group: string, decimal: string}}
+     */
+    function getSeparators(locale = localeOverride) {
+        let separators = separatorCache.get(locale);
+        if (!separators) {
+            const parts = new Intl.NumberFormat(locale).formatToParts(12345.6);
+            separators = {
+                group: parts.find((part) => part.type === 'group')?.value ?? '',
+                decimal: parts.find((part) => part.type === 'decimal')?.value ?? '.',
+            };
+            separatorCache.set(locale, separators);
+        }
+        return separators;
+    }
+
+    /**
+     * Rewrite the numbers in game-displayed (or typed) text to plain form, "1.234,5K" → "1234.5K" in a
+     * German browser, so that they can be read with parseFloat. Surrounding text is left alone.
+     *
+     * A mark only counts as a thousands separator when a full group of digits follows it, so Toolasha's
+     * own period decimals ("7.29%") survive in a comma-decimal browser.
+     *
+     * @param {string} text - Text containing numbers
+     * @param {string} [locale] - Omit for the browser's default
+     * @returns {string}
+     */
+    function normalizeGameNumbers(text, locale) {
+        if (!text) return '';
+
+        const { group, decimal } = getSeparators(locale);
+        let result = String(text);
+
+        if (group) {
+            // Space and apostrophe separators each have look-alikes that mean the same thing
+            const mark = /\s/.test(group) ? '[\\u00a0\\u202f]' : group === '’' ? "[’']" : group.replace('.', '\\.');
+            // The optional pairs cover lakh grouping ("12,34,567")
+            result = result.replace(new RegExp(`(?<=\\d)${mark}(?=(?:\\d{2}${mark})*\\d{3}(?!\\d))`, 'g'), '');
+        }
+
+        return decimal === '.' ? result : result.replace(new RegExp(`(?<=\\d)${decimal}(?=\\d)`, 'g'), '.');
+    }
+
+    /**
      * Dungeon Tracker Core
      * Tracks dungeon progress in real-time using WebSocket messages
      */
@@ -3464,10 +3526,11 @@
             const regex = /\[([^[\]-]+?)\s*-\s*([\d,]+)\]/g;
             let match;
 
-            while ((match = regex.exec(messageText)) !== null) {
+            const text = normalizeGameNumbers(messageText);
+
+            while ((match = regex.exec(text)) !== null) {
                 const playerName = match[1].trim();
-                // Remove commas before parsing
-                const keyCount = parseInt(match[2].replace(/,/g, ''), 10);
+                const keyCount = parseInt(match[2], 10);
                 keyCountsMap[playerName] = keyCount;
             }
 
@@ -9640,7 +9703,7 @@
                         battleDurationSec = days * 86400 + hours * 3600 + minutes * 60 + seconds;
 
                         // Calculate encounters per hour
-                        const encountersPerHour = ((battles / battleDurationSec) * 3600).toFixed(1);
+                        const encountersPerHour = formatters_js.formatFixed((battles / battleDurationSec) * 3600, 1);
 
                         elem.insertAdjacentHTML(
                             'beforeend',
@@ -12833,7 +12896,7 @@
                 host.appendChild(node);
             }
 
-            const chancePct = (estimate.clearChance * 100).toFixed(1);
+            const chancePct = formatters_js.formatFixed(estimate.clearChance * 100, 1);
             if (estimate.isEnhancing) {
                 node.textContent = i18n_js.t('labyrinthClearRate.liveClearEnhancing', {
                     pct: chancePct,
@@ -12851,8 +12914,8 @@
             const tooltipLines = [
                 i18n_js.t('labyrinthClearRate.liveClearChanceLine', { pct: chancePct }),
                 i18n_js.t('labyrinthClearRate.successDoubleLine', {
-                    success: (estimate.successChance * 100).toFixed(1),
-                    double: (estimate.doubleChance * 100).toFixed(1),
+                    success: formatters_js.formatFixed(estimate.successChance * 100, 1),
+                    double: formatters_js.formatFixed(estimate.doubleChance * 100, 1),
                 }),
                 i18n_js.t('labyrinthClearRate.liveActionsLine', {
                     current: estimate.actionCounter,
@@ -13215,7 +13278,7 @@
 
         formatTooltip(result, roomLevel) {
             if (result?.error) return result.error;
-            const pct = (v) => (v * 100).toFixed(1);
+            const pct = (v) => formatters_js.formatFixed(v * 100, 1);
 
             if (result.type === 'skilling') {
                 return [
@@ -13225,7 +13288,7 @@
                     }),
                     i18n_js.t('labyrinthClearRate.tooltipActionsLine', {
                         attempts: result.attempts,
-                        seconds: result.actionSeconds.toFixed(2),
+                        seconds: formatters_js.formatFixed(result.actionSeconds, 2),
                     }),
                     i18n_js.t('labyrinthClearRate.tooltipWorkPowerProgress', {
                         workPower: Math.floor(result.workPower),
@@ -13252,7 +13315,7 @@
                     }),
                     i18n_js.t('labyrinthClearRate.tooltipActionsLine', {
                         attempts: result.attempts,
-                        seconds: result.actionSeconds.toFixed(2),
+                        seconds: formatters_js.formatFixed(result.actionSeconds, 2),
                     }),
                     i18n_js.t('labyrinthClearRate.tooltipEnhancingTarget', {
                         targetLevel: result.targetLevel,
@@ -19568,7 +19631,7 @@
         onProgress?.({
             current,
             total,
-            description: i18n_js.t('combatSimUi.statusBaselineWinRate', { winRate: (baselineWinRate * 100).toFixed(1) }),
+            description: i18n_js.t('combatSimUi.statusBaselineWinRate', { winRate: formatters_js.formatFixed(baselineWinRate * 100, 1) }),
         });
 
         const results = [];
@@ -19951,7 +20014,7 @@
         onProgress?.({
             current,
             total,
-            description: i18n_js.t('combatSimUi.statusBaselineClearRate', { clearRate: (baselineClearRate * 100).toFixed(1) }),
+            description: i18n_js.t('combatSimUi.statusBaselineClearRate', { clearRate: formatters_js.formatFixed(baselineClearRate * 100, 1) }),
         });
 
         const results = [];
@@ -22502,7 +22565,7 @@
      * @returns {string}
      */
     function formatElapsed$1(seconds) {
-        if (seconds < 60) return i18n_js.t('combatSimUi.durationSeconds', { seconds: seconds.toFixed(1) });
+        if (seconds < 60) return i18n_js.t('combatSimUi.durationSeconds', { seconds: formatters_js.formatFixed(seconds, 1) });
         const m = Math.floor(seconds / 60);
         const s = (seconds % 60).toFixed(0);
         return i18n_js.t('combatSimUi.durationMinutesSeconds', { minutes: m, seconds: s });
@@ -23384,7 +23447,7 @@
                                 display = `T${val}`;
                                 style += ' color:#888; text-align:center;';
                             } else if (col.key === 'deaths') {
-                                display = val.toFixed(2);
+                                display = formatters_js.formatFixed(val, 2);
                                 style += ' text-align:right; font-variant-numeric:tabular-nums;';
 
                                 const bestVal = minVals[col.key];
@@ -23778,7 +23841,7 @@
                             } else if (col.key === 'tier') {
                                 display = String(row.zone.difficultyTier);
                             } else if (col.key === 'itemsPerHour') {
-                                display = row.itemsPerHour.toFixed(3);
+                                display = formatters_js.formatFixed(row.itemsPerHour, 3);
                                 highlight = row.itemsPerHour === bestItemsPerHour;
                             } else if (col.key === 'profitPerHour') {
                                 display = formatters_js.formatKMB(row.profitPerHour);
@@ -24344,7 +24407,7 @@
                 const oomPercent = combatSimAdapter_js.computeOomPercent(simResult, activeTab);
                 html += `<div style="${rowStyle}">`;
                 html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.runOutRatioLabel')}</span>`;
-                html += `<span style="color:#ff6b6b; font-weight:600;">${oomPercent.toFixed(2)}%</span>`;
+                html += `<span style="color:#ff6b6b; font-weight:600;">${formatters_js.formatFixed(oomPercent, 2)}%</span>`;
                 html += '</div>';
             }
 
@@ -24426,7 +24489,7 @@
                     const avgTimeSec = avgTimeNs / 1e9;
                     let avgTimeStr;
                     if (config.getSettingValue('combatSim_decimalMinutes', false)) {
-                        avgTimeStr = i18n_js.t('combatSimUi.durationDecimalMinutes', { value: (avgTimeSec / 60).toFixed(2) });
+                        avgTimeStr = i18n_js.t('combatSimUi.durationDecimalMinutes', { value: formatters_js.formatFixed(avgTimeSec / 60, 2) });
                     } else {
                         const avgMin = Math.floor(avgTimeSec / 60);
                         const avgSec = Math.round(avgTimeSec % 60);
@@ -24552,11 +24615,11 @@
                         const itemDetails = dataManager.getItemDetails(drop.itemHrid);
                         const name = getItemName(drop.itemHrid, itemDetails?.name || drop.itemHrid.split('/').pop());
 
-                        const perHrStr = perHr >= 1 ? formatters_js.formatWithSeparator(Math.round(perHr)) : perHr.toFixed(2);
+                        const perHrStr = perHr >= 1 ? formatters_js.formatWithSeparator(Math.round(perHr)) : formatters_js.formatFixed(perHr, 2);
                         const perDay = perHr * 24;
-                        const perDayStr = perDay >= 1 ? formatters_js.formatWithSeparator(Math.round(perDay)) : perDay.toFixed(2);
+                        const perDayStr = perDay >= 1 ? formatters_js.formatWithSeparator(Math.round(perDay)) : formatters_js.formatFixed(perDay, 2);
                         const totalStr =
-                            drop.total >= 1 ? formatters_js.formatWithSeparator(Math.round(drop.total)) : drop.total.toFixed(2);
+                            drop.total >= 1 ? formatters_js.formatWithSeparator(Math.round(drop.total)) : formatters_js.formatFixed(drop.total, 2);
 
                         const goldPerHr = perHr * drop.unitValue;
                         dropGoldPerHr += goldPerHr;
@@ -24714,9 +24777,10 @@
 
                 for (const key of dungeonKeyCosts) {
                     const perHr = key.count / hours;
-                    const perHrStr = perHr >= 1 ? formatters_js.formatWithSeparator(Math.round(perHr)) : perHr.toFixed(2);
+                    const perHrStr = perHr >= 1 ? formatters_js.formatWithSeparator(Math.round(perHr)) : formatters_js.formatFixed(perHr, 2);
                     const perDayStr = formatters_js.formatWithSeparator(Math.round(perHr * 24));
-                    const totalStr = key.count >= 1 ? formatters_js.formatWithSeparator(Math.round(key.count)) : key.count.toFixed(2);
+                    const totalStr =
+                        key.count >= 1 ? formatters_js.formatWithSeparator(Math.round(key.count)) : formatters_js.formatFixed(key.count, 2);
 
                     const costPerHr = perHr * key.unitCost;
                     const costHrStr =
@@ -24809,7 +24873,7 @@
                 for (let wi = 0; wi < wipeEvents.length; wi++) {
                     const event = wipeEvents[wi];
                     const wave = event.wave ?? '?';
-                    const timeSec = ((event.simulationTime || 0) / 1e9).toFixed(2);
+                    const timeSec = formatters_js.formatFixed((event.simulationTime || 0) / 1e9, 2);
                     const eventId = `mwi-wipe-${wi}`;
                     html += `<div style="margin-bottom:6px; border:1px solid #333; border-radius:4px; overflow:hidden;">`;
                     html += `<div id="${eventId}-header" data-wipe-toggle="${wi}" style="
@@ -24836,7 +24900,7 @@
 
                     const baseTime = groups.length > 0 ? groups[0].time : 0;
                     for (const group of groups) {
-                        const rel = ((group.time - baseTime) / 1e9).toFixed(2);
+                        const rel = formatters_js.formatFixed((group.time - baseTime) / 1e9, 2);
                         html += `<div style="margin-top:6px; color:#666; border-top:1px solid #222; padding-top:4px;">[+${rel}s] Wave ${group.wave ?? '?'}</div>`;
                         const damagedPlayers = new Set(group.logs.map((l) => l.target));
                         for (const log of group.logs) {
@@ -25229,7 +25293,7 @@
             if (hasDungeon) {
                 html +=
                     '<td style="text-align:right; padding:2px 4px; color:#e0e0e0;">' +
-                    (baseM?.successRate != null ? (baseM.successRate * 100).toFixed(1) + '%' : '—') +
+                    (baseM?.successRate != null ? formatters_js.formatFixed(baseM.successRate * 100, 1) + '%' : '—') +
                     '</td>';
             }
             html += '<td></td>';
@@ -25287,7 +25351,7 @@
                             : '';
                     html +=
                         '<td style="text-align:right; padding:2px 4px; color:#e0e0e0;">' +
-                        (m?.successRate != null ? (m.successRate * 100).toFixed(1) + '%' : '—') +
+                        (m?.successRate != null ? formatters_js.formatFixed(m.successRate * 100, 1) + '%' : '—') +
                         successDelta +
                         '</td>';
                 }
@@ -25359,8 +25423,8 @@
          */
         _formatDeaths(value) {
             if (value === 0) return '0';
-            if (value < 0.1) return value.toFixed(2);
-            if (value < 1) return value.toFixed(1);
+            if (value < 0.1) return formatters_js.formatFixed(value, 2);
+            if (value < 1) return formatters_js.formatFixed(value, 1);
             return formatters_js.formatWithSeparator(Math.round(value));
         }
 
@@ -25372,8 +25436,8 @@
          */
         _formatRate(value) {
             if (value === 0) return '0';
-            if (value < 0.1) return value.toFixed(2);
-            return (Math.round(value * 10) / 10).toString();
+            if (value < 0.1) return formatters_js.formatFixed(value, 2);
+            return formatters_js.localizeDecimal(Math.round(value * 10) / 10);
         }
 
         /**
@@ -25564,7 +25628,7 @@
             if (oomPercent == null) return { text: '—', color: NEUTRAL };
             if (oomPercent === 0) return { text: i18n_js.t('combatSimUi.noLabel'), color: NEUTRAL };
             if (oomPercent < 0.1) return { text: i18n_js.t('combatSimUi.lessThanTenthPercent'), color: NEUTRAL };
-            return { text: oomPercent.toFixed(1) + '%', color: WARNING };
+            return { text: formatters_js.formatFixed(oomPercent, 1) + '%', color: WARNING };
         }
 
         /**
@@ -25801,7 +25865,7 @@
                 };
                 const fmtDeltaSmall = (val) => {
                     if (Math.abs(val) < 0.01) return '—';
-                    return (val >= 0 ? '+' : '') + val.toFixed(1);
+                    return (val >= 0 ? '+' : '') + formatters_js.formatFixed(val, 1);
                 };
                 const deltaColor = (val) => (val > 0.5 ? '#4caf50' : val < -0.5 ? '#f44336' : '#888');
                 // For deaths, lower is better (inverted color)
@@ -25822,26 +25886,26 @@
                                 : `<div>
                             <div style="color:#888;">${i18n_js.t('combatSimUi.colDps')}</div>
                             <div style="color:#e0e0e0;">${formatters_js.formatWithSeparator(r.metrics.dps, 3)}</div>
-                            <div style="color:${deltaColor(dpsValueDelta)};">${fmtDpsDelta(dpsValueDelta)} (${r.deltas.dps >= 0 ? '+' : ''}${r.deltas.dps.toFixed(2)}%)</div>
+                            <div style="color:${deltaColor(dpsValueDelta)};">${fmtDpsDelta(dpsValueDelta)} (${r.deltas.dps >= 0 ? '+' : ''}${formatters_js.formatFixed(r.deltas.dps, 2)}%)</div>
                         </div>`
                         }
                         <div>
                             <div style="color:#888;">${i18n_js.t('combatSimUi.colExpPerHr')}</div>
                             <div style="color:#e0e0e0;">${formatters_js.formatKMB(r.metrics.xpPerHour)}</div>
-                            <div style="color:${deltaColor(xpValueDelta)};">${fmtDelta(xpValueDelta)} (${r.deltas.xp >= 0 ? '+' : ''}${r.deltas.xp.toFixed(2)}%)</div>
+                            <div style="color:${deltaColor(xpValueDelta)};">${fmtDelta(xpValueDelta)} (${r.deltas.xp >= 0 ? '+' : ''}${formatters_js.formatFixed(r.deltas.xp, 2)}%)</div>
                         </div>
                         <div>
                             <div style="color:#888;">${i18n_js.t('combatSimUi.colProfitPerHr')}</div>
                             <div style="color:#e0e0e0;">${formatters_js.formatKMB(r.metrics.profitPerHour)}</div>
-                            <div style="color:${deltaColor(profitValueDelta)};">${fmtDelta(profitValueDelta)} (${r.deltas.profit >= 0 ? '+' : ''}${r.deltas.profit.toFixed(2)}%)</div>
+                            <div style="color:${deltaColor(profitValueDelta)};">${fmtDelta(profitValueDelta)} (${r.deltas.profit >= 0 ? '+' : ''}${formatters_js.formatFixed(r.deltas.profit, 2)}%)</div>
                         </div>
                         ${
                             naCombatMetrics
                                 ? naBlock(i18n_js.t('combatSimUi.colEph'))
                                 : `<div>
                             <div style="color:#888;">${i18n_js.t('combatSimUi.colEph')}</div>
-                            <div style="color:#e0e0e0;">${r.metrics.encountersPerHour.toFixed(1)}</div>
-                            <div style="color:${deltaColor(ephDelta)};">${fmtDeltaSmall(ephDelta)} (${r.deltas.encounters >= 0 ? '+' : ''}${r.deltas.encounters.toFixed(2)}%)</div>
+                            <div style="color:#e0e0e0;">${formatters_js.formatFixed(r.metrics.encountersPerHour, 1)}</div>
+                            <div style="color:${deltaColor(ephDelta)};">${fmtDeltaSmall(ephDelta)} (${r.deltas.encounters >= 0 ? '+' : ''}${formatters_js.formatFixed(r.deltas.encounters, 2)}%)</div>
                         </div>`
                         }
                         ${
@@ -25849,8 +25913,8 @@
                                 ? naBlock(i18n_js.t('combatSimUi.colDph'))
                                 : `<div>
                             <div style="color:#888;">${i18n_js.t('combatSimUi.colDph')}</div>
-                            <div style="color:#e0e0e0;">${r.metrics.deathsPerHour.toFixed(1)}</div>
-                            <div style="color:${deathDeltaColor(dphDelta)};">${fmtDeltaSmall(dphDelta)} (${r.deltas.deaths >= 0 ? '+' : ''}${r.deltas.deaths.toFixed(2)}%)</div>
+                            <div style="color:#e0e0e0;">${formatters_js.formatFixed(r.metrics.deathsPerHour, 1)}</div>
+                            <div style="color:${deathDeltaColor(dphDelta)};">${fmtDeltaSmall(dphDelta)} (${r.deltas.deaths >= 0 ? '+' : ''}${formatters_js.formatFixed(r.deltas.deaths, 2)}%)</div>
                         </div>`
                         }
                     </div>
@@ -25859,8 +25923,8 @@
                             dps: formatters_js.formatWithSeparator(results.baseline.dps, 3),
                             exp: formatters_js.formatKMB(results.baseline.xpPerHour),
                             profit: formatters_js.formatKMB(results.baseline.profitPerHour),
-                            eph: results.baseline.encountersPerHour.toFixed(1),
-                            dph: results.baseline.deathsPerHour.toFixed(1),
+                            eph: formatters_js.formatFixed(results.baseline.encountersPerHour, 1),
+                            dph: formatters_js.formatFixed(results.baseline.deathsPerHour, 1),
                         })}
                     </div>
                 </td>
@@ -26193,7 +26257,7 @@
      * @returns {string}
      */
     function formatElapsed(seconds) {
-        if (seconds < 60) return `${seconds.toFixed(1)}s`;
+        if (seconds < 60) return `${formatters_js.formatFixed(seconds, 1)}s`;
         const m = Math.floor(seconds / 60);
         const s = (seconds % 60).toFixed(0);
         return `${m}m ${s}s`;
@@ -27100,10 +27164,10 @@
                     ${i18n_js.t('labSim.resultMonsterLevel', { monster: monsterName, level: roomLevel })}
                 </div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px 20px; font-size:12px;">
-                    <div><span style="color:#888;">${i18n_js.t('labSim.winRateLabel')}</span> <span style="color:${parseFloat(winRate) >= 95 ? '#4caf50' : parseFloat(winRate) >= 50 ? '#ff9800' : '#f44336'}; font-weight:600;">${winRate}%</span></div>
+                    <div><span style="color:#888;">${i18n_js.t('labSim.winRateLabel')}</span> <span style="color:${parseFloat(winRate) >= 95 ? '#4caf50' : parseFloat(winRate) >= 50 ? '#ff9800' : '#f44336'}; font-weight:600;">${formatters_js.localizeDecimal(winRate)}%</span></div>
                     <div><span style="color:#888;">${i18n_js.t('labSim.encountersLabel')}</span> ${formatters_js.formatWithSeparator(attempts)}</div>
                     <div><span style="color:#888;">${i18n_js.t('labSim.deathsLabel')}</span> <span style="color:${deaths > 0 ? '#f44336' : '#4caf50'};">${formatters_js.formatWithSeparator(deaths)}</span></div>
-                    <div><span style="color:#888;">${i18n_js.t('labSim.simTimeLabel')}</span> ${simHours.toFixed(1)}h</div>
+                    <div><span style="color:#888;">${i18n_js.t('labSim.simTimeLabel')}</span> ${formatters_js.formatFixed(simHours, 1)}h</div>
                 </div>
                 <div style="color:#555; font-size:10px; margin-top:6px;">${i18n_js.t('labSim.completedIn', { time: totalElapsed })}${simEngineNote(simResult)}</div>
             </div>
@@ -27131,7 +27195,7 @@
                     ${i18n_js.t('labSim.levelValue', { level: maxResult.maxLevel })}
                 </div>
                 <div style="font-size:12px; color:#888;">
-                    ${i18n_js.t('labSim.winRateLabel')} <span style="color:#e0e0e0; font-weight:600;">${(maxResult.winRate * 100).toFixed(1)}%</span>
+                    ${i18n_js.t('labSim.winRateLabel')} <span style="color:#e0e0e0; font-weight:600;">${formatters_js.formatFixed(maxResult.winRate * 100, 1)}%</span>
                     ${i18n_js.t('labSim.atLevelSuffix', { level: maxResult.maxLevel })}
                 </div>
                 <div style="font-size:12px; color:#888; margin-top:4px;">
@@ -27144,7 +27208,7 @@
             this._setStatus(
                 i18n_js.t('labSim.statusMaxBeatableLevel', {
                     level: maxResult.maxLevel,
-                    winRate: (maxResult.winRate * 100).toFixed(1),
+                    winRate: formatters_js.formatFixed(maxResult.winRate * 100, 1),
                 })
             );
         }
@@ -27265,7 +27329,7 @@
                 if (r.metricType === 'clearRate') {
                     rateVal = (r.clearRate || 0) * 100;
                     deltaVal = (r.clearRateDelta || 0) * 100;
-                    rateStr = rateVal.toFixed(1) + '%';
+                    rateStr = formatters_js.formatFixed(rateVal, 1) + '%';
                 } else if (r.metricType === 'experience') {
                     rateVal = 0;
                     deltaVal = r.xpDeltaPct || 0;
@@ -27273,11 +27337,11 @@
                 } else {
                     rateVal = (r.winRate || 0) * 100;
                     deltaVal = (r.winRateDelta || 0) * 100;
-                    rateStr = rateVal.toFixed(2) + '%';
+                    rateStr = formatters_js.formatFixed(rateVal, 2) + '%';
                 }
 
                 const deltaColor = deltaVal > 0 ? '#4caf50' : deltaVal < 0 ? '#f44336' : '#888';
-                const deltaStr = (deltaVal >= 0 ? '+' : '') + deltaVal.toFixed(2) + '%';
+                const deltaStr = (deltaVal >= 0 ? '+' : '') + formatters_js.formatFixed(deltaVal, 2) + '%';
 
                 const tokenCost = r.tokenCost || 0;
                 const tokensPerPct = deltaVal > 0 ? Math.round(tokenCost / deltaVal) : Infinity;
@@ -27309,9 +27373,9 @@
                     costStr: cost ? formatters_js.formatWithSeparator(cost) : '\u2014',
                     isOutlier: r.candidate?.isOutlier || false,
                     winRate,
-                    winRateStr: winRate.toFixed(2) + '%',
+                    winRateStr: formatters_js.formatFixed(winRate, 2) + '%',
                     deltaVal: delta,
-                    deltaStr: (delta >= 0 ? '+' : '') + delta.toFixed(2) + '%',
+                    deltaStr: (delta >= 0 ? '+' : '') + formatters_js.formatFixed(delta, 2) + '%',
                     deltaColor,
                     goldPerPct,
                     goldPerPctStr: delta > 0 && cost ? formatters_js.formatWithSeparator(goldPerPct) : '\u2014',
@@ -27623,7 +27687,7 @@
             let html = `<div style="color:${ACCENT}; font-weight:700; font-size:13px; margin-bottom:6px;">
             ${i18n_js.t('labSim.skillingRoomLevelTitle', { level: roomLevel })}
             <span style="color:#888; font-weight:400; font-size:11px; margin-left:8px;">
-                ${i18n_js.t('labSim.avgClearLabel')} <span style="color:${avgClearRate >= 0.95 ? '#4caf50' : avgClearRate >= 0.5 ? '#ff9800' : '#f44336'}; font-weight:600;">${(avgClearRate * 100).toFixed(1)}%</span>
+                ${i18n_js.t('labSim.avgClearLabel')} <span style="color:${avgClearRate >= 0.95 ? '#4caf50' : avgClearRate >= 0.5 ? '#ff9800' : '#f44336'}; font-weight:600;">${formatters_js.formatFixed(avgClearRate * 100, 1)}%</span>
             </span>
         </div>`;
 
@@ -27639,8 +27703,8 @@
 
             for (const r of results) {
                 const clearColor = r.clearChance >= 0.95 ? '#4caf50' : r.clearChance >= 0.5 ? '#ff9800' : '#f44336';
-                const successPct = ((r.successChance || 0) * 100).toFixed(1);
-                const clearPct = ((r.clearChance || 0) * 100).toFixed(1);
+                const successPct = formatters_js.formatFixed((r.successChance || 0) * 100, 1);
+                const clearPct = formatters_js.formatFixed((r.clearChance || 0) * 100, 1);
 
                 html += `<tr style="border-bottom:1px solid #1a1a1a;">
                 <td style="padding:3px 4px; color:#e0e0e0;">${r.skillName}</td>
@@ -27755,9 +27819,9 @@
                     desc: r.candidate?.description || '',
                     tokenCost,
                     clearRate,
-                    clearRateStr: clearRate.toFixed(1) + '%',
+                    clearRateStr: formatters_js.formatFixed(clearRate, 1) + '%',
                     deltaVal,
-                    deltaStr: (deltaVal >= 0 ? '+' : '') + deltaVal.toFixed(2) + '%',
+                    deltaStr: (deltaVal >= 0 ? '+' : '') + formatters_js.formatFixed(deltaVal, 2) + '%',
                     deltaColor,
                     tokensPerPct,
                     tokensPerPctStr: deltaVal > 0 ? formatters_js.formatWithSeparator(tokensPerPct) : '\u2014',
@@ -27777,9 +27841,9 @@
                     costStr: cost ? formatters_js.formatWithSeparator(cost) : '\u2014',
                     isOutlier: r.candidate?.isOutlier || false,
                     clearRate,
-                    clearRateStr: clearRate.toFixed(1) + '%',
+                    clearRateStr: formatters_js.formatFixed(clearRate, 1) + '%',
                     deltaVal,
-                    deltaStr: (deltaVal >= 0 ? '+' : '') + deltaVal.toFixed(2) + '%',
+                    deltaStr: (deltaVal >= 0 ? '+' : '') + formatters_js.formatFixed(deltaVal, 2) + '%',
                     deltaColor,
                     goldPerPct,
                     goldPerPctStr: deltaVal > 0 && cost ? formatters_js.formatWithSeparator(goldPerPct) : '\u2014',
@@ -27865,7 +27929,7 @@
                 sortRows(tokenRows, sortState.token.key, sortState.token.dir);
                 sortRows(goldRows, sortState.gold.key, sortState.gold.dir);
                 let html = `<div style="color:#888; font-size:11px; margin-bottom:8px;">
-                ${i18n_js.t('labSim.baselineAvgClear')} <span style="color:#e0e0e0; font-weight:600;">${((baseline?.clearRate || 0) * 100).toFixed(1)}%</span>
+                ${i18n_js.t('labSim.baselineAvgClear')} <span style="color:#e0e0e0; font-weight:600;">${formatters_js.formatFixed((baseline?.clearRate || 0) * 100, 1)}%</span>
             </div>`;
                 if (tokenRows.length > 0) html += renderTokenTable();
                 if (goldRows.length > 0) html += renderGoldTable();
@@ -29915,10 +29979,10 @@
             return num > 0 ? '<0.01' : '>-0.01';
         }
         if (abs < 1) {
-            return num.toFixed(2);
+            return formatters_js.formatFixed(num, 2);
         }
         if (abs < 10) {
-            return num.toFixed(1);
+            return formatters_js.formatFixed(num, 1);
         }
         return formatNum(num);
     }
@@ -29957,7 +30021,8 @@
      * @returns {string}
      */
     function formatLuckModifiers(modifiers) {
-        const percent = (value) => `${value >= 0 ? '+' : ''}${(value * 100).toFixed(1).replace(/\.0$/, '')}%`;
+        const percent = (value) =>
+            `${value >= 0 ? '+' : ''}${formatters_js.localizeDecimal((value * 100).toFixed(1).replace(/\.0$/, ''))}%`;
         return i18n_js.t('combatStatsUi.lootLuckModifiersValue', {
             dropRate: percent((modifiers.dropRateMultiplier || 1) - 1),
             rareFind: percent((modifiers.rareFindMultiplier || 1) - 1),
@@ -30825,7 +30890,10 @@
             const formatNumDecimals = (num) =>
                 useKMB
                     ? formatters_js.coinFormatter(Math.round(num))
-                    : new Intl.NumberFormat('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(num);
+                    : new Intl.NumberFormat(getNumberLocale(), {
+                          minimumFractionDigits: 3,
+                          maximumFractionDigits: 3,
+                      }).format(num);
 
             const priceKey = resolveDisplayPriceKey();
 
@@ -30836,7 +30904,7 @@
                 },
                 {
                     label: i18n_js.t('combatStatsUi.encountersPerHourLabel'),
-                    value: (stats.encountersPerHour || 0).toFixed(2),
+                    value: formatters_js.formatFixed(stats.encountersPerHour || 0, 2),
                 },
                 {
                     label: i18n_js.t('combatStatsUi.incomeLabel'),
@@ -30943,7 +31011,7 @@
                               },
                               {
                                   label: i18n_js.t('combatStatsUi.lootLuckLabel'),
-                                  value: `${formatNum(stats.actualVsExpected.rngDeltaValue)} (${stats.actualVsExpected.rngDeltaPercent >= 0 ? '+' : ''}${stats.actualVsExpected.rngDeltaPercent.toFixed(1)}%)${stats.actualVsExpected.isPartial ? ' *' : ''}`,
+                                  value: `${formatNum(stats.actualVsExpected.rngDeltaValue)} (${stats.actualVsExpected.rngDeltaPercent >= 0 ? '+' : ''}${formatters_js.formatFixed(stats.actualVsExpected.rngDeltaPercent, 1)}%)${stats.actualVsExpected.isPartial ? ' *' : ''}`,
                                   color: stats.actualVsExpected.rngDeltaValue >= 0 ? '#51cf66' : '#ff6b6b',
                                   expandable: true,
                                   itemDeltas: stats.actualVsExpected.itemDeltas,
@@ -30955,7 +31023,7 @@
                                         {
                                             label: i18n_js.t('combatStatsUi.lootLuckRatingLabel'),
                                             value: i18n_js.t('combatStatsUi.lootLuckRatingValue', {
-                                                z: `${stats.actualVsExpected.luckZScore >= 0 ? '+' : ''}${stats.actualVsExpected.luckZScore.toFixed(1)}`,
+                                                z: `${stats.actualVsExpected.luckZScore >= 0 ? '+' : ''}${formatters_js.formatFixed(stats.actualVsExpected.luckZScore, 1)}`,
                                                 rating: i18n_js.t(
                                                     `combatStatsUi.lootLuckRating_${stats.actualVsExpected.luckRating}`
                                                 ),
@@ -30995,7 +31063,7 @@
                 { label: i18n_js.t('combatStatsUi.deathCountLabel'), value: `${stats.deathCount}` },
                 {
                     label: i18n_js.t('combatStatsUi.deathsPerHrLabel'),
-                    value: i18n_js.t('combatStatsUi.perHourSuffix', { value: stats.deathsPerHour.toFixed(2) }),
+                    value: i18n_js.t('combatStatsUi.perHourSuffix', { value: formatters_js.formatFixed(stats.deathsPerHour, 2) }),
                 },
             ];
 
@@ -31299,7 +31367,7 @@
                                                 dropRow.innerHTML = `
                                                 <span>${getItemName(drop.itemHrid, drop.itemName)}</span>
                                                 <span style="text-align: right;">${formatters_js.formatPercentage(drop.dropRate, 1)}</span>
-                                                <span style="text-align: right;">${drop.avgCount.toFixed(2)}</span>
+                                                <span style="text-align: right;">${formatters_js.formatFixed(drop.avgCount, 2)}</span>
                                                 <span style="text-align: right;">${drop.hasPriceData ? formatNum(drop.priceEach) : '—'}</span>
                                                 <span style="text-align: right;">${drop.hasPriceData ? formatNum(drop.expectedValue) : '—'}</span>
                                             `;
@@ -31764,14 +31832,14 @@
                         html += `<div style="color:${config.COLOR_TEXT_SECONDARY};">${i18n_js.t('combatStatsUi.dropLineNoPrice', {
                         itemName: drop.itemName,
                         dropRate: formatters_js.formatPercentage(drop.dropRate, 2),
-                        avgCount: drop.avgCount.toFixed(2),
+                        avgCount: formatters_js.formatFixed(drop.avgCount, 2),
                     })}</div>`;
                     } else {
                         const dropRatePercent = formatters_js.formatPercentage(drop.dropRate, 2);
                         html += `<div>${i18n_js.t('combatStatsUi.dropLineWithValue', {
                         itemName: drop.itemName,
                         dropRate: dropRatePercent,
-                        avgCount: drop.avgCount.toFixed(2),
+                        avgCount: formatters_js.formatFixed(drop.avgCount, 2),
                         value: formatPrice(drop.expectedValue),
                     })}</div>`;
                     }
@@ -32797,7 +32865,7 @@
 
             const span = dom.createStyledSpan(
                 { color: config.COLOR_TOOLTIP_INFO },
-                ` (${effectiveValue}s)`,
+                ` (${formatters_js.localizeDecimal(effectiveValue)}s)`,
                 INJECTED_CLASS
             );
             lineElement.appendChild(span);
@@ -35562,7 +35630,7 @@ self.onmessage = function (e) {
                 ? ` <span title="${item.reason.replace(/"/g, '&quot;')}" style="cursor: help; opacity: 0.7;">ⓘ</span>`
                 : '';
             if (item.value === null) return `${i18n_js.t('combatSimUi.notAvailableLabel')}${reasonInfo}`;
-            return `${item.value}${item.complete === false ? '+' : ''}${warningIcon_js.buildOutlierPriceWarningIcon(item.isOutlier)}${reasonInfo}`;
+            return `${item.value === null ? null : formatters_js.localizeDecimal(item.value)}${item.complete === false ? '+' : ''}${warningIcon_js.buildOutlierPriceWarningIcon(item.isOutlier)}${reasonInfo}`;
         }
 
         /**

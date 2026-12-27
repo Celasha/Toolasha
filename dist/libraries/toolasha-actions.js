@@ -1,7 +1,7 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.42.6
+ * Version: 3.42.7
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -191,6 +191,68 @@
     const getHouseRoomName = (hrid, fallback = '') => translateGameName('houseRoomNames', hrid, fallback);
 
     /**
+     * Number Parser Utility
+     * Shared utilities for parsing numeric values from text, including item counts
+     */
+
+
+    const separatorCache = new Map();
+    let localeOverride;
+
+    /**
+     * The locale numbers are shown and read in: the browser's default, as in the game. This is not the
+     * language of Toolasha's words, which follows the game's language setting.
+     * @returns {string|undefined}
+     */
+    function getNumberLocale() {
+        return localeOverride;
+    }
+
+    /**
+     * @param {string} [locale] - Omit for the browser's default, which is what the game formats with
+     * @returns {{group: string, decimal: string}}
+     */
+    function getSeparators(locale = localeOverride) {
+        let separators = separatorCache.get(locale);
+        if (!separators) {
+            const parts = new Intl.NumberFormat(locale).formatToParts(12345.6);
+            separators = {
+                group: parts.find((part) => part.type === 'group')?.value ?? '',
+                decimal: parts.find((part) => part.type === 'decimal')?.value ?? '.',
+            };
+            separatorCache.set(locale, separators);
+        }
+        return separators;
+    }
+
+    /**
+     * Rewrite the numbers in game-displayed (or typed) text to plain form, "1.234,5K" → "1234.5K" in a
+     * German browser, so that they can be read with parseFloat. Surrounding text is left alone.
+     *
+     * A mark only counts as a thousands separator when a full group of digits follows it, so Toolasha's
+     * own period decimals ("7.29%") survive in a comma-decimal browser.
+     *
+     * @param {string} text - Text containing numbers
+     * @param {string} [locale] - Omit for the browser's default
+     * @returns {string}
+     */
+    function normalizeGameNumbers(text, locale) {
+        if (!text) return '';
+
+        const { group, decimal } = getSeparators(locale);
+        let result = String(text);
+
+        if (group) {
+            // Space and apostrophe separators each have look-alikes that mean the same thing
+            const mark = /\s/.test(group) ? '[\\u00a0\\u202f]' : group === '’' ? "[’']" : group.replace('.', '\\.');
+            // The optional pairs cover lakh grouping ("12,34,567")
+            result = result.replace(new RegExp(`(?<=\\d)${mark}(?=(?:\\d{2}${mark})*\\d{3}(?!\\d))`, 'g'), '');
+        }
+
+        return decimal === '.' ? result : result.replace(new RegExp(`(?<=\\d)${decimal}(?=\\d)`, 'g'), '.');
+    }
+
+    /**
      * Enhancement Display
      *
      * Displays enhancement calculations in the enhancement action panel.
@@ -232,7 +294,7 @@
      * @returns {string} Formatted number (e.g., "1,234.56")
      */
     function formatAttempts(num) {
-        return new Intl.NumberFormat('en-US', {
+        return new Intl.NumberFormat(getNumberLocale(), {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2,
         }).format(num);
@@ -869,7 +931,7 @@
         // Left column
         lines.push('<div>');
         lines.push(
-            `<div style="color: #ccc;"><span style="color: #888;">${i18n_js.t('skillingOptimizer.levelLabel')}</span> ${Math.round(params.enhancingLevel - params.detectedTeaBonus)}${params.detectedTeaBonus > 0 ? ` <span style="color: #88ff88;">${i18n_js.t('enhancementDisplay.teaBonusSuffix', { value: params.detectedTeaBonus.toFixed(1) })}</span>` : ''}</div>`
+            `<div style="color: #ccc;"><span style="color: #888;">${i18n_js.t('skillingOptimizer.levelLabel')}</span> ${Math.round(params.enhancingLevel - params.detectedTeaBonus)}${params.detectedTeaBonus > 0 ? ` <span style="color: #88ff88;">${i18n_js.t('enhancementDisplay.teaBonusSuffix', { value: formatters_js.formatFixed(params.detectedTeaBonus, 1) })}</span>` : ''}</div>`
         );
         lines.push(
             `<div style="color: #ccc;"><span style="color: #888;">${i18n_js.t('enhancementDisplay.houseLabel')}</span> ${i18n_js.t('enhancementDisplay.observatoryLevelValue', { level: params.houseLevel })}</div>`
@@ -915,7 +977,7 @@
 
         if (totalSuccess > 0) {
             lines.push(
-                `<div class="mwi-enh-toggle" data-target="mwi-enh-success" style="color: #88ff88; cursor: pointer;"><span style="color: #888;">${i18n_js.t('enhancementDisplay.successLabel')}</span> +${totalSuccess.toFixed(2)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
+                `<div class="mwi-enh-toggle" data-target="mwi-enh-success" style="color: #88ff88; cursor: pointer;"><span style="color: #888;">${i18n_js.t('enhancementDisplay.successLabel')}</span> +${formatters_js.formatFixed(totalSuccess, 2)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
             );
             lines.push('<div id="mwi-enh-success" style="display: none;">');
 
@@ -949,7 +1011,7 @@
                 const successMultiplier = 1 + totalSuccess / 100;
                 const finalRate = Math.min(100, baseRate * successMultiplier);
                 lines.push(
-                    `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">+${currentLevel} → +${currentLevel + 1}:</span> ${baseRate}% → ${finalRate.toFixed(2)}%</div>`
+                    `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">+${currentLevel} → +${currentLevel + 1}:</span> ${baseRate}% → ${formatters_js.formatFixed(finalRate, 2)}%</div>`
                 );
             }
 
@@ -959,31 +1021,31 @@
 
             if (equipmentSuccess > 0) {
                 lines.push(
-                    `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.equipmentLabel')}</span> +${equipmentSuccess.toFixed(2)}%</div>`
+                    `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.equipmentLabel')}</span> +${formatters_js.formatFixed(equipmentSuccess, 2)}%</div>`
                 );
                 const successSlots = (params.slotBreakdown || []).filter((s) => s.success > 0);
                 for (const slot of successSlots) {
                     const label =
                         slot.enhancementLevel > 0 ? `${slotName(slot)} +${slot.enhancementLevel}` : slotName(slot);
                     lines.push(
-                        `<div style="color: #88ff88; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${slot.success.toFixed(2)}%</div>`
+                        `<div style="color: #88ff88; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${formatters_js.formatFixed(slot.success, 2)}%</div>`
                     );
                 }
             }
             if (houseSuccess > 0) {
                 lines.push(
-                    `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.houseObservatoryLabel')}</span> +${houseSuccess.toFixed(2)}%</div>`
+                    `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.houseObservatoryLabel')}</span> +${formatters_js.formatFixed(houseSuccess, 2)}%</div>`
                 );
             }
             const achievementSuccess = params.achievementSuccessBonus || 0;
             if (achievementSuccess > 0) {
                 lines.push(
-                    `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.achievementLabel')}</span> +${achievementSuccess.toFixed(2)}%</div>`
+                    `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.achievementLabel')}</span> +${formatters_js.formatFixed(achievementSuccess, 2)}%</div>`
                 );
             }
             if (successLevelAdvantage > 0) {
                 lines.push(
-                    `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.levelAdvantageLabel')}</span> +${successLevelAdvantage.toFixed(2)}%</div>`
+                    `<div style="color: #88ff88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.levelAdvantageLabel')}</span> +${formatters_js.formatFixed(successLevelAdvantage, 2)}%</div>`
                 );
             }
             lines.push('</div>');
@@ -994,47 +1056,47 @@
 
         if (totalSpeed > 0) {
             lines.push(
-                `<div class="mwi-enh-toggle" data-target="mwi-enh-speed" style="color: #88ccff; cursor: pointer;"><span style="color: #888;">${i18n_js.t('settings.enhanceSimSpeed')}</span> +${totalSpeed.toFixed(1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
+                `<div class="mwi-enh-toggle" data-target="mwi-enh-speed" style="color: #88ccff; cursor: pointer;"><span style="color: #888;">${i18n_js.t('settings.enhanceSimSpeed')}</span> +${formatters_js.formatFixed(totalSpeed, 1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
             );
             lines.push('<div id="mwi-enh-speed" style="display: none;">');
 
             // Show breakdown from buff maps (each value is decimal, convert to %)
             if (speedBreakdown.equipment > 0) {
                 lines.push(
-                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.equipmentLabel')}</span> +${(speedBreakdown.equipment * 100).toFixed(1)}%</div>`
+                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.equipmentLabel')}</span> +${formatters_js.formatFixed(speedBreakdown.equipment * 100, 1)}%</div>`
                 );
                 const speedSlots = (params.slotBreakdown || []).filter((s) => s.speed > 0);
                 for (const slot of speedSlots) {
                     const label =
                         slot.enhancementLevel > 0 ? `${slotName(slot)} +${slot.enhancementLevel}` : slotName(slot);
                     lines.push(
-                        `<div style="color: #aaddff; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${slot.speed.toFixed(1)}%</div>`
+                        `<div style="color: #aaddff; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${formatters_js.formatFixed(slot.speed, 1)}%</div>`
                     );
                 }
             }
             if (speedBreakdown.house > 0) {
                 lines.push(
-                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.houseObservatoryLabel')}</span> +${(speedBreakdown.house * 100).toFixed(1)}%</div>`
+                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.houseObservatoryLabel')}</span> +${formatters_js.formatFixed(speedBreakdown.house * 100, 1)}%</div>`
                 );
             }
             if (speedBreakdown.community > 0) {
                 lines.push(
-                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.communityLabel')}</span> +${(speedBreakdown.community * 100).toFixed(1)}%</div>`
+                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.communityLabel')}</span> +${formatters_js.formatFixed(speedBreakdown.community * 100, 1)}%</div>`
                 );
             }
             if (speedBreakdown.consumable > 0) {
                 lines.push(
-                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.teaLabel')}</span> +${(speedBreakdown.consumable * 100).toFixed(1)}%</div>`
+                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.teaLabel')}</span> +${formatters_js.formatFixed(speedBreakdown.consumable * 100, 1)}%</div>`
                 );
             }
             if (speedBreakdown.personal > 0) {
                 lines.push(
-                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.labyrinthLabel')}</span> +${(speedBreakdown.personal * 100).toFixed(1)}%</div>`
+                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.labyrinthLabel')}</span> +${formatters_js.formatFixed(speedBreakdown.personal * 100, 1)}%</div>`
                 );
             }
             if (speedBreakdown.levelAdvantage > 0) {
                 lines.push(
-                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.levelAdvantageLabel')}</span> +${(speedBreakdown.levelAdvantage * 100).toFixed(1)}%</div>`
+                    `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.levelAdvantageLabel')}</span> +${formatters_js.formatFixed(speedBreakdown.levelAdvantage * 100, 1)}%</div>`
                 );
             }
             lines.push('</div>');
@@ -1046,13 +1108,13 @@
 
         // Base → effective action time
         lines.push(
-            `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.baseLabel')}</span> ${baseTime.toFixed(2)}s → ${perActionTime.toFixed(2)}s</div>`
+            `<div style="color: #aaddff; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.baseLabel')}</span> ${formatters_js.formatFixed(baseTime, 2)}s → ${formatters_js.formatFixed(perActionTime, 2)}s</div>`
         );
 
         if (params.teas.blessed) {
             const blessedBonus = 1.1;
             lines.push(
-                `<div class="mwi-enh-toggle" data-target="mwi-enh-blessed" style="color: #ffdd88; cursor: pointer;"><span style="color: #888;">${i18n_js.t('enhancementDisplay.blessedLabel')}</span> +${blessedBonus.toFixed(1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
+                `<div class="mwi-enh-toggle" data-target="mwi-enh-blessed" style="color: #ffdd88; cursor: pointer;"><span style="color: #888;">${i18n_js.t('enhancementDisplay.blessedLabel')}</span> +${formatters_js.formatFixed(blessedBonus, 1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
             );
             lines.push('<div id="mwi-enh-blessed" style="display: none;">');
             lines.push(
@@ -1062,7 +1124,7 @@
         }
         if (params.rareFindBonus > 0) {
             lines.push(
-                `<div class="mwi-enh-toggle" data-target="mwi-enh-rarefind" style="color: #ffaa55; cursor: pointer;"><span style="color: #888;">${i18n_js.t('settings.enhanceSimRareFind')}</span> +${params.rareFindBonus.toFixed(1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
+                `<div class="mwi-enh-toggle" data-target="mwi-enh-rarefind" style="color: #ffaa55; cursor: pointer;"><span style="color: #888;">${i18n_js.t('settings.enhanceSimRareFind')}</span> +${formatters_js.formatFixed(params.rareFindBonus, 1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
             );
             lines.push('<div id="mwi-enh-rarefind" style="display: none;">');
 
@@ -1074,32 +1136,32 @@
             );
             if (equipmentRareFind > 0) {
                 lines.push(
-                    `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.equipmentLabel')}</span> +${equipmentRareFind.toFixed(1)}%</div>`
+                    `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.equipmentLabel')}</span> +${formatters_js.formatFixed(equipmentRareFind, 1)}%</div>`
                 );
                 const rfSlots = (params.slotBreakdown || []).filter((s) => s.rareFind > 0);
                 for (const slot of rfSlots) {
                     const label =
                         slot.enhancementLevel > 0 ? `${slotName(slot)} +${slot.enhancementLevel}` : slotName(slot);
                     lines.push(
-                        `<div style="color: #ffaa55; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${slot.rareFind.toFixed(1)}%</div>`
+                        `<div style="color: #ffaa55; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${formatters_js.formatFixed(slot.rareFind, 1)}%</div>`
                     );
                 }
             }
             if (params.houseRareFindBonus > 0) {
                 lines.push(
-                    `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.houseRoomsLabel')}</span> +${params.houseRareFindBonus.toFixed(1)}%</div>`
+                    `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.houseRoomsLabel')}</span> +${formatters_js.formatFixed(params.houseRareFindBonus, 1)}%</div>`
                 );
             }
             if (achievementRareFind > 0) {
                 lines.push(
-                    `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.achievementLabel')}</span> +${achievementRareFind.toFixed(1)}%</div>`
+                    `<div style="color: #ffaa55; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.achievementLabel')}</span> +${formatters_js.formatFixed(achievementRareFind, 1)}%</div>`
                 );
             }
             lines.push('</div>');
         }
         if (params.experienceBonus > 0) {
             lines.push(
-                `<div class="mwi-enh-toggle" data-target="mwi-enh-experience" style="color: #ffdd88; cursor: pointer;"><span style="color: #888;">${i18n_js.t('settings.enhanceSimExperience')}</span> +${params.experienceBonus.toFixed(1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
+                `<div class="mwi-enh-toggle" data-target="mwi-enh-experience" style="color: #ffdd88; cursor: pointer;"><span style="color: #888;">${i18n_js.t('settings.enhanceSimExperience')}</span> +${formatters_js.formatFixed(params.experienceBonus, 1)}% <span class="mwi-enh-arrow" style="color: #666; font-size: 0.8em;">▸</span></div>`
             );
             lines.push('<div id="mwi-enh-experience" style="display: none;">');
 
@@ -1114,36 +1176,36 @@
 
             if (equipmentExperience > 0) {
                 lines.push(
-                    `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.equipmentLabel')}</span> +${equipmentExperience.toFixed(1)}%</div>`
+                    `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.equipmentLabel')}</span> +${formatters_js.formatFixed(equipmentExperience, 1)}%</div>`
                 );
                 const expSlots = (params.slotBreakdown || []).filter((s) => s.experience > 0);
                 for (const slot of expSlots) {
                     const label =
                         slot.enhancementLevel > 0 ? `${slotName(slot)} +${slot.enhancementLevel}` : slotName(slot);
                     lines.push(
-                        `<div style="color: #ffdd88; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${slot.experience.toFixed(1)}%</div>`
+                        `<div style="color: #ffdd88; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${formatters_js.formatFixed(slot.experience, 1)}%</div>`
                     );
                 }
             }
             if (houseWisdom > 0) {
                 lines.push(
-                    `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.houseRoomsWisdomLabel')}</span> +${houseWisdom.toFixed(1)}%</div>`
+                    `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.houseRoomsWisdomLabel')}</span> +${formatters_js.formatFixed(houseWisdom, 1)}%</div>`
                 );
             }
             if (communityWisdom > 0) {
                 const wisdomLevel = params.communityWisdomLevel || 0;
                 lines.push(
-                    `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.communityWisdomLabel', { level: wisdomLevel })}</span> +${communityWisdom.toFixed(1)}%</div>`
+                    `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.communityWisdomLabel', { level: wisdomLevel })}</span> +${formatters_js.formatFixed(communityWisdom, 1)}%</div>`
                 );
             }
             if (teaWisdom > 0) {
                 lines.push(
-                    `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.wisdomTeaLabel')}</span> +${teaWisdom.toFixed(1)}%</div>`
+                    `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.wisdomTeaLabel')}</span> +${formatters_js.formatFixed(teaWisdom, 1)}%</div>`
                 );
             }
             if (achievementWisdom > 0) {
                 lines.push(
-                    `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.achievementLabel')}</span> +${achievementWisdom.toFixed(1)}%</div>`
+                    `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${i18n_js.t('enhancementDisplay.achievementLabel')}</span> +${formatters_js.formatFixed(achievementWisdom, 1)}%</div>`
                 );
             }
             lines.push('</div>');
@@ -1247,8 +1309,8 @@
 
         lines.push(
             i18n_js.t('enhancementDisplay.actionTimeNote', {
-                time: perActionTime.toFixed(2),
-                percent: (speedBreakdown.total * 100).toFixed(1),
+                time: formatters_js.formatFixed(perActionTime, 2),
+                percent: formatters_js.formatFixed(speedBreakdown.total * 100, 1),
             })
         );
         lines.push('</div>');
@@ -2257,7 +2319,7 @@
     };
     const formatRareFindBonusSummary = (bonusRevenue) => {
         const rareFindBonus = bonusRevenue?.rareFindBonus || 0;
-        return i18n_js.t('profitDisplay.rareFindBonusSummary', { value: rareFindBonus.toFixed(2) });
+        return i18n_js.t('profitDisplay.rareFindBonusSummary', { value: formatters_js.formatFixed(rareFindBonus, 2) });
     };
 
     /**
@@ -2353,7 +2415,7 @@
                 const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
                 line.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
                     name: output.name,
-                    rate: `${output.itemsPerHour.toFixed(decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                    rate: `${formatters_js.formatFixed(output.itemsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     price: formatters_js.formatWithSeparator(output.priceEach),
                     missingNote: missingPriceNote,
                     revenue: `${formatters_js.formatLargeNumber(Math.round(output.revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
@@ -2371,7 +2433,7 @@
                 line.textContent = i18n_js.t('profitDisplay.gourmetOutputLine', {
                     name: output.name,
                     pct: formatters_js.formatPercentage(profitData.gourmetBonus || 0, 1),
-                    rate: `${output.itemsPerHour.toFixed(decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                    rate: `${formatters_js.formatFixed(output.itemsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     price: formatters_js.formatWithSeparator(output.priceEach),
                     missingNote: missingPriceNote,
                     revenue: `${formatters_js.formatLargeNumber(Math.round(output.revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
@@ -2395,7 +2457,7 @@
                 const consumedRevenue = conversion.rawConsumedPerHour * conversion.rawPriceEach;
                 consumedLine.textContent = i18n_js.t('profitDisplay.processingConsumedLine', {
                     item: conversion.rawItem,
-                    rate: `${conversion.rawConsumedPerHour.toFixed(2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                    rate: `${formatters_js.formatFixed(conversion.rawConsumedPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     price: formatters_js.formatWithSeparator(conversion.rawPriceEach),
                     missingNote: consumedMissingNote,
                     revenue: `${formatters_js.formatLargeNumber(Math.round(consumedRevenue))}${i18n_js.t('profitDisplay.hrSuffix')}`,
@@ -2408,7 +2470,7 @@
                 const producedRevenue = conversion.conversionsPerHour * conversion.processedPriceEach;
                 producedLine.textContent = i18n_js.t('profitDisplay.processingProducedLine', {
                     item: conversion.processedItem,
-                    rate: `${conversion.conversionsPerHour.toFixed(2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                    rate: `${formatters_js.formatFixed(conversion.conversionsPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     price: formatters_js.formatWithSeparator(conversion.processedPriceEach),
                     missingNote: producedMissingNote,
                     revenue: `${formatters_js.formatLargeNumber(Math.round(producedRevenue))}${i18n_js.t('profitDisplay.hrSuffix')}`,
@@ -2467,7 +2529,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${dropsPerHour.toFixed(decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                    rate: `${formatters_js.formatFixed(dropsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     pct: dropRatePct,
                     revenue: `${formatters_js.formatLargeNumber(Math.round(revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
                 });
@@ -2485,7 +2547,7 @@
                 i18n_js.t('profitDisplay.essenceDropsHeader', {
                     label: `${essenceRevenueLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     count: essenceDrops.length,
-                    pct: essenceFindBonus.toFixed(2),
+                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
                 }),
                 null,
                 essenceContent,
@@ -2506,7 +2568,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${dropsPerHour.toFixed(decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                    rate: `${formatters_js.formatFixed(dropsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     pct: dropRatePct,
                     revenue: `${formatters_js.formatLargeNumber(Math.round(revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
                 });
@@ -2555,7 +2617,7 @@
                 const missingPriceNote = getMissingPriceIndicator(drink.missingPrice || drink.isOutlier);
                 line.textContent = i18n_js.t('profitDisplay.drinkCostLineNoEach', {
                     name: getItemName(drink.hrid, drink.name),
-                    rate: `${drink.drinksPerHour.toFixed(2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                    rate: `${formatters_js.formatFixed(drink.drinksPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     price: formatters_js.formatWithSeparator(drink.priceEach),
                     missingNote: missingPriceNote,
                     revenue: `${formatters_js.formatLargeNumber(Math.round(drink.costPerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
@@ -2625,7 +2687,7 @@
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: profitData.details.levelEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.details.levelEfficiency, 2),
                     label: i18n_js.t('profitDisplay.levelAdvantageLabel'),
                 })
             );
@@ -2634,7 +2696,7 @@
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: profitData.details.houseEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.details.houseEfficiency, 2),
                     label: i18n_js.t('profitDisplay.houseRoomLabel'),
                 })
             );
@@ -2643,7 +2705,7 @@
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: profitData.details.teaEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.details.teaEfficiency, 2),
                     label: i18n_js.t('profitDisplay.teaLabel'),
                 })
             );
@@ -2651,13 +2713,13 @@
         if ((profitData.details.equipmentEfficiencyItems || []).length > 0) {
             for (const item of profitData.details.equipmentEfficiencyItems) {
                 const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                effRows.push(`+${item.value.toFixed(2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
+                effRows.push(`+${formatters_js.formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
             }
         } else if (profitData.details.equipmentEfficiency > 0) {
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: profitData.details.equipmentEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.details.equipmentEfficiency, 2),
                     label: i18n_js.t('profitDisplay.equipmentLabel'),
                 })
             );
@@ -2666,7 +2728,7 @@
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: profitData.details.communityEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.details.communityEfficiency, 2),
                     label: i18n_js.t('profitDisplay.communityBuffLabel'),
                 })
             );
@@ -2675,7 +2737,7 @@
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: profitData.details.achievementEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.details.achievementEfficiency, 2),
                     label: i18n_js.t('profitDisplay.achievementLabel'),
                 })
             );
@@ -2687,19 +2749,19 @@
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon,
-                    value: profitData.details.personalEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.details.personalEfficiency, 2),
                     label: i18n_js.t('profitDisplay.scrollOfEfficiencyLabel'),
                 })
             );
         }
         if (effRows.length > 0) {
             modifierSummaryParts.push(
-                i18n_js.t('profitDisplay.modifierSummaryEff', { value: profitData.totalEfficiency.toFixed(2) })
+                i18n_js.t('profitDisplay.modifierSummaryEff', { value: formatters_js.formatFixed(profitData.totalEfficiency, 2) })
             );
             modifierSubSections.push(
                 makeModifierSection(
                     i18n_js.t('profitDisplay.efficiencyLabel'),
-                    `${profitData.totalEfficiency.toFixed(2)}%`,
+                    `${formatters_js.formatFixed(profitData.totalEfficiency, 2)}%`,
                     effRows
                 )
             );
@@ -2712,7 +2774,7 @@
                 gatherRows.push(
                     i18n_js.t('profitDisplay.modifierRow', {
                         icon: '',
-                        value: (profitData.details.communityBuffQuantity * 100).toFixed(2),
+                        value: formatters_js.formatFixed(profitData.details.communityBuffQuantity * 100, 2),
                         label: i18n_js.t('profitDisplay.communityBuffLabel'),
                     })
                 );
@@ -2721,7 +2783,7 @@
                 gatherRows.push(
                     i18n_js.t('profitDisplay.modifierRow', {
                         icon: '',
-                        value: (profitData.details.gatheringTeaBonus * 100).toFixed(2),
+                        value: formatters_js.formatFixed(profitData.details.gatheringTeaBonus * 100, 2),
                         label: i18n_js.t('profitDisplay.teaLabel'),
                     })
                 );
@@ -2730,7 +2792,7 @@
                 gatherRows.push(
                     i18n_js.t('profitDisplay.modifierRow', {
                         icon: '',
-                        value: (profitData.details.achievementGathering * 100).toFixed(2),
+                        value: formatters_js.formatFixed(profitData.details.achievementGathering * 100, 2),
                         label: i18n_js.t('profitDisplay.achievementLabel'),
                     })
                 );
@@ -2742,14 +2804,14 @@
                 gatherRows.push(
                     i18n_js.t('profitDisplay.modifierRow', {
                         icon,
-                        value: (profitData.details.personalGathering * 100).toFixed(2),
+                        value: formatters_js.formatFixed(profitData.details.personalGathering * 100, 2),
                         label: i18n_js.t('profitDisplay.scrollOfGatheringLabel'),
                     })
                 );
             }
-            const gatherTotal = `${(profitData.gatheringQuantity * 100).toFixed(2)}%`;
+            const gatherTotal = `${formatters_js.formatFixed(profitData.gatheringQuantity * 100, 2)}%`;
             modifierSummaryParts.push(
-                i18n_js.t('profitDisplay.modifierSummaryGather', { value: (profitData.gatheringQuantity * 100).toFixed(2) })
+                i18n_js.t('profitDisplay.modifierSummaryGather', { value: formatters_js.formatFixed(profitData.gatheringQuantity * 100, 2) })
             );
             modifierSubSections.push(
                 makeModifierSection(i18n_js.t('profitDisplay.gatheringQuantityLabel'), gatherTotal, gatherRows)
@@ -2763,13 +2825,13 @@
             const rareRows = [];
             for (const item of rareFindBreakdown.equipmentItems || []) {
                 const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                rareRows.push(`+${item.value.toFixed(2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
+                rareRows.push(`+${formatters_js.formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
             }
             if (rareFindBreakdown.house > 0) {
                 rareRows.push(
                     i18n_js.t('profitDisplay.modifierRow', {
                         icon: '',
-                        value: rareFindBreakdown.house.toFixed(2),
+                        value: formatters_js.formatFixed(rareFindBreakdown.house, 2),
                         label: i18n_js.t('profitDisplay.houseRoomsPluralLabel'),
                     })
                 );
@@ -2778,7 +2840,7 @@
                 rareRows.push(
                     i18n_js.t('profitDisplay.modifierRow', {
                         icon: '',
-                        value: rareFindBreakdown.achievement.toFixed(2),
+                        value: formatters_js.formatFixed(rareFindBreakdown.achievement, 2),
                         label: i18n_js.t('profitDisplay.achievementLabel'),
                     })
                 );
@@ -2790,7 +2852,7 @@
                 rareRows.push(
                     i18n_js.t('profitDisplay.modifierRow', {
                         icon,
-                        value: rareFindBreakdown.personal.toFixed(2),
+                        value: formatters_js.formatFixed(rareFindBreakdown.personal, 2),
                         label: i18n_js.t('profitDisplay.scrollOfRareFindLabel'),
                     })
                 );
@@ -2799,14 +2861,14 @@
                 rareRows.push(
                     i18n_js.t('profitDisplay.modifierRow', {
                         icon: '',
-                        value: rareFindBreakdown.guild.toFixed(2),
+                        value: formatters_js.formatFixed(rareFindBreakdown.guild, 2),
                         label: i18n_js.t('profitDisplay.guildShrineLabel'),
                     })
                 );
             }
-            modifierSummaryParts.push(i18n_js.t('profitDisplay.modifierSummaryRare', { value: rareFindBonus.toFixed(2) }));
+            modifierSummaryParts.push(i18n_js.t('profitDisplay.modifierSummaryRare', { value: formatters_js.formatFixed(rareFindBonus, 2) }));
             modifierSubSections.push(
-                makeModifierSection(i18n_js.t('profitDisplay.rareFindLabel'), `${rareFindBonus.toFixed(2)}%`, rareRows)
+                makeModifierSection(i18n_js.t('profitDisplay.rareFindLabel'), `${formatters_js.formatFixed(rareFindBonus, 2)}%`, rareRows)
             );
         }
 
@@ -2834,8 +2896,8 @@
         const topLevelContent = document.createElement('div');
         topLevelContent.innerHTML = `
         <div style="margin-bottom: 4px;">${i18n_js.t('profitDisplay.actionsEfficiencyLine', {
-            actions: `${profitData.actionsPerHour.toFixed(2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-            efficiency: profitData.totalEfficiency.toFixed(2),
+            actions: `${formatters_js.formatFixed(profitData.actionsPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+            efficiency: formatters_js.formatFixed(profitData.totalEfficiency, 2),
         })}</div>
     `;
 
@@ -3150,7 +3212,7 @@
         );
         baseOutputLine.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
             name: profitData.itemName,
-            rate: `${profitData.itemsPerHour.toFixed(2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+            rate: `${formatters_js.formatFixed(profitData.itemsPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
             price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
             missingNote: baseOutputMissingNote,
             revenue: `${formatters_js.formatLargeNumber(Math.round(profitData.itemsPerHour * profitData.outputPrice))}${i18n_js.t('profitDisplay.hrSuffix')}`,
@@ -3163,7 +3225,7 @@
             gourmetLine.textContent = i18n_js.t('profitDisplay.gourmetOutputLinePlus', {
                 name: profitData.itemName,
                 pct: formatters_js.formatPercentage(profitData.gourmetBonus, 1),
-                rate: `${profitData.gourmetBonusItems.toFixed(2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                rate: `${formatters_js.formatFixed(profitData.gourmetBonusItems, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                 price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
                 missingNote: baseOutputMissingNote,
                 revenue: `${formatters_js.formatLargeNumber(Math.round(profitData.gourmetBonusItems * profitData.outputPrice))}${i18n_js.t('profitDisplay.hrSuffix')}`,
@@ -3209,7 +3271,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${dropsPerHour.toFixed(decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                    rate: `${formatters_js.formatFixed(dropsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     pct: dropRatePct,
                     revenue: `${formatters_js.formatLargeNumber(Math.round(revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
                 });
@@ -3227,7 +3289,7 @@
                 i18n_js.t('profitDisplay.essenceDropsHeader', {
                     label: `${essenceRevenueLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     count: essenceDrops.length,
-                    pct: essenceFindBonus.toFixed(2),
+                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
                 }),
                 null,
                 essenceContent,
@@ -3248,7 +3310,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${dropsPerHour.toFixed(decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                    rate: `${formatters_js.formatFixed(dropsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     pct: dropRatePct,
                     revenue: `${formatters_js.formatLargeNumber(Math.round(revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
                 });
@@ -3305,7 +3367,7 @@
                 if (profitData.artisanBonus > 0 && material.baseAmount && material.amount !== material.baseAmount) {
                     const baseAmountPerHour = material.baseAmount * profitData.actionsPerHour * efficiencyMultiplier;
                     artisanNote = i18n_js.t('profitDisplay.artisanReductionNote', {
-                        baseAmount: baseAmountPerHour.toFixed(2),
+                        baseAmount: formatters_js.formatFixed(baseAmountPerHour, 2),
                         pct: formatters_js.formatPercentage(profitData.artisanBonus, 1),
                     });
                 }
@@ -3315,7 +3377,7 @@
 
                 line.textContent = i18n_js.t('profitDisplay.materialCostLine', {
                     name: material.itemName,
-                    rate: `${amountPerHour.toFixed(2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                    rate: `${formatters_js.formatFixed(amountPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     artisanNote,
                     price: formatters_js.formatWithSeparator(Math.round(material.askPrice)),
                     missingNote: missingPriceNote,
@@ -3352,7 +3414,7 @@
                 const missingPriceNote = getMissingPriceIndicator(tea.missingPrice || tea.isOutlier);
                 line.textContent = i18n_js.t('profitDisplay.drinkCostLineNoEach', {
                     name: tea.itemName,
-                    rate: `${tea.drinksPerHour.toFixed(2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+                    rate: `${formatters_js.formatFixed(tea.drinksPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
                     price: formatters_js.formatWithSeparator(Math.round(tea.pricePerDrink)),
                     missingNote: missingPriceNote,
                     revenue: `${formatters_js.formatLargeNumber(Math.round(tea.totalCost))}${i18n_js.t('profitDisplay.hrSuffix')}`,
@@ -3433,7 +3495,7 @@
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: profitData.houseEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.houseEfficiency, 2),
                     label: i18n_js.t('profitDisplay.houseRoomLabel'),
                 })
             );
@@ -3442,7 +3504,7 @@
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: profitData.teaEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.teaEfficiency, 2),
                     label: i18n_js.t('profitDisplay.teaLabel'),
                 })
             );
@@ -3450,13 +3512,13 @@
         if ((profitData.equipmentEfficiencyItems || []).length > 0) {
             for (const item of profitData.equipmentEfficiencyItems) {
                 const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                effRows.push(`+${item.value.toFixed(2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
+                effRows.push(`+${formatters_js.formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
             }
         } else if (profitData.equipmentEfficiency > 0) {
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: profitData.equipmentEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.equipmentEfficiency, 2),
                     label: i18n_js.t('profitDisplay.equipmentLabel'),
                 })
             );
@@ -3465,7 +3527,7 @@
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: profitData.communityEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.communityEfficiency, 2),
                     label: i18n_js.t('profitDisplay.communityBuffLabel'),
                 })
             );
@@ -3474,7 +3536,7 @@
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: '',
-                    value: profitData.achievementEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.achievementEfficiency, 2),
                     label: i18n_js.t('profitDisplay.achievementLabel'),
                 })
             );
@@ -3486,19 +3548,19 @@
             effRows.push(
                 i18n_js.t('profitDisplay.modifierRow', {
                     icon: simSprite,
-                    value: profitData.personalEfficiency.toFixed(2),
+                    value: formatters_js.formatFixed(profitData.personalEfficiency, 2),
                     label: i18n_js.t('profitDisplay.scrollOfEfficiencyLabel'),
                 })
             );
         }
         if (effRows.length > 0) {
             modifierSummaryParts.push(
-                i18n_js.t('profitDisplay.modifierSummaryEff', { value: profitData.totalEfficiency.toFixed(2) })
+                i18n_js.t('profitDisplay.modifierSummaryEff', { value: formatters_js.formatFixed(profitData.totalEfficiency, 2) })
             );
             modifierSubSections.push(
                 makeModifierSectionProd(
                     i18n_js.t('profitDisplay.efficiencyLabel'),
-                    `${profitData.totalEfficiency.toFixed(2)}%`,
+                    `${formatters_js.formatFixed(profitData.totalEfficiency, 2)}%`,
                     effRows
                 )
             );
@@ -3511,13 +3573,13 @@
             const rareRows = [];
             for (const item of productionRareFindBreakdown.equipmentItems || []) {
                 const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                rareRows.push(`+${item.value.toFixed(2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
+                rareRows.push(`+${formatters_js.formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
             }
             if (productionRareFindBreakdown.house > 0) {
                 rareRows.push(
                     i18n_js.t('profitDisplay.modifierRow', {
                         icon: '',
-                        value: productionRareFindBreakdown.house.toFixed(2),
+                        value: formatters_js.formatFixed(productionRareFindBreakdown.house, 2),
                         label: i18n_js.t('profitDisplay.houseRoomsPluralLabel'),
                     })
                 );
@@ -3526,7 +3588,7 @@
                 rareRows.push(
                     i18n_js.t('profitDisplay.modifierRow', {
                         icon: '',
-                        value: productionRareFindBreakdown.achievement.toFixed(2),
+                        value: formatters_js.formatFixed(productionRareFindBreakdown.achievement, 2),
                         label: i18n_js.t('profitDisplay.achievementLabel'),
                     })
                 );
@@ -3538,18 +3600,18 @@
                 rareRows.push(
                     i18n_js.t('profitDisplay.modifierRow', {
                         icon: simSprite,
-                        value: productionRareFindBreakdown.personal.toFixed(2),
+                        value: formatters_js.formatFixed(productionRareFindBreakdown.personal, 2),
                         label: i18n_js.t('profitDisplay.scrollOfRareFindLabel'),
                     })
                 );
             }
             modifierSummaryParts.push(
-                i18n_js.t('profitDisplay.modifierSummaryRare', { value: productionRareFindBonus.toFixed(2) })
+                i18n_js.t('profitDisplay.modifierSummaryRare', { value: formatters_js.formatFixed(productionRareFindBonus, 2) })
             );
             modifierSubSections.push(
                 makeModifierSectionProd(
                     i18n_js.t('profitDisplay.rareFindLabel'),
-                    `${productionRareFindBonus.toFixed(2)}%`,
+                    `${formatters_js.formatFixed(productionRareFindBonus, 2)}%`,
                     rareRows
                 )
             );
@@ -3622,7 +3684,7 @@
         const effectiveActionsPerHour = profitData.actionsPerHour * profitData.efficiencyMultiplier;
         topLevelContent.innerHTML = `
         <div style="margin-bottom: 4px;">${i18n_js.t('profitDisplay.actionsLine', {
-            actions: `${effectiveActionsPerHour.toFixed(2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+            actions: `${formatters_js.formatFixed(effectiveActionsPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
         })}</div>
     `;
 
@@ -3810,10 +3872,10 @@
     function formatPerAction(value) {
         const abs = Math.abs(value);
         if (abs >= 1000) return formatters_js.formatLargeNumber(Math.round(value));
-        if (abs >= 10) return value.toFixed(2);
-        if (abs >= 1) return value.toFixed(2);
+        if (abs >= 10) return formatters_js.formatFixed(value, 2);
+        if (abs >= 1) return formatters_js.formatFixed(value, 2);
         if (abs === 0) return '0';
-        return value.toFixed(2);
+        return formatters_js.formatFixed(value, 2);
     }
 
     /**
@@ -3866,7 +3928,7 @@
                 const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
                 line.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
                     name: output.name,
-                    rate: `${itemsPerAction.toFixed(2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                    rate: `${formatters_js.formatFixed(itemsPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                     price: formatters_js.formatWithSeparator(output.priceEach),
                     missingNote: missingPriceNote,
                     revenue: `${formatPerAction(revPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
@@ -3885,7 +3947,7 @@
                 line.textContent = i18n_js.t('profitDisplay.gourmetOutputLine', {
                     name: output.name,
                     pct: formatters_js.formatPercentage(profitData.gourmetBonus || 0, 1),
-                    rate: `${itemsPerAction.toFixed(2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                    rate: `${formatters_js.formatFixed(itemsPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                     price: formatters_js.formatWithSeparator(output.priceEach),
                     missingNote: missingPriceNote,
                     revenue: `${formatPerAction(revPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
@@ -3915,7 +3977,7 @@
                 consumedLine.style.marginLeft = '8px';
                 consumedLine.textContent = i18n_js.t('profitDisplay.processingConsumedLine', {
                     item: conversion.rawItem,
-                    rate: `${rawConsumedPerAction.toFixed(2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                    rate: `${formatters_js.formatFixed(rawConsumedPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                     price: formatters_js.formatWithSeparator(conversion.rawPriceEach),
                     missingNote: missingPriceNote,
                     revenue: `${formatPerAction(consumedRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
@@ -3926,7 +3988,7 @@
                 producedLine.style.marginLeft = '8px';
                 producedLine.textContent = i18n_js.t('profitDisplay.processingProducedLine', {
                     item: conversion.processedItem,
-                    rate: `${conversionsPerAction.toFixed(2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                    rate: `${formatters_js.formatFixed(conversionsPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                     price: formatters_js.formatWithSeparator(conversion.processedPriceEach),
                     missingNote: missingPriceNote,
                     revenue: `${formatPerAction(producedRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
@@ -3989,7 +4051,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${dropsPA.toFixed(4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                    rate: `${formatters_js.formatFixed(dropsPA, 4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                     pct: dropRatePct,
                     revenue: `${formatPerAction(revenuePA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                 });
@@ -4010,7 +4072,7 @@
                 i18n_js.t('profitDisplay.essenceDropsHeader', {
                     label: essenceRevenueLabel,
                     count: essenceDrops.length,
-                    pct: essenceFindBonus.toFixed(2),
+                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
                 }),
                 null,
                 essenceContent,
@@ -4031,7 +4093,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${dropsPA.toFixed(4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                    rate: `${formatters_js.formatFixed(dropsPA, 4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                     pct: dropRatePct,
                     revenue: `${formatPerAction(revenuePA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                 });
@@ -4088,7 +4150,7 @@
                 const missingPriceNote = getMissingPriceIndicator(drink.missingPrice || drink.isOutlier);
                 line.textContent = i18n_js.t('profitDisplay.drinkCostLineEach', {
                     name: getItemName(drink.hrid, drink.name),
-                    rate: `${drinksPA.toFixed(2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                    rate: `${formatters_js.formatFixed(drinksPA, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                     price: formatters_js.formatWithSeparator(drink.priceEach),
                     missingNote: missingPriceNote,
                     revenue: `${formatPerAction(costPA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
@@ -4244,7 +4306,7 @@
         );
         baseOutputLine.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
             name: profitData.itemName,
-            rate: `${baseItemsPerAction.toFixed(2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+            rate: `${formatters_js.formatFixed(baseItemsPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
             price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
             missingNote: baseOutputMissingNote,
             revenue: `${formatPerAction(baseRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
@@ -4257,7 +4319,7 @@
             gourmetLine.textContent = i18n_js.t('profitDisplay.gourmetOutputLinePlus', {
                 name: profitData.itemName,
                 pct: formatters_js.formatPercentage(profitData.gourmetBonus, 1),
-                rate: `${gourmetItemsPerAction.toFixed(2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                rate: `${formatters_js.formatFixed(gourmetItemsPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                 price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
                 missingNote: baseOutputMissingNote,
                 revenue: `${formatPerAction(gourmetRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
@@ -4301,7 +4363,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${dropsPA.toFixed(4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                    rate: `${formatters_js.formatFixed(dropsPA, 4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                     pct: dropRatePct,
                     revenue: `${formatPerAction(revenuePA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                 });
@@ -4322,7 +4384,7 @@
                 i18n_js.t('profitDisplay.essenceDropsHeader', {
                     label: essenceRevenueLabel,
                     count: essenceDrops.length,
-                    pct: essenceFindBonus.toFixed(2),
+                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
                 }),
                 null,
                 essenceContent,
@@ -4343,7 +4405,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${dropsPA.toFixed(4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                    rate: `${formatters_js.formatFixed(dropsPA, 4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                     pct: dropRatePct,
                     revenue: `${formatPerAction(revenuePA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                 });
@@ -4400,7 +4462,7 @@
                 if (profitData.artisanBonus > 0 && material.baseAmount && material.amount !== material.baseAmount) {
                     const baseAmountPerAction = material.baseAmount; // per-action quantity is fixed, unaffected by efficiency
                     artisanNote = i18n_js.t('profitDisplay.artisanReductionNote', {
-                        baseAmount: baseAmountPerAction.toFixed(2),
+                        baseAmount: formatters_js.formatFixed(baseAmountPerAction, 2),
                         pct: formatters_js.formatPercentage(profitData.artisanBonus, 1),
                     });
                 }
@@ -4410,7 +4472,7 @@
 
                 line.textContent = i18n_js.t('profitDisplay.materialCostLine', {
                     name: material.itemName,
-                    rate: `${amountPerAction.toFixed(2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                    rate: `${formatters_js.formatFixed(amountPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                     artisanNote,
                     price: formatters_js.formatWithSeparator(Math.round(material.askPrice)),
                     missingNote: missingPriceNote,
@@ -4448,7 +4510,7 @@
                 const missingPriceNote = getMissingPriceIndicator(tea.missingPrice || tea.isOutlier);
                 line.textContent = i18n_js.t('profitDisplay.drinkCostLineEach', {
                     name: tea.itemName,
-                    rate: `${drinksPA.toFixed(2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+                    rate: `${formatters_js.formatFixed(drinksPA, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
                     price: formatters_js.formatWithSeparator(Math.round(tea.pricePerDrink)),
                     missingNote: missingPriceNote,
                     revenue: `${formatPerAction(costPA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
@@ -4603,7 +4665,7 @@
                 const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
                 line.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
                     name: output.name,
-                    rate: `${totalItems.toFixed(2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
+                    rate: `${formatters_js.formatFixed(totalItems, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
                     price: formatters_js.formatWithSeparator(output.priceEach),
                     missingNote: missingPriceNote,
                     revenue: formatters_js.formatLargeNumber(Math.round(totalRevenueLine)),
@@ -4624,7 +4686,7 @@
                 line.textContent = i18n_js.t('profitDisplay.gourmetOutputLine', {
                     name: output.name,
                     pct: formatters_js.formatPercentage(profitData.gourmetBonus || 0, 1),
-                    rate: `${totalItems.toFixed(2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
+                    rate: `${formatters_js.formatFixed(totalItems, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
                     price: formatters_js.formatWithSeparator(output.priceEach),
                     missingNote: missingPriceNote,
                     revenue: formatters_js.formatLargeNumber(Math.round(totalRevenueLine)),
@@ -4656,7 +4718,7 @@
                 consumedLine.style.marginLeft = '8px';
                 consumedLine.textContent = i18n_js.t('profitDisplay.processingConsumedLine', {
                     item: conversion.rawItem,
-                    rate: `${totalConsumed.toFixed(2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
+                    rate: `${formatters_js.formatFixed(totalConsumed, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
                     price: formatters_js.formatWithSeparator(conversion.rawPriceEach),
                     missingNote: missingPriceNote,
                     revenue: formatters_js.formatLargeNumber(Math.round(consumedRevenue)),
@@ -4667,7 +4729,7 @@
                 producedLine.style.marginLeft = '8px';
                 producedLine.textContent = i18n_js.t('profitDisplay.processingProducedLine', {
                     item: conversion.processedItem,
-                    rate: `${totalProduced.toFixed(2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
+                    rate: `${formatters_js.formatFixed(totalProduced, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
                     price: formatters_js.formatWithSeparator(conversion.processedPriceEach),
                     missingNote: missingPriceNote,
                     revenue: formatters_js.formatLargeNumber(Math.round(producedRevenue)),
@@ -4730,7 +4792,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${totalDrops.toFixed(2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
+                    rate: `${formatters_js.formatFixed(totalDrops, 2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
                     pct: dropRatePct,
                     revenue: formatters_js.formatLargeNumber(Math.round(totalRevenue)),
                 });
@@ -4747,7 +4809,7 @@
                 i18n_js.t('profitDisplay.essenceDropsHeader', {
                     label: essenceRevenueLabel,
                     count: essenceDrops.length,
-                    pct: essenceFindBonus.toFixed(2),
+                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
                 }),
                 null,
                 essenceContent,
@@ -4771,7 +4833,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${totalDrops.toFixed(2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
+                    rate: `${formatters_js.formatFixed(totalDrops, 2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
                     pct: dropRatePct,
                     revenue: formatters_js.formatLargeNumber(Math.round(totalRevenue)),
                 });
@@ -4821,7 +4883,7 @@
                 const missingPriceNote = getMissingPriceIndicator(drink.missingPrice || drink.isOutlier);
                 line.textContent = i18n_js.t('profitDisplay.drinkCostLineNoEach', {
                     name: getItemName(drink.hrid, drink.name),
-                    rate: `${totalDrinks.toFixed(2)} ${i18n_js.t('profitDisplay.drinksUnit')}`,
+                    rate: `${formatters_js.formatFixed(totalDrinks, 2)} ${i18n_js.t('profitDisplay.drinksUnit')}`,
                     price: formatters_js.formatWithSeparator(drink.priceEach),
                     missingNote: missingPriceNote,
                     revenue: formatters_js.formatLargeNumber(Math.round(totalCostLine)),
@@ -4970,7 +5032,7 @@
         );
         baseOutputLine.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
             name: profitData.itemName,
-            rate: `${totalBaseItems.toFixed(2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
+            rate: `${formatters_js.formatFixed(totalBaseItems, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
             price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
             missingNote: baseOutputMissingNote,
             revenue: formatters_js.formatLargeNumber(Math.round(totalBaseRevenue)),
@@ -4985,7 +5047,7 @@
             gourmetLine.textContent = i18n_js.t('profitDisplay.gourmetOutputLinePlus', {
                 name: profitData.itemName,
                 pct: formatters_js.formatPercentage(profitData.gourmetBonus, 1),
-                rate: `${totalGourmetItems.toFixed(2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
+                rate: `${formatters_js.formatFixed(totalGourmetItems, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
                 price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
                 missingNote: baseOutputMissingNote,
                 revenue: formatters_js.formatLargeNumber(Math.round(totalGourmetRevenue)),
@@ -5033,7 +5095,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${totalDrops.toFixed(2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
+                    rate: `${formatters_js.formatFixed(totalDrops, 2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
                     pct: dropRatePct,
                     revenue: formatters_js.formatLargeNumber(Math.round(totalRevenueLine)),
                 });
@@ -5052,7 +5114,7 @@
                 i18n_js.t('profitDisplay.essenceDropsHeader', {
                     label: essenceRevenueLabel,
                     count: essenceDrops.length,
-                    pct: essenceFindBonus.toFixed(2),
+                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
                 }),
                 null,
                 essenceContent,
@@ -5077,7 +5139,7 @@
                 const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
                 line.textContent = i18n_js.t('profitDisplay.dropLine', {
                     itemName: drop.itemName,
-                    rate: `${totalDrops.toFixed(2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
+                    rate: `${formatters_js.formatFixed(totalDrops, 2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
                     pct: dropRatePct,
                     revenue: formatters_js.formatLargeNumber(Math.round(totalRevenueLine)),
                 });
@@ -5131,7 +5193,7 @@
                 if (profitData.artisanBonus > 0 && material.baseAmount && material.amount !== material.baseAmount) {
                     const baseTotalAmount = material.baseAmount * actionsCount;
                     artisanNote = i18n_js.t('profitDisplay.artisanReductionNote', {
-                        baseAmount: baseTotalAmount.toFixed(2),
+                        baseAmount: formatters_js.formatFixed(baseTotalAmount, 2),
                         pct: formatters_js.formatPercentage(profitData.artisanBonus, 1),
                     });
                 }
@@ -5141,7 +5203,7 @@
 
                 line.textContent = i18n_js.t('profitDisplay.materialCostLine', {
                     name: material.itemName,
-                    rate: `${totalMaterial.toFixed(2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
+                    rate: `${formatters_js.formatFixed(totalMaterial, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
                     artisanNote,
                     price: formatters_js.formatWithSeparator(Math.round(material.askPrice)),
                     missingNote: missingPriceNote,
@@ -5177,7 +5239,7 @@
                 const missingPriceNote = getMissingPriceIndicator(tea.missingPrice || tea.isOutlier);
                 line.textContent = i18n_js.t('profitDisplay.drinkCostLineNoEach', {
                     name: tea.itemName,
-                    rate: `${totalDrinks.toFixed(2)} ${i18n_js.t('profitDisplay.drinksUnit')}`,
+                    rate: `${formatters_js.formatFixed(totalDrinks, 2)} ${i18n_js.t('profitDisplay.drinksUnit')}`,
                     price: formatters_js.formatWithSeparator(Math.round(tea.pricePerDrink)),
                     missingNote: missingPriceNote,
                     revenue: formatters_js.formatLargeNumber(Math.round(totalTeaCost)),
@@ -10285,8 +10347,8 @@
             }
 
             // Extract inventory count from parentheses (e.g., "Coinify: Item (4312)" -> 4312)
-            const inventoryCountMatch = actionNameText.match(/\(([\d,]+)\)$/);
-            const inventoryCount = inventoryCountMatch ? parseInt(inventoryCountMatch[1].replace(/,/g, ''), 10) : null;
+            const inventoryCountMatch = normalizeGameNumbers(actionNameText).match(/\((\d+)\)$/);
+            const inventoryCount = inventoryCountMatch ? parseInt(inventoryCountMatch[1], 10) : null;
 
             // Find the matching action in cache
             const cachedActions = dataManager.getCurrentActions();
@@ -10718,7 +10780,7 @@
 
             // Time per action
             if (config.getSetting('actionBar_showActionDuration')) {
-                statsToAppend.push(i18n_js.t('actionTimeDisplay.secondsPerAction', { time: actionTime.toFixed(2) }));
+                statsToAppend.push(i18n_js.t('actionTimeDisplay.secondsPerAction', { time: formatters_js.formatFixed(actionTime, 2) }));
             }
 
             // Actions/hr and items/hr
@@ -10975,9 +11037,9 @@
             const statsToAppend = [];
 
             if (config.getSetting('actionBar_showActionDuration')) {
-                statsToAppend.push(i18n_js.t('actionTimeDisplay.secondsPerAction', { time: perActionTime.toFixed(2) }));
+                statsToAppend.push(i18n_js.t('actionTimeDisplay.secondsPerAction', { time: formatters_js.formatFixed(perActionTime, 2) }));
             }
-            statsToAppend.push(i18n_js.t('actionTimeDisplay.successRate', { rate: actualSuccessRate.toFixed(1) }));
+            statsToAppend.push(i18n_js.t('actionTimeDisplay.successRate', { rate: formatters_js.formatFixed(actualSuccessRate, 1) }));
             statsToAppend.push(i18n_js.t('actionTimeDisplay.toTarget', { count: formatters_js.formatWithSeparator(effectiveAttempts) }));
 
             if (protectFrom > 0 && effectiveProtections > 0) {
@@ -11404,9 +11466,9 @@
             if (num < 10000) {
                 return num.toLocaleString(); // Under 10K: show full number with commas
             } else if (num < 1000000) {
-                return (num / 1000).toFixed(1) + 'K'; // 10K-999K: show with K
+                return formatters_js.formatFixed(num / 1000, 1) + 'K'; // 10K-999K: show with K
             } else {
-                return (num / 1000000).toFixed(2) + 'M'; // 1M+: show with M
+                return formatters_js.formatFixed(num / 1000000, 2) + 'M'; // 1M+: show with M
             }
         }
 
@@ -12582,7 +12644,7 @@
             if (!span) return;
             this.spanEl = span;
 
-            const values = span.textContent.match(/\d+(?:\.\d+)?/g);
+            const values = normalizeGameNumbers(span.textContent).match(/\d+(?:\.\d+)?/g);
             if (!values?.length) return;
 
             // When the span already contains our own "remaining / total" rendering,
@@ -12690,7 +12752,7 @@
 
             if (remaining !== undefined) {
                 remaining = Math.max(0, remaining);
-                span.textContent = remaining.toFixed(1) + 's / ' + this.totalTime.toFixed(1) + 's';
+                span.textContent = formatters_js.formatFixed(remaining, 1) + 's / ' + formatters_js.formatFixed(this.totalTime, 1) + 's';
             }
         }
 
@@ -12703,7 +12765,7 @@
             if (this.textEl && this.totalTime) {
                 const span = this.spanEl?.isConnected ? this.spanEl : this.textEl.querySelector('span');
                 if (span) {
-                    span.textContent = this.totalTime.toFixed(1) + 's';
+                    span.textContent = formatters_js.formatFixed(this.totalTime, 1) + 's';
                 }
             }
             if (this.actionCompletedHandler) {
@@ -13169,12 +13231,12 @@
                     const timeAfterEquipment = baseTime / (1 + speedBonus);
                     const displayTimeAfterEquipment = Math.max(profitConstants_js.MIN_ACTION_TIME_SECONDS, timeAfterEquipment);
                     const equipmentClampSuffix =
-                        timeAfterEquipment < profitConstants_js.MIN_ACTION_TIME_SECONDS ? ` (${timeAfterEquipment.toFixed(2)}s)` : '';
+                        timeAfterEquipment < profitConstants_js.MIN_ACTION_TIME_SECONDS ? ` (${formatters_js.formatFixed(timeAfterEquipment, 2)}s)` : '';
 
                     speedLines.push(
                         i18n_js.t('taskProfitDisplay.baseSpeedLine', {
-                            base: baseTime.toFixed(2),
-                            after: displayTimeAfterEquipment.toFixed(2),
+                            base: formatters_js.formatFixed(baseTime, 2),
+                            after: formatters_js.formatFixed(displayTimeAfterEquipment, 2),
                         }) + equipmentClampSuffix
                     );
                     if (speedBonus > 0) {
@@ -13220,13 +13282,13 @@
                         for (const item of speedBreakdown.consumables) {
                             const detailText =
                                 item.drinkConcentration > 0
-                                    ? ` (${item.baseSpeed.toFixed(2)}% × ${(1 + item.drinkConcentration / 100).toFixed(2)})`
+                                    ? ` (${formatters_js.formatFixed(item.baseSpeed, 2)}% × ${formatters_js.formatFixed(1 + item.drinkConcentration / 100, 2)})`
                                     : '';
                             speedLines.push(
                                 i18n_js.t('alchemyProfitDisplay.speedDetailLine', {
                                     name: getItemName(item.hrid, item.name),
                                     enh: '',
-                                    value: `${item.speed.toFixed(2)}%`,
+                                    value: `${formatters_js.formatFixed(item.speed, 2)}%`,
                                 }) + detailText
                             );
                         }
@@ -13248,7 +13310,7 @@
                         }
                         if (speedBreakdown.guild > 0) {
                             speedLines.push(
-                                i18n_js.t('quickInputButtons.guildShrineBonusLine', { pct: speedBreakdown.guild.toFixed(1) })
+                                i18n_js.t('quickInputButtons.guildShrineBonusLine', { pct: formatters_js.formatFixed(speedBreakdown.guild, 1) })
                             );
                         }
                     }
@@ -13257,13 +13319,13 @@
                     if (isTaskAction && taskSpeedBonus > 0) {
                         speedLines.push(''); // Empty line separator
                         speedLines.push(
-                            `<span style="font-weight: 500;">${i18n_js.t('taskProfitDisplay.taskSpeedMultiplicativeLine', { pct: taskSpeedBonus.toFixed(2) })}</span>`
+                            `<span style="font-weight: 500;">${i18n_js.t('taskProfitDisplay.taskSpeedMultiplicativeLine', { pct: formatters_js.formatFixed(taskSpeedBonus, 2) })}</span>`
                         );
                         speedLines.push(
                             i18n_js.t('quickInputButtons.taskSpeedTimeChangeLine', {
-                                before: displayTimeAfterEquipment.toFixed(2),
+                                before: formatters_js.formatFixed(displayTimeAfterEquipment, 2),
                                 clampSuffix: equipmentClampSuffix,
-                                after: actionTime.toFixed(2),
+                                after: formatters_js.formatFixed(actionTime, 2),
                                 rate: profitHelpers_js.calculateActionsPerHour(actionTime).toFixed(0),
                             })
                         );
@@ -13277,20 +13339,18 @@
 
                                 // Calculate breakdown
                                 const baseTaskSpeed = itemDetails.equipmentDetail?.noncombatStats?.taskSpeed || 0;
-                                const enhancementBonus =
-                                    itemDetails.equipmentDetail?.noncombatEnhancementBonuses?.taskSpeed || 0;
-                                const enhancementLevel = trinketSlot.enhancementLevel || 0;
-
+                                // Whatever the badge gives beyond its base comes from enhancement
+                                const enhancementBonus = taskSpeedBonus - baseTaskSpeed * 100;
                                 const detailText =
                                     enhancementBonus > 0
-                                        ? ` (${(baseTaskSpeed * 100).toFixed(2)}% + ${(enhancementBonus * enhancementLevel * 100).toFixed(2)}%)`
+                                        ? ` (${formatters_js.formatFixed(baseTaskSpeed * 100, 2)}% + ${formatters_js.formatFixed(enhancementBonus, 2)}%)`
                                         : '';
 
                                 speedLines.push(
                                     i18n_js.t('alchemyProfitDisplay.speedDetailLine', {
                                         name: getItemName(trinketSlot.itemHrid, itemDetails.name),
                                         enh: enhText,
-                                        value: `${taskSpeedBonus.toFixed(2)}%`,
+                                        value: `${formatters_js.formatFixed(taskSpeedBonus, 2)}%`,
                                     }) + detailText
                                 );
                             }
@@ -13300,7 +13360,7 @@
                     // Add Efficiency breakdown
                     speedLines.push(''); // Empty line
                     speedLines.push(
-                        `<span style="font-weight: 500; color: var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY});">${i18n_js.t('alchemyProfitDisplay.efficiencyOutputLine', { efficiency: totalEfficiency.toFixed(2), multiplier: efficiencyMultiplier.toFixed(2), actionsPerHour: Math.round(profitHelpers_js.calculateActionsPerHour(actionTime) * efficiencyMultiplier) })}</span>`
+                        `<span style="font-weight: 500; color: var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY});">${i18n_js.t('alchemyProfitDisplay.efficiencyOutputLine', { efficiency: formatters_js.formatFixed(totalEfficiency, 2), multiplier: formatters_js.formatFixed(efficiencyMultiplier, 2), actionsPerHour: Math.round(profitHelpers_js.calculateActionsPerHour(actionTime) * efficiencyMultiplier) })}</span>`
                     );
 
                     // Detailed efficiency breakdown
@@ -13314,7 +13374,7 @@
                         // Show final level efficiency
                         speedLines.push(
                             i18n_js.t('alchemyProfitDisplay.effLevelDetailLine', {
-                                value: efficiencyBreakdown.levelEfficiency.toFixed(2),
+                                value: formatters_js.formatFixed(efficiencyBreakdown.levelEfficiency, 2),
                             })
                         );
 
@@ -13322,7 +13382,7 @@
                         speedLines.push(
                             '    - ' +
                                 i18n_js.t('taskProfitDisplay.rawLevelDeltaLine', {
-                                    pct: rawLevelDelta.toFixed(2),
+                                    pct: formatters_js.formatFixed(rawLevelDelta, 2),
                                     skillLevel: efficiencyBreakdown.skillLevel,
                                     baseRequirement: efficiencyBreakdown.baseRequirement,
                                 })
@@ -13340,7 +13400,7 @@
                                     '    - ' +
                                         i18n_js.t('taskProfitDisplay.levelImpactLine', {
                                             name: getItemName(tea.itemHrid, tea.name),
-                                            pct: baseTeaImpact.toFixed(2),
+                                            pct: formatters_js.formatFixed(baseTeaImpact, 2),
                                         })
                                 );
 
@@ -13349,7 +13409,7 @@
                                     const dcImpact = -tea.dcContribution;
                                     speedLines.push(
                                         '      - ' +
-                                            i18n_js.t('taskProfitDisplay.drinkConcentrationLine', { pct: dcImpact.toFixed(2) })
+                                            i18n_js.t('taskProfitDisplay.drinkConcentrationLine', { pct: formatters_js.formatFixed(dcImpact, 2) })
                                     );
                                 }
                             }
@@ -13361,7 +13421,7 @@
                         speedLines.push(
                             '  - ' +
                                 i18n_js.t('taskProfitDisplay.houseEfficiencyLine', {
-                                    pct: efficiencyBreakdown.houseEfficiency.toFixed(2),
+                                    pct: formatters_js.formatFixed(efficiencyBreakdown.houseEfficiency, 2),
                                     roomLabel: houseRoomName,
                                 })
                         );
@@ -13370,7 +13430,7 @@
                         speedLines.push(
                             '  - ' +
                                 i18n_js.t('taskProfitDisplay.equipmentEfficiencyLine', {
-                                    pct: efficiencyBreakdown.equipmentEfficiency.toFixed(2),
+                                    pct: formatters_js.formatFixed(efficiencyBreakdown.equipmentEfficiency, 2),
                                 })
                         );
                     }
@@ -13378,7 +13438,7 @@
                         speedLines.push(
                             '  - ' +
                                 i18n_js.t('taskProfitDisplay.achievementEfficiencyLine', {
-                                    pct: efficiencyBreakdown.achievementEfficiency.toFixed(2),
+                                    pct: formatters_js.formatFixed(efficiencyBreakdown.achievementEfficiency, 2),
                                 })
                         );
                     }
@@ -13390,7 +13450,7 @@
                                 i18n_js.t('alchemyProfitDisplay.speedDetailLine', {
                                     name: getItemName(tea.itemHrid, tea.name),
                                     enh: '',
-                                    value: `${tea.baseEfficiency.toFixed(2)}%`,
+                                    value: `${formatters_js.formatFixed(tea.baseEfficiency, 2)}%`,
                                 })
                             );
                             // Show DC contribution as sub-line if > 0
@@ -13398,7 +13458,7 @@
                                 speedLines.push(
                                     '    - ' +
                                         i18n_js.t('taskProfitDisplay.drinkConcentrationLine', {
-                                            pct: `+${tea.dcContribution.toFixed(2)}`,
+                                            pct: `+${formatters_js.formatFixed(tea.dcContribution, 2)}`,
                                         })
                                 );
                             }
@@ -13411,7 +13471,7 @@
                         speedLines.push(
                             '  - ' +
                                 i18n_js.t('taskProfitDisplay.communityEfficiencyLine', {
-                                    pct: efficiencyBreakdown.communityEfficiency.toFixed(2),
+                                    pct: formatters_js.formatFixed(efficiencyBreakdown.communityEfficiency, 2),
                                     tier: communityBuffLevel,
                                 })
                         );
@@ -13423,14 +13483,14 @@
                         speedLines.push(
                             `  - ${simSprite}` +
                                 i18n_js.t('taskProfitDisplay.sealEfficiencyLine', {
-                                    pct: efficiencyBreakdown.personalEfficiency.toFixed(2),
+                                    pct: formatters_js.formatFixed(efficiencyBreakdown.personalEfficiency, 2),
                                 })
                         );
                     }
                     if (efficiencyBreakdown.guildEfficiency > 0) {
                         speedLines.push(
                             i18n_js.t('quickInputButtons.guildShrineBonusLine', {
-                                pct: efficiencyBreakdown.guildEfficiency.toFixed(2),
+                                pct: formatters_js.formatFixed(efficiencyBreakdown.guildEfficiency, 2),
                             })
                         );
                     }
@@ -14131,7 +14191,7 @@
                 lines.push(
                     i18n_js.t('alchemyProfitDisplay.currentLevelProgress', {
                         level: currentLevel,
-                        percent: progressPercent.toFixed(2),
+                        percent: formatters_js.formatFixed(progressPercent, 2),
                         nextLevel,
                     })
                 );
@@ -14142,14 +14202,14 @@
                     i18n_js.t('alchemyProfitDisplay.xpPerActionLine', {
                         base: formatters_js.formatWithSeparator(baseXP.toFixed(2)),
                         modified: formatters_js.formatWithSeparator(modifiedXP.toFixed(2)),
-                        multiplier: xpData.totalMultiplier.toFixed(2),
+                        multiplier: formatters_js.formatFixed(xpData.totalMultiplier, 2),
                     })
                 );
 
                 // XP breakdown (if any bonuses exist)
                 if (xpData.totalWisdom > 0 || xpData.charmExperience > 0) {
                     const totalXPBonus = (xpData.totalMultiplier - 1) * 100;
-                    lines.push(i18n_js.t('alchemyProfitDisplay.totalXpBonusLine', { value: totalXPBonus.toFixed(2) }));
+                    lines.push(i18n_js.t('alchemyProfitDisplay.totalXpBonusLine', { value: formatters_js.formatFixed(totalXPBonus, 2) }));
 
                     // List all sources that contribute
 
@@ -14161,7 +14221,7 @@
                                 i18n_js.t('alchemyProfitDisplay.xpItemBonusLine', {
                                     name: getItemName(item.itemHrid, item.name),
                                     enh: enhText,
-                                    value: item.value.toFixed(2),
+                                    value: formatters_js.formatFixed(item.value, 2),
                                 })
                             );
                         }
@@ -14175,7 +14235,7 @@
                                 i18n_js.t('alchemyProfitDisplay.xpItemBonusLine', {
                                     name: getItemName(item.itemHrid, item.name),
                                     enh: enhText,
-                                    value: item.value.toFixed(2),
+                                    value: formatters_js.formatFixed(item.value, 2),
                                 })
                             );
                         }
@@ -14184,7 +14244,9 @@
                     // House rooms
                     if (xpData.breakdown.houseWisdom > 0) {
                         lines.push(
-                            i18n_js.t('alchemyProfitDisplay.xpHouseRoomsLine', { value: xpData.breakdown.houseWisdom.toFixed(2) })
+                            i18n_js.t('alchemyProfitDisplay.xpHouseRoomsLine', {
+                                value: formatters_js.formatFixed(xpData.breakdown.houseWisdom, 2),
+                            })
                         );
                     }
 
@@ -14192,7 +14254,7 @@
                     if (xpData.breakdown.communityWisdom > 0) {
                         lines.push(
                             i18n_js.t('alchemyProfitDisplay.xpCommunityBuffLine', {
-                                value: xpData.breakdown.communityWisdom.toFixed(2),
+                                value: formatters_js.formatFixed(xpData.breakdown.communityWisdom, 2),
                             })
                         );
                     }
@@ -14201,7 +14263,7 @@
                     if (xpData.breakdown.consumableWisdom > 0) {
                         lines.push(
                             i18n_js.t('alchemyProfitDisplay.xpWisdomTeaLine', {
-                                value: xpData.breakdown.consumableWisdom.toFixed(2),
+                                value: formatters_js.formatFixed(xpData.breakdown.consumableWisdom, 2),
                             })
                         );
                     }
@@ -14210,7 +14272,7 @@
                     if (xpData.breakdown.achievementWisdom > 0) {
                         lines.push(
                             i18n_js.t('alchemyProfitDisplay.xpAchievementLine', {
-                                value: xpData.breakdown.achievementWisdom.toFixed(2),
+                                value: formatters_js.formatFixed(xpData.breakdown.achievementWisdom, 2),
                             })
                         );
                     }
@@ -14218,7 +14280,9 @@
                     // MooPass wisdom
                     if (xpData.breakdown.mooPassWisdom > 0) {
                         lines.push(
-                            i18n_js.t('alchemyProfitDisplay.xpMooPassLine', { value: xpData.breakdown.mooPassWisdom.toFixed(2) })
+                            i18n_js.t('alchemyProfitDisplay.xpMooPassLine', {
+                                value: formatters_js.formatFixed(xpData.breakdown.mooPassWisdom, 2),
+                            })
                         );
                     }
 
@@ -14230,14 +14294,16 @@
                         lines.push(
                             `    • ${simSprite}` +
                                 i18n_js.t('quickInputButtons.xpScrollOfWisdomLine', {
-                                    value: xpData.breakdown.personalWisdom.toFixed(2),
+                                    value: formatters_js.formatFixed(xpData.breakdown.personalWisdom, 2),
                                 })
                         );
                     }
                     if (xpData.breakdown.guildWisdom > 0) {
                         lines.push(
                             `    • ` +
-                                i18n_js.t('quickInputButtons.xpGuildShrineLine', { value: xpData.breakdown.guildWisdom.toFixed(2) })
+                                i18n_js.t('quickInputButtons.xpGuildShrineLine', {
+                                    value: formatters_js.formatFixed(xpData.breakdown.guildWisdom, 2),
+                                })
                         );
                     }
                 }
@@ -14366,7 +14432,7 @@
                     ${i18n_js.t('quickInputButtons.actionsToLevelResult', {
                         actions: formatters_js.formatWithSeparator(actionCount),
                         level: result.finalLevel,
-                        percent: result.percentToNext.toFixed(2),
+                        percent: formatters_js.formatFixed(result.percentToNext, 2),
                         time: formatters_js.timeReadable(result.timeElapsed),
                     })}
                 `;
@@ -14567,9 +14633,9 @@
                 '[class*="SkillActionDetail_successRate"] [class*="SkillActionDetail_value"]'
             );
             if (!el) return 1;
-            const match = el.textContent.trim().match(/([\d,.]+)%/);
+            const match = normalizeGameNumbers(el.textContent.trim()).match(/([\d,.]+)%/);
             if (!match) return 1;
-            return parseFloat(match[1].replace(',', '.')) / 100;
+            return parseFloat(match[1]) / 100;
         }
 
         /**
@@ -14628,7 +14694,7 @@
                 // Check for rares (< 5% drop rate, not essences), or a table holding only the action's rare drops
                 let isRare = containerIsRareTable(container, rareHrids);
                 if (!isRare && container.innerText.includes('%')) {
-                    const percentageMatch = container.innerText.match(/([\d.]+)%/);
+                    const percentageMatch = normalizeGameNumbers(container.innerText).match(/([\d.]+)%/);
                     isRare = Boolean(percentageMatch && parseFloat(percentageMatch[1]) < 5);
                 }
                 if (isRare) {
@@ -14742,7 +14808,7 @@
             if (!outputElement) return null;
 
             // Extract drop rate from the child's text
-            const dropRateText = child.innerText;
+            const dropRateText = normalizeGameNumbers(child.innerText);
             const rateMatch = dropRateText.match(/~?([\d.]+)%/);
             const dropRate = rateMatch ? parseFloat(rateMatch[1]) / 100 : 1; // Default to 100%
 
@@ -14766,7 +14832,7 @@
             }
 
             // Parse output values
-            const output = outputElement.innerText.split('-');
+            const output = normalizeGameNumbers(outputElement.innerText).split('-');
 
             // Calculate and set the expected output
             if (output.length > 1) {
@@ -15729,8 +15795,8 @@
                             bestProfitName,
                             bestProfit: formatters_js.formatKMB(bestProfit),
                             bestProfitExp: formatters_js.formatKMB(bestProfitExp || 0),
-                            ratio: ratio.toFixed(2),
-                            ratioPlus1: (1 + ratio).toFixed(2),
+                            ratio: formatters_js.formatFixed(ratio, 2),
+                            ratioPlus1: formatters_js.formatFixed(1 + ratio, 2),
                             effXp: formatters_js.formatKMB(effXp),
                         });
                     } else {
@@ -16528,8 +16594,8 @@
                             bestProfitName,
                             bestProfit: formatters_js.formatKMB(bestProfit),
                             bestProfitExp: formatters_js.formatKMB(bestProfitExp || 0),
-                            ratio: ratio.toFixed(2),
-                            ratioPlus1: (1 + ratio).toFixed(2),
+                            ratio: formatters_js.formatFixed(ratio, 2),
+                            ratioPlus1: formatters_js.formatFixed(1 + ratio, 2),
                             effXp: formatters_js.formatKMB(effXp),
                         });
                     } else {
@@ -20104,7 +20170,7 @@
      * @returns {number} Parsed value, or NaN if invalid
      */
     function parseKMB(str) {
-        const s = str.trim().toLowerCase();
+        const s = normalizeGameNumbers(str).trim().toLowerCase().replace(',', '.');
         const match = s.match(/^(\d+\.?\d*)\s*([kmb]?)$/);
         if (!match) return NaN;
         const multipliers = { k: 1e3, m: 1e6, b: 1e9 };
@@ -23047,7 +23113,7 @@
                 if (!element) return null;
 
                 const text = element.textContent.trim();
-                const match = text.match(/(\d+\.?\d*)/);
+                const match = normalizeGameNumbers(text).match(/(\d+\.?\d*)/);
                 if (!match) return null;
 
                 const totalSuccessRate = parseFloat(match[1]) / 100;
@@ -23714,12 +23780,11 @@
                     if (countElements[index]) {
                         const text = countElements[index].textContent.trim();
                         // Extract number after the "/" character (format: "/ 2" or "/ 450")
-                        const match = text.match(/\/\s*([\d,]+)/);
+                        const match = normalizeGameNumbers(text).match(/\/\s*([\d.]+)/);
                         let parsedCount = 1;
 
                         if (match) {
-                            const cleaned = match[1].replace(/,/g, '');
-                            parsedCount = parseFloat(cleaned);
+                            parsedCount = parseFloat(match[1]);
                         }
 
                         result.count = parsedCount || 1;
@@ -23753,7 +23818,7 @@
 
                             if (dropItemHrid === itemHrid) {
                                 // Found the matching drop element
-                                const text = dropElement.textContent.trim();
+                                const text = normalizeGameNumbers(dropElement.textContent.trim());
 
                                 // Extract count (at start of text)
                                 const countMatch = text.match(/^([\d\s,.]+)/);
@@ -25459,8 +25524,8 @@
     function formatBuffWithDC(scaledValue, dcBonus, suffix, isPercent) {
         // Format the main value
         const mainFormatted = isPercent
-            ? `+${Number.isInteger(scaledValue) ? scaledValue : scaledValue.toFixed(1)}${suffix}`
-            : `+${Number.isInteger(scaledValue) ? scaledValue : scaledValue.toFixed(1)}${suffix}`;
+            ? `+${Number.isInteger(scaledValue) ? scaledValue : formatters_js.formatFixed(scaledValue, 1)}${suffix}`
+            : `+${Number.isInteger(scaledValue) ? scaledValue : formatters_js.formatFixed(scaledValue, 1)}${suffix}`;
 
         // If no DC bonus, just return the main value
         if (dcBonus === 0) {
@@ -25469,8 +25534,8 @@
 
         // Format the DC bonus (with % suffix if percentage)
         const dcFormatted = isPercent
-            ? `(+${dcBonus < 1 ? dcBonus.toFixed(1) : dcBonus.toFixed(0)}%)`
-            : `(+${dcBonus < 1 ? dcBonus.toFixed(1) : dcBonus.toFixed(0)})`;
+            ? `(+${dcBonus < 1 ? formatters_js.formatFixed(dcBonus, 1) : dcBonus.toFixed(0)}%)`
+            : `(+${dcBonus < 1 ? formatters_js.formatFixed(dcBonus, 1) : dcBonus.toFixed(0)})`;
 
         return `${mainFormatted} ${dcFormatted}`;
     }
@@ -25972,7 +26037,7 @@
                     dcPercent: 0,
                 });
             } else if (alchemyContext) {
-                const dcPercent = result.drinkConcentration ? (result.drinkConcentration * 100).toFixed(2) : 0;
+                const dcPercent = result.drinkConcentration ? formatters_js.formatFixed(result.drinkConcentration * 100, 2) : 0;
                 header.textContent = i18n_js.t('teaRecommendation.headerTitle', {
                     goalLabel,
                     target: getAlchemyTargetLabel(alchemyContext),
@@ -25980,7 +26045,7 @@
                 });
             } else {
                 const displayName = locationTab || skillName;
-                const dcPercent = result.drinkConcentration ? (result.drinkConcentration * 100).toFixed(2) : 0;
+                const dcPercent = result.drinkConcentration ? formatters_js.formatFixed(result.drinkConcentration * 100, 2) : 0;
                 header.textContent = i18n_js.t('teaRecommendation.headerTitle', { goalLabel, target: displayName, dcPercent });
             }
             popup.appendChild(header);
@@ -26309,7 +26374,7 @@
                 `;
                     const cells = [
                         { text: getItemName(tea.hrid, tea.name), align: 'left' },
-                        { text: tea.unitsPerHour.toFixed(1), align: 'right' },
+                        { text: formatters_js.formatFixed(tea.unitsPerHour, 1), align: 'right' },
                         { text: formatters_js.formatKMB(tea.unitPrice), align: 'right' },
                         { text: formatters_js.formatKMB(tea.costPerHour), align: 'right', color: config.COLOR_GOLD },
                     ];
@@ -26899,7 +26964,7 @@
 
     /**
      * Return the primary output itemHrid for an action, or null if not applicable.
-     * Gathering: first entry of dropTable (the main resource, not rare drops).
+     * Gathering: the guaranteed resource in dropTable, or the second entry where there is one.
      * Production: first entry of outputItems.
      * @param {object} actionDetails
      * @returns {string|null}
@@ -26912,7 +26977,9 @@
             // Zone actions have multiple items at partial drop rates — showing just the first is misleading.
             const firstDrop = actionDetails.dropTable?.[0];
             if (!firstDrop || firstDrop.dropRate < 1) return null;
-            return firstDrop.itemHrid;
+            // The level 100 actions always drop the level 80 resource and sometimes a new one. The new one
+            // is what the action is for, and counting the first would repeat the level 80 tile's number.
+            return actionDetails.dropTable[1]?.itemHrid ?? firstDrop.itemHrid;
         }
 
         if (PRODUCTION_TYPES.includes(actionDetails.type)) {
@@ -27416,11 +27483,11 @@
         const abs = Math.abs(value);
         let formatted;
         if (abs >= 1e9) {
-            formatted = (value / 1e9).toFixed(1) + 'B';
+            formatted = formatters_js.formatFixed(value / 1e9, 1) + 'B';
         } else if (abs >= 1e6) {
-            formatted = (value / 1e6).toFixed(1) + 'M';
+            formatted = formatters_js.formatFixed(value / 1e6, 1) + 'M';
         } else if (abs >= 1e3) {
-            formatted = (value / 1e3).toFixed(1) + 'K';
+            formatted = formatters_js.formatFixed(value / 1e3, 1) + 'K';
         } else {
             formatted = formatters_js.numberFormatter(value);
         }
@@ -29465,7 +29532,7 @@
                     const dropsDisplay =
                         drop.dropsPerHour >= 10000
                             ? formatters_js.formatLargeNumber(Math.round(drop.dropsPerHour))
-                            : drop.dropsPerHour.toFixed(decimals);
+                            : formatters_js.formatFixed(drop.dropsPerHour, decimals);
 
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
@@ -29520,7 +29587,7 @@
                     line.textContent =
                         i18n_js.t('alchemyProfitDisplay.dropLineNoSuccessImpact', {
                             itemName,
-                            drops: drop.dropsPerHour.toFixed(decimals),
+                            drops: formatters_js.formatFixed(drop.dropsPerHour, decimals),
                             dropRate: dropRatePct,
                             price: formatters_js.formatWithSeparator(Math.round(drop.price)),
                             revenue: formatters_js.formatLargeNumber(Math.round(drop.revenuePerHour)),
@@ -29567,10 +29634,10 @@
 
                     // Show both base and effective drop rate (not affected by success rate)
                     if (profitData.rareFindBreakdown && profitData.rareFindBreakdown.total > 0) {
-                        const rareFindBonus = `${profitData.rareFindBreakdown.total.toFixed(2)}%`;
+                        const rareFindBonus = `${formatters_js.formatFixed(profitData.rareFindBreakdown.total, 2)}%`;
                         line.textContent = i18n_js.t('alchemyProfitDisplay.rareDropLineWithBonus', {
                             itemName,
-                            drops: drop.dropsPerHour.toFixed(decimals),
+                            drops: formatters_js.formatFixed(drop.dropsPerHour, decimals),
                             baseRate: baseDropRatePct,
                             bonus: rareFindBonus,
                             effectiveRate: effectiveDropRatePct,
@@ -29580,7 +29647,7 @@
                     } else {
                         line.textContent = i18n_js.t('alchemyProfitDisplay.dropLineNoSuccessImpact', {
                             itemName,
-                            drops: drop.dropsPerHour.toFixed(decimals),
+                            drops: formatters_js.formatFixed(drop.dropsPerHour, decimals),
                             dropRate: baseDropRatePct,
                             price: formatters_js.formatWithSeparator(Math.round(drop.price)),
                             revenue: formatters_js.formatLargeNumber(Math.round(drop.revenuePerHour)),
@@ -29835,7 +29902,7 @@
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
                     line.textContent = i18n_js.t('alchemyProfitDisplay.levelBonusLine', {
-                        value: `${effBreakdown.levelEfficiency.toFixed(2)}%`,
+                        value: `${formatters_js.formatFixed(effBreakdown.levelEfficiency, 2)}%`,
                     });
                     effContent.appendChild(line);
                 }
@@ -29844,7 +29911,7 @@
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
                     line.textContent = i18n_js.t('alchemyProfitDisplay.houseBonusLine', {
-                        value: `${effBreakdown.houseEfficiency.toFixed(2)}%`,
+                        value: `${formatters_js.formatFixed(effBreakdown.houseEfficiency, 2)}%`,
                     });
                     effContent.appendChild(line);
                 }
@@ -29853,7 +29920,7 @@
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
                     line.textContent = i18n_js.t('alchemyProfitDisplay.teaBonusLine', {
-                        value: `${effBreakdown.teaEfficiency.toFixed(2)}%`,
+                        value: `${formatters_js.formatFixed(effBreakdown.teaEfficiency, 2)}%`,
                     });
                     effContent.appendChild(line);
                 }
@@ -29862,7 +29929,7 @@
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
                     line.textContent = i18n_js.t('alchemyProfitDisplay.equipmentBonusLine', {
-                        value: `${effBreakdown.equipmentEfficiency.toFixed(2)}%`,
+                        value: `${formatters_js.formatFixed(effBreakdown.equipmentEfficiency, 2)}%`,
                     });
                     effContent.appendChild(line);
                 }
@@ -29871,7 +29938,7 @@
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
                     line.textContent = i18n_js.t('alchemyProfitDisplay.communityBuffLine', {
-                        value: `${effBreakdown.communityEfficiency.toFixed(2)}%`,
+                        value: `${formatters_js.formatFixed(effBreakdown.communityEfficiency, 2)}%`,
                     });
                     effContent.appendChild(line);
                 }
@@ -29880,7 +29947,7 @@
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
                     line.textContent = i18n_js.t('alchemyProfitDisplay.achievementBonusLine', {
-                        value: `${effBreakdown.achievementEfficiency.toFixed(2)}%`,
+                        value: `${formatters_js.formatFixed(effBreakdown.achievementEfficiency, 2)}%`,
                     });
                     effContent.appendChild(line);
                 }
@@ -29950,7 +30017,7 @@
                         const line = document.createElement('div');
                         line.style.marginLeft = '8px';
                         line.textContent = i18n_js.t('alchemyProfitDisplay.equipmentBonusLine', {
-                            value: `${rareBreakdown.equipment.toFixed(2)}%`,
+                            value: `${formatters_js.formatFixed(rareBreakdown.equipment, 2)}%`,
                         });
                         rareContent.appendChild(line);
                     }
@@ -29959,7 +30026,7 @@
                         const line = document.createElement('div');
                         line.style.marginLeft = '8px';
                         line.textContent = i18n_js.t('alchemyProfitDisplay.houseBonusLine', {
-                            value: `${rareBreakdown.house.toFixed(2)}%`,
+                            value: `${formatters_js.formatFixed(rareBreakdown.house, 2)}%`,
                         });
                         rareContent.appendChild(line);
                     }
@@ -29968,7 +30035,7 @@
                         const line = document.createElement('div');
                         line.style.marginLeft = '8px';
                         line.textContent = i18n_js.t('alchemyProfitDisplay.achievementBonusLine', {
-                            value: `${rareBreakdown.achievement.toFixed(2)}%`,
+                            value: `${formatters_js.formatFixed(rareBreakdown.achievement, 2)}%`,
                         });
                         rareContent.appendChild(line);
                     }
@@ -29976,7 +30043,7 @@
                     const rareSection = this.createTrackedCollapsible(
                         '',
                         i18n_js.t('alchemyProfitDisplay.rareFindSectionTitle', {
-                            value: `${rareBreakdown.total.toFixed(2)}%`,
+                            value: `${formatters_js.formatFixed(rareBreakdown.total, 2)}%`,
                         }),
                         null,
                         rareContent,
@@ -29998,7 +30065,7 @@
                         const line = document.createElement('div');
                         line.style.marginLeft = '8px';
                         line.textContent = i18n_js.t('alchemyProfitDisplay.equipmentBonusLine', {
-                            value: `${essenceBreakdown.equipment.toFixed(2)}%`,
+                            value: `${formatters_js.formatFixed(essenceBreakdown.equipment, 2)}%`,
                         });
                         essenceContent.appendChild(line);
                     }
@@ -30006,7 +30073,7 @@
                     const essenceSection = this.createTrackedCollapsible(
                         '',
                         i18n_js.t('alchemyProfitDisplay.essenceFindSectionTitle', {
-                            value: `${essenceBreakdown.total.toFixed(2)}%`,
+                            value: `${formatters_js.formatFixed(essenceBreakdown.total, 2)}%`,
                         }),
                         null,
                         essenceContent,
@@ -30044,7 +30111,7 @@
             const summaryLines = document.createElement('div');
             summaryLines.innerHTML = `
             <div style="margin-bottom: 4px;">${i18n_js.t('alchemyProfitDisplay.actionsSuccessRateLine', {
-                actions: profitData.actionsPerHour.toFixed(2),
+                actions: formatters_js.formatFixed(profitData.actionsPerHour, 2),
                 rate: formatters_js.formatPercentage(profitData.successRate, 2),
             })}</div>
         `;
@@ -30205,7 +30272,10 @@
                 // Base time and speed
                 const baseTime = 20;
                 lines.push(
-                    i18n_js.t('alchemyProfitDisplay.baseTimeLine', { base: baseTime.toFixed(2), time: actionTime.toFixed(2) })
+                    i18n_js.t('alchemyProfitDisplay.baseTimeLine', {
+                        base: formatters_js.formatFixed(baseTime, 2),
+                        time: formatters_js.formatFixed(actionTime, 2),
+                    })
                 );
 
                 // Always show actions/hr
@@ -30267,8 +30337,8 @@
                     `<span style="font-weight: 500; color: var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY});">${i18n_js.t(
                     'alchemyProfitDisplay.efficiencyOutputLine',
                     {
-                        efficiency: (profitData.efficiency * 100).toFixed(2),
-                        multiplier: efficiencyMultiplier.toFixed(2),
+                        efficiency: formatters_js.formatFixed(profitData.efficiency * 100, 2),
+                        multiplier: formatters_js.formatFixed(efficiencyMultiplier, 2),
                         actionsPerHour: effectiveActionsPerHour,
                     }
                 )}</span>`
@@ -30277,37 +30347,41 @@
                 const effBreakdown = profitData.efficiencyBreakdown;
                 if (effBreakdown.levelEfficiency > 0) {
                     lines.push(
-                        i18n_js.t('alchemyProfitDisplay.effLevelDetailLine', { value: effBreakdown.levelEfficiency.toFixed(2) })
+                        i18n_js.t('alchemyProfitDisplay.effLevelDetailLine', {
+                            value: formatters_js.formatFixed(effBreakdown.levelEfficiency, 2),
+                        })
                     );
                 }
                 if (effBreakdown.houseEfficiency > 0) {
                     lines.push(
-                        i18n_js.t('alchemyProfitDisplay.effHouseDetailLine', { value: effBreakdown.houseEfficiency.toFixed(2) })
+                        i18n_js.t('alchemyProfitDisplay.effHouseDetailLine', {
+                            value: formatters_js.formatFixed(effBreakdown.houseEfficiency, 2),
+                        })
                     );
                 }
                 if (effBreakdown.equipmentEfficiency > 0) {
                     lines.push(
                         i18n_js.t('alchemyProfitDisplay.effEquipmentDetailLine', {
-                            value: effBreakdown.equipmentEfficiency.toFixed(2),
+                            value: formatters_js.formatFixed(effBreakdown.equipmentEfficiency, 2),
                         })
                     );
                 }
                 if (effBreakdown.teaEfficiency > 0) {
                     lines.push(
-                        i18n_js.t('alchemyProfitDisplay.effTeaDetailLine', { value: effBreakdown.teaEfficiency.toFixed(2) })
+                        i18n_js.t('alchemyProfitDisplay.effTeaDetailLine', { value: formatters_js.formatFixed(effBreakdown.teaEfficiency, 2) })
                     );
                 }
                 if (effBreakdown.achievementEfficiency > 0) {
                     lines.push(
                         i18n_js.t('alchemyProfitDisplay.effAchievementDetailLine', {
-                            value: effBreakdown.achievementEfficiency.toFixed(2),
+                            value: formatters_js.formatFixed(effBreakdown.achievementEfficiency, 2),
                         })
                     );
                 }
                 if (effBreakdown.communityEfficiency > 0) {
                     lines.push(
                         i18n_js.t('alchemyProfitDisplay.effCommunityDetailLine', {
-                            value: effBreakdown.communityEfficiency.toFixed(2),
+                            value: formatters_js.formatFixed(effBreakdown.communityEfficiency, 2),
                         })
                     );
                 }
@@ -30459,7 +30533,7 @@
                 lines.push(
                     i18n_js.t('alchemyProfitDisplay.currentLevelProgress', {
                         level: currentLevel,
-                        percent: progressPercent.toFixed(2),
+                        percent: formatters_js.formatFixed(progressPercent, 2),
                         nextLevel,
                     })
                 );
@@ -30478,7 +30552,7 @@
                     i18n_js.t('alchemyProfitDisplay.xpPerActionLine', {
                         base: formatters_js.formatWithSeparator(baseXP.toFixed(2)),
                         modified: formatters_js.formatWithSeparator(modifiedXPSuccess.toFixed(2)),
-                        multiplier: wisdomMultiplier.toFixed(3),
+                        multiplier: formatters_js.formatFixed(wisdomMultiplier, 3),
                     })
                 );
 
@@ -30495,7 +30569,7 @@
                 // XP breakdown (if any bonuses exist)
                 if (xpData.totalWisdom > 0 || xpData.charmExperience > 0) {
                     const totalXPBonus = (xpData.totalMultiplier - 1) * 100;
-                    lines.push(i18n_js.t('alchemyProfitDisplay.totalXpBonusLine', { value: totalXPBonus.toFixed(2) }));
+                    lines.push(i18n_js.t('alchemyProfitDisplay.totalXpBonusLine', { value: formatters_js.formatFixed(totalXPBonus, 2) }));
 
                     // Equipment skill-specific XP (e.g., alchemy-specific equipment)
                     if (xpData.charmBreakdown && xpData.charmBreakdown.length > 0) {
@@ -30505,7 +30579,7 @@
                                 i18n_js.t('alchemyProfitDisplay.xpItemBonusLine', {
                                     name: getItemName(item.itemHrid, item.name),
                                     enh: enhText,
-                                    value: item.value.toFixed(2),
+                                    value: formatters_js.formatFixed(item.value, 2),
                                 })
                             );
                         }
@@ -30519,7 +30593,7 @@
                                 i18n_js.t('alchemyProfitDisplay.xpItemBonusLine', {
                                     name: getItemName(item.itemHrid, item.name),
                                     enh: enhText,
-                                    value: item.value.toFixed(2),
+                                    value: formatters_js.formatFixed(item.value, 2),
                                 })
                             );
                         }
@@ -30528,7 +30602,9 @@
                     // House rooms
                     if (xpData.breakdown.houseWisdom > 0) {
                         lines.push(
-                            i18n_js.t('alchemyProfitDisplay.xpHouseRoomsLine', { value: xpData.breakdown.houseWisdom.toFixed(2) })
+                            i18n_js.t('alchemyProfitDisplay.xpHouseRoomsLine', {
+                                value: formatters_js.formatFixed(xpData.breakdown.houseWisdom, 2),
+                            })
                         );
                     }
 
@@ -30536,7 +30612,7 @@
                     if (xpData.breakdown.communityWisdom > 0) {
                         lines.push(
                             i18n_js.t('alchemyProfitDisplay.xpCommunityBuffLine', {
-                                value: xpData.breakdown.communityWisdom.toFixed(2),
+                                value: formatters_js.formatFixed(xpData.breakdown.communityWisdom, 2),
                             })
                         );
                     }
@@ -30545,7 +30621,7 @@
                     if (xpData.breakdown.consumableWisdom > 0) {
                         lines.push(
                             i18n_js.t('alchemyProfitDisplay.xpWisdomTeaLine', {
-                                value: xpData.breakdown.consumableWisdom.toFixed(2),
+                                value: formatters_js.formatFixed(xpData.breakdown.consumableWisdom, 2),
                             })
                         );
                     }
@@ -30554,7 +30630,7 @@
                     if (xpData.breakdown.achievementWisdom > 0) {
                         lines.push(
                             i18n_js.t('alchemyProfitDisplay.xpAchievementLine', {
-                                value: xpData.breakdown.achievementWisdom.toFixed(2),
+                                value: formatters_js.formatFixed(xpData.breakdown.achievementWisdom, 2),
                             })
                         );
                     }
@@ -30562,7 +30638,9 @@
                     // MooPass wisdom
                     if (xpData.breakdown.mooPassWisdom > 0) {
                         lines.push(
-                            i18n_js.t('alchemyProfitDisplay.xpMooPassLine', { value: xpData.breakdown.mooPassWisdom.toFixed(2) })
+                            i18n_js.t('alchemyProfitDisplay.xpMooPassLine', {
+                                value: formatters_js.formatFixed(xpData.breakdown.mooPassWisdom, 2),
+                            })
                         );
                     }
                 }
@@ -31360,7 +31438,7 @@
 
             const parseFilterValue = (val) => {
                 if (!val) return null;
-                val = val.trim().toLowerCase();
+                val = normalizeGameNumbers(val).trim().toLowerCase().replace(',', '.');
                 const multipliers = { k: 1e3, m: 1e6, b: 1e9 };
                 const match = val.match(/^(-?[\d.]+)\s*([kmb])?$/);
                 if (!match) return null;
@@ -31751,7 +31829,7 @@
                     const dropsDisplay =
                         drop.dropsPerHour >= 10000
                             ? formatters_js.formatKMB(Math.round(drop.dropsPerHour))
-                            : drop.dropsPerHour.toFixed(2);
+                            : formatters_js.formatFixed(drop.dropsPerHour, 2);
 
                     const text = i18n_js.t('alchemyProfitDisplay.normalDropLine', {
                         itemName: LINK_MARKER,
@@ -35188,7 +35266,7 @@
          */
         _makeDeltaCell(delta, baseline, spriteUrl) {
             if (!(baseline > 0 && delta > 0)) return this._dashCell();
-            const pct = ((delta / baseline) * 100).toFixed(1);
+            const pct = formatters_js.formatFixed((delta / baseline) * 100, 1);
             const td = document.createElement('td');
             td.style.cssText = 'padding: 4px 8px; white-space: nowrap; color: rgba(140,210,140,0.85);';
             if (spriteUrl !== null) {

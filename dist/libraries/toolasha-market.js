@@ -1,7 +1,7 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.42.6
+ * Version: 3.42.7
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -196,6 +196,53 @@
         // Parse plain number
         const parsed = parseFloat(text);
         return isNaN(parsed) ? defaultValue : parsed;
+    }
+
+    const separatorCache = new Map();
+    let localeOverride;
+
+    /**
+     * @param {string} [locale] - Omit for the browser's default, which is what the game formats with
+     * @returns {{group: string, decimal: string}}
+     */
+    function getSeparators(locale = localeOverride) {
+        let separators = separatorCache.get(locale);
+        if (!separators) {
+            const parts = new Intl.NumberFormat(locale).formatToParts(12345.6);
+            separators = {
+                group: parts.find((part) => part.type === 'group')?.value ?? '',
+                decimal: parts.find((part) => part.type === 'decimal')?.value ?? '.',
+            };
+            separatorCache.set(locale, separators);
+        }
+        return separators;
+    }
+
+    /**
+     * Rewrite the numbers in game-displayed (or typed) text to plain form, "1.234,5K" → "1234.5K" in a
+     * German browser, so that they can be read with parseFloat. Surrounding text is left alone.
+     *
+     * A mark only counts as a thousands separator when a full group of digits follows it, so Toolasha's
+     * own period decimals ("7.29%") survive in a comma-decimal browser.
+     *
+     * @param {string} text - Text containing numbers
+     * @param {string} [locale] - Omit for the browser's default
+     * @returns {string}
+     */
+    function normalizeGameNumbers(text, locale) {
+        if (!text) return '';
+
+        const { group, decimal } = getSeparators(locale);
+        let result = String(text);
+
+        if (group) {
+            // Space and apostrophe separators each have look-alikes that mean the same thing
+            const mark = /\s/.test(group) ? '[\\u00a0\\u202f]' : group === '’' ? "[’']" : group.replace('.', '\\.');
+            // The optional pairs cover lakh grouping ("12,34,567")
+            result = result.replace(new RegExp(`(?<=\\d)${mark}(?=(?:\\d{2}${mark})*\\d{3}(?!\\d))`, 'g'), '');
+        }
+
+        return decimal === '.' ? result : result.replace(new RegExp(`(?<=\\d)${decimal}(?=\\d)`, 'g'), '.');
     }
 
     /**
@@ -1546,11 +1593,11 @@
             html += `<div>${i18n_js.t('tooltipEnhancement.timeMinutesLine', { value: minutes })}</div>`;
         } else if (totalSeconds < 86400) {
             // Less than 1 day: show hours
-            const hours = (totalSeconds / 3600).toFixed(1);
+            const hours = formatters_js.formatFixed(totalSeconds / 3600, 1);
             html += `<div>${i18n_js.t('tooltipEnhancement.timeHoursLine', { value: hours })}</div>`;
         } else {
             // 1 day or more: show days
-            const days = (totalSeconds / 86400).toFixed(1);
+            const days = formatters_js.formatFixed(totalSeconds / 86400, 1);
             html += `<div>${i18n_js.t('tooltipEnhancement.timeDaysLine', { value: days })}</div>`;
         }
 
@@ -7666,13 +7713,13 @@ self.onmessage = function (e) {
                 for (const drop of dropsToShow) {
                     if (!drop.hasPriceData) {
                         // Show item without price data in gray
-                        html += `<div style="color: ${config.COLOR_TEXT_SECONDARY};">${i18n_js.t('tooltipPrices.dropNoPriceLine', { itemName: drop.itemName, dropRate: formatters_js.formatPercentage(drop.dropRate, 2), avgCount: drop.avgCount.toFixed(2) })}</div>`;
+                        html += `<div style="color: ${config.COLOR_TEXT_SECONDARY};">${i18n_js.t('tooltipPrices.dropNoPriceLine', { itemName: drop.itemName, dropRate: formatters_js.formatPercentage(drop.dropRate, 2), avgCount: formatters_js.formatFixed(drop.avgCount, 2) })}</div>`;
                     } else {
                         // Format drop rate percentage
                         const dropRatePercent = formatters_js.formatPercentage(drop.dropRate, 2);
 
                         // Show full drop breakdown
-                        html += `<div>${i18n_js.t('tooltipPrices.dropWithPriceLine', { itemName: drop.itemName, dropRate: dropRatePercent, avgCount: drop.avgCount.toFixed(2), value: formatTooltipPrice(drop.expectedValue) })}${warningIcon_js.buildOutlierPriceWarningIcon(drop.isOutlier)}</div>`;
+                        html += `<div>${i18n_js.t('tooltipPrices.dropWithPriceLine', { itemName: drop.itemName, dropRate: dropRatePercent, avgCount: formatters_js.formatFixed(drop.avgCount, 2), value: formatTooltipPrice(drop.expectedValue) })}${warningIcon_js.buildOutlierPriceWarningIcon(drop.isOutlier)}</div>`;
                     }
                 }
 
@@ -7862,12 +7909,13 @@ self.onmessage = function (e) {
                 for (const action of zoneActions) {
                     // Use more decimal places for very rare drops (< 0.1%)
                     const percentValue = action.dropRate * 100;
-                    const dropRatePercent = percentValue < 0.1 ? percentValue.toFixed(4) : percentValue.toFixed(1);
+                    const dropRatePercent =
+                        percentValue < 0.1 ? formatters_js.formatFixed(percentValue, 4) : formatters_js.formatFixed(percentValue, 1);
 
                     // Show items/day for rare drops (< 1%), items/hr for regular drops
                     let itemsDisplay;
                     if (action.isRareDrop) {
-                        const itemsPerDayStr = action.itemsPerDay ? action.itemsPerDay.toFixed(2) : '?';
+                        const itemsPerDayStr = action.itemsPerDay ? formatters_js.formatFixed(action.itemsPerDay, 2) : '?';
                         itemsDisplay = i18n_js.t('tooltipPrices.itemsPerDayUnit', { value: itemsPerDayStr });
                     } else {
                         const itemsPerHourStr = action.itemsPerHour ? Math.round(action.itemsPerHour) : '?';
@@ -10376,7 +10424,7 @@ self.onmessage = function (e) {
         parsePrice(priceText) {
             if (!priceText) return null;
 
-            const normalized = priceText.trim().toUpperCase();
+            const normalized = normalizeGameNumbers(priceText).trim().toUpperCase();
             const match = normalized.match(/^([\d,.]+)([KMB])?$/);
 
             if (!match) return null;
@@ -10666,7 +10714,8 @@ self.onmessage = function (e) {
          * @param {string} text - Quantity text
          * @returns {number} Quantity value
          */
-        parseQuantity(text) {
+        parseQuantity(rawText) {
+            let text = normalizeGameNumbers(rawText);
             let multiplier = 1;
             if (text.toUpperCase().includes('K')) {
                 multiplier = 1000;
@@ -11685,7 +11734,7 @@ self.onmessage = function (e) {
                 let text = quantityCell.textContent.trim();
                 // Strip leading enhancement level prefix (e.g., "+7" from "+70 / 1")
                 text = text.replace(/^\+\d+\s*/, '');
-                const match = text.match(/([0-9,.]+)\s*([KMB]?)\s*\/\s*([0-9,.]+)\s*([KMB]?)/i);
+                const match = normalizeGameNumbers(text).match(/([0-9,.]+)\s*([KMB]?)\s*\/\s*([0-9,.]+)\s*([KMB]?)/i);
                 if (match) {
                     const getSuffixMultiplier = (s) => {
                         if (!s) return 1;
@@ -11707,7 +11756,7 @@ self.onmessage = function (e) {
                     priceNode.firstChild && priceNode.firstChild.textContent
                         ? priceNode.firstChild.textContent
                         : priceNode.textContent;
-                text = String(text).trim();
+                text = normalizeGameNumbers(String(text).trim());
 
                 // Handle K/M/B suffixes (e.g., "340K" = 340000, "1.5M" = 1500000, "24B" = 24000000000)
                 let multiplier = 1;
@@ -12698,10 +12747,10 @@ self.onmessage = function (e) {
      * @returns {number} The quantity, 0 when it is empty or not a number
      */
     function parseQuantity(text) {
-        const match = String(text || '')
+        const match = normalizeGameNumbers(String(text || ''))
             .trim()
             .toLowerCase()
-            .replace(/,/g, '')
+            .replace(',', '.')
             .match(/^(\d+(?:\.\d+)?)([kmb]?)$/);
         if (!match) return 0;
         const unit = { '': 1, k: 1e3, m: 1e6, b: 1e9 }[match[2]];
@@ -14596,7 +14645,7 @@ self.onmessage = function (e) {
         parsePrice(priceText) {
             if (!priceText) return null;
 
-            const normalized = priceText.trim().toUpperCase();
+            const normalized = normalizeGameNumbers(priceText).trim().toUpperCase();
             const match = normalized.match(/^([\d.]+)([KMB])?$/);
 
             if (!match) return null;
@@ -20698,7 +20747,7 @@ self.onmessage = function (e) {
                 const sign = summary.change > 0 ? '+' : '';
                 parts.push(
                     i18n_js.t('marketWishlist.statChange', {
-                        value: `${sign}${formatters_js.formatWithSeparator(summary.change)} (${sign}${summary.changePercent.toFixed(1)}%)`,
+                        value: `${sign}${formatters_js.formatWithSeparator(summary.change)} (${sign}${formatters_js.formatFixed(summary.changePercent, 1)}%)`,
                     })
                 );
             }
@@ -22371,7 +22420,7 @@ self.onmessage = function (e) {
                             td.textContent = formatters_js.formatLargeNumber(Math.round(value));
                             break;
                         case 'itemsPerAction':
-                            td.textContent = value.toFixed(2);
+                            td.textContent = formatters_js.formatFixed(value, 2);
                             break;
                         default:
                             td.textContent = formatters_js.formatLargeNumber(Math.round(value));
@@ -25725,7 +25774,7 @@ self.onmessage = function (e) {
                         color,
                         sign,
                         value: formatters_js.networthFormatter(Math.round(rangeChange)),
-                        percent: rangePercent.toFixed(1),
+                        percent: formatters_js.formatFixed(rangePercent, 1),
                         arrow: breakdownArrow,
                     })}</span>`
                     );
@@ -28228,7 +28277,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             if (pricedDrops.length > 0) {
                 html += '<div style="margin-top: 3px;">';
                 for (const drop of pricedDrops) {
-                    const pct = (drop.dropRate * 100).toFixed(1);
+                    const pct = formatters_js.formatFixed(drop.dropRate * 100, 1);
                     html += `<div>\u2022 ${getItemName(drop.itemHrid, drop.itemName)} (${pct}%): ${formatters_js.networthFormatter(Math.round(drop.expectedValue))}${warningIcon_js.buildOutlierPriceWarningIcon(drop.isOutlier)}</div>`;
                 }
                 html += '</div>';
@@ -38033,7 +38082,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
         let rounded = percent.toFixed(1);
         if (rounded === '-0.0') rounded = '0.0';
         const sign = parseFloat(rounded) > 0 ? '+' : '';
-        return ` (${sign}${rounded}%)`;
+        return ` (${sign}${formatters_js.localizeDecimal(rounded)}%)`;
     }
 
     function luckColor$1(luckValue) {
@@ -39284,7 +39333,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                 sigma.style.cssText = 'font-size:11px; opacity:0.8; margin-top:4px; text-align:right;';
                 sigma.title = i18n_js.t('openableAnalytics.characterSigmaTooltip');
                 sigma.textContent = i18n_js.t('openableAnalytics.characterSigmaLine', {
-                    sigma: `${sigmaSign}${character.sigma.toFixed(2)}`,
+                    sigma: `${sigmaSign}${formatters_js.formatFixed(character.sigma, 2)}`,
                     range: formatters_js.formatLargeNumber(character.stdDev),
                 });
                 wrapper.appendChild(sigma);
@@ -40300,7 +40349,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
         let rounded = percent.toFixed(1);
         if (rounded === '-0.0') rounded = '0.0';
         const sign = parseFloat(rounded) > 0 ? '+' : '';
-        return `${sign}${rounded}%`;
+        return `${sign}${formatters_js.localizeDecimal(rounded)}%`;
     }
 
     function luckColor(value) {

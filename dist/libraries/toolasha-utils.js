@@ -1,7 +1,7 @@
 /**
  * Toolasha Utils Library
  * All utility modules
- * Version: 3.42.6
+ * Version: 3.42.7
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -9,10 +9,65 @@
     'use strict';
 
     /**
+     * Number Parser Utility
+     * Shared utilities for parsing numeric values from text, including item counts
+     */
+
+
+    const separatorCache = new Map();
+    let localeOverride;
+
+    /**
+     * The locale numbers are shown and read in: the browser's default, as in the game. This is not the
+     * language of Toolasha's words, which follows the game's language setting.
+     * @returns {string|undefined}
+     */
+    function getNumberLocale() {
+        return localeOverride;
+    }
+
+    /**
+     * @param {string} [locale] - Omit for the browser's default, which is what the game formats with
+     * @returns {{group: string, decimal: string}}
+     */
+    function getSeparators(locale = localeOverride) {
+        let separators = separatorCache.get(locale);
+        if (!separators) {
+            const parts = new Intl.NumberFormat(locale).formatToParts(12345.6);
+            separators = {
+                group: parts.find((part) => part.type === 'group')?.value ?? '',
+                decimal: parts.find((part) => part.type === 'decimal')?.value ?? '.',
+            };
+            separatorCache.set(locale, separators);
+        }
+        return separators;
+    }
+
+    /**
      * Formatting Utilities
      * Pure functions for formatting numbers and time
      */
 
+
+    /**
+     * Put the browser's decimal separator into a plain number string.
+     * @param {string} text - e.g. the output of toFixed()
+     * @returns {string} "1.5" → "1,5" in a German browser
+     */
+    function localizeDecimal(text) {
+        return String(text).replace('.', getSeparators().decimal);
+    }
+
+    /**
+     * toFixed() for display: the browser's decimal separator, no thousands separators.
+     * Not for values that are parsed, stored, or used in CSS.
+     * @param {number} num
+     * @param {number} digits
+     * @returns {string}
+     */
+    function formatFixed(num, digits) {
+        return localizeDecimal(num.toFixed(digits));
+    }
 
     /**
      * Check if number abbreviation (K/M/B) is enabled based on user settings.
@@ -46,7 +101,7 @@
         const rounded = digits > 0 ? num.toFixed(digits) : Math.round(num);
 
         // Format with thousand separators
-        return new Intl.NumberFormat(i18n.getLocale()).format(rounded);
+        return new Intl.NumberFormat(getNumberLocale()).format(rounded);
     }
 
     /**
@@ -165,7 +220,7 @@
     function formatWithSeparator(num, decimals) {
         const options =
             decimals !== undefined ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals } : undefined;
-        return new Intl.NumberFormat(i18n.getLocale(), options).format(num);
+        return new Intl.NumberFormat(getNumberLocale(), options).format(num);
     }
 
     /**
@@ -188,11 +243,11 @@
         const sign = num < 0 ? '-' : '';
 
         if (absNum >= 1e9) {
-            return sign + (absNum / 1e9).toFixed(decimals) + 'B';
+            return sign + formatFixed(absNum / 1e9, decimals) + 'B';
         } else if (absNum >= 1e6) {
-            return sign + (absNum / 1e6).toFixed(decimals) + 'M';
+            return sign + formatFixed(absNum / 1e6, decimals) + 'M';
         } else if (absNum >= 1e3) {
-            return sign + (absNum / 1e3).toFixed(decimals) + 'K';
+            return sign + formatFixed(absNum / 1e3, decimals) + 'K';
         } else {
             return sign + absNum.toFixed(0);
         }
@@ -207,7 +262,7 @@
         if (count === null || count === undefined) {
             return null;
         }
-        return Math.abs(count) >= 1000 ? formatKMB(count) : count.toFixed(1);
+        return Math.abs(count) >= 1000 ? formatKMB(count) : formatFixed(count, 1);
     }
 
     /**
@@ -247,29 +302,29 @@
             let decimals = 2;
             if (rounded >= 100) decimals = 0;
             else if (rounded >= 10) decimals = 1;
-            return sign + value.toFixed(decimals) + 'B';
+            return sign + formatFixed(value, decimals) + 'B';
         } else if (absNum >= 1e6) {
             const value = absNum / 1e6;
             const rounded = parseFloat(value.toFixed(2));
             if (rounded >= 1000) {
                 // Promote to B (e.g., 999999999 -> 1.00B not 1000M)
-                return sign + (value / 1000).toFixed(2) + 'B';
+                return sign + formatFixed(value / 1000, 2) + 'B';
             }
             let decimals = 2;
             if (rounded >= 100) decimals = 0;
             else if (rounded >= 10) decimals = 1;
-            return sign + value.toFixed(decimals) + 'M';
+            return sign + formatFixed(value, decimals) + 'M';
         } else if (absNum >= 1e3) {
             const value = absNum / 1e3;
             const rounded = parseFloat(value.toFixed(2));
             if (rounded >= 1000) {
                 // Promote to M (e.g., 999999 -> 1.00M not 1000K)
-                return sign + (value / 1000).toFixed(2) + 'M';
+                return sign + formatFixed(value / 1000, 2) + 'M';
             }
             let decimals = 2;
             if (rounded >= 100) decimals = 0;
             else if (rounded >= 10) decimals = 1;
-            return sign + value.toFixed(decimals) + 'K';
+            return sign + formatFixed(value, decimals) + 'K';
         } else {
             return sign + Math.floor(absNum).toString();
         }
@@ -315,29 +370,29 @@
         }
         // 1,000-9,999: comma format
         if (absNum < 10000) {
-            return sign + new Intl.NumberFormat(i18n.getLocale()).format(Math.floor(absNum));
+            return sign + new Intl.NumberFormat(getNumberLocale()).format(Math.floor(absNum));
         }
         // 10K-9,999K (10,000 to 9,999,999)
         if (absNum < 10000000) {
             const val = Math.floor(absNum / 1000);
-            const formatted = val >= 1000 ? new Intl.NumberFormat(i18n.getLocale()).format(val) : val;
+            const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
             return sign + formatted + 'K';
         }
         // 10M-9,999M (10,000,000 to 9,999,999,999)
         if (absNum < 10000000000) {
             const val = Math.floor(absNum / 1000000);
-            const formatted = val >= 1000 ? new Intl.NumberFormat(i18n.getLocale()).format(val) : val;
+            const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
             return sign + formatted + 'M';
         }
         // 10B-9,999B (10,000,000,000 to 9,999,999,999,999)
         if (absNum < 10000000000000) {
             const val = Math.floor(absNum / 1000000000);
-            const formatted = val >= 1000 ? new Intl.NumberFormat(i18n.getLocale()).format(val) : val;
+            const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
             return sign + formatted + 'B';
         }
         // 10T+ (10,000,000,000,000+)
         const val = Math.floor(absNum / 1000000000000);
-        const formatted = val >= 1000 ? new Intl.NumberFormat(i18n.getLocale()).format(val) : val;
+        const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
         return sign + formatted + 'T';
     }
 
@@ -397,14 +452,14 @@
         }
         // 1,000-999,999: K with 2 decimals
         if (absNum < 1000000) {
-            return sign + (absNum / 1000).toFixed(2) + 'K';
+            return sign + formatFixed(absNum / 1000, 2) + 'K';
         }
         // 1M-999,999,999: M with 2 decimals
         if (absNum < 1000000000) {
-            return sign + (absNum / 1000000).toFixed(2) + 'M';
+            return sign + formatFixed(absNum / 1000000, 2) + 'M';
         }
         // 1B+: B with 2 decimals
-        return sign + (absNum / 1000000000).toFixed(2) + 'B';
+        return sign + formatFixed(absNum / 1000000000, 2) + 'B';
     }
 
     /**
@@ -425,7 +480,7 @@
         }
 
         const percentage = value * 100;
-        const formatted = new Intl.NumberFormat(i18n.getLocale(), {
+        const formatted = new Intl.NumberFormat(getNumberLocale(), {
             minimumFractionDigits: decimals,
             maximumFractionDigits: decimals,
         }).format(percentage);
@@ -504,7 +559,7 @@
         const sign = num < 0 ? '-' : '';
 
         if (absNum < 10000) {
-            return sign + new Intl.NumberFormat().format(Math.round(absNum));
+            return sign + new Intl.NumberFormat(getNumberLocale()).format(Math.round(absNum));
         }
 
         return sign + _abbreviate(absNum, decimals);
@@ -516,11 +571,11 @@
      */
     function _abbreviate(absNum, decimals) {
         if (absNum >= 1e9) {
-            return (absNum / 1e9).toFixed(decimals) + 'B';
+            return formatFixed(absNum / 1e9, decimals) + 'B';
         } else if (absNum >= 1e6) {
-            return (absNum / 1e6).toFixed(decimals) + 'M';
+            return formatFixed(absNum / 1e6, decimals) + 'M';
         } else if (absNum >= 1e3) {
-            return (absNum / 1e3).toFixed(decimals) + 'K';
+            return formatFixed(absNum / 1e3, decimals) + 'K';
         }
         return absNum.toFixed(0);
     }
@@ -669,6 +724,7 @@
         formatCompactNumber: formatCompactNumber,
         formatCurrency: formatCurrency,
         formatDateTime: formatDateTime,
+        formatFixed: formatFixed,
         formatItemCount: formatItemCount,
         formatKMB: formatKMB,
         formatKMB3Digits: formatKMB3Digits,
@@ -680,6 +736,7 @@
         formatWithSeparator: formatWithSeparator,
         isAbbreviationEnabled: isAbbreviationEnabled,
         isSameLocalDay: isSameLocalDay,
+        localizeDecimal: localizeDecimal,
         networthFormatter: networthFormatter,
         numberFormatter: numberFormatter,
         timeReadable: timeReadable,
@@ -2746,13 +2803,13 @@
         const sign = amount < 0 ? '-' : '';
 
         if (absAmount >= 1_000_000_000) {
-            return `${sign}${(absAmount / 1_000_000_000).toFixed(decimals)}B`;
+            return `${sign}${formatFixed(absAmount / 1_000_000_000, decimals)}B`;
         } else if (absAmount >= 1_000_000) {
-            return `${sign}${(absAmount / 1_000_000).toFixed(decimals)}M`;
+            return `${sign}${formatFixed(absAmount / 1_000_000, decimals)}M`;
         } else if (absAmount >= 1_000) {
-            return `${sign}${(absAmount / 1_000).toFixed(decimals)}K`;
+            return `${sign}${formatFixed(absAmount / 1_000, decimals)}K`;
         } else {
-            return `${sign}${absAmount.toFixed(decimals)}`;
+            return `${sign}${formatFixed(absAmount, decimals)}`;
         }
     }
 

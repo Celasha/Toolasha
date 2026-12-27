@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.42.6
+ * Version: 3.42.7
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -15433,6 +15433,73 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
     }
 
     /**
+     * Enhancement Multiplier System
+     *
+     * Handles enhancement bonus calculations for equipment.
+     * Different equipment slots have different multipliers:
+     * - Accessories (neck/ring/earring), Back, Trinket, Charm: 5× multiplier
+     * - All other slots (weapons, armor, pouch): 1× multiplier
+     */
+
+    /**
+     * Enhancement multiplier by equipment slot type
+     */
+    const ENHANCEMENT_MULTIPLIERS = {
+        '/equipment_types/neck': 5,
+        '/equipment_types/ring': 5,
+        '/equipment_types/earring': 5,
+        '/equipment_types/back': 5,
+        '/equipment_types/trinket': 5,
+        '/equipment_types/charm': 5,
+        // All other slots: 1× (default)
+    };
+
+    /**
+     * Enhancement bonus table
+     * Maps enhancement level to percentage bonus
+     */
+    const ENHANCEMENT_BONUSES = {
+        1: 0.02,
+        2: 0.042,
+        3: 0.066,
+        4: 0.092,
+        5: 0.12,
+        6: 0.15,
+        7: 0.182,
+        8: 0.216,
+        9: 0.252,
+        10: 0.29,
+        11: 0.334,
+        12: 0.384,
+        13: 0.44,
+        14: 0.502,
+        15: 0.57,
+        16: 0.644,
+        17: 0.724,
+        18: 0.81,
+        19: 0.902,
+        20: 1.0,
+    };
+
+    /**
+     * Get enhancement multiplier for an item
+     * @param {Object} itemDetails - Item details from itemDetailMap
+     * @param {number} enhancementLevel - Current enhancement level of item
+     * @returns {number} Multiplier to apply to bonuses
+     */
+    function getEnhancementMultiplier(itemDetails, enhancementLevel) {
+        if (enhancementLevel === 0) {
+            return 1;
+        }
+
+        const equipmentType = itemDetails?.equipmentDetail?.type;
+        const slotMultiplier = ENHANCEMENT_MULTIPLIERS[equipmentType] || 1;
+        const enhancementBonus = ENHANCEMENT_BONUSES[enhancementLevel] || 0;
+
+        return 1 + enhancementBonus * slotMultiplier;
+    }
+
+    /**
      * Data Manager Module
      * Central hub for accessing game data
      *
@@ -17139,14 +17206,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 return 0;
             }
 
-            // Calculate enhancement bonus
-            // Note: noncombatEnhancementBonuses already includes slot multiplier (5× for trinket)
-            const enhancementLevel = equippedItem.enhancementLevel || 0;
-            const enhancementBonus = itemDetail.equipmentDetail.noncombatEnhancementBonuses?.taskSpeed || 0;
-            const totalEnhancementBonus = enhancementBonus * enhancementLevel;
-
-            // Total taskSpeed = base + enhancement
-            totalTaskSpeed = (taskSpeed + totalEnhancementBonus) * 100; // Convert to percentage
+            // Enhancement scales the base stat non-linearly (5× for trinkets), not by a flat step per level
+            const multiplier = getEnhancementMultiplier(itemDetail, equippedItem.enhancementLevel || 0);
+            totalTaskSpeed = taskSpeed * multiplier * 100; // Convert to percentage
 
             return totalTaskSpeed;
         }
