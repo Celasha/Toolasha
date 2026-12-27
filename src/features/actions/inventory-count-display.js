@@ -43,7 +43,7 @@ function buildCountMap() {
 
 /**
  * Return the primary output itemHrid for an action, or null if not applicable.
- * Gathering: first entry of dropTable (the main resource, not rare drops).
+ * Gathering: the guaranteed resource in dropTable, or the second entry where there is one.
  * Production: first entry of outputItems.
  * @param {object} actionDetails
  * @returns {string|null}
@@ -56,7 +56,9 @@ function getPrimaryOutputHrid(actionDetails) {
         // Zone actions have multiple items at partial drop rates — showing just the first is misleading.
         const firstDrop = actionDetails.dropTable?.[0];
         if (!firstDrop || firstDrop.dropRate < 1) return null;
-        return firstDrop.itemHrid;
+        // The level 100 actions always drop the level 80 resource and sometimes a new one. The new one
+        // is what the action is for, and counting the first would repeat the level 80 tile's number.
+        return actionDetails.dropTable[1]?.itemHrid ?? firstDrop.itemHrid;
     }
 
     if (PRODUCTION_TYPES.includes(actionDetails.type)) {
