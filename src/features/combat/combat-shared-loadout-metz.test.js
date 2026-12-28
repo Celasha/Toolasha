@@ -112,8 +112,18 @@ describe('buildSharedMetzLoadout', () => {
         expect(buildSharedMetzLoadout(other, clientObj).id).not.toBe(entry.id);
     });
 
-    test('does not carry talismans, which Metz has no field for', () => {
+    test('carries the talismans in its belt as Metz reads them, and none when they have no line', () => {
         expect(entry).not.toHaveProperty('slottedTalismans');
+        expect(entry).not.toHaveProperty('talismans');
+
+        const slottedTalismans = [
+            { id: 7, slotIndex: 1, modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 6 }] },
+        ];
+        const belted = buildSharedMetzLoadout({ ...loadout, slottedTalismans }, clientObj, 1000);
+        expect(belted.talismans).toEqual([
+            { slotIndex: 1, modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 6 }] },
+        ]);
+        expect(belted.id).not.toBe(entry.id);
     });
 
     test('is nothing for a loadout that is not for combat or holds nothing', () => {

@@ -178,6 +178,32 @@ describe('Core LoadoutState ownership and lifecycle', () => {
         expect(state.getStateInfo().authority).toBe('server');
     });
 
+    test('raw snapshots keep the talismans a loadout saved, by slot, without the empty slots', () => {
+        const raw = buildRawLoadoutSnapshot('belted', { ...serverLoadout({}), talismanIdMap: { 1: 31, 2: 0, 3: 32 } });
+
+        expect(raw.talismanIdMap).toEqual({ 1: 31, 3: 32 });
+        expect(buildRawLoadoutSnapshot('plain', serverLoadout({})).talismanIdMap).toEqual({});
+    });
+
+    test('saved talismans retain their belt slots through cache writes and reloads', async () => {
+        const state = new LoadoutState();
+        state.startCapture();
+        setActiveCharacter('A');
+        const belted = { ...serverLoadout(), talismanIdMap: { 1: 31, 2: 0, 3: 32 } };
+        mocks.wsHandlers.get('init_character_data')(initPayload('A', { belted }));
+        await state.hydratePersistence();
+
+        const saved = mocks.storageSet.mock.calls[0][1];
+        state.stopCapture();
+
+        mocks.storageGet.mockResolvedValueOnce(saved);
+        const restored = new LoadoutState();
+        restored.startCapture();
+        mocks.wsHandlers.get('init_character_data')(initPayload('A', null, false));
+        await restored.hydratePersistence();
+        expect(restored.getSnapshotById('belted').talismanIdMap).toEqual({ 1: 31, 3: 32 });
+    });
+
     test('raw snapshots preserve validation mode while effective enhancement remains independently resolved', () => {
         const raw = buildRawLoadoutSnapshot(
             'suppressed',

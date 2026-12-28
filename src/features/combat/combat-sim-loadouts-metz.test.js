@@ -7,15 +7,19 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     snapshots: [],
     abilities: [],
+    talismans: [],
     characterId: 'char-1',
     listeners: new Set(),
+    talismanListeners: new Set(),
 }));
 
 vi.mock('../../core/data-manager.js', () => ({
     default: {
         get characterData() {
-            return { characterAbilities: mocks.abilities };
+            return { characterAbilities: mocks.abilities, characterTalismans: mocks.talismans };
         },
+        on: vi.fn((event, fn) => event === 'talismans_updated' && mocks.talismanListeners.add(fn)),
+        off: vi.fn((event, fn) => event === 'talismans_updated' && mocks.talismanListeners.delete(fn)),
         getCurrentCharacterId: vi.fn(() => mocks.characterId),
     },
 }));
@@ -310,6 +314,23 @@ describe('buildMetzLoadouts', () => {
         });
     }
 
+    test('a loadout carries its talismans: named by id for a saved one, held outright for a shared one', () => {
+        const snapshot = EXAMPLES[0].snapshots[0];
+        const owned = [
+            { id: 41, slotIndex: 0, modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 4 }] },
+            { id: 42, slotIndex: 1, modifiers: [{ hrid: '/talisman_modifiers/armor', grade: 2 }] },
+        ];
+        const smite = { slotIndex: 1, modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 4 }] };
+
+        const [saved] = buildMetzLoadouts([{ ...snapshot, talismanIdMap: { 1: 41 } }], {}, owned);
+        expect(saved.talismans).toEqual([smite]);
+
+        const [shared] = buildMetzLoadouts([{ ...snapshot, talismans: [{ ...owned[0], slotIndex: 1 }] }], {});
+        expect(shared.talismans).toEqual([smite]);
+
+        expect(buildMetzLoadouts([snapshot], {}, owned)[0]).not.toHaveProperty('talismans');
+    });
+
     test('no input gives an empty list and the input is never mutated', () => {
         expect(buildMetzLoadouts(undefined)).toEqual([]);
         expect(buildMetzLoadouts([], {})).toEqual([]);
@@ -330,7 +351,9 @@ describe('live and stored loadouts', () => {
     beforeEach(() => {
         mocks.snapshots = [];
         mocks.abilities = [];
+        mocks.talismans = [];
         mocks.listeners.clear();
+        mocks.talismanListeners.clear();
         delete globalThis.GM_getValue;
         delete globalThis.GM_setValue;
         stopMetzLoadoutPublisher();
@@ -361,6 +384,27 @@ describe('live and stored loadouts', () => {
         globalThis.GM_getValue = vi.fn(() => JSON.stringify({ characterId: 'char-1', loadouts: [{ id: 'old' }] }));
 
         expect(getMetzLoadouts('char-1').map((l) => l.id)).toEqual(['12']);
+    });
+
+    test('the publisher stores the loadouts again when a talisman one of them holds changes', () => {
+        vi.useFakeTimers();
+        globalThis.GM_setValue = vi.fn();
+        mocks.snapshots = [{ ...usable, talismanIdMap: { 1: 41 } }];
+        mocks.talismans = [{ id: 41, slotIndex: 1, modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 4 }] }];
+
+        startMetzLoadoutPublisher();
+        vi.advanceTimersByTime(2100);
+        mocks.talismans = [{ id: 41, slotIndex: 1, modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 5 }] }];
+        [...mocks.talismanListeners][0]();
+        vi.advanceTimersByTime(2100);
+
+        expect(globalThis.GM_setValue).toHaveBeenCalledTimes(2);
+        const stored = JSON.parse(globalThis.GM_setValue.mock.calls[1][1]);
+        expect(stored.loadouts[0].talismans[0].modifiers[0].grade).toBe(5);
+
+        stopMetzLoadoutPublisher();
+        expect(mocks.talismanListeners.size).toBe(0);
+        vi.useRealTimers();
     });
 
     test('the publisher stores the built loadouts once and not again when nothing changed', () => {

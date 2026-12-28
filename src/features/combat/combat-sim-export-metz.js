@@ -18,8 +18,16 @@
  * happens to carry (enhancing/alchemy level and tool, skillExperience, speedGear from worn gear
  * only) - `owned` needs a full inventory a shared profile never exposes, so that stays self-only.
  *
- * Also adds `hasMooPass`, `inParty`, and `skillExperience` (total XP per combat skill), none of
- * which Shykai's own format carries.
+ * Also adds `hasMooPass`, `inParty`, `skillExperience` (total XP per combat skill) and `totalLevel`
+ * (some gear asks for one), none of which Shykai's own format carries.
+ *
+ * Talismans ride in the block Metz's importer reads them from, `testServer` (named when talismans were
+ * on the test server only): your own as `loginTalismans.characterTalismans` (every one you have, a worn
+ * one has a slotIndex above 0), a teammate's worn ones as `profileTalismans.slottedTalismans`. A saved
+ * or viewed loadout carries its own as `talismans` (see combat-sim-loadouts-metz.js).
+ *
+ * `skilling.enhancing` is what Metz's Enhancing tab needs beyond gear: the skilling shrines, the
+ * community buffs, and for yourself the drinks in your Enhancing slots.
  *
  * This module runs both in-page (the profile-box "Metz Sim Export" button) and cross-domain on
  * metzlii.github.io itself (the "Import from Toolasha" button on Metz's Setup screen - see
@@ -46,7 +54,25 @@ const ENHANCING_TOOL_LOCATION = '/item_locations/enhancing_tool';
 const ALCHEMY_TOOL_LOCATION = '/item_locations/alchemy_tool';
 const TOOL_LOCATION_PATTERN = /_tool$/;
 const INVENTORY_LOCATION = '/item_locations/inventory';
-const SPEED_GEAR_STATS = ['enhancingSpeed', 'skillingSpeed'];
+// Every stat Metz's Enhancing tab reads off a piece of gear: the speed pieces, the enhancing charms and
+// tools, the experience necklaces and the pouch (drink concentration)
+const SPEED_GEAR_STATS = [
+    'enhancingSpeed',
+    'enhancingExperience',
+    'enhancingSuccess',
+    'skillingSpeed',
+    'skillingExperience',
+    'drinkConcentration',
+];
+const ENHANCING_ACTION_TYPE = '/action_types/enhancing';
+const SKILLING_SHRINE_BUFFS = { tempo: '/guild_buffs/tempo_skilling', scholar: '/guild_buffs/scholar_skilling' };
+const COMMUNITY_BUFFS = {
+    enhancingSpeed: '/community_buff_types/enhancing_speed',
+    experience: '/community_buff_types/experience',
+};
+const TOTAL_LEVEL_SKILL = '/skills/total_level';
+// A skill list shorter than this is not the whole character, so its levels are not summed
+const MIN_SKILLS_FOR_TOTAL = 15;
 const COMBAT_SKILL_NAMES = new Set(['attack', 'magic', 'ranged', 'stamina', 'intelligence', 'defense', 'melee']);
 
 /**
@@ -109,14 +135,20 @@ function extractSkillLevels(skills) {
  * @param {Object} params
  * @param {Array<Object>} [params.skills] - characterSkills-shaped array
  * @param {Array<Object>} params.equipment - Shykai-shape player.equipment (may include tools)
- * @param {Array<Object>} [params.speedGear] - Owned speed gear for self, worn speed gear for teammates
+ * @param {Array<Object>} [params.speedGear] - Gear with an enhancing stat (self: owned, teammate: worn)
+ * @param {Object|null} [params.enhancing] - Shrines, community buffs and drinks (buildEnhancingBlock)
  * @returns {{ equipment: Array<Object>, skilling: Object|null }}
  */
-function buildSkillingBlock({ skills, equipment, speedGear }) {
+function buildSkillingBlock({ skills, equipment, speedGear, enhancing }) {
     const { equipment: strippedEquipment, enhancingTool, alchemyTool } = extractToolsFromEquipment(equipment);
     const { enhancingLevel, alchemyLevel } = extractSkillLevels(skills);
     const hasSkilling =
-        enhancingLevel != null || alchemyLevel != null || enhancingTool || alchemyTool || speedGear?.length > 0;
+        enhancingLevel != null ||
+        alchemyLevel != null ||
+        enhancingTool ||
+        alchemyTool ||
+        speedGear?.length > 0 ||
+        !!enhancing;
 
     return {
         equipment: strippedEquipment,
@@ -127,14 +159,94 @@ function buildSkillingBlock({ skills, equipment, speedGear }) {
                   enhancingTool,
                   alchemyTool,
                   speedGear: speedGear || [],
+                  ...(enhancing && { enhancing }),
               }
             : null,
     };
 }
 
 /**
+ * The skilling shrine levels the Enhancing tab reads. A level is a number in a profile's
+ * guildBuffLevelMap and an object with a level in your own characterGuildBuffMap.
+ * @param {Object} buffMap
+ * @returns {{tempo: number, scholar: number}|null} null when there is no map at all
+ */
+function buildSkillingShrines(buffMap) {
+    if (!buffMap || typeof buffMap !== 'object') return null;
+    const shrines = {};
+    for (const [name, buffHrid] of Object.entries(SKILLING_SHRINE_BUFFS)) {
+        const entry = buffMap[buffHrid];
+        shrines[name] = Number(entry && typeof entry === 'object' ? entry.level : entry) || 0;
+    }
+    return shrines;
+}
+
+/**
+ * The community buffs the Enhancing tab reads, the same for everyone on the server. An expired buff is 0.
+ * @param {Object} characterObj
+ * @returns {{enhancingSpeed: number, experience: number}|null} null when the game data has no buff list
+ */
+function buildCommunityBuffs(characterObj) {
+    const buffs = characterObj?.communityBuffs;
+    if (!Array.isArray(buffs)) return null;
+    const levels = {};
+    for (const [name, buffHrid] of Object.entries(COMMUNITY_BUFFS)) {
+        const buff = buffs.find((entry) => entry?.hrid === buffHrid);
+        const expireTime = buff?.expireTime ? normalizeNativeTimestamp(buff.expireTime) : null;
+        const expired = expireTime != null && expireTime < Date.now();
+        levels[name] = buff && !expired ? Number(buff.level) || 0 : 0;
+    }
+    return levels;
+}
+
+/**
+ * The `skilling.enhancing` block: what an enhancer's setup needs beyond gear.
+ * @param {Object} params
+ * @param {Object} [params.shrineMap] - characterGuildBuffMap (self) or a profile's guildBuffLevelMap
+ * @param {Object} params.characterObj - Your own character data, for the community buffs
+ * @param {boolean} [params.own] - True for your own character, which also knows its Enhancing drinks
+ * @returns {Object|null}
+ */
+function buildEnhancingBlock({ shrineMap, characterObj, own = false }) {
+    const block = {};
+    const shrines = buildSkillingShrines(shrineMap);
+    if (shrines) block.shrines = shrines;
+    const communityBuffs = buildCommunityBuffs(characterObj);
+    if (communityBuffs) block.communityBuffs = communityBuffs;
+    const drinkSlots = own ? characterObj?.actionTypeDrinkSlotsMap?.[ENHANCING_ACTION_TYPE] : null;
+    if (Array.isArray(drinkSlots)) {
+        block.drinks = drinkSlots.filter((slot) => slot?.itemHrid).map((slot) => slot.itemHrid);
+    }
+    return Object.keys(block).length > 0 ? block : null;
+}
+
+/**
+ * The character's total level: the game's own total_level row, else every skill's level summed.
+ * @param {Array<Object>} skills - characterSkills-shaped array
+ * @returns {number|null} null when the list is not a whole character's
+ */
+function buildTotalLevel(skills) {
+    const rows = (skills || []).filter((skill) => skill?.skillHrid);
+    const totalRow = rows.find((skill) => skill.skillHrid === TOTAL_LEVEL_SKILL);
+    if (Number(totalRow?.level) > 0) return Math.floor(Number(totalRow.level));
+    if (rows.length < MIN_SKILLS_FOR_TOTAL) return null;
+    return rows.reduce((sum, skill) => sum + (Math.floor(Number(skill.level)) || 0), 0);
+}
+
+/**
+ * The block Metz's importer reads talismans from.
+ * @param {string} source - 'loginTalismans' (your own, all of them) or 'profileTalismans' (a profile's worn ones)
+ * @param {string} field - 'characterTalismans' or 'slottedTalismans'
+ * @param {Array<Object>} talismans - Talismans as the game sends them
+ * @returns {Object|null}
+ */
+function buildTalismanBlock(source, field, talismans) {
+    return Array.isArray(talismans) && talismans.length > 0 ? { [source]: { [field]: talismans } } : null;
+}
+
+/**
  * @param {Object} equipmentDetail
- * @returns {boolean} True if this item carries an enhancing or skilling speed stat
+ * @returns {boolean} True if this item carries a stat the Enhancing tab reads
  */
 function hasSpeedStat(equipmentDetail) {
     const stats = equipmentDetail?.noncombatStats || {};
@@ -286,10 +398,22 @@ function buildOwnedBlock({ inventoryItems, itemDetailMap, characterAbilities, eq
  * @param {Array<Object>} [extra.skills] - characterSkills-shaped array, for skilling.enhancing/alchemyLevel
  * @param {Array<Object>} [extra.speedGear] - see buildSpeedGear
  * @param {Object|null} [extra.owned] - Self-only, see buildOwnedBlock
+ * @param {Object|null} [extra.enhancing] - see buildEnhancingBlock
+ * @param {Object|null} [extra.talismanBlock] - see buildTalismanBlock
  * @returns {Object}
  */
-function toMetzCharacter(name, shykaiPlayer, { hasMooPass, inParty, skillExperience, skills, speedGear, owned }) {
-    const { equipment, skilling } = buildSkillingBlock({ skills, equipment: shykaiPlayer.player.equipment, speedGear });
+function toMetzCharacter(
+    name,
+    shykaiPlayer,
+    { hasMooPass, inParty, skillExperience, skills, speedGear, owned, enhancing, talismanBlock }
+) {
+    const { equipment, skilling } = buildSkillingBlock({
+        skills,
+        equipment: shykaiPlayer.player.equipment,
+        speedGear,
+        enhancing,
+    });
+    const totalLevel = buildTotalLevel(skills);
 
     const character = {
         name,
@@ -306,6 +430,8 @@ function toMetzCharacter(name, shykaiPlayer, { hasMooPass, inParty, skillExperie
     if (skilling) character.skilling = skilling;
     if (owned) character.owned = owned;
     if (skillExperience) character.skillExperience = skillExperience;
+    if (totalLevel) character.totalLevel = totalLevel;
+    if (talismanBlock) character.testServer = talismanBlock;
     if (shykaiPlayer.achievements && Object.keys(shykaiPlayer.achievements).length) {
         character.achievements = shykaiPlayer.achievements;
     }
@@ -346,6 +472,12 @@ function buildSelfMetzCharacter(characterObj, clientObj) {
         skills: characterObj.characterSkills,
         skillExperience: buildSkillExperience(characterObj.characterSkills),
         speedGear: buildSpeedGear(inventoryItems, itemDetailMap),
+        enhancing: buildEnhancingBlock({
+            shrineMap: characterObj.characterGuildBuffMap,
+            characterObj,
+            own: true,
+        }),
+        talismanBlock: buildTalismanBlock('loginTalismans', 'characterTalismans', characterObj.characterTalismans),
         owned: buildOwnedBlock({
             inventoryItems,
             itemDetailMap,
@@ -366,16 +498,20 @@ function buildSelfMetzCharacter(characterObj, clientObj) {
 /**
  * Build the Metz character for a teammate from their shared profile. Everything
  * here is best-effort evidence a shared profile actually exposes (hasMooPass, characterSkills,
- * worn equipment) - never backfilled from the self character's own values.
+ * worn equipment, skilling shrines, worn talismans) - never backfilled from the self character's
+ * own values. The one thing taken from your own data is the community buffs, which are the server's.
  * @param {Object} profile
  * @param {Object} clientObj
  * @param {Object|null} battleObj
  * @param {boolean} inParty
+ * @param {Object} characterObj - Your own character data
  * @returns {Object}
  */
-function buildTeammateMetzCharacter(profile, clientObj, battleObj, inParty) {
+function buildTeammateMetzCharacter(profile, clientObj, battleObj, inParty, characterObj) {
     const partyPlayer = constructPartyPlayer(profile, clientObj, battleObj);
     const character = toMetzCharacter(profile.characterName, partyPlayer, {
+        enhancing: buildEnhancingBlock({ shrineMap: profile.profile?.guildBuffLevelMap, characterObj }),
+        talismanBlock: buildTalismanBlock('profileTalismans', 'slottedTalismans', profile.profile?.slottedTalismans),
         hasMooPass: profile.profile?.sharableCharacter?.hasMooPass ?? false,
         inParty,
         skills: profile.profile?.characterSkills,
@@ -423,7 +559,7 @@ export async function constructMetzTeamExport(selfLoadoutOverride = null) {
             if (!profile) {
                 continue;
             }
-            team.push(buildTeammateMetzCharacter(profile, clientObj, battleObj, true));
+            team.push(buildTeammateMetzCharacter(profile, clientObj, battleObj, true, characterObj));
         }
     }
 
@@ -453,7 +589,7 @@ export async function constructMetzCharacterExport(externalProfileId = null) {
         }
         const battleObj = getBattleData();
         const inParty = isCurrentPartyMember(characterObj, externalProfileId);
-        return buildTeammateMetzCharacter(profile, clientObj, battleObj, inParty);
+        return buildTeammateMetzCharacter(profile, clientObj, battleObj, inParty, characterObj);
     }
 
     return buildSelfMetzCharacter(characterObj, clientObj);

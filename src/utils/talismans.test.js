@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { mergeCharacterTalismans, toSimTalismans } from './talismans.js';
+import { mergeCharacterTalismans, talismansForIdMap, toSimTalismans } from './talismans.js';
 
 describe('toSimTalismans', () => {
     const game = [
@@ -41,6 +41,27 @@ describe('toSimTalismans', () => {
     test('a game with no talismans gives an empty list', () => {
         expect(toSimTalismans(undefined)).toEqual([]);
         expect(toSimTalismans(null, { wornOnly: true })).toEqual([]);
+    });
+});
+
+describe('talismansForIdMap', () => {
+    const owned = [
+        { id: 21, slotIndex: 1, modifiers: [{ hrid: '/talisman_modifiers/armor', grade: 3 }] },
+        { id: 22, slotIndex: 0, modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 6 }] },
+        { id: 23, slotIndex: 0, modifiers: [{ hrid: '/talisman_modifiers/echo', grade: 1 }] },
+    ];
+
+    test('puts each named talisman in the slot the loadout saved it in, whatever slot it is worn in now', () => {
+        expect(talismansForIdMap({ 1: 22, 2: 0, 3: 21 }, owned)).toEqual([
+            { slotIndex: 1, modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 6 }] },
+            { slotIndex: 3, modifiers: [{ hrid: '/talisman_modifiers/armor', grade: 3 }] },
+        ]);
+    });
+
+    test('an id the character no longer has is left out, and no map gives an empty list', () => {
+        expect(talismansForIdMap({ 1: 99 }, owned)).toEqual([]);
+        expect(talismansForIdMap(undefined, owned)).toEqual([]);
+        expect(talismansForIdMap({ 1: 21 }, undefined)).toEqual([]);
     });
 });
 

@@ -91,6 +91,22 @@ export function parseLoadoutWearable(itemLocationHrid, wearableHash) {
 }
 
 /**
+ * A loadout's talismans as the game saves them: belt slot -> talisman id. Empty slots (id 0) are dropped.
+ * @param {Object} talismanIdMap
+ * @returns {Object}
+ */
+function cloneTalismanIdMap(talismanIdMap) {
+    const clone = {};
+    if (!talismanIdMap || typeof talismanIdMap !== 'object' || Array.isArray(talismanIdMap)) return clone;
+    for (const [slot, id] of Object.entries(talismanIdMap)) {
+        const slotIndex = Number.parseInt(slot, 10);
+        if (!(slotIndex > 0) || !id || (typeof id !== 'number' && typeof id !== 'string')) continue;
+        clone[slotIndex] = id;
+    }
+    return clone;
+}
+
+/**
  * Convert one server loadout entry into Toolasha's raw snapshot shape.
  * The saved enhancement number is intentionally preserved even when useExactEnhancement=false;
  * it is historical server state, not the effective level to use in calculations.
@@ -129,6 +145,7 @@ export function buildRawLoadoutSnapshot(snapshotId, loadout) {
         drinks,
         abilityCombatTriggersMap: cloneTriggerMap(loadout?.abilityCombatTriggersMap),
         consumableCombatTriggersMap: cloneTriggerMap(loadout?.consumableCombatTriggersMap),
+        talismanIdMap: cloneTalismanIdMap(loadout?.talismanIdMap),
         capturedAt: Date.now(),
     };
 }
@@ -317,6 +334,7 @@ function normalizeRawSnapshots(value) {
             drinks: normalizeConsumables(snapshot.drinks),
             abilityCombatTriggersMap: cloneTriggerMap(snapshot.abilityCombatTriggersMap),
             consumableCombatTriggersMap: cloneTriggerMap(snapshot.consumableCombatTriggersMap),
+            talismanIdMap: cloneTalismanIdMap(snapshot.talismanIdMap),
             capturedAt: Number(snapshot.capturedAt ?? snapshot.savedAt) || Date.now(),
         };
     }
@@ -794,6 +812,7 @@ class LoadoutState {
             drinks: resolvedDrinks.map(availableConsumable),
             abilityCombatTriggersMap: cloneTriggerMap(rawSnapshot.abilityCombatTriggersMap),
             consumableCombatTriggersMap: cloneTriggerMap(rawSnapshot.consumableCombatTriggersMap),
+            talismanIdMap: cloneTalismanIdMap(rawSnapshot.talismanIdMap),
         };
     }
 

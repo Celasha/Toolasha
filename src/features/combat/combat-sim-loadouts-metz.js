@@ -14,6 +14,7 @@
 
 import dataManager from '../../core/data-manager.js';
 import loadoutState from '../../core/loadout-state.js';
+import { toSimTalismans, talismansForIdMap } from '../../utils/talismans.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 
 const COMBAT_ACTION_TYPE = '/action_types/combat';
@@ -102,11 +103,14 @@ function triggersFor(map, hrid) {
  * Build the `loadouts` array Metz's importer accepts from resolved loadout snapshots.
  * Combat loadouts only, ordered by `ordinal`; tool slots and unowned gear are left out; a loadout
  * with no gear and no abilities is left out. `triggerMap` holds exactly the hrids the loadout carries.
+ * A loadout with talismans carries them as `talismans`: a snapshot names them by id (`talismanIdMap`,
+ * looked up in the character's own), or holds them outright (`talismans`, a loadout someone shared).
  * @param {Array<Object>} snapshots - Resolved snapshots from loadoutState
  * @param {Object<string, number>} [abilityLevels] - Learned ability levels by hrid
+ * @param {Array<Object>} [characterTalismans] - The character's talismans as the game sends them
  * @returns {Array<Object>}
  */
-export function buildMetzLoadouts(snapshots, abilityLevels = {}) {
+export function buildMetzLoadouts(snapshots, abilityLevels = {}, characterTalismans = []) {
     const combat = (Array.isArray(snapshots) ? snapshots : [])
         .filter((snapshot) => isObject(snapshot) && snapshot.actionTypeHrid === COMBAT_ACTION_TYPE)
         .sort(
@@ -128,6 +132,10 @@ export function buildMetzLoadouts(snapshots, abilityLevels = {}) {
             ? snapshot.consumableCombatTriggersMap
             : {};
 
+        const talismans = Array.isArray(snapshot.talismans)
+            ? toSimTalismans(snapshot.talismans, { wornOnly: true })
+            : talismansForIdMap(snapshot.talismanIdMap, characterTalismans);
+
         const triggerMap = {};
         for (const ability of abilities) {
             triggerMap[ability.abilityHrid] = triggersFor(abilityMap, ability.abilityHrid);
@@ -144,6 +152,7 @@ export function buildMetzLoadouts(snapshots, abilityLevels = {}) {
             food,
             drinks,
             triggerMap,
+            ...(talismans.length > 0 && { talismans }),
         });
     }
     return loadouts;
@@ -165,7 +174,7 @@ export function collectMetzLoadouts() {
     for (const ability of dataManager.characterData?.characterAbilities || []) {
         if (ability?.abilityHrid) abilityLevels[ability.abilityHrid] = ability.level || 1;
     }
-    return buildMetzLoadouts(snapshots, abilityLevels);
+    return buildMetzLoadouts(snapshots, abilityLevels, dataManager.characterData?.characterTalismans);
 }
 
 function publish() {
@@ -202,11 +211,14 @@ function schedulePublish() {
 export function startMetzLoadoutPublisher() {
     stopMetzLoadoutPublisher();
     loadoutState.onUpdate(schedulePublish);
+    // Rerolling a talisman changes the export without editing the saved loadout.
+    dataManager.on('talismans_updated', schedulePublish);
     schedulePublish();
 }
 
 export function stopMetzLoadoutPublisher() {
     loadoutState.offUpdate(schedulePublish);
+    dataManager.off('talismans_updated', schedulePublish);
     timerRegistry.clearAll();
     publishTimeout = null;
     lastPublished = null;

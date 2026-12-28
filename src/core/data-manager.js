@@ -539,6 +539,7 @@ class DataManager {
                 ...this.characterData,
                 characterTalismans: mergeCharacterTalismans(this.characterData.characterTalismans, data),
             };
+            this.emit('talismans_updated', data);
         });
 
         // Handle items_updated (inventory/equipment changes)
@@ -894,6 +895,7 @@ class DataManager {
             'guild_buffs_updated',
             'guild_updated',
             'moo_pass_buffs_updated',
+            'talismans_updated',
         ]);
         this.webSocketHook.on('*', (data) => {
             if (frequentCharacterDataEvents.has(data?.type)) {

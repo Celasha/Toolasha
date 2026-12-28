@@ -18,7 +18,14 @@ vi.mock('../../core/config.js', () => ({
         COLOR_TEXT_PRIMARY: '#fff',
     },
 }));
-vi.mock('../../core/data-manager.js', () => ({ default: { getCurrentCharacterId: vi.fn(() => '__not_own__') } }));
+vi.mock('../../core/data-manager.js', () => ({
+    default: {
+        getCurrentCharacterId: vi.fn(() => '__not_own__'),
+        get characterData() {
+            return null;
+        },
+    },
+}));
 vi.mock('../../core/storage.js', () => ({ default: { get: vi.fn(), set: vi.fn() } }));
 vi.mock('../../core/websocket.js', () => ({ default: { on: vi.fn(), off: vi.fn() } }));
 vi.mock('./score-calculator.js', () => ({ calculateCombatScore: vi.fn() }));
@@ -26,7 +33,11 @@ vi.mock('../../utils/formatters.js', () => ({
     numberFormatter: (v) => String(v),
     localizeDecimal: (text) => String(text),
 }));
-vi.mock('../combat/combat-sim-export.js', () => ({ constructExportObject: vi.fn(), getProfileList: vi.fn() }));
+vi.mock('../combat/combat-sim-export.js', () => ({
+    constructExportObject: vi.fn(),
+    getProfileList: vi.fn(async () => []),
+    getCharacterData: vi.fn(() => null),
+}));
 vi.mock('../combat/milkonomy-export.js', () => ({ constructMilkonomyExport: vi.fn() }));
 vi.mock('./character-card-button.js', () => ({
     handleViewCardClick: vi.fn(),
@@ -274,6 +285,26 @@ describe('showScorePanel lifecycle (PROF-LAYOUT-09/10/11)', () => {
         expect(panel.isConnected).toBe(false);
         document.dispatchEvent(new MouseEvent('mousemove', { clientX: 60 }));
         expect(panel.style.left).toBe('45px');
+    });
+
+    test('the Metz party status stays visible when the score finishes loading', async () => {
+        const { default: dataManager } = await import('../../core/data-manager.js');
+        vi.spyOn(dataManager, 'characterData', 'get').mockReturnValue({
+            character: { id: 'self', name: 'Me' },
+            partyInfo: { partySlotMap: { 1: { characterID: 'ally' } } },
+        });
+        const modal = document.createElement('div');
+        document.body.appendChild(modal);
+        const profile = { sharableCharacter: { id: 'ally', name: 'Teammate' } };
+        const panel = combatScore.showScorePanel({ profile }, null, modal);
+        const status = panel.querySelector('#mwi-metz-party-status');
+        await vi.waitFor(() => expect(status.style.display).toBe('block'));
+        expect(status.textContent).toContain('Teammate');
+        expect(status.textContent).toContain('Saved just now');
+
+        combatScore.updateScorePanel(panel, makeScoreData());
+        expect(panel.querySelector('#mwi-metz-party-status')).toBe(status);
+        expect(status.style.display).toBe('block');
     });
 
     test('a pending party preview cannot reopen after the score closes', async () => {
