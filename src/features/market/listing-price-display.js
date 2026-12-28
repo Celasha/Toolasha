@@ -72,6 +72,12 @@ function formatListingPrice(value) {
         : formatMarketplacePrice(value);
 }
 
+function quantityMatches(actual, displayed, multiplier) {
+    return multiplier > 1
+        ? Math.floor(actual / multiplier) === Math.floor(displayed / multiplier)
+        : actual === displayed;
+}
+
 class ListingPriceDisplay {
     constructor() {
         this.allListings = {}; // Maintained listing state
@@ -103,7 +109,6 @@ class ListingPriceDisplay {
 
         this.isInitialized = true;
 
-        // Load initial listings from dataManager
         this.loadInitialListings();
 
         this.setupWebSocketListeners();
@@ -125,7 +130,6 @@ class ListingPriceDisplay {
      * Setup WebSocket listeners for listing updates
      */
     setupWebSocketListeners() {
-        // Handle initial character data
         const initHandler = (data) => {
             if (data.myMarketListings) {
                 for (const listing of data.myMarketListings) {
@@ -134,7 +138,6 @@ class ListingPriceDisplay {
             }
         };
 
-        // Handle listing updates
         const updateHandler = (data) => {
             if (data.endMarketListings) {
                 for (const listing of data.endMarketListings) {
@@ -170,19 +173,13 @@ class ListingPriceDisplay {
         };
         dataManager.on('market_item_order_books_updated', orderBookHandler);
 
-        // Store for cleanup
         this.unregisterWebSocket = () => {
             dataManager.off('character_initialized', initHandler);
             dataManager.off('market_listings_updated', updateHandler);
             dataManager.off('market_item_order_books_updated', orderBookHandler);
         };
 
-        this.cleanupRegistry.registerCleanup(() => {
-            if (this.unregisterWebSocket) {
-                this.unregisterWebSocket();
-                this.unregisterWebSocket = null;
-            }
-        });
+        this.cleanupRegistry.registerCleanup(this.unregisterWebSocket);
     }
 
     /**
@@ -197,14 +194,8 @@ class ListingPriceDisplay {
             }
         );
 
-        this.cleanupRegistry.registerCleanup(() => {
-            if (this.unregisterObserver) {
-                this.unregisterObserver();
-                this.unregisterObserver = null;
-            }
-        });
+        this.cleanupRegistry.registerCleanup(this.unregisterObserver);
 
-        // Check for existing table
         const existingTable = document.querySelector('[class*="MarketplacePanel_myListingsTable"]');
         if (existingTable) {
             this.scheduleTableRefresh(existingTable);
@@ -248,11 +239,9 @@ class ListingPriceDisplay {
                 const currentListingCount = Object.keys(this.allListings).length;
 
                 if (currentRowCount === currentListingCount && currentRowCount > 0) {
-                    // Rows match - process the table
                     this.updateTable(tableNode);
                     this.activeRefreshes.delete(tableNode);
 
-                    // Disconnect observer until next refresh
                     observer.disconnect();
                 }
             });
@@ -265,7 +254,6 @@ class ListingPriceDisplay {
             });
         }
 
-        // Start observing for row additions
         observer.observe(tbody, {
             childList: true,
             subtree: false,
@@ -301,7 +289,6 @@ class ListingPriceDisplay {
             return;
         }
 
-        // Store/update listing data
         this.allListings[listing.id] = {
             id: listing.id,
             isSell: listing.isSell,
@@ -336,14 +323,15 @@ class ListingPriceDisplay {
         }
 
         const rowCount = tbody.querySelectorAll('tr').length;
-        const listingCount = Object.keys(this.allListings).length;
+        const listings = Object.values(this.allListings);
+        const listingCount = listings.length;
 
         if (rowCount !== listingCount) {
             return; // Table not fully populated yet
         }
 
         // OPTIMIZATION: Pre-fetch all market prices in one batch
-        const itemsToPrice = Object.values(this.allListings).map((listing) => ({
+        const itemsToPrice = listings.map((listing) => ({
             itemHrid: listing.itemHrid,
             enhancementLevel: listing.enhancementLevel,
         }));
@@ -352,9 +340,8 @@ class ListingPriceDisplay {
 
         // Build set of user's own listing IDs so we can exclude them when
         // looking up the "top competing order" in the shared order book.
-        const ownListingIds = new Set(Object.values(this.allListings).map((l) => l.id));
+        const ownListingIds = new Set(listings.map((l) => l.id));
 
-        // Add table headers
         this.addTableHeaders(tableNode);
         this.wireHeaderSorting(tableNode);
         // The headers were just rebuilt, so put the sort arrow back
@@ -362,18 +349,15 @@ class ListingPriceDisplay {
             this._updateHeaderIndicator(this.activeSortColumn, this.activeSortDirection);
         }
 
-        // Add data to rows
-        this.addDataToRows(tbody);
+        this.addDataToRows(tbody, listings);
 
-        // Add price displays to each row
         this.addPriceDisplays(tbody, priceCache, ownListingIds, outlierKeys);
 
-        // Check if we should mark as fully processed
         let fullyProcessed = true;
 
         if (config.getSetting('market_showTopOrderAge')) {
             // Only mark as processed if cache has data for all listings
-            for (const listing of Object.values(this.allListings)) {
+            for (const listing of listings) {
                 const orderBookData = estimatedListingAge.orderBooksCache[listing.itemHrid];
                 if (!orderBookData || !orderBookData.orderBooks || orderBookData.orderBooks.length === 0) {
                     fullyProcessed = false;
@@ -382,7 +366,6 @@ class ListingPriceDisplay {
             }
         }
 
-        // Only mark as processed if fully complete
         if (fullyProcessed) {
             tableNode.classList.add('mwi-listing-prices-set');
         }
@@ -401,13 +384,11 @@ class ListingPriceDisplay {
             return;
         }
 
-        // Create "Top Order Price" header
         const topOrderHeader = document.createElement('th');
         topOrderHeader.classList.add('mwi-listing-price-header');
         topOrderHeader.textContent = t('listingPriceDisplay.topOrderPriceHeader');
         topOrderHeader.title = t('listingPriceDisplay.topOrderPriceHeaderTooltip');
 
-        // Create "Top Order Age" header (if setting enabled)
         let topOrderAgeHeader = null;
         if (config.getSetting('market_showTopOrderAge')) {
             topOrderAgeHeader = document.createElement('th');
@@ -416,12 +397,10 @@ class ListingPriceDisplay {
             topOrderAgeHeader.title = t('listingPriceDisplay.topOrderAgeHeaderTooltip');
         }
 
-        // Create "Total Price" header
         const totalPriceHeader = document.createElement('th');
         totalPriceHeader.classList.add('mwi-listing-price-header');
         totalPriceHeader.textContent = t('listingPriceDisplay.totalPriceHeader');
 
-        // Create "Listed" header (if setting enabled)
         let listedHeader = null;
         if (config.getSetting('market_showListingAge')) {
             listedHeader = document.createElement('th');
@@ -571,7 +550,7 @@ class ListingPriceDisplay {
         if (rows.length === 0) return;
 
         if (this.originalRowOrder.length === 0) {
-            this.originalRowOrder = rows.slice();
+            this.originalRowOrder = rows;
         }
 
         if (this.activeSortColumn === colKey) {
@@ -637,7 +616,7 @@ class ListingPriceDisplay {
 
         const rows = Array.from(tbody.querySelectorAll('tr'));
 
-        const sorted = rows.slice().sort((a, b) => {
+        const sorted = rows.sort((a, b) => {
             if (direction === 'sortIndex') {
                 return this.getItemSortIndex(a) - this.getItemSortIndex(b);
             }
@@ -718,19 +697,17 @@ class ListingPriceDisplay {
     /**
      * Add listing data to row datasets for matching
      * @param {HTMLElement} tbody - Table body element
+     * @param {Array} [listings] - Current refresh snapshot
      */
-    addDataToRows(tbody) {
-        const listings = Object.values(this.allListings);
+    addDataToRows(tbody, listings = Object.values(this.allListings)) {
         const used = new Set();
 
         for (const row of tbody.querySelectorAll('tr')) {
             const rowInfo = this.extractRowInfo(row);
 
-            // Find matching listing with improved criteria
             const matchedListing = listings.find((listing) => {
                 if (used.has(listing.id)) return false;
 
-                // Basic matching criteria
                 const itemMatch = listing.itemHrid === rowInfo.itemHrid;
                 const enhancementMatch = listing.enhancementLevel === rowInfo.enhancementLevel;
                 const typeMatch = listing.isSell === rowInfo.isSell;
@@ -742,18 +719,14 @@ class ListingPriceDisplay {
 
                 // If quantity info is available from row, use it for precise matching
                 if (rowInfo.filledQuantity !== null && rowInfo.orderQuantity !== null) {
-                    const filledMatch =
-                        rowInfo.filledSuffixMultiplier > 1
-                            ? Math.floor(listing.filledQuantity / rowInfo.filledSuffixMultiplier) ===
-                              Math.floor(rowInfo.filledQuantity / rowInfo.filledSuffixMultiplier)
-                            : listing.filledQuantity === rowInfo.filledQuantity;
-                    const orderMatch =
-                        rowInfo.orderSuffixMultiplier > 1
-                            ? Math.floor(listing.orderQuantity / rowInfo.orderSuffixMultiplier) ===
-                              Math.floor(rowInfo.orderQuantity / rowInfo.orderSuffixMultiplier)
-                            : listing.orderQuantity === rowInfo.orderQuantity;
-                    const quantityMatch = filledMatch && orderMatch;
-                    return quantityMatch;
+                    return (
+                        quantityMatches(
+                            listing.filledQuantity,
+                            rowInfo.filledQuantity,
+                            rowInfo.filledSuffixMultiplier
+                        ) &&
+                        quantityMatches(listing.orderQuantity, rowInfo.orderQuantity, rowInfo.orderSuffixMultiplier)
+                    );
                 }
 
                 // Fallback to basic match if no quantity info
@@ -762,7 +735,6 @@ class ListingPriceDisplay {
 
             if (matchedListing) {
                 used.add(matchedListing.id);
-                // Store listing data in row dataset
                 row.dataset.listingId = matchedListing.id;
                 row.dataset.itemHrid = matchedListing.itemHrid;
                 row.dataset.enhancementLevel = matchedListing.enhancementLevel;
@@ -890,9 +862,7 @@ class ListingPriceDisplay {
                 const beforeSeparator = text.substring(0, lastSeparatorIndex);
                 const afterSeparator = text.substring(lastSeparatorIndex + 1);
 
-                // If there are 1-2 digits after separator, it's likely a decimal point
-                // If there are exactly 3 digits after separator, it could be either (ambiguous)
-                // If there are more than 3 digits, it's definitely a decimal point
+                // Treat one or two trailing digits as decimals and ambiguous three-digit groups as thousands.
                 const digitsAfter = afterSeparator.replace(/[^0-9]/g, '').length;
 
                 if (digitsAfter <= 2 && digitsAfter > 0) {
@@ -928,7 +898,6 @@ class ListingPriceDisplay {
      */
     addPriceDisplays(tbody, priceCache, ownListingIds = new Set(), outlierKeys = new Set()) {
         for (const row of tbody.querySelectorAll('tr')) {
-            // Skip if displays already added
             if (row.querySelector('.mwi-listing-price-cell')) {
                 continue;
             }
@@ -941,7 +910,6 @@ class ListingPriceDisplay {
             const insertBeforeCell = row.children[insertIndex] || null;
 
             if (hasMatchedListing) {
-                // Matched row - create cells with actual data
                 const itemHrid = dataset.itemHrid;
                 const enhancementLevel = Number(dataset.enhancementLevel);
                 const isSell = dataset.isSell === 'true';
@@ -951,7 +919,6 @@ class ListingPriceDisplay {
                 const unclaimedCoinCount = Number(dataset.unclaimedCoinCount) || 0;
                 const unclaimedItemCount = Number(dataset.unclaimedItemCount) || 0;
 
-                // Create Top Order Price cell
                 const topOrderCell = this.createTopOrderPriceCell(
                     itemHrid,
                     enhancementLevel,
@@ -963,7 +930,6 @@ class ListingPriceDisplay {
                 );
                 row.insertBefore(topOrderCell, insertBeforeCell);
 
-                // Create Top Order Age cell (if setting enabled)
                 if (config.getSetting('market_showTopOrderAge')) {
                     const topOrderAgeCell = this.createTopOrderAgeCell(
                         itemHrid,
@@ -974,7 +940,6 @@ class ListingPriceDisplay {
                     row.insertBefore(topOrderAgeCell, row.children[insertIndex + 1]);
                 }
 
-                // Create Total Price cell
                 const currentInsertIndex = insertIndex + (config.getSetting('market_showTopOrderAge') ? 2 : 1);
                 const totalPriceCell = this.createTotalPriceCell(
                     itemHrid,
@@ -987,7 +952,6 @@ class ListingPriceDisplay {
                 );
                 row.insertBefore(totalPriceCell, row.children[currentInsertIndex]);
 
-                // Create Listed Age cell (if setting enabled)
                 if (config.getSetting('market_showListingAge') && dataset.createdTimestamp) {
                     const listedInsertIndex = currentInsertIndex + 1;
                     const listedAgeCell = this.createListedAgeCell(dataset.createdTimestamp);
@@ -1158,21 +1122,11 @@ class ListingPriceDisplay {
      * @returns {HTMLElement} Table cell element
      */
     createTopOrderAgeCell(itemHrid, enhancementLevel, isSell, ownListingIds = new Set()) {
-        const cacheEntry = estimatedListingAge.orderBooksCache[itemHrid];
-        if (!cacheEntry)
-            return createStyledCell(t('combatSimUi.notAvailableLabel'), config.COLOR_TEXT_SECONDARY, {
-                fontSize: '0.9em',
-            });
-
-        const lastUpdated = cacheEntry.lastUpdated;
         const ageMs = this._getTopOrderAgeMs(itemHrid, enhancementLevel, isSell, ownListingIds);
-
-        if (ageMs === null)
-            return createStyledCell(t('combatSimUi.notAvailableLabel'), config.COLOR_TEXT_SECONDARY, {
-                fontSize: '0.9em',
-            });
+        if (ageMs === null) return this.createPlaceholderCell();
         if (ageMs === -1) return createStyledCell(t('simEditor.noneLabel'), '#00FF00', { fontSize: '0.9em' });
 
+        const lastUpdated = estimatedListingAge.orderBooksCache[itemHrid].lastUpdated;
         return createStyledCell(`~${formatRelativeTime(ageMs)}`, estimatedListingAge.getStalenessColor(lastUpdated), {
             fontSize: '0.9em',
             title: lastUpdated ? estimatedListingAge.getStalenessTooltip(lastUpdated) : undefined,
@@ -1217,7 +1171,6 @@ class ListingPriceDisplay {
      * @returns {HTMLElement} Table cell element
      */
     createListedAgeCell(createdTimestamp) {
-        // Calculate age in milliseconds
         const createdDate = new Date(createdTimestamp);
         const ageMs = Date.now() - createdDate.getTime();
         return createStyledCell(formatRelativeTime(ageMs), config.COLOR_TEXT_SECONDARY); // Gray for time display
@@ -1321,6 +1274,8 @@ class ListingPriceDisplay {
         this.tbodyObservers = new WeakMap();
 
         this.cleanupRegistry.cleanupAll();
+        this.unregisterWebSocket = null;
+        this.unregisterObserver = null;
         this.clearDisplays();
         this.allListings = {};
         this.activeRefreshes = new WeakSet();

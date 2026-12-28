@@ -85,12 +85,14 @@ describe('calculateDepthCap', () => {
             marketTax: MARKET_TAX,
         });
 
+        expect(withDefault.thresholdPrice).toBeCloseTo(104.166667, 5);
         expect(withDefault).toEqual(withExplicit);
     });
 });
 
 describe('processOrderBook / riskOfRuinUI resolution', () => {
     afterEach(() => {
+        vi.restoreAllMocks();
         delete window.Toolasha;
         marketDepthCap.orderBooksCache = {};
         marketDepthCap.clearDisplays();
@@ -98,6 +100,11 @@ describe('processOrderBook / riskOfRuinUI resolution', () => {
     });
 
     function renderButtonContainer() {
+        marketDepthCap.orderBooksCache['/items/test_item'] = {
+            data: { orderBooks: { 0: { bids: [{ price: 1000, quantity: 10 }] } } },
+        };
+        vi.spyOn(marketDepthCap, 'getCurrentItemHrid').mockReturnValue('/items/test_item');
+        vi.spyOn(marketDepthCap, 'getCurrentEnhancementLevel').mockReturnValue(0);
         document.body.innerHTML = `
             <div class="MarketplacePanel_newListingButtonsContainer__1MhKJ"><button>Create listing</button></div>
         `;
@@ -118,27 +125,15 @@ describe('processOrderBook / riskOfRuinUI resolution', () => {
         }));
         window.Toolasha = { UI: { riskOfRuinUI: { getDepthCapContext } } };
 
-        marketDepthCap.orderBooksCache['/items/test_item'] = {
-            data: { orderBooks: { 0: { bids: [{ price: 1000, quantity: 10 }] } } },
-        };
-        marketDepthCap.getCurrentItemHrid = () => '/items/test_item';
-        marketDepthCap.getCurrentEnhancementLevel = () => 0;
-
         marketDepthCap.processOrderBook();
 
         expect(getDepthCapContext).toHaveBeenCalled();
-        expect(buttonContainer.querySelector('.mwi-depth-cap')).not.toBeNull();
+        expect(buttonContainer.querySelector('.mwi-depth-cap').textContent).toContain('5');
     });
 
     test('no-ops without throwing when riskOfRuinUI is unavailable on window.Toolasha.UI', () => {
         const buttonContainer = renderButtonContainer();
         delete window.Toolasha;
-
-        marketDepthCap.orderBooksCache['/items/test_item'] = {
-            data: { orderBooks: { 0: { bids: [{ price: 1000, quantity: 10 }] } } },
-        };
-        marketDepthCap.getCurrentItemHrid = () => '/items/test_item';
-        marketDepthCap.getCurrentEnhancementLevel = () => 0;
 
         expect(() => marketDepthCap.processOrderBook()).not.toThrow();
         expect(buttonContainer.querySelector('.mwi-depth-cap')).toBeNull();
@@ -152,12 +147,6 @@ describe('processOrderBook / riskOfRuinUI resolution', () => {
         }));
         window.Toolasha = { UI: { riskOfRuinUI: { getDepthCapContext } } };
 
-        marketDepthCap.orderBooksCache['/items/test_item'] = {
-            data: { orderBooks: { 0: { bids: [{ price: 1000, quantity: 10 }] } } },
-        };
-        marketDepthCap.getCurrentItemHrid = () => '/items/test_item';
-        marketDepthCap.getCurrentEnhancementLevel = () => 0;
-
         marketDepthCap.processOrderBook();
 
         const label = buttonContainer.querySelector('.mwi-depth-cap');
@@ -165,23 +154,20 @@ describe('processOrderBook / riskOfRuinUI resolution', () => {
         expect(label.textContent).toContain('10'); // nstar = floor(10 / 1), only possible if threshold used costShare
     });
 
-    test('falls back to the shared costPerAction when costShare is absent (enhancement mode)', () => {
+    test.each([
+        [100, '10'],
+        [100000, 'not applicable'],
+    ])('uses shared cost %i without a costShare', (costPerAction, expected) => {
         const buttonContainer = renderButtonContainer();
         const getDepthCapContext = vi.fn(() => ({
-            costPerAction: 100,
+            costPerAction,
             items: [{ itemHrid: '/items/test_item', quantityPerAction: 1 }],
         }));
         window.Toolasha = { UI: { riskOfRuinUI: { getDepthCapContext } } };
 
-        marketDepthCap.orderBooksCache['/items/test_item'] = {
-            data: { orderBooks: { 0: { bids: [{ price: 1000, quantity: 10 }] } } },
-        };
-        marketDepthCap.getCurrentItemHrid = () => '/items/test_item';
-        marketDepthCap.getCurrentEnhancementLevel = () => 0;
-
         marketDepthCap.processOrderBook();
 
-        expect(buttonContainer.querySelector('.mwi-depth-cap')).not.toBeNull();
+        expect(buttonContainer.querySelector('.mwi-depth-cap').textContent).toContain(expected);
     });
 
     test('renders a muted "not applicable" line (instead of nothing) when the tracked item fails its threshold', () => {
@@ -191,12 +177,6 @@ describe('processOrderBook / riskOfRuinUI resolution', () => {
             items: [{ itemHrid: '/items/test_item', quantityPerAction: 1, costShare: 100000 }],
         }));
         window.Toolasha = { UI: { riskOfRuinUI: { getDepthCapContext } } };
-
-        marketDepthCap.orderBooksCache['/items/test_item'] = {
-            data: { orderBooks: { 0: { bids: [{ price: 1000, quantity: 10 }] } } },
-        };
-        marketDepthCap.getCurrentItemHrid = () => '/items/test_item';
-        marketDepthCap.getCurrentEnhancementLevel = () => 0;
 
         marketDepthCap.processOrderBook();
 

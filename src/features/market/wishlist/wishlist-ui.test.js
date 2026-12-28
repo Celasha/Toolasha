@@ -86,10 +86,16 @@ describe('WishlistUI', () => {
     const panel = () => document.querySelector(`.${PANEL_CLASS}`);
     const rows = () => [...document.querySelectorAll('.mwi-wishlist-row')];
 
+    async function openWishlist() {
+        tab().click();
+        await flush();
+    }
+
     beforeEach(async () => {
         document.body.innerHTML = MARKETPLACE_HTML;
         mocks.coins = 1000;
         mocks.marketplaceVisible = true;
+        mocks.unregister.mockClear();
         mocks.navigateToMarketplace.mockClear();
         mocks.canOpenInMarketplace.mockReset().mockReturnValue(true);
         prices = {
@@ -113,6 +119,7 @@ describe('WishlistUI', () => {
     });
 
     afterEach(() => {
+        vi.useRealTimers();
         ui.stop();
         document.body.innerHTML = '';
     });
@@ -155,15 +162,15 @@ describe('WishlistUI', () => {
 
     test('is idempotent', () => {
         ui.ensureInstalled();
-        ui.ensureInstalled();
+        mocks.observerCallback();
+        mocks.observerCallback();
 
         expect(document.querySelectorAll(`[${TAB_ATTR}]`)).toHaveLength(1);
         expect(document.querySelectorAll(`.${PANEL_CLASS}`)).toHaveLength(1);
     });
 
     test('clicking the tab activates it and renders the list in order', async () => {
-        tab().click();
-        await flush();
+        await openWishlist();
 
         expect(document.getElementById('tabs').classList.contains(ACTIVE_CLASS)).toBe(true);
         expect(tab().classList.contains('Mui-selected')).toBe(true);
@@ -175,8 +182,7 @@ describe('WishlistUI', () => {
     });
 
     test('shows affordability against the current coins', async () => {
-        tab().click();
-        await flush();
+        await openWishlist();
 
         expect(rows()[0].querySelector('.mwi-wishlist-afford').textContent).toBe('marketWishlist.canAfford');
         expect(rows()[1].querySelector('.mwi-wishlist-afford').textContent).toContain('"amount":"4,000"');
@@ -185,8 +191,7 @@ describe('WishlistUI', () => {
 
     test('tags estimated prices and shows "no price" when nothing could price an item', async () => {
         await store.add('/items/c', 0);
-        tab().click();
-        await flush();
+        await openWishlist();
 
         expect(rows()[0].querySelector('.mwi-wishlist-est')).toBeNull();
         expect(rows()[1].querySelector('.mwi-wishlist-est')).not.toBeNull();
@@ -197,16 +202,14 @@ describe('WishlistUI', () => {
     test('an empty list shows the empty message', async () => {
         await store.remove('/items/a', 0);
         await store.remove('/items/b', 3);
-        tab().click();
-        await flush();
+        await openWishlist();
 
         expect(rows()).toHaveLength(0);
         expect(document.querySelector('.mwi-wishlist-empty').textContent).toBe('marketWishlist.emptyMessage');
     });
 
     test('clicking a native tab deactivates the wishlist and restores the native look', async () => {
-        tab().click();
-        await flush();
+        await openWishlist();
 
         document.getElementById('t2').click();
 
@@ -217,8 +220,7 @@ describe('WishlistUI', () => {
     });
 
     test('clicking the Market History tab leaves the wishlist active', async () => {
-        tab().click();
-        await flush();
+        await openWishlist();
 
         document.querySelector('[data-mwi-market-history-tab]').click();
 
@@ -226,8 +228,7 @@ describe('WishlistUI', () => {
     });
 
     test('deactivates when the game itself selects another tab', async () => {
-        tab().click();
-        await flush();
+        await openWishlist();
 
         document.getElementById('t2').setAttribute('aria-selected', 'true');
         await flush();
@@ -236,8 +237,7 @@ describe('WishlistUI', () => {
     });
 
     test('Buy leaves the wishlist and opens the item in the marketplace at its enhancement level', async () => {
-        tab().click();
-        await flush();
+        await openWishlist();
 
         rows()[1].querySelector('.mwi-wishlist-buy').click();
 
@@ -247,8 +247,7 @@ describe('WishlistUI', () => {
 
     test('Buy is disabled for an item that cannot be bought on the market', async () => {
         mocks.canOpenInMarketplace.mockReturnValue(false);
-        tab().click();
-        await flush();
+        await openWishlist();
 
         const buy = rows()[0].querySelector('.mwi-wishlist-buy');
         expect(buy.disabled).toBe(true);
@@ -257,8 +256,7 @@ describe('WishlistUI', () => {
     });
 
     test('the remove button takes the item off the list', async () => {
-        tab().click();
-        await flush();
+        await openWishlist();
 
         rows()[0].querySelector('.mwi-wishlist-remove').click();
         await flush();
@@ -267,8 +265,7 @@ describe('WishlistUI', () => {
     });
 
     test('dropping a row after another reorders the list', async () => {
-        tab().click();
-        await flush();
+        await openWishlist();
         const [first, second] = rows();
         second.getBoundingClientRect = () => ({ top: 0, height: 40 });
 
@@ -283,8 +280,7 @@ describe('WishlistUI', () => {
     });
 
     test('clicking a row opens its price history, but clicking its buttons or handle does not', async () => {
-        tab().click();
-        await flush();
+        await openWishlist();
 
         rows()[1].querySelector('.mwi-wishlist-name').click();
         expect(onOpenChart).toHaveBeenCalledTimes(1);
@@ -297,8 +293,7 @@ describe('WishlistUI', () => {
     });
 
     test('leaving the wishlist tab notifies the owner so an open chart can close', async () => {
-        tab().click();
-        await flush();
+        await openWishlist();
         expect(onClose).not.toHaveBeenCalled();
 
         document.getElementById('t2').click();
@@ -310,23 +305,29 @@ describe('WishlistUI', () => {
         ui.stop();
         document.body.innerHTML = MARKETPLACE_HTML;
         mocks.marketplaceVisible = false;
+        document.body.firstElementChild.hidden = true;
         ui = new WishlistUI({ store, getPrice: async () => prices['/items/a:0'] });
 
         ui.start();
 
         expect(tab()).not.toBeNull();
         expect(panel()).not.toBeNull();
+        document.body.firstElementChild.hidden = false;
+        mocks.marketplaceVisible = true;
+        mocks.observerCallback();
+        expect(document.querySelectorAll('[' + TAB_ATTR + ']')).toHaveLength(1);
     });
 
     test('installs a marketplace that appears later even when no class-observer event arrives', async () => {
         ui.stop();
+        vi.useFakeTimers();
         document.body.innerHTML = '';
         ui = new WishlistUI({ store, getPrice: async () => prices['/items/a:0'] });
         ui.start();
         expect(tab()).toBeNull();
 
         document.body.innerHTML = MARKETPLACE_HTML;
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        await vi.advanceTimersByTimeAsync(400);
 
         expect(tab()).not.toBeNull();
         expect(panel()).not.toBeNull();
@@ -334,13 +335,14 @@ describe('WishlistUI', () => {
 
     test('stop cancels a pending recheck', async () => {
         ui.stop();
+        vi.useFakeTimers();
         document.body.innerHTML = '';
         ui = new WishlistUI({ store, getPrice: async () => prices['/items/a:0'] });
         ui.start();
         document.body.innerHTML = MARKETPLACE_HTML;
 
         ui.stop();
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        await vi.advanceTimersByTimeAsync(400);
 
         expect(tab()).toBeNull();
     });
@@ -354,8 +356,7 @@ describe('WishlistUI', () => {
     });
 
     test('stop removes everything it added', async () => {
-        tab().click();
-        await flush();
+        await openWishlist();
 
         ui.stop();
 

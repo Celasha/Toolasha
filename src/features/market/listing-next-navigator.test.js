@@ -43,6 +43,7 @@ function stubCurrentItem(item) {
 beforeEach(() => {
     document.body.innerHTML = CONTAINER_HTML;
     vi.clearAllMocks();
+    listingRefreshNavigator.getSessionProgress.mockReturnValue(null);
 });
 
 afterEach(() => {
@@ -55,8 +56,7 @@ describe('listingNextNavigator._update() — self-mutation regression (severe ha
         listingRefreshNavigator.getSessionProgress.mockReturnValue(progressFor(0, 3));
         stubCurrentItem({ itemHrid: '/items/test_item', enhancementLevel: 0 });
 
-        const records = [];
-        const observer = new MutationObserver((muts) => records.push(...muts));
+        const observer = new MutationObserver(() => {});
         observer.observe(document.body, { childList: true, subtree: true });
 
         listingNextNavigator._update();
@@ -76,8 +76,7 @@ describe('listingNextNavigator._update() — self-mutation regression (severe ha
     test('a genuine label change still writes exactly once (guard does not block real updates)', () => {
         stubCurrentItem({ itemHrid: '/items/test_item', enhancementLevel: 0 });
 
-        const records = [];
-        const observer = new MutationObserver((muts) => records.push(...muts));
+        const observer = new MutationObserver(() => {});
         observer.observe(document.body, { childList: true, subtree: true });
 
         listingRefreshNavigator.getSessionProgress.mockReturnValue(progressFor(0, 3));
@@ -94,14 +93,6 @@ describe('listingNextNavigator._update() — self-mutation regression (severe ha
 });
 
 describe('listingNextNavigator._update() — label progression', () => {
-    test('first listing shows Next (1/N)', () => {
-        listingRefreshNavigator.getSessionProgress.mockReturnValue(progressFor(0, 3));
-        stubCurrentItem({ itemHrid: '/items/test_item', enhancementLevel: 0 });
-
-        listingNextNavigator._update();
-        expect(listingNextNavigator.nextBtn.textContent).toBe('Next (1/3)');
-    });
-
     test('an intermediate listing shows an incremented Next label', () => {
         listingRefreshNavigator.getSessionProgress.mockReturnValue(progressFor(1, 3));
         stubCurrentItem({ itemHrid: '/items/test_item', enhancementLevel: 0 });
@@ -160,7 +151,10 @@ describe('listingNextNavigator._update() — native Refresh visibility', () => {
 describe('listingNextNavigator._handleClick() — one click, one listing', () => {
     test('advances the session exactly once per click when not on the last listing', () => {
         listingRefreshNavigator.getSessionProgress.mockReturnValue(progressFor(0, 3));
-        listingNextNavigator._handleClick();
+        stubCurrentItem({ itemHrid: '/items/test_item', enhancementLevel: 0 });
+        listingNextNavigator._update();
+        listingNextNavigator._update();
+        listingNextNavigator.nextBtn.click();
 
         expect(listingRefreshNavigator.advanceSession).toHaveBeenCalledTimes(1);
         expect(listingRefreshNavigator.endSession).not.toHaveBeenCalled();
@@ -172,7 +166,8 @@ describe('listingNextNavigator._handleClick() — one click, one listing', () =>
         stubCurrentItem({ itemHrid: '/items/test_item', enhancementLevel: 0 });
         listingNextNavigator._update();
 
-        listingNextNavigator._handleClick();
+        listingNextNavigator._update();
+        listingNextNavigator.nextBtn.click();
 
         expect(listingRefreshNavigator.endSession).toHaveBeenCalledTimes(1);
         expect(listingRefreshNavigator.advanceSession).not.toHaveBeenCalled();
@@ -191,29 +186,35 @@ describe('listingNextNavigator._handleClick() — one click, one listing', () =>
 });
 
 describe('listingNextNavigator lifecycle', () => {
-    test('initialize -> cleanup -> initialize does not accumulate buttons or leave the observer running', () => {
+    test('initialize -> cleanup -> initialize does not accumulate buttons or leave the observer running', async () => {
         listingRefreshNavigator.getSessionProgress.mockReturnValue(progressFor(0, 3));
         stubCurrentItem({ itemHrid: '/items/test_item', enhancementLevel: 0 });
 
         listingNextNavigator.initialize();
-        listingNextNavigator._update();
         expect(document.querySelectorAll(`#${NEXT_BTN_ID}`).length).toBe(1);
 
         listingNextNavigator.cleanup();
+        document
+            .querySelector('.MarketplacePanel_marketNavButtonContainer_abc')
+            .appendChild(document.createElement('span'));
+        await Promise.resolve();
         expect(document.getElementById(NEXT_BTN_ID)).toBeNull();
 
         listingNextNavigator.initialize();
-        listingNextNavigator._update();
         expect(document.querySelectorAll(`#${NEXT_BTN_ID}`).length).toBe(1);
 
         listingNextNavigator.cleanup();
     });
 
     test('initialize() is a no-op when already initialized (no duplicate watcher)', () => {
+        listingRefreshNavigator.getSessionProgress.mockReturnValue(progressFor(0, 3));
+        stubCurrentItem({ itemHrid: '/items/test_item', enhancementLevel: 0 });
         listingNextNavigator.initialize();
+        expect(listingNextNavigator.watcher).toBeTypeOf('function');
         const watcherAfterFirst = listingNextNavigator.watcher;
 
         listingNextNavigator.initialize();
+        expect(listingRefreshNavigator.onSessionChange).toHaveBeenCalledTimes(1);
         expect(listingNextNavigator.watcher).toBe(watcherAfterFirst);
 
         listingNextNavigator.cleanup();

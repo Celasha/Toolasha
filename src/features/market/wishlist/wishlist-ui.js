@@ -8,7 +8,7 @@
 
 import dataManager from '../../../core/data-manager.js';
 import { t } from '../../../core/i18n.js';
-import { addStyles, removeStyles } from '../../../utils/dom.js';
+import { addStyles, removeStyles, findItemsSpriteUrl } from '../../../utils/dom.js';
 import { formatWithSeparator } from '../../../utils/formatters.js';
 import { getItemName } from '../../../utils/game-i18n.js';
 import { navigateToMarketplace, canOpenInMarketplace } from '../../../utils/marketplace-tabs.js';
@@ -80,15 +80,6 @@ const CSS = `
     .mwi-wishlist-menu-btn { width: 100%; }
     .mwi-wishlist-tab-alert { margin-left: 4px; }
 `;
-
-/**
- * Items sprite URL, taken from any rendered item icon (it is content-hashed per game build)
- * @returns {string|null}
- */
-function getItemsSpriteUrl() {
-    const href = document.querySelector('use[href*="items_sprite"]')?.getAttribute('href');
-    return href ? href.split('#')[0] : null;
-}
 
 class WishlistUI {
     /**
@@ -340,7 +331,8 @@ class WishlistUI {
             empty.textContent = t('marketWishlist.emptyMessage');
             children.push(empty);
         } else {
-            items.forEach((item, i) => children.push(this.buildRow(item, prices[i], coins)));
+            const spriteUrl = findItemsSpriteUrl();
+            items.forEach((item, i) => children.push(this.buildRow(item, prices[i], coins, spriteUrl)));
         }
         this.panel.replaceChildren(...children);
     }
@@ -349,9 +341,10 @@ class WishlistUI {
      * @param {{itemHrid: string, enhancementLevel: number}} item
      * @param {import('./wishlist-pricing.js').WishlistPrice} price
      * @param {number} coins
+     * @param {string|null} [spriteUrl] Current item sprite sheet URL
      * @returns {HTMLElement}
      */
-    buildRow(item, price, coins) {
+    buildRow(item, price, coins, spriteUrl = findItemsSpriteUrl()) {
         const key = getWishlistKey(item.itemHrid, item.enhancementLevel);
         const row = document.createElement('div');
         row.className = 'mwi-wishlist-row';
@@ -364,7 +357,6 @@ class WishlistUI {
         handle.title = t('marketWishlist.dragTooltip');
         row.appendChild(handle);
 
-        const spriteUrl = getItemsSpriteUrl();
         if (spriteUrl) {
             const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             svg.setAttribute('width', '28');

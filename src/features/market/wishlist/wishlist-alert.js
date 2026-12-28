@@ -27,20 +27,14 @@ export function findMarketplaceNav() {
 export function setNavAlert(show) {
     const existing = document.querySelectorAll(`.${NAV_ALERT_CLASS}`);
 
-    if (!show) {
-        existing.forEach((el) => el.remove());
-        return;
-    }
-
-    const nav = findMarketplaceNav();
+    const nav = show ? findMarketplaceNav() : null;
     const container = nav?.querySelector('[class*="NavigationBar_textContainer"]');
-    if (!container) {
-        existing.forEach((el) => el.remove());
-        return;
+    const current = container?.querySelector(`.${NAV_ALERT_CLASS}`);
+    for (const alert of existing) {
+        if (alert !== current) alert.remove();
     }
-    if (container.querySelector(`.${NAV_ALERT_CLASS}`)) return;
+    if (!container || current) return;
 
-    existing.forEach((el) => el.remove());
     const alert = document.createElement('span');
     alert.className = NAV_ALERT_CLASS;
     alert.textContent = '❗';

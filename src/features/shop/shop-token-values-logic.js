@@ -74,9 +74,10 @@ export function getShopRowValue(entry) {
  * given set. Computed over every entry of the currency, not just the tiles on screen.
  * @param {Set<string>|null} currencyHrids - Currencies to evaluate, or null for all
  * @param {Array} [entries] - All shop entries for this refresh
+ * @param {Map} [rows] - Optional output map of ranked entries to row values for the same render
  * @returns {Map<string, string>} currencyHrid -> itemHrid of its best entry
  */
-export function getBestEntryByCurrency(currencyHrids = null, entries = getAllSpecialCurrencyShopEntries()) {
+export function getBestEntryByCurrency(currencyHrids = null, entries = getAllSpecialCurrencyShopEntries(), rows) {
     const best = new Map();
     const bestValue = new Map();
     for (const entry of entries) {
@@ -84,6 +85,7 @@ export function getBestEntryByCurrency(currencyHrids = null, entries = getAllSpe
             continue;
         }
         const row = getShopRowValue(entry);
+        rows?.set(entry, row);
         if (!row || row.isAssumed || !(row.perToken > 0)) {
             continue;
         }

@@ -39,7 +39,7 @@ import {
     calculateTooltipCraftCost,
 } from '../../utils/profit-helpers.js';
 import { MARKET_TAX, COWBELL_BAG_HRID, COWBELL_BAG_TAX } from '../../utils/profit-constants.js';
-import dom from '../../utils/dom.js';
+import dom, { findItemsSpriteUrl } from '../../utils/dom.js';
 import { parseItemCount } from '../../utils/number-parser.js';
 import { DUNGEON_CHEST_CHEST_KEYS } from '../combat-stats/combat-stats-calculator.js';
 import { getKeyPriceInfo } from '../../utils/dungeon-key-cost.js';
@@ -63,13 +63,15 @@ const ACTION_TYPE_LABEL_KEYS = {
     unrefine: 'skillingOptimizer.alchemyTypeUnrefine',
 };
 
-/**
- * Get the items sprite URL from the DOM (matches pattern used across other display modules)
- * @returns {string|null} Sprite URL or null if not found
- */
-function getItemsSpriteUrl() {
-    const el = document.querySelector('use[href*="items_sprite"]');
-    return el ? el.getAttribute('href').split('#')[0] : null;
+function tooltipContent(tooltipElement, isCollectionTooltip) {
+    return tooltipElement.querySelector(
+        isCollectionTooltip ? '.Collection_tooltipContent__2IcSJ' : '.ItemTooltipText_itemTooltipText__zFq3A'
+    );
+}
+
+function enhancementLevelFromName(name) {
+    const match = name.match(REGEX_ENHANCEMENT_LEVEL);
+    return match ? parseInt(match[1], 10) : 0;
 }
 
 /**
@@ -118,7 +120,6 @@ class TooltipPrices {
             }
         }
 
-        // Register with centralized DOM observer
         this.setupObserver();
     }
 
@@ -126,7 +127,6 @@ class TooltipPrices {
      * Set up observer to watch for tooltip elements
      */
     setupObserver() {
-        // Register with centralized DOM observer to watch for tooltip poppers
         this.unregisterObserver = domObserver.onClass('TooltipPrices', 'MuiTooltip-popper', (tooltipElement) => {
             this.handleTooltip(tooltipElement);
         });
@@ -139,7 +139,6 @@ class TooltipPrices {
      * @param {Element} tooltipElement - The tooltip popper element
      */
     async handleTooltip(tooltipElement) {
-        // Skip if no tooltip features are enabled
         if (
             !config.getSetting('itemTooltip_prices') &&
             !config.getSetting('itemTooltip_pinTop') &&
@@ -148,11 +147,9 @@ class TooltipPrices {
             return;
         }
 
-        // Check if it's a collection tooltip
         const collectionContent = tooltipElement.querySelector('div.Collection_tooltipContent__2IcSJ');
         const isCollectionTooltip = !!collectionContent;
 
-        // Check if it's a regular item tooltip
         const nameElement = tooltipElement.querySelector('div.ItemTooltipText_name__2JAHA');
         const isItemTooltip = !!nameElement;
 
@@ -181,7 +178,6 @@ class TooltipPrices {
             return;
         }
 
-        // Extract item name from appropriate element
         let itemName;
         if (isCollectionTooltip) {
             const collectionNameElement = tooltipElement.querySelector('div.Collection_name__10aep');
@@ -204,7 +200,7 @@ class TooltipPrices {
         // Item changed (or first visit) — remove any previously injected elements so
         // stale data from the previous item doesn't bleed through.
         if (tooltipElement.dataset.pricesProcessedItem) {
-            const tooltipText = tooltipElement.querySelector('.ItemTooltipText_itemTooltipText__zFq3A');
+            const tooltipText = tooltipContent(tooltipElement, isCollectionTooltip);
             if (tooltipText) {
                 const staleSelectors = [
                     '.market-price-injected',
@@ -224,14 +220,12 @@ class TooltipPrices {
 
         tooltipElement.dataset.pricesProcessedItem = itemName;
 
-        // Get the item HRID from the name
         const itemHrid = this.extractItemHridFromName(itemName);
 
         if (!itemHrid) {
             return;
         }
 
-        // Get item details
         const itemDetails = dataManager.getItemDetails(itemHrid);
 
         if (!itemDetails) {
@@ -247,43 +241,33 @@ class TooltipPrices {
             });
             if (evData) {
                 // Compute chest key deduction for dungeon chests
-                let keyPrice = 0;
-                let keyPriceOutlier = false;
                 const chestKeyHrid = DUNGEON_CHEST_CHEST_KEYS[itemHrid];
                 if (chestKeyHrid) {
                     const keyDetails = dataManager.getItemDetails(chestKeyHrid);
                     const keyPriceInfo = getKeyPriceInfo(chestKeyHrid);
-                    keyPrice = keyPriceInfo.price ?? 0;
-                    keyPriceOutlier = keyPriceInfo.isOutlier;
                     this.injectExpectedValueDisplay(
                         tooltipElement,
                         evData,
                         isCollectionTooltip,
-                        keyPrice,
+                        keyPriceInfo.price ?? 0,
                         getItemName(chestKeyHrid, keyDetails?.name),
-                        keyPriceOutlier
+                        keyPriceInfo.isOutlier
                     );
                 } else {
                     this.injectExpectedValueDisplay(tooltipElement, evData, isCollectionTooltip);
                 }
             }
-            // Fix tooltip overflow before returning
             dom.fixTooltipOverflow(tooltipElement, { forceTop: config.getSetting('itemTooltip_pinTop') });
             return; // Skip price/profit display for containers
         }
 
         // Only check enhancement level for regular item tooltips (not collection tooltips)
-        let enhancementLevel = 0;
-        if (isItemTooltip && !isCollectionTooltip) {
-            enhancementLevel = this.extractEnhancementLevel(tooltipElement);
-        }
+        const enhancementLevel = isCollectionTooltip ? 0 : enhancementLevelFromName(itemName);
 
         // Get market price for the specific enhancement level (0 for base items, 1-20 for enhanced)
         const price = getItemPrices(itemHrid, enhancementLevel);
 
-        // Inject price display only if we have market data and prices are enabled
         if (config.getSetting('itemTooltip_prices') && price && (price.ask > 0 || price.bid > 0)) {
-            // Get item amount from tooltip (for stacks)
             const amount = this.extractItemAmount(tooltipElement);
             const artisanAmount = this._getArtisanAdjustedAmount(tooltipElement, amount);
             this.injectPriceDisplay(
@@ -297,9 +281,7 @@ class TooltipPrices {
             );
         }
 
-        // Always show detailed craft profit if enabled
         if (config.getSetting('itemTooltip_profit') && enhancementLevel === 0) {
-            // Original single-action craft profit display
             // Only run for base items (enhancementLevel = 0), not enhanced items
             // Enhanced items show their cost in the enhancement path section instead
             const profitData = await profitCalculator.calculateProfit(itemHrid);
@@ -310,19 +292,17 @@ class TooltipPrices {
 
         // Optionally show alternative alchemy actions below craft profit
         if (config.getSetting('itemTooltip_multiActionProfit')) {
-            // Multi-action profit display (alchemy actions only - craft shown above)
             await this.injectMultiActionProfitDisplay(tooltipElement, itemHrid, enhancementLevel, isCollectionTooltip);
         }
 
         // Check for gathering sources (Foraging, Woodcutting, Milking)
         if (config.getSetting('itemTooltip_gathering') && enhancementLevel === 0) {
             const gatheringData = await this.findGatheringSources(itemHrid);
-            if (gatheringData && (gatheringData.soloActions.length > 0 || gatheringData.zoneActions.length > 0)) {
+            if (gatheringData) {
                 this.injectGatheringDisplay(tooltipElement, gatheringData, isCollectionTooltip);
             }
         }
 
-        // Check if this is an ability book and show ability status
         if (config.getSetting('itemTooltip_abilityStatus') && itemDetails.abilityBookDetail && enhancementLevel === 0) {
             const abilityStatus = this.getAbilityStatus(itemHrid);
             if (abilityStatus) {
@@ -330,15 +310,18 @@ class TooltipPrices {
             }
         }
 
-        // Show enhancement milestones for unenhanced equipment items
-        if (
+        const showMilestones =
             enhancementLevel === 0 &&
             itemDetails.enhancementCosts?.length &&
-            config.getSetting('itemTooltip_enhancementMilestones')
-        ) {
-            const isTradeable = itemDetails.isTradable !== false;
-            const enhancementConfig = isTradeable ? getEnhancingParams() : getAutoDetectedParams();
-            if (enhancementConfig) {
+            config.getSetting('itemTooltip_enhancementMilestones');
+        const showPath =
+            enhancementLevel > 0 &&
+            itemDetails.enhancementCosts?.length &&
+            config.getSetting('itemTooltip_enhancementPath');
+        if (showMilestones || showPath) {
+            // Use the player's detected stats for untradeable gear.
+            const enhancementConfig = itemDetails.isTradable === false ? getAutoDetectedParams() : getEnhancingParams();
+            if (enhancementConfig && showMilestones) {
                 const milestonesHTML = buildEnhancementMilestonesHTML(itemHrid, enhancementConfig);
                 if (milestonesHTML) {
                     const tooltipText = tooltipElement.querySelector('.ItemTooltipText_itemTooltipText__zFq3A');
@@ -352,24 +335,10 @@ class TooltipPrices {
                         tooltipText.appendChild(div);
                     }
                 }
-            }
-        }
-
-        // Show enhancement path for enhanced items (1-20)
-        if (
-            enhancementLevel > 0 &&
-            itemDetails.enhancementCosts?.length &&
-            config.getSetting('itemTooltip_enhancementPath')
-        ) {
-            // Use auto-detected stats for untradeable items (you're the one enhancing)
-            const isTradeable = itemDetails.isTradable !== false;
-            const enhancementConfig = isTradeable ? getEnhancingParams() : getAutoDetectedParams();
-            if (enhancementConfig) {
-                // Calculate optimal enhancement path
+            } else if (enhancementConfig) {
                 const enhancementData = calculateEnhancementPath(itemHrid, enhancementLevel, enhancementConfig);
 
                 if (enhancementData) {
-                    // Inject enhancement analysis into tooltip
                     this.injectEnhancementDisplay(tooltipElement, enhancementData);
                 }
             }
@@ -386,19 +355,7 @@ class TooltipPrices {
      */
     extractEnhancementLevel(tooltipElement) {
         const nameElement = tooltipElement.querySelector('div.ItemTooltipText_name__2JAHA');
-        if (!nameElement) {
-            return 0;
-        }
-
-        const itemName = nameElement.textContent.trim();
-
-        // Match "+X" at end of name
-        const match = itemName.match(REGEX_ENHANCEMENT_LEVEL);
-        if (match) {
-            return parseInt(match[1], 10);
-        }
-
-        return 0;
+        return nameElement ? enhancementLevelFromName(nameElement.textContent.trim()) : 0;
     }
 
     /**
@@ -417,14 +374,12 @@ class TooltipPrices {
             return;
         }
 
-        // Create enhancement display container
         const enhancementDiv = dom.createStyledDiv(
             { color: config.COLOR_TOOLTIP_INFO },
             '',
             'market-enhancement-injected'
         );
 
-        // Build HTML using the tooltip-enhancement module
         enhancementDiv.innerHTML = buildEnhancementTooltipHTML(enhancementData);
 
         tooltipText.appendChild(enhancementDiv);
@@ -436,21 +391,8 @@ class TooltipPrices {
      * @returns {string|null} Item HRID or null
      */
     extractItemHrid(tooltipElement) {
-        // Try to find the item HRID from the tooltip's data attributes or content
-        // The game uses React, so we need to find the HRID from the displayed name
-
         const nameElement = tooltipElement.querySelector('div.ItemTooltipText_name__2JAHA');
-        if (!nameElement) {
-            return null;
-        }
-
-        let itemName = nameElement.textContent.trim();
-
-        // Strip enhancement level only (e.g., "+10" from "Griffin Bulwark ★ +10")
-        // Leave ★ intact so extractItemHridFromName can try the (R) variant first
-        itemName = itemName.replace(REGEX_ENHANCEMENT_STRIP, '').trim();
-
-        return this.extractItemHridFromName(itemName);
+        return nameElement ? this.extractItemHridFromName(nameElement.textContent.trim()) : null;
     }
 
     /**
@@ -459,7 +401,7 @@ class TooltipPrices {
      * @returns {string|null} Item HRID or null
      */
     extractItemHridFromName(itemName) {
-        // Strip enhancement level (e.g., "+10" from "Griffin Bulwark ★ +10")
+        // Leave ★ intact so the refined (R) variant wins over the base item.
         itemName = itemName.replace(REGEX_ENHANCEMENT_STRIP, '').trim();
 
         const initData = dataManager.getInitClientData();
@@ -574,9 +516,7 @@ class TooltipPrices {
         itemHrid = null,
         enhancementLevel = 0
     ) {
-        const tooltipText = isCollectionTooltip
-            ? tooltipElement.querySelector('.Collection_tooltipContent__2IcSJ')
-            : tooltipElement.querySelector('.ItemTooltipText_itemTooltipText__zFq3A');
+        const tooltipText = tooltipContent(tooltipElement, isCollectionTooltip);
 
         if (!tooltipText) {
             console.warn('[TooltipPrices] Could not find tooltip text container');
@@ -587,10 +527,8 @@ class TooltipPrices {
             return;
         }
 
-        // Create price display
         const priceDiv = dom.createStyledDiv({ color: config.COLOR_TOOLTIP_INFO }, '', 'market-price-injected');
 
-        // Show message if no market data at all
         if (price.ask <= 0 && price.bid <= 0) {
             const noDataHtml = `<span style="color: ${config.COLOR_TEXT_SECONDARY}; font-style: italic;">${t('tooltipPrices.noMarketDataLabel')}</span>`;
             priceDiv.innerHTML = t('tooltipPrices.priceNoDataLine', { noData: noDataHtml });
@@ -599,10 +537,10 @@ class TooltipPrices {
         }
 
         // Format prices, using "-" for missing values
-        const askDisplay =
-            price.ask > 0 ? formatTooltipPrice(price.ask) + buildOutlierPriceWarningIcon(price.askOutlier) : '-';
-        const bidDisplay =
-            price.bid > 0 ? formatTooltipPrice(price.bid) + buildOutlierPriceWarningIcon(price.bidOutlier) : '-';
+        const formatSide = (value, isOutlier) =>
+            value > 0 ? formatTooltipPrice(value) + buildOutlierPriceWarningIcon(isOutlier) : '-';
+        const askDisplay = formatSide(price.ask, price.askOutlier);
+        const bidDisplay = formatSide(price.bid, price.bidOutlier);
 
         // Calculate totals when at least ask exists and amount > 1
         const effectiveAmount = artisanAmount || amount;
@@ -618,33 +556,24 @@ class TooltipPrices {
             }
         }
 
-        // Format: "Price: 1,200 / 950" or "Price: 1,200 / -" or "Price: - / 950"
-        priceDiv.innerHTML = t('tooltipPrices.priceLine', { ask: askDisplay, bid: bidDisplay, total: totalDisplay });
+        let html = t('tooltipPrices.priceLine', { ask: askDisplay, bid: bidDisplay, total: totalDisplay });
 
         if (config.getSetting('itemTooltip_effectivePrices') && (price.ask > 0 || price.bid > 0)) {
             const taxRate = itemHrid === COWBELL_BAG_HRID ? COWBELL_BAG_TAX : MARKET_TAX;
             const effAsk = price.ask > 0 ? formatTooltipPrice(calculatePriceAfterTax(price.ask, taxRate)) : '-';
             const effBid = price.bid > 0 ? formatTooltipPrice(calculatePriceAfterTax(price.bid, taxRate)) : '-';
-            priceDiv.innerHTML += `<br><span style="color: ${config.COLOR_TEXT_SECONDARY};">${t('tooltipPrices.effLine', { ask: effAsk, bid: effBid })}</span>`;
+            html += `<br><span style="color: ${config.COLOR_TEXT_SECONDARY};">${t('tooltipPrices.effLine', { ask: effAsk, bid: effBid })}</span>`;
         }
 
         if (config.getSetting('itemTooltip_decomposeValue') && itemHrid) {
             const decomposeValue = alchemyProfitCalculator.calculateDecomposeValue(itemHrid, enhancementLevel);
             if (decomposeValue && (decomposeValue.ask > 0 || decomposeValue.bid > 0)) {
-                const dvAsk =
-                    decomposeValue.ask > 0
-                        ? formatTooltipPrice(decomposeValue.ask) +
-                          buildOutlierPriceWarningIcon(decomposeValue.askOutlier)
-                        : '-';
-                const dvBid =
-                    decomposeValue.bid > 0
-                        ? formatTooltipPrice(decomposeValue.bid) +
-                          buildOutlierPriceWarningIcon(decomposeValue.bidOutlier)
-                        : '-';
-                priceDiv.innerHTML += `<br>${t('tooltipPrices.decomposeValueLine', { ask: dvAsk, bid: dvBid })}`;
+                const dvAsk = formatSide(decomposeValue.ask, decomposeValue.askOutlier);
+                const dvBid = formatSide(decomposeValue.bid, decomposeValue.bidOutlier);
+                html += `<br>${t('tooltipPrices.decomposeValueLine', { ask: dvAsk, bid: dvBid })}`;
             }
         }
-
+        priceDiv.innerHTML = html;
         tooltipText.appendChild(priceDiv);
     }
 
@@ -655,9 +584,7 @@ class TooltipPrices {
      * @param {boolean} isCollectionTooltip - True if this is a collection tooltip
      */
     injectProfitDisplay(tooltipElement, profitData, isCollectionTooltip = false) {
-        const tooltipText = isCollectionTooltip
-            ? tooltipElement.querySelector('.Collection_tooltipContent__2IcSJ')
-            : tooltipElement.querySelector('.ItemTooltipText_itemTooltipText__zFq3A');
+        const tooltipText = tooltipContent(tooltipElement, isCollectionTooltip);
 
         if (!tooltipText) {
             return;
@@ -667,17 +594,14 @@ class TooltipPrices {
             return;
         }
 
-        // Create profit display container
         const profitDiv = dom.createStyledDiv(
             { color: config.COLOR_TOOLTIP_INFO, marginTop: '8px' },
             '',
             'market-profit-injected'
         );
 
-        // Check if detailed view is enabled
         const showDetailed = config.getSetting('itemTooltip_detailedProfit');
 
-        // Build profit display
         let html = '<div style="border-top: 1px solid rgba(255,255,255,0.2); padding-top: 8px;">';
 
         if (profitData.itemPrice.bid > 0 && profitData.itemPrice.ask > 0) {
@@ -690,7 +614,6 @@ class TooltipPrices {
 
             html += `<div style="color: ${profitColor}; font-weight: bold;">${t('tooltipPrices.netLine', { perHour: formatKMB(profitData.profitPerHour), perDay: formatKMB(profitPerDay) })}</div>`;
 
-            // Show detailed breakdown if enabled
             if (showDetailed) {
                 html += this.buildDetailedProfitDisplay(profitData);
             }
@@ -740,17 +663,23 @@ class TooltipPrices {
             let totalCount = 0;
             let totalAsk = 0;
             let totalBid = 0;
-            for (const m of materialsWithPrices) {
-                totalCount += m.amount;
-                totalAsk += m.askPrice * m.amount;
-                totalBid += m.bidPrice * m.amount;
-                if (m.subRows) {
-                    for (const sub of m.subRows) {
-                        totalCount += sub.amount;
-                        totalAsk += sub.askPrice * sub.amount;
-                        totalBid += sub.bidPrice * sub.amount;
-                    }
-                }
+            let rows = '';
+            const appendMaterial = (material, nested) => {
+                totalCount += material.amount;
+                totalAsk += material.askPrice * material.amount;
+                totalBid += material.bidPrice * material.amount;
+                const opacity = nested ? ' opacity: 0.8;' : '';
+                const indent = nested ? ` padding-left: ${8 + material.depth * 10}px;` : '';
+                rows += '<tr>';
+                rows += `<td style="padding: 2px 4px;${indent}${opacity}">${material.itemName}</td>`;
+                rows += `<td style="padding: 2px 4px; text-align: center;${opacity}">${formatItemCount(material.amount)}</td>`;
+                rows += `<td style="padding: 2px 4px; text-align: right;${opacity}">${formatLargeNumber(material.askPrice)}</td>`;
+                rows += `<td style="padding: 2px 4px; text-align: right;${opacity}">${formatLargeNumber(material.bidPrice)}</td>`;
+                rows += '</tr>';
+            };
+            for (const material of materialsWithPrices) {
+                appendMaterial(material, false);
+                for (const sub of material.subRows || []) appendMaterial(sub, true);
             }
 
             // Total row
@@ -777,26 +706,7 @@ class TooltipPrices {
                 }
             }
 
-            // Material rows
-            for (const material of materialsWithPrices) {
-                html += '<tr>';
-                html += `<td style="padding: 2px 4px;">${material.itemName}</td>`;
-                html += `<td style="padding: 2px 4px; text-align: center;">${formatItemCount(material.amount)}</td>`;
-                html += `<td style="padding: 2px 4px; text-align: right;">${formatLargeNumber(material.askPrice)}</td>`;
-                html += `<td style="padding: 2px 4px; text-align: right;">${formatLargeNumber(material.bidPrice)}</td>`;
-                html += '</tr>';
-                if (material.subRows) {
-                    for (const sub of material.subRows) {
-                        const indent = 8 + sub.depth * 10;
-                        html += '<tr>';
-                        html += `<td style="padding: 2px 4px; padding-left: ${indent}px; opacity: 0.8;">${sub.itemName}</td>`;
-                        html += `<td style="padding: 2px 4px; text-align: center; opacity: 0.8;">${formatItemCount(sub.amount)}</td>`;
-                        html += `<td style="padding: 2px 4px; text-align: right; opacity: 0.8;">${formatLargeNumber(sub.askPrice)}</td>`;
-                        html += `<td style="padding: 2px 4px; text-align: right; opacity: 0.8;">${formatLargeNumber(sub.bidPrice)}</td>`;
-                        html += '</tr>';
-                    }
-                }
-            }
+            html += rows;
 
             html += '</table>';
             html += '</div>';
@@ -830,9 +740,7 @@ class TooltipPrices {
         keyName = null,
         keyPriceOutlier = false
     ) {
-        const tooltipText = isCollectionTooltip
-            ? tooltipElement.querySelector('.Collection_tooltipContent__2IcSJ')
-            : tooltipElement.querySelector('.ItemTooltipText_itemTooltipText__zFq3A');
+        const tooltipText = tooltipContent(tooltipElement, isCollectionTooltip);
 
         if (!tooltipText) {
             return;
@@ -842,28 +750,27 @@ class TooltipPrices {
             return;
         }
 
-        // Create EV display container
         const evDiv = dom.createStyledDiv(
             { color: config.COLOR_TOOLTIP_INFO, marginTop: '8px' },
             '',
             'market-ev-injected'
         );
 
-        // Build EV display
         let html = '<div style="border-top: 1px solid rgba(255,255,255,0.2); padding-top: 8px;">';
 
         // Header
         html += `<div style="font-weight: bold; margin-bottom: 4px;">${t('tooltipPrices.expectedValueHeaderLabel')}</div>`;
         html += '<div style="font-size: 0.9em; margin-left: 8px;">';
 
-        // Expected value (simple display)
-        html += `<div style="color: ${config.COLOR_TOOLTIP_PROFIT}; font-weight: bold;">${t('tooltipPrices.expectedReturnLine', { value: formatTooltipPrice(evData.expectedValue) })}${buildOutlierPriceWarningIcon(evData.hasOutlierPrices)}</div>`;
+        const grossValue = formatTooltipPrice(evData.expectedValue);
+        const netValue = keyPrice > 0 ? formatTooltipPrice(evData.expectedValue - keyPrice) : null;
+        html += `<div style="color: ${config.COLOR_TOOLTIP_PROFIT}; font-weight: bold;">${t('tooltipPrices.expectedReturnLine', { value: grossValue })}${buildOutlierPriceWarningIcon(evData.hasOutlierPrices)}</div>`;
         if (keyPrice > 0) {
             const keyLine = keyName
                 ? t('tooltipPrices.keyCostNamedLine', { name: keyName, value: formatTooltipPrice(keyPrice) })
                 : t('tooltipPrices.keyCostLine', { value: formatTooltipPrice(keyPrice) });
             html += `<div style="color: ${config.COLOR_TOOLTIP_LOSS};">${keyLine}${buildOutlierPriceWarningIcon(keyPriceOutlier)}</div>`;
-            html += `<div style="color: ${config.COLOR_TOOLTIP_PROFIT}; font-weight: bold;">${t('tooltipPrices.netValueLine', { value: formatTooltipPrice(evData.expectedValue - keyPrice) })}</div>`;
+            html += `<div style="color: ${config.COLOR_TOOLTIP_PROFIT}; font-weight: bold;">${t('tooltipPrices.netValueLine', { value: netValue })}</div>`;
         }
 
         html += '</div>'; // Close summary section
@@ -874,7 +781,6 @@ class TooltipPrices {
         if (showDropsSetting !== 'None' && evData.drops.length > 0) {
             html += '<div style="border-top: 1px solid rgba(255,255,255,0.2); margin: 8px 0;"></div>';
 
-            // Determine how many drops to show
             let dropsToShow = evData.drops;
             let dropsHeader = t('tooltipPrices.allDropsHeader', { count: evData.drops.length });
 
@@ -889,27 +795,25 @@ class TooltipPrices {
             html += `<div style="font-weight: bold; margin-bottom: 4px;">${dropsHeader}</div>`;
             html += '<div style="font-size: 0.9em; margin-left: 8px;">';
 
-            // List each drop
             for (const drop of dropsToShow) {
+                const params = {
+                    itemName: drop.itemName,
+                    dropRate: formatPercentage(drop.dropRate, 2),
+                    avgCount: formatFixed(drop.avgCount, 2),
+                };
                 if (!drop.hasPriceData) {
-                    // Show item without price data in gray
-                    html += `<div style="color: ${config.COLOR_TEXT_SECONDARY};">${t('tooltipPrices.dropNoPriceLine', { itemName: drop.itemName, dropRate: formatPercentage(drop.dropRate, 2), avgCount: formatFixed(drop.avgCount, 2) })}</div>`;
+                    html += `<div style="color: ${config.COLOR_TEXT_SECONDARY};">${t('tooltipPrices.dropNoPriceLine', params)}</div>`;
                 } else {
-                    // Format drop rate percentage
-                    const dropRatePercent = formatPercentage(drop.dropRate, 2);
-
-                    // Show full drop breakdown
-                    html += `<div>${t('tooltipPrices.dropWithPriceLine', { itemName: drop.itemName, dropRate: dropRatePercent, avgCount: formatFixed(drop.avgCount, 2), value: formatTooltipPrice(drop.expectedValue) })}${buildOutlierPriceWarningIcon(drop.isOutlier)}</div>`;
+                    html += `<div>${t('tooltipPrices.dropWithPriceLine', { ...params, value: formatTooltipPrice(drop.expectedValue) })}${buildOutlierPriceWarningIcon(drop.isOutlier)}</div>`;
                 }
             }
 
             html += '</div>'; // Close drops list
 
-            // Show total
             html += '<div style="border-top: 1px solid rgba(255,255,255,0.2); margin: 4px 0;"></div>';
-            html += `<div style="font-size: 0.9em; margin-left: 8px; font-weight: bold;">${t('tooltipPrices.totalFromDropsLine', { count: evData.drops.length, value: formatTooltipPrice(evData.expectedValue) })}</div>`;
+            html += `<div style="font-size: 0.9em; margin-left: 8px; font-weight: bold;">${t('tooltipPrices.totalFromDropsLine', { count: evData.drops.length, value: grossValue })}</div>`;
             if (keyPrice > 0) {
-                html += `<div style="font-size: 0.9em; margin-left: 8px; font-weight: bold;">${t('tooltipPrices.netAfterKeyLine', { value: formatTooltipPrice(evData.expectedValue - keyPrice) })}</div>`;
+                html += `<div style="font-size: 0.9em; margin-left: 8px; font-weight: bold;">${t('tooltipPrices.netAfterKeyLine', { value: netValue })}</div>`;
             }
         }
 
@@ -943,12 +847,10 @@ class TooltipPrices {
             });
         }
 
-        // Only return if we found something
         if (soloActions.length === 0 && zoneActions.length === 0) {
             return null;
         }
 
-        // Calculate profit for solo actions
         for (const action of soloActions) {
             const profitData = await calculateGatheringProfit(action.actionHrid);
             if (profitData) {
@@ -985,9 +887,7 @@ class TooltipPrices {
      * @param {boolean} isCollectionTooltip - True if collection tooltip
      */
     injectGatheringDisplay(tooltipElement, gatheringData, isCollectionTooltip = false) {
-        const tooltipText = isCollectionTooltip
-            ? tooltipElement.querySelector('.Collection_tooltipContent__2IcSJ')
-            : tooltipElement.querySelector('.ItemTooltipText_itemTooltipText__zFq3A');
+        const tooltipText = tooltipContent(tooltipElement, isCollectionTooltip);
 
         if (!tooltipText) {
             return;
@@ -997,19 +897,16 @@ class TooltipPrices {
             return;
         }
 
-        // Filter out rare drops if setting is disabled
         const showRareDrops = config.getSetting('itemTooltip_gatheringRareDrops');
         let zoneActions = gatheringData.zoneActions;
         if (!showRareDrops) {
             zoneActions = zoneActions.filter((action) => !action.isRareDrop);
         }
 
-        // Skip if no actions to show
         if (gatheringData.soloActions.length === 0 && zoneActions.length === 0) {
             return;
         }
 
-        // Create gathering display container
         const gatheringDiv = dom.createStyledDiv(
             { color: config.COLOR_TOOLTIP_INFO, marginTop: '8px' },
             '',
@@ -1071,16 +968,14 @@ class TooltipPrices {
 
     /**
      * Inject multi-action profit display into tooltip
-     * Shows all profitable actions (craft, coinify, decompose, transmute) with best highlighted
+     * Lists available alchemy actions in descending hourly profit order. Crafting has its own section.
      * @param {Element} tooltipElement - Tooltip element
      * @param {string} itemHrid - Item HRID
      * @param {number} enhancementLevel - Enhancement level
      * @param {boolean} isCollectionTooltip - True if this is a collection tooltip
      */
     async injectMultiActionProfitDisplay(tooltipElement, itemHrid, enhancementLevel, isCollectionTooltip = false) {
-        const tooltipText = isCollectionTooltip
-            ? tooltipElement.querySelector('.Collection_tooltipContent__2IcSJ')
-            : tooltipElement.querySelector('.ItemTooltipText_itemTooltipText__zFq3A');
+        const tooltipText = tooltipContent(tooltipElement, isCollectionTooltip);
 
         if (!tooltipText) {
             return;
@@ -1093,7 +988,6 @@ class TooltipPrices {
         // Collect alchemy profit data (craft profit is shown separately via injectProfitDisplay)
         const allProfits = [];
 
-        // Try alchemy profits (coinify, decompose, transmute)
         // Predict with the saved alchemy loadout when "Use saved loadouts" is on (current gear otherwise)
         const alchemyProfits = alchemyProfitCalculator.calculateAllProfits(
             itemHrid,
@@ -1111,32 +1005,27 @@ class TooltipPrices {
             allProfits.push(alchemyProfits.transmute);
         }
 
-        // If no profitable actions found, return
         if (allProfits.length === 0) {
             return;
         }
 
-        // Sort by profitPerHour descending
         allProfits.sort((a, b) => b.profitPerHour - a.profitPerHour);
 
-        // Check if item is craftable (has a production action)
         const isCraftable = profitCalculator.findProductionAction(itemHrid) !== null;
 
-        // Create profit display container
         const profitDiv = dom.createStyledDiv(
             { color: config.COLOR_TOOLTIP_INFO, marginTop: '8px' },
             '',
             'market-multi-action-injected'
         );
 
-        // Build display
         let html = '<div style="border-top: 1px solid rgba(255,255,255,0.2); padding-top: 8px;">';
 
-        // Show heading based on whether item is craftable
         const heading = isCraftable ? t('tooltipPrices.alternativeActionsHeader') : t('tooltipPrices.profitsHeader');
         html += `<div style="font-weight: bold; margin-bottom: 4px;">${heading}</div>`;
         html += '<div style="font-size: 0.9em; margin-left: 8px;">';
 
+        let spriteUrl;
         for (let i = 0; i < allProfits.length; i++) {
             const profit = allProfits[i];
             const labelKey = ACTION_TYPE_LABEL_KEYS[profit.actionType];
@@ -1146,7 +1035,6 @@ class TooltipPrices {
             const color = profit.profitPerHour >= 0 ? config.COLOR_TOOLTIP_INFO : config.COLOR_TOOLTIP_LOSS;
             html += `<div style="color: ${color};">• ${label}: ${formatKMB(profit.profitPerHour)}/hr`;
 
-            // Show profit per action for alchemy actions
             if (profit.profitPerAction !== undefined) {
                 const perActionColor = profit.profitPerAction >= 0 ? 'inherit' : config.COLOR_TOOLTIP_LOSS;
                 html += ` <span style="opacity: 0.7; color: ${perActionColor};">(${formatKMB(profit.profitPerAction)}/action)</span>`;
@@ -1154,7 +1042,7 @@ class TooltipPrices {
 
             // Show item icons for the winning catalyst and/or tea (silence = no modifiers needed)
             if (profit.winningCatalystHrid || profit.winningTeaUsed) {
-                const spriteUrl = getItemsSpriteUrl();
+                if (spriteUrl === undefined) spriteUrl = findItemsSpriteUrl();
                 if (spriteUrl) {
                     html += ` <span style="display:inline-flex;align-items:center;gap:2px;vertical-align:middle;">`;
                     if (profit.winningCatalystHrid) {
@@ -1195,14 +1083,12 @@ class TooltipPrices {
         // Convert item HRID to ability HRID (e.g., /items/ice_shield -> /abilities/ice_shield)
         const abilityHrid = itemHrid.replace('/items/', '/abilities/');
 
-        // Get ability details from game data
         const abilityDetails = gameData.abilityDetailMap?.[abilityHrid];
 
         if (!abilityDetails) {
             return null;
         }
 
-        // Check if player has this ability
         const ability = characterData.characterAbilities?.find((a) => a.abilityHrid === abilityHrid);
 
         if (!ability) {
@@ -1226,7 +1112,6 @@ class TooltipPrices {
             };
         }
 
-        // Calculate XP to next level
         const nextLevel = currentLevel + 1;
         if (nextLevel > 200 || !levelXpTable[nextLevel]) {
             // Max level
@@ -1270,7 +1155,6 @@ class TooltipPrices {
             return;
         }
 
-        // Check if already injected
         if (tooltipText.querySelector('.mwi-ability-status')) {
             return;
         }
@@ -1290,7 +1174,6 @@ class TooltipPrices {
             html += `<div style="color: ${config.COLOR_TOOLTIP_INFO}; font-weight: 600;">`;
             html += `${t('tooltipPrices.learnedLabel')}</div>`;
 
-            // Show level and progress
             html += `<div style="margin-top: 4px; margin-left: 8px; font-size: 0.9em;">`;
             html += `<div>${t('tooltipPrices.levelLine', { level: abilityStatus.level })}</div>`;
 

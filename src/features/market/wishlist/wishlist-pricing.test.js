@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     calculateItemValue: vi.fn(),
     getItemPrices: vi.fn(),
-    getSettingValue: vi.fn((_key, fallback) => fallback),
+    getSettingValue: vi.fn(),
 }));
 
 vi.mock('../../networth/networth-calculator.js', () => ({ calculateItemValue: mocks.calculateItemValue }));
@@ -21,11 +21,12 @@ describe('getWishlistPrice', () => {
 
     test('prices one item through the net worth rules', async () => {
         mocks.calculateItemValue.mockResolvedValue(5000);
-        mocks.getItemPrices.mockReturnValue({ ask: 5000, bid: 4000 });
+        mocks.getItemPrices.mockReturnValue({ ask: 5500, bid: 4000 });
 
         const result = await getWishlistPrice({ itemHrid: '/items/a', enhancementLevel: 3 });
 
         expect(mocks.calculateItemValue).toHaveBeenCalledWith({ itemHrid: '/items/a', enhancementLevel: 3, count: 1 });
+        expect(mocks.getItemPrices).toHaveBeenCalledWith('/items/a', 3);
         expect(result).toEqual({ price: 5000, available: true, estimated: false });
     });
 
@@ -41,7 +42,11 @@ describe('getWishlistPrice', () => {
         mocks.getItemPrices.mockReturnValue({ ask: -1, bid: 8000 });
         mocks.getSettingValue.mockImplementation((key) => (key === 'networth_pricingMode' ? 'bid' : undefined));
 
-        expect((await getWishlistPrice({ itemHrid: '/items/a' })).estimated).toBe(false);
+        expect(await getWishlistPrice({ itemHrid: '/items/a' })).toEqual({
+            price: 9000,
+            available: true,
+            estimated: false,
+        });
     });
 
     test('an item with no market data at all is estimated', async () => {

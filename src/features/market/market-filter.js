@@ -8,19 +8,38 @@ import { t } from '../../core/i18n.js';
 import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 
+function createFilterControl(id, text, options, onChange) {
+    const container = document.createElement('span');
+    container.style.cssText = 'display: flex; align-items: center; gap: 4px;';
+    const label = document.createElement('label');
+    label.textContent = text;
+    label.style.cssText = 'font-size: 12px; color: rgba(255, 255, 255, 0.7);';
+    const select = document.createElement('select');
+    select.id = id;
+    select.style.cssText =
+        'padding: 4px 8px; border-radius: 4px; background: rgba(0, 0, 0, 0.3); color: #fff; border: 1px solid rgba(91, 141, 239, 0.3);';
+    for (const { label, value } of options) {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = label;
+        select.appendChild(option);
+    }
+    select.addEventListener('change', () => onChange(select.value));
+    container.append(label, select);
+    return container;
+}
+
 class MarketFilter {
     constructor() {
         this.isActive = false;
         this.unregisterHandlers = [];
         this.isInitialized = false;
 
-        // Filter state
         this.minLevel = 1;
         this.maxLevel = 1000;
         this.skillRequirement = 'all';
         this.equipmentSlot = 'all';
 
-        // Filter container reference
         this.filterContainer = null;
     }
 
@@ -28,7 +47,6 @@ class MarketFilter {
      * Initialize market filter
      */
     initialize() {
-        // Guard FIRST (before feature check)
         if (this.isInitialized) {
             return;
         }
@@ -39,7 +57,6 @@ class MarketFilter {
 
         this.isInitialized = true;
 
-        // Register DOM observer for marketplace panel
         this.registerDOMObservers();
 
         this.isActive = true;
@@ -49,7 +66,6 @@ class MarketFilter {
      * Register DOM observers for marketplace panel
      */
     registerDOMObservers() {
-        // Watch for marketplace panel appearing
         const unregister = domObserver.onClass(
             'market-filter-container',
             'MarketplacePanel_itemFilterContainer',
@@ -60,7 +76,6 @@ class MarketFilter {
 
         this.unregisterHandlers.push(unregister);
 
-        // Watch for market items appearing/updating
         const unregisterItems = domObserver.onClass(
             'market-filter-items',
             'MarketplacePanel_marketItems',
@@ -83,32 +98,25 @@ class MarketFilter {
      * @param {HTMLElement} _oriFilterContainer - Original filter container
      */
     injectFilterUI(_oriFilterContainer) {
-        // Check if already injected
         if (document.querySelector('#toolasha-market-filters')) {
             return;
         }
 
-        // Create filter container
         const filterDiv = document.createElement('div');
         filterDiv.id = 'toolasha-market-filters';
         filterDiv.style.cssText = 'display: flex; gap: 12px; margin-top: 8px; flex-wrap: wrap;';
 
-        // Add level range filters
         filterDiv.appendChild(this.createLevelFilter('min'));
         filterDiv.appendChild(this.createLevelFilter('max'));
 
-        // Add class (skill requirement) filter
         filterDiv.appendChild(this.createClassFilter());
 
-        // Add slot (equipment type) filter
         filterDiv.appendChild(this.createSlotFilter());
 
-        // Insert after the original filter container
         _oriFilterContainer.parentElement.insertBefore(filterDiv, _oriFilterContainer.nextSibling);
 
         this.filterContainer = filterDiv;
 
-        // Apply initial filters
         this.applyFilters();
     }
 
@@ -118,47 +126,17 @@ class MarketFilter {
      * @returns {HTMLElement} Filter element
      */
     createLevelFilter(type) {
-        const container = document.createElement('span');
-        container.style.cssText = 'display: flex; align-items: center; gap: 4px;';
-
-        const label = document.createElement('label');
-        label.textContent = type === 'min' ? t('marketFilter.levelMinLabel') : t('marketFilter.levelMaxLabel');
-        label.style.cssText = 'font-size: 12px; color: rgba(255, 255, 255, 0.7);';
-
-        const select = document.createElement('select');
-        select.id = `toolasha-level-${type}`;
-        select.style.cssText =
-            'padding: 4px 8px; border-radius: 4px; background: rgba(0, 0, 0, 0.3); color: #fff; border: 1px solid rgba(91, 141, 239, 0.3);';
-
-        // Level options
-        const levels =
-            type === 'min'
-                ? [1, 10, 20, 30, 40, 50, 60, 65, 70, 75, 80, 85, 90, 95, 100]
-                : [1000, 10, 20, 30, 40, 50, 60, 65, 70, 75, 80, 85, 90, 95, 100];
-
-        levels.forEach((level) => {
-            const option = document.createElement('option');
-            option.value = level;
-            option.textContent = level === 1000 ? t('skillingOptimizer.allActionsOption') : level;
-            if ((type === 'min' && level === 1) || (type === 'max' && level === 1000)) {
-                option.selected = true;
-            }
-            select.appendChild(option);
-        });
-
-        // Event listener
-        select.addEventListener('change', () => {
-            if (type === 'min') {
-                this.minLevel = parseInt(select.value);
-            } else {
-                this.maxLevel = parseInt(select.value);
-            }
+        const levels = [type === 'min' ? 1 : 1000, 10, 20, 30, 40, 50, 60, 65, 70, 75, 80, 85, 90, 95, 100];
+        const options = levels.map((value) => ({
+            value,
+            label: value === 1000 ? t('skillingOptimizer.allActionsOption') : value,
+        }));
+        const label = type === 'min' ? t('marketFilter.levelMinLabel') : t('marketFilter.levelMaxLabel');
+        return createFilterControl(`toolasha-level-${type}`, label, options, (value) => {
+            if (type === 'min') this.minLevel = parseInt(value, 10);
+            else this.maxLevel = parseInt(value, 10);
             this.applyFilters();
         });
-
-        container.appendChild(label);
-        container.appendChild(select);
-        return container;
     }
 
     /**
@@ -166,18 +144,6 @@ class MarketFilter {
      * @returns {HTMLElement} Filter element
      */
     createClassFilter() {
-        const container = document.createElement('span');
-        container.style.cssText = 'display: flex; align-items: center; gap: 4px;';
-
-        const label = document.createElement('label');
-        label.textContent = t('marketFilter.classLabel');
-        label.style.cssText = 'font-size: 12px; color: rgba(255, 255, 255, 0.7);';
-
-        const select = document.createElement('select');
-        select.id = 'toolasha-class-filter';
-        select.style.cssText =
-            'padding: 4px 8px; border-radius: 4px; background: rgba(0, 0, 0, 0.3); color: #fff; border: 1px solid rgba(91, 141, 239, 0.3);';
-
         const classes = [
             { value: 'all', label: t('skillingOptimizer.allActionsOption') },
             { value: 'attack', label: t('simEditor.skillAttack') },
@@ -188,21 +154,10 @@ class MarketFilter {
             { value: 'others', label: t('marketFilter.othersOption') },
         ];
 
-        classes.forEach((cls) => {
-            const option = document.createElement('option');
-            option.value = cls.value;
-            option.textContent = cls.label;
-            select.appendChild(option);
-        });
-
-        select.addEventListener('change', () => {
-            this.skillRequirement = select.value;
+        return createFilterControl('toolasha-class-filter', t('marketFilter.classLabel'), classes, (value) => {
+            this.skillRequirement = value;
             this.applyFilters();
         });
-
-        container.appendChild(label);
-        container.appendChild(select);
-        return container;
     }
 
     /**
@@ -210,18 +165,6 @@ class MarketFilter {
      * @returns {HTMLElement} Filter element
      */
     createSlotFilter() {
-        const container = document.createElement('span');
-        container.style.cssText = 'display: flex; align-items: center; gap: 4px;';
-
-        const label = document.createElement('label');
-        label.textContent = t('marketFilter.slotLabel');
-        label.style.cssText = 'font-size: 12px; color: rgba(255, 255, 255, 0.7);';
-
-        const select = document.createElement('select');
-        select.id = 'toolasha-slot-filter';
-        select.style.cssText =
-            'padding: 4px 8px; border-radius: 4px; background: rgba(0, 0, 0, 0.3); color: #fff; border: 1px solid rgba(91, 141, 239, 0.3);';
-
         const slots = [
             { value: 'all', label: t('skillingOptimizer.allActionsOption') },
             { value: 'main_hand', label: t('simEditor.slotMainHand') },
@@ -239,21 +182,10 @@ class MarketFilter {
             { value: 'back', label: t('simEditor.slotBack') },
         ];
 
-        slots.forEach((slot) => {
-            const option = document.createElement('option');
-            option.value = slot.value;
-            option.textContent = slot.label;
-            select.appendChild(option);
-        });
-
-        select.addEventListener('change', () => {
-            this.equipmentSlot = select.value;
+        return createFilterControl('toolasha-slot-filter', t('marketFilter.slotLabel'), slots, (value) => {
+            this.equipmentSlot = value;
             this.applyFilters();
         });
-
-        container.appendChild(label);
-        container.appendChild(select);
-        return container;
     }
 
     /**
@@ -265,13 +197,11 @@ class MarketFilter {
             return;
         }
 
-        // Get game data
         const gameData = dataManager.getInitClientData();
         if (!gameData || !gameData.itemDetailMap) {
             return;
         }
 
-        // Find all item divs
         const itemDivs = marketItemsContainer.querySelectorAll('div[class*="Item_itemContainer"]');
 
         itemDivs.forEach((itemDiv) => {
@@ -315,7 +245,6 @@ class MarketFilter {
                 return;
             }
 
-            // Check if item passes all filters
             const passesFilters = this.checkItemFilters(itemData);
             itemDiv.style.display = passesFilters ? '' : 'none';
         });
@@ -375,7 +304,6 @@ class MarketFilter {
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
 
-        // Remove filter UI
         if (this.filterContainer) {
             this.filterContainer.remove();
             this.filterContainer = null;

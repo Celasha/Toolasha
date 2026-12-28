@@ -56,7 +56,7 @@ vi.mock('../../../core/i18n.js', () => ({ t: (key) => key, default: { getLocale:
 vi.mock('../../../utils/game-lookups.js', () => ({
     getItemHridFromName: (name) => ({ Sword: '/items/sword', Bound: '/items/bound' })[name] ?? null,
 }));
-vi.mock('../../../utils/marketplace-tabs.js', () => ({ isElementActuallyVisible: () => true }));
+vi.mock('../../../utils/marketplace-tabs.js', () => ({ isElementActuallyVisible: (element) => !element.hidden }));
 vi.mock('./wishlist-pricing.js', () => ({
     getCoinBalance: () => mocks.coins,
     getWishlistPrice: vi.fn(
@@ -91,7 +91,7 @@ const { MarketWishlist } = await import('./wishlist.js');
 const { default: wishlistStore } = await import('./wishlist-store.js');
 const { default: wishlistHistory } = await import('./wishlist-history.js');
 const { default: wishlistChart } = await import('./wishlist-chart.js');
-
+const { default: dataManager } = await import('../../../core/data-manager.js');
 function buildMenu({ name = 'Sword', enhancement = '' } = {}) {
     document.body.innerHTML = `
         <div class="MarketplacePanel_marketplacePanel__x"></div>
@@ -108,6 +108,7 @@ describe('MarketWishlist', () => {
     let feature;
 
     beforeEach(() => {
+        vi.clearAllMocks();
         mocks.settings = { marketWishlist: true };
         mocks.connected = true;
         mocks.marketLoaded = true;
@@ -122,6 +123,7 @@ describe('MarketWishlist', () => {
 
     afterEach(() => {
         feature.cleanup();
+        vi.restoreAllMocks();
         document.body.innerHTML = '';
     });
 
@@ -190,6 +192,9 @@ describe('MarketWishlist', () => {
         expect(unknown.querySelector('.mwi-wishlist-menu-btn')).toBeNull();
 
         const noMarketplace = buildMenu();
+        document.querySelector('.MarketplacePanel_marketplacePanel__x').hidden = true;
+        mocks.callbacks.MarketWishlist_itemAction(noMarketplace);
+        expect(noMarketplace.querySelector('.mwi-wishlist-menu-btn')).toBeNull();
         document.querySelector('.MarketplacePanel_marketplacePanel__x').remove();
         mocks.callbacks.MarketWishlist_itemAction(noMarketplace);
         expect(noMarketplace.querySelector('.mwi-wishlist-menu-btn')).toBeNull();
@@ -246,9 +251,15 @@ describe('MarketWishlist', () => {
         await vi.waitFor(() => expect(wishlistHistory.getSeries('/items/sword:0')).toHaveLength(1));
 
         mocks.prices['/items/sword:0'] = { price: 2000, available: true, estimated: false };
-        await feature.sampleAll(10 * 60 * 1000);
-
+        const open = mocks.uiInstances[0].deps.onOpen;
+        const now = vi.spyOn(Date, 'now');
+        const boundary = wishlistHistory.lastRecordedAt + 10 * 60 * 1000;
+        now.mockReturnValue(boundary - 1);
+        await open();
         expect(wishlistHistory.getSeries('/items/sword:0')).toHaveLength(1);
+        now.mockReturnValue(boundary);
+        await open();
+        expect(wishlistHistory.getSeries('/items/sword:0').at(-1)).toEqual([boundary, 2000, 0]);
     });
 
     test('an item with no price is skipped, not recorded as zero', async () => {
@@ -347,10 +358,9 @@ describe('MarketWishlist', () => {
 
         test('shows the tab ❗ and the sidebar ❗ once the first item is affordable', async () => {
             mocks.coins = 1500;
-            await feature.initialize();
-            await wishlistStore.add('/items/sword', 0);
             await start();
-            await feature.refreshAlert();
+            await wishlistStore.add('/items/sword', 0);
+            await vi.waitFor(() => expect(navAlerts()).toHaveLength(1));
 
             expect(mocks.uiInstances[0].setTabAlert).toHaveBeenLastCalledWith(true);
             expect(navAlerts()).toHaveLength(1);
@@ -378,9 +388,7 @@ describe('MarketWishlist', () => {
             expect(navAlerts()).toHaveLength(0);
 
             await wishlistStore.reorder(['/items/shield:0', '/items/sword:0']);
-            await feature.refreshAlert();
-
-            expect(navAlerts()).toHaveLength(1);
+            await vi.waitFor(() => expect(navAlerts()).toHaveLength(1));
         });
 
         test('each ❗ is behind its own setting', async () => {
@@ -443,6 +451,7 @@ describe('MarketWishlist', () => {
             await wishlistStore.add('/items/sword', 0);
             await feature.refreshAlert();
             await feature.refreshAlert();
+            document.getElementById('other').appendChild(navAlerts()[0].cloneNode(true));
             mocks.callbacks.MarketWishlist_nav();
 
             expect(navAlerts()).toHaveLength(1);
@@ -454,11 +463,14 @@ describe('MarketWishlist', () => {
             await wishlistStore.add('/items/sword', 0);
             await feature.refreshAlert();
 
+            const update = dataManager.on.mock.calls.find(([key]) => key === 'items_updated')[1];
             feature.cleanup();
 
             expect(navAlerts()).toHaveLength(0);
             expect(mocks.marketListeners).toHaveLength(0);
             expect(mocks.settingCallbacks.marketWishlist_alertNav).toHaveLength(0);
+            expect(mocks.settingCallbacks.marketWishlist_alertTab).toHaveLength(0);
+            expect(dataManager.off).toHaveBeenCalledWith('items_updated', update);
         });
     });
 });

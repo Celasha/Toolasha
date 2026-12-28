@@ -12,7 +12,6 @@ import { formatKMB3Digits } from '../../utils/formatters.js';
 class TradeHistoryDisplay {
     constructor() {
         this.isActive = false;
-        this.unregisterObserver = null;
         this.unregisterWebSocket = null;
         this.currentItemHrid = null;
         this.currentEnhancementLevel = 0;
@@ -86,7 +85,6 @@ class TradeHistoryDisplay {
                 // Get trade history for this item
                 const history = tradeHistory.getHistory(itemHrid, enhancementLevel);
 
-                // Update display (pass null for panel since we don't use it)
                 this.updateDisplay(null, history);
             }
         };
@@ -135,7 +133,6 @@ class TradeHistoryDisplay {
             return;
         }
 
-        // Get current top order prices from the DOM
         const currentPrices = this.extractCurrentPrices(panel);
 
         // Don't show display if we don't have current prices yet
@@ -209,7 +206,6 @@ class TradeHistoryDisplay {
      * @returns {Object|null} { ask, bid } or null
      */
     extractCurrentPrices(_panel) {
-        // Use WebSocket order book data instead of DOM scraping
         if (!this.currentOrderBookData || !this.currentOrderBookData.orderBooks) {
             return null;
         }
@@ -239,10 +235,10 @@ class TradeHistoryDisplay {
     }
 
     /**
-     * Get color for buy price based on comparison mode
+     * Compare the last buy to the current top ask in both modes.
      * @param {number} lastBuy - Your last buy price
      * @param {Object|null} currentPrices - Current market prices { ask, bid }
-     * @param {string} comparisonMode - 'instant' or 'listing'
+     * @param {string} _comparisonMode - Retained for callers. Only sell colors vary by mode.
      * @returns {string} Color code
      */
     getBuyColor(lastBuy, currentPrices, _comparisonMode) {
@@ -304,11 +300,6 @@ class TradeHistoryDisplay {
         if (this.comparisonModeHandler) {
             config.offSettingChange('market_tradeHistoryComparisonMode', this.comparisonModeHandler);
             this.comparisonModeHandler = null;
-        }
-
-        if (this.unregisterObserver) {
-            this.unregisterObserver();
-            this.unregisterObserver = null;
         }
 
         if (this.unregisterWebSocket) {

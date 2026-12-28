@@ -52,7 +52,6 @@ class AutoClickMax {
             return;
         }
 
-        // Check if this is a market modal
         const header = modal.querySelector('div[class*="MarketplacePanel_header"]');
         if (!header) {
             return;
@@ -88,10 +87,8 @@ class AutoClickMax {
             }
         }
 
-        // Mark as processed
         this.processedModals.add(modal);
 
-        // Click the Max/All button
         this.findAndClickMaxButton(modal);
     }
 
@@ -126,12 +123,10 @@ class AutoClickMax {
             return;
         }
 
-        // Don't click if button is disabled
         if (maxButton.disabled) {
             return;
         }
 
-        // Click the Max/All button
         try {
             maxButton.click();
         } catch (error) {

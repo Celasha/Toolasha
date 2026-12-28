@@ -13,26 +13,19 @@ vi.mock('../../core/dom-observer.js', () => ({
 const { default: collectableListingsSort } = await import('./collectable-listings-sort.js');
 const { default: config } = await import('../../core/config.js');
 
+const { default: domObserver } = await import('../../core/dom-observer.js');
+
 function buildRow({ status, hasCollect }) {
     const row = document.createElement('tr');
     const statusCell = document.createElement('td');
     statusCell.textContent = status;
     row.appendChild(statusCell);
 
-    if (hasCollect) {
-        const collectCell = document.createElement('td');
-        const btn = document.createElement('button');
-        btn.textContent = 'Collect';
-        collectCell.appendChild(btn);
-        row.appendChild(collectCell);
-    } else {
-        const linkCell = document.createElement('td');
-        const btn = document.createElement('button');
-        btn.textContent = 'Link';
-        linkCell.appendChild(btn);
-        row.appendChild(linkCell);
-    }
-
+    const cell = document.createElement('td');
+    const btn = document.createElement('button');
+    btn.textContent = hasCollect ? 'Collect' : 'Link';
+    cell.appendChild(btn);
+    row.appendChild(cell);
     return row;
 }
 
@@ -73,51 +66,27 @@ describe('collectableListingsSort._reorder()', () => {
             { status: 'Filled', hasCollect: true },
         ]);
 
+        const rows = Array.from(table.querySelectorAll('tbody tr'));
         collectableListingsSort._reorder(table);
-
-        const statuses = Array.from(table.querySelectorAll('tbody tr')).map((r) => r.children[0].textContent);
-        expect(statuses).toEqual(['Filled', 'Filled', 'Active', 'Active', 'Active']);
+        const sorted = table.querySelectorAll('tbody tr');
+        expect(sorted).toHaveLength(rows.length);
+        [2, 4, 0, 1, 3].forEach((original, i) => expect(sorted[i]).toBe(rows[original]));
     });
 
-    test('does nothing when no row is collectable', () => {
-        const table = buildTable([
-            { status: 'Active', hasCollect: false },
-            { status: 'Active', hasCollect: false },
-        ]);
-        const before = Array.from(table.querySelectorAll('tbody tr'));
-
+    test.each([
+        ['no collectable', false, false],
+        ['all collectable', true, true],
+        ['already sorted', true, false],
+    ])('does not move %s rows', (_label, first, second) => {
+        const table = buildTable(
+            [first, second].map((hasCollect) => ({ status: hasCollect ? 'Filled' : 'Active', hasCollect }))
+        );
+        const observer = new MutationObserver(() => {});
+        observer.observe(table.querySelector('tbody'), { childList: true });
         collectableListingsSort._reorder(table);
-
-        const after = Array.from(table.querySelectorAll('tbody tr'));
-        expect(after).toEqual(before);
-    });
-
-    test('does nothing when every row is collectable', () => {
-        const table = buildTable([
-            { status: 'Filled', hasCollect: true },
-            { status: 'Filled', hasCollect: true },
-        ]);
-        const before = Array.from(table.querySelectorAll('tbody tr'));
-
-        collectableListingsSort._reorder(table);
-
-        const after = Array.from(table.querySelectorAll('tbody tr'));
-        expect(after).toEqual(before);
-    });
-
-    test('is a no-op once already sorted (no further row movement)', () => {
-        const table = buildTable([
-            { status: 'Filled', hasCollect: true },
-            { status: 'Active', hasCollect: false },
-        ]);
-
-        collectableListingsSort._reorder(table);
-        const afterFirst = Array.from(table.querySelectorAll('tbody tr'));
-
-        collectableListingsSort._reorder(table);
-        const afterSecond = Array.from(table.querySelectorAll('tbody tr'));
-
-        expect(afterSecond).toEqual(afterFirst);
+        const records = observer.takeRecords();
+        observer.disconnect();
+        expect(records).toHaveLength(0);
     });
 
     test('yields to a manually-active column sort (▲/▼/# indicator present in the header)', () => {
@@ -155,7 +124,7 @@ describe('collectableListingsSort._reorder()', () => {
 describe('collectableListingsSort.initialize()', () => {
     test('does nothing when the setting is disabled', () => {
         config.getSetting.mockReturnValue(false);
-        buildTable([
+        const table = buildTable([
             { status: 'Active', hasCollect: false },
             { status: 'Filled', hasCollect: true },
         ]);
@@ -163,6 +132,8 @@ describe('collectableListingsSort.initialize()', () => {
         collectableListingsSort.initialize();
 
         expect(collectableListingsSort.isInitialized).toBe(false);
+        expect(domObserver.onClass).not.toHaveBeenCalled();
+        expect(table.querySelector('tbody tr td').textContent).toBe('Active');
     });
 
     test('reorders an already-present table on initialize', () => {
@@ -203,31 +174,24 @@ describe('collectableListingsSort.initialize()', () => {
         expect(statuses).toEqual(['Filled', 'Active']);
     });
 
-    test('disconnects the previous tbody observer when a new tbody appears (TLA memory leak fix)', () => {
-        const firstTable = buildTable([{ status: 'Active', hasCollect: false }]);
-        collectableListingsSort._watchTable(firstTable);
-        const firstTbody = firstTable.querySelector('tbody');
-
-        const disconnectSpy = vi.fn();
-        const originalDisconnect = MutationObserver.prototype.disconnect;
-        MutationObserver.prototype.disconnect = function () {
-            disconnectSpy();
-            return originalDisconnect.call(this);
-        };
-
+    test('only observes the replacement tbody after a React remount', async () => {
+        const table = buildTable([{ status: 'Active', hasCollect: false }]);
+        collectableListingsSort._watchTable(table);
+        const oldBody = table.querySelector('tbody');
+        const newBody = oldBody.cloneNode(true);
+        oldBody.replaceWith(newBody);
+        collectableListingsSort._watchTable(table);
+        const reorder = vi.spyOn(collectableListingsSort, '_reorder');
         try {
-            // A remount: same table element querying a brand-new tbody, as React would produce
-            // when it rebuilds the "My Listings" table from scratch.
-            firstTbody.remove();
-            const newTbody = document.createElement('tbody');
-            newTbody.appendChild(buildRow({ status: 'Active', hasCollect: false }));
-            firstTable.appendChild(newTbody);
-
-            collectableListingsSort._watchTable(firstTable);
-
-            expect(disconnectSpy).toHaveBeenCalledTimes(1);
+            oldBody.appendChild(buildRow({ status: 'Filled', hasCollect: true }));
+            await Promise.resolve();
+            expect(reorder).not.toHaveBeenCalled();
+            const filled = buildRow({ status: 'Filled', hasCollect: true });
+            newBody.appendChild(filled);
+            await Promise.resolve();
+            expect(newBody.firstChild).toBe(filled);
         } finally {
-            MutationObserver.prototype.disconnect = originalDisconnect;
+            reorder.mockRestore();
         }
     });
 });

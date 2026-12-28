@@ -39,6 +39,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     dataManager.getInventory.mockReturnValue([]);
+    dataManager.getEquipment.mockReturnValue(new Map());
 });
 afterEach(() => {
     itemCountDisplay.disable();
@@ -51,14 +52,21 @@ test('inventory events outside the market need no timer or page scan, including 
     itemCountDisplay.initialize();
     const update = dataManager.on.mock.calls[0][1];
     const scan = vi.spyOn(document, 'querySelector');
+    const scanAll = vi.spyOn(document, 'querySelectorAll');
     update();
+    expect(vi.getTimerCount()).toBe(0);
     vi.advanceTimersByTime(250);
     expect(scan).not.toHaveBeenCalled();
+    expect(scanAll).not.toHaveBeenCalled();
     const panel = addPanel();
     domObserver.onClass.mock.calls[0][2](panel);
     expect(panel.querySelector('.mwi-item-count')).toBeTruthy();
     panel.remove();
+    scan.mockClear();
+    scanAll.mockClear();
     update();
+    expect(scan).not.toHaveBeenCalled();
+    expect(scanAll).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
     expect(dataManager.getInventory).toHaveBeenCalledTimes(1);
 });

@@ -90,13 +90,10 @@ class MarketHistoryViewer {
 
         this.isInitialized = true;
 
-        // Load K/M/B format preference
         this.useKMBFormat = await storage.get('marketHistoryKMBFormat', 'settings', false);
 
-        // Load saved filters
         await this.loadFilters();
 
-        // Add marketplace tab
         this.addMarketplaceTab();
     }
 
@@ -172,7 +169,6 @@ class MarketHistoryViewer {
             // Update statuses (active and expired detection)
             await this.updateListingStatuses();
 
-            this.cachedDateRange = null; // Clear cache when loading new data
             this.applyFilters();
         } catch (error) {
             console.error('[MarketHistoryViewer] Failed to load listings:', error);
@@ -200,7 +196,6 @@ class MarketHistoryViewer {
             }
         }
 
-        // Save updated statuses
         await storage.setJSON(this.storageKey, this.listings, 'marketListings', true);
     }
 
@@ -323,7 +318,7 @@ class MarketHistoryViewer {
 
         const hasDateFilter = !!(this.filters.dateFrom || this.filters.dateTo);
         let dateToEndOfDay = null;
-        if (hasDateFilter && this.filters.dateTo) {
+        if (this.filters.dateTo) {
             dateToEndOfDay = new Date(this.filters.dateTo);
             dateToEndOfDay.setHours(23, 59, 59, 999);
         }
@@ -395,7 +390,6 @@ class MarketHistoryViewer {
             return true;
         });
 
-        // Optimize sorting: cache computed values to avoid recalculating in comparator
         if (this.sortColumn === 'itemHrid') {
             // Pre-compute item names for sorting
             const itemNamesMap = new Map();
@@ -411,7 +405,6 @@ class MarketHistoryViewer {
                 return this.sortDirection === 'asc' ? aVal.localeCompare(bVal) : bVal.localeCompare(aVal);
             });
         } else if (this.sortColumn === 'total') {
-            // Pre-compute totals
             filtered.sort((a, b) => {
                 const aVal = a.price * a.filledQuantity;
                 const bVal = b.price * b.filledQuantity;
@@ -467,7 +460,6 @@ class MarketHistoryViewer {
     cleanupInvalidSelections() {
         let changed = false;
 
-        // Check item selections
         if (this.filters.selectedItems.length > 0) {
             const validItems = new Set(this.filteredListings.map((l) => l.itemHrid));
             const originalLength = this.filters.selectedItems.length;
@@ -478,7 +470,6 @@ class MarketHistoryViewer {
             }
         }
 
-        // Check enhancement level selections
         if (this.filters.selectedEnhLevels.length > 0) {
             const validLevels = new Set(this.filteredListings.map((l) => l.enhancementLevel));
             const originalLength = this.filters.selectedEnhLevels.length;
@@ -489,7 +480,6 @@ class MarketHistoryViewer {
             }
         }
 
-        // Check type selections
         if (this.filters.selectedTypes.length > 0) {
             const hasBuy = this.filteredListings.some((l) => !l.isSell);
             const hasSell = this.filteredListings.some((l) => l.isSell);
@@ -506,7 +496,6 @@ class MarketHistoryViewer {
             }
         }
 
-        // Save changes to storage
         if (changed) {
             this.saveFilters();
         }
@@ -518,7 +507,6 @@ class MarketHistoryViewer {
      * Get item name from HRID (with caching for performance)
      */
     getItemName(itemHrid) {
-        // Check cache first
         if (this.itemNameCache.has(itemHrid)) {
             return this.itemNameCache.get(itemHrid);
         }
@@ -567,10 +555,8 @@ class MarketHistoryViewer {
      * Open the market history modal
      */
     async openModal() {
-        // Load listings
         await this.loadListings();
 
-        // Create modal if it doesn't exist
         if (!this.modal) {
             this.createModal();
         }
@@ -578,7 +564,6 @@ class MarketHistoryViewer {
         // Show modal
         this.modal.style.display = 'flex';
 
-        // Render table
         this.renderTable();
     }
 
@@ -826,43 +811,24 @@ class MarketHistoryViewer {
             align-items: center;
         `;
 
-        // Export button
-        const exportBtn = document.createElement('button');
-        exportBtn.textContent = t('marketHistory.exportCsvButton');
-        exportBtn.style.cssText = `
-            padding: 6px 12px;
-            background: #4a90e2;
-            color: white;
-            border: none;
-            border-radius: 4px;
-            cursor: pointer;
-        `;
+        const createButton = (label, color) => {
+            const button = document.createElement('button');
+            button.textContent = label;
+            button.style.cssText = `
+                padding: 6px 12px;
+                background: ${color};
+                color: white;
+                border: none;
+                border-radius: 4px;
+                cursor: pointer;
+            `;
+            return button;
+        };
+        const exportBtn = createButton(t('marketHistory.exportCsvButton'), '#4a90e2');
         exportBtn.addEventListener('click', () => this.exportCSV());
-
-        // Import button
-        const importBtn = document.createElement('button');
-        importBtn.textContent = t('marketHistory.importDataButton');
-        importBtn.style.cssText = `
-            padding: 6px 12px;
-            background: #9b59b6;
-            color: white;
-            border: none;
-            border-radius: 4px;
-            cursor: pointer;
-        `;
+        const importBtn = createButton(t('marketHistory.importDataButton'), '#9b59b6');
         importBtn.addEventListener('click', () => this.showImportDialog());
-
-        // Clear History button (destructive action - red)
-        const clearBtn = document.createElement('button');
-        clearBtn.textContent = t('marketHistory.clearHistoryButton');
-        clearBtn.style.cssText = `
-            padding: 6px 12px;
-            background: #dc2626;
-            color: white;
-            border: none;
-            border-radius: 4px;
-            cursor: pointer;
-        `;
+        const clearBtn = createButton(t('marketHistory.clearHistoryButton'), '#dc2626');
         clearBtn.addEventListener('mouseenter', () => {
             clearBtn.style.background = '#b91c1c';
         });
@@ -894,7 +860,6 @@ class MarketHistoryViewer {
         `;
         kmbCheckbox.addEventListener('change', (e) => {
             this.useKMBFormat = e.target.checked;
-            // Save preference to storage
             storage.set('marketHistoryKMBFormat', this.useKMBFormat, 'settings');
             this.renderTable(); // Re-render to apply formatting
         });
@@ -930,10 +895,8 @@ class MarketHistoryViewer {
         controls.appendChild(actionGroup);
         controls.appendChild(rightGroup);
 
-        // Add Clear All Filters button if needed (handled dynamically)
         this.updateClearFiltersButton();
 
-        // Render active filter badges
         this.renderActiveFilters();
     }
 
@@ -946,10 +909,8 @@ class MarketHistoryViewer {
             stats.textContent = t('marketHistory.totalListingsStats', { count: this.filteredListings.length });
         }
 
-        // Update Clear All Filters button visibility
         this.updateClearFiltersButton();
 
-        // Update active filter badges
         this.renderActiveFilters();
     }
 
@@ -960,10 +921,7 @@ class MarketHistoryViewer {
         const container = this.modal.querySelector('.mwi-active-filters');
         if (!container) return;
 
-        // Explicitly remove all children to ensure SVG elements are garbage collected
-        while (container.firstChild) {
-            container.removeChild(container.firstChild);
-        }
+        container.replaceChildren();
 
         const badges = [];
 
@@ -988,58 +946,36 @@ class MarketHistoryViewer {
             });
         }
 
-        // Item filters
-        if (this.filters.selectedItems.length > 0) {
-            if (this.filters.selectedItems.length === 1) {
-                badges.push({
-                    label: this.getItemName(this.filters.selectedItems[0]),
-                    icon: this.filters.selectedItems[0],
-                    onRemove: () => {
-                        this.filters.selectedItems = [];
-                        this.saveFilters();
-                        this.applyFilters();
-                        this.renderTable();
-                    },
-                });
-            } else {
-                badges.push({
-                    label: t('marketHistory.itemsSelectedBadge', { count: this.filters.selectedItems.length }),
-                    icon: this.filters.selectedItems[0], // Show first item's icon
-                    onRemove: () => {
-                        this.filters.selectedItems = [];
-                        this.saveFilters();
-                        this.applyFilters();
-                        this.renderTable();
-                    },
-                });
-            }
+        const removeSelection = (key) => {
+            this.filters[key] = [];
+            this.saveFilters();
+            this.applyFilters();
+            this.renderTable();
+        };
+
+        const items = this.filters.selectedItems;
+        if (items.length) {
+            badges.push({
+                label:
+                    items.length === 1
+                        ? this.getItemName(items[0])
+                        : t('marketHistory.itemsSelectedBadge', { count: items.length }),
+                icon: items[0],
+                onRemove: () => removeSelection('selectedItems'),
+            });
         }
 
-        // Enhancement level filters
-        if (this.filters.selectedEnhLevels.length > 0) {
-            const levels = this.filters.selectedEnhLevels.sort((a, b) => a - b);
-            if (levels.length === 1) {
-                const levelText = levels[0] > 0 ? `+${levels[0]}` : t('marketHistory.noEnhancementLabel');
-                badges.push({
-                    label: t('marketHistory.enhLevelBadge', { level: levelText }),
-                    onRemove: () => {
-                        this.filters.selectedEnhLevels = [];
-                        this.saveFilters();
-                        this.applyFilters();
-                        this.renderTable();
-                    },
-                });
-            } else {
-                badges.push({
-                    label: t('marketHistory.enhLevelsSelectedBadge', { count: levels.length }),
-                    onRemove: () => {
-                        this.filters.selectedEnhLevels = [];
-                        this.saveFilters();
-                        this.applyFilters();
-                        this.renderTable();
-                    },
-                });
-            }
+        const levels = this.filters.selectedEnhLevels;
+        if (levels.length) {
+            badges.push({
+                label:
+                    levels.length === 1
+                        ? t('marketHistory.enhLevelBadge', {
+                              level: levels[0] > 0 ? `+${levels[0]}` : t('marketHistory.noEnhancementLabel'),
+                          })
+                        : t('marketHistory.enhLevelsSelectedBadge', { count: levels.length }),
+                onRemove: () => removeSelection('selectedEnhLevels'),
+            });
         }
 
         // Type filters
@@ -1050,16 +986,10 @@ class MarketHistoryViewer {
                         ? t('marketHistory.buyLabel')
                         : t('marketHistory.sellLabel'),
                 }),
-                onRemove: () => {
-                    this.filters.selectedTypes = [];
-                    this.saveFilters();
-                    this.applyFilters();
-                    this.renderTable();
-                },
+                onRemove: () => removeSelection('selectedTypes'),
             });
         }
 
-        // Render badges
         badges.forEach((badge) => {
             const badgeEl = document.createElement('div');
             badgeEl.style.cssText = `
@@ -1137,7 +1067,6 @@ class MarketHistoryViewer {
         const existingBtn = controls.querySelector('.mwi-clear-filters-button');
 
         if (hasActiveFilters && !existingBtn) {
-            // Create button
             const clearFiltersBtn = document.createElement('button');
             clearFiltersBtn.className = 'mwi-clear-filters-button';
             clearFiltersBtn.textContent = t('marketHistory.clearAllFiltersButton');
@@ -1164,7 +1093,6 @@ class MarketHistoryViewer {
                 rightGroup.insertBefore(clearFiltersBtn, rightGroup.firstChild);
             }
         } else if (!hasActiveFilters && existingBtn) {
-            // Remove button
             existingBtn.remove();
         }
     }
@@ -1177,10 +1105,7 @@ class MarketHistoryViewer {
 
         const tableContainer = this.modal.querySelector('.mwi-market-history-table-container');
 
-        // Explicitly remove all children to ensure SVG elements are garbage collected
-        while (tableContainer.firstChild) {
-            tableContainer.removeChild(tableContainer.firstChild);
-        }
+        tableContainer.replaceChildren();
 
         const table = document.createElement('table');
         table.style.cssText = `
@@ -1209,6 +1134,7 @@ class MarketHistoryViewer {
             { key: '_delete', label: '' },
         ];
 
+        const filterableColumns = ['createdTimestamp', 'itemHrid', 'enhancementLevel', 'isSell'];
         columns.forEach((col) => {
             const th = document.createElement('th');
             th.style.cssText = `
@@ -1219,7 +1145,6 @@ class MarketHistoryViewer {
                 position: relative;
             `;
 
-            // Create header content container
             const headerContent = document.createElement('div');
             headerContent.style.cssText = `
                 display: flex;
@@ -1241,7 +1166,6 @@ class MarketHistoryViewer {
                     labelSpan.textContent += this.sortDirection === 'asc' ? ' ▲' : ' ▼';
                 }
 
-                // Sort click handler
                 labelSpan.addEventListener('click', () => {
                     if (this.sortColumn === col.key) {
                         this.sortDirection = this.sortDirection === 'asc' ? 'desc' : 'asc';
@@ -1256,8 +1180,6 @@ class MarketHistoryViewer {
 
             headerContent.appendChild(labelSpan);
 
-            // Add filter button for filterable columns
-            const filterableColumns = ['createdTimestamp', 'itemHrid', 'enhancementLevel', 'isSell'];
             if (filterableColumns.includes(col.key)) {
                 const filterBtn = document.createElement('button');
                 filterBtn.textContent = '⋮';
@@ -1271,11 +1193,9 @@ class MarketHistoryViewer {
                     font-weight: bold;
                 `;
 
-                // Check if filter is active
                 const hasActiveFilter = this.hasActiveFilter(col.key);
                 if (hasActiveFilter) {
                     filterBtn.style.color = '#4a90e2';
-                    filterBtn.textContent = '⋮';
                 }
 
                 filterBtn.addEventListener('click', (e) => {
@@ -1310,6 +1230,21 @@ class MarketHistoryViewer {
             row.appendChild(cell);
             tbody.appendChild(row);
         } else {
+            const itemsSpriteUrl = this.getItemsSpriteUrl();
+            const statusLabels = {
+                active: t('marketHistory.statusActive'),
+                filled: t('marketHistory.statusFilled'),
+                canceled: t('marketHistory.statusCanceled'),
+                expired: t('marketHistory.statusExpired'),
+                unknown: t('marketHistory.statusUnknown'),
+            };
+            const statusColors = {
+                active: '#60a5fa',
+                filled: '#4ade80',
+                canceled: '#fbbf24',
+                expired: '#f87171',
+                unknown: '#9ca3af',
+            };
             paginatedListings.forEach((listing, index) => {
                 const row = document.createElement('tr');
                 row.style.cssText = `
@@ -1334,8 +1269,6 @@ class MarketHistoryViewer {
                     gap: 8px;
                 `;
 
-                // Create SVG icon
-                const itemsSpriteUrl = this.getItemsSpriteUrl();
                 if (itemsSpriteUrl) {
                     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
                     svg.setAttribute('width', '20');
@@ -1347,11 +1280,9 @@ class MarketHistoryViewer {
                     use.setAttribute('href', `${itemsSpriteUrl}#${iconName}`);
                     svg.appendChild(use);
 
-                    // Add icon
                     itemCell.appendChild(svg);
                 }
 
-                // Add text
                 const textSpan = document.createElement('span');
                 textSpan.textContent = this.getItemName(listing.itemHrid);
                 itemCell.appendChild(textSpan);
@@ -1376,21 +1307,7 @@ class MarketHistoryViewer {
                 // Status
                 const statusCell = document.createElement('td');
                 const status = listing.status || 'unknown';
-                const statusLabels = {
-                    active: t('marketHistory.statusActive'),
-                    filled: t('marketHistory.statusFilled'),
-                    canceled: t('marketHistory.statusCanceled'),
-                    expired: t('marketHistory.statusExpired'),
-                    unknown: t('marketHistory.statusUnknown'),
-                };
                 statusCell.textContent = statusLabels[status] || statusLabels.unknown;
-                const statusColors = {
-                    active: '#60a5fa',
-                    filled: '#4ade80',
-                    canceled: '#fbbf24',
-                    expired: '#f87171',
-                    unknown: '#9ca3af',
-                };
                 statusCell.style.cssText = `
                     padding: 4px 10px;
                     color: ${statusColors[status] || '#9ca3af'};
@@ -1461,7 +1378,6 @@ class MarketHistoryViewer {
         table.appendChild(tbody);
         tableContainer.appendChild(table);
 
-        // Render pagination
         this.renderPagination();
     }
 
@@ -1471,10 +1387,7 @@ class MarketHistoryViewer {
     renderPagination() {
         const pagination = this.modal.querySelector('.mwi-market-history-pagination');
 
-        // Explicitly remove all children to ensure proper cleanup
-        while (pagination.firstChild) {
-            pagination.removeChild(pagination.firstChild);
-        }
+        pagination.replaceChildren();
 
         // Left side: Rows per page
         const leftSide = document.createElement('div');
@@ -1515,9 +1428,6 @@ class MarketHistoryViewer {
         `;
         showAllCheckbox.addEventListener('change', (e) => {
             this.showAll = e.target.checked;
-            rowsInput.disabled = this.showAll;
-            rowsInput.style.background = this.showAll ? '#333' : '#1a1a1a';
-            rowsInput.style.color = this.showAll ? '#666' : '#fff';
             this.currentPage = 1;
             this.renderTable();
         });
@@ -1643,25 +1553,10 @@ class MarketHistoryViewer {
      */
     async importCSV(csvText) {
         try {
-            // Parse CSV
             const lines = csvText.trim().split('\n');
             if (lines.length < 2) {
                 throw new Error(t('marketHistory.csvEmptyError'));
             }
-
-            // Parse header
-            const _headerLine = lines[0];
-            const _expectedHeaders = [
-                'Date',
-                'Item',
-                'Enhancement',
-                'Type',
-                'Price',
-                'Quantity',
-                'Filled',
-                'Total',
-                'ID',
-            ];
 
             // Show progress message
             const progressMsg = document.createElement('div');
@@ -1680,7 +1575,6 @@ class MarketHistoryViewer {
             progressMsg.textContent = t('marketHistory.importingFromCsv', { count: lines.length - 1 });
             document.body.appendChild(progressMsg);
 
-            // Load existing listings
             const existingListings = await storage.getJSON(this.storageKey, 'marketListings', []);
             const existingIds = new Set(existingListings.map((l) => l.id));
 
@@ -1698,7 +1592,6 @@ class MarketHistoryViewer {
                 }
             }
 
-            // Process each line
             for (let i = 1; i < lines.length; i++) {
                 const line = lines[i].trim();
                 if (!line) continue;
@@ -1728,7 +1621,6 @@ class MarketHistoryViewer {
 
                 const [dateStr, itemName, enhStr, typeStr, priceStr, qtyStr, filledStr, _totalStr, idStr] = fields;
 
-                // Parse ID
                 const id = parseInt(idStr);
                 if (isNaN(id)) {
                     console.warn(`[MarketHistoryViewer] Skipping row with invalid ID: ${idStr}`);
@@ -1749,7 +1641,6 @@ class MarketHistoryViewer {
                     continue;
                 }
 
-                // Create listing object
                 const listing = {
                     id: id,
                     timestamp: new Date(dateStr).getTime(),
@@ -1766,10 +1657,8 @@ class MarketHistoryViewer {
                 imported++;
             }
 
-            // Save to storage
             await storage.setJSON(this.storageKey, existingListings, 'marketListings', true);
 
-            // Remove progress message
             document.body.removeChild(progressMsg);
 
             // Show success message
@@ -1794,7 +1683,6 @@ class MarketHistoryViewer {
      * Show import dialog
      */
     showImportDialog() {
-        // Create file input
         const fileInput = document.createElement('input');
         fileInput.type = 'file';
         fileInput.accept = '.txt,.json,.csv';
@@ -1839,7 +1727,6 @@ class MarketHistoryViewer {
                 throw new Error(t('marketHistory.csvTruncatedError'));
             }
 
-            // Parse the file
             const data = JSON.parse(jsonText);
 
             let marketList;
@@ -1918,10 +1805,8 @@ class MarketHistoryViewer {
                 imported++;
             }
 
-            // Save to storage
             await storage.setJSON(this.storageKey, existingListings, 'marketListings', true);
 
-            // Remove progress message
             document.body.removeChild(progressMsg);
 
             // Show success message
@@ -1965,10 +1850,8 @@ class MarketHistoryViewer {
         }
 
         try {
-            // Clear from storage
             await storage.setJSON(this.storageKey, [], 'marketListings', true);
 
-            // Clear local data
             this.listings = [];
             this.filteredListings = [];
 
@@ -2003,7 +1886,6 @@ class MarketHistoryViewer {
             filtered = filtered.filter((listing) => listing.isSell);
         }
 
-        // Apply search term
         if (this.searchTerm) {
             const term = this.searchTerm.toLowerCase();
             filtered = filtered.filter((listing) => {
@@ -2220,55 +2102,35 @@ class MarketHistoryViewer {
             popup.appendChild(rangeInfo);
         }
 
-        // From date
-        const fromLabel = document.createElement('label');
-        fromLabel.textContent = t('marketHistory.fromLabel');
-        fromLabel.style.cssText = `
-            display: block;
-            color: #aaa;
-            margin-bottom: 4px;
-            font-size: 12px;
-        `;
+        const addDateInput = (text, date) => {
+            const label = document.createElement('label');
+            label.textContent = text;
+            label.style.cssText = `
+                display: block;
+                color: #aaa;
+                margin-bottom: 4px;
+                font-size: 12px;
+            `;
 
-        const fromInput = document.createElement('input');
-        fromInput.type = 'date';
-        fromInput.value = this.filters.dateFrom ? this.filters.dateFrom.toISOString().split('T')[0] : '';
-        if (minDate) fromInput.min = minDate.toISOString().split('T')[0];
-        if (maxDate) fromInput.max = maxDate.toISOString().split('T')[0];
-        fromInput.style.cssText = `
-            width: 100%;
-            padding: 6px;
-            background: #1a1a1a;
-            border: 1px solid #555;
-            border-radius: 3px;
-            color: #fff;
-            margin-bottom: 10px;
-        `;
-
-        // To date
-        const toLabel = document.createElement('label');
-        toLabel.textContent = t('marketHistory.toLabel');
-        toLabel.style.cssText = `
-            display: block;
-            color: #aaa;
-            margin-bottom: 4px;
-            font-size: 12px;
-        `;
-
-        const toInput = document.createElement('input');
-        toInput.type = 'date';
-        toInput.value = this.filters.dateTo ? this.filters.dateTo.toISOString().split('T')[0] : '';
-        if (minDate) toInput.min = minDate.toISOString().split('T')[0];
-        if (maxDate) toInput.max = maxDate.toISOString().split('T')[0];
-        toInput.style.cssText = `
-            width: 100%;
-            padding: 6px;
-            background: #1a1a1a;
-            border: 1px solid #555;
-            border-radius: 3px;
-            color: #fff;
-            margin-bottom: 10px;
-        `;
+            const input = document.createElement('input');
+            input.type = 'date';
+            input.value = date ? date.toISOString().split('T')[0] : '';
+            if (minDate) input.min = minDate.toISOString().split('T')[0];
+            if (maxDate) input.max = maxDate.toISOString().split('T')[0];
+            input.style.cssText = `
+                width: 100%;
+                padding: 6px;
+                background: #1a1a1a;
+                border: 1px solid #555;
+                border-radius: 3px;
+                color: #fff;
+                margin-bottom: 10px;
+            `;
+            popup.append(label, input);
+            return input;
+        };
+        const fromInput = addDateInput(t('marketHistory.fromLabel'), this.filters.dateFrom);
+        const toInput = addDateInput(t('marketHistory.toLabel'), this.filters.dateTo);
 
         // Buttons
         const buttonContainer = document.createElement('div');
@@ -2325,10 +2187,6 @@ class MarketHistoryViewer {
         buttonContainer.appendChild(applyBtn);
         buttonContainer.appendChild(clearBtn);
 
-        popup.appendChild(fromLabel);
-        popup.appendChild(fromInput);
-        popup.appendChild(toLabel);
-        popup.appendChild(toInput);
         popup.appendChild(buttonContainer);
 
         return popup;
@@ -2397,10 +2255,7 @@ class MarketHistoryViewer {
         `;
 
         const renderCheckboxes = (filterText = '') => {
-            // Explicitly remove all children to ensure proper cleanup
-            while (checkboxContainer.firstChild) {
-                checkboxContainer.removeChild(checkboxContainer.firstChild);
-            }
+            checkboxContainer.replaceChildren();
 
             const filtered = filterText
                 ? itemsWithNames.filter((item) => item.name.toLowerCase().includes(filterText.toLowerCase()))
@@ -2822,13 +2677,6 @@ class MarketHistoryViewer {
             this.modal = null;
         }
 
-        // Remove settings button
-        const button = document.querySelector('.mwi-market-history-button');
-        if (button) {
-            button.remove();
-        }
-
-        // Clear data references
         this.listings = [];
         this.filteredListings = [];
         this.cachedDateRange = null;

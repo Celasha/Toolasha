@@ -40,7 +40,6 @@ import {
     calculateTeaCostsPerHour,
 } from '../../utils/profit-helpers.js';
 
-// Base success rates for alchemy actions
 const BASE_SUCCESS_RATES = {
     COINIFY: 0.7, // 70%
     DECOMPOSE: 0.6, // 60%
@@ -75,6 +74,78 @@ function calculateAlchemyCoinCost(itemDetails, alchemyType) {
     // Decompose / Unrefine
     const level = itemDetails.itemLevel || 1;
     return (10 + level) * 5 * bulkMultiplier;
+}
+
+function getTransmutePenalty(itemLevel) {
+    const alchemyLevel = dataManager.getSkills()?.find((s) => s.skillHrid === '/skills/alchemy')?.level || 1;
+    return alchemyLevel < itemLevel ? (0.9 / itemLevel) * (alchemyLevel - itemLevel) : 0;
+}
+
+function getEnhancingEssenceCount(itemLevel, enhancementLevel) {
+    return Math.round(2 * (0.5 + 0.1 * Math.pow(1.05, itemLevel)) * Math.pow(2, enhancementLevel));
+}
+
+function getAlchemySpeedBreakdown(equipment, actionType, itemDetailMap) {
+    const speedBonus = parseEquipmentSpeedBonuses(equipment, actionType, itemDetailMap);
+    const allSpeedBonuses = debugEquipmentSpeedBonuses(equipment, itemDetailMap);
+    const skillName = actionType.replace('/action_types/', '');
+    const skillSpecificSpeed = skillName + 'Speed';
+    const relevantSpeeds = allSpeedBonuses.filter(
+        (item) => item.speedType === skillSpecificSpeed || item.speedType === 'skillingSpeed'
+    );
+    return {
+        total: speedBonus,
+        equipment: speedBonus,
+        tea: 0, // TODO: Add tea speed bonuses when tea-parser supports it
+        equipmentDetails: relevantSpeeds.map((item) => ({
+            name: item.itemName,
+            itemHrid: item.itemHrid,
+            enhancementLevel: item.enhancementLevel,
+            speedBonus: item.scaledBonus,
+        })),
+        teaDetails: [],
+    };
+}
+
+function getAlchemyTeaCosts(drinkSlots, drinkConcentration, itemDetailMap) {
+    return calculateTeaCostsPerHour({
+        drinkSlots,
+        drinkConcentration,
+        itemDetailMap,
+        getItemPrice,
+        getItemPriceOutlierInfo,
+    });
+}
+
+function appendCoinCost(requirementCosts, coinCost, actionsPerHour) {
+    if (coinCost > 0) {
+        requirementCosts.push({
+            itemHrid: '/items/coin',
+            count: coinCost,
+            price: 1,
+            isOutlier: false,
+            costPerAction: coinCost,
+            costPerHour: coinCost * actionsPerHour,
+            enhancementLevel: 0,
+        });
+    }
+}
+
+// Decompose and unrefine outputs are guaranteed on success.
+function getGuaranteedDropRevenues(dropDetails, successRate, actionsPerHour) {
+    return dropDetails.map((drop) => ({
+        itemHrid: drop.itemHrid,
+        count: drop.count,
+        dropRate: 1.0,
+        effectiveDropRate: 1.0,
+        price: drop.price,
+        isOutlier: drop.isOutlier || false,
+        isEssence: drop.isEssence,
+        isRare: false,
+        revenuePerAttempt: drop.expectedValue * successRate,
+        revenuePerHour: drop.expectedValue * successRate * actionsPerHour,
+        dropsPerHour: drop.count * successRate * actionsPerHour,
+    }));
 }
 
 /**
@@ -210,8 +281,6 @@ function calculateAlchemyBonusDrops(itemLevel, actionsPerHour, equipment, itemDe
     return {
         bonusDrops,
         totalBonusRevenue,
-        essenceFindBonus: totalEssenceFindBonus,
-        rareFindBonus,
         rareFindBreakdown: {
             equipment: equipmentRareFindBonus,
             house: houseRareFindBonus,
@@ -469,12 +538,7 @@ class AlchemyProfitCalculator {
                 baseSuccessRate = itemDetails.alchemyDetail.transmuteSuccessRate || 0;
                 if (baseSuccessRate === 0) return null;
 
-                // Under-level penalty: perLevel × (alchemyLevel - itemLevel) where perLevel = 0.9 / itemLevel
-                const itemLevel = itemDetails.itemLevel || 1;
-                const skills = dataManager.getSkills();
-                const alchemySkill = skills?.find((s) => s.skillHrid === '/skills/alchemy');
-                const alchemyLevel = alchemySkill?.level || 1;
-                levelPenalty = alchemyLevel < itemLevel ? (0.9 / itemLevel) * (alchemyLevel - itemLevel) : 0;
+                levelPenalty = getTransmutePenalty(itemDetails.itemLevel || 1);
                 actionHrid = '/actions/alchemy/transmute';
             } else {
                 return null;
@@ -488,9 +552,10 @@ class AlchemyProfitCalculator {
             const pricingMode = config.getSettingValue('profitCalc_pricingMode', 'hybrid');
 
             // Alchemy uses item level (not action requirement) for efficiency calculation
+            const equipment = dataManager.getEquipment();
             const actionStats = calculateActionStats(actionDetails, {
                 skills: dataManager.getSkills(),
-                equipment: dataManager.getEquipment(),
+                equipment,
                 itemDetailMap: gameData.itemDetailMap,
                 includeCommunityBuff: true,
                 includeBreakdown: true,
@@ -498,26 +563,11 @@ class AlchemyProfitCalculator {
             });
             const { actionTime, totalEfficiency, efficiencyBreakdown } = actionStats;
 
-            const equipment = dataManager.getEquipment();
-            const speedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, gameData.itemDetailMap);
-            const allSpeedBonuses = debugEquipmentSpeedBonuses(equipment, gameData.itemDetailMap);
-            const skillName = actionDetails.type.replace('/action_types/', '');
-            const skillSpecificSpeed = skillName + 'Speed';
-            const relevantSpeeds = allSpeedBonuses.filter(
-                (item) => item.speedType === skillSpecificSpeed || item.speedType === 'skillingSpeed'
+            const actionSpeedBreakdown = getAlchemySpeedBreakdown(
+                equipment,
+                actionDetails.type,
+                gameData.itemDetailMap
             );
-            const actionSpeedBreakdown = {
-                total: speedBonus,
-                equipment: speedBonus,
-                tea: 0, // TODO: Add tea speed bonuses when tea-parser supports it
-                equipmentDetails: relevantSpeeds.map((item) => ({
-                    name: item.itemName,
-                    itemHrid: item.itemHrid,
-                    enhancementLevel: item.enhancementLevel,
-                    speedBonus: item.scaledBonus,
-                })),
-                teaDetails: [],
-            };
 
             const efficiencyDecimal = totalEfficiency / 100;
             const actionsPerHourWithEfficiency = calculateActionsPerHour(actionTime) * (1 + efficiencyDecimal);
@@ -721,13 +771,11 @@ class AlchemyProfitCalculator {
                 return null;
             }
 
-            // Get alchemy action details
             const actionDetails = gameData.actionDetailMap['/actions/alchemy/coinify'];
             if (!actionDetails) {
                 return null;
             }
 
-            // Get pricing mode
             const pricingMode = config.getSettingValue('profitCalc_pricingMode', 'hybrid');
 
             // Keep a caller-supplied live context atomic (used by the Current Action Bar). Legacy
@@ -749,37 +797,15 @@ class AlchemyProfitCalculator {
 
             const { actionTime, totalEfficiency, efficiencyBreakdown } = actionStats;
 
-            // Calculate action speed breakdown with details
-            const _baseTime = actionDetails.baseTimeCost / 1e9;
-            const speedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, gameData.itemDetailMap);
-
-            // Get detailed equipment speed breakdown
-            const allSpeedBonuses = debugEquipmentSpeedBonuses(equipment, gameData.itemDetailMap);
-            const skillName = actionDetails.type.replace('/action_types/', '');
-            const skillSpecificSpeed = skillName + 'Speed';
-            const relevantSpeeds = allSpeedBonuses.filter((item) => {
-                return item.speedType === skillSpecificSpeed || item.speedType === 'skillingSpeed';
-            });
-
-            // TODO: Add tea speed bonuses when tea-parser supports it
-            const teaSpeed = 0;
-            const actionSpeedBreakdown = {
-                total: speedBonus + teaSpeed,
-                equipment: speedBonus,
-                tea: teaSpeed,
-                equipmentDetails: relevantSpeeds.map((item) => ({
-                    name: item.itemName,
-                    itemHrid: item.itemHrid,
-                    enhancementLevel: item.enhancementLevel,
-                    speedBonus: item.scaledBonus,
-                })),
-                teaDetails: [], // TODO: Add when tea speed is supported
-            };
+            const actionSpeedBreakdown = getAlchemySpeedBreakdown(
+                equipment,
+                actionDetails.type,
+                gameData.itemDetailMap
+            );
 
             // Get drink concentration separately (not in breakdown from calculateActionStats)
             const drinkConcentration = getDrinkConcentration(equipment, gameData.itemDetailMap);
 
-            // Calculate input cost (material cost)
             const bulkMultiplier = itemDetails.alchemyDetail?.bulkMultiplier || 1;
             const pricePerItemInfo = getAlchemyPriceInfo(itemHrid, {
                 context: 'profit',
@@ -792,14 +818,9 @@ class AlchemyProfitCalculator {
             }
             const materialCost = pricePerItem * bulkMultiplier;
 
-            // Coinify has no coin cost — items go in, coins come out
-            const coinCost = 0;
-
-            // Calculate output value (coins produced)
             // Formula: sellPrice × bulkMultiplier × 5
             const coinsProduced = (itemDetails.sellPrice || 0) * bulkMultiplier * 5;
 
-            // Calculate per-hour values
             // Actions per hour (for display breakdown) - includes efficiency for display purposes
             // Convert efficiency from percentage to decimal (81.516% -> 0.81516)
             const efficiencyDecimal = totalEfficiency / 100;
@@ -814,14 +835,7 @@ class AlchemyProfitCalculator {
                 gameData.itemDetailMap
             );
 
-            // Calculate live tea cost (used for tea combinations)
-            const teaCostData = calculateTeaCostsPerHour({
-                drinkSlots: activeDrinks,
-                drinkConcentration,
-                itemDetailMap: gameData.itemDetailMap,
-                getItemPrice: (hrid) => getItemPrice(hrid, { context: 'profit', side: 'buy' }),
-                getItemPriceOutlierInfo: (hrid) => getItemPriceOutlierInfo(hrid, { context: 'profit', side: 'buy' }),
-            });
+            const teaCostData = getAlchemyTeaCosts(activeDrinks, drinkConcentration, gameData.itemDetailMap);
 
             // Find the best catalyst+tea combination (tooltip) or use live setup (action page)
             const _comboFn = catalystChoice
@@ -836,7 +850,7 @@ class AlchemyProfitCalculator {
                 efficiencyDecimal,
                 actionTime,
                 alchemyBonusRevenue: alchemyBonus.totalBonusRevenue,
-                computeNetProfit: (successRate) => coinsProduced * successRate - (materialCost + coinCost),
+                computeNetProfit: (successRate) => coinsProduced * successRate - materialCost,
                 computeTeaCost: () => teaCostData.totalCostPerHour,
                 teaBonusOverride,
                 catalystChoice,
@@ -849,21 +863,18 @@ class AlchemyProfitCalculator {
                 catalystCostPerHour,
                 teaCostPerHour,
                 netProfitPerAttempt,
-                profitPerHour: comboProfitPerHour,
+                profitPerHour,
             } = combo;
 
             // Revenue per attempt using winning combo's success rate
             const revenuePerAttempt = coinsProduced * successRate;
-            const costPerAttempt = materialCost + coinCost + catalystCostPerAttempt;
+            const costPerAttempt = materialCost + catalystCostPerAttempt;
 
-            // Per-hour totals
-            const materialCostPerHour = (materialCost + coinCost) * actionsPerHourWithEfficiency;
+            const materialCostPerHour = materialCost * actionsPerHourWithEfficiency;
             const revenuePerHour = revenuePerAttempt * actionsPerHourWithEfficiency + alchemyBonus.totalBonusRevenue;
 
-            const profitPerHour = comboProfitPerHour;
             const profitPerDay = calculateProfitPerDay(profitPerHour);
 
-            // Build detailed breakdowns
             const requirementCosts = [
                 {
                     itemHrid,
@@ -875,19 +886,6 @@ class AlchemyProfitCalculator {
                     enhancementLevel: enhancementLevel || 0,
                 },
             ];
-
-            // Add coin cost entry if applicable
-            if (coinCost > 0) {
-                requirementCosts.push({
-                    itemHrid: '/items/coin',
-                    count: coinCost,
-                    price: 1,
-                    isOutlier: false,
-                    costPerAction: coinCost,
-                    costPerHour: coinCost * actionsPerHourWithEfficiency,
-                    enhancementLevel: 0,
-                });
-            }
 
             const coinRevenuePerHour = revenuePerAttempt * actionsPerHourWithEfficiency;
 
@@ -935,7 +933,6 @@ class AlchemyProfitCalculator {
                 catalystCost.isOutlier ||
                 consumableCosts.some((c) => c.isOutlier);
 
-            // Return comprehensive data matching what action panel needs
             return {
                 // Basic info
                 actionType: 'coinify',
@@ -1028,13 +1025,11 @@ class AlchemyProfitCalculator {
                 return null;
             }
 
-            // Get alchemy action details
             const actionDetails = gameData.actionDetailMap['/actions/alchemy/decompose'];
             if (!actionDetails) {
                 return null;
             }
 
-            // Get pricing mode
             const pricingMode = config.getSettingValue('profitCalc_pricingMode', 'hybrid');
 
             // Keep a caller-supplied live context atomic (used by the Current Action Bar). Legacy
@@ -1056,32 +1051,11 @@ class AlchemyProfitCalculator {
 
             const { actionTime, totalEfficiency, efficiencyBreakdown } = actionStats;
 
-            // Calculate action speed breakdown with details
-            const _baseTime = actionDetails.baseTimeCost / 1e9;
-            const speedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, gameData.itemDetailMap);
-
-            // Get detailed equipment speed breakdown
-            const allSpeedBonuses = debugEquipmentSpeedBonuses(equipment, gameData.itemDetailMap);
-            const skillName = actionDetails.type.replace('/action_types/', '');
-            const skillSpecificSpeed = skillName + 'Speed';
-            const relevantSpeeds = allSpeedBonuses.filter((item) => {
-                return item.speedType === skillSpecificSpeed || item.speedType === 'skillingSpeed';
-            });
-
-            // TODO: Add tea speed bonuses when tea-parser supports it
-            const teaSpeed = 0;
-            const actionSpeedBreakdown = {
-                total: speedBonus + teaSpeed,
-                equipment: speedBonus,
-                tea: teaSpeed,
-                equipmentDetails: relevantSpeeds.map((item) => ({
-                    name: item.itemName,
-                    itemHrid: item.itemHrid,
-                    enhancementLevel: item.enhancementLevel,
-                    speedBonus: item.scaledBonus,
-                })),
-                teaDetails: [], // TODO: Add when tea speed is supported
-            };
+            const actionSpeedBreakdown = getAlchemySpeedBreakdown(
+                equipment,
+                actionDetails.type,
+                gameData.itemDetailMap
+            );
             const drinkConcentration = getDrinkConcentration(equipment, gameData.itemDetailMap);
 
             // Get input cost (market price of the item being decomposed)
@@ -1099,7 +1073,6 @@ class AlchemyProfitCalculator {
             }
             const inputPrice = pricePerItem * bulkMultiplier;
 
-            // Calculate output value
             let outputValue = 0;
             const dropDetails = [];
 
@@ -1118,7 +1091,6 @@ class AlchemyProfitCalculator {
                         count: outputCount,
                         price: outputPrice,
                         isOutlier: outputPriceInfo.isOutlier,
-                        afterTax,
                         isEssence: false,
                         expectedValue: dropValue,
                     });
@@ -1126,10 +1098,9 @@ class AlchemyProfitCalculator {
             }
 
             // 2. Enhancing Essence (if item is enhanced)
-            let essenceAmount = 0;
             if (enhancementLevel > 0) {
                 const itemLevel = itemDetails.itemLevel || 1;
-                essenceAmount = Math.round(2 * (0.5 + 0.1 * Math.pow(1.05, itemLevel)) * Math.pow(2, enhancementLevel));
+                const essenceAmount = getEnhancingEssenceCount(itemLevel, enhancementLevel);
 
                 const essencePriceInfo = getItemPriceOutlierInfo('/items/enhancing_essence', {
                     context: 'profit',
@@ -1146,7 +1117,6 @@ class AlchemyProfitCalculator {
                         count: essenceAmount,
                         price: essencePrice,
                         isOutlier: essencePriceInfo.isOutlier,
-                        afterTax,
                         isEssence: true,
                         expectedValue: dropValue,
                     });
@@ -1155,7 +1125,6 @@ class AlchemyProfitCalculator {
 
             const coinCost = calculateAlchemyCoinCost(itemDetails, 'decompose');
 
-            // Calculate per-hour values
             // Convert efficiency from percentage to decimal
             const efficiencyDecimal = totalEfficiency / 100;
             const actionsPerHourWithEfficiency = calculateActionsPerHour(actionTime) * (1 + efficiencyDecimal);
@@ -1169,14 +1138,7 @@ class AlchemyProfitCalculator {
                 gameData.itemDetailMap
             );
 
-            // Calculate live tea cost (used for tea combinations)
-            const teaCostData = calculateTeaCostsPerHour({
-                drinkSlots: activeDrinks,
-                drinkConcentration,
-                itemDetailMap: gameData.itemDetailMap,
-                getItemPrice: (hrid) => getItemPrice(hrid, { context: 'profit', side: 'buy' }),
-                getItemPriceOutlierInfo: (hrid) => getItemPriceOutlierInfo(hrid, { context: 'profit', side: 'buy' }),
-            });
+            const teaCostData = getAlchemyTeaCosts(activeDrinks, drinkConcentration, gameData.itemDetailMap);
 
             // Find the best catalyst+tea combination (tooltip) or use live setup (action page)
             const _comboFn = catalystChoice
@@ -1204,21 +1166,18 @@ class AlchemyProfitCalculator {
                 catalystCostPerHour,
                 teaCostPerHour,
                 netProfitPerAttempt,
-                profitPerHour: comboProfitPerHour,
+                profitPerHour,
             } = combo;
 
             // Revenue and cost using winning combo's success rate
             const revenuePerAttempt = outputValue * successRate;
             const costPerAttempt = inputPrice + coinCost + catalystCostPerAttempt;
 
-            // Per-hour totals
             const materialCostPerHour = (inputPrice + coinCost) * actionsPerHourWithEfficiency;
             const revenuePerHour = revenuePerAttempt * actionsPerHourWithEfficiency + alchemyBonus.totalBonusRevenue;
 
-            const profitPerHour = comboProfitPerHour;
             const profitPerDay = calculateProfitPerDay(profitPerHour);
 
-            // Build detailed breakdowns
             const requirementCosts = [
                 {
                     itemHrid,
@@ -1231,32 +1190,9 @@ class AlchemyProfitCalculator {
                 },
             ];
 
-            // Add coin cost entry if applicable
-            if (coinCost > 0) {
-                requirementCosts.push({
-                    itemHrid: '/items/coin',
-                    count: coinCost,
-                    price: 1,
-                    isOutlier: false,
-                    costPerAction: coinCost,
-                    costPerHour: coinCost * actionsPerHourWithEfficiency,
-                    enhancementLevel: 0,
-                });
-            }
+            appendCoinCost(requirementCosts, coinCost, actionsPerHourWithEfficiency);
 
-            const dropRevenues = dropDetails.map((drop) => ({
-                itemHrid: drop.itemHrid,
-                count: drop.count,
-                dropRate: 1.0, // Decompose drops are guaranteed on success
-                effectiveDropRate: 1.0,
-                price: drop.price,
-                isOutlier: drop.isOutlier || false,
-                isEssence: drop.isEssence,
-                isRare: false,
-                revenuePerAttempt: drop.expectedValue * successRate,
-                revenuePerHour: drop.expectedValue * successRate * actionsPerHourWithEfficiency,
-                dropsPerHour: drop.count * successRate * actionsPerHourWithEfficiency,
-            }));
+            const dropRevenues = getGuaranteedDropRevenues(dropDetails, successRate, actionsPerHourWithEfficiency);
 
             // Add alchemy essence and rare drops
             for (const drop of alchemyBonus.bonusDrops) {
@@ -1286,7 +1222,6 @@ class AlchemyProfitCalculator {
                 catalystCost.isOutlier ||
                 consumableCosts.some((c) => c.isOutlier);
 
-            // Return comprehensive data matching what action panel needs
             return {
                 // Basic info
                 actionType: 'decompose',
@@ -1403,9 +1338,7 @@ class AlchemyProfitCalculator {
 
             if (enhancementLevel > 0) {
                 const itemLevel = itemDetails.itemLevel || 1;
-                const essenceAmount = Math.round(
-                    2 * (0.5 + 0.1 * Math.pow(1.05, itemLevel)) * Math.pow(2, enhancementLevel)
-                );
+                const essenceAmount = getEnhancingEssenceCount(itemLevel, enhancementLevel);
                 addOutput('/items/enhancing_essence', essenceAmount);
             }
 
@@ -1456,13 +1389,11 @@ class AlchemyProfitCalculator {
                 return null;
             }
 
-            // Get alchemy action details
             const actionDetails = gameData.actionDetailMap['/actions/alchemy/unrefine'];
             if (!actionDetails) {
                 return null;
             }
 
-            // Get pricing mode
             const pricingMode = config.getSettingValue('profitCalc_pricingMode', 'hybrid');
 
             // Keep a caller-supplied live context atomic (used by the Current Action Bar). Legacy
@@ -1484,32 +1415,11 @@ class AlchemyProfitCalculator {
 
             const { actionTime, totalEfficiency, efficiencyBreakdown } = actionStats;
 
-            // Calculate action speed breakdown with details
-            const _baseTime = actionDetails.baseTimeCost / 1e9;
-            const speedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, gameData.itemDetailMap);
-
-            // Get detailed equipment speed breakdown
-            const allSpeedBonuses = debugEquipmentSpeedBonuses(equipment, gameData.itemDetailMap);
-            const skillName = actionDetails.type.replace('/action_types/', '');
-            const skillSpecificSpeed = skillName + 'Speed';
-            const relevantSpeeds = allSpeedBonuses.filter((item) => {
-                return item.speedType === skillSpecificSpeed || item.speedType === 'skillingSpeed';
-            });
-
-            // TODO: Add tea speed bonuses when tea-parser supports it
-            const teaSpeed = 0;
-            const actionSpeedBreakdown = {
-                total: speedBonus + teaSpeed,
-                equipment: speedBonus,
-                tea: teaSpeed,
-                equipmentDetails: relevantSpeeds.map((item) => ({
-                    name: item.itemName,
-                    itemHrid: item.itemHrid,
-                    enhancementLevel: item.enhancementLevel,
-                    speedBonus: item.scaledBonus,
-                })),
-                teaDetails: [], // TODO: Add when tea speed is supported
-            };
+            const actionSpeedBreakdown = getAlchemySpeedBreakdown(
+                equipment,
+                actionDetails.type,
+                gameData.itemDetailMap
+            );
             const drinkConcentration = getDrinkConcentration(equipment, gameData.itemDetailMap);
 
             // Get input cost (market price of the refined item being unrefined, at its own level)
@@ -1546,7 +1456,6 @@ class AlchemyProfitCalculator {
                     count: 1,
                     price: outputPrice,
                     isOutlier: outputPriceInfo.isOutlier,
-                    afterTax: baseItemAfterTax,
                     isEssence: false,
                     expectedValue: baseItemAfterTax,
                     enhancementLevel,
@@ -1570,7 +1479,6 @@ class AlchemyProfitCalculator {
                         count: shardReturn.count,
                         price: shardPrice,
                         isOutlier: shardPriceInfo.isOutlier,
-                        afterTax: shardAfterTax,
                         isEssence: false,
                         expectedValue: shardValue,
                     });
@@ -1579,7 +1487,6 @@ class AlchemyProfitCalculator {
 
             const coinCost = calculateAlchemyCoinCost(itemDetails, 'unrefine');
 
-            // Calculate per-hour values
             const efficiencyDecimal = totalEfficiency / 100;
             const actionsPerHourWithEfficiency = calculateActionsPerHour(actionTime) * (1 + efficiencyDecimal);
 
@@ -1595,14 +1502,7 @@ class AlchemyProfitCalculator {
                 gameData.itemDetailMap
             );
 
-            // Calculate live tea cost (used for tea combinations)
-            const teaCostData = calculateTeaCostsPerHour({
-                drinkSlots: activeDrinks,
-                drinkConcentration,
-                itemDetailMap: gameData.itemDetailMap,
-                getItemPrice: (hrid) => getItemPrice(hrid, { context: 'profit', side: 'buy' }),
-                getItemPriceOutlierInfo: (hrid) => getItemPriceOutlierInfo(hrid, { context: 'profit', side: 'buy' }),
-            });
+            const teaCostData = getAlchemyTeaCosts(activeDrinks, drinkConcentration, gameData.itemDetailMap);
 
             // Fixed 100% base success rate, clamped there regardless of tea/catalyst - no combo
             // search needed (see this method's doc). Tea cost is still deducted if a live/override
@@ -1621,11 +1521,9 @@ class AlchemyProfitCalculator {
             const revenuePerAttempt = outputValue * successRate;
             const costPerAttempt = inputPrice + coinCost;
 
-            // Per-hour totals
             const materialCostPerHour = (inputPrice + coinCost) * actionsPerHourWithEfficiency;
             const revenuePerHour = revenuePerAttempt * actionsPerHourWithEfficiency + alchemyBonus.totalBonusRevenue;
 
-            // Build detailed breakdowns
             const requirementCosts = [
                 {
                     itemHrid,
@@ -1638,31 +1536,9 @@ class AlchemyProfitCalculator {
                 },
             ];
 
-            if (coinCost > 0) {
-                requirementCosts.push({
-                    itemHrid: '/items/coin',
-                    count: coinCost,
-                    price: 1,
-                    isOutlier: false,
-                    costPerAction: coinCost,
-                    costPerHour: coinCost * actionsPerHourWithEfficiency,
-                    enhancementLevel: 0,
-                });
-            }
+            appendCoinCost(requirementCosts, coinCost, actionsPerHourWithEfficiency);
 
-            const dropRevenues = dropDetails.map((drop) => ({
-                itemHrid: drop.itemHrid,
-                count: drop.count,
-                dropRate: 1.0, // Unrefine's own outputs are guaranteed on success
-                effectiveDropRate: 1.0,
-                price: drop.price,
-                isOutlier: drop.isOutlier || false,
-                isEssence: drop.isEssence,
-                isRare: false,
-                revenuePerAttempt: drop.expectedValue * successRate,
-                revenuePerHour: drop.expectedValue * successRate * actionsPerHourWithEfficiency,
-                dropsPerHour: drop.count * successRate * actionsPerHourWithEfficiency,
-            }));
+            const dropRevenues = getGuaranteedDropRevenues(dropDetails, successRate, actionsPerHourWithEfficiency);
 
             for (const drop of alchemyBonus.bonusDrops) {
                 dropRevenues.push(drop);
@@ -1784,27 +1660,19 @@ class AlchemyProfitCalculator {
                 return null;
             }
 
-            // Get base success rate from item
             const baseSuccessRate = itemDetails.alchemyDetail.transmuteSuccessRate || 0;
             if (baseSuccessRate === 0) {
                 return null; // Cannot transmute
             }
 
-            // Calculate under-level penalty for transmute
-            // Formula: perLevel × (alchemyLevel - itemLevel) where perLevel = 0.9 / itemLevel
             const itemLevel = itemDetails.itemLevel || 1;
-            const skills = dataManager.getSkills();
-            const alchemySkill = skills?.find((s) => s.skillHrid === '/skills/alchemy');
-            const alchemyLevel = alchemySkill?.level || 1;
-            const levelPenalty = alchemyLevel < itemLevel ? (0.9 / itemLevel) * (alchemyLevel - itemLevel) : 0;
+            const levelPenalty = getTransmutePenalty(itemLevel);
 
-            // Get alchemy action details
             const actionDetails = gameData.actionDetailMap['/actions/alchemy/transmute'];
             if (!actionDetails) {
                 return null;
             }
 
-            // Get pricing mode
             const pricingMode = config.getSettingValue('profitCalc_pricingMode', 'hybrid');
 
             // Keep a caller-supplied live context atomic (used by the Current Action Bar). Legacy
@@ -1826,32 +1694,11 @@ class AlchemyProfitCalculator {
 
             const { actionTime, totalEfficiency, efficiencyBreakdown } = actionStats;
 
-            // Calculate action speed breakdown with details
-            const _baseTime = actionDetails.baseTimeCost / 1e9;
-            const speedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, gameData.itemDetailMap);
-
-            // Get detailed equipment speed breakdown
-            const allSpeedBonuses = debugEquipmentSpeedBonuses(equipment, gameData.itemDetailMap);
-            const skillName = actionDetails.type.replace('/action_types/', '');
-            const skillSpecificSpeed = skillName + 'Speed';
-            const relevantSpeeds = allSpeedBonuses.filter((item) => {
-                return item.speedType === skillSpecificSpeed || item.speedType === 'skillingSpeed';
-            });
-
-            // TODO: Add tea speed bonuses when tea-parser supports it
-            const teaSpeed = 0;
-            const actionSpeedBreakdown = {
-                total: speedBonus + teaSpeed,
-                equipment: speedBonus,
-                tea: teaSpeed,
-                equipmentDetails: relevantSpeeds.map((item) => ({
-                    name: item.itemName,
-                    itemHrid: item.itemHrid,
-                    enhancementLevel: item.enhancementLevel,
-                    speedBonus: item.scaledBonus,
-                })),
-                teaDetails: [], // TODO: Add when tea speed is supported
-            };
+            const actionSpeedBreakdown = getAlchemySpeedBreakdown(
+                equipment,
+                actionDetails.type,
+                gameData.itemDetailMap
+            );
             const drinkConcentration = getDrinkConcentration(equipment, gameData.itemDetailMap);
 
             // Get input cost (market price of the item being transmuted)
@@ -1896,8 +1743,6 @@ class AlchemyProfitCalculator {
                     dropDetails.push({
                         itemHrid: drop.itemHrid,
                         dropRate: drop.dropRate,
-                        minCount: drop.minCount,
-                        maxCount: drop.maxCount,
                         averageCount,
                         price: outputPrice,
                         isOutlier: outputPriceInfo.isOutlier,
@@ -1912,7 +1757,6 @@ class AlchemyProfitCalculator {
             // Gross material cost (before self-return adjustment)
             const grossMaterialCost = inputPrice * bulkMultiplier;
 
-            // Calculate per-hour values
             // Convert efficiency from percentage to decimal
             const efficiencyDecimal = totalEfficiency / 100;
             const actionsPerHourWithEfficiency = calculateActionsPerHour(actionTime) * (1 + efficiencyDecimal);
@@ -1925,14 +1769,7 @@ class AlchemyProfitCalculator {
                 gameData.itemDetailMap
             );
 
-            // Calculate live tea cost (used for tea combinations)
-            const teaCostData = calculateTeaCostsPerHour({
-                drinkSlots: activeDrinks,
-                drinkConcentration,
-                itemDetailMap: gameData.itemDetailMap,
-                getItemPrice: (hrid) => getItemPrice(hrid, { context: 'profit', side: 'buy' }),
-                getItemPriceOutlierInfo: (hrid) => getItemPriceOutlierInfo(hrid, { context: 'profit', side: 'buy' }),
-            });
+            const teaCostData = getAlchemyTeaCosts(activeDrinks, drinkConcentration, gameData.itemDetailMap);
 
             // Force a specific catalyst if the caller asked for one; otherwise find the best
             // catalyst+tea combination (tooltip) or use live setup (action page).
@@ -1967,7 +1804,7 @@ class AlchemyProfitCalculator {
                 catalystCostPerHour,
                 teaCostPerHour,
                 netProfitPerAttempt,
-                profitPerHour: comboProfitPerHour,
+                profitPerHour,
             } = combo;
 
             // Compute final self-return and material cost using winning combo's success rate
@@ -1978,14 +1815,11 @@ class AlchemyProfitCalculator {
             const revenuePerAttempt = expectedOutputValue * successRate;
             const costPerAttempt = netMaterialCost + coinCost + catalystCostPerAttempt;
 
-            // Per-hour totals
             const materialCostPerHour = (netMaterialCost + coinCost) * actionsPerHourWithEfficiency;
             const revenuePerHour = revenuePerAttempt * actionsPerHourWithEfficiency + alchemyBonus.totalBonusRevenue;
 
-            const profitPerHour = comboProfitPerHour;
             const profitPerDay = calculateProfitPerDay(profitPerHour);
 
-            // Build detailed breakdowns
             const requirementCosts = [
                 {
                     itemHrid,
@@ -2000,18 +1834,7 @@ class AlchemyProfitCalculator {
                 },
             ];
 
-            // Add coin cost entry if applicable
-            if (coinCost > 0) {
-                requirementCosts.push({
-                    itemHrid: '/items/coin',
-                    count: coinCost,
-                    price: 1,
-                    isOutlier: false,
-                    costPerAction: coinCost,
-                    costPerHour: coinCost * actionsPerHourWithEfficiency,
-                    enhancementLevel: 0,
-                });
-            }
+            appendCoinCost(requirementCosts, coinCost, actionsPerHourWithEfficiency);
 
             const dropRevenues = dropDetails.map((drop) => ({
                 itemHrid: drop.itemHrid,
@@ -2057,7 +1880,6 @@ class AlchemyProfitCalculator {
                 catalystCost.isOutlier ||
                 consumableCosts.some((c) => c.isOutlier);
 
-            // Return comprehensive data matching what action panel needs
             return {
                 // Basic info
                 actionType: 'transmute',
@@ -2081,7 +1903,7 @@ class AlchemyProfitCalculator {
                 costPerAttempt,
                 incomePerAttempt: revenuePerAttempt,
                 netProfitPerAttempt,
-                profitPerAction: comboProfitPerHour / actionsPerHourWithEfficiency,
+                profitPerAction: profitPerHour / actionsPerHourWithEfficiency,
 
                 // Per-hour costs
                 materialCostPerHour,
@@ -2130,13 +1952,11 @@ class AlchemyProfitCalculator {
     calculateAllProfits(itemHrid, enhancementLevel = 0, actionContext = null) {
         const results = {};
 
-        // Try coinify
         const coinifyProfit = this.calculateCoinifyProfit(itemHrid, enhancementLevel, false, null, actionContext);
         if (coinifyProfit) {
             results.coinify = coinifyProfit;
         }
 
-        // Try decompose
         const decomposeProfit = this.calculateDecomposeProfit(itemHrid, enhancementLevel, false, null, actionContext);
         if (decomposeProfit) {
             results.decompose = decomposeProfit;

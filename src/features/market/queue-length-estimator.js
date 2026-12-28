@@ -61,11 +61,9 @@ class QueueLengthEstimator {
                     container.classList.remove('mwi-queue-length-set');
                 });
 
-                // Manually re-process any existing containers
-                const existingContainers = document.querySelectorAll('[class*="MarketplacePanel_orderBooksContainer"]');
-                existingContainers.forEach((container) => {
-                    this.processOrderBook(container);
-                });
+                if (document.querySelector('[class*="MarketplacePanel_orderBooksContainer"]')) {
+                    this.processOrderBook();
+                }
             }
         };
 
@@ -75,12 +73,7 @@ class QueueLengthEstimator {
             dataManager.off('market_item_order_books_updated', orderBookHandler);
         };
 
-        this.cleanupRegistry.registerCleanup(() => {
-            if (this.unregisterWebSocket) {
-                this.unregisterWebSocket();
-                this.unregisterWebSocket = null;
-            }
-        });
+        this.cleanupRegistry.registerCleanup(this.unregisterWebSocket);
     }
 
     /**
@@ -95,12 +88,7 @@ class QueueLengthEstimator {
             }
         );
 
-        this.cleanupRegistry.registerCleanup(() => {
-            if (this.unregisterObserver) {
-                this.unregisterObserver();
-                this.unregisterObserver = null;
-            }
-        });
+        this.cleanupRegistry.registerCleanup(this.unregisterObserver);
     }
 
     /**
@@ -108,18 +96,16 @@ class QueueLengthEstimator {
      * @param {HTMLElement} _container - Order book container (unused - we query directly)
      */
     processOrderBook(_container) {
-        // Find the button container where we'll inject the queue lengths
         const buttonContainer = document.querySelector('.MarketplacePanel_newListingButtonsContainer__1MhKJ');
         if (!buttonContainer) {
             return;
         }
 
-        // Check if already processed
         if (buttonContainer.classList.contains('mwi-queue-length-set')) {
             return;
         }
 
-        // Get current item and order book data from estimated-listing-age module
+        // Use this session’s order book cache, independent of estimated listing ages.
         const currentItemHrid = this.getCurrentItemHrid();
         if (!currentItemHrid) {
             return;
@@ -133,7 +119,6 @@ class QueueLengthEstimator {
         const cacheEntry = orderBooksCache[currentItemHrid];
         const orderBookData = cacheEntry.data || cacheEntry;
 
-        // Get current enhancement level
         const enhancementLevel = this.getCurrentEnhancementLevel();
         const orderBookAtLevel = orderBookData.orderBooks?.[enhancementLevel];
 
@@ -141,10 +126,8 @@ class QueueLengthEstimator {
             return;
         }
 
-        // Mark as processed
         buttonContainer.classList.add('mwi-queue-length-set');
 
-        // Calculate and display queue lengths
         this.displayQueueLength(buttonContainer, orderBookAtLevel.asks, true);
         this.displayQueueLength(buttonContainer, orderBookAtLevel.bids, false);
     }
@@ -203,16 +186,13 @@ class QueueLengthEstimator {
         displayElement.style.fontSize = '1.2rem';
         displayElement.style.textAlign = 'center';
 
-        // Format the count
         const formattedCount = formatKMB(queueLength, 1);
         displayElement.textContent = formattedCount;
 
-        // Apply color based on whether it's estimated
         const colorSetting = isEstimated ? 'color_queueLength_estimated' : 'color_queueLength_known';
         const color = config.getSettingValue(colorSetting, isEstimated ? '#60a5fa' : '#ffffff');
         displayElement.style.color = color;
 
-        // Add tooltip
         if (isEstimated) {
             displayElement.title = t('queueLengthEstimator.estimatedTooltip', { count: listings.length });
         } else {
@@ -221,7 +201,6 @@ class QueueLengthEstimator {
                 : t('queueLengthEstimator.bestBuyPriceTooltip');
         }
 
-        // Insert into button container
         // Ask goes before the first button (sell button), bid goes before the last button (buy button)
         if (isAsk) {
             // Insert before the second child (between first button and sell button)
@@ -282,6 +261,8 @@ class QueueLengthEstimator {
     disable() {
         this.clearDisplays();
         this.cleanupRegistry.cleanupAll();
+        this.unregisterWebSocket = null;
+        this.unregisterObserver = null;
         this.isInitialized = false;
     }
 

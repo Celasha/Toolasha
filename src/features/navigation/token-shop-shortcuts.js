@@ -75,7 +75,7 @@ export function getShopDestination(itemHrid) {
 
 class TokenShopShortcuts {
     constructor() {
-        this.unregisterHandlers = [];
+        this.unregister = null;
         this.isInitialized = false;
         this.timerRegistry = createTimerRegistry();
     }
@@ -84,10 +84,9 @@ class TokenShopShortcuts {
         if (this.isInitialized) return;
         this.isInitialized = true;
 
-        const unregister = domObserver.onClass('TokenShopShortcuts', 'Item_actionMenu', (actionMenu) => {
+        this.unregister = domObserver.onClass('TokenShopShortcuts', 'Item_actionMenu', (actionMenu) => {
             this.injectButton(actionMenu);
         });
-        this.unregisterHandlers.push(unregister);
     }
 
     /**
@@ -119,11 +118,7 @@ class TokenShopShortcuts {
         });
 
         // Sit above the native buttons, like the game's own Cowbell shop button
-        if (existingButton) {
-            actionMenu.insertBefore(button, existingButton);
-        } else {
-            actionMenu.appendChild(button);
-        }
+        actionMenu.insertBefore(button, existingButton);
     }
 
     /**
@@ -156,8 +151,8 @@ class TokenShopShortcuts {
 
     cleanup() {
         this.timerRegistry.clearAll();
-        this.unregisterHandlers.forEach((unregister) => unregister());
-        this.unregisterHandlers = [];
+        this.unregister?.();
+        this.unregister = null;
         document.querySelectorAll(`.${BUTTON_CLASS}`).forEach((el) => el.remove());
         this.isInitialized = false;
     }

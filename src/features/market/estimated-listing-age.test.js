@@ -74,44 +74,44 @@ describe('EstimatedListingAge.parsePrice', () => {
     test('invalid text returns null, not 0', () => {
         expect(estimatedListingAge.parsePrice('bad')).toBeNull();
     });
-
-    test('invalid text does not match a zero-price listing', () => {
-        const price = estimatedListingAge.parsePrice('bad');
-        // The match check is Math.abs(listing.price - price) < 0.01
-        // With price=null: Math.abs(somePrice - null) = Math.abs(somePrice - 0)
-        // which could falsely match a zero-price listing.
-        // With the correct null return, callers that guard with `if (price === null) continue`
-        // skip matching entirely — test that the guard works.
-        expect(price).toBeNull();
-    });
-
-    test('billion-scale price matches stored listing correctly', () => {
-        const storedPrice = 1500000000;
-        const parsed = estimatedListingAge.parsePrice('1.5B');
-        expect(Math.abs(storedPrice - parsed) < 0.01).toBe(true);
-    });
 });
 
-describe('EstimatedListingAge — call-site null guards', () => {
-    test('invalid price text does not match a zero-price listing in addAgeColumn path', () => {
-        // null coerces to 0 in Math.abs(listing.price - null), so without a guard
-        // a zero-price stored listing would be falsely matched by any invalid row text.
-        // The guard `if (price === null) continue` must prevent this.
-        const price = estimatedListingAge.parsePrice('bad');
-        expect(price).toBeNull();
-        // Simulate the predicate that was previously unguarded:
-        const zeroPriceListing = { price: 0 };
-        const wouldFalselyMatch = price !== null && Math.abs(zeroPriceListing.price - price) < 0.01;
-        expect(wouldFalselyMatch).toBe(false);
+describe('EstimatedListingAge overflow matching', () => {
+    afterEach(() => {
+        document.body.replaceChildren();
+        estimatedListingAge.knownListings = [];
+        estimatedListingAge.currentItemHrid = null;
+        delete estimatedListingAge.orderBooksCache['/items/probe'];
+        dataManager.getMarketListings.mockReturnValue([]);
     });
 
-    test('invalid price text does not resolve an item via zero-price match in getCurrentItemHrid path', () => {
-        const price = estimatedListingAge.parsePrice('---');
-        expect(price).toBeNull();
-        // Without the guard, null coerces to 0 and matches listing.price === 0.
-        const zeroPriceListing = { price: 0, orderQuantity: 1, filledQuantity: 0 };
-        const wouldFalselyMatch = price !== null && Math.abs(zeroPriceListing.price - price) < 0.01;
-        expect(wouldFalselyMatch).toBe(false);
+    test.each([
+        ['bad', 0, false],
+        ['1.5B', 1500000000, true],
+    ])('uses %s for item resolution and matching after the ellipsis', (text, price, matches) => {
+        const itemHrid = '/items/probe';
+        const listing = {
+            id: 33,
+            itemHrid,
+            isSell: true,
+            price,
+            orderQuantity: 1,
+            filledQuantity: 0,
+            timestamp: Date.now(),
+        };
+        dataManager.getMarketListings.mockReturnValue([listing]);
+        estimatedListingAge.knownListings = [listing];
+        estimatedListingAge.currentItemHrid = null;
+        document.body.innerHTML = `<div class="MarketplacePanel_orderBooksContainer"><div class="orderBookTableContainer">
+                <table><thead><tr><th>Price</th></tr></thead><tbody><tr><td>...</td></tr>
+                    <tr><td>1</td><td class="price">${text}</td><td><button>Cancel</button></td></tr>
+                </tbody></table></div></div>`;
+        expect(estimatedListingAge.getCurrentItemHrid()).toBe(matches ? itemHrid : null);
+        estimatedListingAge.currentItemHrid = itemHrid;
+        estimatedListingAge.orderBooksCache[itemHrid] = { data: { orderBooks: [{ asks: [] }] } };
+        estimatedListingAge.addAgeColumn(document.querySelector('table'));
+        const age = document.querySelector('tbody tr:last-child .mwi-estimated-age-cell');
+        expect(age?.textContent).toBe(matches ? 'FORMATTED_DATE' : undefined);
     });
 });
 

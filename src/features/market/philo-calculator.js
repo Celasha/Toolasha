@@ -169,7 +169,6 @@ class PhiloCalculator {
             const teaItem = gameData.itemDetailMap['/items/catalytic_tea'];
             if (!teaItem?.consumableDetail?.buffs) return 0;
 
-            // Find alchemy success buff
             for (const buff of teaItem.consumableDetail.buffs) {
                 if (buff.typeHrid === CATALYTIC_TEA_BUFF_TYPE) {
                     return buff.ratioBoost || 0;
@@ -298,7 +297,6 @@ class PhiloCalculator {
         const alchemy = itemDetails.alchemyDetail;
         const baseTransmuteRate = alchemy.transmuteSuccessRate;
 
-        // Calculate additive bonuses
         let totalBonus = 0;
 
         // Catalytic tea bonus
@@ -315,7 +313,6 @@ class PhiloCalculator {
         const successRate = Math.min(1.0, baseTransmuteRate * (1 + totalBonus));
         const bulkMultiplier = alchemy.bulkMultiplier || 1;
 
-        // Find philo drop rate
         const philoDrop = alchemy.transmuteDropTable.find((d) => d.itemHrid === PHILO_HRID);
         if (!philoDrop) return null;
 
@@ -341,7 +338,6 @@ class PhiloCalculator {
         const sellPrice = itemDetails.sellPrice || 0;
         const coinCost = Math.max(50, Math.floor(sellPrice / 5)) * bulkMultiplier;
 
-        // Total cost per transmute action
         const totalCostPerAction = itemCost * bulkMultiplier + catalystCostPerAction + coinCost;
 
         // Calculate EV of all drops (including philo)
@@ -382,20 +378,15 @@ class PhiloCalculator {
         // Items needed per philo (net items consumed × actions needed)
         const itemsPerPhilo = actionsPerPhilo * itemsPerAction;
 
-        // Profit per philo obtained
         const profitPerPhilo = profitPerAction * actionsPerPhilo;
 
-        // Profit margin
         const profitMargin = profitPerAction / totalCostPerAction;
 
-        // Time per philo
         const timePerPhiloSeconds = actionsPerPhilo * TRANSMUTE_ACTION_TIME_SECONDS;
 
-        // Profit per hour
         const actionsPerHour = 3600 / TRANSMUTE_ACTION_TIME_SECONDS;
         const profitPerHour = profitPerAction * actionsPerHour;
 
-        // Revenue and cost per hour
         const revenuePerHour = evPerAction * actionsPerHour;
         const costPerHour = totalCostPerAction * actionsPerHour;
 
@@ -489,7 +480,6 @@ class PhiloCalculator {
             this.modal.remove();
         }
 
-        // Load saved settings first
         await this.loadSettings();
 
         this.loadDefaultPrices();
@@ -592,12 +582,10 @@ class PhiloCalculator {
             document.removeEventListener('keydown', escHandler);
         };
 
-        // Close on backdrop click
         this.modal.addEventListener('click', (e) => {
             if (e.target === this.modal) closeModal();
         });
 
-        // Close on Escape key
         const escHandler = (e) => {
             if (e.key === 'Escape') closeModal();
         };
@@ -835,7 +823,6 @@ class PhiloCalculator {
             try {
                 await marketAPI.fetch(true);
                 this.loadDefaultPrices();
-                // Update the price inputs to reflect new data
                 const inputs = container.querySelectorAll('input[type="text"]');
                 if (inputs[0]) inputs[0].value = this.philoPrice.toLocaleString();
                 if (inputs[1]) inputs[1].value = this.catalystPrice.toLocaleString();
@@ -979,13 +966,11 @@ class PhiloCalculator {
         // Body
         const tbody = document.createElement('tbody');
 
-        // Apply item name filter
         const filterLower = this.filterText.toLowerCase();
         let filteredRows = filterLower
             ? this.rows.filter((row) => row.name.toLowerCase().includes(filterLower))
             : this.rows;
 
-        // Apply negative profit filter
         if (this.hideNegativeProfitItems) {
             // Unpriced rows stay visible so they can be priced
             filteredRows = filteredRows.filter((row) => row.needsPrice || row.profitPerPhilo >= 0);
@@ -1020,7 +1005,6 @@ class PhiloCalculator {
                     continue;
                 }
 
-                // Format based on column type
                 switch (col.key) {
                     case 'name':
                         td.textContent = value;
@@ -1043,14 +1027,6 @@ class PhiloCalculator {
                         td.textContent = formatLargeNumber(Math.round(value)) + (row.isOutlier ? ' ⚠' : '');
                         if (row.isOutlier) td.title = t('marketData.outlierPriceWarningTooltip');
                         td.style.color = value >= 0 ? config.COLOR_PROFIT : config.COLOR_LOSS;
-                        break;
-                    case 'revenuePerHour':
-                    case 'costPerHour':
-                        td.textContent = formatLargeNumber(Math.round(value));
-                        break;
-                    case 'actionsPerPhilo':
-                    case 'itemsPerPhilo':
-                        td.textContent = formatLargeNumber(Math.round(value));
                         break;
                     case 'itemsPerAction':
                         td.textContent = formatFixed(value, 2);

@@ -108,10 +108,8 @@ class ItemCountDisplay {
      * @param {HTMLElement} marketContainer - The market items container
      */
     updateItemCounts(marketContainer) {
-        // Build item count map from inventory
         const itemCountMap = this.buildItemCountMap();
 
-        // Find all clickable item tiles
         const itemTiles = marketContainer.querySelectorAll('[class*="Item_clickable"]');
 
         const dimOpacity = String(config.getSettingValue('market_visibleItemCountOpacity', 0.25));
@@ -139,7 +137,6 @@ class ItemCountDisplay {
             itemCountMap[item.itemHrid] = (itemCountMap[item.itemHrid] || 0) + (item.count || 0);
         }
 
-        // Optionally include equipped items
         if (includeEquipped) {
             const equipment = dataManager.getEquipment();
             if (equipment) {
@@ -161,7 +158,6 @@ class ItemCountDisplay {
      * @param {string} dimOpacity - Opacity when an item is not owned
      */
     updateSingleItem(itemTile, itemCountMap, dimOpacity) {
-        // Extract item HRID from SVG use element
         const useElement = itemTile.querySelector('use');
         if (!useElement || !useElement.href || !useElement.href.baseVal) {
             return;
@@ -176,7 +172,6 @@ class ItemCountDisplay {
         const itemHrid = `/items/${itemId}`;
         const itemCount = itemCountMap[itemHrid] || 0;
 
-        // Find or create count display element
         let countDiv = itemTile.querySelector('.mwi-item-count');
         if (!countDiv) {
             countDiv = document.createElement('div');
@@ -216,7 +211,6 @@ class ItemCountDisplay {
             this.itemsUpdatedHandler = null;
         }
 
-        // Remove all injected count displays and reset opacity
         document.querySelectorAll('.mwi-item-count').forEach((el) => el.remove());
         document.querySelectorAll('[class*="Item_clickable"]').forEach((tile) => {
             tile.style.opacity = '1.0';

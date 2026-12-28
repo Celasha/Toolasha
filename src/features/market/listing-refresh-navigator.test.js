@@ -47,12 +47,11 @@ afterEach(() => {
 
 describe('listingRefreshNavigator._watch() self-mutation safety', () => {
     test('repeated ensureButton passes (via _watch) perform no additional childList mutation once the button exists', () => {
-        const records = [];
-        const observer = new MutationObserver((muts) => records.push(...muts));
+        const observer = new MutationObserver(() => {});
         observer.observe(document.body, { childList: true, subtree: true });
 
         listingRefreshNavigator._watch();
-        observer.takeRecords();
+        expect(observer.takeRecords()).toHaveLength(1);
 
         listingRefreshNavigator._watch();
         expect(observer.takeRecords().length).toBe(0);
@@ -67,8 +66,8 @@ describe('listingRefreshNavigator._watch() self-mutation safety', () => {
 describe('listingRefreshNavigator session lifecycle', () => {
     test('Refresh starts a session and navigates to the first listing', () => {
         listingRefreshNavigator._watch();
-        listingRefreshNavigator._startSession();
-
+        listingRefreshNavigator.refreshBtn.click();
+        expect(navigateToMarketplace).toHaveBeenCalledTimes(1);
         expect(navigateToMarketplace).toHaveBeenCalledWith('/items/a', 0);
         const progress = listingRefreshNavigator.getSessionProgress();
         expect(progress).toEqual({

@@ -23,7 +23,6 @@ class MarketSort {
         // Original order storage (item HRIDs in original order)
         this.originalOrder = [];
 
-        // Sort state
         this.sortDirection = 'desc'; // 'desc' = highest profit first
         this.isSorting = false;
         this.hasSorted = false;
@@ -44,7 +43,6 @@ class MarketSort {
 
         this.isInitialized = true;
 
-        // Register DOM observers for marketplace panel
         this.registerDOMObservers();
 
         this.isActive = true;
@@ -54,7 +52,6 @@ class MarketSort {
      * Register DOM observers for marketplace panel
      */
     registerDOMObservers() {
-        // Watch for marketplace panel appearing
         const unregister = domObserver.onClass(
             'market-sort-container',
             'MarketplacePanel_itemFilterContainer',
@@ -65,37 +62,9 @@ class MarketSort {
 
         this.unregisterHandlers.push(unregister);
 
-        // Clear cache when navigating away from marketplace
-        const unregisterNav = domObserver.onClass(
-            'market-sort-nav',
-            'MarketplacePanel_panel',
-            () => {
-                // Panel appeared, don't clear cache
-            },
-            () => {
-                // Panel disappeared, clear cache and original order
-                this.profitCache.clear();
-                this.originalOrder = [];
-                this.hasSorted = false;
-                this.sortDirection = 'desc';
-                if (this.sortButton) {
-                    this.sortButton.textContent = t('marketSort.sortByProfitButton');
-                }
-            }
-        );
-
-        this.unregisterHandlers.push(unregisterNav);
-
         // Watch for tab changes within marketplace (items container gets replaced)
         const unregisterItems = domObserver.onClass('market-sort-items', 'MarketplacePanel_marketItems', () => {
-            // Items container appeared/changed - reset sort state
-            this.profitCache.clear();
-            this.originalOrder = [];
-            this.hasSorted = false;
-            this.sortDirection = 'desc';
-            if (this.sortButton) {
-                this.sortButton.textContent = t('marketSort.sortByProfitButton');
-            }
+            this._resetSortState();
             // Remove profit indicators from any stale elements
             document.querySelectorAll('.toolasha-profit-indicator').forEach((el) => el.remove());
         });
@@ -114,17 +83,14 @@ class MarketSort {
      * @param {HTMLElement} filterContainer - Filter container element
      */
     injectSortUI(filterContainer) {
-        // Check if already injected
         if (document.querySelector('#toolasha-market-sort')) {
             return;
         }
 
-        // Create sort container
         const sortDiv = document.createElement('div');
         sortDiv.id = 'toolasha-market-sort';
         sortDiv.style.cssText = 'display: flex; gap: 8px; margin-top: 8px; align-items: center;';
 
-        // Create sort button
         const sortButton = document.createElement('button');
         sortButton.id = 'toolasha-sort-profit-btn';
         sortButton.textContent = t('marketSort.sortByProfitButton');
@@ -156,7 +122,6 @@ class MarketSort {
         this.sortButton = sortButton;
         sortDiv.appendChild(sortButton);
 
-        // Create reset button
         const resetButton = document.createElement('button');
         resetButton.textContent = t('marketSort.resetOrderButton');
         resetButton.style.cssText = `
@@ -182,7 +147,6 @@ class MarketSort {
 
         sortDiv.appendChild(resetButton);
 
-        // Insert after the filter container
         filterContainer.parentElement.insertBefore(sortDiv, filterContainer.nextSibling);
     }
 
@@ -230,7 +194,6 @@ class MarketSort {
             return;
         }
 
-        // Get all visible item divs
         const itemDivs = Array.from(marketItemsContainer.querySelectorAll('div[class*="Item_itemContainer"]'));
         const visibleItems = itemDivs.filter((div) => div.style.display !== 'none');
 
@@ -249,55 +212,36 @@ class MarketSort {
         const itemsWithProfit = [];
 
         for (const itemDiv of visibleItems) {
-            const useElement = itemDiv.querySelector('use');
-            if (!useElement) {
-                itemsWithProfit.push({ element: itemDiv, profit: null, itemHrid: null });
+            const slug = itemDiv.querySelector('use')?.getAttribute('href')?.split('#')[1];
+            if (!slug) {
+                itemsWithProfit.push({ element: itemDiv, profit: null });
                 continue;
             }
+            const itemHrid = `/items/${slug}`;
 
-            const href = useElement.getAttribute('href');
-            if (!href) {
-                itemsWithProfit.push({ element: itemDiv, profit: null, itemHrid: null });
-                continue;
-            }
-
-            const hrefName = href.split('#')[1];
-            if (!hrefName) {
-                itemsWithProfit.push({ element: itemDiv, profit: null, itemHrid: null });
-                continue;
-            }
-
-            const itemHrid = `/items/${hrefName}`;
-
-            // Check cache first
             if (this.profitCache.has(itemHrid)) {
                 const cachedProfit = this.profitCache.get(itemHrid);
-                itemsWithProfit.push({ element: itemDiv, profit: cachedProfit, itemHrid });
+                itemsWithProfit.push({ element: itemDiv, profit: cachedProfit });
                 continue;
             }
 
-            // Calculate profit
             const profit = await this.calculateItemProfit(itemHrid, gameData);
             this.profitCache.set(itemHrid, profit);
-            itemsWithProfit.push({ element: itemDiv, profit, itemHrid });
+            itemsWithProfit.push({ element: itemDiv, profit });
         }
 
-        // Sort items
         itemsWithProfit.sort((a, b) => {
             // Items without profit go to the end
             if (a.profit === null && b.profit === null) return 0;
             if (a.profit === null) return 1;
             if (b.profit === null) return -1;
 
-            // Sort by profit
             return this.sortDirection === 'desc' ? b.profit - a.profit : a.profit - b.profit;
         });
 
-        // Reorder DOM elements
         for (const item of itemsWithProfit) {
             marketItemsContainer.appendChild(item.element);
 
-            // Add profit indicator
             this.addProfitIndicator(item.element, item.profit);
         }
     }
@@ -341,7 +285,6 @@ class MarketSort {
                 continue;
             }
 
-            // Check drop table for this item
             if (action.dropTable) {
                 for (const drop of action.dropTable) {
                     if (drop.itemHrid === itemHrid) {
@@ -360,13 +303,11 @@ class MarketSort {
      * @param {number|null} profit - Profit per hour or null
      */
     addProfitIndicator(itemDiv, profit) {
-        // Remove existing indicator
         const existing = itemDiv.querySelector('.toolasha-profit-indicator');
         if (existing) {
             existing.remove();
         }
 
-        // Create indicator
         const indicator = document.createElement('div');
         indicator.className = 'toolasha-profit-indicator';
 
@@ -418,14 +359,12 @@ class MarketSort {
             return;
         }
 
-        // Remove all profit indicators
         document.querySelectorAll('.toolasha-profit-indicator').forEach((el) => el.remove());
 
         // Restore original order if we have it
         if (this.originalOrder.length > 0) {
             const itemDivs = Array.from(marketItemsContainer.querySelectorAll('div[class*="Item_itemContainer"]'));
 
-            // Create a map of itemHrid -> element
             const elementMap = new Map();
             for (const div of itemDivs) {
                 const useElement = div.querySelector('use');
@@ -435,7 +374,6 @@ class MarketSort {
                 elementMap.set(itemHrid, div);
             }
 
-            // Reorder based on original order
             for (const itemHrid of this.originalOrder) {
                 const element = elementMap.get(itemHrid);
                 if (element) {
@@ -444,12 +382,14 @@ class MarketSort {
             }
         }
 
-        // Clear cache and reset state
+        this._resetSortState();
+    }
+
+    _resetSortState() {
         this.profitCache.clear();
         this.originalOrder = [];
         this.hasSorted = false;
 
-        // Reset sort direction
         this.sortDirection = 'desc';
         if (this.sortButton) {
             this.sortButton.textContent = t('marketSort.sortByProfitButton');
@@ -463,16 +403,13 @@ class MarketSort {
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
 
-        // Remove sort UI
         const sortDiv = document.querySelector('#toolasha-market-sort');
         if (sortDiv) {
             sortDiv.remove();
         }
 
-        // Remove profit indicators
         document.querySelectorAll('.toolasha-profit-indicator').forEach((el) => el.remove());
 
-        // Clear cache
         this.profitCache.clear();
         this.originalOrder = [];
         this.hasSorted = false;

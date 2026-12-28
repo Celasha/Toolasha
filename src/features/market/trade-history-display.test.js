@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const configMock = {
     getSetting: vi.fn(() => true),
@@ -24,9 +24,7 @@ describe('TradeHistoryDisplay lifecycle', () => {
     beforeEach(async () => {
         vi.clearAllMocks();
         vi.resetModules();
-        globalThis.document = {
-            querySelectorAll: vi.fn(() => []),
-        };
+        vi.stubGlobal('document', { querySelectorAll: vi.fn(() => []) });
 
         const mod = await import('./trade-history-display.js');
         display = mod.default;
@@ -34,7 +32,15 @@ describe('TradeHistoryDisplay lifecycle', () => {
         vi.clearAllMocks();
     });
 
-    test('removes and recreates exactly one comparison-mode listener across reinitialization', () => {
+    afterEach(() => {
+        display.disable();
+        vi.unstubAllGlobals();
+    });
+
+    test('keeps exactly one working comparison-mode listener across reinitialization', () => {
+        const active = new Set();
+        configMock.onSettingChange.mockImplementation((_key, callback) => active.add(callback));
+        configMock.offSettingChange.mockImplementation((_key, callback) => active.delete(callback));
         display.initialize();
         const firstHandler = display.comparisonModeHandler;
 
@@ -43,9 +49,15 @@ describe('TradeHistoryDisplay lifecycle', () => {
 
         display.disable();
         expect(configMock.offSettingChange).toHaveBeenCalledWith('market_tradeHistoryComparisonMode', firstHandler);
-
+        expect(active.size).toBe(0);
         display.initialize();
-        expect(configMock.onSettingChange).toHaveBeenCalledTimes(2);
-        expect(display.comparisonModeHandler).not.toBe(firstHandler);
+        display.initialize();
+        expect(active.size).toBe(1);
+        display.currentItemHrid = '/items/log';
+        display.currentEnhancementLevel = 2;
+        for (const callback of active) callback();
+        expect(tradeHistoryMock.getHistory).toHaveBeenCalledExactlyOnceWith('/items/log', 2);
+        display.disable();
+        expect(active.size).toBe(0);
     });
 });
