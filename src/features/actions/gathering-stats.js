@@ -315,6 +315,7 @@ class GatheringStats extends ActionStatDisplay {
      * Debounce indicator rendering to batch panel updates
      */
     scheduleIndicatorUpdate() {
+        clearTimeout(this.indicatorUpdateDebounceTimer);
         this.indicatorUpdateDebounceTimer = setTimeout(() => {
             this.addBestActionIndicators();
         }, this.DEBOUNCE_DELAY);

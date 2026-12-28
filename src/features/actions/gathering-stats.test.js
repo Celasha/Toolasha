@@ -94,6 +94,19 @@ describe('GatheringStats saved-loadout hot-path refresh wiring', () => {
         expect(updateAllStats).toHaveBeenCalledTimes(1);
     });
 
+    test('ranks gathering tiles once, 300 ms after the last tile update', () => {
+        const rank = vi.spyOn(gatheringStats, 'addBestActionIndicators');
+
+        gatheringStats.scheduleIndicatorUpdate();
+        vi.advanceTimersByTime(200);
+        gatheringStats.scheduleIndicatorUpdate();
+        vi.advanceTimersByTime(299);
+        expect(rank).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(1);
+        expect(rank).toHaveBeenCalledTimes(1);
+    });
+
     test('disable unsubscribes from LoadoutState updates and the setting symmetrically', async () => {
         await gatheringStats.initialize();
         const handler = [...mocks.loadoutUpdateHandlers][0];
