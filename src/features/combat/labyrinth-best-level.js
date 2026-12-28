@@ -11,7 +11,7 @@ import labyrinthTracker from './labyrinth-tracker.js';
 import { translateGameName } from '../../utils/game-i18n.js';
 
 // Labyrinth tab bar renders exactly four tabs/panels in this fixed order:
-// Labyrinth (Xp), Room (Zp), Automation (eg), Labyrinth Shop (tg).
+// Labyrinth, Room, Automation, Labyrinth Shop.
 const LABYRINTH_TAB_COUNT = 4;
 const AUTOMATION_TAB_INDEX = 2;
 
@@ -36,7 +36,6 @@ class LabyrinthBestLevel {
             return;
         }
 
-        // Watch for the Labyrinth tab bar to appear, then attach click listener to Automation tab
         const unregister = domObserver.onClass(
             'LabyrinthBestLevel',
             'LabyrinthPanel_tabsComponentContainer',
@@ -44,7 +43,6 @@ class LabyrinthBestLevel {
         );
         this.unregisterHandlers.push(unregister);
 
-        // Watch for skip threshold cells to appear and inject badges
         const unregisterSkip = domObserver.onClass(
             'LabyrinthBestLevel_skipThreshold',
             'LabyrinthPanel_skipThreshold',
@@ -123,14 +121,14 @@ class LabyrinthBestLevel {
             const panels = panelsContainer ? Array.from(panelsContainer.children) : [];
 
             const panelIndex = panels.findIndex((panel) =>
-                panel.querySelector?.('[class*="LabyrinthPanel_automationTab"]')
+                panel.querySelector('[class*="LabyrinthPanel_automationTab"]')
             );
             if (panelIndex !== -1 && buttons[panelIndex]) {
                 return buttons[panelIndex];
             }
 
             // The Labyrinth tab bar always has exactly four tabs in a fixed order
-            if (buttons.length === LABYRINTH_TAB_COUNT && buttons[AUTOMATION_TAB_INDEX]) {
+            if (buttons.length === LABYRINTH_TAB_COUNT) {
                 return buttons[AUTOMATION_TAB_INDEX];
             }
         }
@@ -171,9 +169,8 @@ class LabyrinthBestLevel {
 
         automationBtn.addEventListener('click', this.automationClickHandler);
 
-        // If the Automation tab is already active, inject badges immediately
         if (automationBtn.getAttribute('aria-selected') === 'true') {
-            setTimeout(() => this.refreshAll(), 100);
+            this.automationClickHandler();
         }
     }
 

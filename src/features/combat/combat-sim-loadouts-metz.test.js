@@ -313,10 +313,16 @@ describe('buildMetzLoadouts', () => {
     test('no input gives an empty list and the input is never mutated', () => {
         expect(buildMetzLoadouts(undefined)).toEqual([]);
         expect(buildMetzLoadouts([], {})).toEqual([]);
-        const snapshot = EXAMPLES[0].snapshots[0];
-        const before = JSON.stringify(snapshot);
-        buildMetzLoadouts([snapshot], EXAMPLES[0].abilityLevels);
-        expect(JSON.stringify(snapshot)).toBe(before);
+        const snapshot = structuredClone(EXAMPLES[0].snapshots[0]);
+        const snapshots = [
+            { ...snapshot, ordinal: 2, snapshotId: 'z' },
+            { ...snapshot, ordinal: 1, snapshotId: 'a' },
+            { ...snapshot, ordinal: 1, snapshotId: 'b' },
+        ];
+        const before = structuredClone(snapshots);
+        const result = buildMetzLoadouts(snapshots, EXAMPLES[0].abilityLevels);
+        expect(result.map((loadout) => loadout.id)).toEqual(['a', 'b', 'z']);
+        expect(snapshots).toEqual(before);
     });
 });
 
@@ -365,11 +371,19 @@ describe('live and stored loadouts', () => {
         startMetzLoadoutPublisher();
         vi.advanceTimersByTime(2100);
         expect(globalThis.GM_setValue).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(globalThis.GM_setValue.mock.calls[0][1]).characterId).toBe('char-1');
+        const [key, data] = globalThis.GM_setValue.mock.calls[0];
+        expect(key).toBe('toolasha_metz_loadouts');
+        expect(JSON.parse(data)).toMatchObject({ characterId: 'char-1', loadouts: [{ id: '12', name: usable.name }] });
 
         [...mocks.listeners][0]();
         vi.advanceTimersByTime(2100);
         expect(globalThis.GM_setValue).toHaveBeenCalledTimes(1);
+
+        mocks.snapshots = [{ ...usable, name: 'Changed' }];
+        [...mocks.listeners][0]();
+        vi.advanceTimersByTime(2100);
+        expect(globalThis.GM_setValue).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(globalThis.GM_setValue.mock.calls[1][1]).loadouts[0].name).toBe('Changed');
 
         stopMetzLoadoutPublisher();
         expect(mocks.listeners.size).toBe(0);

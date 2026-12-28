@@ -12,10 +12,9 @@ import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { bringPanelToFront } from '../../utils/panel-z-index.js';
 
 class DungeonTrackerUIInteractions {
-    constructor(state, chartRef, historyRef) {
+    constructor(state, chartRef) {
         this.state = state;
         this.chart = chartRef;
-        this.history = historyRef;
         this.isDragging = false;
         this.dragOffset = { x: 0, y: 0 };
         this.isResizing = false;
@@ -23,7 +22,6 @@ class DungeonTrackerUIInteractions {
         this.resizeStartWidth = 0;
         this.resizeWidthMultiplier = 1;
         this.timerRegistry = createTimerRegistry();
-        // Store drag handlers for cleanup
         this.dragMoveHandler = null;
         this.dragUpHandler = null;
         this.resizeMoveHandler = null;
@@ -74,7 +72,6 @@ class DungeonTrackerUIInteractions {
             header.style.cursor = 'grabbing';
         });
 
-        // Remove old handlers if they exist
         if (this.dragMoveHandler) {
             document.removeEventListener('mousemove', this.dragMoveHandler);
         }
@@ -82,7 +79,6 @@ class DungeonTrackerUIInteractions {
             document.removeEventListener('mouseup', this.dragUpHandler);
         }
 
-        // Create and store new handlers
         this.dragMoveHandler = (e) => {
             if (!this.isDragging) return;
 
@@ -104,7 +100,6 @@ class DungeonTrackerUIInteractions {
             // Save position (disables default centering)
             this.state.position = { x, y };
 
-            // Apply position
             this.container.style.left = `${x}px`;
             this.container.style.top = `${y}px`;
             this.container.style.transform = 'none'; // Disable centering transform
@@ -152,7 +147,6 @@ class DungeonTrackerUIInteractions {
             this.resizeWidthMultiplier = this.state.position ? 1 : 2;
         });
 
-        // Remove old handlers if they exist
         if (this.resizeMoveHandler) {
             document.removeEventListener('mousemove', this.resizeMoveHandler);
         }
@@ -217,8 +211,7 @@ class DungeonTrackerUIInteractions {
 
         runHistoryHeader.addEventListener('click', (e) => {
             // Don't toggle if clicking the clear or backfill buttons
-            if (e.target.id === 'mwi-dt-clear-all' || e.target.closest('#mwi-dt-clear-all')) return;
-            if (e.target.id === 'mwi-dt-backfill-btn' || e.target.closest('#mwi-dt-backfill-btn')) return;
+            if (e.target.closest('#mwi-dt-clear-all, #mwi-dt-backfill-btn')) return;
             this.toggleRunHistory();
         });
     }
@@ -227,7 +220,6 @@ class DungeonTrackerUIInteractions {
      * Setup grouping and filtering controls
      */
     setupGroupingControls() {
-        // Group by dropdown
         const groupBySelect = this.container.querySelector('#mwi-dt-group-by');
         if (groupBySelect) {
             groupBySelect.value = this.state.groupBy;
@@ -240,21 +232,12 @@ class DungeonTrackerUIInteractions {
             });
         }
 
-        // Filter dungeon dropdown
-        const filterDungeonSelect = this.container.querySelector('#mwi-dt-filter-dungeon');
-        if (filterDungeonSelect) {
-            filterDungeonSelect.addEventListener('change', (e) => {
-                this.state.filterDungeon = e.target.value;
-                this.state.save();
-                this.callbacks.onHistoryChange();
-            });
-        }
-
-        // Filter team dropdown
-        const filterTeamSelect = this.container.querySelector('#mwi-dt-filter-team');
-        if (filterTeamSelect) {
-            filterTeamSelect.addEventListener('change', (e) => {
-                this.state.filterTeam = e.target.value;
+        for (const [selector, field] of [
+            ['#mwi-dt-filter-dungeon', 'filterDungeon'],
+            ['#mwi-dt-filter-team', 'filterTeam'],
+        ]) {
+            this.container.querySelector(selector)?.addEventListener('change', (event) => {
+                this.state[field] = event.target.value;
                 this.state.save();
                 this.callbacks.onHistoryChange();
             });
@@ -271,7 +254,6 @@ class DungeonTrackerUIInteractions {
         clearBtn.addEventListener('click', async () => {
             if (confirm(t('dungeonTrackerUi.clearAllRunsConfirm'))) {
                 try {
-                    // Clear unified storage completely
                     await dungeonTrackerStorage.clearAllRuns();
                     alert(t('dungeonTrackerUi.clearAllRunsSuccessAlert'));
 
@@ -294,10 +276,7 @@ class DungeonTrackerUIInteractions {
         const chartHeader = this.container.querySelector('#mwi-dt-chart-header');
         if (!chartHeader) return;
 
-        chartHeader.addEventListener('click', (e) => {
-            // Don't toggle if clicking the pop-out button
-            if (e.target.closest('#mwi-dt-chart-popout-btn')) return;
-
+        chartHeader.addEventListener('click', () => {
             this.toggleChart();
         });
     }
@@ -323,15 +302,12 @@ class DungeonTrackerUIInteractions {
         if (!backfillBtn) return;
 
         backfillBtn.addEventListener('click', async () => {
-            // Change button text to show loading
             backfillBtn.textContent = t('dungeonTrackerUi.backfillProcessingLabel');
             backfillBtn.disabled = true;
 
             try {
-                // Run backfill
                 const result = await dungeonTracker.backfillFromChatHistory();
 
-                // Show result message
                 if (result.runsAdded > 0) {
                     alert(
                         t('dungeonTrackerUi.backfillCompleteAlert', {
@@ -351,7 +327,6 @@ class DungeonTrackerUIInteractions {
                 console.error('[Dungeon Tracker UI Interactions] Backfill error:', error);
                 alert(t('dungeonTrackerUi.backfillFailedAlert'));
             } finally {
-                // Reset button
                 backfillBtn.textContent = t('dungeonTrackerUi.backfillButtonLabel');
                 backfillBtn.disabled = false;
             }
@@ -370,9 +345,7 @@ class DungeonTrackerUIInteractions {
             this.applyExpandedState();
         }
 
-        // Recompute width/position for the new state — handles both default-centered and
-        // custom-dragged positions, and collapsed always uses the fixed compact width
-        // regardless of any custom resize width saved while expanded.
+        // Collapsed and expanded panels share the saved width and position.
         this.state.updatePosition(this.container);
         if (!this.state.isCollapsed) this.callbacks.onPanelExpand();
 
@@ -521,17 +494,14 @@ class DungeonTrackerUIInteractions {
      * Apply initial states
      */
     applyInitialStates() {
-        // Apply initial collapsed state
         if (this.state.isCollapsed) {
             this.applyCollapsedState();
         }
 
-        // Apply initial keys expanded state
         if (this.state.isKeysExpanded) {
             this.applyKeysExpandedState();
         }
 
-        // Apply initial run history expanded state
         if (this.state.isRunHistoryExpanded) {
             this.applyRunHistoryExpandedState();
         }
@@ -568,13 +538,10 @@ class DungeonTrackerUIInteractions {
         this.state.position = null;
         this.state.width = null;
 
-        // Re-apply position styling
         this.state.updatePosition(this.container);
 
-        // Save updated state
         this.state.save();
 
-        // Show brief notification
         this.showNotification(t('dungeonTrackerUi.positionResetNotification'));
     }
 
@@ -615,15 +582,16 @@ class DungeonTrackerUIInteractions {
     }
 
     cleanup() {
-        // Remove document-level drag listeners
-        if (this.dragMoveHandler) {
-            document.removeEventListener('mousemove', this.dragMoveHandler);
-            this.dragMoveHandler = null;
-        }
-        if (this.dragUpHandler) {
-            document.removeEventListener('mouseup', this.dragUpHandler);
-            this.dragUpHandler = null;
-        }
+        this.isDragging = false;
+        this.isResizing = false;
+        document.removeEventListener('mousemove', this.dragMoveHandler);
+        document.removeEventListener('mouseup', this.dragUpHandler);
+        document.removeEventListener('mousemove', this.resizeMoveHandler);
+        document.removeEventListener('mouseup', this.resizeUpHandler);
+        this.dragMoveHandler = null;
+        this.dragUpHandler = null;
+        this.resizeMoveHandler = null;
+        this.resizeUpHandler = null;
         if (this.keyboardShortcutHandler) {
             document.removeEventListener('keydown', this.keyboardShortcutHandler);
             this.keyboardShortcutHandler = null;

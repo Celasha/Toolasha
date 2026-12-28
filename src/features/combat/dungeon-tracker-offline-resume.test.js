@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
     savedInProgressRun: null,
     dungeonInfoByHrid: {},
     savedTeamRuns: [],
-    scrubCalls: 0,
     socketEventHandlers: {},
 }));
 
@@ -27,8 +26,8 @@ vi.mock('../../core/websocket.js', () => ({
         onSocketEvent: vi.fn((eventType, handler) => {
             mocks.socketEventHandlers[eventType] = handler;
         }),
-        offSocketEvent: vi.fn((eventType) => {
-            delete mocks.socketEventHandlers[eventType];
+        offSocketEvent: vi.fn((eventType, handler) => {
+            if (mocks.socketEventHandlers[eventType] === handler) delete mocks.socketEventHandlers[eventType];
         }),
     },
 }));
@@ -44,15 +43,12 @@ vi.mock('../../core/data-manager.js', () => ({
 vi.mock('./dungeon-tracker-storage.js', () => ({
     default: {
         getDungeonInfo: vi.fn((hrid) => mocks.dungeonInfoByHrid[hrid] || null),
-        getTeamKey: vi.fn((team) => team.join('|')),
+        getTeamKey: vi.fn((team) => team.sort().join(',')),
         saveTeamRun: vi.fn(async (teamKey, run) => {
             mocks.savedTeamRuns.push({ teamKey, run });
             return true;
         }),
-        scrubOutlierRuns: vi.fn(async () => {
-            mocks.scrubCalls += 1;
-            return { removed: 0 };
-        }),
+        scrubOutlierRuns: vi.fn(async () => ({ removed: 0 })),
     },
 }));
 
@@ -100,7 +96,6 @@ beforeEach(() => {
     mocks.savedInProgressRun = null;
     mocks.dungeonInfoByHrid = { [DUNGEON_HRID]: { name: 'Pirate Cove', maxWaves: 10 } };
     mocks.savedTeamRuns = [];
-    mocks.scrubCalls = 0;
     mocks.socketEventHandlers = {};
 
     dungeonTracker.isTracking = false;
@@ -259,7 +254,6 @@ describe('TLA047-05: exact offline-gap regression', () => {
         // while currentRun.startTime is already set as a completion, by design, for restore cases).
         dungeonTracker.firstKeyCountTimestamp = resumeStart;
         dungeonTracker.lastKeyCountTimestamp = resumeStart;
-        expect(dungeonTracker.firstKeyCountTimestamp).toBe(resumeStart);
 
         // Completion message ~26 minutes later (an ordinary Pirate Cove run length).
         const completionTimestamp = resumeStart + 26 * 60 * 1000;
@@ -270,10 +264,7 @@ describe('TLA047-05: exact offline-gap regression', () => {
         const savedDuration = mocks.savedTeamRuns[0].run.duration;
         expect(savedDuration).toBe(26 * 60 * 1000);
 
-        // The offline-gap duration (~749 minutes) must never appear as a persisted run.
-        const offlineGapMs = resumeStart - preCloseFirstTimestamp;
-        expect(savedDuration).not.toBe(offlineGapMs);
-        expect(mocks.savedTeamRuns.some((entry) => entry.run.duration === offlineGapMs)).toBe(false);
+        expect(dungeonTrackerStorage.scrubOutlierRuns).not.toHaveBeenCalled();
     });
 });
 
@@ -322,31 +313,7 @@ describe('TLA047-07: no heuristic duration cap', () => {
 });
 
 describe('TLA047-08: history/chart corruption prevented at source', () => {
-    test('a stale-resume that never gets a post-reconnect key-count pair persists no run at all', async () => {
-        mocks.savedInProgressRun = {
-            battleId: 111,
-            dungeonHrid: DUNGEON_HRID,
-            tier: 0,
-            startTime: 1000,
-            lastUpdateTime: Date.now() - 1000,
-            firstKeyCountTimestamp: 5000,
-            lastKeyCountTimestamp: 5000,
-            keyCountsMap: { Alice: 5 },
-        };
-
-        dungeonTracker.checkForActiveDungeon();
-        await dungeonTracker.onNewBattle({ wave: 4, battleId: 222, combatStartTime: Date.now() });
-
-        // Party fails immediately after reconnect - no completion, no key-count pair.
-        dungeonTracker.onPartyFailed(Date.now(), {});
-
-        expect(mocks.savedTeamRuns).toHaveLength(0);
-        expect(dungeonTrackerStorage.saveTeamRun).not.toHaveBeenCalled();
-    });
-});
-
-describe('TLA047-09: existing outlier scrub remains non-authoritative', () => {
-    test('the offline-gap regression passes correctly even though scrubOutlierRuns() is never invoked', async () => {
+    test('a failed reconnect without a key-count pair records only the unvalidated reconnect interval', async () => {
         mocks.savedInProgressRun = {
             battleId: 111,
             dungeonHrid: DUNGEON_HRID,
@@ -360,17 +327,16 @@ describe('TLA047-09: existing outlier scrub remains non-authoritative', () => {
 
         dungeonTracker.checkForActiveDungeon();
         await dungeonTracker.onNewBattle({ wave: 4, battleId: 222, combatStartTime: 10_000 });
-
-        // As scanExistingChatMessages would anchor it in production.
-        dungeonTracker.firstKeyCountTimestamp = 10_000;
-        dungeonTracker.lastKeyCountTimestamp = 10_000;
-        dungeonTracker.onKeyCountsMessage(10_000 + 26 * 60 * 1000, keyCountMessage('[Alice - 6]'));
+        dungeonTracker.onPartyFailed(15_000, {});
         await flushAsync();
 
         expect(mocks.savedTeamRuns).toHaveLength(1);
-        expect(mocks.savedTeamRuns[0].run.duration).toBe(26 * 60 * 1000);
-        expect(dungeonTrackerStorage.scrubOutlierRuns).not.toHaveBeenCalled();
-        expect(mocks.scrubCalls).toBe(0);
+        expect(mocks.savedTeamRuns[0].run).toMatchObject({
+            timestamp: new Date(10_000).toISOString(),
+            duration: 5000,
+            result: 'fail',
+            validated: false,
+        });
     });
 });
 
@@ -378,9 +344,9 @@ describe('TLA047-10: reset/cleanup invariants stay green', () => {
     test('a party failure resets tracking and clears the saved in-progress run', async () => {
         await dungeonTracker.onNewBattle({ wave: 0, battleId: 400, combatStartTime: 0 });
         expect(dungeonTracker.isTracking).toBe(true);
-
+        storage.delete.mockClear();
         dungeonTracker.onPartyFailed(Date.now(), {});
-        await Promise.resolve();
+        await flushAsync();
 
         expect(dungeonTracker.isTracking).toBe(false);
         expect(dungeonTracker.currentRun).toBeNull();
@@ -462,16 +428,6 @@ describe('Fail/cancel capture: real time cost of unsuccessful attempts is persis
         expect(mocks.savedTeamRuns[0].run.hibernationDetected).toBe(false);
     });
 
-    test('resetTracking() still fully clears tracking state after capturing a fail', async () => {
-        await dungeonTracker.onNewBattle({ wave: 0, battleId: 602, combatStartTime: 0 });
-        dungeonTracker.onPartyFailed(Date.now(), {});
-        await flushAsync();
-
-        expect(dungeonTracker.isTracking).toBe(false);
-        expect(dungeonTracker.currentRun).toBeNull();
-        expect(dungeonTracker.firstKeyCountTimestamp).toBeNull();
-    });
-
     test('an early exit detected via actions_updated (flee/death) is captured as a fail', async () => {
         await dungeonTracker.onNewBattle({ wave: 0, battleId: 603, combatStartTime: 0 });
         dungeonTracker.onKeyCountsMessage(2000, keyCountMessage('[Alice - 1]'));
@@ -525,6 +481,7 @@ describe('Fail/cancel capture: real time cost of unsuccessful attempts is persis
         await flushAsync();
 
         expect(mocks.savedTeamRuns).toHaveLength(0);
+        expect(dungeonTracker.isTracking).toBe(false);
     });
 
     test('onChatMessage routes the real partyWaveFailed message type to a fail record', async () => {

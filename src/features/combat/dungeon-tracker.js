@@ -9,7 +9,7 @@ import dataManager from '../../core/data-manager.js';
 import storage from '../../core/storage.js';
 import { t } from '../../core/i18n.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
-import { translateGameName } from '../../utils/game-i18n.js';
+import { buildChatMarkers } from './dungeon-chat-markers.js';
 import { parseChatTimestamp } from '../../utils/chat-timestamp.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
@@ -20,40 +20,7 @@ import { normalizeGameNumbers } from '../../utils/number-parser.js';
 // English and the translated forms.
 let cachedChatMarkers = null;
 export function getChatMarkers() {
-    if (cachedChatMarkers) return cachedChatMarkers;
-    const prefixOf = (key, enPrefix) => {
-        const template = translateGameName('systemChatMessage', key, enPrefix);
-        const placeholderIndex = template.search(/\$t\(|\{\{/);
-        const prefix = (placeholderIndex === -1 ? template : template.slice(0, placeholderIndex))
-            // At runtime i18next consumes the nesting wrapper around the inner key
-            // (the $t syntax) while translating, so the battle-started/battle-ended
-            // templates come back with a leaked "actionNames." namespace segment
-            // before the placeholder. Cutting at the placeholder alone leaves that
-            // segment in the prefix, which never matches the rendered message
-            // ("战斗开始: 地狱深渊"). Strip a trailing ASCII dotted path to recover
-            // the real visible prefix.
-            .replace(/[A-Za-z][A-Za-z0-9_]*\.[A-Za-z0-9_.]*$/, '')
-            .trimEnd();
-        return prefix || enPrefix;
-    };
-    const waveFailedRegexes = [/Party failed on wave \d+/];
-    const waveTemplate = translateGameName('systemChatMessage', 'partyWaveFailed', 'Party failed on wave {{wave}}.');
-    if (waveTemplate !== 'Party failed on wave {{wave}}.') {
-        waveFailedRegexes.push(
-            new RegExp(
-                waveTemplate
-                    .split('{{wave}}')
-                    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-                    .join('\\d+')
-            )
-        );
-    }
-    cachedChatMarkers = {
-        battleStarted: [...new Set(['Battle started:', prefixOf('partyBattleStarted', 'Battle started:')])],
-        battleEnded: [...new Set(['Battle ended:', prefixOf('partyBattleEnded', 'Battle ended:')])],
-        keyCounts: [...new Set(['Key counts:', prefixOf('partyKeyCount', 'Key counts:')])],
-        waveFailed: waveFailedRegexes,
-    };
+    if (!cachedChatMarkers) cachedChatMarkers = buildChatMarkers();
     return cachedChatMarkers;
 }
 
@@ -78,6 +45,10 @@ function extractDungeonNameAfterPrefix(text, prefixList) {
     return undefined;
 }
 
+function isPlayerMessage(msg, text) {
+    // Without a username element, a colon before the timestamp still indicates a player name.
+    return !!msg.querySelector('[class*="ChatMessage_username"]') || /^[^[]+:/.test(text);
+}
 // Heartbeat watchdog: visibilitychange doesn't reliably fire for every stall (a long GC pause, or
 // some OS/browser combinations delaying the event on wake) - checked independently by noticing
 // the interval itself ran much later than scheduled.
@@ -210,8 +181,7 @@ class DungeonTracker {
         }
 
         // Verify dungeon action is still active
-        const currentActions = dataManager.getCurrentActions();
-        const dungeonAction = currentActions.find((a) => this.isDungeonAction(a.actionHrid) && !a.isDone);
+        const dungeonAction = this._findActiveDungeonAction();
 
         if (!dungeonAction || dungeonAction.actionHrid !== saved.dungeonHrid) {
             await this.clearInProgressRun();
@@ -267,7 +237,6 @@ class DungeonTracker {
      * Initialize dungeon tracker
      */
     async initialize() {
-        // Guard FIRST
         if (this.isInitialized) {
             return;
         }
@@ -279,16 +248,13 @@ class DungeonTracker {
         // an in-app character switch that doesn't reload the page).
         this.characterId = dataManager.getCurrentCharacterId();
 
-        // Create and store handler references for cleanup
         this.handlers.newBattle = (data) => this.onNewBattle(data);
         this.handlers.actionCompleted = (data) => this.onActionCompleted(data);
         this.handlers.actionsUpdated = (data) => this.onActionsUpdated(data);
         this.handlers.chatMessage = (data) => this.onChatMessage(data);
 
-        // Listen for new_battle messages (wave start)
         webSocketHook.on('new_battle', this.handlers.newBattle);
 
-        // Listen for action_completed messages (wave complete)
         webSocketHook.on('action_completed', this.handlers.actionCompleted);
 
         // Listen for actions_updated to detect flee/cancel
@@ -302,10 +268,8 @@ class DungeonTracker {
         this.socketCloseHandler = () => this.markHibernationDetected();
         webSocketHook.onSocketEvent('close', this.socketCloseHandler);
 
-        // Setup hibernation detection using Visibility API
         this.setupHibernationDetection();
 
-        // Check for active dungeon on page load and try to restore state
         const checkTimeout = setTimeout(() => this.checkForActiveDungeon(), 1000);
         this.timerRegistry.registerTimeout(checkTimeout);
     }
@@ -361,6 +325,12 @@ class DungeonTracker {
         this.saveInProgressRun(); // Persist flag to IndexedDB
     }
 
+    _findActiveDungeonAction() {
+        return dataManager
+            .getCurrentActions()
+            .find((action) => this.isDungeonAction(action.actionHrid) && !action.isDone);
+    }
+
     /**
      * Check if there's an active dungeon on page load and record it as pending dungeon context
      */
@@ -370,11 +340,7 @@ class DungeonTracker {
             return;
         }
 
-        // Get current actions from dataManager
-        const currentActions = dataManager.getCurrentActions();
-
-        // Find active dungeon action
-        const dungeonAction = currentActions.find((a) => this.isDungeonAction(a.actionHrid) && !a.isDone);
+        const dungeonAction = this._findActiveDungeonAction();
 
         if (!dungeonAction) {
             return;
@@ -410,14 +376,12 @@ class DungeonTracker {
             // FIRST: Try to find messages in memory (most reliable)
             if (this.recentChatMessages.length > 0) {
                 for (const message of this.recentChatMessages) {
-                    // Look for "Battle started" messages
                     if (message.m === 'systemChatMessage.partyBattleStarted') {
                         const timestamp = new Date(message.t).getTime();
                         this.battleStartedTimestamp = timestamp;
                         battleStartedFound = true;
                     }
 
-                    // Look for "Key counts" messages
                     if (message.m === 'systemChatMessage.partyKeyCount') {
                         const timestamp = new Date(message.t).getTime();
 
@@ -451,17 +415,7 @@ class DungeonTracker {
                 for (const msg of messages) {
                     const text = msg.textContent || '';
 
-                    // FILTER: Skip player messages
-                    // Check for username element (player messages have a username child element)
-                    const hasUsername = msg.querySelector('[class*="ChatMessage_username"]') !== null;
-                    if (hasUsername) {
-                        continue; // Skip player messages
-                    }
-
-                    // FALLBACK: Check if text starts with non-timestamp text followed by colon
-                    if (/^[^[]+:/.test(text)) {
-                        continue; // Skip player messages
-                    }
+                    if (isPlayerMessage(msg, text)) continue;
 
                     // Look for "Battle started:" messages (locale-aware)
                     if (isBattleStartedText(text)) {
@@ -476,7 +430,6 @@ class DungeonTracker {
 
                     // Look for "Key counts:" messages (locale-aware)
                     if (isKeyCountsText(text)) {
-                        // Parse the message
                         const keyCountsMap = this.parseKeyCountsFromMessage(text);
 
                         if (Object.keys(keyCountsMap).length > 0) {
@@ -503,14 +456,8 @@ class DungeonTracker {
             if (latestKeyCountsMap && this.currentRun) {
                 this.currentRun.keyCountsMap = latestKeyCountsMap;
 
-                // Set firstKeyCountTimestamp and lastKeyCountTimestamp from DOM scan
-                // Priority: Use Battle started timestamp if found, otherwise use Key counts timestamp
                 if (this.firstKeyCountTimestamp === null) {
-                    if (battleStartedFound && this.battleStartedTimestamp) {
-                        // Use battle started as anchor point, key counts as first run timestamp
-                        this.firstKeyCountTimestamp = latestTimestamp;
-                        this.lastKeyCountTimestamp = latestTimestamp;
-                    } else if (latestTimestamp) {
+                    if ((battleStartedFound && this.battleStartedTimestamp) || latestTimestamp) {
                         this.firstKeyCountTimestamp = latestTimestamp;
                         this.lastKeyCountTimestamp = latestTimestamp;
                     }
@@ -544,10 +491,8 @@ class DungeonTracker {
      * @param {Object} data - actions_updated message data
      */
     onActionsUpdated(data) {
-        // Check if any dungeon action was added or removed
         if (data.endCharacterActions) {
             for (const action of data.endCharacterActions) {
-                // Check if this is a dungeon action using explicit verification
                 if (this.isDungeonAction(action.actionHrid)) {
                     if (action.isDone === false) {
                         // Dungeon action added to queue - store info for when new_battle fires
@@ -608,13 +553,11 @@ class DungeonTracker {
      * @param {Object} data - chat_message_received message data
      */
     onChatMessage(data) {
-        // Extract message object
         const message = data.message;
         if (!message) {
             return;
         }
 
-        // Only process party chat messages
         if (message.chan !== '/chat_channel_types/party') {
             return;
         }
@@ -625,15 +568,12 @@ class DungeonTracker {
             this.recentChatMessages.shift(); // Keep last 100 only
         }
 
-        // Only process system messages
         if (!message.isSystemMessage) {
             return;
         }
 
-        // Extract timestamp from message (convert to milliseconds)
         const timestamp = new Date(message.t).getTime();
 
-        // Handle "Battle started" messages
         if (message.m === 'systemChatMessage.partyBattleStarted') {
             this.onBattleStarted(timestamp, message);
             return;
@@ -645,17 +585,16 @@ class DungeonTracker {
         // fired and every early exit (death AND cancel alike) fell through to the generic
         // 'fail'-only branches in onActionsUpdated/onActionCompleted below.
         if (message.m === 'systemChatMessage.partyWaveFailed') {
-            this.onPartyFailed(timestamp, message);
+            this.onPartyFailed(timestamp);
             return;
         }
 
         // Handle "Battle ended" messages (manual flee/cancel, not a death)
         if (message.m === 'systemChatMessage.partyBattleEnded') {
-            this.onBattleEnded(timestamp, message);
+            this.onBattleEnded(timestamp);
             return;
         }
 
-        // Handle "Key counts" messages
         if (message.m === 'systemChatMessage.partyKeyCount') {
             this.onKeyCountsMessage(timestamp, message);
         }
@@ -667,7 +606,6 @@ class DungeonTracker {
      * @param {Object} message - Message object
      */
     onBattleStarted(timestamp, message) {
-        // Store battle started timestamp
         this.battleStartedTimestamp = timestamp;
 
         // If tracking and dungeonHrid is set, check if this is a different dungeon
@@ -693,9 +631,8 @@ class DungeonTracker {
     /**
      * Handle "Party failed" message (a genuine wipe/death)
      * @param {number} timestamp - Message timestamp in milliseconds
-     * @param {Object} _message - Message object
      */
-    onPartyFailed(timestamp, _message) {
+    onPartyFailed(timestamp) {
         if (!this.isTracking || !this.currentRun) {
             return;
         }
@@ -711,9 +648,8 @@ class DungeonTracker {
      * neither this nor onPartyFailed ever fires - isTracking is already false by the time either
      * of those runs otherwise.
      * @param {number} timestamp - Message timestamp in milliseconds
-     * @param {Object} _message - Message object
      */
-    onBattleEnded(timestamp, _message) {
+    onBattleEnded(timestamp) {
         if (!this.isTracking || !this.currentRun) {
             return;
         }
@@ -737,7 +673,6 @@ class DungeonTracker {
             return;
         }
 
-        // Parse key counts from the string
         const keyCountsMap = this.parseKeyCountsFromMessage(keyCountString);
 
         // If not tracking, ignore (probably from someone else's dungeon)
@@ -748,28 +683,18 @@ class DungeonTracker {
         // If we already have a lastKeyCountTimestamp, this is the COMPLETION message
         // (The first message sets both first and last to the same value)
         if (this.lastKeyCountTimestamp !== null && timestamp > this.lastKeyCountTimestamp) {
-            // Check for midnight rollover
-            let duration = timestamp - this.firstKeyCountTimestamp;
-            if (duration < 0) {
-                duration += 24 * 60 * 60 * 1000;
-            }
-
-            // Update last timestamp for duration calculation
             this.lastKeyCountTimestamp = timestamp;
 
-            // Update key counts
             if (this.currentRun) {
                 this.currentRun.keyCountsMap = keyCountsMap;
             }
 
-            // Store completion message
             this.keyCountMessages.push({
                 timestamp,
                 keyCountsMap,
                 text: keyCountString,
             });
 
-            // Complete the dungeon
             this.completeDungeon();
             return;
         }
@@ -789,25 +714,14 @@ class DungeonTracker {
                 this.firstKeyCountTimestamp = this.currentRun.startTime;
                 this.lastKeyCountTimestamp = timestamp; // Current message is completion
 
-                // Check for midnight rollover
-                let duration = timestamp - this.firstKeyCountTimestamp;
-                if (duration < 0) {
-                    duration += 24 * 60 * 60 * 1000;
-                }
+                this.currentRun.keyCountsMap = keyCountsMap;
 
-                // Update key counts
-                if (this.currentRun) {
-                    this.currentRun.keyCountsMap = keyCountsMap;
-                }
-
-                // Store completion message
                 this.keyCountMessages.push({
                     timestamp,
                     keyCountsMap,
                     text: keyCountString,
                 });
 
-                // Complete the dungeon
                 this.completeDungeon();
                 return;
             }
@@ -824,7 +738,6 @@ class DungeonTracker {
             this.saveInProgressRun(); // Persist to IndexedDB
         }
 
-        // Store message data for history
         this.keyCountMessages.push({
             timestamp,
             keyCountsMap,
@@ -873,12 +786,10 @@ class DungeonTracker {
      * @param {Object} data - new_battle message data
      */
     async onNewBattle(data) {
-        // Only track if we have wave data
         if (data.wave === undefined) {
             return;
         }
 
-        // Capture battleId for persistence
         const battleId = data.battleId;
 
         // Wave 0 = first wave = dungeon start
@@ -886,7 +797,6 @@ class DungeonTracker {
             // Clear any stale saved state first (in case previous run didn't clear properly)
             await this.clearInProgressRun();
 
-            // Start fresh dungeon
             this.startDungeon(data);
         } else if (!this.isTracking) {
             // Mid-dungeon start - try to restore first
@@ -928,26 +838,14 @@ class DungeonTracker {
             dungeonHrid = this.pendingDungeonInfo.dungeonHrid;
             tier = this.pendingDungeonInfo.tier;
 
-            const dungeonInfo = dungeonTrackerStorage.getDungeonInfo(dungeonHrid);
-            if (dungeonInfo) {
-                maxWaves = dungeonInfo.maxWaves;
-            }
-
-            // Clear pending info
             this.pendingDungeonInfo = null;
         } else {
             // FALLBACK: Check current actions from dataManager
-            const currentActions = dataManager.getCurrentActions();
-            const dungeonAction = currentActions.find((a) => this.isDungeonAction(a.actionHrid) && !a.isDone);
+            const dungeonAction = this._findActiveDungeonAction();
 
             if (dungeonAction) {
                 dungeonHrid = dungeonAction.actionHrid;
                 tier = dungeonAction.difficultyTier;
-
-                const dungeonInfo = dungeonTrackerStorage.getDungeonInfo(dungeonHrid);
-                if (dungeonInfo) {
-                    maxWaves = dungeonInfo.maxWaves;
-                }
             }
         }
 
@@ -956,6 +854,10 @@ class DungeonTracker {
             return;
         }
 
+        const dungeonInfo = dungeonTrackerStorage.getDungeonInfo(dungeonHrid);
+        if (dungeonInfo) {
+            maxWaves = dungeonInfo.maxWaves;
+        }
         this.isTracking = true;
         this.currentBattleId = data.battleId; // Store battleId for persistence
         this.waveStartTime = new Date(data.combatStartTime);
@@ -963,15 +865,10 @@ class DungeonTracker {
 
         // Reset party message tracking
         // If a completion just happened, carry its timestamp forward as this run's start.
-        // scanExistingChatMessages will see firstKeyCountTimestamp already set and skip the scan.
-        if (this.pendingNextRunFirstKeyCount !== null) {
-            this.firstKeyCountTimestamp = this.pendingNextRunFirstKeyCount;
-            this.lastKeyCountTimestamp = this.pendingNextRunFirstKeyCount;
-            this.pendingNextRunFirstKeyCount = null;
-        } else {
-            this.firstKeyCountTimestamp = null;
-            this.lastKeyCountTimestamp = null;
-        }
+        // A carried timestamp prevents the scan from replacing this anchor.
+        this.firstKeyCountTimestamp = this.pendingNextRunFirstKeyCount;
+        this.lastKeyCountTimestamp = this.pendingNextRunFirstKeyCount;
+        this.pendingNextRunFirstKeyCount = null;
         this.keyCountMessages = [];
 
         // Reset hibernation detection for new run
@@ -981,7 +878,7 @@ class DungeonTracker {
             dungeonHrid: dungeonHrid,
             tier: tier,
             startTime: this.waveStartTime.getTime(),
-            currentWave: data.wave, // Use actual wave number (1-indexed)
+            currentWave: data.wave,
             maxWaves: maxWaves,
             wavesCompleted: 0, // No waves completed yet (will update as waves complete)
             hibernationDetected: false, // Track if computer sleep detected during this run
@@ -989,7 +886,6 @@ class DungeonTracker {
 
         this.notifyUpdate();
 
-        // Save initial state to IndexedDB
         this.saveInProgressRun();
 
         // Scan existing chat messages NOW that we're tracking (key counts message already in chat)
@@ -1015,13 +911,11 @@ class DungeonTracker {
             return;
         }
 
-        // Update current wave
         this.waveStartTime = new Date(data.combatStartTime);
         this.currentRun.currentWave = data.wave;
 
         this.notifyUpdate();
 
-        // Save state after each wave start
         this.saveInProgressRun();
     }
 
@@ -1036,7 +930,6 @@ class DungeonTracker {
             return;
         }
 
-        // Verify this is a dungeon action
         if (!this.isDungeonAction(action.actionHrid)) {
             return;
         }
@@ -1074,25 +967,20 @@ class DungeonTracker {
             return;
         }
 
-        // Calculate wave time
         const waveEndTime = Date.now();
         const waveTime = waveEndTime - this.waveStartTime.getTime();
         this.waveTimes.push(waveTime);
 
-        // Update waves completed
         this.currentRun.wavesCompleted = actualWaveNumber;
 
-        // Save state after wave completion
         this.saveInProgressRun();
 
-        // Check if dungeon is complete
         if (action.isDone) {
             // Check if this was a successful completion (all waves done) or early exit
             const allWavesCompleted =
                 this.currentRun.maxWaves && this.currentRun.wavesCompleted >= this.currentRun.maxWaves;
 
             if (allWavesCompleted) {
-                // Successful completion
                 this.completeDungeon();
             } else {
                 // Fallback only - see the matching branch in onActionsUpdated for why.
@@ -1151,12 +1039,10 @@ class DungeonTracker {
         // Use party message duration if available (authoritative), otherwise use tracked duration
         const totalTime = validated ? partyMessageDuration : trackedTotalTime;
 
-        // Calculate statistics
         const avgWaveTime = completedWaveTimes.reduce((sum, time) => sum + time, 0) / completedWaveTimes.length;
         const fastestWave = Math.min(...completedWaveTimes);
         const slowestWave = Math.max(...completedWaveTimes);
 
-        // Build complete run object
         const completedRun = {
             dungeonHrid: completedRunData.dungeonHrid,
             tier: completedRunData.tier,
@@ -1176,18 +1062,13 @@ class DungeonTracker {
         };
 
         // Auto-save completed run to history if we have complete data
-        // Only saves runs completed during live tracking (Option A)
         if (validated && completedRunData.keyCountsMap && completedRunData.dungeonHrid) {
             try {
-                // Extract team from keyCountsMap
-                const team = Object.keys(completedRunData.keyCountsMap).sort();
-                const teamKey = dungeonTrackerStorage.getTeamKey(team);
+                const teamKey = dungeonTrackerStorage.getTeamKey(Object.keys(completedRunData.keyCountsMap));
 
-                // Get dungeon name from HRID
                 const dungeonInfo = dungeonTrackerStorage.getDungeonInfo(completedRunData.dungeonHrid);
                 const dungeonName = dungeonInfo ? dungeonInfo.name : t('dungeonTrackerUi.unknownDungeonFallback');
 
-                // Build run object in unified format
                 const runToSave = {
                     timestamp: new Date(firstTimestamp).toISOString(), // Use party message timestamp
                     duration: partyMessageDuration, // Server-validated duration
@@ -1203,7 +1084,6 @@ class DungeonTracker {
             }
         }
 
-        // Notify completion
         this.notifyCompletion(completedRun);
 
         this.notifyUpdate();
@@ -1248,7 +1128,6 @@ class DungeonTracker {
         this.pendingDungeonInfo = null;
         this.currentBattleId = null;
 
-        // Clear party message tracking
         this.firstKeyCountTimestamp = null;
         this.lastKeyCountTimestamp = null;
         this.keyCountMessages = [];
@@ -1298,8 +1177,7 @@ class DungeonTracker {
         const dungeonInfo = dungeonTrackerStorage.getDungeonInfo(currentRun.dungeonHrid);
         const dungeonName = dungeonInfo ? dungeonInfo.name : t('dungeonTrackerUi.unknownDungeonFallback');
         const keyCountsMap = currentRun.keyCountsMap || {};
-        const team = Object.keys(keyCountsMap).sort();
-        const teamKey = dungeonTrackerStorage.getTeamKey(team);
+        const teamKey = dungeonTrackerStorage.getTeamKey(Object.keys(keyCountsMap));
 
         await dungeonTrackerStorage.saveTeamRun(teamKey, {
             timestamp: new Date(startAnchor).toISOString(),
@@ -1322,22 +1200,18 @@ class DungeonTracker {
             return null;
         }
 
-        // Calculate current elapsed time
         // Use firstKeyCountTimestamp (server-validated start) if available, otherwise use tracked start time
         const now = Date.now();
         const runStartTime = this.firstKeyCountTimestamp || this.currentRun.startTime;
         const totalElapsed = now - runStartTime;
         const currentWaveElapsed = now - this.waveStartTime.getTime();
 
-        // Calculate average wave time so far
         const avgWaveTime =
             this.waveTimes.length > 0 ? this.waveTimes.reduce((sum, time) => sum + time, 0) / this.waveTimes.length : 0;
 
-        // Calculate ETA
         const remainingWaves = this.currentRun.maxWaves - this.currentRun.wavesCompleted;
         const estimatedTimeRemaining = avgWaveTime > 0 ? avgWaveTime * remainingWaves : 0;
 
-        // Calculate fastest/slowest wave times
         const fastestWave = this.waveTimes.length > 0 ? Math.min(...this.waveTimes) : 0;
         const slowestWave = this.waveTimes.length > 0 ? Math.max(...this.waveTimes) : 0;
 
@@ -1439,7 +1313,6 @@ class DungeonTracker {
             this.socketCloseHandler = null;
         }
 
-        // Reset all tracking state
         this.isTracking = false;
         this.currentRun = null;
         this.waveStartTime = null;
@@ -1447,7 +1320,6 @@ class DungeonTracker {
         this.pendingDungeonInfo = null;
         this.currentBattleId = null;
 
-        // Clear party message tracking
         this.firstKeyCountTimestamp = null;
         this.lastKeyCountTimestamp = null;
         this.keyCountMessages = [];
@@ -1455,7 +1327,6 @@ class DungeonTracker {
         this.pendingNextRunFirstKeyCount = null;
         this.recentChatMessages = [];
 
-        // Reset hibernation detection
         this.hibernationDetected = false;
 
         if (this.visibilityHandler) {
@@ -1463,18 +1334,14 @@ class DungeonTracker {
             this.visibilityHandler = null;
         }
 
-        // Clear character ID
         this.characterId = null;
 
-        // Clear all callbacks
         this.updateCallbacks = [];
 
         this.timerRegistry.clearAll();
 
-        // Clear saved in-progress run
         await this.clearInProgressRun();
 
-        // Reset initialization flag
         this.isInitialized = false;
     }
 
@@ -1497,17 +1364,7 @@ class DungeonTracker {
             for (const msg of messages) {
                 const text = msg.textContent || '';
 
-                // FILTER: Skip player messages
-                // Check for username element (player messages have a username child element)
-                const hasUsername = msg.querySelector('[class*="ChatMessage_username"]') !== null;
-                if (hasUsername) {
-                    continue; // Skip player messages
-                }
-
-                // FALLBACK: Check if text starts with non-timestamp text followed by colon
-                if (/^[^[]+:/.test(text)) {
-                    continue; // Skip player messages
-                }
+                if (isPlayerMessage(msg, text)) continue;
 
                 const timestamp = parseChatTimestamp(text, referenceDate);
                 if (!timestamp) continue;
@@ -1535,7 +1392,6 @@ class DungeonTracker {
                             type: 'key',
                             timestamp,
                             team: playerNames,
-                            keyCountsMap,
                         });
                     }
                 }
@@ -1557,7 +1413,6 @@ class DungeonTracker {
                 }
             }
 
-            // Sort events by timestamp
             events.sort((a, b) => a.timestamp - b.timestamp);
 
             // Build runs from events - pair each key count with whatever ends it: another key
@@ -1573,11 +1428,7 @@ class DungeonTracker {
                 if (!next) break; // No next event
 
                 if (next.type === 'key' || next.type === 'fail' || next.type === 'cancel') {
-                    // Calculate duration (handle midnight rollover)
-                    let duration = next.timestamp - event.timestamp;
-                    if (duration < 0) {
-                        duration += 24 * 60 * 60 * 1000; // Add 24 hours
-                    }
+                    const duration = next.timestamp - event.timestamp;
 
                     // Find nearest battle_ended or battle_start before this run
                     // Prioritize battle_ended (appears right before key count completion)
@@ -1597,11 +1448,9 @@ class DungeonTracker {
                         battleStart?.dungeonName ||
                         t('dungeonTrackerUi.unknownDungeonFallback');
 
-                    // Get team key
                     const teamKey = dungeonTrackerStorage.getTeamKey(event.team);
                     teamsSet.add(teamKey);
 
-                    // Save team run with dungeon name
                     const run = {
                         timestamp: event.timestamp.toISOString(),
                         duration: duration,

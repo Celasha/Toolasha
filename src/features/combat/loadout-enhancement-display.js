@@ -15,32 +15,13 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
 import loadoutState from '../../core/loadout-state.js';
+import { getShownLoadoutName } from './loadout-panel-name.js';
 import { buildOwnedEnhancementLevelMap } from '../../utils/owned-enhancement-map.js';
 
 const OVERLAY_CLASS = 'script_loadoutEnhLevel';
 // Statuses where the loadout cannot give the level it saved (a higher copy in highest mode is not one)
 const MISMATCH_STATUSES = new Set(['notOwned', 'missingExact', 'higherIgnored', 'lowerOwned']);
 const MISMATCH_COLOR = '#ff5a5a';
-
-/**
- * The name of the loadout the panel is showing. The metadata row reads: "Name" [skill svg] "<loadout name>" [Edit].
- * @param {HTMLElement} selectedLoadout
- * @returns {string|null}
- */
-function getShownLoadoutName(selectedLoadout) {
-    const metadata = selectedLoadout.querySelector('[class*="LoadoutsPanel_metadata"]');
-    if (!metadata) return null;
-    let seenSvg = false;
-    for (const child of metadata.childNodes) {
-        if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'svg') {
-            seenSvg = true;
-        } else if (seenSvg && child.nodeType === Node.TEXT_NODE) {
-            const text = child.textContent.trim();
-            if (text) return text;
-        }
-    }
-    return null;
-}
 
 /**
  * Saved level per item for the loadout the panel is showing. Two loadouts can share a name, so among

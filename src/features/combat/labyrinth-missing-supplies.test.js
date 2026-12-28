@@ -262,6 +262,7 @@ describe('handleClick', () => {
             expect.objectContaining({ itemHrid: '/items/expert_torch', modalMode: 'buy' })
         );
         expect(mockMarketplaceTabs.navigateToMarketplace).toHaveBeenCalledWith('/items/expert_torch', 0);
+        expect(mockAutofillManager.arm.mock.calls[0][0].quantityProvider()).toBe(276);
     });
 
     test('does not touch the marketplace when nothing is missing', async () => {
@@ -315,13 +316,19 @@ describe('inventory update while the marketplace tabs are open', () => {
 
         const tab = tabsContainer.querySelector('[data-item-hrid="/items/expert_torch"]');
         expect(tab.textContent).toContain('Missing: 97');
+        const { quantityProvider } = mockAutofillManager.arm.mock.calls[0][0];
+        expect(quantityProvider()).toBe(97);
 
         fakeDataManager.getInventory.mockReturnValue([
             { itemHrid: '/items/expert_torch', enhancementLevel: 0, count: 60 },
         ]);
         fakeDataManager.emit('items_updated', {});
 
-        expect(mockMarketplaceTabs.updateTabBadge).toHaveBeenCalled();
+        expect(mockMarketplaceTabs.updateTabBadge).toHaveBeenCalledWith(
+            tab,
+            expect.objectContaining({ itemHrid: '/items/expert_torch', missing: 40 })
+        );
+        expect(quantityProvider()).toBe(40);
         expect(tab.textContent).toContain('Missing: 40');
         expect(tab.textContent).not.toContain('Missing: 97');
         expect(tab.getAttribute('data-missing-quantity')).toBe('40');
@@ -342,6 +349,7 @@ describe('inventory update while the marketplace tabs are open', () => {
         fakeDataManager.emit('items_updated', {});
 
         expect(tab.textContent).toContain('Sufficient (100)');
+        expect(mockAutofillManager.arm.mock.calls[0][0].quantityProvider()).toBe(0);
         expect(tab.getAttribute('data-missing-quantity')).toBe('0');
     });
 });

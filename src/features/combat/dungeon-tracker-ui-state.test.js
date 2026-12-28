@@ -22,6 +22,7 @@ test('saves and reloads a collapsed chart', async () => {
     storage.getJSON.mockResolvedValue(storage.setJSON.mock.calls[0][1]);
     state.isChartExpanded = true;
     await state.load();
+    expect(storage.getJSON).toHaveBeenCalledWith('dungeonTracker_uiState', 'settings', null);
     expect(state.isChartExpanded).toBe(false);
 });
 

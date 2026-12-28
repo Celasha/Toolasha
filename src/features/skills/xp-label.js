@@ -48,7 +48,7 @@ export function updateXPLabel(bar, className, text, color) {
         else row.append(label);
     }
 
-    const border = config.getSetting('skillRemainingXP_blackBorder', true);
+    const border = config.getSetting('skillRemainingXP_blackBorder');
     const previous = styles.get(label);
     if (!previous || previous.color !== color || previous.border !== border) {
         label.style.cssText = `font-weight: 600; color: ${color}; white-space: nowrap;`;

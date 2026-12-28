@@ -1,6 +1,6 @@
 /**
  * Labyrinth Tracker
- * Detects cleared combat rooms via WebSocket events and records per-monster best recommendedLevel
+ * Tracks best recommended levels for cleared rooms from WebSocket events.
  */
 
 import webSocketHook from '../../core/websocket.js';
@@ -80,7 +80,7 @@ class LabyrinthTracker {
             this.diffRooms(this.prevRoomData, roomData);
         }
 
-        // Deep-copy to snapshot current state
+        // Snapshot each cell before later room updates.
         this.prevRoomData = roomData.map((row) => row.map((cell) => (cell ? { ...cell } : null)));
     }
 
@@ -176,8 +176,8 @@ class LabyrinthTracker {
     }
 
     /**
-     * Get the best level recorded for a monster
-     * @param {string} monsterHrid - Monster HRID
+     * Get the best level recorded for a room.
+     * @param {string} monsterHrid - Room HRID
      * @returns {number|null} Best level or null
      */
     getBestLevel(monsterHrid) {

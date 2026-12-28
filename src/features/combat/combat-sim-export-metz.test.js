@@ -23,11 +23,11 @@ vi.mock('../../core/data-manager.js', () => ({
 }));
 
 vi.mock('./combat-sim-loadouts-metz.js', () => ({
-    getMetzLoadouts: vi.fn(() => mocks.loadouts),
+    getMetzLoadouts: vi.fn((id) => (id === 'self-1' ? mocks.loadouts : [])),
 }));
 
 vi.mock('./combat-shared-loadout-metz.js', () => ({
-    getSharedMetzLoadouts: vi.fn(() => mocks.sharedLoadouts),
+    getSharedMetzLoadouts: vi.fn((id) => (id === 'party-1' ? mocks.sharedLoadouts : [])),
     withOwnGroupLoadout: vi.fn((saved) => saved),
 }));
 
@@ -277,10 +277,12 @@ describe('Metz export - skilling/owned blocks', () => {
             partyInfo: { partySlotMap: { a: { characterID: 'party-1' } } },
         });
         mocks.loadouts = [{ id: '12', name: 'Dungeon' }];
+        mocks.selfAbilities = [{ abilityHrid: '' }, { abilityHrid: '/abilities/fireball', level: 4 }];
 
         const team = await constructMetzTeamExport();
 
         expect(team[0].loadouts).toEqual(mocks.loadouts);
+        expect(team[0].abilities).toEqual([{ abilityHrid: '/abilities/fireball', level: 4 }]);
         expect('loadouts' in team.find((p) => p.name === 'Teammate')).toBe(false);
 
         mocks.sharedLoadouts = [{ id: 'shared-1', name: 'Shared loadout' }];
@@ -464,6 +466,13 @@ describe('Metz export - skilling/owned blocks', () => {
             partyInfo: { partySlotMap: { a: { characterID: 'party-1' } } },
         });
         mocks.partySkills = [{ skillHrid: '/skills/attack', level: 60, experience: 55555 }];
+        mocks.partyEquipment = [
+            {
+                itemLocationHrid: '/item_locations/enhancing_tool',
+                itemHrid: '/items/celestial_enhancer',
+                enhancementLevel: 7,
+            },
+        ];
         mocks.partySharableCharacter = { hasMooPass: true };
         mocks.partyWearableItemMap = {
             '/item_locations/neck': { itemHrid: '/items/philosophers_necklace', enhancementLevel: 13 },
@@ -474,6 +483,8 @@ describe('Metz export - skilling/owned blocks', () => {
         const teammate = team.find((p) => p.name === 'Teammate');
 
         expect(teammate.hasMooPass).toBe(true);
+        expect(teammate.skilling.enhancingTool).toEqual({ itemHrid: '/items/celestial_enhancer', enhancementLevel: 7 });
+        expect(teammate.player.equipment).toEqual([]);
         expect(teammate.skillExperience).toEqual({ attack: 55555 });
         expect(teammate.skilling.speedGear).toEqual([
             { itemHrid: '/items/philosophers_necklace', enhancementLevel: 13 },
@@ -494,6 +505,7 @@ describe('applyLoadoutOverrideToMetzCharacter - skilling stays authoritative fro
             },
         };
 
+        const originalSkilling = structuredClone(character.skilling);
         const overridden = applyLoadoutOverrideToMetzCharacter(character, {
             equipment: [
                 { itemLocationHrid: '/item_locations/body', itemHrid: '/items/plate_body', enhancementLevel: 2 },
@@ -507,7 +519,8 @@ describe('applyLoadoutOverrideToMetzCharacter - skilling stays authoritative fro
         expect(overridden.player.equipment).toEqual([
             { itemLocationHrid: '/item_locations/body', itemHrid: '/items/plate_body', enhancementLevel: 2 },
         ]);
-        expect(overridden.skilling).toEqual(character.skilling);
+        expect(overridden.skilling).toEqual(originalSkilling);
+        expect(character.skilling).toEqual(originalSkilling);
     });
 
     test('still strips a stray tool entry out of the loadout equipment defensively, without touching skilling', () => {
@@ -520,6 +533,7 @@ describe('applyLoadoutOverrideToMetzCharacter - skilling stays authoritative fro
             },
         };
 
+        const originalSkilling = structuredClone(character.skilling);
         const overridden = applyLoadoutOverrideToMetzCharacter(character, {
             equipment: [
                 {
@@ -535,7 +549,8 @@ describe('applyLoadoutOverrideToMetzCharacter - skilling stays authoritative fro
         });
 
         expect(overridden.player.equipment).toEqual([]);
-        expect(overridden.skilling).toEqual(character.skilling);
+        expect(overridden.skilling).toEqual(originalSkilling);
+        expect(character.skilling).toEqual(originalSkilling);
     });
 
     test('a character with no skilling to begin with stays without one', () => {

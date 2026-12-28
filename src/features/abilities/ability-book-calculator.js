@@ -21,6 +21,17 @@ import {
 } from '../../utils/marketplace-tabs.js';
 import { createAutofillManager, readMarketplaceRuntimeState } from '../../utils/marketplace-autofill.js';
 
+function matchesBookOrderBook(container, state, itemHrid) {
+    return (
+        container &&
+        state?.marketTabKey === 'MarketListings' &&
+        state?.marketListingsView === 'OrderBook' &&
+        state?.itemHrid === itemHrid &&
+        state?.enhancementLevel === 0 &&
+        state?.isSell === false
+    );
+}
+
 /**
  * AbilityBookCalculator class handles ability book calculations in Item Dictionary
  */
@@ -92,14 +103,7 @@ export class AbilityBookCalculator {
             }
 
             const state = readMarketplaceRuntimeState();
-            if (
-                tabsContainer &&
-                state?.marketTabKey === 'MarketListings' &&
-                state?.marketListingsView === 'OrderBook' &&
-                state?.itemHrid === itemHrid &&
-                state?.enhancementLevel === 0 &&
-                state?.isSell === false
-            ) {
+            if (matchesBookOrderBook(tabsContainer, state, itemHrid)) {
                 this.startAbilityBookVisibilityMonitor(sessionId, itemHrid);
                 return true;
             }
@@ -125,14 +129,7 @@ export class AbilityBookCalculator {
             }
 
             const state = readMarketplaceRuntimeState();
-            const stillOnTarget =
-                getVisibleMarketplaceTabContainer() &&
-                state?.marketTabKey === 'MarketListings' &&
-                state?.marketListingsView === 'OrderBook' &&
-                state?.itemHrid === itemHrid &&
-                state?.enhancementLevel === 0 &&
-                state?.isSell === false;
-            if (stillOnTarget) {
+            if (matchesBookOrderBook(getVisibleMarketplaceTabContainer(), state, itemHrid)) {
                 consecutiveMisses = 0;
                 return;
             }
@@ -185,7 +182,6 @@ export class AbilityBookCalculator {
         this._abilityUpdateHandler = () => this._refreshActiveCalculator();
         dataManager.on('abilities_updated', this._abilityUpdateHandler);
 
-        // Register with centralized observer to watch for Item Dictionary modal
         this.unregisterObserver = domObserver.onClass(
             'AbilityBookCalculator',
             'ItemDictionary_modalContent__WvEBY',
@@ -203,13 +199,11 @@ export class AbilityBookCalculator {
      */
     async handleItemDictionary(panel) {
         try {
-            // Extract ability HRID from modal title
             const abilityHrid = this.extractAbilityHrid(panel);
             if (!abilityHrid) {
                 return; // Not an ability book
             }
 
-            // Get ability book data
             const itemHrid = abilityHrid.replace('/abilities/', '/items/');
             const gameData = dataManager.getInitClientData();
             if (!gameData) return;
@@ -221,11 +215,9 @@ export class AbilityBookCalculator {
 
             const xpPerBook = itemDetails.abilityBookDetail.experienceGain;
 
-            // Get current ability level and XP
             const abilityData = this.getCurrentAbilityData(abilityHrid);
 
-            // Inject calculator UI
-            this.injectCalculator(panel, abilityData, xpPerBook, itemHrid);
+            await this.injectCalculator(panel, abilityData, xpPerBook, itemHrid);
         } catch (error) {
             console.error('[AbilityBookCalculator] Error handling dictionary:', error);
         }
@@ -335,7 +327,6 @@ export class AbilityBookCalculator {
         const targetXp = levelXpTable[targetLevel];
         const xpNeeded = targetXp - currentXp;
 
-        // Calculate books needed
         let booksNeeded = Math.ceil(xpNeeded / xpPerBook);
 
         // If starting from level 0, need +1 book to learn the ability initially
@@ -354,7 +345,6 @@ export class AbilityBookCalculator {
      * @param {string} itemHrid - Item HRID for market prices
      */
     async injectCalculator(panel, abilityData, xpPerBook, itemHrid) {
-        // Check if already injected
         if (panel.querySelector('.tillLevel')) {
             return;
         }
@@ -367,14 +357,12 @@ export class AbilityBookCalculator {
         // Calculate initial books needed
         const booksNeeded = this.calculateBooksNeeded(currentLevel, currentXp, targetLevel, xpPerBook);
 
-        // Get market prices
         const prices = getItemPrices(itemHrid, 0);
         const ask = prices?.ask || 0;
         const bid = prices?.bid || 0;
         const askOutlier = prices?.askOutlier || false;
         const bidOutlier = prices?.bidOutlier || false;
 
-        // Create calculator HTML
         const calculatorDiv = dom.createStyledDiv(
             {
                 color: config.COLOR_ACCENT,
@@ -387,6 +375,14 @@ export class AbilityBookCalculator {
             '',
             'tillLevel'
         );
+        const formatCosts = (books) => `
+                ${t('abilityBookCalculator.booksNeededLine', { books: numberFormatter(books) })}
+                <br>
+                ${t('abilityBookCalculator.costAskBidLine', {
+                    askCost: formatKMB(Math.ceil(books * ask)) + buildOutlierPriceWarningIcon(askOutlier),
+                    bidCost: formatKMB(Math.ceil(books * bid)) + buildOutlierPriceWarningIcon(bidOutlier),
+                })}
+        `;
 
         calculatorDiv.innerHTML = `
             <div style="margin-bottom: 8px; font-size: 0.95em;">
@@ -404,12 +400,7 @@ export class AbilityBookCalculator {
                 >
             </div>
             <div id="tillLevelNumber" style="font-size: 0.95em;">
-                ${t('abilityBookCalculator.booksNeededLine', { books: numberFormatter(booksNeeded) })}
-                <br>
-                ${t('abilityBookCalculator.costAskBidLine', {
-                    askCost: formatKMB(Math.ceil(booksNeeded * ask)) + buildOutlierPriceWarningIcon(askOutlier),
-                    bidCost: formatKMB(Math.ceil(booksNeeded * bid)) + buildOutlierPriceWarningIcon(bidOutlier),
-                })}
+                ${formatCosts(booksNeeded)}
             </div>
         `;
 
@@ -426,14 +417,7 @@ export class AbilityBookCalculator {
             if (target > currentLevel && target <= 200) {
                 const books = this.calculateBooksNeeded(currentLevel, currentXp, target, xpPerBook);
                 currentBooks = books;
-                display.innerHTML = `
-                    ${t('abilityBookCalculator.booksNeededLine', { books: numberFormatter(books) })}
-                    <br>
-                    ${t('abilityBookCalculator.costAskBidLine', {
-                        askCost: formatKMB(Math.ceil(books * ask)) + buildOutlierPriceWarningIcon(askOutlier),
-                        bidCost: formatKMB(Math.ceil(books * bid)) + buildOutlierPriceWarningIcon(bidOutlier),
-                    })}
-                `;
+                display.innerHTML = formatCosts(books);
             } else {
                 currentBooks = 0;
                 display.innerHTML = `<span style="color: ${config.COLOR_LOSS};">${t('skillCalculatorUi.invalidTargetLevelMessage')}</span>`;
@@ -484,7 +468,7 @@ export class AbilityBookCalculator {
 
             let sessionId = null;
             try {
-                const quantity = Math.ceil(currentBooks);
+                const quantity = currentBooks;
                 sessionId = marketplaceSession.start({
                     owner: MARKETPLACE_OWNER.ABILITY_BOOK,
                     consumeOnFill: true,
@@ -546,7 +530,6 @@ export class AbilityBookCalculator {
      * Refresh colors on existing calculator displays
      */
     refresh() {
-        // Update all .tillLevel elements
         document.querySelectorAll('.tillLevel').forEach((calc) => {
             calc.style.color = config.COLOR_ACCENT;
         });

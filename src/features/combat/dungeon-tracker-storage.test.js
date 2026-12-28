@@ -15,9 +15,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../core/storage.js', () => ({
     default: {
-        getJSON: vi.fn(async (key, storeName, defaultValue) => mocks.store[`${storeName}::${key}`] ?? defaultValue),
+        getJSON: vi.fn(async (key, storeName, defaultValue) =>
+            structuredClone(mocks.store[`${storeName}::${key}`] ?? defaultValue)
+        ),
         setJSON: vi.fn(async (key, value, storeName) => {
-            mocks.store[`${storeName}::${key}`] = value;
+            mocks.store[`${storeName}::${key}`] = structuredClone(value);
             return true;
         }),
         delete: vi.fn(async (key, storeName) => {
@@ -138,11 +140,15 @@ describe('getStatsByName', () => {
 describe('getAllTeamStats', () => {
     test('groups by team and applies the same clear/fail split as getStatsByName', async () => {
         mocks.store['unifiedRuns::allRuns_test-character'] = [
+            successRun({ teamKey: 'Carol', duration: 10000 }),
             successRun({ teamKey: 'Alice,Bob', duration: 5 * 60 * 1000 }),
             successRun({ teamKey: 'Alice,Bob', duration: 5 * 60 * 1000, result: 'fail' }),
         ];
 
-        const [teamStats] = await dungeonTrackerStorage.getAllTeamStats();
+        const teams = await dungeonTrackerStorage.getAllTeamStats();
+        expect(teams).toHaveLength(2);
+        expect(teams.find((team) => team.teamKey === 'Carol').avgTime).toBe(10000);
+        const teamStats = teams.find((team) => team.teamKey === 'Alice,Bob');
 
         expect(teamStats.teamKey).toBe('Alice,Bob');
         expect(teamStats.runCount).toBe(1);
@@ -167,21 +173,18 @@ describe('scrubOutlierRuns', () => {
             ...Array.from({ length: 5 }, (_, i) =>
                 successRun({ teamKey: 'Alice', timestamp: new Date(i * 1000).toISOString(), duration: baseline })
             ),
-            // A short fail that would corrupt the median if it were mixed into the clear group.
-            successRun({
-                teamKey: 'Alice',
-                timestamp: new Date(9000).toISOString(),
-                duration: 10 * 1000,
-                result: 'fail',
-            }),
+            successRun({ teamKey: 'Alice', duration: 4 * baseline }),
+            ...Array.from({ length: 7 }, (_, i) =>
+                successRun({ teamKey: 'Alice', duration: 10000, result: i % 2 ? 'fail' : 'cancel' })
+            ),
         ];
 
         const removed = await dungeonTrackerStorage.scrubOutlierRuns();
 
-        expect(removed).toBe(0);
+        expect(removed).toBe(1);
         const remaining = mocks.store['unifiedRuns::allRuns_test-character'];
-        expect(remaining).toHaveLength(6);
-        expect(remaining.some((r) => r.result === 'fail')).toBe(true);
+        expect(remaining.map((run) => run.duration)).toEqual([...Array(5).fill(baseline), ...Array(7).fill(10000)]);
+        expect(remaining.filter((run) => run.result === 'cancel')).toHaveLength(4);
     });
 });
 
@@ -231,6 +234,7 @@ describe('character-scoped storage', () => {
 
         expect(runs).toHaveLength(1);
         expect(runs[0].dungeonName).toBe('Legacy Run');
+        expect(mocks.store['unifiedRuns::allRuns'][0].dungeonName).toBe('Should Not Be Claimed');
     });
 });
 
@@ -293,4 +297,5 @@ test('history revision tracks writes, including deletes, and skips duplicates', 
     expect(dungeonTrackerStorage.historyRevision).toBe(initial + 1);
     await dungeonTrackerStorage.deleteRunByTimestamp(successRun().timestamp);
     expect(dungeonTrackerStorage.historyRevision).toBe(initial + 2);
+    expect(await dungeonTrackerStorage.getAllRuns()).toEqual([]);
 });

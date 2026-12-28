@@ -188,7 +188,6 @@ class DungeonTrackerUIChart {
     createPopoutModal() {
         this.closeModal?.();
 
-        // Create modal container
         const modal = document.createElement('div');
         modal.id = 'mwi-dt-chart-modal';
         modal.style.cssText = `
@@ -209,7 +208,6 @@ class DungeonTrackerUIChart {
             flex-direction: column;
         `;
 
-        // Create header with close button
         const header = document.createElement('div');
         header.style.cssText = `
             display: flex;

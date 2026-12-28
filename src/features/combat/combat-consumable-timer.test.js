@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../core/config.js', () => ({
     default: {
         getSetting: vi.fn((key) => (key === 'combatConsumableTimer' ? mocks.enabled : false)),
-        getSettingValue: vi.fn((key, fallback) => (key === 'combatStats_runwayWarningThreshold' ? 12 : fallback)),
+        getSettingValue: vi.fn((key, fallback) => (key === 'combatStats_runwayWarningThreshold' ? 8 : fallback)),
         onSettingChange: vi.fn((key, callback) => {
             mocks.settingChangeHandlers[key] = callback;
         }),
@@ -78,64 +78,47 @@ function makeConsumablesContainer(itemSlugs) {
     return { container, itemEls };
 }
 
+function coffeeStats(timeToZeroSeconds) {
+    return {
+        players: [{ isCurrentPlayer: true, consumables: [{ itemHrid: '/items/attack_coffee', timeToZeroSeconds }] }],
+    };
+}
+
+beforeEach(() => {
+    mocks.enabled = true;
+    mocks.latestData = null;
+    mocks.newBattleHandlers = [];
+    document.body.innerHTML = '';
+});
+
+afterEach(() => {
+    combatConsumableTimerFeature.cleanup();
+});
+
 describe('CombatConsumableTimer feature toggle', () => {
-    beforeEach(() => {
-        mocks.enabled = true;
-        mocks.latestData = null;
-        mocks.newBattleHandlers = [];
-        document.body.innerHTML = '';
-    });
-
-    afterEach(() => {
-        combatConsumableTimerFeature.cleanup();
-    });
-
-    test('registers a live setting listener for the combatConsumableTimer toggle at module load', () => {
+    test('registers the setting listener at module load', () => {
         expect(config.onSettingChange).toHaveBeenCalledWith('combatConsumableTimer', expect.any(Function));
-        expect(mocks.settingChangeHandlers.combatConsumableTimer).toBeTypeOf('function');
     });
 
-    test('initialize() is a no-op when the combatConsumableTimer setting is disabled', () => {
+    test('mounts timers and subscribes to battles only while enabled, including after re-enable', () => {
+        const { container } = makeConsumablesContainer(['attack_coffee']);
+        mocks.latestData = coffeeStats(1800);
+        const labels = () => container.querySelectorAll('.mwi-combat-consumable-timer');
         mocks.enabled = false;
         combatConsumableTimerFeature.initialize();
+        expect(labels()).toHaveLength(0);
+        expect(mocks.newBattleHandlers).toHaveLength(0);
 
-        expect(config.getSetting).toHaveBeenCalledWith('combatConsumableTimer');
-    });
-
-    test('toggling the setting off removes injected timers, and back on re-initializes', () => {
-        const { container } = makeConsumablesContainer([]);
-        const marker = document.createElement('div');
-        marker.className = 'mwi-combat-consumable-timer';
-        container.appendChild(marker);
-
-        mocks.settingChangeHandlers.combatConsumableTimer(false);
-        expect(document.querySelector('.mwi-combat-consumable-timer')).toBeNull();
-
-        mocks.enabled = true;
-        mocks.settingChangeHandlers.combatConsumableTimer(true);
-        expect(config.getSetting).toHaveBeenCalledWith('combatConsumableTimer');
-    });
-
-    test('registers a new_battle listener to refresh runway as combat progresses', () => {
-        combatConsumableTimerFeature.initialize();
-        expect(mocks.newBattleHandlers.length).toBe(1);
-
-        combatConsumableTimerFeature.cleanup();
-        expect(mocks.newBattleHandlers.length).toBe(0);
+        for (const enabled of [true, false, true]) {
+            mocks.enabled = enabled;
+            mocks.settingChangeHandlers.combatConsumableTimer(enabled);
+            expect(labels()).toHaveLength(enabled ? 1 : 0);
+            expect(mocks.newBattleHandlers).toHaveLength(enabled ? 1 : 0);
+        }
     });
 });
 
 describe('CombatConsumableTimer runway injection', () => {
-    beforeEach(() => {
-        mocks.enabled = true;
-        mocks.newBattleHandlers = [];
-        document.body.innerHTML = '';
-    });
-
-    afterEach(() => {
-        combatConsumableTimerFeature.cleanup();
-    });
-
     test('shows nothing when Combat Stats has no data at all', () => {
         mocks.latestData = null;
         makeConsumablesContainer(['attack_coffee']);
@@ -146,14 +129,7 @@ describe('CombatConsumableTimer runway injection', () => {
     });
 
     test('places a caption directly under each tracked icon, omitting untracked ones', () => {
-        mocks.latestData = {
-            players: [
-                {
-                    isCurrentPlayer: true,
-                    consumables: [{ itemHrid: '/items/attack_coffee', timeToZeroSeconds: 1800 }],
-                },
-            ],
-        };
+        mocks.latestData = coffeeStats(1800);
         const { itemEls } = makeConsumablesContainer(['attack_coffee', 'blackberry_donut']);
 
         combatConsumableTimerFeature.initialize();
@@ -167,14 +143,7 @@ describe('CombatConsumableTimer runway injection', () => {
     });
 
     test('a healthy runway has no warning and no tooltip', () => {
-        mocks.latestData = {
-            players: [
-                {
-                    isCurrentPlayer: true,
-                    consumables: [{ itemHrid: '/items/attack_coffee', timeToZeroSeconds: 100 * 3600 }],
-                },
-            ],
-        };
+        mocks.latestData = coffeeStats(100 * 3600);
         makeConsumablesContainer(['attack_coffee']);
 
         combatConsumableTimerFeature.initialize();
@@ -185,14 +154,7 @@ describe('CombatConsumableTimer runway injection', () => {
     });
 
     test('gives each rendered slot its own caption, even when the same item is slotted twice', () => {
-        mocks.latestData = {
-            players: [
-                {
-                    isCurrentPlayer: true,
-                    consumables: [{ itemHrid: '/items/attack_coffee', timeToZeroSeconds: 1800 }],
-                },
-            ],
-        };
+        mocks.latestData = coffeeStats(1800);
         makeConsumablesContainer(['attack_coffee', 'attack_coffee']);
 
         combatConsumableTimerFeature.initialize();
@@ -204,27 +166,13 @@ describe('CombatConsumableTimer runway injection', () => {
     });
 
     test('refreshes the displayed runway when a new_battle event fires mid-combat', () => {
-        mocks.latestData = {
-            players: [
-                {
-                    isCurrentPlayer: true,
-                    consumables: [{ itemHrid: '/items/attack_coffee', timeToZeroSeconds: 36000 }],
-                },
-            ],
-        };
+        mocks.latestData = coffeeStats(36000);
         makeConsumablesContainer(['attack_coffee']);
 
         combatConsumableTimerFeature.initialize();
-        expect(document.querySelector('.mwi-combat-consumable-timer').textContent).toBe('⚠ ~10h');
+        expect(document.querySelector('.mwi-combat-consumable-timer').textContent).toBe('~10h');
 
-        mocks.latestData = {
-            players: [
-                {
-                    isCurrentPlayer: true,
-                    consumables: [{ itemHrid: '/items/attack_coffee', timeToZeroSeconds: 1800 }],
-                },
-            ],
-        };
+        mocks.latestData = coffeeStats(1800);
         mocks.newBattleHandlers.forEach((handler) => handler());
 
         expect(document.querySelector('.mwi-combat-consumable-timer').textContent).toBe('⚠ ~1h');

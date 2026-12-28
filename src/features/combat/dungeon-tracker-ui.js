@@ -52,14 +52,12 @@ class DungeonTrackerUI {
         }
         this.isInitialized = true;
 
-        // Load saved state
         await this.state.load();
 
         this.chart = new DungeonTrackerUIChart(this.state);
         this.history = new DungeonTrackerUIHistory(this.state, this.formatTime.bind(this));
-        this.interactions = new DungeonTrackerUIInteractions(this.state, this.chart, this.history);
+        this.interactions = new DungeonTrackerUIInteractions(this.state, this.chart);
 
-        // Set up history delete callback
         this.history.onDelete(() => this.refreshHistoryAndChart());
 
         this.createUI();
@@ -84,7 +82,6 @@ class DungeonTrackerUI {
             this.update(currentRun);
         };
 
-        // Register for dungeon tracker updates
         dungeonTracker.onUpdate(this.dungeonUpdateHandler);
 
         // Start update loop (updates current wave time every second)
@@ -95,15 +92,12 @@ class DungeonTrackerUI {
      * Create UI elements
      */
     createUI() {
-        // Create container
         this.container = document.createElement('div');
         this.container.id = 'mwi-dungeon-tracker';
         this.container.style.display = 'none';
 
-        // Apply saved position or default
         this.state.updatePosition(this.container);
 
-        // Add HTML structure
         this.container.innerHTML = `
             <div id="mwi-dt-inner" style="overflow: hidden; border-radius: 6px;">
             <div id="mwi-dt-header" style="
@@ -165,7 +159,6 @@ class DungeonTrackerUI {
             </div>
 
             <div id="mwi-dt-content" style="padding: 12px 20px; display: flex; flex-direction: column; gap: 12px;">
-                <!-- Progress bar -->
                 <div>
                     <div style="background: #333; border-radius: 4px; height: 20px; position: relative; overflow: hidden;">
                         <div id="mwi-dt-progress-bar" style="
@@ -219,7 +212,6 @@ class DungeonTrackerUI {
                     </div>
                 </div>
 
-                <!-- Keys section (collapsible placeholder) -->
                 <div id="mwi-dt-keys-section" style="padding-top: 8px; border-top: 1px solid #444;">
                     <div id="mwi-dt-keys-header" style="
                         display: flex;
@@ -241,11 +233,9 @@ class DungeonTrackerUI {
                         font-size: 11px;
                         color: #ccc;
                     ">
-                        <!-- Keys will be populated dynamically -->
                     </div>
                 </div>
 
-                <!-- Run history section (unified with grouping/filtering) -->
                 <div style="padding-top: 8px; border-top: 1px solid #444;">
                     <div id="mwi-dt-run-history-header" style="
                         display: flex;
@@ -286,7 +276,6 @@ class DungeonTrackerUI {
                         </div>
                     </div>
 
-                    <!-- Grouping and filtering controls -->
                     <div id="mwi-dt-controls" style="
                         display: none;
                         padding: 8px 0;
@@ -381,14 +370,12 @@ class DungeonTrackerUI {
                         font-size: 11px;
                         color: #ccc;
                     ">
-                        <!-- Run list populated dynamically -->
                         <div style="color: #888; font-style: italic; text-align: center; padding: 8px;">${t(
                             'dungeonTrackerUi.noRunsYet'
                         )}</div>
                     </div>
                 </div>
 
-                <!-- Run Chart section (collapsible) -->
                 <div style="padding-top: 8px; border-top: 1px solid #444;">
                     <div id="mwi-dt-chart-header" style="
                         display: flex;
@@ -462,18 +449,15 @@ class DungeonTrackerUI {
             keysList: this.container.querySelector('#mwi-dt-keys-list'),
         };
 
-        // Add to page
         document.body.appendChild(this.container);
         registerFloatingPanel(this.container);
 
-        // Setup all interactions with callbacks
         this.interactions.setupAll(this.container, {
             onHistoryChange: () => this.refreshHistoryAndChart(),
             onChartExpand: () => this.updateChart(),
             onPanelExpand: () => this.renderPendingChart(),
         });
 
-        // Apply initial states
         this.interactions.applyInitialStates();
     }
 
@@ -572,31 +556,17 @@ class DungeonTrackerUI {
             failRate: failCount / (totalRuns + failCount || 1),
         };
 
-        // Update header stats (always visible)
-        const headerLast = this.container.querySelector('#mwi-dt-header-last');
-        if (headerLast) {
-            headerLast.textContent = lastRunTime > 0 ? this.formatTime(lastRunTime) : '--:--';
-        }
-
-        const headerAvg = this.container.querySelector('#mwi-dt-header-avg');
-        if (headerAvg) {
-            headerAvg.textContent = stats.avgTime > 0 ? this.formatTime(stats.avgTime) : '--:--';
-        }
-
-        const headerRuns = this.container.querySelector('#mwi-dt-header-runs');
-        if (headerRuns) {
-            headerRuns.textContent = stats.totalRuns.toString();
-        }
-
-        // Update run-level stats in content area (2x2 grid)
-        const avgTime = this.container.querySelector('#mwi-dt-avg-time');
-        if (avgTime) {
-            avgTime.textContent = stats.avgTime > 0 ? this.formatTime(stats.avgTime) : '--:--';
-        }
-
-        const lastTime = this.container.querySelector('#mwi-dt-last-time');
-        if (lastTime) {
-            lastTime.textContent = lastRunTime > 0 ? this.formatTime(lastRunTime) : '--:--';
+        const last = lastRunTime > 0 ? this.formatTime(lastRunTime) : '--:--';
+        const average = stats.avgTime > 0 ? this.formatTime(stats.avgTime) : '--:--';
+        for (const [id, text] of [
+            ['header-last', last],
+            ['header-avg', average],
+            ['header-runs', stats.totalRuns.toString()],
+            ['avg-time', average],
+            ['last-time', last],
+        ]) {
+            const element = this.container.querySelector('#mwi-dt-' + id);
+            if (element) element.textContent = text;
         }
 
         const fastestTimeElement = this.container.querySelector('#mwi-dt-fastest-time');
@@ -630,11 +600,10 @@ class DungeonTrackerUI {
     updateRunKeys(request) {
         const { run, allRuns } = request;
         const keyCountsMap = run.keyCountsMap || {};
+        const playerNames = Object.keys(keyCountsMap);
         const characterName =
-            dataManager.characterData?.character?.name ||
-            Object.keys(keyCountsMap)[0] ||
-            t('dungeonTrackerUi.characterNameFallback');
-        const team = dungeonTrackerStorage.getTeamKey(Object.keys(keyCountsMap));
+            dataManager.characterData?.character?.name || playerNames[0] || t('dungeonTrackerUi.characterNameFallback');
+        const team = dungeonTrackerStorage.getTeamKey([...playerNames]);
         const partyChanged = request.team !== team || request.characterName !== characterName;
         if (partyChanged || request.dungeonName !== run.dungeonName) {
             request.team = team;
@@ -670,7 +639,7 @@ class DungeonTrackerUI {
         request.keyRows = new Map();
         keysList.replaceChildren();
         // Get all players sorted (current character first, then alphabetically)
-        const playerNames = Object.keys(keyCountsMap).sort((a, b) => {
+        playerNames.sort((a, b) => {
             if (a === characterName) return -1;
             if (b === characterName) return 1;
             return a.localeCompare(b);
@@ -683,7 +652,6 @@ class DungeonTrackerUI {
             return;
         }
 
-        // Build player list HTML
         playerNames.forEach((playerName) => {
             const keyCount = keyCountsMap[playerName];
             const isCurrentPlayer = playerName === characterName;
@@ -833,12 +801,10 @@ class DungeonTrackerUI {
      * Start the update loop (updates current wave time every second)
      */
     startUpdateLoop() {
-        // Clear existing interval
         if (this.updateInterval) {
             clearInterval(this.updateInterval);
         }
 
-        // Update every second
         this.updateInterval = setInterval(() => {
             if (this.isVisible()) this.updateProgress(dungeonTracker.getCurrentRun());
         }, 1000);
@@ -858,14 +824,8 @@ class DungeonTrackerUI {
             this.dungeonUpdateHandler = null;
         }
 
-        // Clear update interval
-        if (this.updateInterval) {
-            clearInterval(this.updateInterval);
-            this.updateInterval = null;
-        }
-
         this.timerRegistry.clearAll();
-        this.historyRefreshRequest = null;
+        this.updateInterval = null;
         this.chartRenderRequest = null;
         this.isChartDirty = true;
         this.chart?.cleanup();
@@ -884,26 +844,12 @@ class DungeonTrackerUI {
             unregisterFloatingPanel(this.container);
         }
 
-        if (this.interactions && this.interactions.cleanup) {
-            this.interactions.cleanup();
-        }
-
-        // Clear instance reference
+        this.interactions?.cleanup();
         this.container = null;
         this.progress = null;
-
-        // Clean up module references
-        if (this.chart) {
-            this.chart = null;
-        }
-        if (this.history) {
-            this.history = null;
-        }
-        if (this.interactions) {
-            this.interactions = null;
-        }
-
-        // Reset initialization flag
+        this.chart = null;
+        this.history = null;
+        this.interactions = null;
         this.isInitialized = false;
     }
 

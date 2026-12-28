@@ -1,9 +1,8 @@
 /**
- * Tests for LabyrinthClearRate's Apply Skip feature (one-click apply-recommended-threshold).
+ * Tests for LabyrinthClearRate's Apply Skip feature.
  *
- * The Labyrinth Automation tab requires Edit -> adjust value -> Save per room, one server
- * request per Save. This forwards that same click sequence with the recommended value already
- * filled in, so repeatedly clicking one proxy button works through every mismatched room.
+ * Apply opens Edit and fills in the recommendation. The player clicks the native
+ * Save button next to the controls to submit one change at a time.
  *
  * The critical regression this guards against: the existing setting_updated handler wipes all
  * computed recommendations on ANY settings change (deliberately, since e.g. crate changes can
@@ -61,7 +60,6 @@ vi.mock('../combat-sim/combat-sim-runner.js', async () => {
 
 vi.mock('../../core/loadout-state.js', () => ({
     default: {
-        getSnapshotById: vi.fn(() => null),
         getUsableSnapshotById: vi.fn(() => null),
         onUpdate: vi.fn(),
         offUpdate: vi.fn(),
@@ -135,12 +133,16 @@ function buildRoomRow({ roomHrid, isSkill, settingKey, currentValue }) {
         const input = document.createElement('input');
         input.type = 'number';
         input.value = String(dataManager.characterData.characterSetting[settingKey]);
+        let typedValue = input.value;
+        input.addEventListener('input', () => {
+            typedValue = input.value;
+        });
         cell.appendChild(input);
 
         const saveButton = document.createElement('button');
         saveButton.textContent = 'Save';
         saveButton.addEventListener('click', () => {
-            const value = Number(input.value);
+            const value = Number(typedValue);
             savedCalls.push({ roomHrid, settingKey, value });
             dataManager.characterData.characterSetting[settingKey] = value;
             renderViewMode();
@@ -175,12 +177,15 @@ function buildAutomationTable(rooms) {
 /**
  * Call applyNextRecommendedSkip() (auto-fills the value but never auto-clicks Save - a genuine
  * click is required, per TLA-062), then simulate that click on the given cell's resulting Save
- * button, exactly as the user would after scrolling down to the row themselves.
+ * button beside the controls.
  */
 function applySkipAndClickSave(feature, cell) {
+    const previousSaves = savedCalls.length;
     feature.applyNextRecommendedSkip();
     const saveButton = Array.from(cell.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Save');
-    saveButton?.click();
+    expect(savedCalls).toHaveLength(previousSaves);
+    expect(saveButton).toBeDefined();
+    saveButton.click();
 }
 
 beforeEach(() => {
@@ -190,7 +195,6 @@ beforeEach(() => {
     dataManager.characterData = { characterSetting: {} };
     dataManager.getSkills.mockReset().mockReturnValue([]);
     dataManager.getInitClientData.mockReset().mockReturnValue({});
-    loadoutState.getSnapshotById.mockReset().mockReturnValue(null);
     loadoutState.getUsableSnapshotById.mockReset().mockReturnValue(null);
     combatAdapter.buildPlayerDTO.mockReset();
     combatAdapter.buildGameDataPayload.mockReset();
@@ -452,7 +456,7 @@ describe('signed labyrinth skip threshold semantics', () => {
         feature.injectOverlays();
 
         const badge = document.querySelector('.mwi-labyrinth-clear');
-        expect(badge).not.toBeNull();
+        expect(badge.title).toContain('Room Level: 43');
         expect(badge.textContent).not.toBe('...');
     });
 
@@ -525,7 +529,7 @@ describe('getRoomsNeedingSkipUpdate', () => {
 });
 
 describe('applyNextRecommendedSkip', () => {
-    test('forwards Edit then Save with the recommended value, resulting in exactly one save', () => {
+    test('fills the recommendation and saves once when the player clicks Save', () => {
         const feature = new LabyrinthClearRate();
         const [cell] = buildAutomationTable([
             { roomHrid: '/skills/milking', isSkill: true, settingKey: 'labyrinthSkipMilking', currentValue: 5 },
@@ -696,10 +700,13 @@ describe('TLA-062: visual Save/Apply Skip swap', () => {
         feature.injectRecommendControls();
 
         feature.applyNextRecommendedSkip();
+        const saveButton = feature._pendingSaveButton;
+        expect(saveButton.style.position).toBe('fixed');
         expect(feature._pendingSaveButton).not.toBeNull();
 
         feature.disable();
 
+        expect(saveButton.style.position).toBe('');
         expect(feature._pendingSaveButton).toBeNull();
     });
 
@@ -744,7 +751,7 @@ describe('TLA-062: visual Save/Apply Skip swap', () => {
 describe('TLA-048: Apply Skip one-save-in-flight reentrancy guard', () => {
     test('TLA048-01: an immediate second invocation before ACK is ignored - exactly one Save, first room only', () => {
         const feature = new LabyrinthClearRate();
-        const [milkingCell] = buildAutomationTable([
+        const [milkingCell, foragingCell] = buildAutomationTable([
             { roomHrid: '/skills/milking', isSkill: true, settingKey: 'labyrinthSkipMilking', currentValue: 5 },
             { roomHrid: '/skills/foraging', isSkill: true, settingKey: 'labyrinthSkipForaging', currentValue: 20 },
         ]);
@@ -759,6 +766,8 @@ describe('TLA-048: Apply Skip one-save-in-flight reentrancy guard', () => {
         );
         saveButton.click();
 
+        feature.applyNextRecommendedSkip();
+        expect(foragingCell.querySelector('input')).toBeNull();
         expect(savedCalls).toHaveLength(1);
         expect(savedCalls[0]).toEqual({ roomHrid: '/skills/milking', settingKey: 'labyrinthSkipMilking', value: 15 });
         expect(feature._pendingSelfAppliedKey).toBe('labyrinthSkipMilking');
@@ -1065,16 +1074,16 @@ describe('_updateApplyButtonState', () => {
     });
 });
 
-describe('room-grid tile badges (the interactive maze view, distinct from the Automation tab table)', () => {
-    function buildRoomGridCell(x, y) {
-        const cell = document.createElement('div');
-        cell.className = 'LabyrinthPanel_roomCell__3CSgp';
-        cell.dataset.roomX = String(x);
-        cell.dataset.roomY = String(y);
-        document.body.appendChild(cell);
-        return cell;
-    }
+function buildRoomGridCell(x, y) {
+    const cell = document.createElement('div');
+    cell.className = 'LabyrinthPanel_roomCell__3CSgp';
+    cell.dataset.roomX = String(x);
+    cell.dataset.roomY = String(y);
+    document.body.appendChild(cell);
+    return cell;
+}
 
+describe('room-grid tile badges (the interactive maze view, distinct from the Automation tab table)', () => {
     test('badges a visible skilling room tile using roomData indexed by [y][x]', () => {
         const feature = new LabyrinthClearRate();
         const cell = buildRoomGridCell(1, 2);
@@ -1088,7 +1097,7 @@ describe('room-grid tile badges (the interactive maze view, distinct from the Au
         feature.injectOverlays();
 
         const badge = cell.querySelector('.mwi-labyrinth-grid-clear');
-        expect(badge).not.toBeNull();
+        expect(badge.title).toContain('Room Level: 40');
         expect(badge.textContent).not.toBe('');
     });
 
@@ -1142,9 +1151,9 @@ describe('room-grid tile badges (the interactive maze view, distinct from the Au
         dataManager.getSkills.mockReturnValue([{ skillHrid: '/skills/foraging', level: 40 }]);
 
         feature.injectOverlays();
-
-        expect(document.querySelector('.mwi-labyrinth-clear')).not.toBeNull();
-        expect(gridCell.querySelector('.mwi-labyrinth-grid-clear')).not.toBeNull();
+        feature.injectOverlays();
+        expect(document.querySelectorAll('.mwi-labyrinth-clear')).toHaveLength(1);
+        expect(gridCell.querySelectorAll('.mwi-labyrinth-grid-clear')).toHaveLength(1);
     });
 
     test('does nothing when the grid has no roomData yet (neither live nor init payload)', () => {
@@ -1164,20 +1173,14 @@ describe('skilling/enhancing success chance floor matches the in-game guide mini
         successBonus: -1,
         doubleProgressBonus: 0,
     });
-
-    test('computeSkillingClearWithParams never reports a success chance below 5%', () => {
-        const feature = new LabyrinthClearRate();
-        const result = feature.computeSkillingClearWithParams(zeroMetrics(), 1, 100);
-
-        expect(result.successChance).toBe(0.05);
-    });
-
-    test('computeEnhancingClearWithParams never reports a success chance below 5%', () => {
-        const feature = new LabyrinthClearRate();
-        const result = feature.computeEnhancingClearWithParams(zeroMetrics(), 1, 100);
-
-        expect(result.successChance).toBe(0.05);
-    });
+    test.each(['computeSkillingClearWithParams', 'computeEnhancingClearWithParams'])(
+        '%s clamps low chances but permits higher chances',
+        (method) => {
+            const feature = new LabyrinthClearRate();
+            expect(feature[method](zeroMetrics(), 1, 100).successChance).toBe(0.05);
+            expect(feature[method]({ ...zeroMetrics(), successBonus: 0 }, 100, 100).successChance).toBe(0.7);
+        }
+    );
 });
 
 describe('labyrinth room tooltips show expected XP for every room type we can compute it for', () => {
@@ -1272,8 +1275,6 @@ describe('updateBadge — grid overlay text does not overflow the ~46px room til
         badge.className = 'mwi-labyrinth-grid-clear';
 
         feature.updateBadge(badge, { clearChance: 0.97, expectedSeconds: 83 }, 100);
-
-        expect(badge.textContent).toBe('97%1:23');
         expect(badge.querySelector('br')).not.toBeNull();
         expect(badge.innerHTML).toBe('97%<br>1:23');
     });
@@ -1281,6 +1282,7 @@ describe('updateBadge — grid overlay text does not overflow the ~46px room til
     test('at or above 100% clear chance, shows only the time on a single line (already fits)', () => {
         const feature = new LabyrinthClearRate();
         const badge = document.createElement('span');
+        badge.className = 'mwi-labyrinth-grid-clear';
 
         feature.updateBadge(badge, { clearChance: 1, expectedSeconds: 15 }, 100);
 
@@ -1303,9 +1305,13 @@ describe('updateBadge — grid overlay text does not overflow the ~46px room til
     test('an error result still shows a plain message without a two-line split', () => {
         const feature = new LabyrinthClearRate();
         const badge = document.createElement('span');
+        badge.className = 'mwi-labyrinth-grid-clear';
+        feature.updateBadge(badge, { clearChance: 0.62, expectedSeconds: 145 }, 100);
+        expect(badge.style.backgroundColor).not.toBe('');
 
         feature.updateBadge(badge, { error: 'Configured loadout is unavailable' }, 100);
 
+        expect(badge.style.backgroundColor).toBe('');
         expect(badge.textContent).toBe('Loadout unavailable');
         expect(badge.querySelector('br')).toBeNull();
     });
@@ -1343,16 +1349,14 @@ describe('Automation-tab badge and tile colors', () => {
         const feature = new LabyrinthClearRate();
         vi.spyOn(feature, 'extractRoomHrid').mockReturnValue('/skills/milking');
         const spy = vi.spyOn(feature, 'computeSkillingClear');
-        document.body.innerHTML =
-            '<div class="LabyrinthPanel_skipThreshold__x"><span>≥ 5</span></div>' +
-            '<div class="LabyrinthPanel_roomCell__y"></div>';
-
+        document.body.innerHTML = '<div class="LabyrinthPanel_skipThreshold__x"><span>≥ 5</span></div>';
+        const tile = buildRoomGridCell(0, 0);
+        feature.roomData = [[{ skillHrid: '/skills/foraging', recommendedLevel: 40 }]];
         config.getSetting.mockImplementation((key) => key !== 'labyrinthClearRateAutomation');
         feature.injectOverlays();
-
-        expect(spy).not.toHaveBeenCalled();
+        expect(spy).toHaveBeenCalledExactlyOnceWith('/skills/foraging', 40);
+        expect(tile.querySelector('.mwi-labyrinth-grid-clear').title).toContain('Room Level: 40');
         expect(document.querySelector('.mwi-labyrinth-clear')).toBeNull();
-        document.body.innerHTML = '';
     });
 });
 
@@ -1368,13 +1372,6 @@ describe('independent toggles: room-tile calculator vs live clear chance', () =>
     function registeredEvents() {
         return webSocketHook.on.mock.calls.map(([event]) => event);
     }
-
-    beforeEach(() => {
-        webSocketHook.on.mockClear();
-        webSocketHook.off.mockClear();
-        domObserver.onClass.mockClear();
-        loadoutState.onUpdate.mockClear();
-    });
 
     afterEach(() => {
         config.getSetting.mockImplementation(() => true);
@@ -1409,23 +1406,26 @@ describe('independent toggles: room-tile calculator vs live clear chance', () =>
         expect(registeredEvents()).toContain('labyrinth_room_progress');
         expect(registeredEvents()).toContain('labyrinth_updated');
         both.disable();
-
-        webSocketHook.on.mockClear();
+        vi.clearAllMocks();
         setToggles({ clearRate: false, live: false });
         new LabyrinthClearRate().initialize();
+        expect(domObserver.onClass).not.toHaveBeenCalled();
+        expect(loadoutState.onUpdate).not.toHaveBeenCalled();
         expect(webSocketHook.on).not.toHaveBeenCalled();
     });
 
     test('initializing twice registers each half once, and disable removes the live handler', () => {
-        setToggles({ clearRate: false, live: true });
+        setToggles({ clearRate: true, live: true });
         const feature = new LabyrinthClearRate();
         feature.initialize();
         feature.initialize();
-        expect(webSocketHook.on).toHaveBeenCalledTimes(1);
-
-        const handler = feature.liveProgressHandler;
+        expect(registeredEvents().sort()).toEqual(['labyrinth_room_progress', 'labyrinth_updated', 'setting_updated']);
+        expect(domObserver.onClass).toHaveBeenCalledOnce();
+        expect(loadoutState.onUpdate).toHaveBeenCalledOnce();
         feature.disable();
-        expect(webSocketHook.off).toHaveBeenCalledWith('labyrinth_room_progress', handler);
+        for (const [event, handler] of webSocketHook.on.mock.calls)
+            expect(webSocketHook.off).toHaveBeenCalledWith(event, handler);
+        expect(loadoutState.offUpdate).toHaveBeenCalledWith(loadoutState.onUpdate.mock.calls[0][0]);
     });
 });
 
@@ -1581,6 +1581,9 @@ describe('sim attempts for tile badges and Recommend', () => {
 
         attemptsInput.value = '1200';
         attemptsInput.dispatchEvent(new Event('input'));
+        expect(attemptsInput.dataset.userEdited).toBe('1');
+        feature.injectRecommendControls();
+        expect(attemptsInput.value).toBe('1200');
         attemptsInput.dispatchEvent(new Event('change'));
 
         expect(config.setSettingValue).toHaveBeenCalledWith('labyrinthSimAttempts', 1200);
@@ -1616,6 +1619,9 @@ describe('sim attempts for tile badges and Recommend', () => {
 
         rateInput.value = '50';
         rateInput.dispatchEvent(new Event('input'));
+        expect(rateInput.dataset.userEdited).toBe('1');
+        feature.injectRecommendControls();
+        expect(rateInput.value).toBe('50');
         rateInput.dispatchEvent(new Event('change'));
         expect(config.setSettingValue).toHaveBeenLastCalledWith('labyrinthRecommendTargetRate', 50);
         expect(rateInput.dataset.userEdited).toBeUndefined();

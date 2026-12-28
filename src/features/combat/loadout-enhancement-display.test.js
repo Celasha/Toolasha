@@ -68,29 +68,34 @@ const entry = (itemHrid, savedLevel, highestOwnedLevel, status) => ({
 const show = (equipment, name = 'Mine', snapshotId = '1') => ({ name, snapshotId, equipment });
 
 describe('Loadout Enhancement Display saved levels', () => {
-    test('turns the number red, with a tooltip, when the loadout will not give the saved level', () => {
+    test.each([
+        ['higherIgnored', 5],
+        ['missingExact', 7],
+        ['lowerOwned', 11],
+    ])('shows a warning for %s', (status, saved) => {
         buildPanel('Mine', ['sword']);
         mocks.owned = new Map([['/items/sword', { highestEnhancementLevel: 9 }]]);
-        mocks.displays = [show([entry('/items/sword', 5, 9, 'higherIgnored')])];
+        mocks.displays = [show([entry('/items/sword', saved, 9, status)])];
 
         feature.initialize();
 
         const [overlay] = levelOverlays();
         expect(overlay.textContent).toBe('+9');
         expect(overlay.style.color).toBe(RED);
-        expect(overlay.title).toBe('loadoutSavedLevel.higherIgnored|5|9');
+        expect(overlay.title).toBe(`loadoutSavedLevel.${status}|${saved}|9`);
         expect(overlay.style.pointerEvents).toBe('auto');
     });
 
     test.each(['current', 'higherEquipped'])('leaves the number alone for status %s', (status) => {
         buildPanel('Mine', ['sword']);
         mocks.owned = new Map([['/items/sword', { highestEnhancementLevel: 9 }]]);
-        mocks.displays = [show([entry('/items/sword', 5, 9, status)])];
+        mocks.displays = [show([entry('/items/sword', status === 'current' ? 9 : 5, 9, status)])];
 
         feature.initialize();
 
         const [overlay] = levelOverlays();
-        expect(overlay.style.color).not.toBe(RED);
+        expect(overlay.style.color).toBe('rgb(34, 197, 94)');
+        expect(overlay.textContent).toBe('+9');
         expect(overlay.title).toBe('');
         expect(overlay.style.pointerEvents).toBe('none');
     });
@@ -139,7 +144,9 @@ describe('Loadout Enhancement Display saved levels', () => {
 
         const [overlay] = levelOverlays();
         expect(overlay.textContent).toBe('+9');
-        expect(overlay.style.color).not.toBe(RED);
+        expect(overlay.style.color).toBe('rgb(34, 197, 94)');
+        expect(overlay.title).toBe('');
+        expect(overlay.style.pointerEvents).toBe('none');
     });
 
     test('redraws when Core reports a loadout or ownership update, and stops after cleanup', () => {

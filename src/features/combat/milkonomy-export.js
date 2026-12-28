@@ -7,15 +7,66 @@ import dataManager from '../../core/data-manager.js';
 import storage from '../../core/storage.js';
 import { SCROLL_BUFF_ITEMS } from '../../utils/scroll-buff-values.js';
 
-/**
- * Get character data from dataManager (in-memory, always current).
- * @returns {Object|null}
- */
-function getCharacterData() {
-    const data = dataManager.characterData;
-    if (!data) console.error('[Milkonomy Export] No character data found');
-    return data || null;
-}
+const HOUSE_ROOMS = {
+    '/action_types/milking': '/house_rooms/dairy_barn',
+    '/action_types/foraging': '/house_rooms/garden',
+    '/action_types/woodcutting': '/house_rooms/log_shed',
+    '/action_types/cheesesmithing': '/house_rooms/forge',
+    '/action_types/crafting': '/house_rooms/workshop',
+    '/action_types/tailoring': '/house_rooms/sewing_parlor',
+    '/action_types/cooking': '/house_rooms/kitchen',
+    '/action_types/brewing': '/house_rooms/brewery',
+    '/action_types/alchemy': '/house_rooms/laboratory',
+    '/action_types/enhancing': '/house_rooms/observatory',
+};
+
+const SLOT_NAMES = {
+    '/equipment_types/milking_tool': 'milking_tool',
+    '/equipment_types/foraging_tool': 'foraging_tool',
+    '/equipment_types/woodcutting_tool': 'woodcutting_tool',
+    '/equipment_types/cheesesmithing_tool': 'cheesesmithing_tool',
+    '/equipment_types/crafting_tool': 'crafting_tool',
+    '/equipment_types/tailoring_tool': 'tailoring_tool',
+    '/equipment_types/cooking_tool': 'cooking_tool',
+    '/equipment_types/brewing_tool': 'brewing_tool',
+    '/equipment_types/alchemy_tool': 'alchemy_tool',
+    '/equipment_types/enhancing_tool': 'enhancing_tool',
+    '/equipment_types/legs': 'legs',
+    '/equipment_types/body': 'body',
+    '/equipment_types/charm': 'charm',
+    '/equipment_types/off_hand': 'off_hand',
+    '/equipment_types/head': 'head',
+    '/equipment_types/hands': 'hands',
+    '/equipment_types/feet': 'feet',
+    '/equipment_types/neck': 'neck',
+    '/equipment_types/earrings': 'earrings',
+    '/equipment_types/ring': 'ring',
+    '/equipment_types/pouch': 'pouch',
+};
+
+const SKILLS = [
+    'milking',
+    'foraging',
+    'woodcutting',
+    'cheesesmithing',
+    'crafting',
+    'tailoring',
+    'cooking',
+    'brewing',
+    'alchemy',
+    'enhancing',
+];
+
+const SPECIAL_SLOTS = [
+    '/equipment_types/off_hand',
+    '/equipment_types/head',
+    '/equipment_types/hands',
+    '/equipment_types/feet',
+    '/equipment_types/neck',
+    '/equipment_types/earrings',
+    '/equipment_types/ring',
+    '/equipment_types/pouch',
+];
 
 /**
  * Get profile list from IndexedDB (cross-session, works on all platforms).
@@ -36,30 +87,7 @@ async function getProfileList() {
  * @returns {string} Milkonomy slot name
  */
 function mapSlotType(slotType) {
-    const mapping = {
-        '/equipment_types/milking_tool': 'milking_tool',
-        '/equipment_types/foraging_tool': 'foraging_tool',
-        '/equipment_types/woodcutting_tool': 'woodcutting_tool',
-        '/equipment_types/cheesesmithing_tool': 'cheesesmithing_tool',
-        '/equipment_types/crafting_tool': 'crafting_tool',
-        '/equipment_types/tailoring_tool': 'tailoring_tool',
-        '/equipment_types/cooking_tool': 'cooking_tool',
-        '/equipment_types/brewing_tool': 'brewing_tool',
-        '/equipment_types/alchemy_tool': 'alchemy_tool',
-        '/equipment_types/enhancing_tool': 'enhancing_tool',
-        '/equipment_types/legs': 'legs',
-        '/equipment_types/body': 'body',
-        '/equipment_types/charm': 'charm',
-        '/equipment_types/off_hand': 'off_hand',
-        '/equipment_types/head': 'head',
-        '/equipment_types/hands': 'hands',
-        '/equipment_types/feet': 'feet',
-        '/equipment_types/neck': 'neck',
-        '/equipment_types/earrings': 'earrings',
-        '/equipment_types/ring': 'ring',
-        '/equipment_types/pouch': 'pouch',
-    };
-    return mapping[slotType] || slotType;
+    return SLOT_NAMES[slotType] || slotType;
 }
 
 /**
@@ -83,9 +111,6 @@ function getSkillLevel(skills, actionType) {
  * @returns {string|null} Equipment slot type HRID or null
  */
 function locationToSlotType(locationHrid) {
-    // Map item locations to equipment slot types
-    // Location format: /item_locations/X
-    // Slot type format: /equipment_types/X
     if (!locationHrid || !locationHrid.startsWith('/item_locations/')) {
         return null;
     }
@@ -101,20 +126,9 @@ function locationToSlotType(locationHrid) {
  * @returns {boolean} True if item has stats for this skill
  */
 function itemHasSkillStats(itemDetail, skillName) {
-    if (!itemDetail || !itemDetail.equipmentDetail || !itemDetail.equipmentDetail.noncombatStats) {
-        return false;
-    }
-
-    const stats = itemDetail.equipmentDetail.noncombatStats;
-
-    // Check if any stat key contains the skill name (e.g., brewingSpeed, brewingEfficiency, brewingRareFind)
-    for (const statKey of Object.keys(stats)) {
-        if (statKey.toLowerCase().startsWith(skillName.toLowerCase())) {
-            return true;
-        }
-    }
-
-    return false;
+    const stats = itemDetail?.equipmentDetail?.noncombatStats;
+    if (!stats) return false;
+    return Object.keys(stats).some((key) => key.toLowerCase().startsWith(skillName));
 }
 
 /**
@@ -126,46 +140,38 @@ function itemHasSkillStats(itemDetail, skillName) {
  * @returns {Object} Equipment object or empty object with just type
  */
 function getBestEquipmentForSkill(inventory, gameData, skillName, slotType) {
-    if (!inventory || !gameData || !gameData.itemDetailMap) {
+    if (!gameData.itemDetailMap) {
         return { type: mapSlotType(slotType) };
     }
 
-    // Filter inventory for matching items
     const matchingItems = [];
 
     for (const invItem of inventory) {
-        // Skip items without HRID
         if (!invItem.itemHrid) {
             continue;
         }
 
         const itemDetail = gameData.itemDetailMap[invItem.itemHrid];
 
-        // Skip non-equipment items (resources, consumables, etc.)
         if (!itemDetail || !itemDetail.equipmentDetail) {
             continue;
         }
 
-        // Check if item matches the slot type
         const itemSlotType = itemDetail.equipmentDetail.type;
         if (itemSlotType !== slotType) {
             continue;
         }
 
-        // Check if item has stats for this skill
         if (!itemHasSkillStats(itemDetail, skillName)) {
             continue;
         }
 
-        // Item matches! Add to candidates
         matchingItems.push({
             hrid: invItem.itemHrid,
             enhancementLevel: invItem.enhancementLevel || 0,
-            name: itemDetail.name,
         });
     }
 
-    // Sort by enhancement level (descending) and pick the best
     if (matchingItems.length > 0) {
         matchingItems.sort((a, b) => b.enhancementLevel - a.enhancementLevel);
         const best = matchingItems[0];
@@ -175,7 +181,6 @@ function getBestEquipmentForSkill(inventory, gameData, skillName, slotType) {
             hrid: best.hrid,
         };
 
-        // Only include enhanceLevel if the item can be enhanced (has the field)
         if (typeof best.enhancementLevel === 'number') {
             equipment.enhanceLevel = best.enhancementLevel > 0 ? best.enhancementLevel : null;
         }
@@ -183,7 +188,6 @@ function getBestEquipmentForSkill(inventory, gameData, skillName, slotType) {
         return equipment;
     }
 
-    // No matching equipment found
     return { type: mapSlotType(slotType) };
 }
 
@@ -193,20 +197,7 @@ function getBestEquipmentForSkill(inventory, gameData, skillName, slotType) {
  * @returns {number} House room level
  */
 function getHouseLevel(actionType) {
-    const roomMapping = {
-        '/action_types/milking': '/house_rooms/dairy_barn',
-        '/action_types/foraging': '/house_rooms/garden',
-        '/action_types/woodcutting': '/house_rooms/log_shed',
-        '/action_types/cheesesmithing': '/house_rooms/forge',
-        '/action_types/crafting': '/house_rooms/workshop',
-        '/action_types/tailoring': '/house_rooms/sewing_parlor',
-        '/action_types/cooking': '/house_rooms/kitchen',
-        '/action_types/brewing': '/house_rooms/brewery',
-        '/action_types/alchemy': '/house_rooms/laboratory',
-        '/action_types/enhancing': '/house_rooms/observatory',
-    };
-
-    const roomHrid = roomMapping[actionType];
+    const roomHrid = HOUSE_ROOMS[actionType];
     if (!roomHrid) return 0;
 
     return dataManager.getHouseRoomLevel(roomHrid) || 0;
@@ -233,14 +224,11 @@ function getActiveTeas(actionType) {
  * @returns {Object} Equipment object or empty object with just type
  */
 function getProfileEquipment(wearableItemMap, gameData, slotType, skillName = null) {
-    if (!wearableItemMap) return { type: mapSlotType(slotType) };
-
     // wearableItemMap keys are item location HRIDs (e.g., '/item_locations/milking_tool')
     for (const [locationHrid, item] of Object.entries(wearableItemMap)) {
         const itemSlotType = locationToSlotType(locationHrid);
 
         if (itemSlotType === slotType) {
-            // If skillName is provided, only include the item if it has stats for that skill
             if (skillName) {
                 const itemDetail = gameData?.itemDetailMap?.[item.itemHrid];
                 if (!itemHasSkillStats(itemDetail, skillName)) {
@@ -269,21 +257,7 @@ function getProfileEquipment(wearableItemMap, gameData, slotType, skillName = nu
  * @returns {number} House room level or 0
  */
 function getProfileHouseLevel(houseRoomMap, actionType) {
-    const roomMapping = {
-        '/action_types/milking': '/house_rooms/dairy_barn',
-        '/action_types/foraging': '/house_rooms/garden',
-        '/action_types/woodcutting': '/house_rooms/log_shed',
-        '/action_types/cheesesmithing': '/house_rooms/forge',
-        '/action_types/crafting': '/house_rooms/workshop',
-        '/action_types/tailoring': '/house_rooms/sewing_parlor',
-        '/action_types/cooking': '/house_rooms/kitchen',
-        '/action_types/brewing': '/house_rooms/brewery',
-        '/action_types/alchemy': '/house_rooms/laboratory',
-        '/action_types/enhancing': '/house_rooms/observatory',
-    };
-
-    const roomHrid = roomMapping[actionType];
-    if (!roomHrid || !houseRoomMap) return 0;
+    const roomHrid = HOUSE_ROOMS[actionType];
 
     const room = houseRoomMap[roomHrid];
     return room?.level || 0;
@@ -358,14 +332,11 @@ function constructActionConfig(skillName, skills, inventory, gameData) {
  */
 function getEquippedItem(equipmentMap, gameData, slotType) {
     for (const [locationHrid, item] of equipmentMap) {
-        // Derive the slot type from the location HRID
         const itemSlotType = locationToSlotType(locationHrid);
 
         if (itemSlotType === slotType) {
-            // Check if item has any noncombat (skilling) stats
             const itemDetail = gameData.itemDetailMap[item.itemHrid];
             if (!itemDetail || !itemDetail.equipmentDetail) {
-                // Skip items we can't look up
                 continue;
             }
 
@@ -375,13 +346,11 @@ function getEquippedItem(equipmentMap, gameData, slotType) {
                 continue;
             }
 
-            // Item has skilling stats - include it
             const equipment = {
                 type: mapSlotType(slotType),
                 hrid: item.itemHrid,
             };
 
-            // Only include enhanceLevel if the item has an enhancement level field
             if (typeof item.enhancementLevel === 'number') {
                 equipment.enhanceLevel = item.enhancementLevel > 0 ? item.enhancementLevel : null;
             }
@@ -390,7 +359,6 @@ function getEquippedItem(equipmentMap, gameData, slotType) {
         }
     }
 
-    // No equipment in this slot (or only combat-only items)
     return { type: mapSlotType(slotType) };
 }
 
@@ -433,7 +401,6 @@ function getAchievementBuffMap(characterData, gameData) {
     const detailMap = gameData?.achievementDetailMap;
     if (!achievements || !detailMap) return achievementBuffMap;
 
-    // Count completed and total per tier
     const tierCompleted = {};
     const tierTotal = {};
 
@@ -460,14 +427,40 @@ function getAchievementBuffMap(characterData, gameData) {
     return achievementBuffMap;
 }
 
+// Community buffs are global. Profile exports also use the current character's seals and achievements.
+function buildExport(name, actionConfigMap, getSpecialEquipment, characterData, gameData) {
+    const specialEquipmentMap = {};
+    for (const slotType of SPECIAL_SLOTS) {
+        const slotName = mapSlotType(slotType);
+        const equipment = getSpecialEquipment(slotType);
+        specialEquipmentMap[slotName] = equipment.hrid ? equipment : { type: slotName };
+    }
+
+    const communityBuffMap = {};
+    for (const type of ['experience', 'gathering_quantity', 'production_efficiency', 'enhancing_speed']) {
+        const hrid = `/community_buff_types/${type}`;
+        communityBuffMap[type] = { type, hrid, level: dataManager.getCommunityBuffLevel(hrid) || 0 };
+    }
+
+    return {
+        name,
+        color: '#90ee90',
+        seals: getActiveSeals(),
+        actionConfigMap,
+        specialEquimentMap: specialEquipmentMap,
+        communityBuffMap,
+        achievementBuffMap: getAchievementBuffMap(characterData, gameData),
+    };
+}
+
 /**
  * Construct Milkonomy export object
  * @param {string|null} externalProfileId - Optional profile ID (for viewing other players' profiles)
- * @returns {Object|null} Milkonomy export data or null
+ * @returns {Promise<Object|null>} Milkonomy export data or null
  */
 export async function constructMilkonomyExport(externalProfileId = null) {
     try {
-        const characterData = getCharacterData();
+        const characterData = dataManager.characterData;
         if (!characterData) {
             console.error('[Milkonomy Export] No character data available');
             return null;
@@ -479,31 +472,6 @@ export async function constructMilkonomyExport(externalProfileId = null) {
             return null;
         }
 
-        const skillNames = [
-            'milking',
-            'foraging',
-            'woodcutting',
-            'cheesesmithing',
-            'crafting',
-            'tailoring',
-            'cooking',
-            'brewing',
-            'alchemy',
-            'enhancing',
-        ];
-
-        const specialSlots = [
-            '/equipment_types/off_hand',
-            '/equipment_types/head',
-            '/equipment_types/hands',
-            '/equipment_types/feet',
-            '/equipment_types/neck',
-            '/equipment_types/earrings',
-            '/equipment_types/ring',
-            '/equipment_types/pouch',
-        ];
-
-        // Check if exporting another player's profile
         if (externalProfileId && externalProfileId !== characterData.character?.id) {
             const profileList = await getProfileList();
             const profile = profileList.find((p) => p.characterID === externalProfileId);
@@ -513,16 +481,13 @@ export async function constructMilkonomyExport(externalProfileId = null) {
                 return null;
             }
 
-            // Build export from profile data
             const profileSkills = profile.profile?.characterSkills || [];
             const wearableItemMap = profile.profile?.wearableItemMap || {};
             const houseRoomMap = profile.profile?.characterHouseRoomMap || {};
             const name = profile.characterName || 'Player';
-            const color = '#90ee90';
 
-            // Build action config map from profile
             const actionConfigMap = {};
-            for (const skillName of skillNames) {
+            for (const skillName of SKILLS) {
                 actionConfigMap[skillName] = constructActionConfigFromProfile(
                     skillName,
                     profileSkills,
@@ -532,39 +497,15 @@ export async function constructMilkonomyExport(externalProfileId = null) {
                 );
             }
 
-            // Build special equipment map from profile
-            const specialEquipmentMap = {};
-            for (const slotType of specialSlots) {
-                const slotName = mapSlotType(slotType);
-                const equipment = getProfileEquipment(wearableItemMap, gameData, slotType);
-                specialEquipmentMap[slotName] = equipment.hrid ? equipment : { type: slotName };
-            }
-
-            // Community buffs are global, use current values
-            const communityBuffMap = {};
-            const buffTypes = ['experience', 'gathering_quantity', 'production_efficiency', 'enhancing_speed'];
-            for (const buffType of buffTypes) {
-                const buffHrid = `/community_buff_types/${buffType}`;
-                const level = dataManager.getCommunityBuffLevel(buffHrid) || 0;
-                communityBuffMap[buffType] = {
-                    type: buffType,
-                    hrid: buffHrid,
-                    level: level,
-                };
-            }
-
-            return {
+            return buildExport(
                 name,
-                color,
-                seals: getActiveSeals(),
                 actionConfigMap,
-                specialEquimentMap: specialEquipmentMap,
-                communityBuffMap,
-                achievementBuffMap: getAchievementBuffMap(characterData, gameData),
-            };
+                (slot) => getProfileEquipment(wearableItemMap, gameData, slot),
+                characterData,
+                gameData
+            );
         }
 
-        // Export own character data
         const skills = characterData.characterSkills || [];
         const inventory = dataManager.getInventory();
         const equipmentMap = dataManager.getEquipment();
@@ -574,52 +515,19 @@ export async function constructMilkonomyExport(externalProfileId = null) {
             return null;
         }
 
-        // Character name and color
         const name = characterData.character?.name || 'Player';
-        const color = '#90ee90'; // Default color (light green)
-
-        // Build action config map for all 10 skills
         const actionConfigMap = {};
-        for (const skillName of skillNames) {
+        for (const skillName of SKILLS) {
             actionConfigMap[skillName] = constructActionConfig(skillName, skills, inventory, gameData);
         }
 
-        // Build special equipment map (non-skill-specific equipment)
-        const specialEquipmentMap = {};
-        for (const slotType of specialSlots) {
-            const slotName = mapSlotType(slotType);
-            const equipment = getEquippedItem(equipmentMap, gameData, slotType);
-            if (equipment.hrid) {
-                specialEquipmentMap[slotName] = equipment;
-            } else {
-                specialEquipmentMap[slotName] = { type: slotName };
-            }
-        }
-
-        // Build community buff map
-        const communityBuffMap = {};
-        const buffTypes = ['experience', 'gathering_quantity', 'production_efficiency', 'enhancing_speed'];
-
-        for (const buffType of buffTypes) {
-            const buffHrid = `/community_buff_types/${buffType}`;
-            const level = dataManager.getCommunityBuffLevel(buffHrid) || 0;
-            communityBuffMap[buffType] = {
-                type: buffType,
-                hrid: buffHrid,
-                level: level,
-            };
-        }
-
-        // Construct final export object
-        return {
+        return buildExport(
             name,
-            color,
-            seals: getActiveSeals(),
             actionConfigMap,
-            specialEquimentMap: specialEquipmentMap,
-            communityBuffMap,
-            achievementBuffMap: getAchievementBuffMap(characterData, gameData),
-        };
+            (slot) => getEquippedItem(equipmentMap, gameData, slot),
+            characterData,
+            gameData
+        );
     } catch (error) {
         console.error('[Milkonomy Export] Export construction failed:', error);
         return null;

@@ -5,6 +5,7 @@
  */
 
 import dungeonTrackerStorage from './dungeon-tracker-storage.js';
+import { buildChatMarkers } from './dungeon-chat-markers.js';
 import dungeonTracker from './dungeon-tracker.js';
 import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
@@ -37,10 +38,8 @@ class DungeonTrackerChatAnnotations {
     async initialize() {
         if (!config.getSetting('dungeonTrackerChatAnnotations')) return;
 
-        // Load run counts from storage to sync with UI
         await this.loadRunCountsFromStorage();
 
-        // Wait for chat to be available
         this.waitForChat();
     }
 
@@ -52,7 +51,6 @@ class DungeonTrackerChatAnnotations {
             // Scrub outlier runs before seeding averages
             await dungeonTrackerStorage.scrubOutlierRuns();
 
-            // Get all runs from unified storage
             const allRuns = await dungeonTrackerStorage.getAllRuns();
 
             // Group runs by statsKey (teamKey::dungeonName), sorted oldest→newest
@@ -95,12 +93,18 @@ class DungeonTrackerChatAnnotations {
                     }
                 }
             }
-
-            this.initComplete = true;
         } catch (error) {
             console.error('[Dungeon Tracker] Failed to load run counts from storage:', error);
-            this.initComplete = true; // Continue anyway
+        } finally {
+            this.initComplete = true;
         }
+    }
+
+    _resetRunCounts() {
+        this.cumulativeStatsByDungeon = {};
+        this.storedRunNumbers = {};
+        this.processedMessages.clear();
+        this.initComplete = false;
     }
 
     /**
@@ -108,20 +112,14 @@ class DungeonTrackerChatAnnotations {
      * Resets all in-memory state and DOM annotation state, then re-annotates from scratch
      */
     async refreshRunCounts() {
-        this.cumulativeStatsByDungeon = {};
-        this.storedRunNumbers = {};
-        this.processedMessages.clear();
-        this.initComplete = false;
+        this._resetRunCounts();
 
         // Remove existing annotation spans and reset DOM flags so messages can be re-annotated
         document.querySelectorAll('[class^="ChatMessage_chatMessage"]').forEach((msg) => {
             msg.querySelectorAll('.dungeon-timer-annotation, .dungeon-timer-average').forEach((s) => s.remove());
-            delete msg.dataset.timerAppended;
-            delete msg.dataset.avgAppended;
             delete msg.dataset.processed;
         });
 
-        // Reload run numbers from storage before re-annotating
         await this.loadRunCountsFromStorage();
         await this.annotateAllMessages();
     }
@@ -150,7 +148,6 @@ class DungeonTrackerChatAnnotations {
         // referenced only to be silently replaced by a new entry every time this runs.
         this._pruneDetachedTabHandlers();
 
-        // Find all chat tab buttons
         const chatContainer = document.querySelector('[class*="Chat_tabsComponentContainer"]');
         const tabButtons = chatContainer ? Array.from(chatContainer.querySelectorAll('.MuiButtonBase-root')) : [];
         // Resolve the Party tab structurally (locale-independent) once per scan
@@ -158,20 +155,17 @@ class DungeonTrackerChatAnnotations {
 
         for (const button of tabButtons) {
             if (button === partyButton || this._matchesPartyTabLabel(button)) {
-                // Remove old listener if exists
                 const oldHandler = this.tabClickHandlers.get(button);
                 if (oldHandler) {
                     button.removeEventListener('click', oldHandler);
                 }
 
-                // Create new handler
                 const handler = () => {
                     // Delay to let DOM update
                     const annotateTimeout = setTimeout(() => this.annotateAllMessages(), 300);
                     this.timerRegistry.registerTimeout(annotateTimeout);
                 };
 
-                // Store and add new listener
                 this.tabClickHandlers.set(button, handler);
                 button.addEventListener('click', handler);
             }
@@ -260,7 +254,6 @@ class DungeonTrackerChatAnnotations {
      * Start monitoring chat for new messages
      */
     startMonitoring() {
-        // Stop existing observer if any
         if (this.observer) {
             this.observer();
         }
@@ -396,7 +389,6 @@ class DungeonTrackerChatAnnotations {
             chatRunsMatchedStorage[pStatsKey] = matchedChatSet;
         }
 
-        // Continue with visual annotations
         for (let i = 0; i < events.length; i++) {
             const e = events[i];
             if (e.type !== 'key') continue;
@@ -429,7 +421,6 @@ class DungeonTrackerChatAnnotations {
             const statsKey = `${teamKey}::${dungeonName}`;
 
             if (next?.type === 'key') {
-                // Calculate duration between consecutive key counts
                 diff = next.timestamp - e.timestamp;
                 if (diff < 0) {
                     diff += 24 * 60 * 60 * 1000; // Handle midnight rollover
@@ -455,12 +446,8 @@ class DungeonTrackerChatAnnotations {
             } else if (next?.type === 'fail') {
                 label = t('dungeonTrackerChatAnnotations.failedLabel');
                 color = '#ff4c4c'; // Red
-            } else if (next?.type === 'cancel') {
-                label = t('dungeonTrackerChatAnnotations.canceledLabel');
-                color = '#ffd700'; // Gold
-            } else if (hitBattleStart) {
-                // No key/fail/cancel before the next battle_start — player left the party,
-                // ending the run without a completion key count.
+            } else if (next?.type === 'cancel' || hitBattleStart) {
+                // Starting another battle without a completion also ends the run.
                 label = t('dungeonTrackerChatAnnotations.canceledLabel');
                 color = '#ffd700'; // Gold
             }
@@ -473,7 +460,6 @@ class DungeonTrackerChatAnnotations {
                     // Create unique message ID to prevent duplicate annotation on re-runs
                     const messageId = `${e.timestamp.getTime()}_${statsKey}`;
 
-                    // Initialize team+dungeon stats if needed
                     if (!this.cumulativeStatsByDungeon[statsKey]) {
                         this.cumulativeStatsByDungeon[statsKey] = {
                             runCount: 0,
@@ -487,10 +473,8 @@ class DungeonTrackerChatAnnotations {
 
                     let runNumber;
                     if (this.processedMessages.has(messageId)) {
-                        // Already annotated — reuse stored run number
                         runNumber = this.processedMessages.get(messageId);
                     } else {
-                        // Look up number from pre-computed chronological position map
                         const msgTs = e.timestamp.getTime();
                         runNumber = precomputedRunNumbers[statsKey]?.get(msgTs);
                         if (runNumber === undefined) {
@@ -521,7 +505,7 @@ class DungeonTrackerChatAnnotations {
                     label = t('dungeonTrackerChatAnnotations.runNumberedLabel', { number: runNumber, label });
                 }
 
-                // Mark as processed BEFORE inserting (matches working DRT script)
+                // Mark before insertion so observers skip this message.
                 e.msg.dataset.processed = '1';
 
                 this.insertAnnotation(label, color, e.msg, false);
@@ -530,10 +514,8 @@ class DungeonTrackerChatAnnotations {
                 if (isSuccessfulRun) {
                     const dungeonStats = this.cumulativeStatsByDungeon[statsKey];
 
-                    // Calculate cumulative average (average of all runs up to this point)
                     const cumulativeAvg = Math.floor(dungeonStats.totalTime / dungeonStats.runCount);
 
-                    // Show cumulative average
                     const avgLabel = t('dungeonTrackerChatAnnotations.averageLabel', {
                         time: this.formatTime(cumulativeAvg),
                     });
@@ -544,15 +526,13 @@ class DungeonTrackerChatAnnotations {
     }
 
     /**
-     * Save runs from chat events to storage (Phase 5: authoritative source). Pairs a starting
+     * Save runs from chat events to storage. Pairs a starting
      * key-count event with whatever ends it - a completion key-count (success), a "Party failed"
      * message (fail), or a cancel (party left before completing) - so failed/canceled attempts'
      * real time cost gets captured, not just successful clears.
      * @param {Array} events - Chat events array
      */
     async saveRunsFromEvents(events) {
-        const dungeonCounts = {};
-
         for (let i = 0; i < events.length; i++) {
             const event = events[i];
             if (event.type !== 'key') continue;
@@ -569,17 +549,14 @@ class DungeonTrackerChatAnnotations {
             }
             if (!next) continue;
 
-            // Calculate duration
             let duration = next.timestamp - event.timestamp;
             if (duration < 0) duration += 24 * 60 * 60 * 1000; // Midnight rollover
 
             // Get dungeon name with hybrid fallback (handles chat scrolling)
             const dungeonName = this.getDungeonNameWithFallback(events, i);
 
-            // Get team key
             const teamKey = dungeonTrackerStorage.getTeamKey(event.team);
 
-            // Create run object
             const run = {
                 timestamp: event.timestamp.toISOString(),
                 duration: duration,
@@ -587,17 +564,13 @@ class DungeonTrackerChatAnnotations {
                 result: next.type === 'key' ? 'success' : next.type,
             };
 
-            // Save team run (includes dungeon name from Phase 2)
             await dungeonTrackerStorage.saveTeamRun(teamKey, run);
-
-            dungeonCounts[dungeonName] = (dungeonCounts[dungeonName] || 0) + 1;
         }
     }
 
     /**
      * Calculate stats from visible chat events (in-memory, no storage)
-     * Used to show averages before backfill is done. Successful clears and failed/canceled
-     * attempts are tracked separately so the preview matches what saveRunsFromEvents() persists.
+     * Keep successful clears and failed or canceled attempts separate.
      * @param {Array} events - Chat events array
      * @returns {Object} Stats keyed by "teamKey::dungeonName"
      */
@@ -678,45 +651,7 @@ class DungeonTrackerChatAnnotations {
      * @private
      */
     _getChatMarkers() {
-        // Extract the visible prefix before the template placeholder, e.g.
-        // "Battle started: $t(actionNames.{{actionHrid}})" -> "Battle started:".
-        const prefixOf = (key, enPrefix) => {
-            const template = translateGameName('systemChatMessage', key, enPrefix);
-            const placeholderIndex = template.search(/\$t\(|\{\{/);
-            const prefix = (placeholderIndex === -1 ? template : template.slice(0, placeholderIndex))
-                // At runtime i18next consumes the nesting wrapper around the inner key
-                // (the $t syntax) while translating, so the battle-started/battle-ended
-                // templates come back with a leaked "actionNames." namespace segment
-                // before the placeholder. Cutting at the placeholder alone leaves that
-                // segment in the prefix, which never matches the rendered message
-                // ("战斗开始: 地狱深渊"). Strip a trailing ASCII dotted path to recover
-                // the real visible prefix.
-                .replace(/[A-Za-z][A-Za-z0-9_]*\.[A-Za-z0-9_.]*$/, '')
-                .trimEnd();
-            return prefix || enPrefix;
-        };
-        const waveFailedRegexes = [/Party failed on wave \d+/];
-        const waveTemplate = translateGameName(
-            'systemChatMessage',
-            'partyWaveFailed',
-            'Party failed on wave {{wave}}.'
-        );
-        if (waveTemplate !== 'Party failed on wave {{wave}}.') {
-            waveFailedRegexes.push(
-                new RegExp(
-                    waveTemplate
-                        .split('{{wave}}')
-                        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-                        .join('\\d+')
-                )
-            );
-        }
-        return {
-            battleStarted: [...new Set(['Battle started:', prefixOf('partyBattleStarted', 'Battle started:')])],
-            battleEnded: [...new Set(['Battle ended:', prefixOf('partyBattleEnded', 'Battle ended:')])],
-            keyCounts: [...new Set(['Key counts:', prefixOf('partyKeyCount', 'Key counts:')])],
-            waveFailed: waveFailedRegexes,
-        };
+        return buildChatMarkers();
     }
 
     /**
@@ -724,7 +659,7 @@ class DungeonTrackerChatAnnotations {
      * @returns {Array} Array of chat events with timestamps and types
      */
     extractChatEvents() {
-        // Query ALL chat messages (matches working DRT script - no tab filtering)
+        // Scan all chat messages regardless of the selected tab.
         const nodes = [...document.querySelectorAll('[class^="ChatMessage_chatMessage"]')];
         const events = [];
         const markers = this._getChatMarkers();
@@ -741,7 +676,6 @@ class DungeonTrackerChatAnnotations {
             const text = node.textContent.trim();
 
             // Check message relevance FIRST before parsing timestamp
-            // Battle started message
             const battleStartedPrefix = markers.battleStarted.find((prefix) => text.includes(prefix));
             if (battleStartedPrefix) {
                 const timestamp = this.getTimestampFromMessage(node, false, referenceDate);
@@ -781,9 +715,7 @@ class DungeonTrackerChatAnnotations {
                     team,
                     msg: node,
                 });
-            }
-            // Party failed message
-            else if (markers.waveFailed.some((regex) => regex.test(text))) {
+            } else if (markers.waveFailed.some((regex) => regex.test(text))) {
                 const timestamp = this.getTimestampFromMessage(node, false, referenceDate);
                 if (!timestamp) continue;
                 referenceDate = timestamp;
@@ -916,7 +848,7 @@ class DungeonTrackerChatAnnotations {
         const messageSpan = spans[1];
         const timerSpan = document.createElement('span');
         timerSpan.textContent = ` [${label}]`;
-        timerSpan.classList.add(isAverage ? 'dungeon-timer-average' : 'dungeon-timer-annotation');
+        timerSpan.classList.add(spanClass);
         timerSpan.style.color = color;
         timerSpan.style.fontWeight = isAverage ? 'normal' : 'bold';
         timerSpan.style.fontStyle = 'italic';
@@ -973,13 +905,12 @@ class DungeonTrackerChatAnnotations {
      * Cleanup for character switching
      */
     cleanup() {
-        // Disconnect MutationObserver
+        // Unsubscribe from the shared observer.
         if (this.observer) {
             this.observer();
             this.observer = null;
         }
 
-        // Remove tab click listeners
         for (const [button, handler] of this.tabClickHandlers) {
             button.removeEventListener('click', handler);
         }
@@ -993,13 +924,9 @@ class DungeonTrackerChatAnnotations {
 
         this.timerRegistry.clearAll();
 
-        // Clear cached state
         this.lastSeenDungeonName = null;
-        this.cumulativeStatsByDungeon = {}; // Reset cumulative counters
-        this.storedRunNumbers = {}; // Reset storage lookup map
-        this.processedMessages.clear(); // Clear message deduplication map
-        this.initComplete = false; // Reset init flag
-        this.enabled = true; // Reset to default enabled state
+        this._resetRunCounts();
+        this.enabled = true;
 
         // Remove all annotations from DOM
         const annotations = document.querySelectorAll('.dungeon-timer-annotation, .dungeon-timer-average');
@@ -1009,8 +936,6 @@ class DungeonTrackerChatAnnotations {
         const processedMessages = document.querySelectorAll('[class^="ChatMessage_chatMessage"][data-processed="1"]');
         processedMessages.forEach((msg) => {
             delete msg.dataset.processed;
-            delete msg.dataset.timerAppended;
-            delete msg.dataset.avgAppended;
         });
     }
 

@@ -48,6 +48,7 @@ function start() {
  * Disable the integration and remove any injected UI.
  */
 export function disable() {
+    document.removeEventListener('DOMContentLoaded', start);
     timerRegistry.clearAll();
 
     if (mutationObserver) {
@@ -129,8 +130,7 @@ function injectImportButton(textarea) {
     const button = document.createElement('button');
     button.id = BUTTON_ID;
     button.type = 'button';
-    button.textContent = DEFAULT_LABEL;
-    button.style.backgroundColor = config.COLOR_ACCENT;
+    resetButton(button);
     button.style.color = 'white';
     button.style.padding = '6px 16px';
     button.style.border = 'none';
@@ -290,14 +290,12 @@ async function importIntoMetz(button) {
             return;
         }
 
-        console.log('[Toolasha Metz Sim] Export payload:', team);
-
         const json = JSON.stringify(team);
         const textarea = findImportTextarea();
 
         if (!textarea) {
             console.error('[Toolasha Metz Sim] Import box not found');
-            await copyToClipboard(json);
+            await navigator.clipboard.writeText(json);
             setButtonStatus(button, 'Copied - paste manually', '#28a745');
             return;
         }
@@ -336,15 +334,4 @@ function firePasteEvent(textarea, text) {
 
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
     textarea.dispatchEvent(new Event('change', { bubbles: true }));
-}
-
-/**
- * @param {string} text
- */
-async function copyToClipboard(text) {
-    try {
-        await navigator.clipboard.writeText(text);
-    } catch (error) {
-        console.warn('[Toolasha Metz Sim] Clipboard write blocked', error);
-    }
 }

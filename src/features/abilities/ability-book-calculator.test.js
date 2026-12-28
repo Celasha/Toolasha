@@ -42,20 +42,15 @@ vi.mock('../../core/data-manager.js', () => ({
         off: vi.fn(),
     },
 }));
-vi.mock('../../api/marketplace.js', () => ({ default: { getPrice: vi.fn(() => ({ ask: 0, bid: 0 })) } }));
-vi.mock('../../utils/market-data.js', () => ({ getItemPrices: (...args) => mockGetItemPrices(...args) }));
+vi.mock('../../utils/market-data.js', () => ({ getItemPrices: mockGetItemPrices }));
 vi.mock('../../utils/game-i18n.js', () => ({
-    getItemName: (...args) => mockGetItemName(...args),
-    getAbilityName: (...args) => mockGetAbilityName(...args),
+    getItemName: mockGetItemName,
+    getAbilityName: mockGetAbilityName,
 }));
 vi.mock('../../utils/formatters.js', () => ({
     numberFormatter: vi.fn((value) => String(value)),
     formatKMB: vi.fn((value) => String(value)),
 }));
-vi.mock('../../utils/dom.js', async () => {
-    const actual = await vi.importActual('../../utils/dom.js');
-    return { default: actual.default };
-});
 vi.mock('../../core/dom-observer.js', () => ({ default: { onClass: vi.fn(() => vi.fn()) } }));
 vi.mock('../../utils/marketplace-tabs.js', () => ({
     navigateToMarketplace: mockNavigateToMarketplace,
@@ -232,12 +227,16 @@ describe('AbilityBookCalculator live ability state (TLA-016)', () => {
         mockAutofillManager.arm.mockClear();
     });
 
-    test('MATH-1: Poke screenshot case remains valid (level 6, XP 359, target 55, 50 XP/book)', () => {
-        const calculator = new AbilityBookCalculator();
-        expect(calculator.calculateBooksNeeded(6, 359, 55, 50)).toBe(3073);
+    afterEach(() => {
+        vi.useRealTimers();
     });
 
-    test('MATH-2: ordinary ceiling behavior at the book-count boundary', () => {
+    test('includes one additional book to learn an ability at level zero', () => {
+        const calculator = new AbilityBookCalculator();
+        expect(calculator.calculateBooksNeeded(0, 0, 1, 50)).toBe(21);
+    });
+
+    test('MATH-1/MATH-2: Poke screenshot and the preceding XP ceiling boundary', () => {
         const calculator = new AbilityBookCalculator();
         expect(calculator.calculateBooksNeeded(6, 358, 55, 50)).toBe(3074);
         expect(calculator.calculateBooksNeeded(6, 359, 55, 50)).toBe(3073);
@@ -263,7 +262,7 @@ describe('AbilityBookCalculator live ability state (TLA-016)', () => {
         panel.remove();
     });
 
-    test('ABC-2: displayed Books needed stays identical to the marketplace autofill quantity after a live update', () => {
+    test('ABC-2: displayed Books needed stays identical to the marketplace autofill quantity after a live update', async () => {
         vi.useFakeTimers();
         const calculator = new AbilityBookCalculator();
         calculator.initialize();
@@ -287,12 +286,12 @@ describe('AbilityBookCalculator live ability state (TLA-016)', () => {
         buyButton.click();
 
         const [{ quantityProvider }] = mockAutofillManager.arm.mock.calls.at(-1);
+        expect(displayedBooks).toBe(152);
         expect(quantityProvider()).toBe(displayedBooks);
 
-        // Flush the dangling navigation/expiry timers this click started so they don't leak
-        // into later tests, then tear down.
         calculator.disable();
-        vi.useRealTimers();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(calculator._abilityBookSessionId).toBeNull();
         panel.remove();
     });
 
@@ -315,9 +314,7 @@ describe('AbilityBookCalculator live ability state (TLA-016)', () => {
 
         // Target 55 is still reachable from the new level 7, so it must not be reset.
         expect(input.value).toBe('55');
-        expect(Number(panel.querySelector('#tillLevelNumber strong').textContent)).toBe(
-            calculator.calculateBooksNeeded(7, 410, 55, 50)
-        );
+        expect(Number(panel.querySelector('#tillLevelNumber strong').textContent)).toBe(3072);
 
         calculator.disable();
         panel.remove();
@@ -357,8 +354,8 @@ describe('AbilityBookCalculator live ability state (TLA-016)', () => {
         const secondHandler = getLiveUpdateHandler();
 
         expect(dataManager.off).toHaveBeenCalledWith('abilities_updated', firstHandler);
-        expect(dataManager.on).toHaveBeenCalledTimes(1);
-        expect(secondHandler).not.toBe(firstHandler);
+        expect(dataManager.on.mock.calls.filter(([event]) => event === 'abilities_updated')).toHaveLength(1);
+        expect(secondHandler).toBeTypeOf('function');
 
         calculator.disable();
     });
@@ -371,6 +368,7 @@ describe('AbilityBookCalculator live ability state (TLA-016)', () => {
         document.body.appendChild(panel);
         calculator.injectCalculator(panel, { level: 6, xp: 359 }, 50, '/items/poke');
 
+        expect(panel.querySelector('#currentLevelValue').textContent).toBe('6');
         expect(panel.textContent).not.toContain('Refresh page');
 
         calculator.disable();
@@ -420,7 +418,9 @@ describe('AbilityBookCalculator live ability state (TLA-016)', () => {
         input.value = '55';
         input.dispatchEvent(new Event('change'));
 
-        expect(panel.querySelector('#tillLevelNumber').innerHTML).toContain('⚠');
+        const display = panel.querySelector('#tillLevelNumber');
+        expect(display.textContent).toContain('276570');
+        expect(display.innerHTML).toContain('⚠');
 
         calculator.disable();
         panel.remove();
@@ -454,8 +454,25 @@ describe('AbilityBookCalculator.extractAbilityHrid locale handling', () => {
         mockGetAbilityName.mockImplementation((_hrid, fallback) => fallback);
     });
 
+    test('reports a rejected render through the dictionary handler', async () => {
+        const calculator = new AbilityBookCalculator();
+        const error = new Error('render failed');
+        vi.spyOn(calculator, 'injectCalculator').mockRejectedValue(error);
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            await calculator.handleItemDictionary(buildPanel('Speed Aura'));
+            expect(report).toHaveBeenCalledWith('[AbilityBookCalculator] Error handling dictionary:', error);
+        } finally {
+            report.mockRestore();
+        }
+    });
+
     test('English title still resolves via the legacy hrid-slug match', () => {
         const calculator = new AbilityBookCalculator();
+        dataManager.getInitClientData.mockReturnValue({
+            abilityDetailMap: { '/abilities/speed_aura': { name: 'Haste' } },
+            itemDetailMap: { '/items/speed_aura': { name: 'Haste Book', abilityBookDetail: {} } },
+        });
         expect(calculator.extractAbilityHrid(buildPanel('Speed Aura'))).toBe('/abilities/speed_aura');
     });
 

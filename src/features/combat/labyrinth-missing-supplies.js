@@ -142,17 +142,6 @@ function createButton() {
 }
 
 /**
- * Owned count of an unenhanced stack (torches/shrouds/beacons have no enhancement levels).
- * @param {string} itemHrid
- * @returns {number}
- */
-function getOwnedCount(itemHrid) {
-    const inventory = dataManager.getInventory() || [];
-    const stack = inventory.find((item) => item.itemHrid === itemHrid && item.enhancementLevel === 0);
-    return stack?.count || 0;
-}
-
-/**
  * Compute missing = cap - owned (clamped at 0) for each currently-selected supply tier.
  * @returns {Array<{itemHrid: string, itemName: string, missing: number, queued: number, isTradeable: boolean, required: number}>}
  */
@@ -161,6 +150,7 @@ export function calculateMissingSupplies() {
     const characterInfo = dataManager.characterData?.characterInfo || {};
     const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
 
+    const inventory = dataManager.getInventory() || [];
     const materials = [];
     for (const category of SUPPLY_CATEGORIES) {
         const itemHrid = characterSetting[category.settingKey];
@@ -169,8 +159,8 @@ export function calculateMissingSupplies() {
         }
 
         const cap = characterInfo[category.capKey] ?? category.baseCap;
-        const owned = getOwnedCount(itemHrid);
-        const missing = Math.max(0, cap - owned);
+        const stack = inventory.find((item) => item.itemHrid === itemHrid && item.enhancementLevel === 0);
+        const missing = cap - (stack?.count || 0);
         if (missing <= 0) {
             continue;
         }
@@ -227,20 +217,13 @@ export async function handleClick() {
         return;
     }
 
-    const first = materials.find((m) => m.isTradeable !== false);
+    const first = materials.find((material) => material.isTradeable);
     if (!first) {
         marketplaceSession.end(capturedSessionId);
         return;
     }
 
-    const armed = autofillManager.arm({
-        sessionId: capturedSessionId,
-        itemHrid: first.itemHrid,
-        enhancementLevel: 0,
-        modalMode: 'buy',
-        quantityProvider: () => activeMaterials?.find((m) => m.itemHrid === first.itemHrid)?.missing ?? 0,
-    });
-    if (!armed || !navigateToMarketplace(first.itemHrid, 0)) {
+    if (!openMaterial(first.itemHrid, capturedSessionId)) {
         marketplaceSession.end(capturedSessionId);
         return;
     }
@@ -271,6 +254,17 @@ async function waitForMarketplace(sessionId) {
     return false;
 }
 
+function openMaterial(itemHrid, sessionId) {
+    const armed = autofillManager.arm({
+        sessionId,
+        itemHrid,
+        enhancementLevel: 0,
+        modalMode: 'buy',
+        quantityProvider: () => activeMaterials?.find((entry) => entry.itemHrid === itemHrid)?.missing ?? 0,
+    });
+    return armed && navigateToMarketplace(itemHrid, 0);
+}
+
 function makeMaterialClickHandler(tabRef, sessionId) {
     return (_e, mat) => {
         if (!marketplaceSession.isActive(sessionId)) {
@@ -281,14 +275,7 @@ function makeMaterialClickHandler(tabRef, sessionId) {
             return;
         }
 
-        const armed = autofillManager.arm({
-            sessionId,
-            itemHrid: mat.itemHrid,
-            enhancementLevel: 0,
-            modalMode: 'buy',
-            quantityProvider: () => activeMaterials?.find((entry) => entry.itemHrid === mat.itemHrid)?.missing ?? 0,
-        });
-        if (!armed || !navigateToMarketplace(mat.itemHrid, 0)) {
+        if (!openMaterial(mat.itemHrid, sessionId)) {
             marketplaceSession.end(sessionId);
         }
     };

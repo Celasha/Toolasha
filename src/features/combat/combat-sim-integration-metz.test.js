@@ -21,6 +21,8 @@ describe('Metz import buttons', () => {
     afterEach(() => {
         disable();
         vi.useRealTimers();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
     });
 
     test('are added right after the paste box', async () => {
@@ -31,6 +33,36 @@ describe('Metz import buttons', () => {
         expect(container.previousElementSibling.id).toBe('zone-export-paste');
     });
 
+    test('does not mount after being disabled before body exists', async () => {
+        const body = document.body;
+        body.remove();
+        try {
+            initialize();
+            disable();
+        } finally {
+            document.documentElement.appendChild(body);
+        }
+        document.dispatchEvent(new Event('DOMContentLoaded'));
+        await flush();
+        expect(document.getElementById('toolasha-metz-import-container')).toBeNull();
+    });
+
+    test('reports a rejected clipboard fallback when the paste box disappears', async () => {
+        const { constructMetzTeamExport } = await import('./combat-sim-export-metz.js');
+        constructMetzTeamExport.mockResolvedValueOnce([{ name: 'Test' }]);
+        const writeText = vi.fn().mockRejectedValueOnce(new Error('Denied'));
+        vi.stubGlobal('navigator', { clipboard: { writeText } });
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        initialize();
+        await flush();
+        const button = document.getElementById('toolasha-metz-import-button');
+        document.getElementById('zone-export-paste').remove();
+        button.click();
+        await flush();
+        expect(writeText).toHaveBeenCalledWith('[{"name":"Test"}]');
+        expect(button.textContent).toBe('Import Failed');
+    });
+
     test('stay where they are when another script puts its own element between them and the paste box', async () => {
         initialize();
         await flush();
@@ -39,8 +71,6 @@ describe('Metz import buttons', () => {
         helper.id = 'mwi-party-export-import';
         document.getElementById('zone-export-paste').insertAdjacentElement('afterend', helper);
 
-        // Any change in the page makes the observer look again
-        document.body.appendChild(document.createElement('span'));
         await flush();
 
         const field = document.getElementById('field');
@@ -57,7 +87,6 @@ describe('Metz import buttons', () => {
         await flush();
         document.getElementById('toolasha-metz-import-container').remove();
 
-        document.body.appendChild(document.createElement('span'));
         await flush();
 
         expect(document.getElementById('toolasha-metz-import-container').previousElementSibling.id).toBe(

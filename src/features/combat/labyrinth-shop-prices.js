@@ -11,7 +11,7 @@ import { getItemPrices } from '../../utils/market-data.js';
 import { formatKMB } from '../../utils/formatters.js';
 
 // Labyrinth tab bar renders exactly four tabs/panels in this fixed order:
-// Labyrinth (Xp), Room (Zp), Automation (eg), Labyrinth Shop (tg).
+// Labyrinth, Room, Automation, Labyrinth Shop.
 const LABYRINTH_TAB_COUNT = 4;
 const SHOP_TAB_INDEX = 3;
 
@@ -33,7 +33,6 @@ class LabyrinthShopPrices {
             return;
         }
 
-        // Watch for the Labyrinth tab bar to appear, then attach click listener to Shop tab
         const unregister = domObserver.onClass(
             'LabyrinthShopPrices',
             'LabyrinthPanel_tabsComponentContainer',
@@ -41,7 +40,6 @@ class LabyrinthShopPrices {
         );
         this.unregisterHandlers.push(unregister);
 
-        // Watch for the buyable grid to appear (tab switch renders it fresh)
         const unregisterGrid = domObserver.onClass(
             'LabyrinthShopPrices_buyableGrid',
             'LabyrinthPanel_buyableGrid',
@@ -93,14 +91,14 @@ class LabyrinthShopPrices {
             const panels = panelsContainer ? Array.from(panelsContainer.children) : [];
 
             const panelIndex = panels.findIndex((panel) =>
-                panel.querySelector?.('[class*="LabyrinthPanel_labyrinthShopTab"]')
+                panel.querySelector('[class*="LabyrinthPanel_labyrinthShopTab"]')
             );
             if (panelIndex !== -1 && buttons[panelIndex]) {
                 return buttons[panelIndex];
             }
 
             // The Labyrinth tab bar always has exactly four tabs in a fixed order
-            if (buttons.length === LABYRINTH_TAB_COUNT && buttons[SHOP_TAB_INDEX]) {
+            if (buttons.length === LABYRINTH_TAB_COUNT) {
                 return buttons[SHOP_TAB_INDEX];
             }
         }
@@ -140,9 +138,8 @@ class LabyrinthShopPrices {
         };
         shopBtn.addEventListener('click', this.shopClickHandler);
 
-        // If Shop tab is already active, inject immediately
         if (shopBtn.getAttribute('aria-selected') === 'true') {
-            setTimeout(() => this.refreshAll(), 100);
+            this.shopClickHandler();
         }
     }
 
@@ -189,17 +186,11 @@ class LabyrinthShopPrices {
      * @param {{ ask: number, bid: number, askOutlier: boolean, bidOutlier: boolean }} price
      */
     injectPrice(itemEl, price) {
-        const existing = itemEl.querySelector('.mwi-labyrinth-shop-price');
-
-        if (existing) {
-            this.setPriceText(existing.querySelector('.mwi-lsp-ask'), price.ask, price.askOutlier);
-            this.setPriceText(existing.querySelector('.mwi-lsp-bid'), price.bid, price.bidOutlier);
-            return;
-        }
-
-        const container = document.createElement('div');
-        container.className = 'mwi-labyrinth-shop-price';
-        container.style.cssText = `
+        let container = itemEl.querySelector('.mwi-labyrinth-shop-price');
+        if (!container) {
+            container = document.createElement('div');
+            container.className = 'mwi-labyrinth-shop-price';
+            container.style.cssText = `
             font-size: 0.7rem;
             text-align: center;
             margin-top: 2px;
@@ -207,24 +198,22 @@ class LabyrinthShopPrices {
             pointer-events: none;
         `;
 
-        const askSpan = document.createElement('span');
-        askSpan.className = 'mwi-lsp-ask';
-        askSpan.style.color = config.COLOR_INVBADGE_ASK;
-        this.setPriceText(askSpan, price.ask, price.askOutlier);
+            const askSpan = document.createElement('span');
+            askSpan.className = 'mwi-lsp-ask';
+            askSpan.style.color = config.COLOR_INVBADGE_ASK;
 
-        const sepSpan = document.createElement('span');
-        sepSpan.style.color = '#888';
-        sepSpan.textContent = ' / ';
+            const sepSpan = document.createElement('span');
+            sepSpan.style.color = '#888';
+            sepSpan.textContent = ' / ';
 
-        const bidSpan = document.createElement('span');
-        bidSpan.className = 'mwi-lsp-bid';
-        bidSpan.style.color = config.COLOR_INVBADGE_BID;
-        this.setPriceText(bidSpan, price.bid, price.bidOutlier);
-
-        container.appendChild(askSpan);
-        container.appendChild(sepSpan);
-        container.appendChild(bidSpan);
-        itemEl.appendChild(container);
+            const bidSpan = document.createElement('span');
+            bidSpan.className = 'mwi-lsp-bid';
+            bidSpan.style.color = config.COLOR_INVBADGE_BID;
+            container.append(askSpan, sepSpan, bidSpan);
+            itemEl.appendChild(container);
+        }
+        this.setPriceText(container.querySelector('.mwi-lsp-ask'), price.ask, price.askOutlier);
+        this.setPriceText(container.querySelector('.mwi-lsp-bid'), price.bid, price.bidOutlier);
     }
 
     /**

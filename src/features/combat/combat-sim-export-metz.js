@@ -64,9 +64,7 @@ function dropBlankSlots(slots, hridField) {
  * alchemy tool moves into `skilling` (used by the Optimize tab's enhancement-cost math), and
  * every other tool (tailoring, foraging, woodcutting, cooking, crafting, milking, brewing,
  * cheesesmithing) is dropped outright - none of them carry combat stats, and none have a home
- * in Metz's player.equipment shape. Previously only enhancing/alchemy were pulled out, on the
- * assumption Metz's own importer already regex-stripped the rest - that assumption was never
- * verified against Metz's actual parser, so this drops them explicitly instead.
+ * in Metz's player.equipment shape.
  * @param {Array<Object>} equipment
  * @returns {{ equipment: Array<Object>, enhancingTool: Object|null, alchemyTool: Object|null }}
  */
@@ -111,7 +109,7 @@ function extractSkillLevels(skills) {
  * @param {Object} params
  * @param {Array<Object>} [params.skills] - characterSkills-shaped array
  * @param {Array<Object>} params.equipment - Shykai-shape player.equipment (may include tools)
- * @param {Array<Object>} [params.speedGear] - Self-only; owned items with enhancing/skilling speed
+ * @param {Array<Object>} [params.speedGear] - Owned speed gear for self, worn speed gear for teammates
  * @returns {{ equipment: Array<Object>, skilling: Object|null }}
  */
 function buildSkillingBlock({ skills, equipment, speedGear }) {
@@ -136,7 +134,7 @@ function buildSkillingBlock({ skills, equipment, speedGear }) {
 
 /**
  * @param {Object} equipmentDetail
- * @returns {boolean} True if this item carries an enhancing/alchemy speed stat
+ * @returns {boolean} True if this item carries an enhancing or skilling speed stat
  */
 function hasSpeedStat(equipmentDetail) {
     const stats = equipmentDetail?.noncombatStats || {};
@@ -158,7 +156,7 @@ function buildSpeedGear(items, itemDetailMap) {
     const bestLevelByHrid = new Map();
     for (const item of items || []) {
         const equipmentDetail = itemDetailMap?.[item.itemHrid]?.equipmentDetail;
-        if (!equipmentDetail || !hasSpeedStat(equipmentDetail)) continue;
+        if (!hasSpeedStat(equipmentDetail)) continue;
         const enhancementLevel = item.enhancementLevel || 0;
         const bestSoFar = bestLevelByHrid.get(item.itemHrid);
         if (bestSoFar === undefined || enhancementLevel > bestSoFar) {
@@ -166,17 +164,6 @@ function buildSpeedGear(items, itemDetailMap) {
         }
     }
     return Array.from(bestLevelByHrid, ([itemHrid, enhancementLevel]) => ({ itemHrid, enhancementLevel }));
-}
-
-/**
- * Teammate speedGear: worn gear only, via the shared profile's wearableItemMap - unlike self, a
- * shared profile never exposes a teammate's full inventory.
- * @param {Object} wearableItemMap
- * @param {Object} itemDetailMap
- * @returns {Array<Object>}
- */
-function buildTeammateSpeedGear(wearableItemMap, itemDetailMap) {
-    return buildSpeedGear(Object.values(wearableItemMap || {}), itemDetailMap);
 }
 
 /**
@@ -292,17 +279,16 @@ function buildOwnedBlock({ inventoryItems, itemDetailMap, characterAbilities, eq
  * a Metz character entry.
  * @param {string} name
  * @param {Object} shykaiPlayer
- * @param {Object} [extra]
- * @param {boolean} [extra.hasMooPass]
- * @param {boolean} [extra.inParty]
+ * @param {Object} extra
+ * @param {boolean} extra.hasMooPass
+ * @param {boolean} extra.inParty
  * @param {Object|null} [extra.skillExperience] - see buildSkillExperience
  * @param {Array<Object>} [extra.skills] - characterSkills-shaped array, for skilling.enhancing/alchemyLevel
- * @param {Array<Object>} [extra.speedGear] - see buildSpeedGear/buildTeammateSpeedGear
+ * @param {Array<Object>} [extra.speedGear] - see buildSpeedGear
  * @param {Object|null} [extra.owned] - Self-only, see buildOwnedBlock
  * @returns {Object}
  */
-function toMetzCharacter(name, shykaiPlayer, extra = {}) {
-    const { hasMooPass, inParty, skillExperience, skills, speedGear, owned, ...rest } = extra;
+function toMetzCharacter(name, shykaiPlayer, { hasMooPass, inParty, skillExperience, skills, speedGear, owned }) {
     const { equipment, skilling } = buildSkillingBlock({ skills, equipment: shykaiPlayer.player.equipment, speedGear });
 
     const character = {
@@ -314,9 +300,8 @@ function toMetzCharacter(name, shykaiPlayer, extra = {}) {
         guildCombatBuffLevels: shykaiPlayer.guildCombatBuffLevels,
         food: { '/action_types/combat': dropBlankSlots(shykaiPlayer.food['/action_types/combat'], 'itemHrid') },
         drinks: { '/action_types/combat': dropBlankSlots(shykaiPlayer.drinks['/action_types/combat'], 'itemHrid') },
-        ...(hasMooPass !== undefined && { hasMooPass }),
-        ...(inParty !== undefined && { inParty }),
-        ...rest,
+        hasMooPass,
+        inParty,
     };
     if (skilling) character.skilling = skilling;
     if (owned) character.owned = owned;
@@ -379,22 +364,25 @@ function buildSelfMetzCharacter(characterObj, clientObj) {
 }
 
 /**
- * Build the toMetzCharacter `extra` object for a teammate, from their shared profile. Everything
+ * Build the Metz character for a teammate from their shared profile. Everything
  * here is best-effort evidence a shared profile actually exposes (hasMooPass, characterSkills,
  * worn equipment) - never backfilled from the self character's own values.
  * @param {Object} profile
  * @param {Object} clientObj
+ * @param {Object|null} battleObj
  * @param {boolean} inParty
  * @returns {Object}
  */
-function buildTeammateExtra(profile, clientObj, inParty) {
-    return {
+function buildTeammateMetzCharacter(profile, clientObj, battleObj, inParty) {
+    const partyPlayer = constructPartyPlayer(profile, clientObj, battleObj);
+    const character = toMetzCharacter(profile.characterName, partyPlayer, {
         hasMooPass: profile.profile?.sharableCharacter?.hasMooPass ?? false,
         inParty,
         skills: profile.profile?.characterSkills,
         skillExperience: buildSkillExperience(profile.profile?.characterSkills),
-        speedGear: buildTeammateSpeedGear(profile.profile?.wearableItemMap, clientObj?.itemDetailMap),
-    };
+        speedGear: buildSpeedGear(Object.values(profile.profile?.wearableItemMap || {}), clientObj?.itemDetailMap),
+    });
+    return withSharedLoadouts(character, profile.characterID);
 }
 
 /**
@@ -435,15 +423,7 @@ export async function constructMetzTeamExport(selfLoadoutOverride = null) {
             if (!profile) {
                 continue;
             }
-            const partyPlayer = constructPartyPlayer(profile, clientObj, battleObj);
-            // inParty is always true here - this loop only reaches members already pulled out of
-            // the live partySlotMap, by construction.
-            team.push(
-                withSharedLoadouts(
-                    toMetzCharacter(profile.characterName, partyPlayer, buildTeammateExtra(profile, clientObj, true)),
-                    profile.characterID
-                )
-            );
+            team.push(buildTeammateMetzCharacter(profile, clientObj, battleObj, true));
         }
     }
 
@@ -472,12 +452,8 @@ export async function constructMetzCharacterExport(externalProfileId = null) {
             return null;
         }
         const battleObj = getBattleData();
-        const partyPlayer = constructPartyPlayer(profile, clientObj, battleObj);
         const inParty = isCurrentPartyMember(characterObj, externalProfileId);
-        return withSharedLoadouts(
-            toMetzCharacter(profile.characterName, partyPlayer, buildTeammateExtra(profile, clientObj, inParty)),
-            profile.characterID
-        );
+        return buildTeammateMetzCharacter(profile, clientObj, battleObj, inParty);
     }
 
     return buildSelfMetzCharacter(characterObj, clientObj);

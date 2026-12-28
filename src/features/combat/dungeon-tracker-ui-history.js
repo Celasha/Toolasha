@@ -39,7 +39,6 @@ class DungeonTrackerUIHistory {
             groups[key].runs.push(run);
         }
 
-        // Convert to array and calculate stats
         return Object.values(groups).map((group) => ({
             ...group,
             stats: this.calculateStatsForRuns(group.runs),
@@ -66,7 +65,6 @@ class DungeonTrackerUIHistory {
             groups[key].runs.push(run);
         }
 
-        // Convert to array and calculate stats
         return Object.values(groups).map((group) => ({
             ...group,
             stats: this.calculateStatsForRuns(group.runs),
@@ -140,7 +138,6 @@ class DungeonTrackerUIHistory {
                 return;
             }
 
-            // Apply filters
             let filteredRuns = allRuns;
             if (this.state.filterDungeon !== 'all') {
                 filteredRuns = filteredRuns.filter((r) => r.dungeonName === this.state.filterDungeon);
@@ -154,11 +151,9 @@ class DungeonTrackerUIHistory {
                 return;
             }
 
-            // Group runs
             const groups =
                 this.state.groupBy === 'team' ? this.groupByTeam(filteredRuns) : this.groupByDungeon(filteredRuns);
 
-            // Render grouped runs
             this.renderGroupedRuns(runList, groups);
 
             const dungeons = [...new Set(allRuns.map((r) => r.dungeonName).filter(Boolean))].sort();
@@ -177,35 +172,21 @@ class DungeonTrackerUIHistory {
      * @param {Array} teams - List of team keys
      */
     updateFilterDropdowns(container, dungeons, teams) {
-        // Update dungeon filter
-        const dungeonFilter = container.querySelector('#mwi-dt-filter-dungeon');
-        if (dungeonFilter) {
-            const currentValue = this.state.filterDungeon;
-            dungeonFilter.innerHTML =
-                `<option value="all">${t('dungeonTrackerUi.filterDungeonAllOption')}</option>` +
-                dungeons.map((dungeon) => `<option value="${dungeon}">${dungeon}</option>`).join('');
-            // Restore selection if still valid
-            if (dungeons.includes(currentValue)) {
-                dungeonFilter.value = currentValue;
+        const updateFilter = (selector, field, values, allLabel) => {
+            const select = container.querySelector(selector);
+            if (!select) return;
+            const currentValue = this.state[field];
+            select.innerHTML =
+                `<option value="all">${allLabel}</option>` +
+                values.map((value) => `<option value="${value}">${value}</option>`).join('');
+            if (values.includes(currentValue)) {
+                select.value = currentValue;
             } else {
-                this.state.filterDungeon = 'all';
+                this.state[field] = 'all';
             }
-        }
-
-        // Update team filter
-        const teamFilter = container.querySelector('#mwi-dt-filter-team');
-        if (teamFilter) {
-            const currentValue = this.state.filterTeam;
-            teamFilter.innerHTML =
-                `<option value="all">${t('dungeonTrackerUi.filterTeamAllOption')}</option>` +
-                teams.map((team) => `<option value="${team}">${team}</option>`).join('');
-            // Restore selection if still valid
-            if (teams.includes(currentValue)) {
-                teamFilter.value = currentValue;
-            } else {
-                this.state.filterTeam = 'all';
-            }
-        }
+        };
+        updateFilter('#mwi-dt-filter-dungeon', 'filterDungeon', dungeons, t('dungeonTrackerUi.filterDungeonAllOption'));
+        updateFilter('#mwi-dt-filter-team', 'filterTeam', teams, t('dungeonTrackerUi.filterTeamAllOption'));
     }
 
     /**
@@ -222,7 +203,6 @@ class DungeonTrackerUIHistory {
             const worstTime = this.formatTime(group.stats.slowestTime);
             const avgPerAttempt = this.formatTime(group.stats.avgTimePerAttempt);
 
-            // Check if this group is expanded
             const isExpanded = this.state.expandedGroups.has(group.label);
             const displayStyle = isExpanded ? 'block' : 'none';
             const toggleIcon = isExpanded ? '▲' : '▼';

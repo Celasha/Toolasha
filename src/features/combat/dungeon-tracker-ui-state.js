@@ -17,7 +17,7 @@ class DungeonTrackerUIState {
         // Position state
         this.position = null; // { x, y } or null for default
 
-        // Size state (custom width in px, only honored while expanded; null = default)
+        // Size state (custom width in px, shared by both states; null = default)
         this.width = null;
 
         // Grouping and filtering state
