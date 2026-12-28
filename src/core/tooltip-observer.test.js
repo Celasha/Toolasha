@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const unregisterObserver = vi.fn();
 const domObserverMock = {
@@ -25,22 +25,28 @@ describe('TooltipObserver', () => {
         vi.clearAllMocks();
         vi.resetModules();
         FakeMutationObserver.instances = [];
-        globalThis.MutationObserver = FakeMutationObserver;
-        globalThis.document = { body: {} };
+        vi.stubGlobal('MutationObserver', FakeMutationObserver);
+        vi.stubGlobal('document', { body: {} });
 
         const mod = await import('./tooltip-observer.js');
         tooltipObserver = mod.default;
-        tooltipObserver.disable();
-        unregisterObserver.mockClear();
-        domObserverMock.onClass.mockClear();
     });
+    afterEach(() => vi.unstubAllGlobals());
+
+    function open(tooltip) {
+        expect(domObserverMock.onClass).toHaveBeenCalledTimes(1);
+        const [id, classes, notify] = domObserverMock.onClass.mock.calls[0];
+        expect(id).toBe('TooltipObserver');
+        expect(classes).toEqual(['MuiPopper', 'MuiTooltip']);
+        notify(tooltip);
+    }
 
     test('does not allocate a per-tooltip observer for open-only subscribers', () => {
         const callback = vi.fn();
         const tooltip = { isConnected: true, parentNode: {} };
 
         tooltipObserver.subscribe('open-only', callback);
-        tooltipObserver.notifySubscribers(tooltip);
+        open(tooltip);
 
         expect(callback).toHaveBeenCalledWith(tooltip, 'opened');
         expect(FakeMutationObserver.instances).toHaveLength(0);
@@ -50,8 +56,10 @@ describe('TooltipObserver', () => {
         const callback = vi.fn();
         const tooltip = { isConnected: true, parentNode: {} };
 
+        const openOnly = vi.fn();
+        tooltipObserver.subscribe('open-only', openOnly);
         tooltipObserver.subscribe('with-close', callback, { notifyClose: true });
-        tooltipObserver.notifySubscribers(tooltip);
+        open(tooltip);
 
         expect(FakeMutationObserver.instances).toHaveLength(1);
         const observer = FakeMutationObserver.instances[0];
@@ -63,7 +71,11 @@ describe('TooltipObserver', () => {
         tooltip.isConnected = false;
         observer.callback();
 
-        expect(callback).toHaveBeenCalledWith(tooltip, 'closed');
+        expect(callback.mock.calls).toEqual([
+            [tooltip, 'opened'],
+            [tooltip, 'closed'],
+        ]);
+        expect(openOnly.mock.calls).toEqual([[tooltip, 'opened']]);
         expect(observer.disconnect).toHaveBeenCalledTimes(1);
         expect(tooltipObserver.activeRemovalObservers.size).toBe(0);
     });

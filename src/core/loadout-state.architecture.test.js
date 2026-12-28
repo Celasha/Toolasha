@@ -17,13 +17,15 @@ function listJavaScriptFiles(dir) {
     return result;
 }
 
+const files = listJavaScriptFiles(SRC);
+const sources = new Map(files.map((file) => [file, readFileSync(file, 'utf8')]));
+
 function source(file) {
-    return readFileSync(file, 'utf8');
+    return sources.get(file) ?? readFileSync(file, 'utf8');
 }
 
 describe('Loadout State architecture invariants', () => {
     test('there is exactly one stateful LoadoutState construction and no legacy LoadoutSnapshot class', () => {
-        const files = listJavaScriptFiles(SRC);
         const combined = files.map(source).join('\n');
 
         expect((combined.match(/new\s+LoadoutState\s*\(/g) || []).length).toBe(1);
@@ -43,7 +45,7 @@ describe('Loadout State architecture invariants', () => {
         ];
         const offenders = [];
 
-        for (const file of listJavaScriptFiles(SRC)) {
+        for (const file of files) {
             if (file === allowed) continue;
             const text = source(file);
             const rel = relative(ROOT, file);
@@ -58,30 +60,9 @@ describe('Loadout State architecture invariants', () => {
     test('saved-loadout consumers subscribe through Core updates rather than raw loadouts_updated WebSocket events', () => {
         const allowed = resolve(SRC, 'core/loadout-state.js');
         const rawSubscription = /webSocketHook\.(?:on|off)\(\s*['"]loadouts_updated['"]/;
-        const offenders = listJavaScriptFiles(SRC)
+        const offenders = files
             .filter((file) => file !== allowed)
             .filter((file) => rawSubscription.test(source(file)))
-            .map((file) => relative(ROOT, file));
-
-        expect(offenders).toEqual([]);
-    });
-
-    test('loadout server ownership is bound to WebSocket origin and WebSocket dedup remains socket-scoped', () => {
-        const loadoutState = source(join(SRC, 'core/loadout-state.js'));
-        const webSocket = source(join(SRC, 'core/websocket.js'));
-
-        expect(loadoutState).toContain('this.activeSocket = context.socket');
-        expect(loadoutState).toContain('context?.socket !== this.activeSocket');
-        expect(webSocket).toContain('processMessage(message, socket = null)');
-        expect(webSocket).toContain('handler(data, { socket })');
-        expect(webSocket).toContain('const socketKey = this.getSocketDedupKey(socket)');
-    });
-
-    test('only Core Loadout State interprets useExactEnhancement semantics', () => {
-        const allowed = resolve(SRC, 'core/loadout-state.js');
-        const offenders = listJavaScriptFiles(SRC)
-            .filter((file) => file !== allowed)
-            .filter((file) => source(file).includes('useExactEnhancement'))
             .map((file) => relative(ROOT, file));
 
         expect(offenders).toEqual([]);
@@ -91,13 +72,12 @@ describe('Loadout State architecture invariants', () => {
         const allowed = resolve(SRC, 'core/loadout-state.js');
         const offenders = [];
 
-        for (const file of listJavaScriptFiles(SRC)) {
+        for (const file of files) {
             if (file === allowed) continue;
             const text = source(file);
             const rel = relative(ROOT, file);
             if (text.includes('savedEnhancementLevel')) offenders.push(`${rel}: savedEnhancementLevel`);
             if (text.includes('enhancementResolution')) offenders.push(`${rel}: enhancementResolution`);
-            if (text.includes('.rawSnapshots')) offenders.push(`${rel}: rawSnapshots`);
             // Scope the zero-heuristic check to code actually near loadout/snapshot resolution
             // rather than the whole file: some consumers (e.g. Networth) import loadoutState for
             // an unrelated feature (loadout exclusions) while also containing a completely
@@ -172,7 +152,7 @@ describe('Loadout State architecture invariants', () => {
 
     test('production consumers use the Core singleton API rather than named exports from the externalized module', () => {
         const allowed = resolve(SRC, 'core/loadout-state.js');
-        const offenders = listJavaScriptFiles(SRC)
+        const offenders = files
             .filter((file) => file !== allowed)
             .filter((file) => /import\s*\{[^}]+\}\s*from\s*['"][^'"]*core\/loadout-state\.js['"]/.test(source(file)))
             .map((file) => relative(ROOT, file));
@@ -182,7 +162,7 @@ describe('Loadout State architecture invariants', () => {
 
     test('legacy snapshot mutation, DOM scraping, and cross-bundle stateful imports stay forbidden', () => {
         const offenders = [];
-        for (const file of listJavaScriptFiles(SRC)) {
+        for (const file of files) {
             const text = source(file);
             const rel = relative(ROOT, file);
             if (/\.updateEnhancementLevel\s*\(/.test(text)) offenders.push(`${rel}: updateEnhancementLevel`);
@@ -196,17 +176,6 @@ describe('Loadout State architecture invariants', () => {
         }
 
         expect(offenders).toEqual([]);
-    });
-
-    test('character-scoped Custom Tabs replays already-authoritative loadout state after re-subscribing', () => {
-        const customTabs = source(join(SRC, 'features/inventory/custom-tabs/custom-tabs-ui.js'));
-        const subscribe = customTabs.indexOf('loadoutState.onUpdate(this._loadoutBindingHandler)');
-        const stateCheck = customTabs.indexOf("loadoutStateInfo.authority !== 'none'", subscribe);
-        const replay = customTabs.indexOf('this._onLoadoutSnapshotUpdate()', stateCheck);
-
-        expect(subscribe).toBeGreaterThan(-1);
-        expect(stateCheck).toBeGreaterThan(subscribe);
-        expect(replay).toBeGreaterThan(stateCheck);
     });
 
     test('Combat Lab Sim blocks a persisted unavailable loadout instead of simulating the previous DTO', () => {

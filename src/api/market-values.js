@@ -13,9 +13,6 @@ import config from '../core/config.js';
 import { createTimerRegistry } from '../utils/timer-registry.js';
 import { getGameOrigin } from '../utils/game-origin.js';
 
-/**
- * MarketValuesAPI class handles fetching and caching the game's reference market values
- */
 class MarketValuesAPI {
     constructor() {
         this.API_URL = `${getGameOrigin()}/game_data/market_values.json`;
@@ -50,12 +47,10 @@ class MarketValuesAPI {
 
         try {
             const data = await this.fetchFromAPI();
-            if (data) {
-                this.marketItemValues = data.marketItemValues;
-                this.marketValuesVersion = data.marketValuesVersion || 0;
-                this.cacheData(data);
-                return this.marketItemValues;
-            }
+            this.marketItemValues = data.marketItemValues;
+            this.marketValuesVersion = data.marketValuesVersion || 0;
+            this.cacheData(data);
+            return this.marketItemValues;
         } catch (error) {
             console.error('[MarketValuesAPI] Fetch failed:', error);
         }
@@ -102,7 +97,8 @@ class MarketValuesAPI {
 
     /**
      * Fetch from the API endpoint
-     * @returns {Promise<Object|null>} { marketValuesVersion, marketItemValues } or null
+     * @returns {Promise<Object>} Validated market values and version
+     * @throws {Error} If the request fails or the response is invalid
      */
     async fetchFromAPI() {
         const response = await fetch(this.API_URL);
@@ -205,4 +201,3 @@ class MarketValuesAPI {
 
 const marketValuesAPI = new MarketValuesAPI();
 export default marketValuesAPI;
-export { MarketValuesAPI };

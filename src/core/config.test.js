@@ -5,6 +5,7 @@
 import { describe, test, expect, vi } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join, resolve } from 'path';
+import { JSDOM } from 'jsdom';
 
 vi.mock('./settings-storage.js', () => ({
     default: { getSetting: vi.fn(() => null), onSettingChange: vi.fn() },
@@ -15,12 +16,6 @@ vi.mock('./data-manager.js', () => ({
 }));
 
 const { default: config } = await import('./config.js');
-
-const CSS_COLOR = /^#[0-9a-fA-F]{3,8}$|^rgba?\(|^[a-z]+$/;
-
-function isValidColor(value) {
-    return typeof value === 'string' && CSS_COLOR.test(value.trim());
-}
 
 function collectJsFiles(dir, files = []) {
     for (const entry of readdirSync(dir)) {
@@ -36,6 +31,7 @@ function collectJsFiles(dir, files = []) {
 }
 
 describe('Config — color constants', () => {
+    const { document } = new JSDOM().window;
     const colorMembers = [
         'COLOR_PROFIT',
         'COLOR_LOSS',
@@ -59,8 +55,9 @@ describe('Config — color constants', () => {
 
     for (const member of colorMembers) {
         test(`config.${member} is a valid CSS color`, () => {
-            expect(config[member]).toBeDefined();
-            expect(isValidColor(config[member])).toBe(true);
+            const style = document.createElement('span').style;
+            style.color = config[member];
+            expect(style.color).not.toBe('');
         });
     }
 

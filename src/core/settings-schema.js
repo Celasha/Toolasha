@@ -55,7 +55,7 @@ const COMBAT_STATS_CHAT_TEMPLATE_ZH = [
 export function buildCombatStatsChatTemplate(locale = i18n.getLocale()) {
     const isZh = typeof locale === 'string' && locale.toLowerCase().startsWith('zh');
     const source = isZh ? COMBAT_STATS_CHAT_TEMPLATE_ZH : COMBAT_STATS_CHAT_TEMPLATE_EN;
-    return JSON.parse(JSON.stringify(source));
+    return source.map((item) => ({ ...item }));
 }
 
 /**
@@ -693,7 +693,7 @@ export const settingsGroups = {
         settings: {
             itemTooltip_prices: {
                 id: 'itemTooltip_prices',
-                label: 'Show 24-hour average market prices',
+                label: 'Show market ask and bid prices',
                 type: 'checkbox',
                 default: true,
             },
@@ -1215,7 +1215,7 @@ export const settingsGroups = {
                 default: 'match',
                 options: [
                     { value: 'match', label: 'Match best sell price' },
-                    { value: 'undercut', label: 'Undercut by 1 (best sell - 1)' },
+                    { value: 'undercut', label: 'One price step below best sell price' },
                 ],
                 help: 'When creating sell listings, choose whether to match or undercut the current best sell price',
             },
@@ -1225,9 +1225,9 @@ export const settingsGroups = {
                 type: 'select',
                 default: 'outbid',
                 options: [
-                    { value: 'outbid', label: 'Outbid by 1 (best buy + 1)' },
+                    { value: 'outbid', label: 'One price step above best buy price' },
                     { value: 'match', label: 'Match best buy price' },
-                    { value: 'undercut', label: 'Undercut by 1 (best buy - 1)' },
+                    { value: 'undercut', label: 'One price step below best buy price' },
                 ],
                 help: 'When creating buy listings, choose whether to outbid, match, or undercut the current best buy price',
             },
@@ -3127,20 +3127,6 @@ export const settingsGroups = {
 };
 
 /**
- * Get all setting IDs in order
- * @returns {string[]} Array of setting IDs
- */
-export function getAllSettingIds() {
-    const ids = [];
-    for (const group of Object.values(settingsGroups)) {
-        for (const settingId of Object.keys(group.settings)) {
-            ids.push(settingId);
-        }
-    }
-    return ids;
-}
-
-/**
  * Get a setting definition by ID
  * @param {string} settingId - Setting ID
  * @returns {Object|null} Setting definition or null
@@ -3154,17 +3140,18 @@ export function getSettingDefinition(settingId) {
     return null;
 }
 
-/**
- * Check if a setting has dependencies
- * @param {string} settingId - Setting ID
- * @returns {string[]} Array of dependency setting IDs
- */
-export function getSettingDependencies(settingId) {
-    const def = getSettingDefinition(settingId);
-    return def?.dependencies || [];
-}
-
 const TEMPLATE_VARIABLE_KEY_PATTERN = /[{}]/g;
+
+function resolveTemplateVariableField(settingDef, item, field) {
+    if (!item?.key) return '';
+    const def = settingDef?.templateVariables?.find((v) => v.key === item.key);
+    const fallback = def?.[field] || item[field] || (field === 'label' ? item.key : '');
+    if (!def) return fallback;
+    const bareKey = def.key.replace(TEMPLATE_VARIABLE_KEY_PATTERN, '');
+    const key = `settingsSchema.settings.${settingDef.id}.variables.${bareKey}.${field}`;
+    const translated = t(key);
+    return translated !== key ? translated : fallback;
+}
 
 /**
  * Resolve a template variable item's display label: locale pack entry first
@@ -3175,20 +3162,7 @@ const TEMPLATE_VARIABLE_KEY_PATTERN = /[{}]/g;
  * @returns {string} Display label ('' when the item has no key)
  */
 export function resolveTemplateVariableLabel(settingDef, item) {
-    if (!item?.key) {
-        return '';
-    }
-    const def = settingDef?.templateVariables?.find((v) => v.key === item.key);
-    if (!def) {
-        return item.label || item.key;
-    }
-    const bareKey = def.key.replace(TEMPLATE_VARIABLE_KEY_PATTERN, '');
-    const labelKey = `settingsSchema.settings.${settingDef.id}.variables.${bareKey}.label`;
-    const translated = t(labelKey);
-    if (translated !== labelKey) {
-        return translated;
-    }
-    return def.label || item.label || item.key;
+    return resolveTemplateVariableField(settingDef, item, 'label');
 }
 
 /**
@@ -3199,16 +3173,5 @@ export function resolveTemplateVariableLabel(settingDef, item) {
  * @returns {string} Display description ('' when unknown)
  */
 export function resolveTemplateVariableDescription(settingDef, item) {
-    if (!item?.key) {
-        return '';
-    }
-    const def = settingDef?.templateVariables?.find((v) => v.key === item.key);
-    const fallback = def?.description || item.description || '';
-    if (!def) {
-        return fallback;
-    }
-    const bareKey = def.key.replace(TEMPLATE_VARIABLE_KEY_PATTERN, '');
-    const descKey = `settingsSchema.settings.${settingDef.id}.variables.${bareKey}.description`;
-    const translated = t(descKey);
-    return translated !== descKey ? translated : fallback;
+    return resolveTemplateVariableField(settingDef, item, 'description');
 }

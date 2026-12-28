@@ -7,7 +7,7 @@
  * (exactly what the settings UI editor saves), never a bare array. Legacy
  * equality checks must be shape-agnostic (parse string or accept array before
  * comparing). A frozenLocale stamp marks the entry as created/migrated/user-
- * owned so later loads never rewrite it. See spec 2026-10-11.
+ * owned so later loads never rewrite it.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -23,9 +23,10 @@ vi.stubGlobal('window', {
 const storageData = {};
 vi.mock('./storage.js', () => ({
     default: {
-        getJSON: vi.fn(async (key, _area, defaultValue) => storageData[key] ?? defaultValue),
+        getJSON: vi.fn(async (key, _area, defaultValue) => structuredClone(storageData[key] ?? defaultValue)),
         setJSON: vi.fn(async (key, value) => {
-            storageData[key] = value;
+            storageData[key] = structuredClone(value);
+            return true;
         }),
         delete: vi.fn(async () => {}),
     },
@@ -36,8 +37,6 @@ vi.mock('./storage.js', () => ({
 // this file free of hand-typed literals.
 const LEGACY_ENGLISH_CHAT_TEMPLATE = buildCombatStatsChatTemplate('en');
 
-// Chinese first text segment, copied mechanically from
-// COMBAT_STATS_CHAT_TEMPLATE_ZH in src/core/settings-schema.js (do NOT retype).
 const ZH_FIRST_TEXT = '战斗统计：';
 
 const CHAR_KEY = 'script_settingsMap_10000001';
@@ -144,15 +143,19 @@ describe('SettingsStorage.loadSettings — locale-aware chat template materializ
         localeStore.set('i18nextLng', 'zh');
         const entry = { id: 'combatStatsChatMessage', value: legacyBlob(), frozenLocale: 'zh' };
         storageData[CHAR_KEY] = { combatStatsChatMessage: entry };
-        const snapshotBefore = JSON.stringify(storageData[CHAR_KEY]);
+        const { default: storage } = await import('./storage.js');
+        const { default: settingsStorage } = await import('./settings-storage.js');
+        storage.setJSON.mockClear();
+        const settings = await settingsStorage.loadSettings();
+        expect(settings.combatStatsChatMessage).toMatchObject(entry);
+        expect(storage.setJSON.mock.calls.map(([key]) => key)).not.toContain(CHAR_KEY);
 
-        const mod = await import('./settings-storage.js');
-        const settings = await mod.default.loadSettings();
-
-        // Content stays the English default even though the game language is zh.
-        expect(JSON.parse(settings.combatStatsChatMessage.value)).toEqual(LEGACY_ENGLISH_CHAT_TEMPLATE);
-        // No persistence pass at all: load must be a pure no-op for frozen entries.
-        expect(JSON.stringify(storageData[CHAR_KEY])).toBe(snapshotBefore);
+        localeStore.set('i18nextLng', 'en');
+        await settingsStorage.setSetting('itemTooltip_prices', false);
+        expect(storageData[CHAR_KEY].combatStatsChatMessage).toMatchObject(entry);
+        localeStore.set('i18nextLng', 'zh');
+        const reloaded = await settingsStorage.loadSettings();
+        expect(reloaded.combatStatsChatMessage).toMatchObject(entry);
     });
 
     test('no-stamp bare-array custom value is stamped and preserved as-is', async () => {
@@ -165,9 +168,9 @@ describe('SettingsStorage.loadSettings — locale-aware chat template materializ
         const mod = await import('./settings-storage.js');
         const settings = await mod.default.loadSettings();
 
-        expect(JSON.parse(JSON.stringify(settings.combatStatsChatMessage.value))).toEqual(custom);
+        expect(settings.combatStatsChatMessage.value).toStrictEqual(custom);
         const persisted = storageData[CHAR_KEY].combatStatsChatMessage;
-        expect(JSON.parse(JSON.stringify(persisted.value))).toEqual(custom);
+        expect(persisted.value).toStrictEqual(custom);
         expect(persisted.frozenLocale).toBe('zh');
     });
 

@@ -76,7 +76,7 @@ class ConnectionState {
 
     setupListeners() {
         webSocketHook.onSocketEvent('open', () => {
-            this.setReconnecting('socket_open', { allowConnected: true });
+            this.updateState(CONNECTION_STATES.RECONNECTING, { reason: 'socket_open' });
         });
 
         webSocketHook.onSocketEvent('close', (event) => {
@@ -89,16 +89,6 @@ class ConnectionState {
 
         webSocketHook.on('init_character_data', () => {
             this.setConnected('init_character_data');
-        });
-    }
-
-    setReconnecting(reason, options = {}) {
-        if (this.state === CONNECTION_STATES.CONNECTED && !options.allowConnected) {
-            return;
-        }
-
-        this.updateState(CONNECTION_STATES.RECONNECTING, {
-            reason,
         });
     }
 

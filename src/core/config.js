@@ -20,39 +20,8 @@ class Config {
         this.THOUSAND_SEPARATOR = new Intl.NumberFormat().format(1111).replaceAll('1', '').at(0) || '';
         this.DECIMAL_SEPARATOR = new Intl.NumberFormat().format(1.1).replaceAll('1', '').at(0);
 
-        // Extended color palette (configurable)
-        // Dark background colors (for UI elements on dark backgrounds)
-        this.COLOR_PROFIT = '#047857'; // Emerald green for positive values
-        this.COLOR_LOSS = '#f87171'; // Red for negative values
-        this.COLOR_WARNING = '#ffa500'; // Orange for warnings
-        this.COLOR_INFO = '#60a5fa'; // Blue for informational
-        this.COLOR_ESSENCE = '#c084fc'; // Purple for essences
-
-        // Tooltip colors (for text on light/tooltip backgrounds)
-        this.COLOR_TOOLTIP_PROFIT = '#047857'; // Green for tooltips
-        this.COLOR_TOOLTIP_LOSS = '#dc2626'; // Darker red for tooltips
-        this.COLOR_TOOLTIP_INFO = '#2563eb'; // Darker blue for tooltips
-        this.COLOR_TOOLTIP_WARNING = '#ea580c'; // Darker orange for tooltips
-
-        // General colors
-        this.COLOR_TEXT_PRIMARY = '#ffffff'; // Primary text color
-        this.COLOR_TEXT_SECONDARY = '#888888'; // Secondary text color
-        this.COLOR_BORDER = '#444444'; // Border color
-        this.COLOR_GOLD = '#ffa500'; // Gold/currency color
-        this.COLOR_MIRROR = '#ffd700'; // Philosopher's Mirror highlight color
-        this.COLOR_LISTING_PRICE_1M = '#ffd700'; // Listing total price 1M+
-        this.COLOR_LISTING_PRICE_100K = '#22c55e'; // Listing total price 100K+
-        this.COLOR_LISTING_PRICE_10K = '#ffffff'; // Listing total price 10K+
-        this.COLOR_LISTING_PRICE_LOW = '#888888'; // Listing total price <10K
-        this.COLOR_ACCENT = '#22c55e'; // Script accent color (green)
-        this.COLOR_REMAINING_XP = '#FFFFFF'; // Remaining XP text color
-        this.COLOR_XP_RATE = '#ffffff'; // XP/hr rate text color
-        this.COLOR_HOURS_TO_LEVEL = '#ffffff'; // Hours to level text color
-        this.COLOR_INV_COUNT = '#ffffff'; // Inventory count display color
-
-        // Legacy color constants (mapped to COLOR_ACCENT)
-        this.SCRIPT_COLOR_MAIN = this.COLOR_ACCENT;
-        this.SCRIPT_COLOR_TOOLTIP = this.COLOR_ACCENT;
+        this.settingsMap = {};
+        this._applyBaseColors();
         this.SCRIPT_COLOR_ALERT = 'red';
 
         // Z-index tiers
@@ -64,9 +33,6 @@ class Config {
 
         // Market API URL
         this.MARKET_API_URL = `${getGameOrigin()}/game_data/marketplace.json`;
-
-        // Settings loaded from settings-schema via settings-storage.js
-        this.settingsMap = {};
 
         // Map of setting keys to callback functions
         this.settingChangeCallbacks = {};
@@ -519,10 +485,11 @@ class Config {
     }
 
     /**
-     * Save settings to storage (immediately)
+     * Save settings to storage immediately.
+     * @returns {Promise<void>} Resolves when the storage operation completes.
      */
     saveSettings() {
-        settingsStorage.saveSettings(this.settingsMap);
+        return settingsStorage.saveSettings(this.settingsMap);
     }
 
     /**
@@ -554,9 +521,7 @@ class Config {
      */
     getPricingModeLabel(mode) {
         const useInstant = this.getSetting('profitCalc_pricingNaming');
-        // hybrid/optimistic reuse craftingPlanDisplay's existing instant-naming labels; conservative/patientBuy
-        // have no existing translated equivalent for the instant-naming variant, so they use new
-        // pricingMode.* keys (see task output for the keys that still need adding to the locale files).
+        // Hybrid and optimistic share the crafting plan's instant-pricing labels.
         const labels = useInstant
             ? {
                   conservative: t('pricingMode.instantBuyInstantSell'),
@@ -611,20 +576,7 @@ class Config {
      * @param {boolean} value - Setting value
      */
     setSetting(key, value) {
-        if (this.settingsMap[key]) {
-            this.settingsMap[key].isTrue = value;
-            this.saveSettings();
-
-            // Re-apply colors if color setting changed
-            if (key === 'useOrangeAsMainColor') {
-                this.applyColorSettings();
-            }
-
-            // Trigger registered callbacks for this setting
-            if (this.settingChangeCallbacks[key]) {
-                for (const cb of this.settingChangeCallbacks[key]) cb(value);
-            }
-        }
+        this._updateSetting(key, 'isTrue', value);
     }
 
     /**
@@ -633,20 +585,16 @@ class Config {
      * @param {*} value - Setting value
      */
     setSettingValue(key, value) {
-        if (this.settingsMap[key]) {
-            this.settingsMap[key].value = value;
-            this.saveSettings();
+        this._updateSetting(key, 'value', value);
+    }
 
-            // Re-apply color settings if this is a color setting
-            if (key.startsWith('color_')) {
-                this.applyColorSettings();
-            }
+    _updateSetting(key, field, value) {
+        if (!this.settingsMap[key]) return;
+        this.settingsMap[key][field] = value;
+        this.saveSettings();
 
-            // Trigger registered callbacks for this setting
-            if (this.settingChangeCallbacks[key]) {
-                for (const cb of this.settingChangeCallbacks[key]) cb(value);
-            }
-        }
+        if (field === 'value' && key.startsWith('color_')) this.applyColorSettings();
+        for (const cb of this.settingChangeCallbacks[key] || []) cb(value);
     }
 
     /**
@@ -783,7 +731,14 @@ class Config {
      * Apply color settings to color constants
      */
     applyColorSettings() {
-        // Apply extended color palette from settings
+        this._applyBaseColors();
+        this.COLOR_INVBADGE_ASK = this.getSettingValue('color_invBadge_ask', '#047857');
+        this.COLOR_INVBADGE_BID = this.getSettingValue('color_invBadge_bid', '#60a5fa');
+        this.COLOR_TRANSMUTE = this.getSettingValue('color_transmute', '#ffffff');
+    }
+
+    // Before settings load, the same palette supplies the initial colors and legacy aliases.
+    _applyBaseColors() {
         this.COLOR_PROFIT = this.getSettingValue('color_profit', '#047857');
         this.COLOR_LOSS = this.getSettingValue('color_loss', '#f87171');
         this.COLOR_WARNING = this.getSettingValue('color_warning', '#ffa500');
@@ -807,11 +762,6 @@ class Config {
         this.COLOR_XP_RATE = this.getSettingValue('color_xp_rate', '#ffffff');
         this.COLOR_HOURS_TO_LEVEL = this.getSettingValue('color_hours_to_level', '#ffffff');
         this.COLOR_INV_COUNT = this.getSettingValue('color_inv_count', '#ffffff');
-        this.COLOR_INVBADGE_ASK = this.getSettingValue('color_invBadge_ask', '#047857');
-        this.COLOR_INVBADGE_BID = this.getSettingValue('color_invBadge_bid', '#60a5fa');
-        this.COLOR_TRANSMUTE = this.getSettingValue('color_transmute', '#ffffff');
-
-        // Set legacy SCRIPT_COLOR_MAIN to accent color
         this.SCRIPT_COLOR_MAIN = this.COLOR_ACCENT;
         this.SCRIPT_COLOR_TOOLTIP = this.COLOR_ACCENT; // Keep tooltip same as main
     }

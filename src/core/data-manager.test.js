@@ -32,6 +32,25 @@ vi.mock('./storage.js', () => ({
     },
 }));
 
+beforeEach(async () => {
+    vi.resetModules();
+    webSocketHandlers.clear();
+    const { default: storage } = await import('./storage.js');
+    storage.get.mockReset();
+    storage.set.mockReset();
+});
+
+function makePayload(characterId, overrides = {}) {
+    return {
+        character: { id: characterId, name: `char-${characterId}` },
+        characterActions: [],
+        characterSkills: [],
+        characterItems: [],
+        characterQuests: [],
+        ...overrides,
+    };
+}
+
 describe('DataManager', () => {
     test('forwards market item order book updates', async () => {
         const { default: dataManager } = await import('./data-manager.js');
@@ -45,7 +64,6 @@ describe('DataManager', () => {
         dataManager.on('market_item_order_books_updated', listener);
 
         const handler = webSocketHandlers.get('market_item_order_books_updated');
-        expect(typeof handler).toBe('function');
 
         handler(payload);
 
@@ -71,25 +89,8 @@ describe('DataManager', () => {
             count: 0,
         };
 
-        dataManager.currentCharacterId = null;
-        dataManager.currentCharacterName = null;
-        dataManager.lastCharacterSwitchTime = 0;
-        dataManager.characterItems = null;
-        dataManager.characterEquipment.clear();
-
         const handler = webSocketHandlers.get('init_character_data');
-        expect(typeof handler).toBe('function');
-        const payload = {
-            character: { id: 'character-a', name: 'Character A' },
-            characterSkills: [],
-            characterItems: [equipped, removed],
-            characterActions: [],
-            characterQuests: [],
-            characterHouseRoomMap: {},
-            actionTypeDrinkSlotsMap: {},
-            characterGuildBuffMap: {},
-            guildBuildingLevelMap: {},
-        };
+        const payload = makePayload('character-a', { characterItems: [equipped, removed] });
         await handler(payload);
 
         expect(payload.characterItems).toEqual([equipped, removed]);
@@ -118,23 +119,7 @@ describe('DataManager', () => {
             count: 1,
         };
 
-        dataManager.currentCharacterId = null;
-        dataManager.currentCharacterName = null;
-        dataManager.lastCharacterSwitchTime = 0;
-        dataManager.characterItems = null;
-        dataManager.characterEquipment.clear();
-
-        await initHandler({
-            character: { id: 'character-live-items', name: 'Character Live Items' },
-            characterSkills: [],
-            characterItems: [initial],
-            characterActions: [],
-            characterQuests: [],
-            characterHouseRoomMap: {},
-            actionTypeDrinkSlotsMap: {},
-            characterGuildBuffMap: {},
-            guildBuildingLevelMap: {},
-        });
+        await initHandler(makePayload('character-live-items', { characterItems: [initial] }));
 
         updateHandler({
             endCharacterItems: [{ ...initial, count: 0 }, replacement],
@@ -162,7 +147,6 @@ describe('DataManager', () => {
         dataManager.characterEquipment.clear();
 
         const handler = webSocketHandlers.get('items_updated');
-        expect(typeof handler).toBe('function');
 
         handler(payload);
 
@@ -634,7 +618,6 @@ describe('DataManager', () => {
         dataManager.on('market_listings_updated', listener);
 
         const handler = webSocketHandlers.get('market_listings_updated');
-        expect(typeof handler).toBe('function');
 
         handler(payload);
 
@@ -720,6 +703,7 @@ describe('DataManager event listener snapshots', () => {
 
         dataManager.on('snapshot_test', first);
         dataManager.emit('snapshot_test', { id: 1 });
+        expect(first).not.toHaveBeenCalled();
         dataManager.off('snapshot_test', first);
         dataManager.on('snapshot_test', late);
 
@@ -732,18 +716,8 @@ describe('DataManager event listener snapshots', () => {
 });
 
 describe('DataManager action-unit progress boundary (TLA-015)', () => {
-    /**
-     * Minimal init_character_data-shaped payload. characterItems must be an array —
-     * updateEquipmentMap() iterates it directly with no null-guard.
-     */
-    function makeCharacterPayload(characterId, actions) {
-        return {
-            character: { id: characterId, name: `char-${characterId}` },
-            characterActions: actions,
-            characterSkills: [],
-            characterItems: [],
-            characterQuests: [],
-        };
+    function makeCharacterPayload(characterId, characterActions) {
+        return makePayload(characterId, { characterActions });
     }
 
     function makeAction(id, ordinal, currentCount, overrides = {}) {
@@ -761,6 +735,7 @@ describe('DataManager action-unit progress boundary (TLA-015)', () => {
 
     test('returns 0 elapsed when no boundary has ever been established (cold/unknown provenance)', async () => {
         const { default: dataManager } = await import('./data-manager.js');
+        expect(dataManager.actionUnitBoundary).toBeNull();
         expect(dataManager.getElapsedSecondsInCurrentUnit(999999, 0, 135)).toBe(0);
     });
 
@@ -811,6 +786,9 @@ describe('DataManager action-unit progress boundary (TLA-015)', () => {
 
         // The new front action's current unit just started — elapsed must be 0, not inherited.
         expect(dataManager.getElapsedSecondsInCurrentUnit(504, 0, 90)).toBe(0);
+        vi.advanceTimersByTime(5000);
+        expect(dataManager.getElapsedSecondsInCurrentUnit(504, 0, 90)).toBe(5);
+        expect(dataManager.getElapsedSecondsInCurrentUnit(503, 1, 135)).toBe(0);
     });
 
     test('reordering the queue without changing the front action does not reset its boundary', async () => {
@@ -857,12 +835,17 @@ describe('DataManager action-unit progress boundary (TLA-015)', () => {
 
         // Falls back to a fresh fail-closed boundary (elapsed 0) instead of the stale/mismatched one.
         expect(dataManager.getElapsedSecondsInCurrentUnit(508, 5, 135)).toBe(0);
+        vi.advanceTimersByTime(5000);
+        expect(dataManager.getElapsedSecondsInCurrentUnit(508, 5, 135)).toBe(5);
+        expect(dataManager.getElapsedSecondsInCurrentUnit(508, 2, 135)).toBe(0);
     });
 
     test('character switch A -> B -> A: returning to A with an unchanged front action restores its persisted boundary', async () => {
         const { default: dataManager } = await import('./data-manager.js');
         const { default: storage } = await import('./storage.js');
-
+        const stored = new Map();
+        storage.set.mockImplementation(async (id, value, area) => stored.set(`${area}:${id}`, { ...value }));
+        storage.get.mockImplementation(async (id, area) => stored.get(`${area}:${id}`) ?? null);
         const initHandler = webSocketHandlers.get('init_character_data');
 
         // Character A loads, establishes a boundary via action_completed.
@@ -871,47 +854,41 @@ describe('DataManager action-unit progress boundary (TLA-015)', () => {
         vi.setSystemTime(30000); // A has been running its current unit for 30s
 
         // Switch to character B.
-        storage.get.mockResolvedValueOnce(null); // B has no persisted boundary
         await initHandler(makeCharacterPayload(9102, [makeAction(701, 0, 0)]));
         // A's old (actionId, currentCount) key no longer resolves once we've switched away.
         expect(dataManager.getElapsedSecondsInCurrentUnit(601, 1, 135)).toBe(0);
 
         // Switch back to A — its persisted boundary (actionId 601, currentCount 1) still matches.
-        storage.get.mockResolvedValueOnce({ actionId: 601, currentCount: 1, unitStartTime: 0 });
         vi.setSystemTime(50000);
         await initHandler(makeCharacterPayload(9101, [makeAction(601, 0, 1)]));
 
         expect(dataManager.getElapsedSecondsInCurrentUnit(601, 1, 135)).toBe(50);
+        expect(storage.get.mock.calls).toEqual([9101, 9102, 9101].map((id) => [id, 'actionProgress', null]));
+        expect(storage.set).toHaveBeenCalledWith(
+            9101,
+            { actionId: 601, currentCount: 1, unitStartTime: 0 },
+            'actionProgress'
+        );
+        expect(storage.set).toHaveBeenCalledWith(
+            9102,
+            { actionId: 701, currentCount: 0, unitStartTime: 30000 },
+            'actionProgress'
+        );
     });
 });
 
 describe('DataManager character ability live-state (TLA-016)', () => {
     function makeCharacterPayload(characterId, characterAbilities) {
-        return {
-            character: { id: characterId, name: `char-${characterId}` },
-            characterActions: [],
-            characterSkills: [],
-            characterItems: [],
-            characterQuests: [],
-            characterAbilities,
-        };
+        return makePayload(characterId, { characterAbilities });
     }
 
     function findAbility(dataManager, abilityHrid) {
         return dataManager.characterData.characterAbilities.find((a) => a.abilityHrid === abilityHrid);
     }
 
-    // Isolate from whatever character-switch state earlier describe blocks in this file left
-    // behind (currentCharacterId, lastCharacterSwitchTime) so every test here starts as a
-    // clean first load, regardless of suite ordering.
-    beforeEach(async () => {
+    beforeEach(() => {
         vi.useFakeTimers();
         vi.setSystemTime(0);
-        const { default: dataManager } = await import('./data-manager.js');
-        dataManager.currentCharacterId = null;
-        dataManager.currentCharacterName = null;
-        dataManager.lastCharacterSwitchTime = 0;
-        dataManager.characterData = null;
     });
 
     afterEach(() => {
@@ -1026,13 +1003,13 @@ describe('DataManager character ability live-state (TLA-016)', () => {
             ])
         );
 
-        const impaleBefore = findAbility(dataManager, '/abilities/impale');
-        const frenzyBefore = findAbility(dataManager, '/abilities/frenzy');
+        const impaleBefore = { ...findAbility(dataManager, '/abilities/impale') };
+        const frenzyBefore = { ...findAbility(dataManager, '/abilities/frenzy') };
 
         webSocketHandlers.get('abilities_updated')({
             endCharacterAbilities: [{ abilityHrid: '/abilities/poke', level: 7, experience: 410 }],
         });
-
+        expect(findAbility(dataManager, '/abilities/poke')).toMatchObject({ level: 7, experience: 410 });
         expect(findAbility(dataManager, '/abilities/impale')).toEqual(impaleBefore);
         expect(findAbility(dataManager, '/abilities/frenzy')).toEqual(frenzyBefore);
     });
@@ -1062,11 +1039,17 @@ describe('DataManager character ability live-state (TLA-016)', () => {
         await initHandler(makeCharacterPayload(9401, [{ abilityHrid: '/abilities/poke', level: 6, experience: 359 }]));
 
         dataManager.characterData = null; // simulate the brief character_switching window
-        expect(() =>
-            webSocketHandlers.get('abilities_updated')({
-                endCharacterAbilities: [{ abilityHrid: '/abilities/poke', level: 99, experience: 99999 }],
-            })
-        ).not.toThrow();
+        const listener = vi.fn();
+        dataManager.on('abilities_updated', listener);
+        const endCharacterAbilities = [{ abilityHrid: '/abilities/poke', level: 99, experience: 99999 }];
+        webSocketHandlers.get('abilities_updated')({ endCharacterAbilities });
+        webSocketHandlers.get('action_completed')({
+            endCharacterAction: { id: 1, isDone: true },
+            endCharacterAbilities,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(dataManager.characterData).toBeNull();
+        expect(listener).not.toHaveBeenCalled();
 
         vi.setSystemTime(2000);
         await initHandler(makeCharacterPayload(9401, [{ abilityHrid: '/abilities/poke', level: 6, experience: 359 }]));
@@ -1075,34 +1058,9 @@ describe('DataManager character ability live-state (TLA-016)', () => {
 });
 
 describe('DataManager character-WebSocket ownership (TLA-018)', () => {
-    function makePayload(characterId, overrides = {}) {
-        return {
-            character: { id: characterId, name: `char-${characterId}` },
-            characterActions: [],
-            characterSkills: [],
-            characterItems: [],
-            characterQuests: [],
-            ...overrides,
-        };
-    }
-
-    // Isolate from whatever character-switch/ownership state earlier describe blocks left
-    // behind, regardless of suite ordering.
-    beforeEach(async () => {
+    beforeEach(() => {
         vi.useFakeTimers();
         vi.setSystemTime(0);
-        const { default: dataManager } = await import('./data-manager.js');
-        dataManager.currentCharacterId = null;
-        dataManager.currentCharacterName = null;
-        dataManager.lastCharacterSwitchTime = 0;
-        dataManager.characterData = null;
-        dataManager.characterItems = null;
-        dataManager.characterSkills = null;
-        dataManager.characterActions = [];
-        dataManager.characterQuests = [];
-        dataManager.characterHouseRooms.clear();
-        dataManager.activeSocket = null;
-        dataManager.initGeneration = 0;
     });
 
     afterEach(() => {
@@ -1138,7 +1096,6 @@ describe('DataManager character-WebSocket ownership (TLA-018)', () => {
         );
 
         // B arrives on a different socket while A's storage.get is still pending, and completes fully.
-        storage.get.mockResolvedValueOnce(null);
         await initHandler(
             makePayload(9502, { characterHouseRoomMap: { r: { houseRoomHrid: '/house_rooms/b', level: 5 } } }),
             { socket: socketB }
@@ -1171,7 +1128,8 @@ describe('DataManager character-WebSocket ownership (TLA-018)', () => {
         const socketB = {};
 
         await initHandler(makePayload(9601), { socket: socketA });
-        await initHandler(makePayload(9602), { socket: socketB });
+        const initialSkill = { skillHrid: '/skills/attack', level: 1, experience: 0 };
+        await initHandler(makePayload(9602, { characterSkills: [{ ...initialSkill }] }), { socket: socketB });
         expect(dataManager.currentCharacterId).toBe(9602);
 
         // Stale socket A: abilities_updated must not merge.
@@ -1181,20 +1139,18 @@ describe('DataManager character-WebSocket ownership (TLA-018)', () => {
         );
         expect(dataManager.characterData.characterAbilities).toBeUndefined();
 
-        // Stale socket A: items_updated must not apply.
-        dataManager.characterItems = [];
-        webSocketHandlers.get('items_updated')(
-            { endCharacterItems: [{ id: 1, count: 5, itemLocationHrid: '/item_locations/inventory' }] },
-            { socket: socketA }
-        );
+        const item = { id: 1, itemHrid: '/items/milk', count: 5, itemLocationHrid: '/item_locations/inventory' };
+        const action = { id: 777, isDone: false, ordinal: 0, currentCount: 0 };
+        const skill = { ...initialSkill, level: 99, experience: 1 };
+        const update = (socket) => {
+            webSocketHandlers.get('items_updated')({ endCharacterItems: [item] }, { socket });
+            webSocketHandlers.get('actions_updated')({ endCharacterActions: [action] }, { socket });
+            webSocketHandlers.get('skills_updated')({ characterSkills: [skill] }, { socket });
+        };
+        update(socketA);
         expect(dataManager.characterItems).toEqual([]);
-
-        // Stale socket A: actions_updated must not apply.
-        webSocketHandlers.get('actions_updated')(
-            { endCharacterActions: [{ id: 777, isDone: false, ordinal: 0, currentCount: 0 }] },
-            { socket: socketA }
-        );
-        expect(dataManager.characterActions.some((a) => a.id === 777)).toBe(false);
+        expect(dataManager.characterActions).toEqual([]);
+        expect(dataManager.characterSkills).toEqual([initialSkill]);
 
         // Stale socket A: house_rooms_updated must not apply.
         webSocketHandlers.get('house_rooms_updated')(
@@ -1203,14 +1159,10 @@ describe('DataManager character-WebSocket ownership (TLA-018)', () => {
         );
         expect(dataManager.getHouseRoomLevel('/house_rooms/stale')).toBe(0);
 
-        // Stale socket A: skills_updated must not apply.
-        webSocketHandlers.get('skills_updated')(
-            { characterSkills: [{ skillHrid: '/skills/attack', level: 99, experience: 1 }] },
-            { socket: socketA }
-        );
-        expect(dataManager.characterSkills).toEqual([]);
-
-        // Current socket B: the same classes of update are applied normally.
+        update(socketB);
+        expect(dataManager.characterItems).toEqual([item]);
+        expect(dataManager.characterActions).toEqual([action]);
+        expect(dataManager.characterSkills).toEqual([skill]);
         webSocketHandlers.get('abilities_updated')(
             { endCharacterAbilities: [{ abilityHrid: '/abilities/poke', level: 10, experience: 500 }] },
             { socket: socketB }
@@ -1439,7 +1391,6 @@ describe('DataManager offline-progress cap / MooPass getters', () => {
     test('character_info_updated refreshes both getters with the new values', async () => {
         const { default: dataManager } = await import('./data-manager.js');
         dataManager.characterData = { characterInfo: { offlineHourCap: 10, mooPassExpireTime: null } };
-        dataManager.activeSocket = null; // isolate from other tests' socket-ownership state in this shared singleton
 
         webSocketHandlers.get('character_info_updated')({
             characterInfo: { offlineHourCap: 15, mooPassExpireTime: 5000 },
@@ -1452,12 +1403,7 @@ describe('DataManager offline-progress cap / MooPass getters', () => {
 
 describe('DataManager live buff WebSocket state parity (TLA-028)', () => {
     function makeCharacterPayload(characterId, overrides = {}) {
-        return {
-            character: { id: characterId, name: `char-${characterId}` },
-            characterActions: [],
-            characterSkills: [],
-            characterItems: [],
-            characterQuests: [],
+        return makePayload(characterId, {
             characterHouseRoomMap: {},
             actionTypeDrinkSlotsMap: {},
             characterGuildBuffMap: {},
@@ -1474,29 +1420,12 @@ describe('DataManager live buff WebSocket state parity (TLA-028)', () => {
             characterBuffs: [],
             guildActionTypeBuffsMap: {},
             ...overrides,
-        };
+        });
     }
 
-    beforeEach(async () => {
+    beforeEach(() => {
         vi.useFakeTimers();
         vi.setSystemTime(0);
-        const { default: dataManager } = await import('./data-manager.js');
-        dataManager.currentCharacterId = null;
-        dataManager.currentCharacterName = null;
-        dataManager.lastCharacterSwitchTime = 0;
-        dataManager.characterData = null;
-        dataManager.characterItems = null;
-        dataManager.characterSkills = null;
-        dataManager.characterActions = [];
-        dataManager.characterQuests = [];
-        dataManager.characterHouseRooms.clear();
-        dataManager.actionTypeDrinkSlotsMap.clear();
-        dataManager.personalActionTypeBuffsMap = {};
-        dataManager.characterGuildBuffMap = {};
-        dataManager.guildBuildingLevelMap = {};
-        dataManager.activeSocket = null;
-        dataManager.initGeneration = 0;
-        dataManager.achievementBuffCache = { source: null, byActionType: new Map() };
     });
 
     afterEach(() => {
@@ -1508,8 +1437,19 @@ describe('DataManager live buff WebSocket state parity (TLA-028)', () => {
         const socket = {};
         await webSocketHandlers.get('init_character_data')(makeCharacterPayload(12001), { socket });
 
-        const genericListener = vi.fn();
-        dataManager.on('buffs_updated', genericListener);
+        const expected = [
+            'house_rooms_updated',
+            'achievement_buffs_updated',
+            'moo_pass_buffs_updated',
+            'community_buffs_updated',
+            'consumable_buffs_updated',
+            'equipment_buffs_updated',
+            'personal_buffs_updated',
+            'guild_buffs_updated',
+        ];
+        const events = [];
+        for (const type of expected) dataManager.on(type, (payload) => events.push([type, payload.type]));
+        dataManager.on('buffs_updated', (payload) => events.push(['buffs_updated', payload.type]));
 
         const houseRooms = { room: { houseRoomHrid: '/house_rooms/log_shed', level: 4 } };
         const houseBuffs = { '/action_types/woodcutting': [{ typeHrid: '/buff_types/efficiency', flatBoost: 0.06 }] };
@@ -1628,19 +1568,12 @@ describe('DataManager live buff WebSocket state parity (TLA-028)', () => {
         expect(dataManager.getCharacterGuildBuffLevel('/guild_buffs/woodcutting_speed')).toBe(2);
 
         await vi.advanceTimersByTimeAsync(0);
-        expect(genericListener).toHaveBeenCalledTimes(8);
-        expect(genericListener.mock.calls.map(([payload]) => payload.type)).toEqual([
-            'house_rooms_updated',
-            'achievement_buffs_updated',
-            'moo_pass_buffs_updated',
-            'community_buffs_updated',
-            'consumable_buffs_updated',
-            'equipment_buffs_updated',
-            'personal_buffs_updated',
-            'guild_buffs_updated',
-        ]);
-
-        dataManager.off('buffs_updated', genericListener);
+        expect(events).toEqual(
+            expected.flatMap((type) => [
+                [type, type],
+                ['buffs_updated', type],
+            ])
+        );
     });
 
     test('replacement payloads clear old canonical buff state instead of merging it - empty {}/[] are meaningful, not ignored', async () => {
@@ -1765,34 +1698,8 @@ describe('DataManager live buff WebSocket state parity (TLA-028)', () => {
 
 describe('DataManager live mirrors for combatUnit / partyInfo / combat triggers / achievements', () => {
     function makeCharacterPayload(characterId, overrides = {}) {
-        return {
-            character: { id: characterId, name: `char-${characterId}` },
-            characterActions: [],
-            characterSkills: [],
-            characterItems: [],
-            characterQuests: [],
-            characterHouseRoomMap: {},
-            actionTypeDrinkSlotsMap: {},
-            characterGuildBuffMap: {},
-            guildBuildingLevelMap: {},
-            characterAchievements: [],
-            ...overrides,
-        };
+        return makePayload(characterId, { characterAchievements: [], ...overrides });
     }
-
-    beforeEach(async () => {
-        const { default: dataManager } = await import('./data-manager.js');
-        dataManager.currentCharacterId = null;
-        dataManager.currentCharacterName = null;
-        dataManager.lastCharacterSwitchTime = 0;
-        dataManager.characterData = null;
-        dataManager.characterItems = null;
-        dataManager.characterSkills = null;
-        dataManager.characterActions = [];
-        dataManager.characterQuests = [];
-        dataManager.activeSocket = null;
-        dataManager.initGeneration = 0;
-    });
 
     test('character_stats_updated mirrors combatUnit and noncombatStats into characterData', async () => {
         const { default: dataManager } = await import('./data-manager.js');
@@ -1887,7 +1794,10 @@ describe('DataManager live mirrors for combatUnit / partyInfo / combat triggers 
         const socket = {};
         await webSocketHandlers.get('init_character_data')(
             makeCharacterPayload(6, {
-                characterAchievements: [{ achievementHrid: '/achievements/old', isCompleted: true }],
+                characterAchievements: [
+                    { achievementHrid: '/achievements/old', isCompleted: true },
+                    { achievementHrid: '/achievements/changed', isCompleted: false },
+                ],
             }),
             { socket }
         );
@@ -1895,13 +1805,17 @@ describe('DataManager live mirrors for combatUnit / partyInfo / combat triggers 
         webSocketHandlers.get('achievements_updated')(
             {
                 type: 'achievements_updated',
-                achievements: [{ achievementHrid: '/achievements/new', isCompleted: true }],
+                achievements: [
+                    { achievementHrid: '/achievements/new', isCompleted: true },
+                    { achievementHrid: '/achievements/changed', isCompleted: true },
+                ],
             },
             { socket }
         );
 
         expect(dataManager.characterData.characterAchievements).toEqual([
             { achievementHrid: '/achievements/old', isCompleted: true },
+            { achievementHrid: '/achievements/changed', isCompleted: true },
             { achievementHrid: '/achievements/new', isCompleted: true },
         ]);
     });
@@ -1929,7 +1843,7 @@ describe('DataManager live mirrors for combatUnit / partyInfo / combat triggers 
             makeCharacterPayload(8, { characterActions: [{ id: 'a1', ordinal: 0, isDone: false }] }),
             { socket }
         );
-
+        const actions = dataManager.characterData.characterActions;
         webSocketHandlers.get('actions_updated')(
             {
                 type: 'actions_updated',
@@ -1940,6 +1854,10 @@ describe('DataManager live mirrors for combatUnit / partyInfo / combat triggers 
 
         expect(dataManager.characterData.characterActions).toBe(dataManager.characterActions);
         expect(dataManager.characterData.characterActions.map((a) => a.id)).toEqual(['a1', 'a2']);
+        webSocketHandlers.get('actions_updated')({ endCharacterActions: [{ id: 'a1', isDone: true }] }, { socket });
+        expect(dataManager.characterData.characterActions).toBe(actions);
+        expect(dataManager.characterActions).toBe(actions);
+        expect(actions.map((action) => action.id)).toEqual(['a2']);
     });
 
     test('skills_updated mirrors characterSkills into characterData (not just the detached this.characterSkills copy)', async () => {
@@ -1958,38 +1876,10 @@ describe('DataManager live mirrors for combatUnit / partyInfo / combat triggers 
 });
 
 describe('DataManager cross-domain characterData snapshot refresh (GM storage)', () => {
-    function makeCharacterPayload(characterId, overrides = {}) {
-        return {
-            character: { id: characterId, name: `char-${characterId}` },
-            characterActions: [],
-            characterSkills: [],
-            characterItems: [],
-            characterQuests: [],
-            characterHouseRoomMap: {},
-            actionTypeDrinkSlotsMap: {},
-            characterGuildBuffMap: {},
-            guildBuildingLevelMap: {},
-            ...overrides,
-        };
-    }
-
     beforeEach(async () => {
         vi.useFakeTimers();
         globalThis.GM_setValue = vi.fn();
-        const { default: dataManager } = await import('./data-manager.js');
-        dataManager.currentCharacterId = null;
-        dataManager.currentCharacterName = null;
-        dataManager.lastCharacterSwitchTime = 0;
-        dataManager.characterData = null;
-        dataManager.characterItems = null;
-        dataManager.characterSkills = null;
-        dataManager.characterActions = [];
-        dataManager.characterQuests = [];
-        dataManager.activeSocket = null;
-        dataManager.initGeneration = 0;
-        dataManager.crossDomainSnapshotTimer = null;
-        dataManager.crossDomainSnapshotForce = false;
-        dataManager.crossDomainSnapshotFingerprint = null;
+        await import('./data-manager.js');
     });
 
     afterEach(() => {
@@ -1998,9 +1888,8 @@ describe('DataManager cross-domain characterData snapshot refresh (GM storage)',
     });
 
     test('a live update schedules a debounced GM_setValue refresh of the character snapshot', async () => {
-        await import('./data-manager.js');
         const socket = {};
-        await webSocketHandlers.get('init_character_data')(makeCharacterPayload(1), { socket });
+        await webSocketHandlers.get('init_character_data')(makePayload(1), { socket });
 
         const wildcardHandler = webSocketHandlers.get('*');
         expect(typeof wildcardHandler).toBe('function');
@@ -2017,9 +1906,8 @@ describe('DataManager cross-domain characterData snapshot refresh (GM storage)',
     });
 
     test('a burst of live updates within the debounce window writes GM storage only once', async () => {
-        await import('./data-manager.js');
         const socket = {};
-        await webSocketHandlers.get('init_character_data')(makeCharacterPayload(2), { socket });
+        await webSocketHandlers.get('init_character_data')(makePayload(2), { socket });
 
         const wildcardHandler = webSocketHandlers.get('*');
         wildcardHandler({ type: 'items_updated' });
@@ -2027,7 +1915,9 @@ describe('DataManager cross-domain characterData snapshot refresh (GM storage)',
         wildcardHandler({ type: 'abilities_updated' });
         vi.advanceTimersByTime(100);
         wildcardHandler({ type: 'skills_updated' });
-        vi.advanceTimersByTime(500);
+        vi.advanceTimersByTime(499);
+        expect(globalThis.GM_setValue).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
 
         expect(globalThis.GM_setValue).toHaveBeenCalledTimes(1);
     });
@@ -2036,8 +1926,9 @@ describe('DataManager cross-domain characterData snapshot refresh (GM storage)',
         const { default: dataManager } = await import('./data-manager.js');
         const socket = {};
         await webSocketHandlers.get('init_character_data')(
-            makeCharacterPayload(5, {
+            makePayload(5, {
                 characterSkills: [{ skillHrid: '/skills/milking', level: 10, experience: 100 }],
+                characterAbilities: [{ abilityHrid: '/abilities/poke', level: 2, slotNumber: 1 }],
                 characterItems: [
                     { itemHrid: '/items/cheese_boots', itemLocationHrid: '/item_locations/feet', enhancementLevel: 0 },
                     { itemHrid: '/items/milk', itemLocationHrid: '/item_locations/inventory', count: 5 },
@@ -2069,12 +1960,19 @@ describe('DataManager cross-domain characterData snapshot refresh (GM storage)',
         wildcardHandler({ type: 'items_updated' });
         settle();
         expect(globalThis.GM_setValue).toHaveBeenCalledTimes(3);
+        dataManager.characterData.characterAbilities[0].level = 3;
+        wildcardHandler({ type: 'action_completed' });
+        settle();
+        expect(globalThis.GM_setValue).toHaveBeenCalledTimes(4);
+        const written = JSON.parse(globalThis.GM_setValue.mock.lastCall[1]);
+        expect(written.characterSkills[0].level).toBe(11);
+        expect(written.characterItems[0].enhancementLevel).toBe(3);
+        expect(written.characterAbilities[0].level).toBe(3);
     });
 
     test('a rare update writes even when the fingerprint is unchanged', async () => {
-        await import('./data-manager.js');
         const socket = {};
-        await webSocketHandlers.get('init_character_data')(makeCharacterPayload(6), { socket });
+        await webSocketHandlers.get('init_character_data')(makePayload(6), { socket });
         const wildcardHandler = webSocketHandlers.get('*');
 
         wildcardHandler({ type: 'action_completed' });
@@ -2086,9 +1984,8 @@ describe('DataManager cross-domain characterData snapshot refresh (GM storage)',
     });
 
     test('a per-action update inside a rare update window does not cancel its write', async () => {
-        await import('./data-manager.js');
         const socket = {};
-        await webSocketHandlers.get('init_character_data')(makeCharacterPayload(7), { socket });
+        await webSocketHandlers.get('init_character_data')(makePayload(7), { socket });
         const wildcardHandler = webSocketHandlers.get('*');
         wildcardHandler({ type: 'action_completed' });
         vi.advanceTimersByTime(500);
@@ -2102,10 +1999,9 @@ describe('DataManager cross-domain characterData snapshot refresh (GM storage)',
     });
 
     test('the snapshot leaves out chat history, which the sim never reads', async () => {
-        await import('./data-manager.js');
         const socket = {};
         await webSocketHandlers.get('init_character_data')(
-            makeCharacterPayload(8, { chatHistoryByChannelMap: { a: [1, 2, 3] }, guildChatHistory: [1, 2] }),
+            makePayload(8, { chatHistoryByChannelMap: { a: [1, 2, 3] }, guildChatHistory: [1, 2] }),
             { socket }
         );
 
@@ -2119,9 +2015,8 @@ describe('DataManager cross-domain characterData snapshot refresh (GM storage)',
     });
 
     test('a message type unrelated to live characterData does not schedule a GM refresh', async () => {
-        await import('./data-manager.js');
         const socket = {};
-        await webSocketHandlers.get('init_character_data')(makeCharacterPayload(3), { socket });
+        await webSocketHandlers.get('init_character_data')(makePayload(3), { socket });
 
         const wildcardHandler = webSocketHandlers.get('*');
         wildcardHandler({ type: 'chat_message_received' });
@@ -2132,12 +2027,14 @@ describe('DataManager cross-domain characterData snapshot refresh (GM storage)',
 
     test('no GM_setValue is called when GM storage is unavailable (in-page game context)', async () => {
         delete globalThis.GM_setValue;
-        await import('./data-manager.js');
         const socket = {};
-        await webSocketHandlers.get('init_character_data')(makeCharacterPayload(4), { socket });
+        await webSocketHandlers.get('init_character_data')(makePayload(4), { socket });
 
         const wildcardHandler = webSocketHandlers.get('*');
-        expect(() => wildcardHandler({ type: 'items_updated' })).not.toThrow();
+        const timers = vi.getTimerCount();
+        wildcardHandler({ type: 'items_updated' });
+        expect(vi.getTimerCount()).toBe(timers);
+        vi.advanceTimersByTime(500);
     });
 });
 
@@ -2149,7 +2046,12 @@ describe('DataManager client data for the combat sim exports', () => {
     });
 
     const loadWith = async (clientData, savedVersion) => {
-        const store = savedVersion ? { toolasha_init_client_data_version: savedVersion } : {};
+        const store = savedVersion
+            ? {
+                  toolasha_init_client_data_version: savedVersion,
+                  toolasha_init_client_data: JSON.stringify({ versionTimestamp: savedVersion }),
+              }
+            : {};
         globalThis.GM_getValue = vi.fn((key, fallback) => store[key] ?? fallback);
         globalThis.GM_setValue = vi.fn((key, value) => {
             store[key] = value;
@@ -2201,6 +2103,10 @@ describe('DataManager client data for the combat sim exports', () => {
         const store = await loadWith({ versionTimestamp: 'v2', guildBuffDetailMap: { a: 1 } }, 'v1');
 
         expect(store.toolasha_init_client_data_version).toBe('v2');
+        expect(JSON.parse(store.toolasha_init_client_data)).toEqual({
+            versionTimestamp: 'v2',
+            guildBuffDetailMap: { a: 1 },
+        });
     });
 });
 
@@ -2210,35 +2116,8 @@ describe('DataManager quest tracking', () => {
 
     async function startCharacter(characterQuests) {
         const { default: dataManager } = await import('./data-manager.js');
-        dataManager.activeSocket = null;
-        dataManager.currentCharacterId = null;
-        dataManager.lastCharacterSwitchTime = 0;
         const socket = {};
-        await webSocketHandlers.get('init_character_data')(
-            {
-                character: { id: 7001, name: 'quest-char' },
-                characterActions: [],
-                characterSkills: [],
-                characterItems: [],
-                characterQuests,
-                characterHouseRoomMap: {},
-                actionTypeDrinkSlotsMap: {},
-                characterGuildBuffMap: {},
-                guildBuildingLevelMap: {},
-                achievementActionTypeBuffsMap: {},
-                mooPassBuffs: [],
-                mooPassActionTypeBuffsMap: {},
-                communityBuffs: [],
-                communityActionTypeBuffsMap: {},
-                consumableActionTypeBuffsMap: {},
-                equipmentActionTypeBuffsMap: {},
-                equipmentTaskActionBuffs: {},
-                personalActionTypeBuffsMap: {},
-                characterBuffs: [],
-                guildActionTypeBuffsMap: {},
-            },
-            { socket }
-        );
+        await webSocketHandlers.get('init_character_data')(makePayload(7001, { characterQuests }), { socket });
         return { dataManager, socket };
     }
 
@@ -2327,7 +2206,8 @@ describe('DataManager init_client_data', () => {
 
     test('ignores a message without item data', async () => {
         const { default: dataManager } = await import('./data-manager.js');
-        const current = dataManager.getInitClientData();
+        const current = { itemDetailMap: { '/items/cheese': { name: 'Cheese' } } };
+        webSocketHandlers.get('init_client_data')(current);
 
         webSocketHandlers.get('init_client_data')({});
 
@@ -2338,8 +2218,6 @@ describe('DataManager init_client_data', () => {
 describe('DataManager task badge speed', () => {
     test('scales the badge by the enhancement multiplier table, not a flat step per level', async () => {
         const { default: dataManager } = await import('./data-manager.js');
-        const previousEquipment = dataManager.characterEquipment;
-        const previousClientData = dataManager.initClientData;
         dataManager.characterEquipment = new Map([
             ['/item_locations/trinket', { itemHrid: '/items/expert_task_badge', enhancementLevel: 8 }],
         ]);
@@ -2352,8 +2230,5 @@ describe('DataManager task badge speed', () => {
         };
 
         expect(dataManager.getTaskSpeedBonus()).toBeCloseTo(31.2, 5);
-
-        dataManager.characterEquipment = previousEquipment;
-        dataManager.initClientData = previousClientData;
     });
 });

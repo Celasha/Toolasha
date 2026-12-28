@@ -7,7 +7,7 @@ vi.mock('../locales/en.js', () => ({
         greeting: 'Hello',
         withPlaceholder: 'Hello, {{name}}!',
         pluralized: (params) => `${params.count} item${params.count !== 1 ? 's' : ''}`,
-        enOnly: 'Only in English',
+        nested: { enOnly: 'Only in English' },
     },
 }));
 
@@ -67,10 +67,11 @@ describe('i18n — t()', () => {
 
     test('falls back to English when a key is missing from zh', () => {
         window.localStorage.setItem('i18nextLng', 'zh');
-        expect(t('enOnly')).toBe('Only in English');
+        expect(t('nested.enOnly')).toBe('Only in English');
     });
 
     test('falls back to the raw key when missing from both locales', () => {
+        window.localStorage.setItem('i18nextLng', 'zh');
         expect(t('totally.missing.key')).toBe('totally.missing.key');
     });
 

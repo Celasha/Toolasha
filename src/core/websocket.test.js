@@ -2,77 +2,87 @@
  * Tests for WebSocket hook listener semantics
  */
 
-import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('./storage.js', () => ({ default: { get: vi.fn(), set: vi.fn() } }));
+vi.mock('./storage.js', () => ({ default: { getJSON: vi.fn(), setJSON: vi.fn() } }));
 vi.mock('./profile-manager.js', () => ({ setCurrentProfile: vi.fn() }));
 
-// Minimal EventTarget-backed fake WebSocket
+let webSocketHook;
+beforeEach(async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    webSocketHook = (await import('./websocket.js')).default;
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+});
+
 function makeFakeWebSocket(url = 'wss://api.milkywayidle.com/ws') {
-    const target = new EventTarget();
-    return {
-        url,
-        addEventListener: target.addEventListener.bind(target),
-        removeEventListener: target.removeEventListener.bind(target),
-        dispatchEvent: target.dispatchEvent.bind(target),
-    };
+    return Object.assign(new EventTarget(), { url });
 }
 
-function makeMessageEvent(data) {
-    return Object.assign(new Event('message'), { data });
-}
-
-describe('WebSocket hook — native listener semantics preserved', () => {
-    let webSocketHook;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        const mod = await import('./websocket.js');
-        webSocketHook = mod.default;
+describe('WebSocket hook — installed page interception', () => {
+    let Message;
+    beforeEach(() => {
+        // Use an isolated prototype because install replaces the page's getter.
+        Message = class extends Event {
+            constructor(payload) {
+                super('message');
+                this.payload = payload;
+            }
+            get data() {
+                return this.payload;
+            }
+        };
+        vi.stubGlobal('unsafeWindow', { MessageEvent: Message, WebSocket: class extends EventTarget {} });
+        webSocketHook.install();
     });
 
-    test('add then remove: listener does not fire after removal', () => {
+    test('native listeners remain removable and repeated registrations dispatch once', () => {
         const socket = makeFakeWebSocket();
-        const cb = vi.fn();
-
-        socket.addEventListener('message', cb);
-        socket.removeEventListener('message', cb);
-        socket.dispatchEvent(makeMessageEvent('{}'));
-
-        expect(cb).not.toHaveBeenCalled();
+        webSocketHook.attachSocketListeners(socket);
+        const removed = vi.fn();
+        const received = vi.fn((event) => event.data);
+        const handler = vi.fn();
+        webSocketHook.on('setting_updated', handler);
+        socket.addEventListener('message', removed);
+        socket.removeEventListener('message', removed);
+        socket.addEventListener('message', received);
+        socket.addEventListener('message', received);
+        const message = '{"type":"setting_updated"}';
+        socket.dispatchEvent(new Message(message));
+        expect(removed).not.toHaveBeenCalled();
+        expect(received).toHaveBeenCalledTimes(1);
+        expect(received).toHaveReturnedWith(message);
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect(handler.mock.calls[0][1].socket).toBe(socket);
     });
 
-    test('adding the same listener twice fires it only once', () => {
-        const socket = makeFakeWebSocket();
-        const cb = vi.fn();
-
-        socket.addEventListener('message', cb);
-        socket.addEventListener('message', cb);
-        socket.dispatchEvent(makeMessageEvent('{}'));
-
-        expect(cb).toHaveBeenCalledTimes(1);
-    });
-
-    test('non-MWI socket message does not reach processMessage', () => {
-        const socket = makeFakeWebSocket('wss://unrelated.example.com/ws');
-        const spy = vi.spyOn(webSocketHook, 'processMessage');
-
-        socket.addEventListener('message', () => {});
-        socket.dispatchEvent(makeMessageEvent('{"type":"test"}'));
-
-        expect(spy).not.toHaveBeenCalled();
+    test('the page getter intercepts only game sockets, passing binary data through unchanged', () => {
+        const unrelated = makeFakeWebSocket('wss://unrelated.example.com/ws');
+        const game = makeFakeWebSocket();
+        const received = [];
+        const handler = vi.fn();
+        webSocketHook.on('setting_updated', handler);
+        for (const socket of [unrelated, game])
+            socket.addEventListener('message', (event) => received.push(event.data));
+        const message = '{"type":"setting_updated"}';
+        unrelated.dispatchEvent(new Message(message));
+        expect(handler).not.toHaveBeenCalled();
+        const binary = new ArrayBuffer(4);
+        game.dispatchEvent(new Message(binary));
+        expect(received[1]).toBe(binary);
+        expect(handler).not.toHaveBeenCalled();
+        game.dispatchEvent(new Message(message));
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect(handler.mock.calls[0][1].socket).toBe(game);
     });
 });
 
 describe('WebSocket hook — dispatch snapshots', () => {
-    let webSocketHook;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        const mod = await import('./websocket.js');
-        webSocketHook = mod.default;
-    });
-
     test('all message handlers run when earlier handlers unregister during dispatch', () => {
         const calls = [];
         const first = () => {
@@ -91,6 +101,8 @@ describe('WebSocket hook — dispatch snapshots', () => {
         webSocketHook.processMessage(JSON.stringify({ type: 'snapshot_dispatch', value: 1 }));
 
         expect(calls).toEqual(['first', 'second', 'third']);
+        webSocketHook.processMessage(JSON.stringify({ type: 'snapshot_dispatch', value: 2 }));
+        expect(calls).toEqual(['first', 'second', 'third', 'third']);
     });
 
     test('late typed and wildcard subscriptions wait for the next iteration of their handler list', () => {
@@ -122,6 +134,42 @@ describe('WebSocket hook — dispatch snapshots', () => {
         expect(save.mock.calls.map(([type]) => type)).toEqual(exports);
     });
 
+    test('defers cross-domain GM writes and keeps the original raw payloads', async () => {
+        vi.useFakeTimers();
+        const write = vi.fn();
+        vi.stubGlobal('GM_setValue', write);
+        for (const type of ['init_character_data', 'init_client_data', 'new_battle']) {
+            webSocketHook.processMessage(JSON.stringify({ type }));
+        }
+        expect(write).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(write.mock.calls).toEqual([
+            ['toolasha_init_character_data', '{"type":"init_character_data"}'],
+            ['toolasha_init_client_data', '{"type":"init_client_data"}'],
+            ['toolasha_new_battle', '{"type":"new_battle"}'],
+        ]);
+    });
+
+    test('profile exports are enriched independently of the raw handler payload', async () => {
+        const { default: storage } = await import('./storage.js');
+        const { setCurrentProfile } = await import('./profile-manager.js');
+        const write = vi.fn();
+        vi.stubGlobal('GM_setValue', write);
+        const message = { type: 'profile_shared', profile: { sharableCharacter: { id: 42, name: 'Test' } } };
+        storage.getJSON.mockResolvedValueOnce([{ characterID: 42, characterName: 'old' }]);
+        const save = vi.spyOn(webSocketHook, 'saveCombatSimData');
+        const raw = vi.fn();
+        webSocketHook.on('profile_shared', raw);
+        webSocketHook.processMessage(JSON.stringify(message));
+        await save.mock.results[0].value;
+        expect(raw.mock.calls[0][0]).toEqual(message);
+        const enriched = { ...message, characterID: 42, characterName: 'Test', timestamp: expect.any(Number) };
+        expect(setCurrentProfile).toHaveBeenCalledWith(enriched);
+        expect(storage.setJSON).toHaveBeenCalledWith('profile_list', [enriched], 'combatExport', true);
+        expect(write.mock.calls[0][0]).toBe('toolasha_profile_list');
+        expect(JSON.parse(write.mock.calls[0][1])).toEqual([enriched]);
+    });
+
     test('all socket lifecycle handlers run when an earlier handler unregisters', () => {
         const calls = [];
         const first = () => {
@@ -135,6 +183,8 @@ describe('WebSocket hook — dispatch snapshots', () => {
         webSocketHook.emitSocketEvent('snapshot_open', {}, {});
 
         expect(calls).toEqual(['first', 'second']);
+        webSocketHook.emitSocketEvent('snapshot_open', {}, {});
+        expect(calls).toEqual(['first', 'second', 'second']);
     });
 
     test('message handlers receive the originating socket as dispatch context', () => {
@@ -159,22 +209,14 @@ describe('WebSocket hook — dispatch snapshots', () => {
         expect(first.substring(0, 100)).toBe(second.substring(0, 100));
 
         webSocketHook.processMessage(first, socketA);
+        webSocketHook.processMessage(second, socketA);
         webSocketHook.processMessage(second, socketB);
-
-        expect(handler).toHaveBeenCalledTimes(2);
-        expect(handler.mock.calls[1][0].value).toBe(2);
+        expect(handler.mock.calls.map(([data]) => data.value)).toEqual([1, 2]);
+        expect(handler.mock.calls[1][1].socket).toBe(socketB);
     });
 });
 
 describe('WebSocket hook — guild_updated must not be dropped by content-hash dedup', () => {
-    let webSocketHook;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        const mod = await import('./websocket.js');
-        webSocketHook = mod.default;
-    });
-
     // A real guild_updated payload's `id`/`name` alone fill the first 100 raw chars, so two
     // consecutive updates that differ only in `experience` (further into the object) hash
     // identically under the dedup-by-first-100-chars optimization — unless guild_updated is
@@ -204,15 +246,28 @@ describe('WebSocket hook — guild_updated must not be dropped by content-hash d
     });
 });
 
+test.each(['action_completed', 'battle_updated', 'loot_opened', 'info'])(
+    '%s deduplicates exact payloads per socket through 50ms',
+    (type) => {
+        const first = makeFakeWebSocket();
+        const second = makeFakeWebSocket();
+        const handler = vi.fn();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        webSocketHook.on(type, handler);
+        const message = JSON.stringify({ type });
+        webSocketHook.processMessage(message, first);
+        clock.mockReturnValue(1050);
+        webSocketHook.processMessage(message, first);
+        expect(handler).toHaveBeenCalledTimes(1);
+        webSocketHook.processMessage(message, second);
+        expect(handler).toHaveBeenCalledTimes(2);
+        clock.mockReturnValue(1051);
+        webSocketHook.processMessage(message, first);
+        expect(handler).toHaveBeenCalledTimes(3);
+    }
+);
+
 describe('WebSocket hook — loot_opened dedup (OA-1)', () => {
-    let webSocketHook;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        const mod = await import('./websocket.js');
-        webSocketHook = mod.default;
-    });
-
     // A real loot_opened payload's `openedItem` alone can fill the first 100 raw chars, so two
     // genuine consecutive openings of the same container that differ only in `gainedItems`
     // (further into the object) would hash identically under the lossy first-100-char dedup.
@@ -241,42 +296,9 @@ describe('WebSocket hook — loot_opened dedup (OA-1)', () => {
         expect(handler).toHaveBeenCalledTimes(2);
         expect(handler.mock.calls[1][0].gainedItems[0].count).toBe(200);
     });
-
-    test('DEDUP-2: an exact duplicate interception of the same physical message collapses to one dispatch', () => {
-        const handler = vi.fn();
-        webSocketHook.on('loot_opened', handler);
-        const socket = makeFakeWebSocket();
-        const message = lootOpenedMessage(100);
-
-        webSocketHook.processMessage(message, socket);
-        webSocketHook.processMessage(message, socket);
-
-        expect(handler).toHaveBeenCalledTimes(1);
-    });
-
-    test('DEDUP-3: the same raw content on a newly accepted socket is not suppressed by an old socket’s dedup state', () => {
-        const handler = vi.fn();
-        webSocketHook.on('loot_opened', handler);
-        const socketA = makeFakeWebSocket();
-        const socketB = makeFakeWebSocket();
-        const message = lootOpenedMessage(100);
-
-        webSocketHook.processMessage(message, socketA);
-        webSocketHook.processMessage(message, socketB);
-
-        expect(handler).toHaveBeenCalledTimes(2);
-    });
 });
 
 describe('WebSocket hook — battle_updated dedup', () => {
-    let webSocketHook;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        const mod = await import('./websocket.js');
-        webSocketHook = mod.default;
-    });
-
     // Combat tracking diffs each battle_updated against the previous one, so a dropped message
     // loses damage. Two genuine ticks can share their first 100 raw characters.
     function battleUpdatedMessage(hp) {
@@ -301,18 +323,6 @@ describe('WebSocket hook — battle_updated dedup', () => {
 
         expect(handler).toHaveBeenCalledTimes(2);
         expect(handler.mock.calls[1][0].mMap[0].cHP).toBe(200000);
-    });
-
-    test('an exact duplicate interception of the same physical message collapses to one dispatch', () => {
-        const handler = vi.fn();
-        webSocketHook.on('battle_updated', handler);
-        const socket = makeFakeWebSocket();
-        const message = battleUpdatedMessage(250000);
-
-        webSocketHook.processMessage(message, socket);
-        webSocketHook.processMessage(message, socket);
-
-        expect(handler).toHaveBeenCalledTimes(1);
     });
 
     test('each socket keeps its own 50ms window across interleaved ticks and cleanup clears all scopes', () => {
@@ -352,14 +362,6 @@ describe('WebSocket hook — battle_updated dedup', () => {
 });
 
 describe('WebSocket hook — info notification dedup', () => {
-    let webSocketHook;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        const mod = await import('./websocket.js');
-        webSocketHook = mod.default;
-    });
-
     // A repeated sale of the same item shares its message/count/itemHrid prefix; the field that
     // actually distinguishes two genuine events (padded here to land past the 100-char boundary)
     // must not be swallowed by the lossy first-100-char dedup.
@@ -390,29 +392,9 @@ describe('WebSocket hook — info notification dedup', () => {
 
         expect(handler).toHaveBeenCalledTimes(2);
     });
-
-    test('an exact duplicate interception of the same physical message collapses to one dispatch', () => {
-        const handler = vi.fn();
-        webSocketHook.on('info', handler);
-        const socket = makeFakeWebSocket();
-        const message = soldItemMessage('a');
-
-        webSocketHook.processMessage(message, socket);
-        webSocketHook.processMessage(message, socket);
-
-        expect(handler).toHaveBeenCalledTimes(1);
-    });
 });
 
 describe('WebSocket hook — same-event double dispatch via attachSocketListeners (labyrinth Apply Skip regression)', () => {
-    let webSocketHook;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        const mod = await import('./websocket.js');
-        webSocketHook = mod.default;
-    });
-
     // The real page also intercepts messages via a MessageEvent.prototype.data getter override
     // (installed by install(), not exercised in this fake-socket harness). Reading event.data
     // inside attachSocketListeners's own message listener can trigger that getter first, which
@@ -448,14 +430,6 @@ describe('WebSocket hook — same-event double dispatch via attachSocketListener
 });
 
 describe('WebSocket hook — live buff-state messages must not be dropped by prefix dedup (TLA-028)', () => {
-    let webSocketHook;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        const mod = await import('./websocket.js');
-        webSocketHook = mod.default;
-    });
-
     const cases = [
         ['house_rooms_updated', 'houseActionTypeBuffsMap'],
         ['achievement_buffs_updated', 'achievementActionTypeBuffsMap'],
@@ -503,14 +477,6 @@ describe('WebSocket hook — live buff-state messages must not be dropped by pre
 });
 
 describe('WebSocket hook — game socket detection', () => {
-    let webSocketHook;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        const mod = await import('./websocket.js');
-        webSocketHook = mod.default;
-    });
-
     test.each([
         'wss://api.milkywayidle.com/ws?hash=x',
         'wss://api-test.milkywayidle.com/ws?hash=x',
@@ -530,9 +496,7 @@ describe('WebSocket hook — game socket detection', () => {
 });
 
 describe('WebSocket hook — talismans_updated must not be dropped by content-hash dedup', () => {
-    test('a second change to the same talisman still reaches handlers', async () => {
-        vi.resetModules();
-        const { default: webSocketHook } = await import('./websocket.js');
+    test('a second change to the same talisman still reaches handlers', () => {
         const handler = vi.fn();
         webSocketHook.on('talismans_updated', handler);
 

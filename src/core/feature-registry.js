@@ -20,6 +20,14 @@ const featureRegistry = [];
  */
 const featureInstances = new Map();
 
+// Cleanup can run while initialize() is awaiting. Only the attempt holding this
+// exact token may publish its instance or release the key on failure.
+function claimFeature(key) {
+    const token = Symbol(key);
+    featureInstances.set(key, token);
+    return token;
+}
+
 /**
  * Initialize all enabled features
  * @param {Object} [options] - Optional lifecycle guard
@@ -28,7 +36,7 @@ const featureInstances = new Map();
  */
 async function initializeFeatures({ shouldContinue = () => true } = {}) {
     // Block feature initialization during character switch
-    if (dataManager.getIsCharacterSwitching() || !shouldContinue()) {
+    if (dataManager.getIsCharacterSwitching()) {
         return;
     }
 
@@ -39,10 +47,6 @@ async function initializeFeatures({ shouldContinue = () => true } = {}) {
             break;
         }
 
-        // Unique provisional ownership token for this initialize() attempt. A plain sentinel
-        // (e.g. `null`) cannot distinguish "still owned by this attempt" from "reclaimed by a
-        // later attempt after cleanup ran" - only an object identity comparison against this
-        // exact token can. Declared outside the try so the catch block can also identify it.
         let ownershipToken;
 
         try {
@@ -58,30 +62,17 @@ async function initializeFeatures({ shouldContinue = () => true } = {}) {
                 continue;
             }
 
-            // Claim ownership synchronously, before awaiting, so cleanupFeatures() can find and
-            // tear down this feature even if a character switch begins while initialize() is
-            // still in flight - slow persistence inside a feature must never decide whether
-            // cleanup can see it.
-            ownershipToken = Symbol(feature.key);
-            featureInstances.set(feature.key, ownershipToken);
+            ownershipToken = claimFeature(feature.key);
 
-            // Initialize feature; always await the result so async flag is not required for correctness
             const start = performance.now();
-            const instance = await Promise.resolve(feature.initialize());
+            const instance = await feature.initialize();
             const elapsed = performance.now() - start;
             performanceMonitor.snapshot(`init:${feature.key}`, elapsed);
 
-            // A concurrent cleanupFeatures() may have already reclaimed and deleted this entry
-            // (and possibly torn the feature back down), or a later attempt may have re-claimed
-            // the key, while initialize() was in flight - only replace the entry if it's still
-            // the exact token this attempt claimed; otherwise a stale resolve must not resurrect
-            // or overwrite ownership that has since moved on.
             if (featureInstances.get(feature.key) === ownershipToken) {
                 featureInstances.set(feature.key, instance ?? null);
             }
         } catch (error) {
-            // Release ownership on rejection only if this attempt's token still owns the key -
-            // a concurrent cleanup/reclaim may have already replaced it, in which case leave it alone.
             if (ownershipToken !== undefined && featureInstances.get(feature.key) === ownershipToken) {
                 featureInstances.delete(feature.key);
             }
@@ -228,20 +219,15 @@ function setupCharacterSwitchHandler() {
     let lifecycleQueue = Promise.resolve();
 
     const enqueueLifecycleTask = (label, task) => {
-        lifecycleQueue = lifecycleQueue
-            .catch((error) => {
-                console.error('[FeatureRegistry] Previous lifecycle task failed:', error);
-            })
-            .then(task)
-            .catch((error) => {
-                console.error(`[FeatureRegistry] ${label} lifecycle task failed:`, error);
-            });
+        lifecycleQueue = lifecycleQueue.then(task).catch((error) => {
+            console.error(`[FeatureRegistry] ${label} lifecycle task failed:`, error);
+        });
 
         return lifecycleQueue;
     };
 
     // Handle character_switching event (cleanup phase)
-    dataManager.on('character_switching', (_data) => {
+    dataManager.on('character_switching', () => {
         lifecycleGeneration += 1;
 
         // Clear config cache immediately, before any asynchronous cleanup starts,
@@ -264,9 +250,7 @@ function setupCharacterSwitchHandler() {
         marketplaceSession.clearAllMarketplaceUI();
         const cleanupPromise = cleanupFeatures();
 
-        return enqueueLifecycleTask('character cleanup', async () => {
-            await cleanupPromise;
-        });
+        return enqueueLifecycleTask('character cleanup', () => cleanupPromise);
     });
 
     // Handle character_switched event (re-initialization phase)
@@ -328,16 +312,11 @@ async function retryFailedFeatures(failedFeatures) {
         const feature = getFeature(failed.key);
         if (!feature) continue;
 
-        // Clear any stale entry so initializeFeatures won't skip it, then immediately reclaim
-        // ownership with a fresh unique token (see initializeFeatures) so cleanupFeatures() can
-        // still find this feature - and only this retry attempt can resolve its own claim - if a
-        // character switch begins while this retry's initialize() is in flight.
-        featureInstances.delete(feature.key);
-        const ownershipToken = Symbol(feature.key);
-        featureInstances.set(feature.key, ownershipToken);
+        // Replace any previous claim synchronously, even for an already initialized feature.
+        const ownershipToken = claimFeature(feature.key);
 
         try {
-            const instance = await Promise.resolve(feature.initialize());
+            const instance = await feature.initialize();
             if (featureInstances.get(feature.key) === ownershipToken) {
                 featureInstances.set(feature.key, instance ?? null);
             }

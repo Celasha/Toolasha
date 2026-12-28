@@ -4,6 +4,29 @@
  * Provides debounced writes to reduce I/O operations
  */
 
+const STORE_NAMES = [
+    'settings',
+    'rerollSpending',
+    'dungeonRuns',
+    'teamRuns',
+    'combatExport',
+    'unifiedRuns',
+    'marketListings',
+    'combatStats',
+    'xpHistory',
+    'alchemyHistory',
+    'labyrinth',
+    'guildHistory',
+    'networthHistory',
+    'collections',
+    'queueSnapshots',
+    'lootLogHistory',
+    'leaderboardHistory',
+    'actionProgress', // Current unit progress across reloads
+    'characterActivityStatus', // Character projections and account preferences
+    'openableAnalytics', // Lifetime totals and bounded detail
+];
+
 class Storage {
     constructor() {
         this.db = null;
@@ -72,135 +95,18 @@ class Storage {
             };
 
             request.onblocked = () => {
-                console.warn('[Storage] IndexedDB open blocked by existing connection — retrying after close');
+                console.warn('[Storage] IndexedDB open blocked by existing connection');
                 this._dbNulledReason = 'onblocked';
-                // Attempt to close any stale connection and retry once
-                if (this.db) {
-                    this.db.close();
-                    this.db = null;
-                }
-                const retry = indexedDB.open(this.dbName, this.dbVersion);
-                retry.onerror = () => {
-                    console.error('[Storage] Retry failed to open IndexedDB', retry.error);
-                    reject(retry.error);
-                };
-                retry.onsuccess = () => {
-                    this.db = retry.result;
-                    this._dbNulledReason = null;
-                    this._setupDbEventHandlers();
-                    resolve();
-                };
-                retry.onupgradeneeded = request.onupgradeneeded;
-                retry.onblocked = () => {
-                    console.error('[Storage] IndexedDB still blocked after retry — DB unavailable');
-                    reject(new Error('IndexedDB blocked'));
-                };
+                // A blocked request is still pending. It resumes when older connections close.
+                this.db?.close();
+                this.db = null;
             };
 
             request.onupgradeneeded = (event) => {
                 const db = event.target.result;
 
-                // Create settings store if it doesn't exist
-                if (!db.objectStoreNames.contains('settings')) {
-                    db.createObjectStore('settings');
-                }
-
-                // Create rerollSpending store if it doesn't exist (for task reroll tracker)
-                if (!db.objectStoreNames.contains('rerollSpending')) {
-                    db.createObjectStore('rerollSpending');
-                }
-
-                // Create dungeonRuns store if it doesn't exist (for dungeon tracker)
-                if (!db.objectStoreNames.contains('dungeonRuns')) {
-                    db.createObjectStore('dungeonRuns');
-                }
-
-                // Create teamRuns store if it doesn't exist (for team-based backfill)
-                if (!db.objectStoreNames.contains('teamRuns')) {
-                    db.createObjectStore('teamRuns');
-                }
-
-                // Create combatExport store if it doesn't exist (for combat sim/milkonomy exports)
-                if (!db.objectStoreNames.contains('combatExport')) {
-                    db.createObjectStore('combatExport');
-                }
-
-                // Create unifiedRuns store if it doesn't exist (for dungeon tracker unified storage)
-                if (!db.objectStoreNames.contains('unifiedRuns')) {
-                    db.createObjectStore('unifiedRuns');
-                }
-
-                // Create marketListings store if it doesn't exist (for estimated listing ages)
-                if (!db.objectStoreNames.contains('marketListings')) {
-                    db.createObjectStore('marketListings');
-                }
-
-                // Create combatStats store if it doesn't exist (for combat statistics feature)
-                if (!db.objectStoreNames.contains('combatStats')) {
-                    db.createObjectStore('combatStats');
-                }
-
-                // Create xpHistory store if it doesn't exist (for XP/hr tracker)
-                if (!db.objectStoreNames.contains('xpHistory')) {
-                    db.createObjectStore('xpHistory');
-                }
-
-                // Create alchemyHistory store if it doesn't exist (for transmute history tracker)
-                if (!db.objectStoreNames.contains('alchemyHistory')) {
-                    db.createObjectStore('alchemyHistory');
-                }
-
-                // Create labyrinth store if it doesn't exist (for labyrinth tracker)
-                if (!db.objectStoreNames.contains('labyrinth')) {
-                    db.createObjectStore('labyrinth');
-                }
-
-                // Create guildHistory store if it doesn't exist (for guild XP tracker)
-                if (!db.objectStoreNames.contains('guildHistory')) {
-                    db.createObjectStore('guildHistory');
-                }
-
-                // Create networthHistory store if it doesn't exist (for networth chart)
-                if (!db.objectStoreNames.contains('networthHistory')) {
-                    db.createObjectStore('networthHistory');
-                }
-
-                // Create collections store if it doesn't exist (for collection filters feature)
-                if (!db.objectStoreNames.contains('collections')) {
-                    db.createObjectStore('collections');
-                }
-
-                // Create queueSnapshots store if it doesn't exist (for cross-character queue monitor)
-                if (!db.objectStoreNames.contains('queueSnapshots')) {
-                    db.createObjectStore('queueSnapshots');
-                }
-
-                // Create lootLogHistory store if it doesn't exist (for extended loot log)
-                if (!db.objectStoreNames.contains('lootLogHistory')) {
-                    db.createObjectStore('lootLogHistory');
-                }
-
-                // Create leaderboardHistory store if it doesn't exist (for leaderboard XP tracker)
-                if (!db.objectStoreNames.contains('leaderboardHistory')) {
-                    db.createObjectStore('leaderboardHistory');
-                }
-
-                // Create actionProgress store if it doesn't exist (for Action Time Display's
-                // cross-reload current-unit partial-progress boundary)
-                if (!db.objectStoreNames.contains('actionProgress')) {
-                    db.createObjectStore('actionProgress');
-                }
-
-                // Create characterActivityStatus store if it doesn't exist (for Character
-                // Activity Status projections + account-level presentation preferences)
-                if (!db.objectStoreNames.contains('characterActivityStatus')) {
-                    db.createObjectStore('characterActivityStatus');
-                }
-
-                // Create openableAnalytics store if it doesn't exist (for Openable Analytics
-                // lifetime aggregates and bounded detailed opening history)
-                if (!db.objectStoreNames.contains('openableAnalytics')) {
-                    db.createObjectStore('openableAnalytics');
+                for (const name of STORE_NAMES) {
+                    if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
                 }
             };
         });
@@ -219,7 +125,7 @@ class Storage {
             return defaultValue;
         }
 
-        return new Promise((resolve, _reject) => {
+        return new Promise((resolve) => {
             try {
                 const transaction = this.db.transaction([storeName], 'readonly');
                 const store = transaction.objectStore(storeName);
@@ -289,7 +195,7 @@ class Storage {
      * @private
      */
     async _saveToIndexedDB(key, value, storeName) {
-        return new Promise((resolve, _reject) => {
+        return new Promise((resolve) => {
             try {
                 const transaction = this.db.transaction([storeName], 'readwrite');
                 const store = transaction.objectStore(storeName);
@@ -409,7 +315,7 @@ class Storage {
             return false;
         }
 
-        return new Promise((resolve, _reject) => {
+        return new Promise((resolve) => {
             try {
                 const transaction = this.db.transaction([storeName], 'readwrite');
                 const store = transaction.objectStore(storeName);
@@ -437,12 +343,8 @@ class Storage {
      * @returns {Promise<boolean>} True if key exists
      */
     async has(key, storeName = 'settings') {
-        if (!this.db) {
-            return false;
-        }
-
-        const value = await this.get(key, storeName, '__STORAGE_CHECK__');
-        return value !== '__STORAGE_CHECK__';
+        const missing = Symbol('missing');
+        return (await this.get(key, storeName, missing)) !== missing;
     }
 
     /**
@@ -456,7 +358,7 @@ class Storage {
             return [];
         }
 
-        return new Promise((resolve, _reject) => {
+        return new Promise((resolve) => {
             try {
                 const transaction = this.db.transaction([storeName], 'readonly');
                 const store = transaction.objectStore(storeName);
@@ -488,7 +390,7 @@ class Storage {
             return {};
         }
 
-        return new Promise((resolve, _reject) => {
+        return new Promise((resolve) => {
             try {
                 const transaction = this.db.transaction([storeName], 'readonly');
                 const store = transaction.objectStore(storeName);
@@ -516,17 +418,16 @@ class Storage {
         });
     }
 
+    _cancelSaveTimers() {
+        for (const timer of this.saveDebounceTimers.values()) clearTimeout(timer);
+        this.saveDebounceTimers.clear();
+    }
+
     /**
      * Force immediate save of all pending debounced writes
      */
     async flushAll() {
-        // Clear all timers first
-        for (const timer of this.saveDebounceTimers.values()) {
-            if (timer) {
-                clearTimeout(timer);
-            }
-        }
-        this.saveDebounceTimers.clear();
+        this._cancelSaveTimers();
 
         // Snapshot the current pending writes; do not clear the map upfront.
         // Each entry is only removed after its write succeeds to preserve durability.
@@ -552,12 +453,7 @@ class Storage {
      * Cleanup pending debounced writes without flushing
      */
     cleanupPendingWrites() {
-        for (const timer of this.saveDebounceTimers.values()) {
-            if (timer) {
-                clearTimeout(timer);
-            }
-        }
-        this.saveDebounceTimers.clear();
+        this._cancelSaveTimers();
 
         // Resolve all pending Promises with false before clearing
         for (const pending of this.pendingWrites.values()) {

@@ -30,6 +30,20 @@ function isAwaitingPlayerLogin() {
     return LOGIN_SCREEN_SELECTORS.some((selector) => document.querySelector(selector));
 }
 
+function mergeByHrid(current, updates, key) {
+    const merged = [...(current || [])];
+    for (const update of updates) {
+        const index = merged.findIndex((entry) => entry[key] === update[key]);
+        if (index === -1) merged.push(update);
+        else merged[index] = update;
+    }
+    return merged;
+}
+
+function frontActionByOrdinal(actions) {
+    return [...actions].sort((a, b) => a.ordinal - b.ordinal)[0] || null;
+}
+
 class DataManager {
     constructor() {
         this.webSocketHook = webSocketHook;
@@ -120,10 +134,12 @@ class DataManager {
         const success = this.tryLoadStaticData();
 
         // If failed, set up retry polling
-        if (!success && !this.loadRetryInterval) {
+        if (!success) {
             this.loadRetryInterval = setInterval(() => {
                 if (this.tryLoadStaticData()) {
-                    this.cleanupIntervals();
+                    // Character login has its own independent timeout.
+                    clearInterval(this.loadRetryInterval);
+                    this.loadRetryInterval = null;
                 }
             }, 500); // Retry every 500ms
         }
@@ -278,15 +294,14 @@ class DataManager {
                 }
                 this.lastCharacterSwitchTime = now;
 
-                // Flush all pending storage writes before cleanup (non-blocking)
-                // Use setTimeout to prevent main thread blocking during character switch
+                // Defer flushing pending writes until the synchronous switch completes.
                 setTimeout(async () => {
                     try {
                         if (storage && typeof storage.flushAll === 'function') {
                             await storage.flushAll();
                         }
                     } catch (error) {
-                        console.error('[Toolasha] Failed to flush storage before character switch:', error);
+                        console.error('[Toolasha] Failed to flush storage after character switch:', error);
                     }
                 }, 0);
 
@@ -358,8 +373,7 @@ class DataManager {
             // this.characterItems on the same live array: several legacy consumers still read
             // characterData directly, while incremental updates mutate this.characterItems.
             // Mirror native presence semantics first so both views exclude only explicit zero.
-            // Do not mutate the shared WebSocket payload object: later subscribers should still
-            // observe the server message exactly as delivered.
+            // Filter a separate array so later subscribers still see every delivered item.
             const characterItems = Array.isArray(data.characterItems)
                 ? data.characterItems.filter((item) => item?.count !== 0)
                 : [];
@@ -410,12 +424,9 @@ class DataManager {
             this.characterGuildBuffMap = data.characterGuildBuffMap || {};
             this.guildBuildingLevelMap = data.guildBuildingLevelMap || {};
 
-            // Clear switching flag
-            this.isCharacterSwitching = false;
-
             // Emit character_initialized event (trigger feature initialization)
             // Include flag to indicate if this is a character switch vs first load
-            // IMPORTANT: Mutate data object instead of spreading to avoid copying MB of data
+            // Share the switch marker with later subscribers without copying the full payload.
             data._isCharacterSwitch = isCharacterSwitch;
             hideCharacterDataWarning();
             this.emit('character_initialized', data);
@@ -482,7 +493,7 @@ class DataManager {
             this._syncActionUnitBoundary();
 
             // CRITICAL: Update inventory from action_completed (this is how inventory updates during gathering!)
-            if (data.endCharacterItems && Array.isArray(data.endCharacterItems) && this.characterItems) {
+            if (Array.isArray(data.endCharacterItems) && this.characterItems) {
                 this.applyCharacterItemUpdates(data.endCharacterItems, { inventoryOnly: true });
 
                 // Notify items_updated listeners (e.g. networth) of the inventory change
@@ -490,7 +501,7 @@ class DataManager {
             }
 
             // CRITICAL: Update skill experience from action_completed (this is how XP updates in real-time!)
-            if (data.endCharacterSkills && Array.isArray(data.endCharacterSkills) && this.characterSkills) {
+            if (Array.isArray(data.endCharacterSkills) && this.characterSkills) {
                 for (const updatedSkill of data.endCharacterSkills) {
                     const skill = this.characterSkills.find((s) => s.skillHrid === updatedSkill.skillHrid);
                     if (skill) {
@@ -534,11 +545,7 @@ class DataManager {
         this.webSocketHook.on('items_updated', (data, context) => {
             if (!this._isFromActiveSocket(context)) return;
 
-            if (data.endCharacterItems) {
-                if (!this.characterItems) {
-                    this.emit('items_updated', data);
-                    return;
-                }
+            if (data.endCharacterItems && this.characterItems) {
                 // Native MWI keys character-item updates by `hash` and updates its equipment
                 // location map in message order. applyCharacterItemUpdates mirrors both maps,
                 // including the guarded removal that cannot delete an already-current replacement.
@@ -626,18 +633,6 @@ class DataManager {
             this.emit('buffs_updated', data);
         });
 
-        // Handle achievement_buffs_updated
-        this.webSocketHook.on('achievement_buffs_updated', (data, context) => {
-            if (!this._isFromActiveSocket(context)) return;
-
-            if (data.achievementActionTypeBuffsMap !== undefined && this.characterData) {
-                this.characterData.achievementActionTypeBuffsMap = data.achievementActionTypeBuffsMap;
-            }
-
-            this.emit('achievement_buffs_updated', data);
-            this.emit('buffs_updated', data);
-        });
-
         // Handle achievements_updated (an achievement is completed/progressed mid-session).
         // Incremental update set, merged by achievementHrid like _mergeCharacterAbilities -
         // without this, characterData.characterAchievements (what the Combat Sim export reads)
@@ -646,76 +641,36 @@ class DataManager {
             if (!this._isFromActiveSocket(context)) return;
 
             if (this.characterData && Array.isArray(data.achievements) && data.achievements.length > 0) {
-                const achievements = [...(this.characterData.characterAchievements || [])];
-                for (const updated of data.achievements) {
-                    const index = achievements.findIndex((a) => a.achievementHrid === updated.achievementHrid);
-                    if (index !== -1) achievements[index] = updated;
-                    else achievements.push(updated);
-                }
-                this.characterData.characterAchievements = achievements;
+                this.characterData.characterAchievements = mergeByHrid(
+                    this.characterData.characterAchievements,
+                    data.achievements,
+                    'achievementHrid'
+                );
             }
 
             this.emit('achievements_updated', data);
         });
 
-        // Handle moo_pass_buffs_updated
-        this.webSocketHook.on('moo_pass_buffs_updated', (data, context) => {
-            if (!this._isFromActiveSocket(context)) return;
-
-            if (this.characterData) {
-                if (data.mooPassBuffs !== undefined) this.characterData.mooPassBuffs = data.mooPassBuffs;
-                if (data.mooPassActionTypeBuffsMap !== undefined) {
-                    this.characterData.mooPassActionTypeBuffsMap = data.mooPassActionTypeBuffsMap;
+        // Native buff updates replace supplied fields and preserve omitted ones.
+        const buffFields = {
+            achievement_buffs_updated: ['achievementActionTypeBuffsMap'],
+            moo_pass_buffs_updated: ['mooPassBuffs', 'mooPassActionTypeBuffsMap'],
+            community_buffs_updated: ['communityBuffs', 'communityActionTypeBuffsMap'],
+            consumable_buffs_updated: ['consumableActionTypeBuffsMap'],
+            equipment_buffs_updated: ['equipmentActionTypeBuffsMap', 'equipmentTaskActionBuffs'],
+        };
+        for (const [event, fields] of Object.entries(buffFields)) {
+            this.webSocketHook.on(event, (data, context) => {
+                if (!this._isFromActiveSocket(context)) return;
+                if (this.characterData) {
+                    for (const field of fields) {
+                        if (data[field] !== undefined) this.characterData[field] = data[field];
+                    }
                 }
-            }
-
-            this.emit('moo_pass_buffs_updated', data);
-            this.emit('buffs_updated', data);
-        });
-
-        // Handle community_buffs_updated
-        this.webSocketHook.on('community_buffs_updated', (data, context) => {
-            if (!this._isFromActiveSocket(context)) return;
-
-            if (this.characterData) {
-                if (data.communityBuffs !== undefined) this.characterData.communityBuffs = data.communityBuffs;
-                if (data.communityActionTypeBuffsMap !== undefined) {
-                    this.characterData.communityActionTypeBuffsMap = data.communityActionTypeBuffsMap;
-                }
-            }
-
-            this.emit('community_buffs_updated', data);
-            this.emit('buffs_updated', data);
-        });
-
-        // Handle consumable_buffs_updated (when active consumable buffs expire/refresh)
-        this.webSocketHook.on('consumable_buffs_updated', (data, context) => {
-            if (!this._isFromActiveSocket(context)) return;
-
-            if (data.consumableActionTypeBuffsMap !== undefined && this.characterData) {
-                this.characterData.consumableActionTypeBuffsMap = data.consumableActionTypeBuffsMap;
-            }
-
-            this.emit('consumable_buffs_updated', data);
-            this.emit('buffs_updated', data);
-        });
-
-        // Handle equipment_buffs_updated
-        this.webSocketHook.on('equipment_buffs_updated', (data, context) => {
-            if (!this._isFromActiveSocket(context)) return;
-
-            if (this.characterData) {
-                if (data.equipmentActionTypeBuffsMap !== undefined) {
-                    this.characterData.equipmentActionTypeBuffsMap = data.equipmentActionTypeBuffsMap;
-                }
-                if (data.equipmentTaskActionBuffs !== undefined) {
-                    this.characterData.equipmentTaskActionBuffs = data.equipmentTaskActionBuffs;
-                }
-            }
-
-            this.emit('equipment_buffs_updated', data);
-            this.emit('buffs_updated', data);
-        });
+                this.emit(event, data);
+                this.emit('buffs_updated', data);
+            });
+        }
 
         // Handle personal_buffs_updated (seal buffs from Labyrinth)
         this.webSocketHook.on('personal_buffs_updated', (data, context) => {
@@ -885,7 +840,7 @@ class DataManager {
         this.webSocketHook.on('quests_updated', (data, context) => {
             if (!this._isFromActiveSocket(context)) return;
 
-            if (data.endCharacterQuests && Array.isArray(data.endCharacterQuests)) {
+            if (Array.isArray(data.endCharacterQuests)) {
                 for (const updatedQuest of data.endCharacterQuests) {
                     const index = this.characterQuests.findIndex((q) => q.id === updatedQuest.id);
                     if (index !== -1) {
@@ -1202,7 +1157,7 @@ class DataManager {
         }
 
         this.characterHouseRooms.clear();
-        for (const [_hrid, room] of Object.entries(houseRoomMap)) {
+        for (const room of Object.values(houseRoomMap)) {
             this.characterHouseRooms.set(room.houseRoomHrid, room);
         }
     }
@@ -1237,16 +1192,11 @@ class DataManager {
             return;
         }
 
-        const abilities = [...(this.characterData.characterAbilities || [])];
-        for (const updated of endCharacterAbilities) {
-            const index = abilities.findIndex((a) => a.abilityHrid === updated.abilityHrid);
-            if (index !== -1) {
-                abilities[index] = updated;
-            } else {
-                abilities.push(updated);
-            }
-        }
-        this.characterData.characterAbilities = abilities;
+        this.characterData.characterAbilities = mergeByHrid(
+            this.characterData.characterAbilities,
+            endCharacterAbilities,
+            'abilityHrid'
+        );
 
         this.emit('abilities_updated', { endCharacterAbilities });
     }
@@ -1337,8 +1287,7 @@ class DataManager {
      * when provenance is unknown (e.g. first observation of this pair).
      */
     _syncActionUnitBoundary() {
-        const sorted = [...this.characterActions].sort((a, b) => a.ordinal - b.ordinal);
-        const front = sorted[0] || null;
+        const front = frontActionByOrdinal(this.characterActions);
 
         if (!front) {
             this.actionUnitBoundary = null;
@@ -1378,8 +1327,7 @@ class DataManager {
      * @param {number} generation
      */
     async _restoreActionUnitBoundary(characterId, generation) {
-        const sorted = [...this.characterActions].sort((a, b) => a.ordinal - b.ordinal);
-        const front = sorted[0] || null;
+        const front = frontActionByOrdinal(this.characterActions);
 
         if (!front) {
             if (this.initGeneration === generation) this.actionUnitBoundary = null;
@@ -1528,7 +1476,7 @@ class DataManager {
      * Get achievement buffs for an action type
      * Achievement buffs are provided by the game based on completed achievement tiers
      * @param {string} actionTypeHrid - Action type HRID (e.g., "/action_types/foraging")
-     * @returns {Object} Buff object with stat bonuses (e.g., {gatheringQuantity: 0.02}) or empty object
+     * @returns {Array<Object>|Object} Raw achievement buff entry for this action type, or an empty object.
      */
     getAchievementBuffs(actionTypeHrid) {
         if (!this.characterData?.achievementActionTypeBuffsMap) {
@@ -1563,13 +1511,9 @@ class DataManager {
         }
 
         const achievementBuffs = achievementMap[actionTypeHrid];
-        if (!Array.isArray(achievementBuffs)) {
-            actionCache.set(buffTypeHrid, 0);
-            this.achievementBuffCache.byActionType.set(actionTypeHrid, actionCache);
-            return 0;
-        }
-
-        const buff = achievementBuffs.find((entry) => entry?.typeHrid === buffTypeHrid);
+        const buff = Array.isArray(achievementBuffs)
+            ? achievementBuffs.find((entry) => entry?.typeHrid === buffTypeHrid)
+            : undefined;
         const flatBoost = buff?.flatBoost || 0;
         actionCache.set(buffTypeHrid, flatBoost);
         this.achievementBuffCache.byActionType.set(actionTypeHrid, actionCache);
@@ -1701,11 +1645,7 @@ class DataManager {
      * @returns {Array<string>} Array of action HRIDs that are currently active tasks
      */
     getActiveTaskActionHrids() {
-        if (!this.characterQuests || this.characterQuests.length === 0) {
-            return [];
-        }
-
-        return this.characterQuests
+        return (this.characterQuests || [])
             .filter(
                 (quest) =>
                     quest.category === '/quest_category/random_task' &&
@@ -1734,8 +1674,6 @@ class DataManager {
             return 0;
         }
 
-        let totalTaskSpeed = 0;
-
         // Task badges are in trinket slot
         const trinketLocation = '/item_locations/trinket';
         const equippedItem = this.characterEquipment.get(trinketLocation);
@@ -1756,9 +1694,7 @@ class DataManager {
 
         // Enhancement scales the base stat non-linearly (5× for trinkets), not by a flat step per level
         const multiplier = getEnhancementMultiplier(itemDetail, equippedItem.enhancementLevel || 0);
-        totalTaskSpeed = taskSpeed * multiplier * 100; // Convert to percentage
-
-        return totalTaskSpeed;
+        return taskSpeed * multiplier * 100; // Convert to percentage
     }
 
     /**
@@ -1908,8 +1844,7 @@ class DataManager {
         // run immediately. character_switched can be deferred - it just schedules re-init anyway.
         const isCritical = event === 'character_switching' || event === 'loot_opened';
 
-        if (isCritical) {
-            // Run immediately on main thread
+        const dispatch = () => {
             for (const listener of listeners) {
                 try {
                     listener(data);
@@ -1917,18 +1852,9 @@ class DataManager {
                     console.error(`[Data Manager] Error in ${event} listener:`, error);
                 }
             }
-        } else {
-            // Defer all other events to prevent main thread blocking
-            setTimeout(() => {
-                for (const listener of listeners) {
-                    try {
-                        listener(data);
-                    } catch (error) {
-                        console.error(`[Data Manager] Error in ${event} listener:`, error);
-                    }
-                }
-            }, 0);
-        }
+        };
+        if (isCritical) dispatch();
+        else setTimeout(dispatch, 0);
     }
 }
 

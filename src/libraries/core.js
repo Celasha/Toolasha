@@ -1,6 +1,6 @@
 /**
  * Foundation Core Library
- * Core infrastructure and API clients only (no utilities)
+ * Core infrastructure, shared instrumentation and API clients
  *
  * Exports to: window.Toolasha.Core
  */

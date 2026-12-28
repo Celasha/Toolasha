@@ -1,11 +1,16 @@
 /**
  * Settings Storage Module
- * Handles persistence of settings to chrome.storage.local
+ * Persists settings in IndexedDB.
  */
 
 import storage from './storage.js';
 import i18n from './i18n.js';
-import { settingsGroups, resolveSettingDefault, buildCombatStatsChatTemplate } from './settings-schema.js';
+import {
+    settingsGroups,
+    resolveSettingDefault,
+    buildCombatStatsChatTemplate,
+    resolveTemplateItems,
+} from './settings-schema.js';
 
 // Task-related storage keys that are scoped per-character by a `_<charId>` suffix, outside
 // the main schema settings blob (see task-reroll-protection.js / task-auto-reroll.js).
@@ -69,39 +74,7 @@ class SettingsStorage {
             await this.addToKnownCharacters(this.currentCharacterId, this.currentCharacterName);
         }
 
-        const settings = {};
-
-        // Build default settings from config
-        for (const group of Object.values(settingsGroups)) {
-            for (const [settingId, settingDef] of Object.entries(group.settings)) {
-                settings[settingId] = {
-                    id: settingId,
-                    desc: settingDef.label,
-                    type: settingDef.type || 'checkbox',
-                };
-
-                // Set default value
-                if (settingDef.type === 'checkbox') {
-                    settings[settingId].isTrue = settingDef.default ?? false;
-                } else {
-                    settings[settingId].value = resolveSettingDefault(settingDef) ?? '';
-                }
-
-                // Copy other properties
-                if (settingDef.options && typeof settingDef.options !== 'function') {
-                    settings[settingId].options = settingDef.options;
-                }
-                if (settingDef.min !== undefined) {
-                    settings[settingId].min = settingDef.min;
-                }
-                if (settingDef.max !== undefined) {
-                    settings[settingId].max = settingDef.max;
-                }
-                if (settingDef.step !== undefined) {
-                    settings[settingId].step = settingDef.step;
-                }
-            }
-        }
+        const settings = this.buildDefaults();
 
         // Merge saved settings
         if (saved) {
@@ -166,7 +139,7 @@ class SettingsStorage {
                     settings[settingId].value = resolveSettingDefault(settingDef) ?? '';
                 }
 
-                if (settingDef.options) {
+                if (settingDef.options && typeof settingDef.options !== 'function') {
                     settings[settingId].options = settingDef.options;
                 }
                 if (settingDef.min !== undefined) {
@@ -209,42 +182,19 @@ class SettingsStorage {
             return false;
         }
         const savedEntry = saved ? saved.combatStatsChatMessage : undefined;
-        if (savedEntry && savedEntry.frozenLocale) {
+        if (savedEntry?.frozenLocale) {
+            setting.frozenLocale = savedEntry.frozenLocale;
             return false;
         }
-        const current = this._parseTemplateValue(setting.value);
-        const isLegacyDefault =
-            current !== null && JSON.stringify(current) === JSON.stringify(buildCombatStatsChatTemplate('en'));
-        if (savedEntry && !isLegacyDefault) {
-            // Pre-freeze user-owned content: stamp it so future loads are no-ops.
-            setting.frozenLocale = i18n.getLocale();
-            return true;
+        const current = savedEntry && resolveTemplateItems(setting.value);
+        if (
+            !savedEntry ||
+            (current && JSON.stringify(current) === JSON.stringify(buildCombatStatsChatTemplate('en')))
+        ) {
+            setting.value = JSON.stringify(buildCombatStatsChatTemplate());
         }
-        setting.value = JSON.stringify(buildCombatStatsChatTemplate());
         setting.frozenLocale = i18n.getLocale();
         return true;
-    }
-
-    /**
-     * Parse a stored template value into its item array, accepting both the
-     * canonical JSON-string form and the legacy bare-array form.
-     * @param {*} value - Stored template value
-     * @returns {Array|null} Item array, or null when unparseable
-     * @private
-     */
-    _parseTemplateValue(value) {
-        if (Array.isArray(value)) {
-            return value;
-        }
-        if (typeof value !== 'string') {
-            return null;
-        }
-        try {
-            const parsed = JSON.parse(value);
-            return Array.isArray(parsed) ? parsed : null;
-        } catch {
-            return null;
-        }
     }
 
     /**
@@ -274,8 +224,7 @@ class SettingsStorage {
      * @returns {Promise<void>}
      */
     async addToKnownCharacters(characterId, characterName) {
-        const raw = await storage.getJSON(this.knownCharactersKey, this.storageArea, []);
-        const list = this._normalizeKnownCharacters(raw);
+        const list = await this.getKnownCharacters();
         const existing = list.find((c) => c.id === characterId);
         if (existing) {
             if (characterName && existing.name !== characterName) {
@@ -427,9 +376,7 @@ class SettingsStorage {
     }
 
     /**
-     * Export all settings as JSON (full dump of settings store)
-     * Includes global keys and current character's keys.
-     * Excludes transient cache data.
+     * Export global and all characters' settings, excluding legacy marketplace_cache entries.
      * @returns {Promise<string>} JSON string
      */
     async exportSettings() {
@@ -452,7 +399,7 @@ class SettingsStorage {
      * Only imports global keys and keys matching the current character ID.
      * Character-specific keys for other characters are skipped.
      * @param {string} jsonString - JSON string
-     * @returns {Promise<{imported: number, skipped: number}>} Import result
+     * @returns {Promise<{imported: number, skipped: number}|null>} Counts or null on failure
      */
     async importSettings(jsonString) {
         try {

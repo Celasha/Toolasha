@@ -38,8 +38,8 @@ vi.mock('./data-manager.js', () => ({
 
 vi.mock('./storage.js', () => ({
     default: {
-        getJSON: (...args) => mocks.storageGet(...args),
-        setJSON: (...args) => mocks.storageSet(...args),
+        getJSON: mocks.storageGet,
+        setJSON: mocks.storageSet,
     },
 }));
 
@@ -100,12 +100,10 @@ function setActiveCharacter(characterId, characterData = null) {
 
 function deferred() {
     let resolve;
-    let reject;
-    const promise = new Promise((res, rej) => {
+    const promise = new Promise((res) => {
         resolve = res;
-        reject = rej;
     });
-    return { promise, resolve, reject };
+    return { promise, resolve };
 }
 
 beforeEach(() => {
@@ -141,6 +139,11 @@ describe('Core LoadoutState ownership and lifecycle', () => {
 
         expect(webSocketHook.off).toHaveBeenCalledTimes(2);
         expect(dataManager.off).toHaveBeenCalledTimes(2);
+        expect(mocks.wsHandlers.size).toBe(0);
+        expect(mocks.dataHandlers.size).toBe(0);
+        state.startCapture();
+        expect([...mocks.wsHandlers.keys()].sort()).toEqual(['init_character_data', 'loadouts_updated']);
+        expect([...mocks.dataHandlers.keys()].sort()).toEqual(['character_switching', 'items_updated']);
     });
 
     test('fresh init_character_data server state is authoritative and an empty map stays empty', async () => {
@@ -203,8 +206,8 @@ describe('Core LoadoutState ownership and lifecycle', () => {
     });
 
     test('legacy plain cache is a fallback only when the server map is absent', async () => {
-        const cached = buildRawLoadoutSnapshot('old', serverLoadout({ name: 'Legacy', savedLevel: 5 }));
-        mocks.storageGet.mockResolvedValueOnce({ old: cached });
+        const cached = buildRawLoadoutSnapshot('snapshots', serverLoadout({ name: 'Legacy', savedLevel: 5 }));
+        mocks.storageGet.mockResolvedValueOnce({ snapshots: cached });
         mocks.inventory = [
             { itemHrid: SWORD, enhancementLevel: 10, count: 1, itemLocationHrid: '/item_locations/inventory' },
         ];
@@ -215,9 +218,9 @@ describe('Core LoadoutState ownership and lifecycle', () => {
         mocks.wsHandlers.get('init_character_data')(initPayload('A', null, false));
         await state.hydratePersistence();
 
-        const snapshot = state.getSnapshotById('old');
+        const snapshot = state.getSnapshotById('snapshots');
         expect(state.getStateInfo().authority).toBe('cache');
-        expect(snapshot.savedEnhancementLevel).toBeUndefined();
+        expect(snapshot.equipment[0].savedEnhancementLevel).toBeUndefined();
         expect(snapshot.equipment[0]).toMatchObject({
             enhancementLevel: 10,
             isAvailable: true,
@@ -289,8 +292,10 @@ describe('Core LoadoutState ownership and lifecycle', () => {
             hasUnavailableEquipment: false,
         });
         expect(snapshot.arbitraryLegacyField).toBeUndefined();
-        expect(snapshot.savedEnhancementLevel).toBeUndefined();
-        expect(snapshot.enhancementResolution).toBeUndefined();
+        expect(snapshot.equipment[0].savedEnhancementLevel).toBeUndefined();
+        expect(snapshot.equipment[0].enhancementResolution).toBeUndefined();
+        expect(snapshot.abilities[0].transient).toBeUndefined();
+        expect(snapshot.drinks[0].transient).toBeUndefined();
         expect(snapshot.suppressValidation).toBeUndefined();
         expect(snapshot.useExactEnhancement).toBeUndefined();
     });
@@ -412,39 +417,42 @@ describe('Core LoadoutState ownership and lifecycle', () => {
         expect(state.getAllSnapshots()).toEqual([]);
     });
 
-    test('delayed loadouts_updated from an old socket cannot overwrite the active character without a payload character id', () => {
-        const state = new LoadoutState();
-        state.startCapture();
-        const socketA = {};
-        const socketB = {};
+    test.each(['A', 'B'])(
+        'after A reconnects or switches to %s, an old socket cannot overwrite current loadouts',
+        (characterId) => {
+            const state = new LoadoutState();
+            state.startCapture();
+            const socketA = {};
+            const socketB = {};
 
-        setActiveCharacter('A');
-        mocks.wsHandlers.get('init_character_data')(
-            initPayload('A', { a: serverLoadout({ name: 'A Loadout', savedLevel: 5 }) }),
-            { socket: socketA }
-        );
+            setActiveCharacter('A');
+            mocks.wsHandlers.get('init_character_data')(
+                initPayload('A', { a: serverLoadout({ name: 'A Loadout', savedLevel: 5 }) }),
+                { socket: socketA }
+            );
 
-        mocks.dataHandlers.get('character_switching')({ oldId: 'A', newId: 'B' });
-        setActiveCharacter('B');
-        mocks.wsHandlers.get('init_character_data')(
-            initPayload('B', { b: serverLoadout({ name: 'B Loadout', savedLevel: 7 }) }),
-            { socket: socketB }
-        );
+            if (characterId !== 'A') mocks.dataHandlers.get('character_switching')({ oldId: 'A', newId: characterId });
+            setActiveCharacter(characterId);
+            mocks.wsHandlers.get('init_character_data')(
+                initPayload(characterId, { b: serverLoadout({ name: 'B Loadout', savedLevel: 7 }) }),
+                { socket: socketB }
+            );
 
-        // Native MWI's loadouts_updated path only requires characterLoadoutMap, so do not
-        // assume the payload carries a character id. The old A socket must still be rejected.
-        mocks.wsHandlers.get('loadouts_updated')(
-            { characterLoadoutMap: { staleA: serverLoadout({ name: 'Delayed A', savedLevel: 20 }) } },
-            { socket: socketA }
-        );
-        expect(state.getAllSnapshots().map((snapshot) => snapshot.name)).toEqual(['B Loadout']);
+            // Native MWI's loadouts_updated path only requires characterLoadoutMap, so do not
+            // assume the payload carries a character id. The old A socket must still be rejected.
+            mocks.wsHandlers.get('loadouts_updated')(
+                { characterLoadoutMap: { staleA: serverLoadout({ name: 'Delayed A', savedLevel: 20 }) } },
+                { socket: socketA }
+            );
+            expect(state.getAllSnapshots().map((snapshot) => snapshot.name)).toEqual(['B Loadout']);
 
-        mocks.wsHandlers.get('loadouts_updated')(
-            { characterLoadoutMap: { freshB: serverLoadout({ name: 'B Updated', savedLevel: 9 }) } },
-            { socket: socketB }
-        );
-        expect(state.getAllSnapshots().map((snapshot) => snapshot.name)).toEqual(['B Updated']);
-    });
+            mocks.wsHandlers.get('loadouts_updated')(
+                { characterLoadoutMap: { freshB: serverLoadout({ name: 'B Updated', savedLevel: 9 }) } },
+                { socket: socketB }
+            );
+            expect(state.getAllSnapshots().map((snapshot) => snapshot.name)).toEqual(['B Updated']);
+        }
+    );
 
     test('storage failures never erase or block authoritative server state', async () => {
         mocks.storageSet.mockRejectedValueOnce(new Error('IndexedDB unavailable'));
@@ -517,7 +525,7 @@ describe('Core LoadoutState ownership and lifecycle', () => {
             enhancementLevel: 10,
             isAvailable: true,
         });
-
+        expect(state.getSavedLevelDisplays('One')[0].equipment[0].savedLevel).toBe(2);
         mocks.dataHandlers.get('items_updated')({ endCharacterItems: [{ itemHrid: '/items/log', count: 5 }] });
         expect(listener).toHaveBeenCalledTimes(1);
     });
@@ -1148,43 +1156,20 @@ describe('effective enhancement resolution contract', () => {
         }
     );
 
-    test('highest mode always ignores the stale saved level and uses highest currently owned', () => {
-        const raw = buildRawLoadoutSnapshot('x', serverLoadout({ savedLevel: 5, useExactEnhancement: false }));
-        const result = resolveLoadoutEquipment(raw, [
-            { itemHrid: SWORD, enhancementLevel: 3, count: 1, itemLocationHrid: '/item_locations/inventory' },
-            { itemHrid: SWORD, enhancementLevel: 10, count: 1, itemLocationHrid: '/item_locations/inventory' },
-        ]);
-
-        expect(result[0]).toMatchObject({
-            enhancementLevel: 10,
-            isAvailable: true,
-        });
-    });
-
-    test('highest mode may resolve below the historical saved level after ownership changes', () => {
-        const raw = buildRawLoadoutSnapshot('x', serverLoadout({ savedLevel: 10, useExactEnhancement: false }));
-        const result = resolveLoadoutEquipment(raw, [
-            { itemHrid: SWORD, enhancementLevel: 7, count: 1, itemLocationHrid: '/item_locations/inventory' },
-        ]);
-        expect(result[0].enhancementLevel).toBe(7);
-    });
-
-    test('exact +5 remains +5 even when +10 is owned', () => {
-        const raw = buildRawLoadoutSnapshot('x', serverLoadout({ savedLevel: 5, useExactEnhancement: true }));
-        const result = resolveLoadoutEquipment(raw, [
-            { itemHrid: SWORD, enhancementLevel: 5, count: 1, itemLocationHrid: '/item_locations/inventory' },
-            { itemHrid: SWORD, enhancementLevel: 10, count: 1, itemLocationHrid: '/item_locations/inventory' },
-        ]);
-        expect(result[0]).toMatchObject({ enhancementLevel: 5, isAvailable: true });
-    });
-
-    test('exact +0 is a real exact level and is never promoted to highest owned', () => {
-        const raw = buildRawLoadoutSnapshot('x', serverLoadout({ savedLevel: 0, useExactEnhancement: true }));
-        const result = resolveLoadoutEquipment(raw, [
-            { itemHrid: SWORD, enhancementLevel: 0, count: 1, itemLocationHrid: '/item_locations/inventory' },
-            { itemHrid: SWORD, enhancementLevel: 10, count: 1, itemLocationHrid: '/item_locations/inventory' },
-        ]);
-        expect(result[0]).toMatchObject({ enhancementLevel: 0, isAvailable: true });
+    test.each([
+        ['highest above saved', false, 5, [3, 10], 10],
+        ['highest below saved', false, 10, [7], 7],
+        ['exact +5', true, 5, [5, 10], 5],
+        ['exact +0', true, 0, [0, 10], 0],
+    ])('resolves %s against current ownership', (_, useExactEnhancement, savedLevel, levels, expected) => {
+        const raw = buildRawLoadoutSnapshot('x', serverLoadout({ savedLevel, useExactEnhancement }));
+        const owned = levels.map((enhancementLevel) => ({
+            itemHrid: SWORD,
+            enhancementLevel,
+            count: 1,
+            itemLocationHrid: INVENTORY,
+        }));
+        expect(resolveLoadoutEquipment(raw, owned)[0]).toMatchObject({ enhancementLevel: expected, isAvailable: true });
     });
 
     test('equipped items with no count are owned and can be the highest level', () => {
@@ -1538,21 +1523,26 @@ describe('effective enhancement resolution contract', () => {
             initPayload('A', { one: serverLoadout({ name: 'One', savedLevel: 5, useExactEnhancement: true }) })
         );
 
-        expect(state.findCalculationSelectionForActionType('/action_types/crafting')).toMatchObject({
+        const expected = {
             status: 'unavailable',
             snapshot: { hasUnavailableEquipment: true, isUsableForCalculation: false },
-        });
+        };
+        expect(state.findCalculationSelectionForActionType('/action_types/crafting')).toMatchObject(expected);
+        expect(state.findSnapshotSelectionForActionType('/action_types/crafting')).toMatchObject(expected);
     });
 
     test('no matching saved loadout reports none for both selectors without touching inventory', () => {
         const state = new LoadoutState();
         state.startCapture();
         setActiveCharacter('A');
-
-        expect(state.findCalculationSelectionForActionType('/action_types/crafting')).toEqual({
-            status: 'none',
-            snapshot: null,
-        });
+        mocks.wsHandlers.get('init_character_data')(
+            initPayload('A', { one: serverLoadout({ actionTypeHrid: '/action_types/mining' }) })
+        );
+        dataManager.getInventory.mockClear();
+        const expected = { status: 'none', snapshot: null };
+        expect(state.findCalculationSelectionForActionType('/action_types/crafting')).toEqual(expected);
+        expect(state.findSnapshotSelectionForActionType('/action_types/crafting')).toEqual(expected);
+        expect(dataManager.getInventory).not.toHaveBeenCalled();
     });
 
     test('an All Skills loadout selected as a fallback reports drinksApplicable: false even though its equipment is usable', () => {

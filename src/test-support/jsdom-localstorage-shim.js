@@ -11,7 +11,7 @@ function createMemoryStorage() {
     const store = new Map();
     return {
         getItem(key) {
-            return store.has(String(key)) ? store.get(String(key)) : null;
+            return store.get(String(key)) ?? null;
         },
         setItem(key, value) {
             store.set(String(key), String(value));

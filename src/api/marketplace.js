@@ -10,15 +10,10 @@ import networkAlert from '../features/market/network-alert.js';
 import { createTimerRegistry } from '../utils/timer-registry.js';
 import { getGameOrigin } from '../utils/game-origin.js';
 
-/**
- * MarketAPI class handles fetching and caching market price data
- */
 class MarketAPI {
     constructor() {
-        // API endpoint
         this.API_URL = `${getGameOrigin()}/game_data/marketplace.json`;
 
-        // Cache settings
         this.CACHE_DURATION = 15 * 60 * 1000; // 15 minutes in milliseconds
         this.CACHE_KEY_DATA = 'Toolasha_marketAPI_json';
         this.CACHE_KEY_TIMESTAMP = 'Toolasha_marketAPI_timestamp';
@@ -26,7 +21,6 @@ class MarketAPI {
         this.CACHE_KEY_MIGRATION = 'Toolasha_marketAPI_migration_version';
         this.CURRENT_MIGRATION_VERSION = 1; // Increment this when patches need to be cleared
 
-        // Current market data
         this.marketData = null;
         this.lastFetchTimestamp = null;
         this.errorLog = [];
@@ -36,7 +30,6 @@ class MarketAPI {
         this.pricePatchs = {};
         this.pricePatchRevision = 0;
 
-        // Event listeners for price updates
         this.listeners = [];
 
         // Periodic re-fetch so long-lived sessions don't run on a snapshot that's gone stale
@@ -51,16 +44,10 @@ class MarketAPI {
      * @returns {Promise<Object|null>} Market data object or null if failed
      */
     async fetch(forceFetch = false) {
-        // Check cache first (unless force fetch)
         if (!forceFetch) {
             const cached = await this.getCachedData();
             if (cached) {
-                this.marketData = cached.data;
-                // API timestamp is in seconds, convert to milliseconds for comparison with Date.now()
-                this.lastFetchTimestamp = cached.timestamp * 1000;
-                // Load patches from storage
-                await this.loadPatches();
-                // Hide alert on successful cache load
+                await this._installSnapshot(cached.data, cached.timestamp);
                 networkAlert.hide();
                 // Notify listeners (initial load)
                 this.notifyListeners();
@@ -71,11 +58,7 @@ class MarketAPI {
         if (!connectionState.isConnected()) {
             const cachedFallback = await storage.getJSON(this.CACHE_KEY_DATA, 'settings', null);
             if (cachedFallback?.marketData) {
-                this.marketData = cachedFallback.marketData;
-                // API timestamp is in seconds, convert to milliseconds
-                this.lastFetchTimestamp = cachedFallback.timestamp * 1000;
-                // Load patches from storage
-                await this.loadPatches();
+                await this._installSnapshot(cachedFallback.marketData, cachedFallback.timestamp);
                 console.warn('[MarketAPI] Skipping fetch; disconnected. Using cached data.');
                 return this.marketData;
             }
@@ -84,46 +67,36 @@ class MarketAPI {
             return null;
         }
 
-        // Try to fetch fresh data
         try {
             const response = await this.fetchFromAPI();
-
-            if (response) {
-                // Cache the fresh data
-                this.cacheData(response);
-                this.marketData = response.marketData;
-                // API timestamp is in seconds, convert to milliseconds
-                this.lastFetchTimestamp = response.timestamp * 1000;
-                // Load patches from storage (they may still be fresher than new API data)
-                await this.loadPatches();
-                // Hide alert on successful fetch
-                networkAlert.hide();
-                // Notify listeners of price update
-                this.notifyListeners();
-                return this.marketData;
-            }
+            this.cacheData(response);
+            await this._installSnapshot(response.marketData, response.timestamp);
+            networkAlert.hide();
+            this.notifyListeners();
+            return this.marketData;
         } catch (error) {
             this.logError('Fetch failed', error);
         }
 
-        // Fallback: Try to use expired cache
         const expiredCache = await storage.getJSON(this.CACHE_KEY_DATA, 'settings', null);
         if (expiredCache) {
             console.warn('[MarketAPI] Using expired cache as fallback');
-            this.marketData = expiredCache.marketData;
-            // API timestamp is in seconds, convert to milliseconds
-            this.lastFetchTimestamp = expiredCache.timestamp * 1000;
-            // Load patches from storage
-            await this.loadPatches();
+            await this._installSnapshot(expiredCache.marketData, expiredCache.timestamp);
             // Show alert when using expired cache
             networkAlert.show(t('networkAlert.outdatedData'));
             return this.marketData;
         }
 
-        // Total failure - show alert
         console.error('[MarketAPI] ❌ No market data available');
         networkAlert.show(t('networkAlert.marketDataUnavailable'));
         return null;
+    }
+
+    _installSnapshot(marketData, timestamp) {
+        this.marketData = marketData;
+        this.lastFetchTimestamp = timestamp * 1000; // API seconds to patch milliseconds
+        // Order-book patches can be newer than a freshly fetched snapshot.
+        return this.loadPatches();
     }
 
     /**
@@ -158,28 +131,23 @@ class MarketAPI {
 
     /**
      * Fetch from API endpoint
-     * @returns {Promise<Object|null>} API response or null
+     * @returns {Promise<Object>} Validated marketplace response
+     * @throws {Error} If the request fails or the response is invalid
      */
     async fetchFromAPI() {
-        try {
-            const response = await fetch(this.API_URL);
+        const response = await fetch(this.API_URL);
 
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-            }
-
-            const data = await response.json();
-
-            // Validate response structure
-            if (!data.marketData || typeof data.marketData !== 'object') {
-                throw new Error('Invalid API response structure');
-            }
-
-            return data;
-        } catch (error) {
-            console.error('[MarketAPI] API fetch error:', error);
-            throw error;
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
         }
+
+        const data = await response.json();
+
+        if (!data.marketData || typeof data.marketData !== 'object') {
+            throw new Error('Invalid API response structure');
+        }
+
+        return data;
     }
 
     /**
@@ -383,7 +351,6 @@ class MarketAPI {
         };
         this.pricePatchRevision++;
 
-        // Save patches to storage (debounced via storage module)
         this.savePatches();
 
         // Notify listeners of price update
@@ -411,7 +378,6 @@ class MarketAPI {
                 return;
             }
 
-            // Load patches normally
             const patches = await storage.getJSON(this.CACHE_KEY_PATCHES, 'settings', {});
             this.pricePatchs = patches || {};
 
@@ -432,25 +398,21 @@ class MarketAPI {
             return; // No API data loaded yet
         }
 
-        let purgedCount = 0;
         const keysToDelete = [];
 
         for (const [key, patch] of Object.entries(this.pricePatchs)) {
             // Check for corrupted/invalid patches or stale timestamps
             if (!patch || !patch.timestamp || patch.timestamp < this.lastFetchTimestamp) {
                 keysToDelete.push(key);
-                purgedCount++;
             }
         }
 
-        // Remove stale patches
         for (const key of keysToDelete) {
             delete this.pricePatchs[key];
         }
 
-        if (purgedCount > 0) {
-            console.log(`[MarketAPI] Purged ${purgedCount} stale price patches`);
-            // Save cleaned patches
+        if (keysToDelete.length > 0) {
+            console.log(`[MarketAPI] Purged ${keysToDelete.length} stale price patches`);
             this.savePatches();
         }
     }
@@ -467,15 +429,12 @@ class MarketAPI {
      * @returns {Promise<Object|null>} Fresh market data or null if failed
      */
     async clearCacheAndRefetch() {
-        // Clear storage cache
         await storage.delete(this.CACHE_KEY_DATA, 'settings');
         await storage.delete(this.CACHE_KEY_TIMESTAMP, 'settings');
 
-        // Clear in-memory state
         this.marketData = null;
         this.lastFetchTimestamp = null;
 
-        // Force fresh fetch
         return await this.fetch(true);
     }
 
