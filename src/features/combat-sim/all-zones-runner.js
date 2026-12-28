@@ -19,7 +19,7 @@ import { postStartMessage } from './kernel/kernel-skip.js';
 export const ALL_ZONES_STATE_IMPLEMENTATION_ID = 'toolasha-sim-all-zones-state-v1';
 
 // Coordinator run per channel (see combat-sim-runner.js): a new run cancels only a run on its own channel
-const runs = new Map(); // channel -> { worker, reject }
+const runs = new Map(); // channel -> { cleanup, reject }
 // Bumped by every cancel, so a run still waiting for the Metz kernel file knows it was replaced
 const generations = new Map(); // channel -> number
 
@@ -68,26 +68,32 @@ export async function runAllZonesSimulation(params, onProgress, options = {}) {
     }
 
     return new Promise((resolve, reject) => {
-        // Store reject so cancelAllZonesSimulation can unblock the promise
-        const run = { worker: null, reject };
-        runs.set(channel, run);
-
-        // Create the coordinator worker
         const blob = new Blob([MULTI_WORKER_SCRIPT], { type: 'application/javascript' });
         const blobURL = URL.createObjectURL(blob);
-        const worker = new Worker(blobURL);
-        run.worker = worker;
+        let worker;
+        try {
+            worker = new Worker(blobURL);
+        } catch (error) {
+            URL.revokeObjectURL(blobURL);
+            reject(error);
+            return;
+        }
 
+        // Cancellation and startup failure must release the same resources as normal completion.
         const cleanup = () => {
-            // Only clear the slot if a newer run has not already replaced this one
-            if (runs.get(channel) === run) runs.delete(channel);
+            if (runs.get(channel) !== run) return;
+            runs.delete(channel);
+            worker.terminate();
             URL.revokeObjectURL(blobURL);
         };
+        const run = { cleanup, reject };
+        runs.set(channel, run);
 
         // Per-zone tier metrics for early exit comparison: zoneHrid → [{xpPerHour, profitPerHour}]
         const tierResultsByZone = new Map();
 
         worker.onmessage = (event) => {
+            if (runs.get(channel) !== run) return;
             const msg = event.data;
 
             if (msg.type === 'progress') {
@@ -130,36 +136,38 @@ export async function runAllZonesSimulation(params, onProgress, options = {}) {
 
                 worker.postMessage({ type: 'zone_tier_decision', zoneHrid, skip });
             } else if (msg.type === 'all_zones_result') {
-                worker.terminate();
                 cleanup();
                 if (onProgress) onProgress(100);
                 resolve(msg.results);
             } else if (msg.type === 'error') {
-                worker.terminate();
                 cleanup();
                 reject(new Error(msg.error));
             }
         };
 
         worker.onerror = (error) => {
-            worker.terminate();
             cleanup();
             reject(new Error(error.message || 'MultiWorker error'));
         };
 
         // Send the simulation worker script as a string so the multiWorker can spawn child workers
-        postStartMessage(worker, {
-            type: 'start_all_zones',
-            workerScript: WORKER_SCRIPT,
-            gameData,
-            playerDTOs,
-            zones,
-            simulationTimeLimit,
-            extraBuffsByPlayer,
-            maxWorkers,
-            useEarlyExit: !!useEarlyExit,
-            kernelRuns,
-        });
+        try {
+            postStartMessage(worker, {
+                type: 'start_all_zones',
+                workerScript: WORKER_SCRIPT,
+                gameData,
+                playerDTOs,
+                zones,
+                simulationTimeLimit,
+                extraBuffsByPlayer,
+                maxWorkers,
+                useEarlyExit: !!useEarlyExit,
+                kernelRuns,
+            });
+        } catch (error) {
+            cleanup();
+            reject(error);
+        }
     });
 }
 
@@ -171,7 +179,6 @@ export function cancelAllZonesSimulation(channel = CHANNEL_DEFAULT) {
     generations.set(channel, (generations.get(channel) || 0) + 1);
     const run = runs.get(channel);
     if (!run) return;
-    runs.delete(channel);
-    if (run.worker) run.worker.terminate();
+    run.cleanup();
     run.reject(new Error('Cancelled'));
 }

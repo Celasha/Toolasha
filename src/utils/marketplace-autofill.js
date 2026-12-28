@@ -43,34 +43,48 @@ function getReactRootFiber() {
     return rootContainer?.current || rootContainer?._internalRoot?.current || null;
 }
 
-function findReactFiberFromRoot(element) {
+function findReactFiberFromRoot(element, pass) {
     const rootFiber = getReactRootFiber();
     if (!rootFiber || !element) return null;
 
+    // A synchronous board refresh can resolve dozens of buttons on the same tree.
+    // Keep the index local to that pass, keyed by the current root in case React commits.
+    if (pass?.has(rootFiber)) return pass.get(rootFiber)?.get(element) ?? null;
     const stack = [rootFiber];
     const visited = new Set();
-    let matchedFiber = null;
+    const matches = new Map();
 
     while (stack.length > 0) {
         const fiber = stack.pop();
         if (!fiber || visited.has(fiber)) continue;
         visited.add(fiber);
 
-        if (visited.size > MAX_REACT_TREE_FIBERS) return null;
+        if (visited.size > MAX_REACT_TREE_FIBERS) {
+            pass?.set(rootFiber, null);
+            return null;
+        }
 
-        if (fiber.stateNode === element) {
-            if (matchedFiber && matchedFiber !== fiber) return null;
-            matchedFiber = fiber;
+        const node = fiber.stateNode;
+        if (node === element || (pass && node?.nodeType === 1)) {
+            // Multiple owners for one element are ambiguous, even when indexed in bulk.
+            matches.set(node, matches.has(node) ? null : fiber);
         }
 
         if (fiber.sibling) stack.push(fiber.sibling);
         if (fiber.child) stack.push(fiber.child);
     }
 
-    return matchedFiber;
+    pass?.set(rootFiber, matches);
+    return matches.get(element) ?? null;
 }
 
-export function getReactFiberFromElement(element) {
+/**
+ * Resolve the unique host fiber. A fresh optional Map shares a root scan within one synchronous pass.
+ * @param {Element} element
+ * @param {Map} [pass] Do not retain between renders.
+ * @returns {Object|null}
+ */
+export function getReactFiberFromElement(element, pass) {
     if (!element) return null;
 
     const directFibers = new Set(
@@ -84,7 +98,7 @@ export function getReactFiberFromElement(element) {
 
     // Current MWI builds no longer expose __reactFiber$ keys on DOM nodes.
     // Resolve the exact host fiber from the public React root instead.
-    return findReactFiberFromRoot(element);
+    return findReactFiberFromRoot(element, pass);
 }
 
 function normalizeMarketplaceState(state) {

@@ -19,7 +19,8 @@ import actionPanelSort from './action-panel-sort.js';
 import actionFilter from './action-filter.js';
 import { calculateGatheringProfit } from './gathering-profit.js';
 import { calculateProductionProfit } from './production-profit.js';
-import { formatKMB, formatFixed } from '../../utils/formatters.js';
+import { updateActionStatIndicators } from './action-stat-indicators.js';
+import { formatKMB } from '../../utils/formatters.js';
 import { calculateExpPerHour } from '../../utils/experience-calculator.js';
 import { getDrinkConcentration, parseArtisanBonus } from '../../utils/tea-parser.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
@@ -78,6 +79,8 @@ class MaxProduceable {
         this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
         this.timerRegistry = createTimerRegistry();
         this.resizeObserver = null;
+        this.pendingFits = new WeakSet();
+        this.waitingForWidth = new WeakSet();
     }
 
     /**
@@ -225,6 +228,7 @@ class MaxProduceable {
 
         // Check if already injected
         const existingDisplay = actionPanel.querySelector('.mwi-max-produceable');
+        if (existingDisplay?.style.visibility === 'hidden') this.fitLineFontSizes(actionPanel, existingDisplay);
         const existingPin = actionPanel.querySelector('.mwi-action-pin');
         if (existingPin) {
             // Re-register existing elements
@@ -637,12 +641,21 @@ class MaxProduceable {
         // Rewriting innerHTML inserts new elements every time, which wakes every DOM observer handler.
         // When the rendered lines are unchanged keep the existing elements (and their emoji/font fit).
         if (data.lastHtml === html && (!html || data.displayElement.firstElementChild)) {
+            // A detached tile can miss its initial animation frame and return unchanged.
+            if (
+                html &&
+                this.waitingForWidth.has(data.displayElement) &&
+                data.displayElement.style.visibility === 'hidden'
+            ) {
+                this.fitLineFontSizes(actionPanel, data.displayElement);
+            }
             return;
         }
         data.lastHtml = html;
         data.displayElement.innerHTML = html;
         if (!html) {
             data.displayElement.style.display = 'none';
+            this.syncStatsLayout(actionPanel, data.displayElement);
             return;
         }
         data.displayElement.style.display = 'block';
@@ -654,6 +667,7 @@ class MaxProduceable {
      * Update all counts
      */
     async updateAllCounts() {
+        if (!this.actionElements.size) return;
         // This prevents all 20+ calculations from triggering simultaneous fetches
         if (!marketAPI.isLoaded()) {
             await marketAPI.fetch();
@@ -702,8 +716,6 @@ class MaxProduceable {
 
         // Trigger sort via shared manager
         actionPanelSort.triggerSort();
-
-        this.syncAllStatsLayouts();
     }
 
     /**
@@ -757,6 +769,8 @@ class MaxProduceable {
                 continue;
             }
 
+            // A previously profitable comparison may no longer be available after a price update.
+            data.effectiveXpPerHour = null;
             const { profitPerHour, expPerHour, hasMissingPrices, outputPriceEstimated } = data;
             const unreliablePrice = hasMissingPrices || outputPriceEstimated;
             if (unreliablePrice || profitPerHour === null || expPerHour === null || expPerHour <= 0) {
@@ -784,15 +798,7 @@ class MaxProduceable {
             }
         }
 
-        // Third pass: update emoji indicators in-place on existing spans.
-        // Avoids rewriting innerHTML (which would cause a flash + re-size).
-        const EMOJIS = [' 💰', ' 🧠', ' 🏆'];
-        const stripEmoji = (text) => {
-            let t = text;
-            for (const e of EMOJIS) t = t.replace(e, '');
-            return t;
-        };
-
+        // Only update text and refit lines on tiles whose indicators changed.
         const bestProfitName = bestProfitHrid
             ? getActionName(bestProfitHrid, dataManager.getActionDetails(bestProfitHrid)?.name || bestProfitHrid)
             : null;
@@ -802,49 +808,15 @@ class MaxProduceable {
                 continue;
             }
 
-            const isBestProfit = bestProfitPanels.includes(actionPanel);
-            const isBestExp = bestExpPanels.includes(actionPanel);
-            const isBestOverall = bestOverallPanels.includes(actionPanel);
-
-            const profitSpan = data.displayElement.querySelector('[data-stat="profit"]');
-            if (profitSpan) {
-                profitSpan.textContent = stripEmoji(profitSpan.textContent) + (isBestProfit ? ' 💰' : '');
-            }
-
-            const expSpan = data.displayElement.querySelector('[data-stat="exp"]');
-            if (expSpan) {
-                expSpan.textContent = stripEmoji(expSpan.textContent) + (isBestExp ? ' 🧠' : '');
-            }
-
-            const overallSpan = data.displayElement.querySelector('[data-stat="overall"]');
-            if (overallSpan) {
-                const effXp = data.effectiveXpPerHour;
-                const label =
-                    effXp != null
-                        ? t('maxProduceable.effXpPerHourLine', { value: formatKMB(effXp) })
-                        : stripEmoji(overallSpan.textContent);
-                overallSpan.textContent = label + (isBestOverall ? ' 🏆' : '');
-
-                if (data.profitPerHour < 0 && bestProfit > 0 && effXp != null) {
-                    const loss = Math.abs(data.profitPerHour);
-                    const ratio = loss / bestProfit;
-                    overallSpan.title = t('maxProduceable.goldNeutralTooltip', {
-                        expPerHour: formatKMB(data.expPerHour),
-                        loss: formatKMB(loss),
-                        bestProfitName,
-                        bestProfit: formatKMB(bestProfit),
-                        bestProfitExp: formatKMB(bestProfitExp || 0),
-                        ratio: formatFixed(ratio, 2),
-                        ratioPlus1: formatFixed(1 + ratio, 2),
-                        effXp: formatKMB(effXp),
-                    });
-                } else {
-                    overallSpan.title = '';
-                }
-            }
-
-            // Re-fit font sizes now that emoji may have changed span widths.
-            this.fitLineFontSizes(actionPanel, data.displayElement);
+            const changed = updateActionStatIndicators(data, {
+                bestProfit,
+                bestProfitExp,
+                bestProfitName,
+                isBestProfit: bestProfitPanels.includes(actionPanel),
+                isBestExp: bestExpPanels.includes(actionPanel),
+                isBestOverall: bestOverallPanels.includes(actionPanel),
+            });
+            if (changed) this.fitLineFontSizes(actionPanel, data.displayElement);
         }
     }
 
@@ -854,12 +826,20 @@ class MaxProduceable {
      * @param {HTMLElement} displayElement - Stats container
      */
     fitLineFontSizes(actionPanel, displayElement, retries = 4) {
+        // A render and the best-action pass can request the same fit before a single paint.
+        if (this.pendingFits.has(displayElement)) return;
+        this.pendingFits.add(displayElement);
         requestAnimationFrame(() => {
-            const panelWidth = actionPanel.getBoundingClientRect().width;
-            const fallbackWidth = displayElement.getBoundingClientRect().width;
-            const rawWidth = panelWidth || fallbackWidth;
+            this.pendingFits.delete(displayElement);
+            if (!displayElement.isConnected) {
+                this.waitingForWidth.add(displayElement);
+                return;
+            }
+            if (displayElement.style.display === 'none') return;
+            const rawWidth = actionPanel.getBoundingClientRect().width || displayElement.getBoundingClientRect().width;
             const availableWidth = Math.max(0, rawWidth - 16);
             if (!availableWidth) {
+                this.waitingForWidth.add(displayElement);
                 if (retries > 0) {
                     setTimeout(() => this.fitLineFontSizes(actionPanel, displayElement, retries - 1), 60);
                 } else {
@@ -869,6 +849,7 @@ class MaxProduceable {
                 return;
             }
 
+            this.waitingForWidth.delete(displayElement);
             const baseFontSize = 11;
             const minFontSize = 5;
             const lines = displayElement.querySelectorAll('.mwi-action-stat-line');
@@ -911,11 +892,20 @@ class MaxProduceable {
 
     getResizeObserver() {
         if (!this.resizeObserver) {
+            // A resize can require a new font fit even while every label stays unchanged.
+            const widths = new WeakMap();
             this.resizeObserver = new ResizeObserver((entries) => {
                 for (const entry of entries) {
                     const displayElement = entry.target;
                     const actionPanel = displayElement.parentElement;
                     if (actionPanel) {
+                        const width = entry.contentRect.width;
+                        // An initially hidden tile may deliver its first resize only once shown.
+                        const changed = widths.has(displayElement) && widths.get(displayElement) !== width;
+                        if (width && (changed || this.waitingForWidth.has(displayElement))) {
+                            this.fitLineFontSizes(actionPanel, displayElement);
+                        }
+                        widths.set(displayElement, width);
                         this.syncStatsLayout(actionPanel, displayElement);
                         this.scheduleStatsLayoutSync(actionPanel, displayElement);
                     }
@@ -955,13 +945,6 @@ class MaxProduceable {
                 this.syncStatsLayout(actionPanel, displayElement);
             });
         });
-    }
-
-    syncAllStatsLayouts() {
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (!document.body.contains(actionPanel) || !data.displayElement) continue;
-            this.scheduleStatsLayoutSync(actionPanel, data.displayElement);
-        }
     }
 
     /**

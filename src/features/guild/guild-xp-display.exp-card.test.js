@@ -24,6 +24,10 @@ vi.mock('../../core/data-manager.js', () => ({
 vi.mock('./guild-xp-tracker.js', () => ({
     guildXPTracker: {
         getOwnGuildName: vi.fn(() => 'My Guild'),
+        getOwnGuildID: vi.fn(() => 1),
+        getMemberStats: vi.fn(() => ({ lastXPH: 123, lastDayXPH: 456 })),
+        getMemberMeta: vi.fn(() => ({})),
+        getMemberXP: vi.fn(() => 999),
         getGuildStats: vi.fn(() => ({ lastHourXPH: 0, lastXPH: 0, lastDayXPH: 0, chart: [] })),
         getMemberList: vi.fn(() => []),
         lastMembersUpdateTime: null,
@@ -365,5 +369,60 @@ describe('GuildXPDisplay - Next Guild Level Slot card layout', () => {
         expect(guildXPTracker.getTimeToLevel).toHaveBeenCalledWith('My Guild');
         expect(expBlock.textContent).toContain('To Lv 114 · 5,679,629 XP');
         expect(expBlock.textContent).toContain('ETA: 1 week 1 day');
+    });
+});
+
+describe('GuildXPDisplay chart and members refresh', () => {
+    test('handles bar hover from the chart row and removes the tooltip on leave', () => {
+        const display = new GuildXPDisplay();
+        const { dataGridEl } = buildDataGridFixture();
+        guildXPTracker.getGuildStats.mockReturnValueOnce({
+            chart: [{ t: Date.now(), tD: 600_000, xpH: 123 }],
+        });
+        display._renderOverview(dataGridEl);
+        const bar = dataGridEl.querySelector('.mwi-guild-xp__bar');
+        bar.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        expect(document.querySelector('.mwi-guild-xp__tooltip').textContent).toContain('123 XP/h');
+        bar.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+        expect(document.querySelector('.mwi-guild-xp__tooltip')).toBeNull();
+    });
+
+    test('skips rates for Status, coalesces tab changes and cancels pending work on disable', async () => {
+        vi.useFakeTimers();
+        const display = new GuildXPDisplay();
+        const table = document.createElement('table');
+        table.innerHTML =
+            '<thead><tr><th>Name</th><th>Activity</th></tr></thead><tbody><tr><td>A</td><td>–</td></tr></tbody>';
+        document.body.appendChild(table);
+        guildXPTracker.getMemberList.mockReturnValue([{ name: 'A', characterID: '1' }]);
+        guildXPTracker.getMemberStats.mockClear();
+        try {
+            display._renderMembers(table);
+            expect(guildXPTracker.getMemberStats).not.toHaveBeenCalled();
+            const label = table.querySelector('thead tr').children[1];
+            label.textContent = 'Exp';
+            await vi.advanceTimersByTimeAsync(10);
+            label.textContent = 'Guild Exp';
+            await vi.advanceTimersByTimeAsync(100);
+            expect(guildXPTracker.getMemberStats).toHaveBeenCalledExactlyOnceWith('1', false);
+            expect(table.textContent).toContain('123');
+
+            label.textContent = 'Changed';
+            await vi.advanceTimersByTimeAsync(1);
+            display.disable();
+            await vi.advanceTimersByTimeAsync(100);
+            expect(guildXPTracker.getMemberStats).toHaveBeenCalledOnce();
+            expect(table.querySelector('.mwi-guild-xp')).toBeNull();
+            display._renderMembers(table);
+            expect(guildXPTracker.getMemberStats).toHaveBeenCalledTimes(2);
+            label.textContent = 'Activity';
+            await vi.advanceTimersByTimeAsync(100);
+            expect(table.textContent).not.toContain('123');
+        } finally {
+            display.disable();
+            table.remove();
+            guildXPTracker.getMemberList.mockReturnValue([]);
+            vi.useRealTimers();
+        }
     });
 });

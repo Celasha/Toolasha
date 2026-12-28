@@ -27,6 +27,9 @@ vi.mock('./data-manager.js', () => ({
         }),
         getCurrentCharacterId: vi.fn(() => mocks.currentCharacterId),
         getInventory: vi.fn(() => mocks.inventory),
+        get characterItems() {
+            return mocks.inventory;
+        },
         get characterData() {
             return mocks.characterData;
         },
@@ -151,7 +154,10 @@ describe('Core LoadoutState ownership and lifecycle', () => {
         expect(state.getAllSnapshots()).toEqual([]);
         expect(state.getStateInfo()).toMatchObject({ activeCharacterId: 'A', authority: 'server', snapshotCount: 0 });
         expect(mocks.storageGet).not.toHaveBeenCalled();
-        expect(mocks.storageSet).toHaveBeenCalledWith('loadout_snapshots_A', {}, 'settings');
+        expect(mocks.storageSet).toHaveBeenCalledWith('loadout_snapshots_A', {}, 'settings', true);
+
+        mocks.wsHandlers.get('loadouts_updated')({ characterLoadoutMap: {} });
+        expect(mocks.storageSet).toHaveBeenLastCalledWith('loadout_snapshots_A', {}, 'settings', false);
     });
 
     test('server state wins even when an older cache read is already in flight', async () => {
@@ -658,6 +664,165 @@ describe('Core LoadoutState ownership and lifecycle', () => {
             enhancementLevel: 5,
             isAvailable: true,
         });
+    });
+
+    test('150 drink count changes across ten loadouts skip inventory scans and snapshot resolution', () => {
+        const state = new LoadoutState();
+        state.startCapture();
+        setActiveCharacter('A');
+        const tea = '/items/tea';
+        const readUnrelated = vi.fn(() => '/items/log');
+        mocks.inventory = [
+            {
+                get itemHrid() {
+                    return readUnrelated();
+                },
+                itemLocationHrid: INVENTORY,
+                count: 1,
+            },
+            { itemHrid: SWORD, enhancementLevel: 5, itemLocationHrid: MAIN_HAND },
+            { itemHrid: tea, enhancementLevel: 0, itemLocationHrid: INVENTORY, count: 151 },
+        ];
+        const loadouts = Object.fromEntries(
+            Array.from({ length: 10 }, (_, i) => [i, serverLoadout({ drinks: ['', tea] })])
+        );
+        mocks.wsHandlers.get('init_character_data')(initPayload('A', loadouts));
+        const resolve = vi.spyOn(state, '_resolveRawSnapshot');
+        const liveInventory = vi.spyOn(dataManager, 'characterItems', 'get');
+        const listener = vi.fn();
+        state.onUpdate(listener);
+        dataManager.getInventory.mockClear();
+        readUnrelated.mockClear();
+
+        for (let count = 150; count > 0; count--) {
+            mocks.inventory[2] = { ...mocks.inventory[2], count };
+            mocks.dataHandlers.get('items_updated')({ endCharacterItems: [mocks.inventory[2]] });
+        }
+
+        const snapshots = state.getAllSnapshots();
+        expect(snapshots.map((snapshot) => snapshot.drinks[1].itemHrid)).toEqual(Array(10).fill(tea));
+        expect(liveInventory).toHaveBeenCalledTimes(150);
+        liveInventory.mockRestore();
+        expect({
+            inventoryReads: dataManager.getInventory.mock.calls.length,
+            unrelatedItemReads: readUnrelated.mock.calls.length,
+            resolutions: resolve.mock.calls.length,
+            notifications: listener.mock.calls.length,
+        }).toEqual({ inventoryReads: 0, unrelatedItemReads: 0, resolutions: 0, notifications: 0 });
+    });
+
+    test('food availability follows live duplicate stacks through moves, in-place edits and stale updates', () => {
+        const state = new LoadoutState();
+        state.startCapture();
+        setActiveCharacter('A');
+        const apple = '/items/apple';
+        const first = { itemHrid: apple, count: 2, itemLocationHrid: INVENTORY, enhancementLevel: 0 };
+        const second = { ...first };
+        mocks.inventory = [first, second];
+        mocks.wsHandlers.get('init_character_data')(
+            initPayload('A', { one: { ...serverLoadout({ wearableMap: {} }), foodItemHrids: [apple, '', apple] } })
+        );
+        const listener = vi.fn();
+        state.onUpdate(listener);
+        const update = mocks.dataHandlers.get('items_updated');
+        const stale = { ...second };
+
+        second.itemLocationHrid = OFF_HAND;
+        update({ endCharacterItems: [stale] });
+        expect(listener).not.toHaveBeenCalled();
+        first.enhancementLevel = 1;
+        update({ endCharacterItems: [stale] });
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(state.getSnapshotById('one').unavailableFood).toEqual([
+            { itemHrid: apple, slotIndex: 0 },
+            { itemHrid: apple, slotIndex: 2 },
+        ]);
+
+        first.enhancementLevel = 0;
+        delete first.count;
+        update({ endCharacterItems: [{ itemHrid: apple }] });
+        expect(listener).toHaveBeenCalledTimes(2);
+        expect(state.getSnapshotById('one').unavailableFood).toEqual([]);
+        first.count = 0;
+        update({ endCharacterItems: [stale, first] });
+        expect(listener).toHaveBeenCalledTimes(3);
+        expect(state.getSnapshotById('one').hasUnavailableConsumables).toBe(true);
+    });
+
+    test('a confirmed consumable never hides equipment with the same HRID or another changed slot', () => {
+        const state = new LoadoutState();
+        state.startCapture();
+        setActiveCharacter('A');
+        const base = { itemHrid: SWORD, itemLocationHrid: INVENTORY, enhancementLevel: 0, count: 2 };
+        const enhanced = { ...base, enhancementLevel: 5 };
+        const tea = { itemHrid: '/items/tea', itemLocationHrid: INVENTORY, count: 2 };
+        mocks.inventory = [base, enhanced, tea];
+        mocks.wsHandlers.get('init_character_data')(
+            initPayload('A', {
+                food: { ...serverLoadout({ wearableMap: {}, drinks: [tea.itemHrid] }), foodItemHrids: [SWORD] },
+                mixed: serverLoadout({ drinks: [SWORD, tea.itemHrid] }),
+            })
+        );
+        const listener = vi.fn();
+        state.onUpdate(listener);
+        const update = mocks.dataHandlers.get('items_updated');
+
+        enhanced.enhancementLevel = 7;
+        update({ endCharacterItems: [enhanced] });
+        expect(state.getSnapshotById('mixed').equipment[0].enhancementLevel).toBe(7);
+        mocks.inventory.pop();
+        update({ endCharacterItems: [base, { ...tea, count: 0 }] });
+        expect(state.getSnapshotById('food').drinks).toEqual([{ itemHrid: '' }]);
+        expect(state.getSnapshotById('mixed').drinks).toEqual([{ itemHrid: SWORD }, { itemHrid: '' }]);
+        expect(listener).toHaveBeenCalledTimes(2);
+    });
+
+    test('a shifted drink position is repaired and cannot carry availability across characters', () => {
+        const state = new LoadoutState();
+        state.startCapture();
+        setActiveCharacter('A');
+        const tea = { itemHrid: '/items/tea', itemLocationHrid: INVENTORY, count: 3 };
+        const loadouts = { one: serverLoadout({ wearableMap: {}, drinks: [tea.itemHrid] }) };
+        mocks.inventory = [{ itemHrid: SWORD, itemLocationHrid: INVENTORY }, tea];
+        const init = mocks.wsHandlers.get('init_character_data');
+        const update = mocks.dataHandlers.get('items_updated');
+        init(initPayload('A', loadouts));
+        const resolve = vi.spyOn(state, '_resolveRawSnapshot');
+        mocks.inventory.shift();
+        update({ endCharacterItems: [tea] });
+        tea.count--;
+        update({ endCharacterItems: [tea] });
+        expect(resolve).toHaveBeenCalledTimes(1);
+
+        mocks.dataHandlers.get('character_switching')();
+        setActiveCharacter('B');
+        mocks.inventory = [];
+        init(initPayload('B', loadouts));
+        update({ endCharacterItems: [tea] });
+        expect(state.getSnapshotById('one').hasUnavailableConsumables).toBe(true);
+        mocks.inventory.push({ ...tea, count: 1 });
+        update({ endCharacterItems: mocks.inventory });
+        expect(state.getSnapshotById('one').hasUnavailableConsumables).toBe(false);
+    });
+
+    test('a resync or legacy id-only edit invalidates hints even if the drink stays at the same position', () => {
+        const state = new LoadoutState();
+        state.startCapture();
+        setActiveCharacter('A');
+        const tea = { itemHrid: '/items/tea', itemLocationHrid: INVENTORY, count: 3 };
+        const sword = { id: 1, itemHrid: SWORD, enhancementLevel: 5, itemLocationHrid: MAIN_HAND };
+        mocks.inventory = [tea, sword];
+        const init = mocks.wsHandlers.get('init_character_data');
+        const update = mocks.dataHandlers.get('items_updated');
+        init(initPayload('A', { one: serverLoadout({ drinks: [tea.itemHrid] }) }));
+        mocks.inventory = [tea, { ...sword, enhancementLevel: 7 }];
+        init(initPayload('A', null, false));
+        update({ endCharacterItems: [tea] });
+        expect(state.getSnapshotById('one').equipment[0].enhancementLevel).toBe(7);
+
+        mocks.inventory.pop();
+        update({ endCharacterItems: [tea, { id: 1, count: 0 }] });
+        expect(state.getSnapshotById('one').hasUnavailableEquipment).toBe(true);
     });
 
     test('referenced item count churn does not notify when effective loadout resolution is unchanged', () => {

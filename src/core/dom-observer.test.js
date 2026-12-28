@@ -256,6 +256,47 @@ describe('DOMObserver.onClass', () => {
         vi.useRealTimers();
     });
 
+    test('a cached miss never masks newly registered targets or a later change to the root', async () => {
+        const calls = [];
+        const add = () => {
+            const root = document.createElement('div');
+            root.innerHTML = '<span class="sampleTarget"></span>';
+            document.body.append(root);
+        };
+        domObserver.onClass('other', 'irrelevant', () => calls.push('other'));
+        domObserver.start();
+        add();
+        await Promise.resolve();
+        const remove = domObserver.onClass('late', ['Target', 'sample', 'Target'], () => calls.push('late'));
+        add();
+        await Promise.resolve();
+        expect(calls).toEqual(['late', 'late', 'late']);
+        remove();
+        domObserver.register('rename', (root) => {
+            root.className = 'newRoot';
+        });
+        domObserver.onClass('after', 'newRoot', () => calls.push('after'));
+        add();
+        await Promise.resolve();
+        expect(calls).toEqual(['late', 'late', 'late', 'after']);
+    });
+
+    test('repeated CSS classes are matched once, with bounded storage for unique names', async () => {
+        const callback = vi.fn();
+        domObserver.onClass('watch', 'icon', callback);
+        domObserver.start();
+        const root = document.createElement('div');
+        root.innerHTML = '<span class="icon-a"></span>'.repeat(100);
+        document.body.append(root);
+        await Promise.resolve();
+        expect(callback).toHaveBeenCalledTimes(100);
+        expect(domObserver.classCache.size).toBe(2);
+        root.innerHTML = Array.from({ length: 1500 }, (_, i) => `<div class="icon-${i}"></div>`).join('');
+        await Promise.resolve();
+        expect(domObserver.classCache.size).toBeLessThanOrEqual(1024);
+        expect(callback).toHaveBeenCalledTimes(1600);
+    });
+
     test('a root match fires once and skips descendant lookup for that handler', async () => {
         const callback = vi.fn();
         domObserver.onClass('root', ['wanted', 'second'], callback);

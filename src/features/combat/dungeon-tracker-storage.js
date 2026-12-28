@@ -20,6 +20,8 @@ class DungeonTrackerStorage {
     constructor() {
         this.unifiedStoreName = 'unifiedRuns'; // Unified storage for all runs
         this._legacyMigrationDone = false;
+        // Invalidate the live panel after a write, including a late failed-run save during a new run.
+        this.historyRevision = 0;
     }
 
     /**
@@ -50,7 +52,7 @@ class DungeonTrackerStorage {
         const scopedKey = this.getRunsKey();
         const existing = await storage.getJSON(scopedKey, this.unifiedStoreName, null);
         if (existing === null) {
-            await storage.setJSON(scopedKey, legacyRuns, this.unifiedStoreName, true);
+            await this._writeRuns(legacyRuns, scopedKey);
         }
         await storage.delete('allRuns', this.unifiedStoreName);
     }
@@ -67,10 +69,13 @@ class DungeonTrackerStorage {
     /**
      * Persist the current character's run history array.
      * @param {Array} runs
+     * @param {string} [scopedKey] - Keep a migration on the character whose existing runs were checked
      * @returns {Promise<boolean>}
      */
-    async _writeRuns(runs) {
-        return storage.setJSON(this.getRunsKey(), runs, this.unifiedStoreName, true);
+    async _writeRuns(runs, scopedKey = this.getRunsKey()) {
+        const saved = await storage.setJSON(scopedKey, runs, this.unifiedStoreName, true);
+        if (saved) this.historyRevision++;
+        return saved;
     }
 
     /**

@@ -166,6 +166,44 @@ describe('NotificationLog - capture and persistence', () => {
         expect(charTwo.entries).toHaveLength(0);
     });
 
+    test('a switch during initial reads keeps one listener and only new mentions', async () => {
+        const storage = (await import('../../core/storage.js')).default;
+        const dataManager = (await import('../../core/data-manager.js')).default;
+        const webSocketHook = (await import('../../core/websocket.js')).default;
+        let release;
+        storage.getJSON.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    release = resolve;
+                })
+        );
+        const { NotificationLog } = await import('./notification-log.js');
+        const feature = new NotificationLog();
+        const first = feature.initialize();
+        feature.logMention({ text: 'old' });
+        feature.disable();
+        dataManager.getCurrentCharacterId.mockReturnValue('222222');
+        const config = (await import('../../core/config.js')).default;
+        config.getSettingValue.mockReturnValue(2);
+        const second = feature.initialize();
+        feature.logMention({ text: 'evicted', timestamp: 1 });
+        feature.logMention({ text: 'new', timestamp: 2 });
+        feature.logMention({ text: 'newest', timestamp: 3 });
+        expect(feature.pendingMentions).toHaveLength(2);
+        await second;
+        release([{ message: 'old' }]);
+        await first;
+
+        expect(webSocketHook.on).toHaveBeenCalledOnce();
+        expect(feature.entries.map((entry) => entry.text)).toEqual(['newest', 'new']);
+        expect(storageData.notificationLog_entries_222222).toBe(feature.entries);
+        expect(storageData.notificationLog_entries_111111).toEqual([
+            expect.objectContaining({ text: 'old', type: 'mention' }),
+            { message: 'old' },
+        ]);
+        feature.disable();
+    });
+
     test('disabled by the master setting never registers a websocket handler', async () => {
         const config = (await import('../../core/config.js')).default;
         config.getSetting.mockReturnValue(false);
@@ -189,6 +227,99 @@ describe('NotificationLog - display filtering', () => {
         config.getSettingValue.mockReturnValue(100);
         const dataManager = (await import('../../core/data-manager.js')).default;
         dataManager.getCurrentCharacterId.mockReturnValue('111111');
+    });
+
+    test('a hidden burst at the cap only builds the new rows and never measures layout', async () => {
+        const { NotificationLog } = await import('./notification-log.js');
+        const feature = new NotificationLog();
+        buildChatDom();
+        await feature.initialize();
+        const create = vi.spyOn(feature, '_createRow');
+        const measure = vi.fn(() => 200);
+        Object.defineProperty(feature.listEl, 'scrollHeight', { get: measure });
+        for (let i = 0; i < 100; i++) feature._onInfoMessage({ message: 'infoNotification.partyCreated' });
+        const retained = feature.listEl.lastElementChild;
+        for (let i = 0; i < 10; i++) feature._onInfoMessage({ message: 'infoNotification.partyLeft' });
+
+        expect(create).toHaveBeenCalledTimes(110);
+        expect(feature.listEl.children).toHaveLength(100);
+        expect(feature.listEl.children[89]).toBe(retained);
+        expect(measure).not.toHaveBeenCalled();
+        feature._activateTab();
+        expect(feature.listEl.scrollTop).toBe(200);
+        feature.disable();
+    });
+
+    test('eviction respects filters, including a lower cap and a transition through the empty state', async () => {
+        const { NotificationLog } = await import('./notification-log.js');
+        const config = (await import('../../core/config.js')).default;
+        let limit = 3;
+        config.getSettingValue.mockImplementation((key, fallback) =>
+            key === 'notificationLog_maxEntries' ? limit : fallback
+        );
+        const feature = new NotificationLog();
+        buildChatDom();
+        await feature.initialize();
+        feature.activeFilters.delete('trading');
+        const sold = () => feature._onInfoMessage({ message: 'infoNotification.soldItem' });
+        sold();
+        feature._onInfoMessage({ message: 'infoNotification.partyCreated' });
+        const retained = feature.listEl.firstElementChild;
+        sold();
+        sold();
+        expect(feature.listEl.firstElementChild).toBe(retained);
+        limit = 1;
+        sold();
+        expect(feature.listEl.querySelector('.mwi-notiflog-empty')).not.toBeNull();
+        feature._onInfoMessage({ message: 'infoNotification.partyLeft' });
+        expect(feature.listEl.children).toHaveLength(1);
+        expect(feature.listEl.firstElementChild.className).toBe('mwi-notiflog-row');
+        feature.disable();
+    });
+
+    test('game language variants invalidate existing notification rows', async () => {
+        const { NotificationLog } = await import('./notification-log.js');
+        const feature = new NotificationLog();
+        buildChatDom();
+        const original = window.localStorage.getItem('i18nextLng');
+        try {
+            window.localStorage.setItem('i18nextLng', 'zh');
+            await feature.initialize();
+            feature._onInfoMessage({ message: 'infoNotification.partyCreated' });
+            const first = feature.listEl.firstElementChild;
+            window.localStorage.setItem('i18nextLng', 'zh-TW');
+            feature._onInfoMessage({ message: 'infoNotification.partyLeft' });
+            expect(feature.listEl.firstElementChild).not.toBe(first);
+        } finally {
+            if (original === null) window.localStorage.removeItem('i18nextLng');
+            else window.localStorage.setItem('i18nextLng', original);
+            feature.disable();
+        }
+    });
+
+    test('a changed date format still refreshes retained rows and an active reader stays scrolled up', async () => {
+        const { NotificationLog } = await import('./notification-log.js');
+        const config = (await import('../../core/config.js')).default;
+        let format = 'MM-DD';
+        config.getSettingValue.mockImplementation((key, fallback) =>
+            key === 'market_listingDateFormat' ? format : fallback
+        );
+        const feature = new NotificationLog();
+        buildChatDom();
+        await feature.initialize();
+        feature._addEntry({ message: 'infoNotification.partyCreated', timestamp: new Date(2026, 3, 19).getTime() });
+        const readTime = () => feature.listEl.querySelector('.mwi-notiflog-time').textContent;
+        expect(readTime()).toContain('04-19');
+        feature._activateTab();
+        Object.defineProperty(feature.listEl, 'scrollHeight', { value: 500 });
+        feature.listEl.scrollTop = 20;
+        feature._onInfoMessage({ message: 'infoNotification.partyLeft' });
+        expect(feature.listEl.scrollTop).toBe(20);
+        format = 'DD-MM';
+        feature._onInfoMessage({ message: 'infoNotification.partyLeft' });
+        expect(readTime()).toContain('19-04');
+        expect(feature.listEl.scrollTop).toBe(20);
+        feature.disable();
     });
 
     test('unchecking a category hides matching entries but leaves them in storage', async () => {
@@ -646,6 +777,26 @@ describe('NotificationLog - timestamp date and age-color ramp (#774)', () => {
         vi.advanceTimersByTime(60000);
 
         expect(timeSpan.style.color).toBe('rgb(255, 192, 138)'); // now "yesterday" relative to new now
+    });
+
+    test('age refresh skips same-day scans and catches up after a hidden midnight', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(2026, 9, 15, 14));
+        const { NotificationLog } = await import('./notification-log.js');
+        const feature = new NotificationLog();
+        buildChatDom();
+        await feature.initialize();
+        feature._onInfoMessage({ message: 'infoNotification.partyCreated' });
+        const scan = vi.spyOn(feature.listEl, 'querySelectorAll');
+        feature._activateTab();
+        vi.advanceTimersByTime(3600000);
+        expect(scan).not.toHaveBeenCalled();
+        feature._deactivateTab();
+        vi.advanceTimersByTime(36000000);
+        feature._activateTab();
+        expect(scan).toHaveBeenCalledOnce();
+        expect(feature.listEl.querySelector('.mwi-notiflog-time').style.color).toBe('rgb(255, 192, 138)');
+        feature.disable();
     });
 
     test('_deactivateTab stops the periodic refresh so it does not keep running while the tab is hidden', async () => {

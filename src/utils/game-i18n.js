@@ -8,6 +8,7 @@
  */
 
 let cachedI18n = null;
+let missingRoot = null;
 
 /**
  * Walk the React fiber tree from #root to find the i18next instance.
@@ -19,7 +20,7 @@ function getGameI18n() {
 
     const root = document.getElementById('root');
     const fiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-    if (!fiber) return null;
+    if (!fiber || fiber === missingRoot) return null;
 
     const stack = [fiber];
     while (stack.length > 0) {
@@ -41,6 +42,13 @@ function getGameI18n() {
         if (f.sibling) stack.push(f.sibling);
         if (f.child) stack.push(f.child);
     }
+
+    // A single render can ask for thousands of item names before the game provides
+    // its translator. Retry after this synchronous pass or as soon as the root changes.
+    missingRoot = fiber;
+    queueMicrotask(() => {
+        missingRoot = null;
+    });
     return null;
 }
 

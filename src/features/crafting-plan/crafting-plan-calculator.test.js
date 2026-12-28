@@ -162,6 +162,65 @@ describe('memo-hit reconstruction applies the same artisan mode as a fresh compu
     });
 });
 
+describe('recipe lookup and child plan reuse', () => {
+    test('indexes once, keeps the first secondary output, and visits each edge once including the upgrade', () => {
+        mockParseArtisanBonus.mockReturnValue(0);
+        const ownKeys = vi.fn(Reflect.ownKeys);
+        const actions = {
+            [BOOTS_ACTION]: {
+                outputItems: [{ itemHrid: BOOTS, count: 1 }],
+                inputItems: [{ itemHrid: STRAP, count: 3 }],
+                upgradeItemHrid: RAW_MATERIAL,
+            },
+            [STRAP_ACTION]: {
+                outputItems: [{ itemHrid: '/items/other' }, { itemHrid: STRAP, count: 2 }],
+                inputItems: [{ itemHrid: LEATHER, count: 4 }],
+            },
+            '/actions/duplicate': { outputItems: [{ itemHrid: STRAP, count: 10 }] },
+        };
+        setGameData(new Proxy(actions, { ownKeys }), {
+            [LEATHER]: { isTradable: true },
+            [RAW_MATERIAL]: { isTradable: true },
+        });
+        const plan = computeBestCraftingPlan(BOOTS, 3);
+        expect(ownKeys).toHaveBeenCalledTimes(1);
+        expect(mockGetItemDetails).toHaveBeenCalledTimes(4);
+        expect(mockGetItemPriceOutlierInfo).toHaveBeenCalledTimes(2);
+        expect(mockCalculateTotalRequired).toHaveBeenCalledTimes(2);
+        expect(plan.children).toMatchObject([
+            {
+                actionHrid: STRAP_ACTION,
+                actionsNeeded: 5,
+                children: [{ itemHrid: LEATHER, quantity: 20 }],
+            },
+            { itemHrid: RAW_MATERIAL, quantity: 3 },
+        ]);
+
+        // A new solve picks up even an in-place change to the game data.
+        actions[STRAP_ACTION].outputItems[1].count = 3;
+        expect(computeBestCraftingPlan(BOOTS, 3).children[0].actionsNeeded).toBe(3);
+    });
+
+    test('a shallower sibling can still fill a decision first encountered at the depth cutoff', () => {
+        mockParseArtisanBonus.mockReturnValue(0);
+        setGameData(
+            {
+                [BOOTS_ACTION]: {
+                    outputItems: [{ itemHrid: BOOTS }],
+                    inputItems: [{ itemHrid: STRAP }, { itemHrid: LEATHER }],
+                },
+                [STRAP_ACTION]: { outputItems: [{ itemHrid: STRAP }], inputItems: [{ itemHrid: LEATHER }] },
+                '/actions/leather': { outputItems: [{ itemHrid: LEATHER }], inputItems: [{ itemHrid: RAW_MATERIAL }] },
+            },
+            { [RAW_MATERIAL]: { isTradable: true } }
+        );
+        const plan = computeBestCraftingPlan(BOOTS, 1, 'ask', new Set(), new Map(), 0, 2);
+        expect(plan.children[0].children[0].strategy).toBe('craft');
+        expect(plan.children[0].children[0].children[0].itemHrid).toBe(RAW_MATERIAL);
+        expect(plan.children[1].strategy).toBe('craft');
+    });
+});
+
 describe('isOutlier propagation on buy nodes', () => {
     beforeEach(() => {
         setGameData({}, { [RAW_MATERIAL]: { name: 'Raw Material', isTradable: true } });

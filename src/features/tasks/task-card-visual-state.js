@@ -10,6 +10,24 @@
 
 import { t } from '../../core/i18n.js';
 
+// React can reuse a red card for a different quest before the deferred repaint.
+// At click time validate the active signal against the live quest or token reward.
+const autoRules = new WeakMap();
+const tokenRules = new WeakMap();
+
+export function setAutoRerollRule(card, feature) {
+    autoRules.set(card, feature);
+}
+
+export function setTokenRule(card, feature) {
+    tokenRules.set(card, feature);
+}
+
+export function isRerollRecommended(card, quest) {
+    if (card.dataset.mwiAutoReroll === '1' && (autoRules.get(card)?._isQuestFlagged(quest) ?? true)) return true;
+    return card.dataset.mwiTokenFlag === '1' && (tokenRules.get(card)?.qualifiesNow(card) ?? true);
+}
+
 const OUTLINE_RED = '2px solid rgba(239, 68, 68, 0.7)';
 const SHADOW_RED = '0 0 8px 2px rgba(239, 68, 68, 0.3)';
 const OUTLINE_GREEN = '2px solid rgba(76, 175, 80, 0.7)';
@@ -27,8 +45,8 @@ export function repaintTaskCard(taskCard) {
     const isProtected = taskCard.dataset.mwiProtected === '1';
     const isAtCap = taskCard.dataset.mwiAtCap === '1';
 
-    _clearBadge(taskCard, 'mwi-autoreroll-badge');
-    _clearBadge(taskCard, 'mwi-token-badge');
+    if (!isAutoReroll) _clearBadge(taskCard, 'mwi-autoreroll-badge');
+    if (isAutoReroll || !isTokenFlagged) _clearBadge(taskCard, 'mwi-token-badge');
 
     if (isAutoReroll || isTokenFlagged) {
         _setOutline(taskCard, OUTLINE_RED, SHADOW_RED);
@@ -91,7 +109,7 @@ function _showBadge(taskCard, className, text) {
 
         taskCard.appendChild(badge);
     }
-    badge.textContent = text;
+    if (badge.textContent !== text) badge.textContent = text;
 }
 
 function _clearBadge(taskCard, className) {

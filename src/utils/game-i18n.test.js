@@ -108,3 +108,20 @@ describe('game-i18n with only _internalRoot.current populated', () => {
         expect(mod.getItemName('/items/test_item', 'Test Item')).toBe('测试物品');
     });
 });
+
+it('shares a failed translator lookup within one pass and retries when the provider mounts', async () => {
+    vi.resetModules();
+    const { getItemName } = await import('./game-i18n.js');
+    const props = {};
+    const readProps = vi.fn(() => props);
+    const root = { _reactRootContainer: { current: Object.defineProperty({}, 'memoizedProps', { get: readProps }) } };
+    vi.stubGlobal('document', { getElementById: () => root });
+    for (let i = 0; i < 1500; i++) {
+        expect(getItemName('/items/test_item', 'Test')).toBe('Test');
+    }
+    expect(readProps).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    props.i18n = { t: mockT };
+    expect(getItemName('/items/test_item', 'Test')).toBe('测试物品');
+    expect(readProps).toHaveBeenCalledTimes(2);
+});

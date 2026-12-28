@@ -14,6 +14,7 @@ vi.mock('../../core/config.js', () => ({
     default: { isFeatureEnabled: vi.fn(() => true), getSetting: vi.fn(() => true) },
 }));
 
+const { default: domObserver } = await import('../../core/dom-observer.js');
 const { default: config } = await import('../../core/config.js');
 const { default: dungeonTrackerChatAnnotations } = await import('./dungeon-tracker-chat-annotations.js');
 
@@ -87,6 +88,59 @@ describe('DungeonTrackerChatAnnotations — tab click handler tracking (memory l
         expect(handler).not.toHaveBeenCalled();
         expect(dungeonTrackerChatAnnotations.tabClickHandlers.size).toBe(0);
     });
+});
+
+test('chat batches share the DOM observer and own only the latest debounce timer', async () => {
+    vi.useFakeTimers();
+    const annotations = dungeonTrackerChatAnnotations;
+    const annotate = vi.spyOn(annotations, 'annotateAllMessages').mockResolvedValue();
+    const register = vi.spyOn(annotations.timerRegistry, 'registerTimeout');
+    const schedule = vi.spyOn(globalThis, 'setTimeout');
+    domObserver.start();
+    try {
+        annotations.startMonitoring();
+        const batch = document.createElement('div');
+        batch.innerHTML = '<div class="ChatMessage_chatMessage__abc"></div>'.repeat(100);
+        document.body.append(batch);
+        await vi.advanceTimersByTimeAsync(50);
+        expect(schedule.mock.calls.filter(([, delay]) => delay === 100)).toHaveLength(1);
+
+        batch.append(batch.firstElementChild.cloneNode(true));
+        await vi.advanceTimersByTimeAsync(75);
+        expect(annotate).not.toHaveBeenCalled();
+        document.body.append(document.createElement('div'));
+        await vi.advanceTimersByTimeAsync(25);
+        expect(annotate).toHaveBeenCalledTimes(1);
+        expect(register).not.toHaveBeenCalled();
+
+        batch.append(batch.firstElementChild.cloneNode(true));
+        await vi.advanceTimersByTimeAsync(10);
+        annotations.cleanup();
+        batch.append(batch.firstElementChild.cloneNode(true));
+        await vi.advanceTimersByTimeAsync(200);
+        expect(annotate).toHaveBeenCalledTimes(1);
+    } finally {
+        annotations.cleanup();
+        domObserver.stop();
+        document.body.innerHTML = '';
+        schedule.mockRestore();
+        register.mockRestore();
+        annotate.mockRestore();
+        vi.useRealTimers();
+    }
+});
+
+test('dungeon lookup uses the closest earlier start and stops there', () => {
+    const events = [
+        { type: 'battle_start', dungeonName: 'First' },
+        { type: 'key' },
+        { type: 'battle_start', dungeonName: 'Second' },
+        { type: 'key' },
+        { type: 'key' },
+    ];
+    const annotations = dungeonTrackerChatAnnotations;
+    expect(annotations.getDungeonNameWithFallback(events, 1)).toBe('First');
+    expect(annotations.getDungeonNameWithFallback(events, 4)).toBe('Second');
 });
 
 function msgWithText(text) {

@@ -17,8 +17,8 @@ class Storage {
         const isStandaloneDevBuild = globalThis.__TOOLASHA_BUILD_CHANNEL__ === 'dev-standalone';
         this.dbName = isStandaloneDevBuild ? `ToolashaDB-dev-v${this.dbVersion}` : 'ToolashaDB';
         this.saveDebounceTimers = new Map(); // Per-key debounce timers
-        this.pendingWrites = new Map(); // Per-key pending write data: {value, storeName, resolvers, generation}
-        this._writeGeneration = new Map(); // Per-key monotonic generation counter
+        this.pendingWrites = new Map(); // Per-key latest value and shared completion promise
+        this._inFlightWrites = new Map(); // In-flight timer attempts that can still requeue on failure
         this.SAVE_DEBOUNCE_DELAY = 3000; // 3 seconds
         this._reconnecting = false; // Guard against concurrent reconnection attempts
         this._dbNulledReason = null; // Track why db was last set to null
@@ -248,10 +248,10 @@ class Storage {
      * @param {boolean} immediate - If true, save immediately without debouncing
      * @returns {Promise<boolean>} Success status
      */
-    async set(key, value, storeName = 'settings', immediate = false) {
+    set(key, value, storeName = 'settings', immediate = false) {
         if (!this.db) {
             console.warn(`[Storage] Database not available, cannot save key: ${key}`);
-            return false;
+            return Promise.resolve(false);
         }
 
         if (immediate) {
@@ -273,17 +273,14 @@ class Storage {
             clearTimeout(this.saveDebounceTimers.get(timerKey));
             this.saveDebounceTimers.delete(timerKey);
         }
-        // Claim the slot so a same-tick-scheduled old timer sees `!pending` and no-ops, and bump
-        // the generation as a second guard against any already-in-flight timer callback.
+        // Invalidate a timer already in flight so it cannot requeue an older failed write.
         const pending = this.pendingWrites.get(timerKey);
         this.pendingWrites.delete(timerKey);
-        this._writeGeneration.set(timerKey, (this._writeGeneration.get(timerKey) || 0) + 1);
+        this._inFlightWrites.delete(timerKey);
 
         const success = await this._saveToIndexedDB(key, value, storeName);
 
-        if (pending) {
-            for (const resolve of pending.resolvers) resolve(success);
-        }
+        pending?.completion?.resolve(success);
         return success;
     }
 
@@ -320,63 +317,43 @@ class Storage {
     _debouncedSave(key, value, storeName) {
         const timerKey = `${storeName}:${key}`;
 
-        const existing = this.pendingWrites.get(timerKey);
-        const resolvers = existing?.resolvers || [];
+        // An uninterrupted stream can keep resetting the timer for hours. Share one promise
+        // per batch and return it directly from set/setJSON, without async wrapper reactions.
+        let completion = this.pendingWrites.get(timerKey)?.completion;
+        if (!completion) {
+            let resolve;
+            const promise = new Promise((settle) => {
+                resolve = settle;
+            });
+            completion = { promise, resolve };
+        }
 
-        const generation = (this._writeGeneration.get(timerKey) || 0) + 1;
-        this._writeGeneration.set(timerKey, generation);
-        this.pendingWrites.set(timerKey, { value, storeName, resolvers, generation });
-
+        const pending = { key, value, storeName, completion };
+        this.pendingWrites.set(timerKey, pending);
+        this._inFlightWrites.delete(timerKey);
         if (this.saveDebounceTimers.has(timerKey)) {
             clearTimeout(this.saveDebounceTimers.get(timerKey));
         }
 
-        return new Promise((resolve) => {
-            resolvers.push(resolve);
+        const timer = setTimeout(async () => {
+            if (this.saveDebounceTimers.get(timerKey) !== timer) return;
+            this.saveDebounceTimers.delete(timerKey);
+            this.pendingWrites.delete(timerKey);
+            this._inFlightWrites.set(timerKey, pending);
 
-            const timer = setTimeout(async () => {
-                this.saveDebounceTimers.delete(timerKey);
-
-                const pending = this.pendingWrites.get(timerKey);
-                if (!pending || pending.generation !== generation) {
-                    // A newer write arrived and owns this slot — do nothing.
-                    // The newer timer will handle persistence and resolve all coalesced callers.
-                    return;
-                }
-
-                // Take ownership: remove from queue before attempting save
-                // so a concurrent newer write can claim the slot cleanly.
-                this.pendingWrites.delete(timerKey);
-
-                const success = await this._saveToIndexedDB(key, pending.value, pending.storeName);
-
+            const success = await this._saveToIndexedDB(key, value, storeName);
+            if (this._inFlightWrites.get(timerKey) === pending) {
+                this._inFlightWrites.delete(timerKey);
                 if (!success) {
-                    // Requeue without a timer so the value survives for the next
-                    // flushAll() or the next debounced write to this key.
-                    if (!this.pendingWrites.has(timerKey)) {
-                        this.pendingWrites.set(timerKey, {
-                            value: pending.value,
-                            storeName: pending.storeName,
-                            resolvers: pending.resolvers,
-                            generation: pending.generation,
-                        });
-                    }
-                    // A newer write already reclaimed the slot — resolve callers with false.
-                    else {
-                        for (const r of pending.resolvers) {
-                            r(false);
-                        }
-                    }
+                    // Preserve this batch for a later flush unless a newer write took ownership.
+                    this.pendingWrites.set(timerKey, pending);
                     return;
                 }
-
-                for (const r of pending.resolvers) {
-                    r(true);
-                }
-            }, this.SAVE_DEBOUNCE_DELAY);
-
-            this.saveDebounceTimers.set(timerKey, timer);
-        });
+            }
+            completion.resolve(success);
+        }, this.SAVE_DEBOUNCE_DELAY);
+        this.saveDebounceTimers.set(timerKey, timer);
+        return completion.promise;
     }
 
     /**
@@ -415,7 +392,7 @@ class Storage {
      * @param {boolean} immediate - If true, save immediately
      * @returns {Promise<boolean>} Success status
      */
-    async setJSON(key, value, storeName = 'settings', immediate = false) {
+    setJSON(key, value, storeName = 'settings', immediate = false) {
         // IndexedDB can store objects directly, no need to stringify
         return this.set(key, value, storeName, immediate);
     }
@@ -559,25 +536,15 @@ class Storage {
             // Skip if a newer write has already replaced this entry.
             if (this.pendingWrites.get(timerKey) !== pending) continue;
 
-            const colonIndex = timerKey.indexOf(':');
-            const key = timerKey.substring(colonIndex + 1);
-
-            const success = await this._saveToIndexedDB(key, pending.value, pending.storeName);
-
-            if (success) {
-                // Only remove if no newer write has claimed the slot since we started.
-                if (this.pendingWrites.get(timerKey) === pending) {
-                    this.pendingWrites.delete(timerKey);
-                }
-                for (const r of pending.resolvers || []) {
-                    r(true);
-                }
-            } else {
-                // Leave the entry in pendingWrites so reconnect / next flush can retry.
-                for (const r of pending.resolvers || []) {
-                    r(false);
-                }
+            // A write queued during this await starts a new batch with its own promise.
+            const completion = pending.completion;
+            pending.completion = null;
+            const success = await this._saveToIndexedDB(pending.key, pending.value, pending.storeName);
+            if (success && this.pendingWrites.get(timerKey) === pending) {
+                this.pendingWrites.delete(timerKey);
             }
+            // A failed flush leaves the value queued, but settles this attempt's callers.
+            completion?.resolve(success);
         }
     }
 
@@ -594,12 +561,10 @@ class Storage {
 
         // Resolve all pending Promises with false before clearing
         for (const pending of this.pendingWrites.values()) {
-            for (const r of pending.resolvers || []) {
-                r(false);
-            }
+            pending.completion?.resolve(false);
         }
         this.pendingWrites.clear();
-        this._writeGeneration.clear();
+        this._inFlightWrites.clear();
     }
 
     /**

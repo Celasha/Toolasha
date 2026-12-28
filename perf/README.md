@@ -1,5 +1,8 @@
 # Efficiency testing
 
+For the repository-only scan see the [performance report](performance-report.md), [source inventory](inventory.md)
+and [offline reproduction instructions](#4-run-the-generated-workloads-offline).
+
 Tools for answering two questions with numbers: where does Toolasha's script time go, and did a change make it
 better. There are three parts.
 
@@ -39,9 +42,9 @@ Row names:
 | `dom:<handler>`                                   | A DOM observer handler, only with `enable({ dom: true })`. Inside the `mo:` or `timer:` row that ran it      |
 | `init:<feature>`                                  | A feature's `initialize()`, start to finish. Elapsed time including waiting, so it is listed but never added |
 
-The shared DOM observer calls every handler for every node the game adds, which is tens of millions of calls in a
-combat session. Timing each one costs enough to show up in the `mo:` row, so the `dom:` rows are off by default. Take
-one capture without them for the honest total, and one with them to see which handler is responsible.
+The shared observer indexes descendant classes once per added node. In normal operation it can skip groups of
+class handlers when none match. Detailed DOM profiling keeps the individual dispatch calls for attribution and
+can materially change their cost. Take a capture without that option for the total, then enable it for attribution.
 
 `scriptMs` is the sum of the top-level rows only, so nothing is counted twice. The report also counts slow frames
 (over 50 ms) and long tasks for the whole page, which is what a player feels. Keep the tab visible while measuring:
@@ -92,3 +95,104 @@ over the same activity on each build.
 
 Time spent after an `await` is not attributed to the callback that started it, and neither are IndexedDB callbacks
 or the browser's own layout work.
+
+## 4. Run the generated workloads offline
+
+The comparison needs two local builds. The existing numeric and chart dependencies come from Toolasha's
+`node_modules`. Playwright is an optional test dependency kept under the ignored `.tmp` directory. No player needs
+the test runner. Install dependencies once if missing, then run from the Toolasha root in Bash.
+
+```bash
+npm ci
+npm install --prefix .tmp/runner --ignore-scripts --no-fund --no-audit playwright@1.59.1
+export NODE_PATH="$PWD/.tmp/runner/node_modules"
+export PLAYWRIGHT_BROWSERS_PATH="$PWD/.tmp/browsers"
+.tmp/runner/node_modules/.bin/playwright install chromium
+```
+
+Alternatively, set `CHROME` to an existing compatible Chromium executable and skip the browser download.
+The benchmark uses a fresh browser context per build and does not start a server, contact the game or read
+a player profile. Playwright fulfills the harness page locally and blocks external requests. Generated market
+data replaces the market fetch. The production loader can also be passed as a path. Its Toolasha dependencies
+will load from the adjacent `libraries` folder in header order.
+
+```bash
+base=$(mktemp -d "$PWD/.tmp/before-XXXXXXXX")
+git archive 50df3a62 | tar -x --exclude='*.test.js' -C "$base"
+ln -s "$PWD/node_modules" "$base/node_modules"
+(cd "$base" && npm run build:dev)
+npm run build:dev
+REPEATS=5 node perf/benchmark.cjs "$base/dist/Toolasha-dev.user.js" dist/Toolasha-dev.user.js > .tmp/measurements.jsonl
+node perf/summarize.cjs .tmp/measurements.jsonl
+```
+
+Each output line holds one JSON record. The two builds alternate order each round. `ThreadTime` is renderer
+main-thread CPU in milliseconds from Chromium thread ticks. It includes the synthetic DOM driver, timers,
+layout, paint preparation and garbage collection. `batch` is elapsed time through the scripted operations.
+`frame` is elapsed time to the second animation callback, a rendering opportunity that can precede delayed
+updates. The CPU window continues for another 650 ms to capture common deferred callbacks. The scroll case
+measures a direct jump and a traversal of the history separately from opening it. Idle and paced durations
+are controlled by the test. Their elapsed time is unsuitable for a speedup claim.
+
+Use `CASES=items,tasks` to select individual workloads. Keep `dungeon,waves,open` in that order for the full
+history sequence. Set `HISTORY=5003` for a large history or `FALLBACK=1` to omit the synthetic translator.
+Workloads check state such as the final inventory count, number of task cards, wave label and oldest record.
+After the timed scroll, the harness checks the order, timestamp, number, nonzero height, placement and delete
+control of every row. Generated cards exercise host lookup and discovery with minimal game data and no real sprites.
+
+### Replaying an open history
+
+Run this separate comparison after building both versions above. The saved report includes a seven-pair
+session and an additional fourteen-pair session. Both used the commands below with the corresponding
+`REPEATS` count. The second session's round numbers were offset by seven before combining the records.
+
+```bash
+CASES=dungeon,open,live,keys CONTROL=1 REPEATS=7 node perf/benchmark.cjs \
+    "$base/dist/Toolasha-dev.user.js" dist/Toolasha-dev.user.js > .tmp/active.jsonl
+node perf/summarize.cjs .tmp/active.jsonl
+```
+
+The tracker starts at wave 1 with 500 saved runs. The script opens the group and jumps to the oldest run.
+It waits two animation callbacks, verifies that the row is inside the viewport, then returns to the top in 20 steps.
+`jumpFrameMs` ends at the second callback. `jumpMs` includes the geometry check. The 20 jumps sample the
+scroll range and skip some intermediate viewports. Above 500 runs the test advances in steps of about 10 rows.
+
+With the list still open, `live` awaits each update from wave 2 through 50 and `keys` changes the party's
+key count ten times at wave 50. Each is an accelerated burst. The browser can combine paints between updates.
+Neither measures 49 separately painted frames or typical wall time between waves. `CONTROL=1` appends a
+separate native scroll test on a blank page with the same 200 px viewport height, approximate 500-row scroll
+distance and frame count. It has no Toolasha code or row validation. This reference is outside the workload
+totals and is never subtracted from them.
+
+### Comparing the history fix to the previous PR build
+
+To isolate this revision, build the previous commit of the PR in a temporary directory under Toolasha.
+The [saved results](history-revision.jsonl) cover showing the tracker, advancing ten waves, opening the group
+and scrolling it. A [second run](closed-waves.jsonl) isolates the tracker and wave updates with history
+closed. The initial build is available from this PR's Git history.
+
+```bash
+previous=$(mktemp -d "$PWD/.tmp/prior-XXXXXXXX")
+git archive 7b0ab82c | tar -x --exclude='*.test.js' -C "$previous"
+ln -s "$PWD/node_modules" "$previous/node_modules"
+(cd "$previous" && npm run build:dev)
+CASES=dungeon,waves,open REPEATS=7 node perf/benchmark.cjs \
+    "$previous/dist/Toolasha-dev.user.js" dist/Toolasha-dev.user.js > .tmp/history-revision.jsonl
+node perf/summarize.cjs .tmp/history-revision.jsonl
+CASES=dungeon,waves REPEATS=21 node perf/benchmark.cjs \
+    "$previous/dist/Toolasha-dev.user.js" dist/Toolasha-dev.user.js > .tmp/closed-waves.jsonl
+node perf/summarize.cjs .tmp/closed-waves.jsonl
+```
+
+### Inventory and separate coverage pass
+
+```bash
+node perf/scan.mjs
+SITES=1 node perf/scan.mjs > .tmp/sites.json
+BUILD_TARGET=dev-standalone node_modules/.bin/rollup -c --sourcemap --file .tmp/trace.user.js
+TRACE=.tmp/observed.json node perf/benchmark.cjs .tmp/trace.user.js > .tmp/covered.jsonl
+node perf/scan.mjs .tmp/observed.json > perf/inventory.md
+```
+
+The scan uses the repository's Espree parser. The optional trace maps V8 function entries to their source files
+using a separate Rollup build. Coverage instrumentation changes timings. Keep the trace separate from the comparison.

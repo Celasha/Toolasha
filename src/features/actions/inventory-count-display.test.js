@@ -56,3 +56,27 @@ describe('InventoryCountDisplay level 100 gathering tiles', () => {
         expect(panel.querySelector('.mwi-inv-count-tile').textContent).toBe('42');
     });
 });
+
+test('a batch of tiles shares one inventory scan and picks up later changes', async () => {
+    const feature = new InventoryCountDisplay();
+    vi.spyOn(feature, '_getActionHridFromTile').mockReturnValue('/actions/test_action');
+    vi.spyOn(dataManager, 'getActionDetails').mockReturnValue({
+        type: '/action_types/crafting',
+        outputItems: [{ itemHrid: '/items/test_item' }],
+    });
+    const item = { itemHrid: '/items/test_item', itemLocationHrid: '/item_locations/inventory', count: 42 };
+    const inventory = vi.spyOn(dataManager, 'getInventory').mockReturnValue([item]);
+    const addTile = () => {
+        const panel = document.createElement('div');
+        panel.innerHTML = '<div class="SkillAction_name">Test</div>';
+        document.body.appendChild(panel);
+        feature._injectTile(panel);
+        return panel.querySelector('.mwi-inv-count-tile');
+    };
+    for (let i = 0; i < 50; i++) expect(addTile().textContent).toBe('42');
+    expect(inventory).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    item.count = 43;
+    expect(addTile().textContent).toBe('43');
+    expect(inventory).toHaveBeenCalledTimes(2);
+});

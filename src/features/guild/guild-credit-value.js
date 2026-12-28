@@ -12,6 +12,7 @@ import { t } from '../../core/i18n.js';
 import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { marketplaceSession, MARKETPLACE_OWNER } from '../../core/marketplace-session.js';
+import { createCleanupRegistry } from '../../utils/cleanup-registry.js';
 import { formatKMB } from '../../utils/formatters.js';
 import { getItemPriceOutlierInfo } from '../../utils/market-data.js';
 import {
@@ -93,18 +94,18 @@ export { MAX_GUILD_CREDIT_EXCHANGE_BATCH_COUNT };
  * @returns {Array} rows in itemDetailMap iteration order (buildTbody sorts on demand)
  */
 function buildCreditRows(itemDetailMap, creditHrid, { includeToken = true } = {}) {
-    const {
-        sell: cheapestSellAll,
-        buy: cheapestBuyAll,
-        sellOutlier,
-        buyOutlier,
-    } = buildCheapestPerCredit(itemDetailMap);
-    const tokenSellRow = buildGuildTokenValueByCredit(itemDetailMap, cheapestSellAll, sellOutlier).find(
-        (r) => r.creditItemHrid === creditHrid
-    );
-    const tokenBuyRow = buildGuildTokenValueByCredit(itemDetailMap, cheapestBuyAll, buyOutlier).find(
-        (r) => r.creditItemHrid === creditHrid
-    );
+    let tokenSellRow;
+    let tokenBuyRow;
+    const tokenConversions = itemDetailMap[GUILD_TOKEN_HRID]?.guildCreditConversions;
+    if (includeToken && tokenConversions?.some((conv) => conv.creditItemHrid === creditHrid)) {
+        const { sell, buy, sellOutlier, buyOutlier } = buildCheapestPerCredit(itemDetailMap);
+        tokenSellRow = buildGuildTokenValueByCredit(itemDetailMap, sell, sellOutlier).find(
+            (r) => r.creditItemHrid === creditHrid
+        );
+        tokenBuyRow = buildGuildTokenValueByCredit(itemDetailMap, buy, buyOutlier).find(
+            (r) => r.creditItemHrid === creditHrid
+        );
+    }
     const tokenAskGPC = tokenSellRow?.goldPerToken ?? null;
     const tokenBidGPC = tokenBuyRow?.goldPerToken ?? null;
 
@@ -242,13 +243,14 @@ function createGuildReturnTab(referenceTab, returnLabel, sessionId) {
 function buildTopConversions(itemDetailMap, n) {
     const byCredit = {};
     for (const [hrid, item] of Object.entries(itemDetailMap)) {
-        for (const conv of item.guildCreditConversions || []) {
+        if (!item.guildCreditConversions?.length) continue;
+        const askInfo = getItemPriceOutlierInfo(hrid, { mode: 'ask' });
+        const bidInfo = getItemPriceOutlierInfo(hrid, { mode: 'bid' });
+        const askPrice = askInfo.value;
+        const bidPrice = bidInfo.value;
+        if (!askPrice && !bidPrice) continue;
+        for (const conv of item.guildCreditConversions) {
             const creditHrid = conv.creditItemHrid;
-            const askInfo = getItemPriceOutlierInfo(hrid, { mode: 'ask' });
-            const bidInfo = getItemPriceOutlierInfo(hrid, { mode: 'bid' });
-            const askPrice = askInfo.value;
-            const bidPrice = bidInfo.value;
-            if (!askPrice && !bidPrice) continue;
             const askGPC = askPrice > 0 ? (askPrice * conv.itemCount) / conv.creditCount : null;
             const bidGPC = bidPrice > 0 ? (bidPrice * conv.itemCount) / conv.creditCount : null;
             if (!byCredit[creditHrid]) byCredit[creditHrid] = [];
@@ -278,10 +280,22 @@ function buildTopConversions(itemDetailMap, n) {
     return byCredit;
 }
 
+// Guild exchanges count every stack in inventory, including enhanced items.
+function getGuildInventoryCounts(materials) {
+    const counts = new Map(materials?.map(({ itemHrid }) => [itemHrid, 0]));
+    for (const item of dataManager.getInventory() || []) {
+        if (item.itemLocationHrid !== '/item_locations/inventory' || (materials && !counts.has(item.itemHrid)))
+            continue;
+        counts.set(item.itemHrid, (counts.get(item.itemHrid) || 0) + (item.count || 0));
+    }
+    return counts;
+}
+
 class GuildCreditValue {
     constructor() {
         this.initialized = false;
         this.unregisterObservers = [];
+        this._modalBindings = new Map();
         this.autofillManager = createAutofillManager('GuildCreditValue-MissingMats');
         this._shrineTabCleanup = null;
         this._guildSessionId = null;
@@ -397,7 +411,20 @@ class GuildCreditValue {
         this.initialized = true;
     }
 
+    _resetModalBindings(modalEl) {
+        for (const [modal, bindings] of this._modalBindings) {
+            if (modal === modalEl || !modal.isConnected) {
+                bindings.cleanupAll();
+                this._modalBindings.delete(modal);
+            }
+        }
+        const bindings = createCleanupRegistry();
+        this._modalBindings.set(modalEl, bindings);
+        return bindings;
+    }
+
     _render(modalEl) {
+        const bindings = this._resetModalBindings(modalEl);
         if (!config.getSetting('guildCreditValue', true)) return;
 
         modalEl.querySelectorAll(`.${CSS_CLASS}`).forEach((el) => el.remove());
@@ -534,22 +561,35 @@ class GuildCreditValue {
 
         exchangeBtn.insertAdjacentElement('afterend', wrapper);
 
+        // React can replace the quantity input while keeping the same modal.
+        const refreshAdvisor = () => this._renderExchangeAdvisor(modalEl, creditHrid, rows);
+        let input;
+        let unbind;
+        const bindQuantity = () => {
+            const nextInput = modalEl.querySelector('input[class*="Input_input"]');
+            if (input === nextInput) return;
+            unbind?.();
+            input = nextInput;
+            unbind = input ? bindings.registerListener(input, 'input', refreshAdvisor) : null;
+        };
+
         // Exchange advisor — initial render + re-render on item selection change
         if (config.getSetting('guildCreditExchangeAdvisor', true)) {
-            this._renderExchangeAdvisor(modalEl, creditHrid, rows);
+            refreshAdvisor();
 
             const itemSelector = modalEl.querySelector('[class*="ItemSelector_itemContainer"]');
             if (itemSelector) {
                 const observer = new MutationObserver(() => {
-                    this._renderExchangeAdvisor(modalEl, creditHrid, rows);
+                    refreshAdvisor();
                     this._renderExchangeAllButton(modalEl, creditHrid);
-                    this._bindAdvisorToQuantity(modalEl, creditHrid, rows);
+                    bindQuantity();
                 });
                 observer.observe(itemSelector, { subtree: true, childList: true, attributes: true });
+                bindings.registerObserver(observer);
             }
         }
 
-        this._bindAdvisorToQuantity(modalEl, creditHrid, rows);
+        bindQuantity();
 
         // "ALL" quick-fill button — the two quantity inputs only exist once an item is
         // selected, so this also needs the initial call here (covers a pre-selected item).
@@ -559,18 +599,6 @@ class GuildCreditValue {
         if (config.getSetting('guildShrineUpgradePlanner', true)) {
             this._renderShrinePlanner(modalEl);
         }
-    }
-
-    /**
-     * The advisor's result depends on the "You give" quantity, so re-render when it changes.
-     * The input only exists once an item is selected and can be replaced by the game, so this
-     * runs from the selection observer and binds each input element once.
-     */
-    _bindAdvisorToQuantity(modalEl, creditHrid, rows) {
-        const giveInput = modalEl.querySelectorAll('input[class*="Input_input"]')[0];
-        if (!giveInput || giveInput.dataset.mwiAdvisorBound) return;
-        giveInput.dataset.mwiAdvisorBound = '1';
-        giveInput.addEventListener('input', () => this._renderExchangeAdvisor(modalEl, creditHrid, rows));
     }
 
     _renderShrinePlanner(modalEl) {
@@ -1014,6 +1042,7 @@ class GuildCreditValue {
 
         const requirements = modalEl.querySelector('[class*="GuildPanel_itemRequirements"]');
         if (!requirements) return;
+        const bindings = this._resetModalBindings(modalEl);
 
         const upgradeBtn = modalEl.querySelector('button');
         if (!upgradeBtn) return;
@@ -1039,7 +1068,7 @@ class GuildCreditValue {
         const inputCounts = Array.from(requirements.querySelectorAll('[class*="GuildPanel_inputCount"]'));
         if (itemContainers.length === 0) return;
 
-        const inventory = dataManager.getInventory();
+        const counts = getGuildInventoryCounts();
         const rows = [];
         let totalSell = 0;
         let totalBuy = 0;
@@ -1053,9 +1082,7 @@ class GuildCreditValue {
 
             const itemHrid = `/items/${spriteId}`;
             const required = parseInt(inputCounts[i]?.textContent?.replace(/[^0-9]/g, '') || '', 10) || 0;
-            const owned = inventory
-                .filter((inv) => inv.itemHrid === itemHrid && inv.itemLocationHrid === '/item_locations/inventory')
-                .reduce((sum, inv) => sum + (inv.count || 0), 0);
+            const owned = counts.get(itemHrid) || 0;
             const effectiveRequired = Math.max(0, required - owned);
             const itemName = gameData.itemDetailMap?.[itemHrid]?.name || spriteId.replace(/_/g, ' ');
             const isToken = itemHrid.includes('guild_token');
@@ -1267,9 +1294,7 @@ class GuildCreditValue {
             const top = (topConversions[row.creditHrid] || [])[0];
             if (!top?.hrid) continue;
             const qtyNeeded = Math.ceil(row.effectiveRequired / top.creditCount) * top.itemCount;
-            const have = inventory
-                .filter((i) => i.itemHrid === top.hrid && i.itemLocationHrid === '/item_locations/inventory')
-                .reduce((sum, i) => sum + (i.count || 0), 0);
+            const have = counts.get(top.hrid) || 0;
             const missing = Math.max(0, qtyNeeded - have);
             if (missing > 0) {
                 missingMats.push({
@@ -1422,19 +1447,13 @@ class GuildCreditValue {
                             return;
                         }
 
-                        const inventory = dataManager.getInventory() || [];
                         const model = this._guildActiveWorkflowModel;
                         if (!model || model.sessionId !== sessionId) return;
 
+                        const counts = getGuildInventoryCounts(model.materials);
                         let anyRemaining = false;
                         for (const material of model.materials) {
-                            const have = inventory
-                                .filter(
-                                    (item) =>
-                                        item.itemHrid === material.itemHrid &&
-                                        item.itemLocationHrid === '/item_locations/inventory'
-                                )
-                                .reduce((sum, item) => sum + (item.count || 0), 0);
+                            const have = counts.get(material.itemHrid) || 0;
                             material.missing = Math.max(0, material.required - have);
                             if (material.missing > 0) anyRemaining = true;
                         }
@@ -1490,7 +1509,9 @@ class GuildCreditValue {
 
         const levelEl = modalEl.querySelector('[class*="GuildPanel_level"]');
 
-        upgradeBtn.addEventListener(
+        if (!levelEl) return;
+        bindings.registerListener(
+            upgradeBtn,
             'click',
             () => {
                 const observer = new MutationObserver(() => {
@@ -1498,6 +1519,7 @@ class GuildCreditValue {
                     this._renderShrine(modalEl);
                 });
                 observer.observe(levelEl, { subtree: true, childList: true, characterData: true });
+                bindings.registerObserver(observer);
             },
             { once: true }
         );
@@ -1526,6 +1548,9 @@ class GuildCreditValue {
         const sessionId = this._guildSessionId ?? this._guildActiveWorkflowModel?.sessionId ?? null;
         if (sessionId !== null && marketplaceSession.isActive(sessionId)) marketplaceSession.end(sessionId);
         else this.teardownGuildMarketplaceSession();
+        for (const bindings of this._modalBindings.values()) bindings.cleanupAll();
+        this._modalBindings.clear();
+        this.autofillManager.cleanup();
         this.unregisterObservers.forEach((fn) => fn());
         this.unregisterObservers = [];
         if (this._shrineTabCleanup) {

@@ -34,15 +34,6 @@ vi.mock('../../core/config.js', () => ({
 
 vi.mock('../../core/data-manager.js', () => ({ default: { getInitClientData: mockGetInitClientData } }));
 
-let capturedMutationCallback = null;
-vi.mock('../../utils/dom-observer-helpers.js', () => ({
-    createMutationWatcher: vi.fn((_element, callback) => {
-        capturedMutationCallback = callback;
-        return vi.fn();
-    }),
-}));
-
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import eliteAchievementReminder, { isEliteTierIncomplete } from './elite-achievement-reminder.js';
 
 const achievementDetailMap = {
@@ -114,7 +105,6 @@ describe('elite-achievement-reminder — icon injection', () => {
     afterEach(() => {
         eliteAchievementReminder.disable();
         document.body.innerHTML = '';
-        capturedMutationCallback = null;
     });
 
     test('injects the icon next to the name when Elite achievements are incomplete', async () => {
@@ -172,13 +162,27 @@ describe('elite-achievement-reminder — icon injection', () => {
         await eliteAchievementReminder.handleProfileShared(profileData);
 
         expect(eliteAchievementReminder.currentIcon).not.toBeNull();
-        const unregister = createMutationWatcher.mock.results.at(-1).value;
+        const unregister = vi.spyOn(eliteAchievementReminder, 'stopIconWatch');
 
         document.querySelector('.SharableProfile_modal__2OmCQ').remove();
-        capturedMutationCallback();
+        await Promise.resolve();
 
         expect(eliteAchievementReminder.currentIcon).toBeNull();
         expect(unregister).toHaveBeenCalledTimes(1);
+    });
+
+    test('disable stops both active and pending profile watches', async () => {
+        buildProfileModal();
+        const data = buildProfileData([]);
+        await eliteAchievementReminder.handleProfileShared(data);
+        const unregister = vi.spyOn(eliteAchievementReminder, 'stopIconWatch');
+        eliteAchievementReminder.disable();
+        expect(unregister).toHaveBeenCalledTimes(1);
+        const pending = eliteAchievementReminder.handleProfileShared(data);
+        eliteAchievementReminder.disable();
+        await pending;
+        expect(eliteAchievementReminder.currentIcon).toBeNull();
+        expect(eliteAchievementReminder.stopIconWatch).toBeNull();
     });
 
     test('initialize -> disable -> initialize registers exactly one profile_shared listener', () => {

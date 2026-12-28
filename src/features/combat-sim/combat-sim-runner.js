@@ -165,6 +165,7 @@ export function runWorkerChunk(message, onProgress, channel = CHANNEL_DEFAULT) {
         slot.rejects.push(reject);
 
         const cleanup = () => {
+            worker.terminate();
             slot.workers = slot.workers.filter((w) => w !== worker);
             slot.rejects = slot.rejects.filter((r) => r !== reject);
         };
@@ -176,23 +177,25 @@ export function runWorkerChunk(message, onProgress, channel = CHANNEL_DEFAULT) {
             if (msg.type === 'progress') {
                 if (onProgress) onProgress(msg.progress);
             } else if (msg.type === 'result') {
-                worker.terminate();
                 cleanup();
                 resolve(msg.simResult);
             } else if (msg.type === 'error') {
-                worker.terminate();
                 cleanup();
                 reject(new Error(msg.error));
             }
         };
 
         worker.onerror = (error) => {
-            worker.terminate();
             cleanup();
             reject(new Error(error.message || 'Worker error'));
         };
 
-        postStartMessage(worker, message);
+        try {
+            postStartMessage(worker, message);
+        } catch (error) {
+            cleanup();
+            reject(error);
+        }
     });
 }
 

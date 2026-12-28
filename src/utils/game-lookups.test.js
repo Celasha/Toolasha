@@ -158,6 +158,38 @@ describe('getQuestFromTaskCard', () => {
         return { card, claimBtn };
     }
 
+    test('shares one scan for a board, rejects duplicate owners and re-reads on the next pass', () => {
+        const first = buildTaskCard();
+        const second = buildCompletedTaskCard();
+        const duplicate = buildTaskCard();
+        const host = (button, id) => ({
+            stateNode: button,
+            return: { memoizedProps: { characterQuest: { id }, rerollRandomTaskHandler: () => {} } },
+        });
+        const a = host(first.goBtn, 1);
+        const b = host(second.claimBtn, 2);
+        const ambiguous = host(duplicate.goBtn, 3);
+        a.sibling = b;
+        b.sibling = ambiguous;
+        ambiguous.sibling = host(duplicate.goBtn, 4);
+        const scan = vi.fn(() => null);
+        const root = document.body.appendChild(document.createElement('div'));
+        root.id = 'root';
+        root._reactRootContainer = { current: Object.defineProperty({}, 'stateNode', { get: scan }) };
+        // Count visits to the root while its child provides the actual button hosts.
+        root._reactRootContainer.current.child = a;
+        const pass = new Map();
+        expect(getQuestFromTaskCard(first.card, pass)).toEqual({ id: 1 });
+        expect(getQuestFromTaskCard(second.card, pass)).toEqual({ id: 2 });
+        expect(getQuestFromTaskCard(duplicate.card, pass)).toBeNull();
+        expect(scan).toHaveBeenCalledTimes(1);
+        root._reactRootContainer.current.child = host(first.goBtn, 5);
+        expect(getQuestFromTaskCard(first.card, new Map())).toEqual({ id: 5 });
+        expect(scan).toHaveBeenCalledTimes(2);
+        root._reactRootContainer.current = host(first.goBtn, 6);
+        expect(getQuestFromTaskCard(first.card, pass)).toEqual({ id: 6 });
+    });
+
     test('finds characterQuest on an ancestor fiber of the Go button', () => {
         const { card, goBtn } = buildTaskCard();
         const ownerFiber = { stateNode: null, child: null, sibling: null, return: null };

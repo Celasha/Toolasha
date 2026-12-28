@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     entries: [],
     prices: {},
+    priceLookup: vi.fn(),
     capeBase: 0,
     containers: {},
     getSetting: vi.fn(() => true),
@@ -21,7 +22,10 @@ vi.mock('../../utils/special-currency-shop.js', () => ({
     getAllSpecialCurrencyShopEntries: () => mocks.entries,
 }));
 vi.mock('../../utils/market-data.js', () => ({
-    getItemPriceOutlierInfo: (hrid) => mocks.prices[hrid] || { value: 0, isOutlier: false },
+    getItemPriceOutlierInfo: (hrid) => {
+        mocks.priceLookup(hrid);
+        return mocks.prices[hrid] || { value: 0, isOutlier: false };
+    },
 }));
 vi.mock('../../utils/token-valuation.js', () => ({
     DUNGEON_TOKEN_HRIDS: new Set(['/items/chimerical_token']),
@@ -152,6 +156,21 @@ describe('ShopTokenValues rendering', () => {
     });
 
     afterEach(() => feature.disable());
+
+    test('skips pricing when no shop is mounted and ranks only currencies in mounted shops', () => {
+        mocks.entries.push(entry('/items/task_crystal', '/items/task_token', 10));
+        mocks.entries.push(entry('/items/other', '/items/chimerical_token', 1));
+        mocks.prices['/items/other'] = { value: 1000 };
+        mocks.priceLookup.mockClear();
+        feature.refreshAll();
+        expect(mocks.priceLookup).not.toHaveBeenCalled();
+
+        document.body.innerHTML = `<div class="ShopPanel_shopItems__x">${dungeonTile('chimerical_essence', '1 Chimerical Token')}</div>`;
+        feature.refreshAll();
+        expect(mocks.priceLookup).not.toHaveBeenCalledWith('/items/task_crystal');
+        expect(mocks.priceLookup).toHaveBeenCalledWith('/items/other');
+        expect(document.querySelector('.mwi-shop-token-value').textContent).not.toContain('★');
+    });
 
     test('renders value, best marker and assumed marker on Dungeon shop tiles; skips coin tiles', () => {
         document.body.innerHTML = `<div class="ShopPanel_shopItems__x">

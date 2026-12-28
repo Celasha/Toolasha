@@ -15,7 +15,7 @@ class HousePanelObserver {
     constructor() {
         this.isActive = false;
         this.cleanupRegistry = createCleanupRegistry();
-        this.processedCards = new WeakSet();
+        this.modalCleanups = new Map();
     }
 
     /**
@@ -24,10 +24,12 @@ class HousePanelObserver {
     async initialize() {
         if (this.isActive) return;
 
-        // Initialize calculator
+        const registry = this.cleanupRegistry;
         await houseCostCalculator.initialize();
+        if (this.isActive || registry !== this.cleanupRegistry) return;
 
-        // Initialize display
+        // Settings remain active while costs are toggled off, until the panel owner stops.
+        registry.registerCleanup(houseCostDisplay.setupSettingListener());
         houseCostDisplay.initialize();
 
         // Register modal observer
@@ -55,19 +57,25 @@ class HousePanelObserver {
      * Handle house modal appearing
      * @param {Element} modalContent - The house panel modal content element
      */
-    async handleHouseModal(modalContent) {
-        // Wait a moment for content to fully load
-        await new Promise((resolve) => {
-            const loadTimeout = setTimeout(resolve, 100);
-            this.cleanupRegistry.registerTimeout(loadTimeout);
-        });
+    handleHouseModal(modalContent) {
+        // Several added ancestors can report the same modal in one observer delivery.
+        for (const [modal, stop] of this.modalCleanups) {
+            if (!modal.isConnected) {
+                stop();
+                this.modalCleanups.delete(modal);
+            }
+        }
+        if (!modalContent.isConnected || this.modalCleanups.has(modalContent)) return;
 
-        // Modal shows one room at a time, not a grid
-        // Process the currently displayed room
-        await this.processModalContent(modalContent);
-
-        // Set up observer for room switching
-        this.observeModalChanges(modalContent);
+        const loadTimeout = setTimeout(() => {
+            if (!modalContent.isConnected) {
+                this.modalCleanups.delete(modalContent);
+                return;
+            }
+            this.modalCleanups.set(modalContent, this.observeModalChanges(modalContent));
+            this.processModalContent(modalContent);
+        }, 100);
+        this.modalCleanups.set(modalContent, () => clearTimeout(loadTimeout));
     }
 
     /**
@@ -130,28 +138,23 @@ class HousePanelObserver {
      * @param {Element} modalContent - The house panel modal content
      */
     observeModalChanges(modalContent) {
-        const observer = createMutationWatcher(
+        let header = modalContent.querySelector('[class*="HousePanel_header"]');
+        let costs = modalContent.querySelector('[class*="HousePanel_costs"]');
+        let roomName = header?.textContent;
+        return createMutationWatcher(
             modalContent,
-            (mutations) => {
-                // Check if header changed (indicates room switch)
-                for (const mutation of mutations) {
-                    if (mutation.type === 'childList' || mutation.type === 'characterData') {
-                        const header = modalContent.querySelector('[class*="HousePanel_header"]');
-                        if (header && mutation.target.contains(header)) {
-                            // Room switched, reprocess
-                            this.processModalContent(modalContent);
-                            break;
-                        }
-                    }
-                }
+            () => {
+                if (!modalContent.isConnected) return;
+                // Our cost rows can be siblings of the header. Appending them mutates
+                // its ancestor too, but does not change the room or native cost section.
+                if (header?.isConnected && costs?.isConnected && header.textContent === roomName) return;
+                header = modalContent.querySelector('[class*="HousePanel_header"]');
+                costs = modalContent.querySelector('[class*="HousePanel_costs"]');
+                roomName = header?.textContent;
+                if (header && costs) this.processModalContent(modalContent);
             },
-            {
-                childList: true,
-                subtree: true,
-                characterData: true,
-            }
+            { childList: true, subtree: true, characterData: true }
         );
-        this.cleanupRegistry.registerCleanup(observer);
     }
 
     /**
@@ -167,7 +170,9 @@ class HousePanelObserver {
     cleanup() {
         this.cleanupRegistry.cleanupAll();
         this.cleanupRegistry = createCleanupRegistry();
-        this.processedCards = new WeakSet();
+        for (const stop of this.modalCleanups.values()) stop();
+        this.modalCleanups.clear();
+        houseCostDisplay.disable();
         this.isActive = false;
     }
 }

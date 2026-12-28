@@ -376,6 +376,57 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
         });
     });
 
+    it('subscribes once on repeated initialize and stops both data callbacks on disable', () => {
+        houseCostDisplay.initialize();
+        houseCostDisplay.initialize();
+        expect(dataManager.on).toHaveBeenCalledTimes(2);
+        expect(mockAutofillManager.initialize).toHaveBeenCalledOnce();
+        houseCostDisplay.disable();
+        expect(dataManager.off.mock.calls).toEqual(dataManager.on.mock.calls);
+    });
+
+    it('shares one inventory snapshot while retaining first-stack display and summed missing quantities', async () => {
+        const container = makeConnectedCostContainer();
+        const wood = { itemHrid: '/items/wood', itemLocationHrid: '/item_locations/inventory' };
+        dataManager.getInventory.mockReturnValueOnce([
+            { ...wood, count: 40, enhancementLevel: 1 },
+            { ...wood, count: 50, itemLocationHrid: '/item_locations/head' },
+            { ...wood, count: 3 },
+            { ...wood, count: 4 },
+            { ...wood, itemHrid: '/items/coin', count: 25 },
+        ]);
+        dataManager.getInitClientData.mockReturnValueOnce({
+            itemDetailMap: { '/items/wood': { name: 'Wood', isTradable: true } },
+        });
+        houseCostCalculator.calculateCumulativeCost.mockResolvedValueOnce({
+            coins: 100,
+            materials: [{ itemHrid: '/items/wood', count: 10, marketPrice: 10, totalValue: 100 }],
+            totalValue: 200,
+        });
+        const button = vi.spyOn(houseCostDisplay, 'createMissingMaterialsButton');
+        try {
+            await houseCostDisplay.updateCompactCumulativeDisplay(container, '/house_rooms/garden', 0, 1);
+            expect(dataManager.getInventory).toHaveBeenCalledOnce();
+            expect(houseCostCalculator.getInventoryCount).not.toHaveBeenCalled();
+            expect(container.textContent).toContain('3 / 10');
+            expect(container.textContent).toContain('25 / 100');
+            expect(button).toHaveBeenCalledExactlyOnceWith([
+                makeMaterial({ itemName: 'Wood', required: 10, missing: 3 }),
+            ]);
+        } finally {
+            button.mockRestore();
+        }
+    });
+
+    it('does not attach a pending column after disable', async () => {
+        const costs = makeConnectedCostContainer();
+        const pending = houseCostDisplay.addCompactToLevel(costs, '/house_rooms/garden', 0);
+        houseCostDisplay.disable();
+        await pending;
+        expect(document.querySelector('.mwi-house-to-level')).toBeNull();
+        expect(houseCostDisplay._cumulativeState).toBeNull();
+    });
+
     describe('getMissingMaterials', () => {
         it('sums inventory stacks and retains required quantity for the completed badge', () => {
             dataManager.getInitClientData.mockReturnValue({

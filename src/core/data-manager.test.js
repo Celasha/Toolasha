@@ -363,6 +363,67 @@ describe('DataManager', () => {
         expect(Object.prototype.hasOwnProperty.call(dataManager.getInventory()[0], 'count')).toBe(false);
     });
 
+    test('repeated stack changes skip unrelated stacks and revalidate positions after removals', async () => {
+        const { default: dataManager } = await import('./data-manager.js');
+        const readFirstHash = vi.fn(() => 'first-stack');
+        const first = {
+            get hash() {
+                return readFirstHash();
+            },
+        };
+        const second = { hash: 'second-stack', count: 2 };
+        const third = { hash: 'third-stack', count: 3 };
+        dataManager.characterItems = [first, second, third];
+
+        dataManager.applyCharacterItemUpdates([second]);
+        readFirstHash.mockClear();
+        dataManager.applyCharacterItemUpdates([{ ...second, count: 4 }]);
+        expect(readFirstHash).not.toHaveBeenCalled();
+
+        dataManager.applyCharacterItemUpdates([
+            { hash: 'first-stack', count: 0 },
+            { ...second, count: 5 },
+            { ...third, count: 6 },
+        ]);
+        expect(dataManager.getInventory()).toEqual([
+            { ...second, count: 5 },
+            { ...third, count: 6 },
+        ]);
+    });
+
+    test('hash indexing handles appended stacks, legacy ID deletion and legacy to hash conversion', async () => {
+        const { default: dataManager } = await import('./data-manager.js');
+        const legacy = { id: 'a', count: 1 };
+        const current = { id: 'a', hash: 'current', count: 2 };
+        const another = { id: 'b', hash: 'another', count: 1 };
+        dataManager.characterItems = [legacy];
+        dataManager.applyCharacterItemUpdates([
+            current,
+            another,
+            { ...current, count: 3 },
+            { ...another, count: 2 },
+            { id: 'a', count: 0 },
+            { ...another, count: 4 },
+            current,
+        ]);
+        expect(dataManager.getInventory()).toEqual([{ ...another, count: 4 }, current]);
+    });
+
+    test('legacy duplicate hashes still update and remove the first matching record', async () => {
+        const { default: dataManager } = await import('./data-manager.js');
+        dataManager.characterItems = [
+            { hash: 'duplicate', count: 1 },
+            { hash: 'duplicate', count: 2 },
+        ];
+        dataManager.applyCharacterItemUpdates([{ hash: 'duplicate', count: 3 }]);
+        expect(dataManager.getInventory().map((item) => item.count)).toEqual([3, 2]);
+        dataManager.applyCharacterItemUpdates([
+            { hash: 'duplicate', count: 0 },
+            { hash: 'duplicate', count: 4 },
+        ]);
+        expect(dataManager.getInventory()).toEqual([{ hash: 'duplicate', count: 4 }]);
+    });
+
     test('action_completed removes an inventory stack only on explicit zero count', async () => {
         const { default: dataManager } = await import('./data-manager.js');
         const existing = {
@@ -597,6 +658,21 @@ describe('DataManager', () => {
 });
 
 describe('DataManager event listener snapshots', () => {
+    test('emitting an event without listeners schedules no task', async () => {
+        const { default: dataManager } = await import('./data-manager.js');
+        vi.useFakeTimers();
+        try {
+            const listener = vi.fn();
+            dataManager.emit('no_subscribers', {});
+            dataManager.on('no_subscribers', listener);
+            dataManager.off('no_subscribers', listener);
+            dataManager.emit('no_subscribers', {});
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     test('does not register the same callback reference twice', async () => {
         const { default: dataManager } = await import('./data-manager.js');
         const listener = vi.fn();
@@ -2178,6 +2254,40 @@ describe('DataManager quest tracking', () => {
 });
 
 describe('DataManager init_client_data', () => {
+    test('indexes the first matching zone including dungeons without changing task sorting or boss detection', async () => {
+        const { default: dataManager } = await import('./data-manager.js');
+        const init = webSocketHandlers.get('init_client_data');
+        const zone = (sortIndex, isDungeon, boss) => ({
+            type: '/action_types/combat',
+            sortIndex,
+            combatZoneInfo: {
+                isDungeon,
+                fightInfo: {
+                    randomSpawnInfo: { spawns: [{ combatMonsterHrid: '/monsters/slime' }] },
+                    bossSpawns: [{ combatMonsterHrid: boss }],
+                },
+            },
+        });
+        init({
+            itemDetailMap: {},
+            actionDetailMap: {
+                dungeon: zone(1, true, '/monsters/dungeon_boss'),
+                forest: zone(8, false, '/monsters/bear'),
+                meadow: zone(2, false, '/monsters/bear'),
+            },
+        });
+        expect(dataManager.getCombatZoneForMonster('/monsters/slime')).toBe('dungeon');
+        expect(dataManager.getMonsterSortIndex('/monsters/slime')).toBe(2);
+        expect(dataManager.getCombatZoneForMonster('/monsters/bear')).toBe('forest');
+        expect(dataManager.isBossMonster('/monsters/bear')).toBe(true);
+        expect(dataManager.getCombatZoneForMonster('/monsters/dungeon_boss')).toBe('dungeon');
+        expect(dataManager.isBossMonster('/monsters/dungeon_boss')).toBe(false);
+
+        init({ itemDetailMap: {}, actionDetailMap: { valley: zone(3, false, '/monsters/snake') } });
+        expect(dataManager.getCombatZoneForMonster('/monsters/slime')).toBe('valley');
+        expect(dataManager.getCombatZoneForMonster('/monsters/bear')).toBeNull();
+    });
+
     test('replaces the item data loaded at page start and tells listeners', async () => {
         const { default: dataManager } = await import('./data-manager.js');
         dataManager.initClientData = { itemDetailMap: {} };

@@ -50,13 +50,6 @@ const EQUIPMENT_TYPE_TO_LOCATION = {
     '/equipment_types/alchemy_tool': '/item_locations/alchemy_tool',
 };
 
-// Build reverse map: location → [equipment types]
-const LOCATION_TO_EQUIPMENT_TYPES = {};
-for (const [eqType, loc] of Object.entries(EQUIPMENT_TYPE_TO_LOCATION)) {
-    if (!LOCATION_TO_EQUIPMENT_TYPES[loc]) LOCATION_TO_EQUIPMENT_TYPES[loc] = [];
-    LOCATION_TO_EQUIPMENT_TYPES[loc].push(eqType);
-}
-
 // Enhancement breakpoints — same as combat upgrade advisor
 const BREAKPOINTS_DEFAULT = [7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 const BREAKPOINTS_JEWELRY = [5, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
@@ -198,18 +191,6 @@ function meetsLevelRequirements(itemDetail, playerLevels) {
 }
 
 /**
- * Whether an item grants Drink Concentration - the specific stat behind the Guzzling Pouch/tea
- * interaction FAIL B targets (a DC item's value is entirely tea-dependent, so it needs the joint
- * re-check in runEquipmentSlotRound rather than a plain fixed-tea score).
- * @param {string} itemHrid
- * @param {Object} itemDetailMap
- * @returns {boolean}
- */
-function candidateHasDrinkConcentration(itemHrid, itemDetailMap) {
-    return (itemDetailMap[itemHrid]?.equipmentDetail?.noncombatStats?.drinkConcentration ?? 0) > 0;
-}
-
-/**
  * FAIL C / OPT-27: a candidate with an unresolved required price (hasMissingPrice) is an
  * incomplete Gold number, not a verified exact one - it must never beat a complete candidate no
  * matter how favorable its raw score looks. Only when every candidate seen so far is incomplete
@@ -228,24 +209,29 @@ function isBetterCandidate(score, hasMissingPrice, bestScoreSoFar, bestHasMissin
 }
 
 /**
- * Get all equipment candidates for a slot that the player can equip.
- * @param {string} locationHrid
- * @param {Map<string, number>} playerLevels
- * @param {Object} itemDetailMap
- * @returns {Array<{ hrid: string, name: string }>}
+ * Group the eligible candidates once per optimization. Preserve catalog order within each
+ * slot for score ties, including main-hand and two-hand items sharing a slot.
  */
-function getCandidatesForSlot(locationHrid, playerLevels, itemDetailMap) {
-    const validEqTypes = new Set(LOCATION_TO_EQUIPMENT_TYPES[locationHrid] || []);
-    if (!validEqTypes.size) return [];
+function buildSlotCandidates(itemDetailMap, playerLevels) {
+    const slots = new Map();
+    for (const [hrid, detail] of Object.entries(itemDetailMap)) {
+        const equipment = detail.equipmentDetail;
+        if (!equipment?.noncombatStats) continue;
+        const location = EQUIPMENT_TYPE_TO_LOCATION[equipment.type];
+        if (!location || !meetsLevelRequirements(detail, playerLevels)) continue;
 
-    return Object.entries(itemDetailMap)
-        .filter(([_hrid, detail]) => {
-            if (!detail.equipmentDetail) return false;
-            if (!validEqTypes.has(detail.equipmentDetail.type)) return false;
-            if (!detail.equipmentDetail.noncombatStats) return false;
-            return meetsLevelRequirements(detail, playerLevels);
-        })
-        .map(([hrid, detail]) => ({ hrid, name: detail.name }));
+        if (!slots.has(location)) slots.set(location, { candidates: [], breakpoints: new Set() });
+        const slot = slots.get(location);
+        slot.candidates.push({
+            hrid,
+            name: detail.name,
+            minimumLevel: hrid.includes('_refined') && location !== '/item_locations/back' ? 10 : 0,
+            jointTeas: equipment.noncombatStats.drinkConcentration > 0 ? new Map() : null,
+        });
+        for (const bp of getBreakpoints(location, hrid)) slot.breakpoints.add(bp);
+    }
+    for (const slot of slots.values()) slot.breakpoints = [...slot.breakpoints].sort((a, b) => a - b);
+    return slots;
 }
 
 /**
@@ -306,6 +292,33 @@ function getRelevantStatsForSkill(skillName) {
     return fields;
 }
 
+function hasRelevantStats(stats, relevantStats) {
+    if (!stats) return false;
+    for (const field of relevantStats) {
+        if (stats[field] > 0) return true;
+    }
+    return false;
+}
+
+/**
+ * Determine which simulator rows to show without building and sorting every slot's picker.
+ * Locked items count too. Availability is still checked from current levels when opened.
+ * @param {string} skillName
+ * @returns {Set<string>}
+ */
+export function getRelevantEquipmentLocations(skillName) {
+    const locations = new Set();
+    const relevantStats = getRelevantStatsForSkill(skillName);
+    for (const detail of Object.values(dataManager.getInitClientData()?.itemDetailMap || {})) {
+        const equipment = detail.equipmentDetail;
+        const location = EQUIPMENT_TYPE_TO_LOCATION[equipment?.type];
+        if (location && !locations.has(location) && hasRelevantStats(equipment.noncombatStats, relevantStats)) {
+            locations.add(location);
+        }
+    }
+    return locations;
+}
+
 /**
  * Get all equippable items for a slot that have stats relevant to the given skill.
  * Availability is based on the player's actual skill levels.
@@ -317,9 +330,6 @@ export function getItemsForSlot(locationHrid, skillName) {
     const gameData = dataManager.getInitClientData();
     if (!gameData?.itemDetailMap) return [];
 
-    const validEqTypes = new Set(LOCATION_TO_EQUIPMENT_TYPES[locationHrid] || []);
-    if (!validEqTypes.size) return [];
-
     const skills = dataManager.getSkills() || [];
     const playerLevels = new Map(skills.map((s) => [s.skillHrid, s.level]));
     const relevantStats = getRelevantStatsForSkill(skillName);
@@ -327,11 +337,8 @@ export function getItemsForSlot(locationHrid, skillName) {
     const result = [];
     for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
         if (!detail.equipmentDetail) continue;
-        if (!validEqTypes.has(detail.equipmentDetail.type)) continue;
-        const stats = detail.equipmentDetail.noncombatStats;
-        if (!stats) continue;
-        // Only include items with at least one relevant non-zero stat for this skill
-        if (!Object.entries(stats).some(([field, val]) => val > 0 && relevantStats.has(field))) continue;
+        if (EQUIPMENT_TYPE_TO_LOCATION[detail.equipmentDetail.type] !== locationHrid) continue;
+        if (!hasRelevantStats(detail.equipmentDetail.noncombatStats, relevantStats)) continue;
 
         let available = true;
         let maxReq = 1;
@@ -657,14 +664,11 @@ function runEquipmentSlotRound(
     goal,
     playerLevel,
     selectedActionHrids,
-    itemDetailMap,
-    playerLevels,
+    slotCandidates,
     compareEquipment,
     teaHridsForRound,
     baseline,
     baselineHasMissingPrice,
-    xpBaseline,
-    goldBaseline,
     alchemyContext,
     allowJointTeaRecheck
 ) {
@@ -672,23 +676,14 @@ function runEquipmentSlotRound(
     const optimalEquipmentAtMax = new Map();
 
     for (const locationHrid of SKILLING_LOCATIONS) {
-        const candidates = getCandidatesForSlot(locationHrid, playerLevels, itemDetailMap);
-        if (!candidates.length) continue;
-
-        // Collect union of all breakpoints across candidates (refined items differ)
-        const allBreakpoints = new Set();
-        for (const candidate of candidates) {
-            for (const bp of getBreakpoints(locationHrid, candidate.hrid)) {
-                allBreakpoints.add(bp);
-            }
-        }
-        const sortedBreakpoints = [...allBreakpoints].sort((a, b) => a - b);
-        const currentEquipped = compareEquipment.get(locationHrid) || null;
+        const slot = slotCandidates.get(locationHrid);
+        if (!slot) continue;
+        const { candidates, breakpoints } = slot;
 
         const progression = [];
         let lastWinnerHrid = null;
 
-        for (const bp of sortedBreakpoints) {
+        for (const bp of breakpoints) {
             let bestItem = null;
             let bestScore = baseline;
             let bestHasMissingPrice = baselineHasMissingPrice;
@@ -704,8 +699,7 @@ function runEquipmentSlotRound(
                 // Capes are the deliberate exception: real cape breakpoints below +10 (+3, +5,
                 // +7 per BREAKPOINTS_BACK) are common enough in practice that a refined cape
                 // should still be scored at its real nominal level there, not clamped to +10.
-                const isBackSlot = locationHrid === '/item_locations/back';
-                const effectiveLevel = candidate.hrid.includes('_refined') && !isBackSlot ? Math.max(bp, 10) : bp;
+                const effectiveLevel = Math.max(bp, candidate.minimumLevel);
                 const candidateResult = scoreCandidate(
                     candidate.hrid,
                     locationHrid,
@@ -737,33 +731,40 @@ function runEquipmentSlotRound(
                 // borrow a better tea assumption than the baseline ever gets to use let a strictly
                 // lower enhancement level of the SAME item look like it "beat baseline" purely
                 // from that mismatch, not from any real gain.
-                if (allowJointTeaRecheck && candidateHasDrinkConcentration(candidate.hrid, itemDetailMap)) {
-                    const jointEquipment = new Map(compareEquipment);
-                    jointEquipment.set(locationHrid, { itemHrid: candidate.hrid, enhancementLevel: effectiveLevel });
-                    const jointTeaResult = findOptimalTeas(
-                        skillName,
-                        goal,
-                        null,
-                        null,
-                        null,
-                        alchemyContext,
-                        jointEquipment,
-                        selectedActionHrids,
-                        playerLevel
-                    );
+                if (allowJointTeaRecheck && candidate.jointTeas) {
+                    // The joint search has no fixed-tea input. Its result, including a miss, is
+                    // identical for this candidate/level across every round of this solve.
+                    const cache = candidate.jointTeas;
+                    if (!cache.has(effectiveLevel)) {
+                        const equipment = new Map(compareEquipment);
+                        equipment.set(locationHrid, { itemHrid: candidate.hrid, enhancementLevel: effectiveLevel });
+                        const result = findOptimalTeas(
+                            skillName,
+                            goal,
+                            null,
+                            null,
+                            null,
+                            alchemyContext,
+                            equipment,
+                            selectedActionHrids,
+                            playerLevel
+                        );
+                        cache.set(effectiveLevel, result?.optimal);
+                    }
+                    const optimal = cache.get(effectiveLevel);
                     if (
-                        jointTeaResult?.optimal &&
+                        optimal &&
                         isBetterCandidate(
-                            jointTeaResult.optimal.avgScore,
-                            jointTeaResult.optimal.hasMissingPrice,
+                            optimal.avgScore,
+                            optimal.hasMissingPrice,
                             candidateScore,
                             candidateHasMissingPrice
                         )
                     ) {
-                        candidateScore = jointTeaResult.optimal.avgScore;
-                        candidateHasMissingPrice = jointTeaResult.optimal.hasMissingPrice;
-                        candidateIsOutlier = jointTeaResult.optimal.hasOutlierPrice || false;
-                        candidateTeaHrids = jointTeaResult.optimal.teas.map((tea) => tea.hrid);
+                        candidateScore = optimal.avgScore;
+                        candidateHasMissingPrice = optimal.hasMissingPrice;
+                        candidateIsOutlier = optimal.hasOutlierPrice || false;
+                        candidateTeaHrids = optimal.teas.map((tea) => tea.hrid);
                     }
                 }
 
@@ -777,14 +778,6 @@ function runEquipmentSlotRound(
                 }
             }
 
-            const {
-                cost,
-                costIsIncomplete,
-                isOutlier: costIsOutlier,
-            } = bestItem
-                ? calculateSlotUpgradeCost(bestItem.hrid, bestEffectiveLevel, currentEquipped, itemDetailMap)
-                : { cost: 0, costIsIncomplete: false, isOutlier: false };
-
             progression.push({
                 breakpoint: bp,
                 enhancementLevel: bestItem ? bestEffectiveLevel : bp,
@@ -795,46 +788,8 @@ function runEquipmentSlotRound(
                 // required price - an incomplete number, not a verified exact one. Always false
                 // for XP-goal skills (XP never touches market prices).
                 hasMissingPrice: bestHasMissingPrice,
-                // Whether the winning score's underlying price, or this slot's acquisition cost,
-                // was substituted by the market-data outlier guard.
-                isOutlier: bestIsOutlier || costIsOutlier,
-                // Gold cost to acquire this item (netted against selling whatever currently
-                // occupies the slot, or the full buy price with no current item) - distinct from
-                // hasMissingPrice above, which is about the *score*, not the *cost*.
-                cost,
-                costIsIncomplete,
-                xpScore: (() => {
-                    if (!bestItem) return xpBaseline;
-                    if (goal === 'xp') return bestScore;
-                    return scoreCandidate(
-                        bestItem.hrid,
-                        locationHrid,
-                        skillName,
-                        'xp',
-                        bestEffectiveLevel,
-                        playerLevel,
-                        selectedActionHrids,
-                        compareEquipment,
-                        bestItemTeaHrids,
-                        alchemyContext
-                    ).score;
-                })(),
-                goldScore: (() => {
-                    if (!bestItem) return goldBaseline;
-                    if (goal === 'gold') return bestScore;
-                    return scoreCandidate(
-                        bestItem.hrid,
-                        locationHrid,
-                        skillName,
-                        'gold',
-                        bestEffectiveLevel,
-                        playerLevel,
-                        selectedActionHrids,
-                        compareEquipment,
-                        bestItemTeaHrids,
-                        alchemyContext
-                    ).score;
-                })(),
+                isOutlier: bestIsOutlier,
+                teaHrids: bestItemTeaHrids,
                 isChange: (bestItem?.hrid ?? null) !== lastWinnerHrid,
             });
 
@@ -938,6 +893,7 @@ export function optimizeSkill(
     const hasCompareLoadout = compareLoadout != null;
     const MAX_ROUNDS = hasCompareLoadout ? 1 : 3;
     const allowJointTeaRecheck = !hasCompareLoadout;
+    const slotCandidates = buildSlotCandidates(itemDetailMap, playerLevels);
 
     let teaHridsForRound = compareDrinks;
     let slots = {};
@@ -950,19 +906,30 @@ export function optimizeSkill(
             goal,
             playerLevel,
             selectedActionHrids,
-            itemDetailMap,
-            playerLevels,
+            slotCandidates,
             compareEquipment,
             teaHridsForRound,
             baseline,
             baselineHasMissingPrice,
-            xpBaseline,
-            goldBaseline,
             alchemyContext,
             allowJointTeaRecheck
         );
         slots = roundOutcome.slots;
+        const previousEquipment = optimalEquipmentAtMax;
         optimalEquipmentAtMax = roundOutcome.optimalEquipmentAtMax;
+
+        // The previous search supplied this round's teas. Identical winning gear
+        // therefore gives the same tea result, even if lower breakpoints changed.
+        if (
+            round > 0 &&
+            previousEquipment.size === optimalEquipmentAtMax.size &&
+            [...optimalEquipmentAtMax].every(([location, entry]) => {
+                const previous = previousEquipment.get(location);
+                return previous?.itemHrid === entry.itemHrid && previous.enhancementLevel === entry.enhancementLevel;
+            })
+        ) {
+            break;
+        }
 
         teaResult = findOptimalTeas(
             skillName,
@@ -988,6 +955,43 @@ export function optimizeSkill(
     }
 
     const otherGoal = goal === 'xp' ? 'gold' : 'xp';
+    // Neither acquisition costs nor secondary scores affect the next round. Compute them
+    // only for the final progression, using each winner's actual teas (including joint wins).
+    for (const slot of Object.values(slots)) {
+        const currentEquipped = compareEquipment.get(slot.locationHrid) || null;
+        slot.progression = slot.progression.map(({ teaHrids, ...entry }) => {
+            if (!entry.itemHrid) {
+                return { ...entry, cost: 0, costIsIncomplete: false, xpScore: xpBaseline, goldScore: goldBaseline };
+            }
+            const { cost, costIsIncomplete, isOutlier } = calculateSlotUpgradeCost(
+                entry.itemHrid,
+                entry.enhancementLevel,
+                currentEquipped,
+                itemDetailMap
+            );
+            const secondary = scoreCandidate(
+                entry.itemHrid,
+                slot.locationHrid,
+                skillName,
+                otherGoal,
+                entry.enhancementLevel,
+                playerLevel,
+                selectedActionHrids,
+                compareEquipment,
+                teaHrids,
+                alchemyContext
+            );
+            return {
+                ...entry,
+                cost,
+                costIsIncomplete,
+                isOutlier: entry.isOutlier || isOutlier,
+                xpScore: goal === 'xp' ? entry.score : secondary.score,
+                goldScore: goal === 'gold' ? entry.score : secondary.score,
+            };
+        });
+    }
+
     const otherTeaResult = findOptimalTeas(
         skillName,
         otherGoal,

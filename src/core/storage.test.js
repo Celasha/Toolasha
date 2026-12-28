@@ -53,7 +53,7 @@ async function makeStorage({ devStandalone = false } = {}) {
     s.available = false;
     s.saveDebounceTimers = new Map();
     s.pendingWrites = new Map();
-    s._writeGeneration = new Map();
+    s._inFlightWrites = new Map();
     s._reconnecting = false;
     s._dbNulledReason = null;
     return s;
@@ -123,14 +123,6 @@ describe('Storage write durability (TLA-007)', () => {
         // Drain timers so entries are in pendingWrites without timer
         await vi.runAllTimersAsync();
 
-        // Re-queue them as if they were requeued after failure
-        if (!s.pendingWrites.has('settings:a')) {
-            s.pendingWrites.set('settings:a', { value: 1, storeName: 'settings', resolvers: [], generation: 1 });
-        }
-        if (!s.pendingWrites.has('settings:b')) {
-            s.pendingWrites.set('settings:b', { value: 2, storeName: 'settings', resolvers: [], generation: 1 });
-        }
-
         await s.flushAll();
 
         // Both must remain pending after failed flush
@@ -153,23 +145,75 @@ describe('Storage write durability (TLA-007)', () => {
         expect(goodDb._store['x']).toBe('third');
     });
 
-    test('older retry cannot overwrite a newer generation', async () => {
+    test('an older in-flight failure cannot overwrite a newer immediate write on retry', async () => {
         const s = await makeStorage();
-        const goodDb = makeFakeDb(false);
-        s.db = goodDb;
+        s.db = makeFakeDb();
+        let fail;
+        vi.spyOn(s, '_saveToIndexedDB').mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    fail = () => resolve(false);
+                })
+        );
 
-        // Simulate: first write fails and is requeued at generation 1,
-        // then a newer write arrives at generation 2.
-        // The requeued generation-1 entry must not overwrite the generation-2 value.
-
-        s.pendingWrites.set('settings:z', { value: 'old', storeName: 'settings', resolvers: [], generation: 1 });
-        s._writeGeneration.set('settings:z', 2);
-        // Newer write has already overwritten the slot
-        s.pendingWrites.set('settings:z', { value: 'new', storeName: 'settings', resolvers: [], generation: 2 });
-
+        const older = s.set('z', 'old');
+        vi.advanceTimersByTime(s.SAVE_DEBOUNCE_DELAY);
+        expect(await s.set('z', 'new', 'settings', true)).toBe(true);
+        fail();
+        expect(await older).toBe(false);
         await s.flushAll();
 
-        expect(goodDb._store['z']).toBe('new');
+        expect(s.db._store.z).toBe('new');
+        expect(s.pendingWrites.size).toBe(0);
+        expect(s._inFlightWrites.size).toBe(0);
+    });
+
+    test('a continuous burst shares one completion promise, one timer and one write', async () => {
+        const s = await makeStorage();
+        s.db = makeFakeDb();
+        const write = vi.spyOn(s, '_saveToIndexedDB');
+        const promises = new Set();
+        for (let i = 0; i < 1000; i++) {
+            promises.add(i % 2 ? s.set('burst', i) : s.setJSON('burst', i));
+        }
+        expect(promises.size).toBe(1);
+        expect(vi.getTimerCount()).toBe(1);
+        expect(write).not.toHaveBeenCalled();
+        await vi.runAllTimersAsync();
+        expect(await Promise.all(promises)).toEqual([true]);
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(s.db._store.burst).toBe(999);
+        expect(s._inFlightWrites.size).toBe(0);
+    });
+
+    test('a write during a flush has its own completion and preserves numeric IndexedDB keys', async () => {
+        const s = await makeStorage();
+        s.db = makeFakeDb();
+        const write = vi.spyOn(s, '_saveToIndexedDB');
+        const first = s.set(42, 'previous', 'actionProgress');
+        const flush = s.flushAll();
+        const next = s.set(42, 'current', 'actionProgress');
+        expect(next).not.toBe(first);
+        await flush;
+        expect(await first).toBe(true);
+        expect(write).toHaveBeenCalledWith(42, 'previous', 'actionProgress');
+        expect(s.pendingWrites.get('actionProgress:42').value).toBe('current');
+        s.cleanupPendingWrites();
+        expect(await next).toBe(false);
+    });
+
+    test('a failed flush does not leave a settled promise attached to the next batch', async () => {
+        const s = await makeStorage();
+        s.db = makeFakeDb(true);
+        const first = s.set('k', 'previous');
+        await s.flushAll();
+        expect(await first).toBe(false);
+        s.db._shouldFail = false;
+        const next = s.set('k', 'current');
+        expect(next).not.toBe(first);
+        await vi.runAllTimersAsync();
+        expect(await next).toBe(true);
+        expect(s.db._store.k).toBe('current');
     });
 
     test('TLA-025: an immediate write supersedes an older still-pending debounced write to the same key', async () => {
@@ -219,7 +263,7 @@ describe('Storage write durability (TLA-007)', () => {
         expect(r1).toBe(false);
         expect(r2).toBe(false);
         expect(s.pendingWrites.size).toBe(0);
-        expect(s._writeGeneration.size).toBe(0);
+        expect(s._inFlightWrites.size).toBe(0);
     });
 
     test('coalesced promises all resolve consistently after successful flush', async () => {

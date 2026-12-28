@@ -103,6 +103,7 @@ class Player extends CombatUnit {
             this.combatDetails.combatStats.focusTraining = '';
         }
 
+        const equipped = Object.values(this.equipment).filter((item) => item != null);
         [
             'stabAccuracy',
             'slashAccuracy',
@@ -177,10 +178,9 @@ class Player extends CombatUnit {
             'maxHitpointsRatio',
             'maxManapointsRatio',
         ].forEach((stat) => {
-            this.combatDetails.combatStats[stat] = Object.values(this.equipment)
-                .filter((equipment) => equipment != null)
-                .map((equipment) => equipment.getCombatStat(stat))
-                .reduce((prev, cur) => prev + cur, 0);
+            let total = 0;
+            for (const item of equipped) total += item.getCombatStat(stat);
+            this.combatDetails.combatStats[stat] = total;
         });
 
         if (this.equipment['/equipment_types/pouch']) {

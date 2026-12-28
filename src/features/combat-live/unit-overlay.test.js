@@ -166,6 +166,51 @@ describe('UnitOverlay', () => {
         expect(layer().children[0].querySelector('svg')).toBeNull();
     });
 
+    test('an unchanged tick leaves badges, icons and countdowns untouched, and reordered effects reuse nodes', () => {
+        const makeBuff = (id) => ({
+            id,
+            kind: 'buff',
+            abilityHrid: '/abilities/' + id,
+            remainingMs: 9500,
+        });
+        const buffs = ['a', 'b', 'c'].map(makeBuff);
+        deps.getBuffs.mockReturnValue(buffs);
+        overlay.update(0);
+        const iconBox = layer().children[0].children[1];
+        const [a, b, c] = iconBox.children;
+        const observer = new MutationObserver(() => {});
+        observer.observe(layer(), { childList: true, subtree: true, attributes: true });
+        overlay.update(250);
+        expect(observer.takeRecords()).toHaveLength(0);
+        observer.disconnect();
+
+        deps.getBuffs.mockReturnValue([buffs[2], buffs[0], makeBuff('d'), buffs[1]]);
+        overlay.update(500);
+        expect(iconBox.children[0]).toBe(c);
+        expect(iconBox.children[1]).toBe(a);
+        expect(iconBox.children[2].title).toBe('d');
+        expect(iconBox.children[3]).toBe(b);
+    });
+
+    test('all units are measured before the first overlay write, sharing ancestors only for one tick', () => {
+        const area = document.querySelector('.BattlePanel_playersArea__x');
+        area.style.overflowY = 'auto';
+        const getBox = vi.fn(() => ({ left: 0, right: 900, top: 0, bottom: 400 }));
+        area.getBoundingClientRect = getBox;
+        const lastAnchor = [...document.querySelectorAll('[class*="CombatUnit_status"]')].at(-1);
+        const measure = lastAnchor.getBoundingClientRect;
+        lastAnchor.getBoundingClientRect = () => {
+            expect(layer().childElementCount).toBe(0);
+            return measure();
+        };
+        overlay.update();
+        expect(layer().childElementCount).toBe(4);
+        expect(getBox).toHaveBeenCalledOnce();
+        lastAnchor.getBoundingClientRect = measure;
+        overlay.update();
+        expect(getBox).toHaveBeenCalledTimes(2);
+    });
+
     test('a status shows an emoji and, with no countdown, no number', () => {
         deps.getBuffs.mockImplementation((side, index) =>
             side === 'm' && index === 1

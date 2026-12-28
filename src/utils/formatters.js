@@ -7,6 +7,10 @@ import config from '../core/config.js';
 import i18n from '../core/i18n.js';
 import { getNumberLocale, getSeparators } from './number-parser.js';
 
+// Construct one formatter per precision instead of one per item or table cell.
+const numberFormats = new Map();
+let numberLocale;
+
 /**
  * Put the browser's decimal separator into a plain number string.
  * @param {string} text - e.g. the output of toFixed()
@@ -59,7 +63,7 @@ export function numberFormatter(num, digits = 0) {
     const rounded = digits > 0 ? num.toFixed(digits) : Math.round(num);
 
     // Format with thousand separators
-    return new Intl.NumberFormat(getNumberLocale()).format(rounded);
+    return formatWithSeparator(rounded);
 }
 
 /**
@@ -176,9 +180,19 @@ export function timeReadableCompact(sec) {
  * formatWithSeparator(1234.5, 3) // "1,234.500" (US locale)
  */
 export function formatWithSeparator(num, decimals) {
-    const options =
-        decimals !== undefined ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals } : undefined;
-    return new Intl.NumberFormat(getNumberLocale(), options).format(num);
+    const locale = getNumberLocale();
+    if (locale !== numberLocale) {
+        numberFormats.clear();
+        numberLocale = locale;
+    }
+    let formatter = numberFormats.get(decimals);
+    if (!formatter) {
+        const options =
+            decimals !== undefined ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals } : undefined;
+        formatter = new Intl.NumberFormat(locale, options);
+        numberFormats.set(decimals, formatter);
+    }
+    return formatter.format(num);
 }
 
 /**
@@ -328,29 +342,29 @@ export function coinFormatter(num) {
     }
     // 1,000-9,999: comma format
     if (absNum < 10000) {
-        return sign + new Intl.NumberFormat(getNumberLocale()).format(Math.floor(absNum));
+        return sign + formatWithSeparator(Math.floor(absNum));
     }
     // 10K-9,999K (10,000 to 9,999,999)
     if (absNum < 10000000) {
         const val = Math.floor(absNum / 1000);
-        const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
+        const formatted = val >= 1000 ? formatWithSeparator(val) : val;
         return sign + formatted + 'K';
     }
     // 10M-9,999M (10,000,000 to 9,999,999,999)
     if (absNum < 10000000000) {
         const val = Math.floor(absNum / 1000000);
-        const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
+        const formatted = val >= 1000 ? formatWithSeparator(val) : val;
         return sign + formatted + 'M';
     }
     // 10B-9,999B (10,000,000,000 to 9,999,999,999,999)
     if (absNum < 10000000000000) {
         const val = Math.floor(absNum / 1000000000);
-        const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
+        const formatted = val >= 1000 ? formatWithSeparator(val) : val;
         return sign + formatted + 'B';
     }
     // 10T+ (10,000,000,000,000+)
     const val = Math.floor(absNum / 1000000000000);
-    const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
+    const formatted = val >= 1000 ? formatWithSeparator(val) : val;
     return sign + formatted + 'T';
 }
 
@@ -438,10 +452,7 @@ export function formatPercentage(value, decimals = 1) {
     }
 
     const percentage = value * 100;
-    const formatted = new Intl.NumberFormat(getNumberLocale(), {
-        minimumFractionDigits: decimals,
-        maximumFractionDigits: decimals,
-    }).format(percentage);
+    const formatted = formatWithSeparator(percentage, decimals);
 
     return formatted + '%';
 }
@@ -517,7 +528,7 @@ export function formatThreshold(num, decimals = 1) {
     const sign = num < 0 ? '-' : '';
 
     if (absNum < 10000) {
-        return sign + new Intl.NumberFormat(getNumberLocale()).format(Math.round(absNum));
+        return sign + formatWithSeparator(Math.round(absNum));
     }
 
     return sign + _abbreviate(absNum, decimals);
@@ -595,6 +606,51 @@ export function formatMarketplacePrice(num) {
     return String((sign * Math.floor((scaled + EPSILON) * factor)) / factor) + suffix;
 }
 
+// Reuse the formatter across a synchronous list render. Release it afterwards so a
+// system timezone change is visible on the next refresh, even in long-running tabs.
+let clockFormat;
+function getLocalClock(use24h, includeSeconds) {
+    const locale = i18n.getLocale();
+    if (
+        !clockFormat ||
+        clockFormat.locale !== locale ||
+        clockFormat.use24h !== use24h ||
+        clockFormat.seconds !== includeSeconds
+    ) {
+        const options = { hour: 'numeric', minute: '2-digit', hour12: !use24h };
+        if (includeSeconds) options.second = '2-digit';
+        if (!clockFormat)
+            queueMicrotask(() => {
+                clockFormat = null;
+            });
+        const formatter = new Intl.DateTimeFormat(locale, options);
+        clockFormat = {
+            locale,
+            use24h,
+            seconds: includeSeconds,
+            format: (date) =>
+                Number.isFinite(date.getTime()) ? formatter.format(date).trim() : date.toLocaleString(locale),
+        };
+    }
+    return clockFormat.format;
+}
+
+function shortDate(date, dateFormat) {
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return dateFormat === 'DD-MM' ? `${day}-${month}` : `${month}-${day}`;
+}
+
+/**
+ * Snapshot the default date and clock preferences once for a synchronous list render.
+ * @returns {(date: Date) => string} Equivalent to formatDateTime(date) with default options.
+ */
+export function createDateTimeFormatter() {
+    const dateFormat = config.getSettingValue('market_listingDateFormat', 'MM-DD');
+    const clock = getLocalClock(config.getSettingValue('market_listingTimeFormat', '24hour') === '24hour', true);
+    return (date) => `${shortDate(date, dateFormat)} ${clock(date)}`;
+}
+
 /**
  * Format a Date using the user's date/time format settings.
  * @param {Date} date - The date to format
@@ -612,18 +668,12 @@ export function formatDateTime(date, options = {}) {
     const parts = [];
 
     if (includeDate) {
-        const month = String(date.getMonth() + 1).padStart(2, '0');
-        const day = String(date.getDate()).padStart(2, '0');
-        let datePart = dateFormat === 'DD-MM' ? `${day}-${month}` : `${month}-${day}`;
+        let datePart = shortDate(date, dateFormat);
         if (includeYear) datePart += `-${String(date.getFullYear()).slice(-2)}`;
         parts.push(datePart);
     }
 
-    if (includeTime) {
-        const timeOpts = { hour: 'numeric', minute: '2-digit', hour12: !use24h };
-        if (includeSeconds) timeOpts.second = '2-digit';
-        parts.push(date.toLocaleString(i18n.getLocale(), timeOpts).trim());
-    }
+    if (includeTime) parts.push(getLocalClock(use24h, includeSeconds)(date));
 
     return parts.join(' ');
 }
@@ -660,17 +710,13 @@ export function formatActivityStatusTime(timestamp, prefs = {}, now = Date.now()
     const date = new Date(timestamp);
     const use24h = timeFormat === '24hour';
 
-    const timePart = date
-        .toLocaleString(i18n.getLocale(), { hour: 'numeric', minute: '2-digit', hour12: !use24h })
-        .trim();
+    const timePart = getLocalClock(use24h, false)(date);
 
     if (isSameLocalDay(timestamp, now)) {
         return timePart;
     }
 
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    const datePart = dateFormat === 'DD-MM' ? `${day}-${month}` : `${month}-${day}`;
+    const datePart = shortDate(date, dateFormat);
 
     return `${datePart} ${timePart}`;
 }

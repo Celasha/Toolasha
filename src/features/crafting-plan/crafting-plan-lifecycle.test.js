@@ -188,6 +188,35 @@ function renderAndClickBuyButton() {
     return buyButton;
 }
 
+test('one observer keeps multiple plans before late profit displays and stops after disable', async () => {
+    const first = buildActionPanel();
+    const second = first.cloneNode(true);
+    document.body.appendChild(second);
+    craftingPlanDisplay.initialize();
+    const refresh = mockDataManager.on.mock.calls.filter(([event]) => event === 'items_updated').at(-1)[1];
+    const queryAll = vi.spyOn(document, 'querySelectorAll');
+    try {
+        refresh();
+        expect(queryAll).not.toHaveBeenCalled();
+    } finally {
+        queryAll.mockRestore();
+    }
+    capturedPanelCallback();
+    for (const panel of [first, second]) {
+        const profit = document.createElement('div');
+        profit.setAttribute('data-mwi-profit-display', 'true');
+        panel.prepend(profit);
+    }
+    await Promise.resolve();
+    for (const panel of [first, second]) {
+        const profit = panel.querySelector('[data-mwi-profit-display]');
+        expect(profit.previousElementSibling?.id).toBe('mwi-crafting-plan');
+    }
+    craftingPlanDisplay.disable();
+    await Promise.resolve();
+    expect(document.querySelector('#mwi-crafting-plan')).toBeNull();
+});
+
 describe('Crafting Plan — Buy Missing Materials initialization/cleanup race (TLA-033)', () => {
     test('survives a retained "My Listings" native state and arms the observer only after its own navigation', async () => {
         renderAndClickBuyButton();

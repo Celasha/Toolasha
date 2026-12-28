@@ -17,6 +17,7 @@ import {
     MARKET_TAX,
     MIN_ACTION_TIME_SECONDS,
 } from './profit-constants.js';
+import { findProductionRecipe } from './action-output-index.js';
 import { getItemPriceOutlierInfo } from './market-data.js';
 import { t } from '../core/i18n.js';
 import { getItemName } from './game-i18n.js';
@@ -513,7 +514,7 @@ export function getUpgradeChainRows(itemHrid, depth) {
     const gameData = dataManager.getInitClientData();
     if (!gameData?.actionDetailMap) return [];
 
-    const action = Object.values(gameData.actionDetailMap).find((act) => act.outputItems?.[0]?.itemHrid === itemHrid);
+    const action = findProductionRecipe(gameData.actionDetailMap, itemHrid, true)?.action;
     if (!action || !action.upgradeItemHrid) return [];
 
     const upgradeHrid = action.upgradeItemHrid;
@@ -702,5 +703,5 @@ export function calculateTooltipCraftCost(itemHrid, mode = 'ask') {
 function findProductionActionFor(itemHrid) {
     const actionDetailMap = dataManager.getInitClientData()?.actionDetailMap;
     if (!actionDetailMap) return null;
-    return Object.values(actionDetailMap).find((a) => a.outputItems?.[0]?.itemHrid === itemHrid) || null;
+    return findProductionRecipe(actionDetailMap, itemHrid, true)?.action || null;
 }

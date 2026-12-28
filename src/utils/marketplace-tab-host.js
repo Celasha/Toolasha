@@ -3,13 +3,14 @@
  * One way for a feature to add its own tab to the Marketplace's tab bar (Market History, Wishlist,
  * ...), so every such tab is found, built, placed and re-installed under the same conditions.
  *
- * The host looks for the tab bar whenever tab-bar elements appear and, a moment after any page
- * change, until its tab is in place: the game keeps panels mounted and reveals them with a class
+ * The host looks for the tab bar whenever tab-bar elements appear and after changes to
+ * the marketplace itself: the game keeps panels mounted and reveals them with a class
  * change, and React can replace the whole tab bar when the marketplace remounts. The tab is a clone
  * of an unselected native tab, with its native identity stripped, so it looks like the others.
  */
 
 import domObserver from '../core/dom-observer.js';
+import { createMarketplaceMutationFilter, MARKETPLACE_PANEL_SELECTOR } from './marketplace-mutations.js';
 import { createMutationWatcher } from './dom-observer-helpers.js';
 import { findMarketplaceTabContainer, isElementActuallyVisible } from './marketplace-tabs.js';
 
@@ -78,9 +79,20 @@ class MarketplaceTabHost {
         this.unregisterObserver = domObserver.onClass(
             this.options.name,
             ['TabsComponent_tabPanelsContainer', 'MuiTabs-flexContainer'],
-            () => this.ensure()
+            (node) => {
+                if (!node || node.closest(MARKETPLACE_PANEL_SELECTOR)) this.ensure();
+            }
         );
-        this.unwatchBody = createMutationWatcher(document.body, () => this.scheduleRecheck(), {
+        const affectsMarketplace = createMarketplaceMutationFilter();
+        const onChanges = (mutations) => {
+            if (
+                affectsMarketplace(mutations) ||
+                (this.tab?.isConnected && this.options.isHealthy && !this.options.isHealthy())
+            ) {
+                this.scheduleRecheck();
+            }
+        };
+        this.unwatchBody = createMutationWatcher(document.body, onChanges, {
             childList: true,
             subtree: true,
             attributes: true,
@@ -152,15 +164,18 @@ class MarketplaceTabHost {
     }
 
     /**
-     * Look again shortly after a page change, until the tab is in place. Runs after nearly every
-     * page change, so the common case (nothing to do) must stay cheap.
+     * Coalesce changes while the marketplace tab bar is being rebuilt.
      */
     scheduleRecheck() {
         if (this.recheckTimer) return;
         this.recheckTimer = setTimeout(() => {
             this.recheckTimer = null;
-            const panels = document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]');
-            if (panels.length === 0) return;
+            const panels = document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR);
+            if (panels.length === 0) {
+                this.tab = null;
+                this.tablist = null;
+                return;
+            }
 
             const installed = this.tab?.isConnected && this.tablist?.isConnected;
             const healthy = this.options.isHealthy ? this.options.isHealthy() : true;

@@ -189,6 +189,7 @@ class PopOutChat {
         this.wsHandler = null;
         this.initialized = false;
         this.timerRegistry = createTimerRegistry();
+        this.pendingSendTimers = new Set();
         this.unregisterObserver = null;
         this.popoutBtn = null;
     }
@@ -278,15 +279,12 @@ class PopOutChat {
         const message = data?.message;
         if (!message || !message.chan) return;
 
+        // Filtering precedes metadata parsing and localization, including for the history buffer.
+        if (!message.isSystemMessage && chatBlockList.isBlocked(message.sName)) return;
         const resolved = resolveMessage(message);
 
-        // Drop messages from blocked players
-        if (!resolved.isSystem && chatBlockList.isBlocked(resolved.sName)) {
-            return;
-        }
-
         // Track channels seen via messages that aren't in the hardcoded list
-        if (!CHANNELS.some((c) => c.hrid === resolved.channel) && !this.discoveredChannels.has(resolved.channel)) {
+        if (!Object.hasOwn(CHANNEL_NAME_MAP, resolved.channel) && !this.discoveredChannels.has(resolved.channel)) {
             const name = resolved.channel
                 .split('/')
                 .pop()
@@ -411,6 +409,15 @@ class PopOutChat {
         }
     }
 
+    // Completed timeout handles must not accumulate over the lifetime of a chat session.
+    _scheduleSend(callback, delay) {
+        const timer = setTimeout(() => {
+            this.pendingSendTimers.delete(timer);
+            callback();
+        }, delay);
+        this.pendingSendTimers.add(timer);
+    }
+
     /**
      * Execute a send request from the pop-out: switch to the right channel tab,
      * set the input value, and dispatch Enter.
@@ -447,17 +454,15 @@ class PopOutChat {
             input.dispatchEvent(new Event('input', { bubbles: true }));
 
             // Yield to let React process the state update, then fire Enter
-            const t = setTimeout(() => {
+            this._scheduleSend(() => {
                 input.focus();
                 input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
             }, 0);
-            this.timerRegistry.registerTimeout(t);
         };
 
         if (tabBtn) {
             tabBtn.click();
-            const t = setTimeout(doSend, 80);
-            this.timerRegistry.registerTimeout(t);
+            this._scheduleSend(doSend, 80);
         } else {
             doSend();
         }
@@ -900,6 +905,7 @@ class PopOutChat {
       : initPreset.regex;
 
     filterSelect.addEventListener('change', () => {
+      clearTimeout(paneObj.filterDebounce);
       const preset = FILTER_PRESETS.find(p => p.value === filterSelect.value) || FILTER_PRESETS[0];
       paneObj.filterPreset = preset.value;
       filterInput.style.display = preset.value === 'custom' ? '' : 'none';
@@ -910,8 +916,8 @@ class PopOutChat {
       saveLayout();
     });
 
-    let filterDebounce;
     filterInput.addEventListener('input', () => {
+      clearTimeout(paneObj.filterDebounce);
       paneObj.filterCustom = filterInput.value;
       filterInput.classList.remove('invalid');
       const regex = buildCustomRegex(filterInput.value);
@@ -919,8 +925,7 @@ class PopOutChat {
         filterInput.classList.add('invalid');
         return;
       }
-      clearTimeout(filterDebounce);
-      filterDebounce = setTimeout(() => {
+      paneObj.filterDebounce = setTimeout(() => {
         paneObj.filterRegex = regex;
         refilterPane(paneObj);
         saveLayout();
@@ -929,13 +934,12 @@ class PopOutChat {
 
     select.addEventListener('change', () => {
       paneObj.channelHrid = select.value;
-      messages.innerHTML = '';
-      (messageBuffer[paneObj.channelHrid] || []).forEach(msg => appendMessage(paneObj, msg));
+      refilterPane(paneObj);
       saveLayout();
     });
 
     // Pre-populate with buffered messages
-    (messageBuffer[hrid] || []).forEach(msg => appendMessage(paneObj, msg));
+    if (messageBuffer[hrid]?.length) refilterPane(paneObj);
 
     updateGrid();
     updateAddButton();
@@ -946,6 +950,7 @@ class PopOutChat {
     if (panes.length <= 1) return; // Keep at least one pane
     const idx = panes.findIndex(p => p.id === id);
     if (idx === -1) return;
+    clearTimeout(panes[idx].filterDebounce);
     panes[idx].pane.remove();
     panes.splice(idx, 1);
     updateGrid();
@@ -992,13 +997,15 @@ class PopOutChat {
   }
 
   // ── Message rendering ─────────────────────────────────────────
+  const timeFormat = new Intl.DateTimeFormat('en-US', {
+    hour: '2-digit', minute: '2-digit',
+    hour12: ${config.getSettingValue('market_listingTimeFormat', '24hour') === '12hour'}
+  });
+
   function formatTime(isoString) {
     if (!isoString) return '';
     const d = new Date(isoString);
-    const use12Hour = ${config.getSettingValue('market_listingTimeFormat', '24hour') === '12hour'};
-    return d
-        .toLocaleString('en-US', { hour: '2-digit', minute: '2-digit', hour12: use12Hour })
-        .trim();
+    return Number.isNaN(d.getTime()) ? d.toString() : timeFormat.format(d).trim();
   }
 
   function linkifyText(el, text) {
@@ -1025,8 +1032,14 @@ class PopOutChat {
   }
 
   function refilterPane(paneObj) {
-    paneObj.messages.innerHTML = '';
-    (messageBuffer[paneObj.channelHrid] || []).forEach(msg => appendMessage(paneObj, msg));
+    // A fresh pane starts pinned. Commit the entire history before measuring it once.
+    const fragment = document.createDocumentFragment();
+    const history = messageBuffer[paneObj.channelHrid] || [];
+    for (const msg of history) {
+      if (matchesFilter(paneObj, msg)) fragment.appendChild(createMessageRow(msg));
+    }
+    paneObj.messages.replaceChildren(fragment);
+    paneObj.messages.scrollTop = paneObj.messages.scrollHeight;
   }
 
   function appendMessage(paneObj, msg) {
@@ -1034,6 +1047,17 @@ class PopOutChat {
     const { messages } = paneObj;
     const atBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 40;
 
+    messages.appendChild(createMessageRow(msg));
+
+    // Trim to MAX_PER_CHANNEL rendered rows
+    while (messages.children.length > MAX_PER_CHANNEL) {
+      messages.removeChild(messages.firstChild);
+    }
+
+    if (atBottom) messages.scrollTop = messages.scrollHeight;
+  }
+
+  function createMessageRow(msg) {
     const row = document.createElement('div');
     row.className = msg.isSystem ? 'msg msg-system' : 'msg';
 
@@ -1073,14 +1097,7 @@ class PopOutChat {
       }
     }
 
-    messages.appendChild(row);
-
-    // Trim to MAX_PER_CHANNEL rendered rows
-    while (messages.children.length > MAX_PER_CHANNEL) {
-      messages.removeChild(messages.firstChild);
-    }
-
-    if (atBottom) messages.scrollTop = messages.scrollHeight;
+    return row;
   }
 
   // ── Layout persistence ────────────────────────────────────────
@@ -1166,6 +1183,8 @@ class PopOutChat {
         this.popoutWindow = null;
 
         this.timerRegistry.clearAll();
+        for (const timer of this.pendingSendTimers) clearTimeout(timer);
+        this.pendingSendTimers.clear();
 
         if (this.unregisterObserver) {
             this.unregisterObserver();
@@ -1178,6 +1197,7 @@ class PopOutChat {
         this.popoutBtn = null;
 
         this.messageBuffer.clear();
+        this.discoveredChannels.clear();
         this.initialized = false;
     }
 }

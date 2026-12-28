@@ -248,7 +248,13 @@ class ChatCommands {
 
         // Try fuzzy match
         const allNames = Object.keys(this.itemData.itemNameToHrid);
-        const matches = allNames.filter((name) => name.includes(lowerName));
+        // Five visible suggestions plus one sentinel for the ellipsis.
+        const matches = [];
+        for (const name of allNames) {
+            if (!name.includes(lowerName)) continue;
+            matches.push(name);
+            if (matches.length === 6) break;
+        }
 
         if (matches.length === 1) {
             // Single match found
@@ -306,12 +312,12 @@ class ChatCommands {
 
         // Convert lowercase keys to proper item names (localized for the match-list echo;
         // the English maps above stay untouched since command arguments match English names)
-        const properNames = matches.map((lowerName) => {
+        const properNames = matches.slice(0, 5).map((lowerName) => {
             const hrid = this.itemData.itemNameToHrid[lowerName];
             return getItemName(hrid, this.itemData.itemHridToName[hrid]);
         });
 
-        const matchList = properNames.slice(0, 5).join(', ') + (properNames.length > 5 ? '...' : '');
+        const matchList = properNames.join(', ') + (matches.length > 5 ? '...' : '');
         messageDiv.textContent = t('chatCommands.multipleMatchesMessage', { matchList });
 
         chatHistory.appendChild(messageDiv);

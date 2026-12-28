@@ -13,6 +13,7 @@ vi.mock('../../utils/marketplace-tabs.js', () => ({
 vi.mock('./listing-refresh-navigator.js', () => ({
     default: {
         getSessionProgress: vi.fn(),
+        onSessionChange: vi.fn(() => vi.fn()),
         advanceSession: vi.fn(),
         endSession: vi.fn(),
     },

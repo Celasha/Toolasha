@@ -83,9 +83,14 @@ function getGuildShrineLabel(shrineHrid) {
  * @param {Map} priceCache - Optional price cache from getPricesBatch()
  * @param {Function} [getCreditTable] - Lazy Guild Credit conversion table shared by this pass
  * @param {Object} [strategyStats] - Precomputed enhancement strategy results from a worker
- * @returns {number} Total value in coins
+ * @returns {Promise<number>} Total value in coins
  */
 export async function calculateItemValue(item, priceCache = null, getCreditTable, strategyStats) {
+    return priceItem(item, priceCache, getCreditTable, strategyStats);
+}
+
+// Local pricing is synchronous. Avoid a Promise and microtask per stack in the batch path.
+function priceItem(item, priceCache, getCreditTable, strategyStats) {
     const { itemHrid, enhancementLevel = 0, count = 1 } = item;
 
     // Untradable capes have no market: value them at base value + refinement + the average cost of
@@ -97,12 +102,10 @@ export async function calculateItemValue(item, priceCache = null, getCreditTable
 
     let itemValue = 0;
 
-    // Check if high enhancement cost mode is enabled
-    const useHighEnhancementCost = config.getSetting('networth_highEnhancementUseCost');
-    const minLevel = config.getSetting('networth_highEnhancementMinLevel') || 13;
-
     // For enhanced items (1+)
     if (enhancementLevel >= 1) {
+        const useHighEnhancementCost = config.getSetting('networth_highEnhancementUseCost');
+        const minLevel = config.getSetting('networth_highEnhancementMinLevel') || 13;
         // For high enhancement levels, use cost instead of market price (if enabled)
         if (useHighEnhancementCost && enhancementLevel >= minLevel) {
             // Check cache first
@@ -337,6 +340,29 @@ function calculateCurrencyValue(itemHrid, getCreditTable) {
     return null; // Not a currency
 }
 
+// The client replaces the action map on a data refresh. Cache recipes only, never their prices.
+// Prefetch follows the first *primary* output, whereas crafting fallback accepts any output.
+const recipeIndexes = new WeakMap();
+
+function getRecipeIndex(actionDetailMap) {
+    if (!actionDetailMap) return null;
+    let index = recipeIndexes.get(actionDetailMap);
+    if (index) return index;
+
+    index = { primary: new Map(), any: new Map() };
+    for (const action of Object.values(actionDetailMap)) {
+        const outputs = action.outputItems;
+        if (!outputs?.length) continue;
+        const primary = outputs[0].itemHrid;
+        if (!index.primary.has(primary)) index.primary.set(primary, action);
+        for (const output of outputs) {
+            if (!index.any.has(output.itemHrid)) index.any.set(output.itemHrid, { action, output });
+        }
+    }
+    recipeIndexes.set(actionDetailMap, index);
+    return index;
+}
+
 /**
  * Calculate crafting cost for an item (simple version without efficiency bonuses)
  * Applies Artisan Tea reduction (0.9x) to input materials
@@ -345,45 +371,19 @@ function calculateCurrencyValue(itemHrid, getCreditTable) {
  * @returns {number} Total material cost or 0 if not craftable
  */
 function calculateCraftingCost(itemHrid, getCreditTable) {
-    const gameData = dataManager.getInitClientData();
-    if (!gameData) return 0;
+    const recipe = getRecipeIndex(dataManager.getInitClientData()?.actionDetailMap)?.any.get(itemHrid);
+    if (!recipe) return 0;
 
-    // Find the action that produces this item
-    for (const action of Object.values(gameData.actionDetailMap || {})) {
-        if (action.outputItems) {
-            for (const output of action.outputItems) {
-                if (output.itemHrid === itemHrid) {
-                    // Found the crafting action, calculate material costs
-                    let inputCost = 0;
-
-                    // Add input items
-                    if (action.inputItems && action.inputItems.length > 0) {
-                        for (const input of action.inputItems) {
-                            const inputPrice = getMarketPrice(input.itemHrid, 0, null, getCreditTable);
-                            inputCost += inputPrice * input.count;
-                        }
-                    }
-
-                    // Apply Artisan Tea reduction (0.9x) to input materials
-                    inputCost *= 0.9;
-
-                    // Add upgrade item cost (not affected by Artisan Tea)
-                    let upgradeCost = 0;
-                    if (action.upgradeItemHrid) {
-                        const upgradePrice = getMarketPrice(action.upgradeItemHrid, 0, null, getCreditTable);
-                        upgradeCost = upgradePrice;
-                    }
-
-                    const totalCost = inputCost + upgradeCost;
-
-                    // Divide by output count to get per-item cost
-                    return totalCost / (output.count || 1);
-                }
-            }
-        }
+    const { action, output } = recipe;
+    let inputCost = 0;
+    for (const input of action.inputItems || []) {
+        const inputPrice = getMarketPrice(input.itemHrid, 0, null, getCreditTable);
+        inputCost += inputPrice * input.count;
     }
 
-    return 0;
+    // Artisan Tea only reduces the materials, not the upgrade item.
+    const upgradeCost = action.upgradeItemHrid ? getMarketPrice(action.upgradeItemHrid, 0, null, getCreditTable) : 0;
+    return (inputCost * 0.9 + upgradeCost) / (output.count || 1);
 }
 
 /**
@@ -583,13 +583,13 @@ async function calculateItemValuesParallel(
     priceCache,
     gameData,
     getCreditTable,
+    isCurrent,
     preserveListingPricing = false
 ) {
     if (!items.length) return [];
     // Prepare configuration options
     const useHighEnhancementCost = config.getSetting('networth_highEnhancementUseCost');
     const minLevel = config.getSetting('networth_highEnhancementMinLevel') || 13;
-    const enhancementParams = getEnhancingParams();
 
     // Separate items into those that need workers vs those that don't
     const itemsNeedingWorkers = [];
@@ -642,6 +642,7 @@ async function calculateItemValuesParallel(
         // Worker group
         itemsNeedingWorkers.length > 0
             ? (async () => {
+                  const enhancementParams = getEnhancingParams();
                   if (preserveListingPricing) {
                       // The legacy item worker uses a different price and enhancement model. Only
                       // delegate the simulations here so listings keep their exact prior valuation.
@@ -655,15 +656,15 @@ async function calculateItemValuesParallel(
                       } catch (error) {
                           console.warn('[NetworthCalculator] Worker failed, falling back to sequential:', error);
                       }
-                      return Promise.all(
-                          itemsNeedingWorkers.map((item, i) =>
-                              calculateItemValue(item, priceCache, getCreditTable, strategies?.[i])
-                          )
+                      if (!isCurrent()) return [];
+                      return itemsNeedingWorkers.map((item, i) =>
+                          priceItem(item, priceCache, getCreditTable, strategies?.[i])
                       );
                   }
 
                   const priceMap = {};
                   if (priceCache) {
+                      const networthMode = config.getSettingValue('networth_pricingMode') || 'ask';
                       for (const [key, prices] of priceCache.entries()) {
                           if (typeof prices === 'number') {
                               priceMap[key] = prices;
@@ -672,7 +673,6 @@ async function calculateItemValuesParallel(
                               priceMap[key + '_ask'] = prices.ask;
                               priceMap[key + '_bid'] = prices.bid;
                               // Store selected pricing mode at the base key for worker item valuation
-                              const networthMode = config.getSettingValue('networth_pricingMode') || 'ask';
                               const modePrice = prices[networthMode];
                               priceMap[key] = modePrice && modePrice > 0 ? modePrice : prices.ask;
                           } else {
@@ -690,28 +690,16 @@ async function calculateItemValuesParallel(
                       );
                       return values;
                   } catch (error) {
+                      if (!isCurrent()) return [];
                       // Fallback to sequential for worker items
                       console.warn('[NetworthCalculator] Worker failed, falling back to sequential:', error);
-                      const values = [];
-                      for (const item of itemsNeedingWorkers) {
-                          values.push(await calculateItemValue(item, priceCache, getCreditTable));
-                      }
-                      return values;
+                      return itemsNeedingWorkers.map((item) => priceItem(item, priceCache, getCreditTable));
                   }
               })()
             : Promise.resolve([]),
 
         // Sequential group
-        itemsNotNeedingWorkers.length > 0
-            ? (async () => {
-                  const values = [];
-                  for (const item of itemsNotNeedingWorkers) {
-                      const value = await calculateItemValue(item, priceCache, getCreditTable);
-                      values.push(value);
-                  }
-                  return values;
-              })()
-            : Promise.resolve([]),
+        itemsNotNeedingWorkers.map((item) => priceItem(item, priceCache, getCreditTable)),
     ]);
 
     // Reconstruct results in original order
@@ -729,9 +717,10 @@ async function calculateItemValuesParallel(
 
 /**
  * Calculate total networth
+ * @param {Function} isCurrent - Whether asynchronous results still belong to the active character.
  * @returns {Promise<Object>} Networth data with breakdowns
  */
-export async function calculateNetworth() {
+export async function calculateNetworth(isCurrent = () => true) {
     const gameData = dataManager.getCombinedData();
     if (!gameData) {
         console.error('[Networth] No game data available');
@@ -741,6 +730,7 @@ export async function calculateNetworth() {
     // Ensure market data is loaded (check in-memory first to avoid storage reads)
     if (!marketAPI.isLoaded()) {
         const marketData = await marketAPI.fetch();
+        if (!isCurrent()) return createEmptyNetworthData();
         if (!marketData) {
             console.error('[Networth] Failed to fetch market data');
             return createEmptyNetworthData();
@@ -765,32 +755,17 @@ export async function calculateNetworth() {
     // OPTIMIZATION: Pre-fetch all market prices in one batch
     const itemsToPrice = [];
     const itemsToFetch = new Set();
+    const primaryRecipes = getRecipeIndex(gameData.actionDetailMap)?.primary;
 
     // Helper to recursively add upgrade items
     const addItemWithUpgrades = (itemHrid) => {
         if (itemsToFetch.has(itemHrid)) return; // Already added
         itemsToFetch.add(itemHrid);
 
-        // Find the crafting action for this item
-        for (const actionHrid in gameData.actionDetailMap) {
-            const action = gameData.actionDetailMap[actionHrid];
-            if (action.outputItems && action.outputItems.length > 0 && action.outputItems[0].itemHrid === itemHrid) {
-                // Add all input materials to price fetch list
-                if (action.inputItems) {
-                    for (const input of action.inputItems) {
-                        if (!itemsToFetch.has(input.itemHrid)) {
-                            itemsToFetch.add(input.itemHrid);
-                        }
-                    }
-                }
-
-                // If this item has an upgrade item (e.g., refined items), recursively fetch that too
-                if (action.upgradeItemHrid) {
-                    addItemWithUpgrades(action.upgradeItemHrid); // Recursive call
-                }
-                break;
-            }
-        }
+        const action = primaryRecipes?.get(itemHrid);
+        if (!action) return;
+        for (const input of action.inputItems || []) itemsToFetch.add(input.itemHrid);
+        if (action.upgradeItemHrid) addItemWithUpgrades(action.upgradeItemHrid);
     };
 
     // Collect all items that need pricing
@@ -851,7 +826,14 @@ export async function calculateNetworth() {
 
     const entireEquippedExcluded = isExcluded('assetType', 'equipped');
     const equippedItems = characterItems.filter((item) => item.itemLocationHrid !== '/item_locations/inventory');
-    const equippedValues = await calculateItemValuesParallel(equippedItems, priceCache, gameData, getCreditTable);
+    const equippedValues = await calculateItemValuesParallel(
+        equippedItems,
+        priceCache,
+        gameData,
+        getCreditTable,
+        isCurrent
+    );
+    if (!isCurrent()) return createEmptyNetworthData();
 
     for (let i = 0; i < equippedItems.length; i++) {
         const item = equippedItems[i];
@@ -904,8 +886,16 @@ export async function calculateNetworth() {
     let coinCount = 0;
 
     const inventoryItems = characterItems.filter((item) => item.itemLocationHrid === '/item_locations/inventory');
-    const inventoryValues = await calculateItemValuesParallel(inventoryItems, priceCache, gameData, getCreditTable);
+    const inventoryValues = await calculateItemValuesParallel(
+        inventoryItems,
+        priceCache,
+        gameData,
+        getCreditTable,
+        isCurrent
+    );
+    if (!isCurrent()) return createEmptyNetworthData();
 
+    const booksAsInventory = config.getSetting('networth_abilityBooksAsInventory') === true;
     for (let i = 0; i < inventoryItems.length; i++) {
         const item = inventoryItems[i];
         const value = inventoryValues[i];
@@ -933,7 +923,6 @@ export async function calculateNetworth() {
         // Check if this is an ability book
         const categoryHrid = itemDetails?.categoryHrid || '/item_categories/other';
         const isAbilityBook = categoryHrid === '/item_categories/ability_book';
-        const booksAsInventory = config.getSetting('networth_abilityBooksAsInventory') === true;
 
         // Check item-level, loadout-identity, and category-level exclusions
         if (isExcluded('item', item.itemHrid)) {
@@ -1023,8 +1012,10 @@ export async function calculateNetworth() {
         priceCache,
         gameData,
         getCreditTable,
+        isCurrent,
         true
     );
+    if (!isCurrent()) return createEmptyNetworthData();
 
     for (let i = 0; i < marketListings.length; i++) {
         const listing = marketListings[i];

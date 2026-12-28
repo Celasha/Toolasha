@@ -187,6 +187,19 @@ describe('CombatLevelProgress', () => {
         setIntervalSpy.mockRestore();
     });
 
+    test('unchanged action and skill events cause no sidebar mutations', () => {
+        dataManager.getSkills.mockReturnValue(makeFullSkillSet());
+        feature.initialize();
+        const companion = document.querySelector('.mwi-combat-level-precise');
+        const observer = new MutationObserver(() => {});
+        observer.observe(companion, { childList: true, attributes: true, characterData: true, subtree: true });
+        dataManagerHandlers.get('action_completed')();
+        dataManagerHandlers.get('skills_updated')();
+        const records = observer.takeRecords();
+        observer.disconnect();
+        expect(records).toHaveLength(0);
+    });
+
     test('disable() removes injected spans and unsubscribes from dataManager events', () => {
         dataManager.getSkills.mockReturnValue(makeFullSkillSet());
         feature.initialize();

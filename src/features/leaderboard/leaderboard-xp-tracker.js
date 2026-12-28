@@ -65,19 +65,6 @@ function pushXP(arr, d) {
     }
 }
 
-function inLastInterval(arr, interval) {
-    const now = Date.now();
-    const result = [];
-    for (let i = arr.length - 1; i >= 0; i--) {
-        if (now - arr[i].t <= interval) {
-            result.unshift(arr[i]);
-        } else {
-            break;
-        }
-    }
-    return result;
-}
-
 function calcXPH(prev, cur) {
     const tDeltaMs = cur.t - prev.t;
     if (tDeltaMs <= 0) return 0;
@@ -88,15 +75,23 @@ function calcStats(arr) {
     const empty = { lastXPH: 0, lastHourXPH: 0, lastDayXPH: 0 };
     if (!arr || arr.length < 2) return empty;
 
-    const lastXPH = calcXPH(arr[arr.length - 2], arr[arr.length - 1]);
-
-    const last1h = inLastInterval(arr, WINDOW_1H);
-    const lastHourXPH = last1h.length >= 2 ? calcXPH(last1h[0], last1h[last1h.length - 1]) : 0;
-
-    const last1d = inLastInterval(arr, WINDOW_1D);
-    const lastDayXPH = last1d.length >= 2 ? calcXPH(last1d[0], last1d[last1d.length - 1]) : 0;
-
-    return { lastXPH, lastHourXPH, lastDayXPH };
+    // Only window endpoints affect the rates. Avoid repeatedly prepending points to
+    // two temporary arrays for every visible player.
+    const now = Date.now();
+    const last = arr[arr.length - 1];
+    let hour = last;
+    let day = last;
+    for (let i = arr.length - 2; i >= 0; i--) {
+        const age = now - arr[i].t;
+        if (age > WINDOW_1D) break;
+        day = arr[i];
+        if (age <= WINDOW_1H) hour = arr[i];
+    }
+    return {
+        lastXPH: calcXPH(arr[arr.length - 2], last),
+        lastHourXPH: calcXPH(hour, last),
+        lastDayXPH: calcXPH(day, last),
+    };
 }
 
 // ─── Tracker class ──────────────────────────────────────────────────────────
@@ -104,6 +99,7 @@ function calcStats(arr) {
 class LeaderboardXPTracker {
     constructor() {
         this.initialized = false;
+        this.pendingLoad = null;
         this.playerXPHistory = {}; // `${category}_${playerName}` → [{t, xp}]
         this.lastLeaderboardCategory = null;
         this.unregisterHandlers = [];
@@ -111,16 +107,24 @@ class LeaderboardXPTracker {
 
     async initialize() {
         if (this.initialized) return;
+        if (this.pendingLoad) return this.pendingLoad;
         if (!config.getSetting('leaderboardXPTracker', true)) return;
 
         // Load history BEFORE registering WS listener to avoid race condition where
         // leaderboard_updated arrives before storage resolves, causing history to be overwritten.
-        this.playerXPHistory = await storage.get('playerXP', STORE_NAME, {});
+        const load = storage.get('playerXP', STORE_NAME, {});
+        this.pendingLoad = load;
+        try {
+            const history = await load;
+            if (this.pendingLoad !== load) return;
+            this.playerXPHistory = history;
+        } finally {
+            if (this.pendingLoad === load) this.pendingLoad = null;
+        }
 
-        this._boundOnLeaderboardUpdated = (data) => this._onLeaderboardUpdated(data);
-        webSocketHook.on('leaderboard_updated', this._boundOnLeaderboardUpdated);
-        this.unregisterHandlers.push(() => webSocketHook.off('leaderboard_updated', this._boundOnLeaderboardUpdated));
-
+        const handler = (data) => this._onLeaderboardUpdated(data);
+        webSocketHook.on('leaderboard_updated', handler);
+        this.unregisterHandlers.push(() => webSocketHook.off('leaderboard_updated', handler));
         this.initialized = true;
     }
 
@@ -150,7 +154,7 @@ class LeaderboardXPTracker {
             const history = this.playerXPHistory[key];
             // Only record when XP changes — repeated same-XP navigations would otherwise
             // extend the time window without changing the delta, causing rates to decay.
-            if (history.length === 0 || history[history.length - 1].xp !== xp) {
+            if (history.length === 0 || xp > history[history.length - 1].xp) {
                 pushXP(history, { t, xp });
                 changed = true;
             }
@@ -183,6 +187,7 @@ class LeaderboardXPTracker {
     }
 
     disable() {
+        this.pendingLoad = null;
         for (const unregister of this.unregisterHandlers) {
             unregister();
         }

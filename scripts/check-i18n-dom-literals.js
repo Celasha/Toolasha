@@ -217,11 +217,6 @@ const ALLOWLIST = [
         reason: 'safe: comparison only gates a re-resolve via getActionDetailsByName (React-fiber based, carries its own dual matching)',
     },
     {
-        file: 'src/features/guild/guild-xp-display.js',
-        literal: 's.name',
-        reason: 'safe: player character names are user-chosen, not localized',
-    },
-    {
         file: 'src/features/market/estimated-listing-age.js',
         literal: String.raw`/^([\d,.]+)([KMB])?$/`,
         reason: 'safe: locale-independent number/KMB quantity format (same class as listing-price-display)',
@@ -230,11 +225,6 @@ const ALLOWLIST = [
         file: 'src/features/market/market-history-viewer.js',
         literal: String.raw`/^([\d.]+)([KMB])?$/`,
         reason: 'safe: locale-independent number/KMB quantity format',
-    },
-    {
-        file: 'src/features/tasks/task-icons.js',
-        literal: 'monster.name',
-        reason: 'safe: fallback behind the locale-independent fiber path getQuestFromTaskCard (report #4 note)',
     },
 ];
 

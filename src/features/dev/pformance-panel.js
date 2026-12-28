@@ -33,6 +33,7 @@ class PFormancePanel {
         this.timerRegistry = createTimerRegistry();
         this.updateIntervalId = null;
         this.isDragging = false;
+        this.stopDrag = null;
         this.isCollapsed = false;
         this.featureSectionCollapsed = false;
         this.domSectionCollapsed = false;
@@ -47,6 +48,7 @@ class PFormancePanel {
             bringPanelToFront(this.panel);
             return;
         }
+        if (this.panel) this._removePanel();
         getPerformanceMonitor().enabled = true;
         this._createPanel();
         this._startUpdating();
@@ -80,6 +82,7 @@ class PFormancePanel {
         this.panel.appendChild(this._createHeader());
 
         this.contentEl = document.createElement('div');
+        this.contentEl.style.display = this.isCollapsed ? 'none' : '';
         this.contentEl.style.padding = '10px';
         this.contentEl.style.overflow = 'auto';
         this.contentEl.style.maxHeight = '500px';
@@ -120,6 +123,7 @@ class PFormancePanel {
             this.isCollapsed = !this.isCollapsed;
             collapseBtn.textContent = this.isCollapsed ? '▶' : '▼';
             this.contentEl.style.display = this.isCollapsed ? 'none' : '';
+            if (!this.isCollapsed) this._updateContent();
         });
 
         const closeBtn = this._headerButton('✕', () => this._removePanel());
@@ -171,6 +175,7 @@ class PFormancePanel {
 
         const onMouseUp = () => {
             this.isDragging = false;
+            this.stopDrag = null;
             document.removeEventListener('mousemove', onMouseMove);
             document.removeEventListener('mouseup', onMouseUp);
         };
@@ -178,6 +183,7 @@ class PFormancePanel {
         this.headerEl.addEventListener('mousedown', (e) => {
             bringPanelToFront(this.panel);
             this.isDragging = true;
+            this.stopDrag = onMouseUp;
             const rect = this.panel.getBoundingClientRect();
             offsetX = e.clientX - rect.left;
             offsetY = e.clientY - rect.top;
@@ -194,14 +200,16 @@ class PFormancePanel {
 
     _stopUpdating() {
         if (this.updateIntervalId) {
-            clearInterval(this.updateIntervalId);
+            this.timerRegistry.clearAll();
             this.updateIntervalId = null;
         }
     }
 
     _removePanel() {
         this._stopUpdating();
-        getPerformanceMonitor().enabled = false;
+        this.stopDrag?.();
+        const monitor = getPerformanceMonitor();
+        if (monitor) monitor.enabled = false;
         if (this.panel) {
             unregisterFloatingPanel(this.panel);
             this.panel.remove();
@@ -213,6 +221,12 @@ class PFormancePanel {
 
     _updateContent() {
         if (!this.contentEl) return;
+        if (!this.panel?.isConnected) {
+            this._removePanel();
+            return;
+        }
+        // Leave sampling enabled while collapsed, but skip aggregation and table reconstruction.
+        if (this.isCollapsed) return;
         const pm = getPerformanceMonitor();
         if (!pm) return;
         const allStats = pm.getAllStats();

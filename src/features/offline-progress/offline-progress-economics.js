@@ -51,6 +51,7 @@ class OfflineProgressEconomics {
         this.currentOfflineData = null;
         this.currentBlock = null;
         this.pricingModeChangeHandler = null;
+        this.cleanupObserver = null;
     }
 
     /**
@@ -186,19 +187,20 @@ class OfflineProgressEconomics {
         const cleanupObserver = createMutationWatcher(
             document.body,
             () => {
-                if (!document.body.contains(modal)) {
-                    this.teardownBlock();
-                    cleanupObserver();
-                }
+                // A later modal may already own the replacement block.
+                if (this.cleanupObserver === cleanupObserver && !modal.isConnected) this.teardownBlock();
             },
             { childList: true, subtree: true }
         );
+        this.cleanupObserver = cleanupObserver;
     }
 
     /**
      * Remove the injected block and unsubscribe its pricing-mode listener.
      */
     teardownBlock() {
+        this.cleanupObserver?.();
+        this.cleanupObserver = null;
         if (this.pricingModeChangeHandler) {
             config.offSettingChange('profitCalc_pricingMode', this.pricingModeChangeHandler);
             this.pricingModeChangeHandler = null;

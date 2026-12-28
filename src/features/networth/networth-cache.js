@@ -31,8 +31,9 @@ class NetworthCache {
         if (!marketData || !marketData.marketData) return 'empty';
 
         // Sample first 10 items for hash (performance vs accuracy tradeoff)
-        const items = Object.entries(marketData.marketData).slice(0, 10);
-        const hashParts = items.map(([hrid, data]) => {
+        const items = Object.keys(marketData.marketData).slice(0, 10);
+        const hashParts = items.map((hrid) => {
+            const data = marketData.marketData[hrid];
             const ask = data[0]?.a || 0;
             const bid = data[0]?.b || 0;
             return `${hrid}:${ask}:${bid}`;

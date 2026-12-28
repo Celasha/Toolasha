@@ -71,3 +71,30 @@ test('coalesces concurrent requests into one follow-up calculation', async () =>
     expect(calculateNetworth).toHaveBeenCalledTimes(2);
     expect(feature.currentData).toBe(latest);
 });
+
+test('concurrent initialization installs one listener and disable invalidates pending startup', async () => {
+    const pending = feature.initialize();
+    feature.disable();
+    await pending;
+    expect(feature.isActive).toBe(false);
+    expect(onDataEvent).not.toHaveBeenCalled();
+    await Promise.all([feature.initialize(), feature.initialize()]);
+    expect(onDataEvent).toHaveBeenCalledOnce();
+    expect(calculateNetworth).toHaveBeenCalledOnce();
+});
+
+test('a stale calculation cannot publish into a newly enabled session', async () => {
+    let finish;
+    calculateNetworth.mockReturnValueOnce(
+        new Promise((resolve) => {
+            finish = resolve;
+        })
+    );
+    const previous = feature.recalculate();
+    feature.disable();
+    await feature.initialize();
+    finish({ totalNetworth: 999 });
+    await previous;
+    expect(feature.currentData).toEqual({ totalNetworth: 1 });
+    expect(calculateNetworth).toHaveBeenCalledTimes(2);
+});

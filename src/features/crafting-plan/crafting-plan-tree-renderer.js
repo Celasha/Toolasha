@@ -111,28 +111,37 @@ export function calculateCraftingPlanMetrics(craftSteps) {
     const equipment = dataManager.getEquipment();
     let totalCraftSeconds = 0;
     let totalXP = 0;
+    const rates = new Map();
 
     const steps = craftSteps.map((step) => {
         let totalSeconds = 0;
         let expPerHour = 0;
 
         if (step.actionHrid) {
-            const actionDetails = gameData?.actionDetailMap?.[step.actionHrid];
-            if (actionDetails) {
-                const stats = calculateActionStats(actionDetails, {
-                    skills,
-                    equipment,
-                    itemDetailMap: gameData.itemDetailMap,
+            // The same craft can occur in several branches. Share rates, retaining
+            // each step's independently rounded action count and original sum order.
+            if (!rates.has(step.actionHrid)) {
+                const action = gameData?.actionDetailMap?.[step.actionHrid];
+                const stats =
+                    action &&
+                    calculateActionStats(action, {
+                        skills,
+                        equipment,
+                        itemDetailMap: gameData.itemDetailMap,
+                    });
+                rates.set(step.actionHrid, {
+                    actionTime: stats?.actionTime,
+                    efficiencyMultiplier: stats && calculateEfficiencyMultiplier(stats.totalEfficiency),
+                    expData: calculateExpPerHour(step.actionHrid),
                 });
-                const efficiencyMultiplier = calculateEfficiencyMultiplier(stats.totalEfficiency);
-                const calculatedSeconds = (stats.actionTime * step.actionsNeeded) / efficiencyMultiplier;
-                if (Number.isFinite(calculatedSeconds) && calculatedSeconds > 0) {
-                    totalSeconds = calculatedSeconds;
-                    totalCraftSeconds += calculatedSeconds;
-                }
+            }
+            const { actionTime, efficiencyMultiplier, expData } = rates.get(step.actionHrid);
+            const calculatedSeconds = (actionTime * step.actionsNeeded) / efficiencyMultiplier;
+            if (Number.isFinite(calculatedSeconds) && calculatedSeconds > 0) {
+                totalSeconds = calculatedSeconds;
+                totalCraftSeconds += calculatedSeconds;
             }
 
-            const expData = calculateExpPerHour(step.actionHrid);
             if (expData?.expPerHour > 0 && expData.actionsPerHour > 0) {
                 const xpPerAction = expData.expPerHour / expData.actionsPerHour;
                 totalXP += xpPerAction * step.actionsNeeded;
@@ -201,9 +210,11 @@ function paintShoppingRow(row, item, status) {
         }
     }
 
-    row.firstChild.textContent = `${name} ${amount}${outlierSuffix}`;
+    const label = `${name} ${amount}${outlierSuffix}`;
+    if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
     row.firstChild.style.color = color;
-    row.title = titles.join('\n');
+    const title = titles.join('\n');
+    if (row.title !== title) row.title = title;
 }
 
 /**
@@ -249,7 +260,8 @@ function paintCraftSteps(stepRows, getCraftRemaining) {
 
         const marker = done ? '✓ ' : isNext ? '▶ ' : '';
         const name = getItemName(step.itemHrid, step.itemName);
-        row.firstChild.textContent = `${marker}${index + 1}. ${name}`;
+        const label = `${marker}${index + 1}. ${name}`;
+        if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
 
         let amount = `x${formatWithSeparator(step.quantity)}${suffix}`;
         if (done) {
@@ -258,7 +270,7 @@ function paintCraftSteps(stepRows, getCraftRemaining) {
             const count = formatWithSeparator(remaining);
             amount = `${t('craftingPlanTreeRenderer.stepRemainingLabel', { count })}${suffix}`;
         }
-        row.lastChild.textContent = amount;
+        if (row.lastChild.textContent !== amount) row.lastChild.textContent = amount;
 
         row.style.color = done ? 'var(--text-color-secondary, #888)' : isNext ? '#fbbf24' : '';
     });

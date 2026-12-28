@@ -6,18 +6,14 @@
 import domObserver from '../../core/dom-observer.js';
 import config from '../../core/config.js';
 import { formatPercentage } from '../../utils/formatters.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 
 class SkillExperiencePercentage {
     constructor() {
         this.isActive = false;
         this.unregisterHandlers = [];
-        this.processedBars = new Set();
+        this.processedBars = new WeakSet();
         this.isInitialized = false;
-        this.updateInterval = null;
-        this.timerRegistry = createTimerRegistry();
-        this.progressBarObservers = new Map(); // Track MutationObservers for each progress bar
+        this.progressBarObserver = null;
     }
 
     /**
@@ -53,6 +49,15 @@ class SkillExperiencePercentage {
         }
 
         this.isActive = true;
+        // A MutationObserver keeps weak references to its targets. No map of bars or
+        // per-bar callback closures should keep old sidebar trees alive after a remount.
+        this.progressBarObserver = new MutationObserver((records) => {
+            const changed = new Set();
+            for (const { target } of records) {
+                if (target.isConnected) changed.add(target);
+            }
+            for (const bar of changed) this.updateSkillPercentage(bar);
+        });
         this.registerObservers();
 
         // Setup observers for any existing progress bars
@@ -84,28 +89,12 @@ class SkillExperiencePercentage {
      * @param {HTMLElement} progressBar - The progress bar element
      */
     setupProgressBarObserver(progressBar) {
-        // Skip if we're already observing this progress bar
-        if (this.progressBarObservers.has(progressBar)) {
-            return;
-        }
-
-        // Initial update
+        if (!this.progressBarObserver) return;
+        // A detached sidebar can receive style updates before React puts it back.
         this.updateSkillPercentage(progressBar);
-
-        // Watch for style attribute changes (width percentage updates)
-        const unwatch = createMutationWatcher(
-            progressBar,
-            () => {
-                this.updateSkillPercentage(progressBar);
-            },
-            {
-                attributes: true,
-                attributeFilter: ['style'],
-            }
-        );
-
-        // Store the observer so we can clean it up later
-        this.progressBarObservers.set(progressBar, unwatch);
+        if (this.processedBars.has(progressBar)) return;
+        this.processedBars.add(progressBar);
+        this.progressBarObserver.observe(progressBar, { attributes: true, attributeFilter: ['style'] });
     }
 
     /**
@@ -180,14 +169,9 @@ class SkillExperiencePercentage {
      * Disable the feature
      */
     disable() {
-        this.timerRegistry.clearAll();
-        this.updateInterval = null;
-
-        // Disconnect all progress bar observers
-        this.progressBarObservers.forEach((unwatch) => {
-            unwatch();
-        });
-        this.progressBarObservers.clear();
+        this.progressBarObserver?.disconnect();
+        this.progressBarObserver = null;
+        this.processedBars = new WeakSet();
 
         // Remove all percentage spans
         document.querySelectorAll('.mwi-exp-percentage').forEach((span) => span.remove());
@@ -195,7 +179,6 @@ class SkillExperiencePercentage {
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
 
-        this.processedBars.clear();
         this.isActive = false;
         this.isInitialized = false;
     }

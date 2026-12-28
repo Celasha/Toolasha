@@ -69,11 +69,14 @@ class CharacterActivityCollector {
         await saveCharacterActivity(this.characterId, record, immediate);
         if (generation !== this.lifecycleGeneration) return;
 
-        await saveAccountPreferences({
-            enabled: config.getSetting('characterActivityStatus'),
-            dateFormat: config.getSettingValue('market_listingDateFormat', 'MM-DD'),
-            timeFormat: config.getSettingValue('market_listingTimeFormat', '24hour'),
-        });
+        await saveAccountPreferences(
+            {
+                enabled: config.getSetting('characterActivityStatus'),
+                dateFormat: config.getSettingValue('market_listingDateFormat', 'MM-DD'),
+                timeFormat: config.getSettingValue('market_listingTimeFormat', '24hour'),
+            },
+            immediate
+        );
     }
 
     /**

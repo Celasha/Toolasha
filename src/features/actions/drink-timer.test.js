@@ -18,7 +18,13 @@ vi.mock('../../core/config.js', () => ({
 }));
 
 vi.mock('../../core/dom-observer.js', () => ({
-    default: { onClass: vi.fn(() => () => {}) },
+    default: {
+        onClass: vi.fn(() => () => {}),
+        onReady: vi.fn((_name, callback) => {
+            callback();
+            return () => {};
+        }),
+    },
 }));
 
 vi.mock('../../core/data-manager.js', () => ({
@@ -77,4 +83,62 @@ describe('DrinkTimer feature toggle', () => {
         mocks.settingChangeHandlers.drinkTimer(true);
         expect(config.getSetting).toHaveBeenCalledWith('drinkTimer');
     });
+});
+
+test('inventory ticks only touch mounted drink panels and keep an unchanged timer in place', async () => {
+    const { default: dataManager } = await import('../../core/data-manager.js');
+    const { default: domObserver } = await import('../../core/dom-observer.js');
+    const { calculateDrinkRemainingSeconds } = await import('../../utils/drink-calculator.js');
+    const root = document.createElement('div');
+    root.id = 'root';
+    document.body.replaceChildren(root);
+    drinkTimerFeature.initialize();
+    const update = dataManager.on.mock.calls.findLast(([key]) => key === 'items_updated')[1];
+    const scan = vi.spyOn(document, 'querySelectorAll');
+    try {
+        update();
+        expect(scan).not.toHaveBeenCalled();
+        const panel = document.createElement('div');
+        panel.className = 'GatheringProductionSkillPanel_consumablesContainer';
+        panel.innerHTML = '<div class="ActionTypeConsumableSlots_actionTypeConsumableSlots"></div>';
+        root.append(panel);
+        root._reactRootContainer = {
+            current: {
+                stateNode: panel.firstElementChild,
+                return: { memoizedProps: { actionTypeHrid: '/action_types/foraging' } },
+            },
+        };
+        const drink = { itemHrid: '/items/tea', name: 'Tea', totalSeconds: 3600 };
+        calculateDrinkRemainingSeconds.mockReturnValue([drink]);
+        const onPanel = domObserver.onClass.mock.calls.findLast(([name]) => name === 'DrinkTimer')[2];
+        // The slot was mounted while the panel still had its placeholder class.
+        const panelClass = panel.className;
+        panel.className = 'placeholder';
+        onPanel(panel.firstElementChild);
+        expect(panel.querySelector('.mwi-drink-timer')).toBeNull();
+        panel.className = panelClass;
+        update();
+        const timer = panel.querySelector('.mwi-drink-timer');
+        expect(timer?.textContent).toContain('1h');
+        update();
+        expect(panel.querySelector('.mwi-drink-timer')).toBe(timer);
+        drink.totalSeconds = 7200;
+        panel.className = 'placeholder';
+        update();
+        expect(panel.textContent).toContain('1h');
+        panel.className = panelClass;
+        update();
+        expect(panel.textContent).toContain('2h');
+        calculateDrinkRemainingSeconds.mockReturnValue([]);
+        update();
+        expect(panel.querySelector('.mwi-drink-timer')).toBeNull();
+        panel.remove();
+        calculateDrinkRemainingSeconds.mockClear();
+        update();
+        expect(calculateDrinkRemainingSeconds).not.toHaveBeenCalled();
+    } finally {
+        scan.mockRestore();
+        drinkTimerFeature.cleanup();
+        document.body.replaceChildren();
+    }
 });

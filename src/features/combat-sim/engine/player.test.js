@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import Player from './player.js';
 import { setGameData } from './game-data.js';
 
@@ -52,6 +52,63 @@ function setSpiritShrineGameData() {
         },
     });
 }
+
+describe('Player combat stat recalculation', () => {
+    test('enumerates each input once, preserving stacked boosts and changes between updates', () => {
+        const player = new Player();
+        const gearKeys = vi.fn(Reflect.ownKeys);
+        const buffKeys = vi.fn(Reflect.ownKeys);
+        player.equipment = new Proxy(
+            { head: { getCombatStat: (stat) => (stat === 'armor' ? 10 : 0) } },
+            { ownKeys: gearKeys }
+        );
+        player.combatBuffs = new Proxy(
+            {
+                first: { typeHrid: '/buff_types/armor', flatBoost: 5, ratioBoost: 0.5 },
+                second: { typeHrid: '/buff_types/armor', flatBoost: 2, ratioBoost: 0.25 },
+                third: { typeHrid: '/buff_types/wisdom', flatBoost: 0.05 },
+                fourth: { typeHrid: '/buff_types/wisdom', flatBoost: 0.03 },
+            },
+            { ownKeys: buffKeys }
+        );
+
+        player.updateCombatDetails();
+        expect(gearKeys).toHaveBeenCalledTimes(1);
+        expect(buffKeys).toHaveBeenCalledTimes(1);
+        expect(player.combatDetails.totalArmor).toBeCloseTo(10.2 * 1.75 + 7);
+        expect(player.combatDetails.combatStats.combatExperience).toBeCloseTo(0.08);
+
+        player.equipment.head = null;
+        delete player.combatBuffs.second;
+        delete player.combatBuffs.third;
+        player.updateCombatDetails();
+        expect(player.combatDetails.totalArmor).toBeCloseTo(0.2 * 1.5 + 5);
+        expect(player.combatDetails.combatStats.combatExperience).toBeCloseTo(0.03);
+    });
+
+    test('recalculates once per reset and restores health after expiring temporary boosts', () => {
+        const player = new Player();
+        const update = vi.spyOn(player, 'updateCombatDetails');
+        player.permanentBuffs.hp = { typeHrid: '/buff_types/max_hitpoints', flatBoost: 20 };
+        player.reset();
+        expect(update).toHaveBeenCalledTimes(1);
+        const startingHp = player.combatDetails.currentHitpoints;
+
+        player.combatBuffs.extra = {
+            typeHrid: '/buff_types/max_hitpoints',
+            uniqueHrid: 'extra',
+            startTime: 0,
+            duration: 10,
+            flatBoost: 25,
+        };
+        player.reset(9);
+        expect(update).toHaveBeenCalledTimes(2);
+        expect(player.combatDetails.currentHitpoints).toBe(startingHp + 25);
+        player.reset(10);
+        expect(update).toHaveBeenCalledTimes(3);
+        expect(player.combatDetails.currentHitpoints).toBe(startingHp);
+    });
+});
 
 describe('Player.createFromDTO - Shrine wiring (UI-002)', () => {
     test('shrineLevels with level 0 contributes no Shrine instance', () => {

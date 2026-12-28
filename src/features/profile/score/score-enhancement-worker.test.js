@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -22,6 +23,7 @@ vi.mock('../../../utils/worker-pool.js', () => ({
     },
 }));
 
+import { calculateScoreEnhancementExpectationTables } from './enhancement-expectation-kernel.js';
 import {
     getScoreEnhancementExpectationTable,
     buildExpectationCacheKey,
@@ -78,6 +80,35 @@ describe('getScoreEnhancementExpectationTable - PSP-06 coalescing / PSP-07 cache
         await getScoreEnhancementExpectationTable(PARAMS);
 
         expect(mocks.execute).toHaveBeenCalledTimes(1);
+    });
+
+    test('unblessed requests share work across drink concentration changes, with separate partial tables', async () => {
+        mocks.execute.mockResolvedValue(FAKE_TABLE);
+        const params = { ...PARAMS, blessedTea: false };
+        await getScoreEnhancementExpectationTable({ ...params, maxTarget: 5 });
+        await getScoreEnhancementExpectationTable(params);
+        await getScoreEnhancementExpectationTable({ ...params, guzzlingBonus: 1.5 });
+        expect(mocks.execute).toHaveBeenCalledTimes(2);
+    });
+
+    test('the inline worker matches the kernel and skips duplicate target-level protection solves', async () => {
+        mocks.execute.mockResolvedValue(FAKE_TABLE);
+        await getScoreEnhancementExpectationTable(PARAMS);
+        const script = await mocks.instances[0].blob.text();
+        const self = { postMessage: vi.fn() };
+        // Execute the actual local Blob with a fake worker endpoint and count solver invocations.
+        const context = { self };
+        runInNewContext(script, context);
+        const solve = vi.spyOn(context, 'solveTwoRightHandSides');
+        self.onmessage({ data: { taskId: 1, data: { params: PARAMS } } });
+        expect(solve).toHaveBeenCalledTimes(191);
+        const table = self.postMessage.mock.calls[0][0].result;
+        expect(table).toEqual(calculateScoreEnhancementExpectationTables(PARAMS));
+        for (let level = 2; level <= 20; level++) {
+            const strategies = table.targets[level];
+            expect(strategies.at(-1)).toEqual({ ...strategies[0], protectFrom: level });
+            expect(strategies.at(-1).attemptsByStart).not.toBe(strategies[0].attemptsByStart);
+        }
     });
 
     test('a changed probability-affecting parameter is a cache miss', async () => {

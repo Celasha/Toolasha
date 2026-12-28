@@ -122,6 +122,39 @@ beforeEach(() => {
 });
 
 describe('computeLiveProjection - limiter selection', () => {
+    test.each([
+        ['/actions/combat/zone', '/action_types/combat', 'infinite'],
+        ['/actions/enhancing/enhance', '/action_types/enhancing', 'unknown'],
+    ])('skips inventory enumeration for %s', (actionHrid, type, terminalCause) => {
+        mocks.currentActions = [action({ actionHrid })];
+        mocks.actionDetailsByHrid[actionHrid] = actionDetails({ type });
+        expect(computeLiveProjection().terminalCause).toBe(terminalCause);
+        expect(dataManager.getInventory).not.toHaveBeenCalled();
+        expect(actionTimeDisplay.buildInventoryLookup).not.toHaveBeenCalled();
+    });
+
+    test('uses one private balance copy across a queue and skips projecting the final inventory', () => {
+        mocks.currentActions = [action(), action(), action(), action()];
+        mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails({
+            inputItems: [{ itemHrid: '/items/log', count: 2 }],
+        });
+        mocks.inventory = [inventoryItem('/items/log', 12)];
+        const lookups = [];
+        const counts = [];
+        actionTimeDisplay.calculateSingleQueueActionTime.mockImplementation((_action, _details, lookup) => {
+            lookups.push(lookup);
+            counts.push(lookup.byHrid['/items/log']);
+            return timing();
+        });
+
+        expect(computeLiveProjection().terminalCause).toBe('queue');
+        expect(counts).toEqual([12, 10, 8, 6]);
+        expect(actionTimeDisplay.buildInventoryLookup).toHaveBeenCalledOnce();
+        expect(new Set(lookups).size).toBe(2);
+        expect(lookups[0].byHrid['/items/log']).toBe(12);
+        expect(lookups[3].byEnhancedKey['/items/log::0']).toBe(6);
+    });
+
     test('one finite action, no queue -> action ends', () => {
         mocks.currentActions = [action()];
         mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();

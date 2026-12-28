@@ -39,6 +39,7 @@ vi.mock('./queue-snapshot.js', () => ({
 }));
 
 import { QueueMonitorUI } from './queue-monitor-ui.js';
+import queueSnapshot from './queue-snapshot.js';
 
 beforeEach(() => {
     vi.useFakeTimers();
@@ -74,6 +75,48 @@ describe('QueueMonitorUI lifecycle', () => {
         expect(mocks.on).toHaveBeenCalledTimes(1);
         expect(ui.isInitialized).toBe(true);
         expect(ui.isInitializing).toBe(false);
+    });
+
+    test('skips collapsed ticks, refreshes on expansion and keeps unchanged rows and their click listeners', async () => {
+        mocks.get.mockResolvedValueOnce(true).mockResolvedValueOnce(null);
+        queueSnapshot.getOtherCharacterSnapshots.mockReturnValue([
+            { characterName: 'Other', characterId: 2, actions: [], totalQueueSeconds: 0, timestamp: Date.now() },
+        ]);
+        const ui = new QueueMonitorUI();
+        await ui.initialize();
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(queueSnapshot.getOtherCharacterSnapshots).not.toHaveBeenCalled();
+
+        ui.panel.querySelector('#toolasha-qm-toggle').click();
+        const row = ui.bodyEl.querySelector('[data-char-id]');
+        expect(row.textContent).toContain('Other');
+        await vi.advanceTimersByTimeAsync(30000);
+        expect(ui.bodyEl.querySelector('[data-char-id]')).toBe(row);
+        row.click();
+        expect(ui.bodyEl.textContent).toContain('▾');
+        ui.disable();
+        queueSnapshot.getOtherCharacterSnapshots.mockReturnValue([]);
+    });
+
+    test('document mousemove is registered only during a drag and removed on disable', async () => {
+        mocks.get.mockResolvedValue(false);
+        const add = vi.spyOn(document, 'addEventListener');
+        const remove = vi.spyOn(document, 'removeEventListener');
+        const ui = new QueueMonitorUI();
+        await ui.initialize();
+        const header = ui.panel.firstElementChild;
+        const move = ui._dragMouseMoveHandler;
+        expect(add).not.toHaveBeenCalledWith('mousemove', move);
+        header.dispatchEvent(new MouseEvent('mousedown'));
+        expect(add).toHaveBeenCalledWith('mousemove', move);
+        document.dispatchEvent(new MouseEvent('mouseup'));
+        expect(remove).toHaveBeenCalledWith('mousemove', move);
+        header.dispatchEvent(new MouseEvent('mousedown'));
+        remove.mockClear();
+        ui.disable();
+        expect(remove).toHaveBeenCalledWith('mousemove', move);
+        add.mockRestore();
+        remove.mockRestore();
     });
 
     test('cancels the delayed character refresh during disable', async () => {

@@ -28,6 +28,10 @@ const tooltipFit = {
      */
     watch(popper) {
         if (this.observers.has(popper)) return;
+        // A popup removed before layout may never deliver a resize to release it.
+        for (const previous of this.observers.keys()) {
+            if (!previous.isConnected) this.forget(previous);
+        }
         fixTooltipOverflow(popper);
 
         const inner = popper.querySelector('.MuiTooltip-tooltip');

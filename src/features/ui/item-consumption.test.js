@@ -82,6 +82,8 @@ vi.mock('../../core/loadout-state.js', () => ({
 const { getCombatUse, getDrinkUse, getItemConsumption, getKeyUse, getPerRunUse, getQueueUse } =
     await import('./item-consumption.js');
 
+const { default: actionTimeDisplay } = await import('../actions/action-time-display.js');
+
 const CHEESE = '/items/cheese';
 const MILK = '/items/milk';
 const INV = '/item_locations/inventory';
@@ -310,6 +312,32 @@ describe('getCombatUse', () => {
 });
 
 describe('getItemConsumption', () => {
+    test('skips inventory and queue projection when an owned item is unrelated to a recipe and drinks', () => {
+        state.inventory = [{ itemHrid: MILK, count: 10, itemLocationHrid: INV }];
+        state.actions = [queued('/actions/cooking/a')];
+        state.details['/actions/cooking/a'] = craft('/actions/cooking/a', [{ itemHrid: CHEESE, count: 1 }]);
+        state.timings['/actions/cooking/a'] = timing();
+        actionTimeDisplay.calculateSingleQueueActionTime.mockClear();
+        actionTimeDisplay.buildInventoryLookup.mockClear();
+
+        expect(getItemConsumption(MILK)).toBeNull();
+        expect(actionTimeDisplay.calculateSingleQueueActionTime).not.toHaveBeenCalled();
+        expect(actionTimeDisplay.buildInventoryLookup).not.toHaveBeenCalled();
+    });
+
+    test('still projects upgrades and checks unrelated recipes for slotted drinks', () => {
+        state.inventory = [{ itemHrid: MILK, count: 10, itemLocationHrid: INV }];
+        state.actions = [queued('/actions/cooking/a')];
+        state.details['/actions/cooking/a'] = craft('/actions/cooking/a', [], { upgradeItemHrid: MILK });
+        state.timings['/actions/cooking/a'] = timing({ count: 5 });
+        state.drinks['/action_types/cooking'] = [{ itemHrid: '/items/tea', totalSeconds: 100 }];
+
+        expect(getItemConsumption(MILK).queue).toMatchObject({ used: 5, left: 5 });
+        expect(getItemConsumption('/items/tea').drinks).toEqual([
+            { actionTypeHrid: '/action_types/cooking', seconds: 100, stock: 0 },
+        ]);
+    });
+
     test('has nothing for coins or when nothing applies', () => {
         expect(getItemConsumption('/items/coin')).toBeNull();
         expect(getItemConsumption(MILK)).toBeNull();

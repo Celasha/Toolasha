@@ -289,3 +289,94 @@ describe('InventoryBadgeManager.calculateItemPrices - Labyrinth tokens and scrol
         expect(itemElem.dataset.askValue).toBe('0');
     });
 });
+
+describe('InventoryBadgeManager full refresh', () => {
+    test('batches wrappers and avoids redundant badge queries and dataset writes on an inventory update', async () => {
+        const { default: dataManager } = await import('../../core/data-manager.js');
+        const { parseItemCount } = await import('../../utils/number-parser.js');
+        vi.clearAllMocks();
+        parseItemCount.mockImplementation(Number);
+        dataManager.getInitClientData.mockReturnValue({ itemDetailMap: {} });
+        const item = { itemHrid: '/items/redwood_log', count: 5, itemLocationHrid: '/item_locations/inventory' };
+        dataManager.getInventory.mockReturnValue([item]);
+        mockGetPricesBatch.mockImplementation(() => new Map([['/items/redwood_log:0', { ask: 100, bid: 90 }]]));
+        mockCheckOutlier.mockImplementation((_hrid, _level, value) => ({ value, isOutlier: false }));
+        const inventory = document.createElement('div');
+        const tile = `<div class="Item_itemContainer"><svg><use href="#redwood_log"></use></svg>
+            <div class="Item_count">5</div></div>`;
+        inventory.innerHTML = `<div>${tile.repeat(20)}</div>`.repeat(8);
+        document.body.append(inventory);
+        const manager = new inventoryBadgeManager.constructor();
+        manager.currentInventoryElem = inventory;
+        const checkBadge = vi.spyOn(manager, 'itemHasBadges');
+        const render = vi.fn();
+        manager.registerProvider('test', render);
+
+        const refresh = async () => {
+            manager.lastRenderTime = 0;
+            manager.lastCalculationTime = 0;
+            manager.invalidateCache();
+            await manager.renderAllBadges();
+        };
+        await refresh();
+        const first = inventory.querySelector('.Item_itemContainer');
+        expect(first.dataset.askValue).toBe('500');
+        vi.clearAllMocks();
+        const records = [];
+        const observer = new MutationObserver((batch) => records.push(...batch));
+        observer.observe(inventory, { attributes: true, subtree: true });
+        first.querySelector('.Item_count').textContent = '6';
+        await refresh();
+        observer.disconnect();
+        expect(mockGetPricesBatch).toHaveBeenCalledTimes(1);
+        expect(checkBadge).not.toHaveBeenCalled();
+        expect(render).toHaveBeenCalledTimes(160);
+        expect(first.dataset.askValue).toBe('600');
+        expect(first.dataset.bidValue).toBe('540');
+        expect(records.map((record) => record.attributeName).sort()).toEqual(['data-ask-value', 'data-bid-value']);
+        inventory.remove();
+        vi.clearAllMocks();
+        await refresh();
+        expect(mockGetPricesBatch).not.toHaveBeenCalled();
+        expect(render).not.toHaveBeenCalled();
+    });
+
+    test('a remounted inventory is priced and rendered even when the previous pass is in flight', async () => {
+        const manager = new inventoryBadgeManager.constructor();
+        const inventory = document.createElement('div');
+        inventory.innerHTML = '<div><div class="Item_itemContainer"></div></div>';
+        const replacement = inventory.cloneNode(true);
+        document.body.append(inventory);
+        manager.currentInventoryElem = inventory;
+        const render = vi.fn();
+        manager.registerProvider('test', render);
+        const prices = vi.spyOn(manager, 'calculateItemPrices').mockResolvedValue();
+        const pending = manager.renderAllBadges();
+        inventory.replaceWith(replacement);
+        manager.currentInventoryElem = replacement;
+        await pending;
+        expect(prices).toHaveBeenCalledTimes(2);
+        expect(render).toHaveBeenCalledExactlyOnceWith(replacement.querySelector('.Item_itemContainer'));
+        replacement.remove();
+    });
+});
+
+test('badge fallback uses the first secondary output, fresh asks and material-only Artisan reduction', async () => {
+    const { default: dataManager } = await import('../../core/data-manager.js');
+    const { getItemPrice } = await import('../../utils/market-data.js');
+    const itemHrid = '/items/secondary';
+    const actionDetailMap = {
+        first: {
+            outputItems: [{ itemHrid: '/items/other' }, { itemHrid, count: 2 }],
+            inputItems: [{ itemHrid: '/items/input', count: 3 }],
+            upgradeItemHrid: '/items/upgrade',
+        },
+        second: { outputItems: [{ itemHrid, count: 1 }] },
+    };
+    dataManager.getInitClientData.mockReturnValue({ actionDetailMap });
+    getItemPrice.mockReturnValueOnce(10).mockReturnValueOnce(100);
+    expect(inventoryBadgeManager.calculateCraftingCost(itemHrid)).toBe((27 + 100) / 2);
+    getItemPrice.mockReturnValueOnce(20).mockReturnValueOnce(200);
+    expect(inventoryBadgeManager.calculateCraftingCost(itemHrid)).toBe((54 + 200) / 2);
+    expect(inventoryBadgeManager.calculateCraftingCost('/items/unknown')).toBe(0);
+});

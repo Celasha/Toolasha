@@ -46,6 +46,44 @@ describe('CollectionNavigation tile lifecycle', () => {
         expect(feature.tileClickHandlers.size).toBe(0);
     });
 
+    test('batches pruning across tile callbacks and rescans, including an empty panel', async () => {
+        const feature = new CollectionNavigation();
+        const panel = document.createElement('div');
+        document.body.appendChild(panel);
+        panel.innerHTML = '<div class="Collection_tierGray__test"></div>'.repeat(64);
+        const prune = vi.spyOn(feature, 'pruneDetachedTileHandlers');
+
+        for (const tile of panel.children) feature.handleCollectionTile(tile);
+        feature.rescanGrayTiles(panel);
+        await Promise.resolve();
+
+        expect(prune).toHaveBeenCalledTimes(1);
+        expect(feature.tileClickHandlers.size).toBe(64);
+        const first = panel.firstChild;
+        panel.replaceChildren();
+        feature.rescanGrayTiles(panel);
+        await Promise.resolve();
+        expect(feature.tileClickHandlers.size).toBe(0);
+        expect(first.style.cursor).toBe('');
+        expect(first.dataset.mwiCollectionNav).toBeUndefined();
+        feature.disable();
+    });
+
+    test('watches the replacement panel after the first panel unmounts', async () => {
+        const feature = new CollectionNavigation();
+        const panel = document.createElement('div');
+        document.body.appendChild(panel);
+        feature.attachPanelObserver(panel);
+        const replacement = document.createElement('div');
+        panel.replaceWith(replacement);
+        feature.attachPanelObserver(replacement);
+        replacement.innerHTML = '<div class="Collection_tierGray__test"></div>';
+        await Promise.resolve();
+
+        expect(feature.tileClickHandlers.has(replacement.firstChild)).toBe(true);
+        feature.disable();
+    });
+
     test('prunes detached tile handler references', () => {
         const feature = new CollectionNavigation();
         const tile = document.createElement('div');

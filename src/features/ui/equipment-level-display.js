@@ -103,11 +103,6 @@ class EquipmentLevelDisplay {
         );
 
         for (const div of iconDivs) {
-            // Skip if already has a name element (tooltip is open)
-            if (div.querySelector('div.Item_name__2C42x')) {
-                continue;
-            }
-
             // Get the use element inside this div
             const useElement = div.querySelector('use');
             if (!useElement) {
@@ -121,6 +116,11 @@ class EquipmentLevelDisplay {
 
             // Skip if this div already has the correct overlay for this href
             if (this.processedHrefs.get(div) === href) {
+                continue;
+            }
+
+            // Only new or changed icons need the tooltip exclusion query.
+            if (div.querySelector('div.Item_name__2C42x')) {
                 continue;
             }
 

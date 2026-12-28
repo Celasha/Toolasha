@@ -260,6 +260,49 @@ describe('marketplace-tabs', () => {
         cleanup();
     });
 
+    test('unrelated body changes skip document scans and computed styles, but ancestor visibility still matters', async () => {
+        const { panel, tabs, referenceTab } = makeMarketplacePanel();
+        const wrapper = document.createElement('div');
+        const other = document.createElement('div');
+        document.body.append(wrapper, other);
+        wrapper.append(panel);
+        tabs.appendChild(createMaterialTab(makeMaterial(), referenceTab, vi.fn(), 'ACTIONS'));
+        const onTabsGone = vi.fn();
+        const cleanup = setupMarketplaceCleanupObserver({ owner: 'ACTIONS', onTabsGone });
+        const scan = vi.spyOn(document, 'querySelectorAll');
+        const styles = vi.spyOn(window, 'getComputedStyle');
+        try {
+            for (let i = 0; i < 20; i++) {
+                other.className = 'timer-' + i;
+                other.style.width = i + 'px';
+                other.textContent = String(i);
+                await Promise.resolve();
+            }
+            expect(scan).not.toHaveBeenCalled();
+            expect(styles).not.toHaveBeenCalled();
+            wrapper.hidden = true;
+            await Promise.resolve();
+            expect(onTabsGone).toHaveBeenCalledTimes(1);
+        } finally {
+            cleanup();
+            scan.mockRestore();
+            styles.mockRestore();
+        }
+    });
+
+    test('adding the marketplace class to a second root promptly fails closed', async () => {
+        const { tabs, referenceTab } = makeMarketplacePanel();
+        tabs.appendChild(createMaterialTab(makeMaterial(), referenceTab, vi.fn(), 'ACTIONS'));
+        const { panel } = makeMarketplacePanel();
+        panel.className = 'pending';
+        const onTabsGone = vi.fn();
+        const cleanup = setupMarketplaceCleanupObserver({ owner: 'ACTIONS', onTabsGone });
+        panel.className = 'MarketplacePanel_marketplacePanel__late';
+        await Promise.resolve();
+        expect(onTabsGone).toHaveBeenCalledTimes(1);
+        cleanup();
+    });
+
     test('cleanup observer reacts promptly to tab removal and panel hiding without duplicate notifications', async () => {
         const { panel, tabs, referenceTab } = makeMarketplacePanel();
         const onTabsGone = vi.fn();

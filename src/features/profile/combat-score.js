@@ -26,7 +26,7 @@ import { getClientData, getProfileList } from '../combat/combat-sim-export.js';
 import { constructMilkonomyExport } from '../combat/milkonomy-export.js';
 import { handleViewCardClick, handleViewCardFromSnapshot } from './character-card-button.js';
 import { buildPartyProfileRows } from './party-profile-status.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
+import { watchProfileOverview } from './profile-overview.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import loadoutState from '../../core/loadout-state.js';
 import combatSimUI from '../combat-sim/combat-sim-ui.js';
@@ -48,6 +48,12 @@ class CombatScore {
     constructor() {
         this.isActive = false;
         this.currentPanel = null;
+        this.stopScoreWatch = null;
+        this.stopAbilitiesWatch = null;
+        this.stopAbilitiesDrag = null;
+        this.dropdownListeners = [];
+        this.partyPreviewGeneration = 0;
+        this.closePartyListener = null;
         this.currentAbilitiesPanel = null;
         this.abilitiesModal = null; // Profile modal the abilities panel was opened beside
         this.abilitiesAnchorObserver = null; // ResizeObserver following the score panel (underScore)
@@ -235,11 +241,14 @@ class CombatScore {
         // Note: Memory cache is handled by websocket.js listener (don't duplicate here)
 
         // Wait for profile panel to appear in DOM
-        const profilePanel = await this.waitForProfilePanel();
+        const profilePanel = await this.waitForProfilePanel(generation);
+        if (generation !== this.profileGeneration) return;
         if (!profilePanel) {
             console.error('[CombatScore] Could not find profile panel');
             return;
         }
+
+        if (!profilePanel.isConnected) return;
 
         // Find the modal container - the visible OUTER native Sharable Profile modal, not the
         // inner Overview TabPanel (TLA-041C rev2 geometry fix).
@@ -269,8 +278,8 @@ class CombatScore {
      * Wait for profile panel to appear in DOM
      * @returns {Promise<Element|null>} Profile panel element or null if timeout
      */
-    async waitForProfilePanel() {
-        for (let i = 0; i < 20; i++) {
+    async waitForProfilePanel(generation = this.profileGeneration) {
+        for (let i = 0; i < 20 && generation === this.profileGeneration; i++) {
             const panel = document.querySelector('div.SharableProfile_overviewTab__W4dCV');
             if (panel) {
                 return panel;
@@ -302,6 +311,7 @@ class CombatScore {
             // Yield one paint before starting any remaining main-thread preparation.
             await new Promise((resolve) => requestAnimationFrame(resolve));
 
+            if (generation !== this.profileGeneration || this.currentPanel !== panel || !panel.isConnected) return;
             const scoreData = await calculateCombatScore(profileData);
 
             // A newer profile opened while this one was calculating (PSP-16), or this panel was
@@ -309,7 +319,7 @@ class CombatScore {
             if (generation !== this.profileGeneration) return;
             if (this.currentPanel !== panel || !panel.isConnected) return;
 
-            this.updateScorePanel(panel, profileData, scoreData, modalContainer);
+            this.updateScorePanel(panel, scoreData);
         } catch (error) {
             console.error('[CombatScore] Error handling profile:', error);
         }
@@ -511,7 +521,7 @@ class CombatScore {
                     line-height: 1;
                 " title="${t('combatScore.closeTooltip')}">×</span>
             </div>
-            ${this.buildScoreSectionsHTML(scoreData)}
+            <div class="mwi-score-sections">${this.buildScoreSectionsHTML(scoreData)}</div>
             <div id="mwi-button-container" style="margin-top: 12px; display: flex; flex-direction: column; gap: 6px;">
                 <div id="mwi-metz-sim-wrapper" style="position: relative; display: flex; gap: 4px;">
                     <button id="mwi-metz-sim-export-btn" style="
@@ -588,11 +598,7 @@ class CombatScore {
      * @returns {Element} the created panel, for lifecycle guard checks
      */
     showScorePanel(profileData, scoreData, modalContainer) {
-        // Remove existing panel if any
-        if (this.currentPanel) {
-            this.currentPanel.remove();
-            this.currentPanel = null;
-        }
+        this.removeScorePanel();
 
         // Create panel element - a fixed desktop border-box width in every state (TLA-041C rev2).
         // No loading/final/hidden-equipment/own-profile-button/name-length/expanded-row content is
@@ -623,26 +629,34 @@ class CombatScore {
         this.positionPanel(panel, modalContainer);
 
         // Set up event listeners
-        this.setupPanelEvents(panel, modalContainer, scoreData, profileData);
-
-        // Set up cleanup observer
-        this.setupCleanupObserver(panel, modalContainer);
+        this.setupPanelEvents(panel, profileData);
+        if (scoreData) this.setupScoreSectionEvents(panel, scoreData);
+        this.stopScoreWatch = watchProfileOverview(modalContainer, () => this.removeScorePanel());
 
         return panel;
     }
 
-    /**
-     * Replace an existing (loading-shell) panel's content in place once its Score has resolved.
-     * Never repositions - the panel's outer width is fixed, so nothing here can move/overlap the
-     * native modal (TLA-041C).
-     * @param {Element} panel
-     * @param {Object} profileData
-     * @param {Object} scoreData
-     * @param {Element} modalContainer
-     */
-    updateScorePanel(panel, profileData, scoreData, modalContainer) {
-        panel.innerHTML = this.buildPanelInnerHTML(profileData, scoreData);
-        this.setupPanelEvents(panel, modalContainer, scoreData, profileData);
+    /** Fill only the score sections. Keep the existing controls, menus and their event handlers. */
+    updateScorePanel(panel, scoreData) {
+        const sections = panel.querySelector('.mwi-score-sections');
+        sections.innerHTML = this.buildScoreSectionsHTML(scoreData);
+        this.setupScoreSectionEvents(sections, scoreData);
+    }
+
+    /** Release any document listeners and references to the previous score panel. */
+    removeScorePanel() {
+        this.stopScoreWatch?.();
+        this.stopScoreWatch = null;
+        for (const listener of this.dropdownListeners) document.removeEventListener('click', listener);
+        this.dropdownListeners.length = 0;
+        this.removePartyExportPreview();
+        this.currentPanel?.remove();
+        this.currentPanel = null;
+        if (this.abilitiesAnchorObserver) {
+            this.abilitiesAnchorObserver.disconnect();
+            this.abilitiesAnchorObserver = null;
+            this.anchorAbilitiesPanel(this.currentAbilitiesPanel);
+        }
     }
 
     /**
@@ -681,31 +695,8 @@ class CombatScore {
         panel.style.top = modalRect.top + 'px';
     }
 
-    /**
-     * Set up panel event listeners
-     * @param {Element} panel - Score panel element
-     * @param {Element} modal - Modal container element
-     * @param {Object} scoreData - Score data
-     * @param {Object} profileData - Profile data from WebSocket
-     */
-    setupPanelEvents(panel, modal, scoreData, profileData) {
-        this.renderPartyProfileStatus(panel, profileData);
-
-        // Close button
-        const closeBtn = panel.querySelector('#mwi-score-close-btn');
-        if (closeBtn) {
-            closeBtn.addEventListener('click', () => {
-                panel.remove();
-                this.currentPanel = null;
-            });
-            closeBtn.addEventListener('mouseover', () => {
-                closeBtn.style.color = '#fff';
-            });
-            closeBtn.addEventListener('mouseout', () => {
-                closeBtn.style.color = '#aaa';
-            });
-        }
-
+    /** Bind the expandable score details after they have been rendered. */
+    setupScoreSectionEvents(panel, scoreData) {
         // Toggle main score details
         const toggleBtn = panel.querySelector('#mwi-score-toggle');
         const details = panel.querySelector('#mwi-score-details');
@@ -866,6 +857,36 @@ class CombatScore {
                     });
             });
         }
+    }
+
+    /** Keep the document listener only while its menu is mounted. */
+    watchDropdown(button, dropdown) {
+        const close = (event) => {
+            if (event.target !== button && !dropdown.contains(event.target) && dropdown.style.display !== 'none') {
+                dropdown.style.display = 'none';
+            }
+        };
+        this.dropdownListeners.push(close);
+        document.addEventListener('click', close);
+    }
+
+    /** Set up the controls that remain mounted while the score is calculated. */
+    setupPanelEvents(panel, profileData) {
+        this.renderPartyProfileStatus(panel, profileData);
+
+        // Close button
+        const closeBtn = panel.querySelector('#mwi-score-close-btn');
+        if (closeBtn) {
+            closeBtn.addEventListener('click', () => {
+                if (this.currentPanel === panel) this.removeScorePanel();
+            });
+            closeBtn.addEventListener('mouseover', () => {
+                closeBtn.style.color = '#fff';
+            });
+            closeBtn.addEventListener('mouseout', () => {
+                closeBtn.style.color = '#aaa';
+            });
+        }
 
         // Metz Sim Export button
         const metzSimBtn = panel.querySelector('#mwi-metz-sim-export-btn');
@@ -907,20 +928,22 @@ class CombatScore {
             });
         }
 
+        // Both menus use the same resolved snapshots for this render.
+        const profileCharId =
+            profileData?.profile?.sharableCharacter?.id ||
+            profileData?.profile?.characterSkills?.[0]?.characterID ||
+            profileData?.profile?.character?.id;
+        const isOwnCharacter = profileCharId != null && profileCharId === dataManager.getCurrentCharacterId();
+        const snapshots = isOwnCharacter
+            ? loadoutState.getAllSnapshots().filter((snapshot) => snapshot.isUsableForCalculation)
+            : [];
+
         // Metz Sim loadout dropdown for own character only
         const metzSimLoadoutBtn = panel.querySelector('#mwi-metz-sim-loadout-btn');
         const metzSimLoadoutDropdown = panel.querySelector('#mwi-metz-sim-loadout-dropdown');
         if (metzSimLoadoutBtn && metzSimLoadoutDropdown) {
-            const profileCharId =
-                profileData?.profile?.sharableCharacter?.id ||
-                profileData?.profile?.characterSkills?.[0]?.characterID ||
-                profileData?.profile?.character?.id;
-            const isOwnCharacter = profileCharId === dataManager.getCurrentCharacterId();
             if (isOwnCharacter) {
-                const allSnapshots = loadoutState
-                    .getAllSnapshots()
-                    .filter((snapshot) => snapshot.isUsableForCalculation);
-                const combatSnapshots = allSnapshots.filter((s) => s.actionTypeHrid === '/action_types/combat');
+                const combatSnapshots = snapshots.filter((s) => s.actionTypeHrid === '/action_types/combat');
                 if (combatSnapshots.length > 0) {
                     metzSimLoadoutBtn.style.display = '';
 
@@ -992,16 +1015,7 @@ class CombatScore {
                         });
                     });
 
-                    const closeMetzSimDropdown = (e) => {
-                        if (!document.body.contains(metzSimLoadoutDropdown)) {
-                            document.removeEventListener('click', closeMetzSimDropdown);
-                            return;
-                        }
-                        if (!metzSimLoadoutDropdown.contains(e.target) && e.target !== metzSimLoadoutBtn) {
-                            metzSimLoadoutDropdown.style.display = 'none';
-                        }
-                    };
-                    document.addEventListener('click', closeMetzSimDropdown);
+                    this.watchDropdown(metzSimLoadoutBtn, metzSimLoadoutDropdown);
                 }
             }
         }
@@ -1038,13 +1052,7 @@ class CombatScore {
         const loadoutBtn = panel.querySelector('#mwi-character-card-loadout-btn');
         const loadoutDropdown = panel.querySelector('#mwi-loadout-dropdown');
         if (loadoutBtn && loadoutDropdown) {
-            const profileCharId =
-                profileData?.profile?.sharableCharacter?.id ||
-                profileData?.profile?.characterSkills?.[0]?.characterID ||
-                profileData?.profile?.character?.id;
-            const isOwnCharacter = profileCharId === dataManager.getCurrentCharacterId();
             if (isOwnCharacter) {
-                const snapshots = loadoutState.getAllSnapshots().filter((snapshot) => snapshot.isUsableForCalculation);
                 if (snapshots.length > 0) {
                     loadoutBtn.style.display = '';
 
@@ -1088,16 +1096,7 @@ class CombatScore {
                         });
                     });
 
-                    const closeDropdown = (e) => {
-                        if (!document.body.contains(loadoutDropdown)) {
-                            document.removeEventListener('click', closeDropdown);
-                            return;
-                        }
-                        if (!loadoutDropdown.contains(e.target) && e.target !== loadoutBtn) {
-                            loadoutDropdown.style.display = 'none';
-                        }
-                    };
-                    document.addEventListener('click', closeDropdown);
+                    this.watchDropdown(loadoutBtn, loadoutDropdown);
                 }
             }
         }
@@ -1181,7 +1180,7 @@ class CombatScore {
         this.setupAbilitiesPanelEvents(panel);
 
         // Set up cleanup observer
-        this.setupAbilitiesCleanupObserver(panel, modalContainer);
+        this.stopAbilitiesWatch = watchProfileOverview(modalContainer, () => this.removeAbilitiesPanel());
     }
 
     /**
@@ -1214,6 +1213,10 @@ class CombatScore {
      * Remove the abilities panel and stop following the score panel
      */
     removeAbilitiesPanel() {
+        this.stopAbilitiesWatch?.();
+        this.stopAbilitiesWatch = null;
+        this.stopAbilitiesDrag?.();
+        this.stopAbilitiesDrag = null;
         if (this.abilitiesAnchorObserver) {
             this.abilitiesAnchorObserver.disconnect();
             this.abilitiesAnchorObserver = null;
@@ -1368,84 +1371,17 @@ class CombatScore {
             const onUp = () => {
                 document.removeEventListener('mousemove', onMove);
                 document.removeEventListener('mouseup', onUp);
+                this.stopAbilitiesDrag = null;
             };
             header.addEventListener('mousedown', (e) => {
                 if (e.target.id === 'mwi-abilities-close-btn') return;
                 dragOffset.x = e.clientX - panel.offsetLeft;
                 dragOffset.y = e.clientY - panel.offsetTop;
+                this.stopAbilitiesDrag = onUp;
                 document.addEventListener('mousemove', onMove);
                 document.addEventListener('mouseup', onUp);
             });
         }
-    }
-
-    /**
-     * Set up cleanup observer for abilities panel
-     * @param {Element} panel - Abilities panel element
-     * @param {Element} modal - Modal container element
-     */
-    setupAbilitiesCleanupObserver(panel, modal) {
-        // Defensive check for document.body
-        if (!document.body) {
-            console.warn('[Combat Score] document.body not available for abilities cleanup observer');
-            return;
-        }
-
-        const cleanupObserver = createMutationWatcher(
-            document.body,
-            () => {
-                if (
-                    !document.body.contains(modal) ||
-                    !document.querySelector('div.SharableProfile_overviewTab__W4dCV')
-                ) {
-                    if (this.currentAbilitiesPanel === panel) {
-                        this.removeAbilitiesPanel();
-                    } else {
-                        panel.remove();
-                    }
-                    cleanupObserver();
-                }
-            },
-            {
-                childList: true,
-                subtree: true,
-            }
-        );
-    }
-
-    /**
-     * Set up cleanup observer to remove panel when modal closes
-     * @param {Element} panel - Score panel element
-     * @param {Element} modal - Modal container element
-     */
-    setupCleanupObserver(panel, modal) {
-        // Defensive check for document.body
-        if (!document.body) {
-            console.warn('[Combat Score] document.body not available for cleanup observer');
-            return;
-        }
-
-        const cleanupObserver = createMutationWatcher(
-            document.body,
-            () => {
-                if (
-                    !document.body.contains(modal) ||
-                    !document.querySelector('div.SharableProfile_overviewTab__W4dCV')
-                ) {
-                    panel.remove();
-                    this.currentPanel = null;
-                    if (this.currentPartyExportPanel) {
-                        this.currentPartyExportPanel.remove();
-                        this.currentPartyExportPanel = null;
-                    }
-                    cleanupObserver();
-                }
-            },
-            {
-                childList: true,
-                subtree: true,
-            }
-        );
     }
 
     /**
@@ -1656,13 +1592,11 @@ class CombatScore {
      * @param {Element} anchorEl - Element to position the preview panel below
      */
     async showPartyExportPreview(snapshotName, anchorEl) {
-        if (this.currentPartyExportPanel) {
-            this.currentPartyExportPanel.remove();
-            this.currentPartyExportPanel = null;
-        }
-
+        this.removePartyExportPreview();
+        const generation = this.partyPreviewGeneration;
         const characterData = dataManager.characterData;
         const profileList = await getProfileList();
+        if (generation !== this.partyPreviewGeneration || !anchorEl.isConnected) return;
         const now = Date.now();
 
         const rows = [
@@ -1750,19 +1684,20 @@ class CombatScore {
             await this.handleExportFullParty(snapshotName, copyBtn);
         });
 
-        const closePanel = (e) => {
-            if (!document.body.contains(panel)) {
-                document.removeEventListener('click', closePanel);
-                return;
-            }
-            if (!panel.contains(e.target) && e.target !== anchorEl) {
-                panel.remove();
-                if (this.currentPartyExportPanel === panel) this.currentPartyExportPanel = null;
-                document.removeEventListener('click', closePanel);
-            }
+        // The opening click stops propagation before calling this async method.
+        this.closePartyListener = (e) => {
+            if (!panel.contains(e.target) && e.target !== anchorEl) this.removePartyExportPreview();
         };
-        // Deferred so the click that opened this panel doesn't also close it.
-        setTimeout(() => document.addEventListener('click', closePanel), 0);
+        document.addEventListener('click', this.closePartyListener);
+    }
+
+    /** Close the party preview and invalidate pending opens when its score panel closes. */
+    removePartyExportPreview() {
+        this.partyPreviewGeneration++;
+        if (this.closePartyListener) document.removeEventListener('click', this.closePartyListener);
+        this.closePartyListener = null;
+        this.currentPartyExportPanel?.remove();
+        this.currentPartyExportPanel = null;
     }
 
     /**
@@ -1799,10 +1734,7 @@ class CombatScore {
             button.textContent = t('combatScore.copiedStatus');
             button.style.background = `${config.COLOR_PROFIT}`;
             const resetTimeout = setTimeout(() => {
-                if (this.currentPartyExportPanel) {
-                    this.currentPartyExportPanel.remove();
-                    this.currentPartyExportPanel = null;
-                }
+                if (this.currentPartyExportPanel?.contains(button)) this.removePartyExportPreview();
             }, 1200);
             this.timerRegistry.registerTimeout(resetTimeout);
         } catch (error) {
@@ -2129,19 +2061,10 @@ class CombatScore {
             this.loadoutSharedHandler = null;
         }
 
+        this.profileGeneration++;
         this.timerRegistry.clearAll();
-
-        if (this.currentPanel) {
-            this.currentPanel.remove();
-            this.currentPanel = null;
-        }
-
         this.removeAbilitiesPanel();
-
-        if (this.currentPartyExportPanel) {
-            this.currentPartyExportPanel.remove();
-            this.currentPartyExportPanel = null;
-        }
+        this.removeScorePanel();
 
         this.isActive = false;
         this.isInitialized = false;

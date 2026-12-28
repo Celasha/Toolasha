@@ -77,14 +77,14 @@ class CombatLive {
         webSocketHook.onSocketEvent('close', this.socketCloseHandler);
 
         combatLiveUI.initialize({
-            getSummary: () => this.stats.getSummary(),
+            getSummary: (options) => this.stats.getSummary(undefined, options),
             getLastMessageAt: () => this.lastMessageAt,
             onReset: () => {
                 this.archiveAndReset();
                 this.recorder.clear();
             },
             history: this.history,
-            getManaFoodContext: () => this.getManaFoodContext(),
+            getManaFoodContext: (live) => this.getManaFoodContext(live),
             isRecording: () => this.isRecording(),
             getRecording: () => (this.recorder.entries.length ? this.recorder.exportJSON() : null),
         });
@@ -105,14 +105,15 @@ class CombatLive {
 
     /**
      * What the mana food optimizer needs: the foods, their prices, and the viewer's own limits.
+     * @param {Object} live - Summary already calculated for this refresh
      * @returns {?Object} null before the game data has loaded
      */
-    getManaFoodContext() {
+    getManaFoodContext(live) {
         const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap;
         if (!itemDetailMap) return null;
         const selfId = String(dataManager.getCurrentCharacterId() ?? '');
         const self = this.tracker.players.find((unit) => selfId && String(unit.id) === selfId);
-        const spent = self ? this.stats.getSummary().players.find((row) => row.name === self.name) : null;
+        const spent = self ? live.players.find((row) => row.name === self.name) : null;
         const mode = getPricingMode('profit', 'buy');
         return {
             foods: findManaFoods(itemDetailMap),

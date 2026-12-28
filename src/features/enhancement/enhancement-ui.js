@@ -101,13 +101,8 @@ class EnhancementUI {
         // Set up screen observer for visibility control
         this.setupScreenObserver();
 
-        // Update UI every second during active sessions
-        this.updateInterval = setInterval(() => {
-            const session = this.getCurrentSession();
-            if (session && session.state === SessionState.TRACKING) {
-                this.updateUI();
-            }
-        }, 1000);
+        // Attempts already schedule a full update. Only the clock and XP rate change between them.
+        this.updateInterval = setInterval(() => this.updateClock(), 1000);
         this.timerRegistry.registerInterval(this.updateInterval);
     }
 
@@ -636,6 +631,7 @@ class EnhancementUI {
             button.innerHTML = '▼';
             button.title = t('enhancementUi.collapsePanelTooltip');
             this.floatingUI.style.width = '350px';
+            this.updateClock();
         }
     }
 
@@ -706,11 +702,6 @@ class EnhancementUI {
         }
 
         this.updateUI();
-
-        // Update collapsed summary if in collapsed state
-        if (this.isCollapsed) {
-            this.showCollapsedSummary();
-        }
     }
 
     /**
@@ -735,8 +726,11 @@ class EnhancementUI {
         if (this.updateDebounce) {
             clearTimeout(this.updateDebounce);
         }
-        this.updateDebounce = setTimeout(() => this.updateUI(), 100);
-        this.timerRegistry.registerTimeout(this.updateDebounce);
+        // cleanup() already cancels this timer. Retaining each expired id grows with every attempt.
+        this.updateDebounce = setTimeout(() => {
+            this.updateDebounce = null;
+            this.updateUI();
+        }, 100);
     }
 
     /**
@@ -811,6 +805,31 @@ class EnhancementUI {
         }
     }
 
+    /** Refresh elapsed time and XP/hour without replacing the level and cost tables. */
+    updateClock() {
+        if (!this.floatingUI?.isConnected || this.floatingUI.style.display === 'none' || this.isCollapsed) return;
+        const session = this.getCurrentSession();
+        if (session?.state !== SessionState.TRACKING) return;
+
+        const clock = this.floatingUI.querySelector('[data-session-duration]');
+        const rate = this.floatingUI.querySelector('[data-session-rate]');
+        if (!clock || !rate || clock.dataset.sessionDuration !== session.id) {
+            this.updateUI();
+            return;
+        }
+        const duration = getSessionDuration(session);
+        const elapsed = this.formatDuration(duration);
+        const xpRate = this.formatXpRate(session, duration);
+        if (clock.textContent !== elapsed) clock.textContent = elapsed;
+        if (rate.textContent !== xpRate) rate.textContent = xpRate;
+    }
+
+    /** Format the live rate using the same five-second threshold as the initial render. */
+    formatXpRate(session, duration) {
+        const xpPerHour = duration >= 5 && session.totalXP > 0 ? Math.floor((session.totalXP / duration) * 3600) : 0;
+        return xpPerHour > 0 ? this.formatNumber(xpPerHour) : t('enhancementUi.calculatingEllipsis');
+    }
+
     /**
      * Generate HTML for session display
      */
@@ -827,9 +846,6 @@ class EnhancementUI {
 
         const duration = getSessionDuration(session);
         const durationText = this.formatDuration(duration);
-
-        // Calculate XP/hour if we have enough data (at least 5 seconds + some XP)
-        const xpPerHour = duration >= 5 && session.totalXP > 0 ? Math.floor((session.totalXP / duration) * 3600) : 0;
 
         // Status display
         const statusColor = session.state === SessionState.COMPLETED ? STYLE.colors.success : STYLE.colors.accent;
@@ -932,12 +948,12 @@ class EnhancementUI {
 
             <div style="margin-top: 8px; display: flex; justify-content: space-between; font-size: 13px;">
                 <span>${t('enhancementUi.sessionDurationLabel')}</span>
-                <strong>${durationText}</strong>
+                <strong data-session-duration="${session.id}">${durationText}</strong>
             </div>
 
             <div style="margin-top: 8px; display: flex; justify-content: space-between; font-size: 13px;">
                 <span>${t('enhancementUi.xpPerHourLabel')}</span>
-                <strong>${xpPerHour > 0 ? this.formatNumber(xpPerHour) : t('enhancementUi.calculatingEllipsis')}</strong>
+                <strong data-session-rate>${this.formatXpRate(session, duration)}</strong>
             </div>
         `;
 
@@ -1153,7 +1169,9 @@ class EnhancementUI {
      */
     show() {
         if (this.floatingUI) {
+            const hidden = this.floatingUI.style.display === 'none';
             this.floatingUI.style.display = 'flex';
+            if (hidden) this.updateClock();
         }
     }
 

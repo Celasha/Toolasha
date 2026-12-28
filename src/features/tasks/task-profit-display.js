@@ -199,7 +199,7 @@ function calcMaterialsAvailability(materials, remaining, invMap) {
     return { craftable, details };
 }
 
-function buildMaterialsBadge(profitData) {
+function buildMaterialsBadge(profitData, bindToggle) {
     if (profitData.type !== 'production') return null;
 
     const materialCosts = profitData.action?.details?.materialCosts;
@@ -246,17 +246,7 @@ function buildMaterialsBadge(profitData) {
     renderMaterialDetails(detailSection, details);
     container.appendChild(detailSection);
 
-    // Toggle detail on click
-    summary.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const hidden = detailSection.style.display === 'none';
-        detailSection.style.display = hidden ? 'block' : 'none';
-        const prefix = `\u{1F4E6} ${summary.dataset.craftable || craftable}/${remaining}`;
-        summary.textContent = `${prefix} ${hidden ? '\u25BE' : '\u25B8'}`;
-    });
-
-    summary.dataset.craftable = craftable;
-
+    bindToggle('materials', summary, detailSection);
     return container;
 }
 
@@ -303,7 +293,6 @@ function refreshMaterialsBadges() {
             const expanded = detailSection && detailSection.style.display !== 'none';
             summary.style.color = enough ? '#4ade80' : config.COLOR_WARNING;
             summary.textContent = `\u{1F4E6} ${craftable}/${remaining} ${expanded ? '\u25BE' : '\u25B8'}`;
-            summary.dataset.craftable = craftable;
         }
 
         // Update detail section if visible
@@ -396,8 +385,11 @@ class TaskProfitDisplay {
         this.marketDataRetryHandler = null; // Market data retry handler
         this.pendingTaskNodes = new Set(); // Track task nodes waiting for data
         this.eventListeners = new WeakMap(); // Store listeners for cleanup
+        this.profitRequests = new WeakMap(); // Latest calculation per task node
         this.isInitialized = false;
         this.pendingTimeouts = new Set();
+        this.queuePassTimer = null;
+        this.materialsPassPending = false;
         this.profitPassPending = false; // One update pass covers every task card that appeared in the same burst
         this.marketDataInitPromise = null; // Guard against duplicate market data inits
         this._simQueue = Promise.resolve();
@@ -427,6 +419,8 @@ class TaskProfitDisplay {
             clearTimeout(timeoutId);
         }
         this.pendingTimeouts.clear();
+        this.queuePassTimer = null;
+        this.materialsPassPending = false;
         this.profitPassPending = false;
     }
 
@@ -589,7 +583,12 @@ class TaskProfitDisplay {
 
         // Refresh materials badges when inventory changes
         const materialsHandler = () => {
-            this._scheduleTimeout(() => refreshMaterialsBadges(), 250);
+            if (this.materialsPassPending) return;
+            this.materialsPassPending = true;
+            this._scheduleTimeout(() => {
+                this.materialsPassPending = false;
+                refreshMaterialsBadges();
+            }, 250);
         };
 
         dataManager.on('items_updated', materialsHandler);
@@ -634,7 +633,15 @@ class TaskProfitDisplay {
         // Watch for individual tasks appearing
         const unregisterTask = domObserver.onClass('TaskProfitDisplay-Task', 'RandomTask_randomTask', (taskNode) => {
             this._setupTaskNode(taskNode);
-            this._scheduleTimeout(() => this.updateQueuedIndicators(), 150);
+            // Allow the last card's native Go button to settle before the board-wide scan.
+            if (this.queuePassTimer !== null) {
+                clearTimeout(this.queuePassTimer);
+                this.pendingTimeouts.delete(this.queuePassTimer);
+            }
+            this.queuePassTimer = this._scheduleTimeout(() => {
+                this.queuePassTimer = null;
+                this.updateQueuedIndicators();
+            }, 150);
         });
         this.unregisterHandlers.push(unregisterTask);
 
@@ -734,37 +741,60 @@ class TaskProfitDisplay {
         if (!taskListNode) return;
 
         const taskNodes = taskListNode.querySelectorAll(GAME.TASK_INFO);
+        const pass = new Map();
         for (const taskNode of taskNodes) {
             // Get current task description to detect changes
-            const taskData = this.parseTaskData(taskNode);
+            const taskData = this.parseTaskData(taskNode, pass);
             if (!taskData) continue;
 
             const currentTaskKey = `${taskData.description}|${taskData.quantity}`;
 
             // Check if already processed
             const existingProfit = taskNode.querySelector(TOOLASHA.TASK_PROFIT);
-            if (existingProfit) {
-                // Check if task has changed (rerolled)
-                const savedTaskKey = existingProfit.dataset.taskKey;
-                if (!forceRefresh && savedTaskKey === currentTaskKey) {
-                    continue; // Same task, skip
+            const pending = this.profitRequests.get(taskNode);
+            if (pending) {
+                // Repeated board scans can observe the same progress before its calculation settles.
+                const { previous, taskData: requested } = pending;
+                if (
+                    !forceRefresh &&
+                    previous === existingProfit &&
+                    requested.description === taskData.description &&
+                    requested.quantity === taskData.quantity &&
+                    requested.questKey === taskData.questKey &&
+                    requested.currentProgress === taskData.currentProgress
+                ) {
+                    continue;
                 }
+                this.profitRequests.delete(taskNode);
+            }
 
-                // Task changed - clean up event listeners before removing
-                const listeners = this.eventListeners.get(existingProfit);
-                if (listeners) {
-                    listeners.forEach((listener, element) => {
-                        element.removeEventListener('click', listener);
-                    });
-                    this.eventListeners.delete(existingProfit);
+            if (existingProfit) {
+                // Only skilling cards track progress here. Combat markers keep their estimates
+                // mounted so _refreshOpenCombatEstimateResults can reuse the simulation.
+                const { taskKey, lastProgress, questKey } = existingProfit.dataset;
+                const rerolled = questKey && taskData.questKey && questKey !== taskData.questKey;
+                if (!forceRefresh && taskKey === currentTaskKey && !rerolled) {
+                    if (lastProgress !== undefined && Number(lastProgress) !== taskData.currentProgress) {
+                        // Keep the old display interactive while the new calculation runs.
+                        this.addProfitToTask(taskNode, taskData, existingProfit);
+                    }
+                    continue;
                 }
 
                 // Remove ALL old profit displays (visible + hidden markers)
-                taskNode.querySelectorAll(TOOLASHA.TASK_PROFIT).forEach((el) => el.remove());
+                taskNode.querySelectorAll(TOOLASHA.TASK_PROFIT).forEach((el) => this._removeProfitDisplay(el));
             }
 
-            this.addProfitToTask(taskNode);
+            this.addProfitToTask(taskNode, taskData);
         }
+    }
+
+    _removeProfitDisplay(container) {
+        this.eventListeners
+            .get(container)
+            ?.forEach((listener, element) => element.removeEventListener('click', listener));
+        this.eventListeners.delete(container);
+        container.remove();
     }
 
     /**
@@ -823,8 +853,12 @@ class TaskProfitDisplay {
     /**
      * Add profit display to a task card
      * @param {Element} taskNode - Task card DOM element
+     * @param {Object} [parsed] Card data parsed earlier in this same pass.
+     * @param {Element|null} [previous] Same task's display during a progress update.
      */
-    async addProfitToTask(taskNode) {
+    async addProfitToTask(taskNode, parsed, previous = null) {
+        const request = { previous };
+        const isCurrent = () => this.profitRequests.get(taskNode) === request && taskNode.isConnected;
         try {
             // Check if game data is ready
             if (!dataManager.getInitClientData()) {
@@ -833,21 +867,17 @@ class TaskProfitDisplay {
                 return;
             }
 
-            // Double-check we haven't already processed this task
-            // (check again in case another async call beat us to it)
-            if (taskNode.querySelector(TOOLASHA.TASK_PROFIT)) {
-                return;
-            }
-
-            // Parse task data from DOM
-            const taskData = this.parseTaskData(taskNode);
-            if (!taskData) {
-                return;
-            }
+            if (taskNode.querySelector(TOOLASHA.TASK_PROFIT) !== previous) return;
+            const taskData = parsed ?? this.parseTaskData(taskNode);
+            if (!taskData) return;
+            request.taskData = taskData;
+            this.profitRequests.set(taskNode, request);
 
             if (!expectedValueCalculator.isInitialized) {
                 const initialized = await this.ensureMarketDataInitialized();
+                if (!isCurrent()) return;
                 if (!initialized || !expectedValueCalculator.isInitialized) {
+                    if (previous) this._removeProfitDisplay(previous);
                     this.pendingTaskNodes.add(taskNode);
                     this.displayLoadingState(taskNode, taskData);
                     return;
@@ -856,6 +886,16 @@ class TaskProfitDisplay {
 
             // Calculate profit
             const profitData = await calculateTaskProfit(taskData, taskData.questInfo);
+            if (!isCurrent() || taskNode.querySelector(TOOLASHA.TASK_PROFIT) !== previous) return;
+
+            // Read the sections just before replacing the display to include clicks during calculation.
+            const expanded = new Set();
+            if (previous) {
+                previous.querySelectorAll('[data-task-section]').forEach((section) => {
+                    if (section.style.display !== 'none') expanded.add(section.dataset.taskSection);
+                });
+                this._removeProfitDisplay(previous);
+            }
 
             // Show combat estimate UI for combat tasks
             if (profitData === null) {
@@ -904,14 +944,10 @@ class TaskProfitDisplay {
                 return;
             }
 
-            // Check one more time before adding (another async call might have added it)
-            if (taskNode.querySelector(TOOLASHA.TASK_PROFIT)) {
-                return;
-            }
-
-            // Display profit
-            this.displayTaskProfit(taskNode, profitData);
+            this.displayTaskProfit(taskNode, profitData, expanded, taskData.questKey);
         } catch (error) {
+            if (!isCurrent()) return;
+            if (previous?.isConnected) this._removeProfitDisplay(previous);
             console.error('[Task Profit Display] Failed to calculate profit:', error);
 
             // Display error state in UI
@@ -919,15 +955,18 @@ class TaskProfitDisplay {
 
             // Remove from pending queue if present
             this.pendingTaskNodes.delete(taskNode);
+        } finally {
+            if (this.profitRequests.get(taskNode) === request) this.profitRequests.delete(taskNode);
         }
     }
 
     /**
      * Parse task data from DOM
      * @param {Element} taskNode - Task card DOM element
+     * @param {Map} [pass] Fiber lookup shared across this synchronous card pass.
      * @returns {Object|null} {description, coinReward, taskTokenReward, quantity}
      */
-    parseTaskData(taskNode) {
+    parseTaskData(taskNode, pass) {
         // Get task description
         const nameNode = taskNode.querySelector(GAME.TASK_NAME_DIV);
         if (!nameNode) return null;
@@ -953,6 +992,8 @@ class TaskProfitDisplay {
             const text = div.textContent.trim();
             if (!text.includes('/') && !text.includes('／')) continue;
             const match = text.match(REGEX_TASK_PROGRESS);
+            // Exclude the previous materials badge (e.g. 3/80) and its wrapper during a reroll.
+            if (match && (div.closest(TOOLASHA.TASK_PROFIT) || div.querySelector(TOOLASHA.TASK_PROFIT))) continue;
             if (match && text.length < progressMatchLength) {
                 progressMatch = match;
                 progressMatchLength = text.length;
@@ -995,7 +1036,7 @@ class TaskProfitDisplay {
         // React fiber. parseTaskData may receive either the card itself or a descendant
         // task-info node, so normalize to the card element first.
         const cardEl = taskNode.closest(GAME.TASK_CARD) || taskNode;
-        const quest = getQuestFromTaskCard(cardEl);
+        const quest = getQuestFromTaskCard(cardEl, pass);
         const questInfo = quest
             ? { actionHrid: quest.actionHrid || null, monsterHrid: quest.monsterHrid || null }
             : null;
@@ -1007,6 +1048,9 @@ class TaskProfitDisplay {
             quantity,
             currentProgress,
             questInfo,
+            // A reroll can reuse both the card and the same action/quantity.
+            questKey:
+                quest?.id != null ? `${quest.id}|${quest.coinRerollCount || 0}|${quest.cowbellRerollCount || 0}` : null,
         };
 
         return taskData;
@@ -1575,8 +1619,10 @@ class TaskProfitDisplay {
      * Display profit on task card
      * @param {Element} taskNode - Task card DOM element
      * @param {Object} profitData - Profit calculation result
+     * @param {Set<string>} [expanded] Open sections of the same task.
+     * @param {string|null} [questKey] Quest identity and reroll counters, if available.
      */
-    displayTaskProfit(taskNode, profitData) {
+    displayTaskProfit(taskNode, profitData, expanded = new Set(), questKey = null) {
         const actionNode = taskNode.querySelector(GAME.TASK_ACTION);
         if (!actionNode) return;
 
@@ -1592,6 +1638,8 @@ class TaskProfitDisplay {
         if (profitData.taskInfo) {
             const taskKey = `${profitData.taskInfo.description}|${profitData.taskInfo.quantity}`;
             profitContainer.dataset.taskKey = taskKey;
+            if (questKey) profitContainer.dataset.questKey = questKey;
+            profitContainer.dataset.lastProgress = profitData.taskInfo.currentProgress ?? 0;
         }
 
         // Check for error state
@@ -1616,6 +1664,22 @@ class TaskProfitDisplay {
 
         const showProfit = config.getSetting('taskProfitCalculator');
         const listeners = new Map();
+        const bindToggle = (name, header, section) => {
+            section.dataset.taskSection = name;
+            const setOpen = (open) => {
+                section.style.display = open ? 'block' : 'none';
+                // Only replace the trailing arrow, preserving the timer icon and updated counts.
+                const label = header.lastChild;
+                label.textContent = label.textContent.replace(/[▾▸]$/, open ? '▾' : '▸');
+            };
+            if (expanded.has(name)) setOpen(true);
+            const listener = (event) => {
+                event.stopPropagation();
+                setOpen(section.style.display === 'none');
+            };
+            header.addEventListener('click', listener);
+            listeners.set(header, listener);
+        };
 
         if (showProfit) {
             const profitLine = document.createElement('div');
@@ -1648,35 +1712,12 @@ class TaskProfitDisplay {
             breakdownSection.innerHTML = this.buildBreakdownHTML(profitData);
 
             breakdownSection.querySelectorAll('.mwi-expandable-header').forEach((header) => {
-                const listener = (e) => {
-                    e.stopPropagation();
-                    const section = header.getAttribute('data-section');
-                    const detailSection = breakdownSection.querySelector(
-                        `.mwi-expandable-section[data-section="${section}"]`
-                    );
-                    if (detailSection) {
-                        const isHidden = detailSection.style.display === 'none';
-                        detailSection.style.display = isHidden ? 'block' : 'none';
-                        const currentText = header.textContent;
-                        header.textContent = currentText.replace(isHidden ? '▸' : '▾', isHidden ? '▾' : '▸');
-                    }
-                };
-                header.addEventListener('click', listener);
-                listeners.set(header, listener);
+                const name = header.dataset.section;
+                const section = breakdownSection.querySelector(`.mwi-expandable-section[data-section="${name}"]`);
+                if (section) bindToggle(name, header, section);
             });
 
-            const profitLineListener = (e) => {
-                e.stopPropagation();
-                const isHidden = breakdownSection.style.display === 'none';
-                breakdownSection.style.display = isHidden ? 'block' : 'none';
-                const updatedProfitLabel = profitData.hasMissingPrices
-                    ? '-- ⚠'
-                    : formatKMB(Math.round(profitData.totalProfit));
-                profitLine.innerHTML = `💰 ${updatedProfitLabel} | <span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate} ${isHidden ? '▾' : '▸'}`;
-            };
-            profitLine.addEventListener('click', profitLineListener);
-            listeners.set(profitLine, profitLineListener);
-
+            bindToggle('profit', profitLine, breakdownSection);
             profitContainer.appendChild(profitLine);
             profitContainer.appendChild(breakdownSection);
         } else if (completionSeconds !== null) {
@@ -1701,14 +1742,7 @@ class TaskProfitDisplay {
                 `;
                 speedSection.innerHTML = speedTimeHTML;
 
-                const timeLineListener = () => {
-                    const isHidden = speedSection.style.display === 'none';
-                    speedSection.style.display = isHidden ? 'block' : 'none';
-                    timeLine.innerHTML = `<span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate} ${isHidden ? '▾' : '▸'}`;
-                };
-                timeLine.addEventListener('click', timeLineListener);
-                listeners.set(timeLine, timeLineListener);
-
+                bindToggle('speed', timeLine, speedSection);
                 profitContainer.appendChild(timeLine);
                 profitContainer.appendChild(speedSection);
             } else {
@@ -1719,7 +1753,7 @@ class TaskProfitDisplay {
         this.eventListeners.set(profitContainer, listeners);
 
         if (config.getSetting('taskMaterialsIndicator')) {
-            const materialsBadge = buildMaterialsBadge(profitData);
+            const materialsBadge = buildMaterialsBadge(profitData, bindToggle);
             if (materialsBadge) {
                 profitContainer.appendChild(materialsBadge);
             }
@@ -2535,28 +2569,28 @@ class TaskProfitDisplay {
         const queuedActionHrids = new Set(currentActions.map((a) => a.actionHrid));
         const activeActionHrid = currentActions.length > 0 ? currentActions[0].actionHrid : null;
 
-        // Get React fiber root for quest extraction
-        const rootEl = document.getElementById('root');
-        const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-
+        const pass = new Map();
         const taskCards = taskListNode.querySelectorAll(GAME.TASK_CARD);
         for (const taskCard of taskCards) {
-            this._updateQueuedIndicatorForCard(taskCard, rootFiber, queuedActionHrids, activeActionHrid);
+            this._updateQueuedIndicatorForCard(taskCard, pass, queuedActionHrids, activeActionHrid);
         }
     }
 
     /**
      * Update queued indicator for a single task card
      * @param {HTMLElement} taskCard - Task card DOM element
-     * @param {Object|null} rootFiber - React fiber root
+     * @param {Map} pass - Host lookup for this board
      * @param {Set<string>} queuedActionHrids - Set of action HRIDs in the queue
      * @param {string|null} activeActionHrid - The first (active) action HRID
      */
-    _updateQueuedIndicatorForCard(taskCard, rootFiber, queuedActionHrids, activeActionHrid) {
+    _updateQueuedIndicatorForCard(taskCard, pass, queuedActionHrids, activeActionHrid) {
         const existingIndicator = taskCard.querySelector('.mwi-task-queued-indicator');
 
         // Extract quest data from React fiber tree
-        const quest = this._getQuestFromFiber(taskCard, rootFiber);
+        const quest =
+            queuedActionHrids.size && taskCard.querySelector('button.Button_success__6d6kU')
+                ? getQuestFromTaskCard(taskCard, pass)
+                : null;
         if (!quest) {
             if (existingIndicator) existingIndicator.remove();
             return;
@@ -2628,37 +2662,6 @@ class TaskProfitDisplay {
     }
 
     /**
-     * Extract quest data from a task card's React fiber tree
-     * @param {HTMLElement} taskCard - Task card DOM element
-     * @param {Object|null} rootFiber - React fiber root
-     * @returns {Object|null} Quest object or null
-     */
-    _getQuestFromFiber(taskCard, rootFiber) {
-        if (!rootFiber) return null;
-
-        const goBtn = taskCard.querySelector('button.Button_success__6d6kU');
-        if (!goBtn) return null;
-
-        function walk(fiber, target) {
-            if (!fiber) return null;
-            if (fiber.stateNode === target) return fiber;
-            return walk(fiber.child, target) || walk(fiber.sibling, target);
-        }
-
-        const btnFiber = walk(rootFiber, goBtn);
-        if (!btnFiber) return null;
-
-        let f = btnFiber.return;
-        while (f) {
-            if (f.memoizedProps?.characterQuest && f.memoizedProps?.rerollRandomTaskHandler) {
-                return f.memoizedProps.characterQuest;
-            }
-            f = f.return;
-        }
-        return null;
-    }
-
-    /**
      * Refresh colors on existing task profit displays
      */
     refresh() {
@@ -2697,17 +2700,8 @@ class TaskProfitDisplay {
         // Clear pending tasks
         this.pendingTaskNodes.clear();
 
-        // Clean up event listeners before removing profit displays
-        document.querySelectorAll(TOOLASHA.TASK_PROFIT).forEach((el) => {
-            const listeners = this.eventListeners.get(el);
-            if (listeners) {
-                listeners.forEach((listener, element) => {
-                    element.removeEventListener('click', listener);
-                });
-                this.eventListeners.delete(el);
-            }
-            el.remove();
-        });
+        this.profitRequests = new WeakMap();
+        document.querySelectorAll(TOOLASHA.TASK_PROFIT).forEach((el) => this._removeProfitDisplay(el));
 
         // Remove queued indicators
         document.querySelectorAll('.mwi-task-queued-indicator').forEach((el) => el.remove());

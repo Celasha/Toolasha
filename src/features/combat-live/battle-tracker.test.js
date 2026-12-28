@@ -765,6 +765,21 @@ describe('DPS chart data', () => {
         expect(charts[1].bestDps).toBe(0);
     });
 
+    test('hidden party charts skip every extra series and keep the live header unchanged', () => {
+        const stats = fight([[1000, tick(1)]], [player(), bob()], 'Alice');
+        const full = stats.getSummary(4000);
+        let seriesCalls = 0;
+        const series = stats.history.series.bind(stats.history);
+        stats.history.series = (...args) => {
+            seriesCalls++;
+            return series(...args);
+        };
+        const reduced = stats.getSummary(4000, { includeChartDetails: false });
+        expect(seriesCalls).toBe(1);
+        expect(reduced).toEqual({ ...full, graph: null, charts: [] });
+        expect(stats.getSummary(4000)).toEqual(full);
+    });
+
     test('alone there is just the one chart', () => {
         expect(fight([[1000, tick(1)]]).getSummary(1000).charts).toEqual([]);
     });

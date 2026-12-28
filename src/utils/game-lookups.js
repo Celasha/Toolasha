@@ -119,12 +119,13 @@ function getRefinedNameVariants(name) {
  * unrelated ancestors - a completed card may legitimately lack that handler, and none of this
  * function's callers depend on reroll-ability, only `actionHrid`/`monsterHrid`.
  * @param {HTMLElement} taskCard - A RandomTask_randomTask card element.
+ * @param {Map} [pass] Fresh per synchronous task list pass, shared across cards.
  * @returns {Object|null} The characterQuest object, or null if not found.
  */
-export function getQuestFromTaskCard(taskCard) {
+export function getQuestFromTaskCard(taskCard, pass) {
     const goBtn = taskCard.querySelector('button.Button_success__6d6kU');
     if (goBtn) {
-        let f = getReactFiberFromElement(goBtn)?.return;
+        let f = getReactFiberFromElement(goBtn, pass)?.return;
         while (f) {
             if (f.memoizedProps?.characterQuest && f.memoizedProps?.rerollRandomTaskHandler) {
                 return f.memoizedProps.characterQuest;
@@ -137,7 +138,7 @@ export function getQuestFromTaskCard(taskCard) {
     const claimBtn = taskCard.querySelector('button.Button_button__1Fe9z.Button_buy__3s24l');
     if (!claimBtn) return null;
 
-    let f = getReactFiberFromElement(claimBtn)?.return;
+    let f = getReactFiberFromElement(claimBtn, pass)?.return;
     while (f) {
         if (f.memoizedProps?.characterQuest) {
             return f.memoizedProps.characterQuest;

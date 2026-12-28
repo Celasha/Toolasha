@@ -114,6 +114,11 @@ class OwnDamageFilter {
             return;
         }
 
+        // Remounted cards never pass back through judge(). Release the strong references
+        // before an empty area or a transient roster mismatch can return early.
+        for (const splat of this.hidden) {
+            if (!splat.isConnected) this.release(splat);
+        }
         const area = document.querySelector(AREA_SELECTOR);
         this.observe(area);
         for (const [index, list] of this.pending) {

@@ -8,6 +8,7 @@
 // All utils
 import * as formatters from '../utils/formatters.js';
 import * as efficiency from '../utils/efficiency.js';
+import * as actionOutputIndex from '../utils/action-output-index.js';
 import * as profitHelpers from '../utils/profit-helpers.js';
 import * as profitConstants from '../utils/profit-constants.js';
 import * as dom from '../utils/dom.js';
@@ -51,6 +52,7 @@ if (typeof unsafeWindow !== 'undefined') {
 toolashaRoot.Utils = {
     formatters,
     efficiency,
+    actionOutputIndex,
     profitHelpers,
     profitConstants,
     dom,
