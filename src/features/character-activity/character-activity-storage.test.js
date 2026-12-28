@@ -4,24 +4,21 @@ const mocks = vi.hoisted(() => ({ values: new Map(), setJSONCalls: [] }));
 
 vi.mock('../../core/storage.js', () => ({
     default: {
-        getJSON: vi.fn(async (key, _store, defaultValue = null) =>
-            mocks.values.has(key) ? mocks.values.get(key) : defaultValue
-        ),
+        getJSON: vi.fn(async (key, store, defaultValue = null) => {
+            expect(store).toBe('characterActivityStatus');
+            return mocks.values.has(key) ? structuredClone(mocks.values.get(key)) : defaultValue;
+        }),
         setJSON: vi.fn(async (key, value, storeName, immediate = false) => {
-            mocks.values.set(key, value);
+            expect(storeName).toBe('characterActivityStatus');
+            mocks.values.set(key, structuredClone(value));
             mocks.setJSONCalls.push({ key, value, storeName, immediate });
             return true;
         }),
     },
 }));
 
-const {
-    loadCharacterActivity,
-    saveCharacterActivity,
-    loadAccountPreferences,
-    saveAccountPreferences,
-    CHARACTER_ACTIVITY_SCHEMA_VERSION,
-} = await import('./character-activity-storage.js');
+const { loadCharacterActivity, saveCharacterActivity, loadAccountPreferences, saveAccountPreferences } =
+    await import('./character-activity-storage.js');
 
 beforeEach(() => {
     mocks.values.clear();
@@ -41,7 +38,9 @@ describe('character activity persistence', () => {
         await saveCharacterActivity('char-a', record);
         const loaded = await loadCharacterActivity('char-a');
 
-        expect(loaded).toEqual({ ...record, version: CHARACTER_ACTIVITY_SCHEMA_VERSION });
+        expect(loaded).toEqual({ ...record, version: 1 });
+        loaded.projection.segments.push({ id: 'new' });
+        expect((await loadCharacterActivity('char-a')).projection.segments).toEqual([]);
     });
 
     test('returns null for a character that has never been observed', async () => {

@@ -87,9 +87,12 @@ describe('buildTargetCostLadder', () => {
 
 describe('applyMirrorOptimization', () => {
     test('leaves the ladder untouched when Mirror is unpriced', () => {
-        const ladder = [10, 20, 30, 40];
-        expect(applyMirrorOptimization(ladder, null)).toEqual(ladder);
-        expect(applyMirrorOptimization(ladder, 0)).toEqual(ladder);
+        const ladder = Object.freeze([10, 20, 30, 40]);
+        for (const mirror of [null, 0]) {
+            const output = applyMirrorOptimization(ladder, mirror);
+            expect(output).toEqual([10, 20, 30, 40]);
+            expect(output).not.toBe(ladder);
+        }
     });
 
     test('substitutes a cheaper mirror route at the level it first becomes cheaper', () => {
@@ -111,9 +114,9 @@ describe('applyMirrorOptimization', () => {
     });
 
     test('never rescues a null (unpriceable) level, and never poisons a priceable level from a null neighbor', () => {
-        const ladder = [10, 20, null, 40];
+        const ladder = [10, 20, 30, null, 1000];
         const optimized = applyMirrorOptimization(ladder, 5);
-        expect(optimized[2]).toBeNull();
-        expect(optimized[3]).toBe(40); // neighbor (level 2) is null -> mirror comparison skipped, traditional kept
+        expect(optimized[3]).toBeNull();
+        expect(optimized[4]).toBe(1000);
     });
 });

@@ -17,7 +17,7 @@ import { calculateHouseScore } from './score/house-score.js';
 import { calculateAbilityScore } from './score/ability-score.js';
 import { calculateEquipmentScore } from './score/equipment-score.js';
 import { calculateShrineScore } from './score/shrine-score.js';
-import { mergeCategory } from './score/score-result.js';
+import { categoryTotals } from './score/score-result.js';
 
 /**
  * Calculate combat/skiller score from profile data.
@@ -36,8 +36,8 @@ export async function calculateCombatScore(profileData) {
         const shrines = calculateShrineScore(profileData);
         const equipment = await calculateEquipmentScore(profileData, enhancingParams);
 
-        const combat = mergeCategory([houses.combat, abilities, equipment.combat, shrines.combat]);
-        const skiller = mergeCategory([houses.skiller, equipment.skiller, shrines.skiller]);
+        const combat = categoryTotals([houses.combat, abilities, equipment.combat, shrines.combat]);
+        const skiller = categoryTotals([houses.skiller, equipment.skiller, shrines.skiller]);
 
         return {
             // Combat score (houses + abilities + combat equipment + combat shrines)

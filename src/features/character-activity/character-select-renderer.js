@@ -63,7 +63,7 @@ function getUncertainReasonText() {
     };
 }
 
-// TLA-025A locked copy - see evidence/COPY_MATRIX_LOCKED.md. `runs-infinite` is only used when the
+// TLA-025A locked copy - see character-select-renderer.test.js. `runs-infinite` is only used when the
 // currently active segment itself is proven truly infinite; `queue-infinite` is only used when a
 // later queued segment is, reached only through structurally non-blocking steps. Exact intermediate
 // duration is never implied by either variant. Resolved at call time, not module load.
@@ -193,22 +193,16 @@ export function computeSlotDisplayState(record, character, prefs, now = Date.now
         // TLA-025A: a proven non-blocking path to a later true-infinite tail overrides the generic
         // uncertain copy for the whole span up to that tail, regardless of which segment (an
         // earlier trustworthy one, or the inventory-dependent one itself) happens to be active now.
+        let limiterText;
         if (attentionMode && (offlineLimitState === 'unavailable' || offlineLimitState === 'uncertain')) {
-            return {
-                firstLineText: formatActivityLine(activeSegment, false, activeSegment.remainingQueuedCount ?? 0),
-                limiterColor: 'neutral',
-                limiterText: getInfiniteCopy()[attentionMode][offlineLimitState],
-                activeSegment,
-            };
+            limiterText = getInfiniteCopy()[attentionMode][offlineLimitState];
+        } else if (activeSegment.certainty === 'uncertain') {
+            limiterText =
+                getUncertainReasonText()[activeSegment.stopCause] || t('characterActivity.endTimeUnavailable');
+        } else {
+            // The active segment is trustworthy but a later segment makes the deadline uncertain.
+            limiterText = t('characterActivity.queueUncertain');
         }
-
-        // The currently active segment may still be an earlier trustworthy one - the queue only
-        // becomes uncertain at a LATER segment. Line 1 must keep showing what's actually running
-        // now, not the future segment that made the total deadline unknowable.
-        const limiterText =
-            activeSegment.certainty === 'uncertain'
-                ? getUncertainReasonText()[activeSegment.stopCause] || t('characterActivity.endTimeUnavailable')
-                : t('characterActivity.queueUncertain');
 
         return {
             firstLineText: formatActivityLine(activeSegment, false, activeSegment.remainingQueuedCount ?? 0),
@@ -271,7 +265,7 @@ class CharacterSelectRenderer {
         // repeated observations of the same mount (root, then later slots-container insertion)
         // must checkpoint at most once, but a later, fresh Character Select entry (a new root node)
         // must still be able to checkpoint again.
-        this.checkpointedRoots = new WeakSet();
+        this.rootCheckpoints = new WeakMap();
     }
 
     /**
@@ -343,15 +337,18 @@ class CharacterSelectRenderer {
         // The collector lives in the ui2.js bundle (loaded after this ui.js bundle), so it's reached
         // lazily via window.Toolasha.UI rather than a static import, which would bundle a second,
         // independent singleton instance here instead of the one actually running.
-        if (resolved.length > 0 && !this.checkpointedRoots.has(rootElement)) {
-            this.checkpointedRoots.add(rootElement);
-            const characterActivityCollector = window.Toolasha?.UI?.characterActivityCollector;
-            if (
-                characterActivityCollector &&
-                typeof characterActivityCollector.checkpointForCharacterSelect === 'function'
-            ) {
-                await characterActivityCollector.checkpointForCharacterSelect();
+        if (resolved.length > 0) {
+            // Multiple observer notifications for one populated root must all wait for its write.
+            if (!this.rootCheckpoints.has(rootElement)) {
+                const collector = window.Toolasha?.UI?.characterActivityCollector;
+                const pending =
+                    typeof collector?.checkpointForCharacterSelect === 'function'
+                        ? collector.checkpointForCharacterSelect()
+                        : null;
+                this.rootCheckpoints.set(rootElement, pending);
             }
+            const checkpoint = this.rootCheckpoints.get(rootElement);
+            if (checkpoint) await checkpoint;
             if (generation !== this.renderGeneration) return;
         }
 
@@ -401,8 +398,9 @@ class CharacterSelectRenderer {
         const spriteUrls = await spriteUrlsPromise;
         if (generation !== this.renderGeneration) return;
         for (const { slotElement, state } of rendered) {
-            if (!slotElement.isConnected) continue;
-            this.renderSlotBlock(slotElement, state, spriteUrls);
+            const family = spriteFamilyForType(state.activeSegment?.actionTypeHrid);
+            if (slotElement.isConnected && family && spriteUrls[family])
+                this.renderSlotBlock(slotElement, state, spriteUrls);
         }
     }
 
@@ -442,7 +440,7 @@ class CharacterSelectRenderer {
                 this.stopRefreshTimer();
                 return;
             }
-            this.renderAllTrackedSlots(this.renderGeneration);
+            this.renderAllTrackedSlots();
         }, REFRESH_INTERVAL_MS);
     }
 
@@ -457,7 +455,7 @@ class CharacterSelectRenderer {
 
         const generation = ++this.renderGeneration;
 
-        if (this.trackedSlots.size === 0 || !this.anySlotStillConnected()) {
+        if (!this.anySlotStillConnected()) {
             return;
         }
 
@@ -499,7 +497,7 @@ class CharacterSelectRenderer {
         this.stopRefreshTimer();
         this.clearAllInjectedBlocks();
         this.trackedSlots.clear();
-        this.checkpointedRoots = new WeakSet();
+        this.rootCheckpoints = new WeakMap();
         this.renderGeneration += 1;
         this.isWatching = false;
     }

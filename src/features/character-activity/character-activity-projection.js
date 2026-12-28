@@ -294,26 +294,26 @@ export function isTrustworthyTimingResult(timing, actionObj) {
     if (!timing || timing.timingUnavailable) return false;
 
     const { count, baseActionsNeeded, materialLimit } = timing;
-    if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return false;
-    if (typeof baseActionsNeeded !== 'number' || !Number.isFinite(baseActionsNeeded) || baseActionsNeeded < 0) {
+    if (!Number.isFinite(count) || count < 0) return false;
+    if (!Number.isFinite(baseActionsNeeded) || baseActionsNeeded < 0) {
         return false;
     }
     if (materialLimit !== null && materialLimit !== undefined) {
-        if (typeof materialLimit !== 'number' || !Number.isFinite(materialLimit) || materialLimit < 0) return false;
+        if (!Number.isFinite(materialLimit) || materialLimit < 0) return false;
     }
 
     if (timing.isTrulyInfinite) return timing.totalTime === Infinity;
 
     const { totalTime, actionTimeSeconds } = timing;
-    if (typeof totalTime !== 'number' || !Number.isFinite(totalTime) || totalTime < 0) return false;
-    if (typeof actionTimeSeconds !== 'number' || !Number.isFinite(actionTimeSeconds) || actionTimeSeconds < 0) {
+    if (!Number.isFinite(totalTime) || totalTime < 0) return false;
+    if (!Number.isFinite(actionTimeSeconds) || actionTimeSeconds < 0) {
         return false;
     }
 
     if (actionObj?.hasMaxCount) {
         const { maxCount, currentCount } = actionObj;
-        if (typeof maxCount !== 'number' || !Number.isFinite(maxCount)) return false;
-        if (typeof currentCount !== 'number' || !Number.isFinite(currentCount)) return false;
+        if (!Number.isFinite(maxCount)) return false;
+        if (!Number.isFinite(currentCount)) return false;
         const remaining = maxCount - currentCount;
         if (remaining < 0 || count > remaining) return false;
         if (remaining > 0 && count === 0 && !timing.limitType) return false;
@@ -463,7 +463,6 @@ export function computeLiveProjection(now = Date.now()) {
             })
         );
         terminalCause = 'unknown';
-        terminalAt = null;
         certainty = 'uncertain';
     }
 
@@ -484,6 +483,23 @@ export function computeLiveProjection(now = Date.now()) {
         terminalAt = cutoffAt;
     }
 
+    function pushInfinite(actionObj, actionDetails, i, remainingQueuedCount) {
+        segments.push(
+            buildSegment({
+                actionObj,
+                actionDetails,
+                queuedIndex: i,
+                remainingQueuedCount,
+                startAt: currentTime,
+                endAt: null,
+                certainty: 'trustworthy',
+                stopCause: 'infinite',
+            })
+        );
+        terminalCause = 'infinite';
+        attention = { mode: i === 0 ? ATTENTION_MODE_RUNS_INFINITE : ATTENTION_MODE_QUEUE_INFINITE };
+    }
+
     for (let i = 0; i < actions.length; i++) {
         const actionObj = actions[i];
         const actionDetails = dataManager.getActionDetails(actionObj.actionHrid);
@@ -492,21 +508,7 @@ export function computeLiveProjection(now = Date.now()) {
         // Skips the timing/drink math on purpose: combat has no duration to project and its drinks
         // are auto-consumed from inventory, so no buff boundary can be asserted for it.
         if (actionDetails && isInfiniteCombat(actionObj, actionDetails)) {
-            segments.push(
-                buildSegment({
-                    actionObj,
-                    actionDetails,
-                    queuedIndex: i,
-                    remainingQueuedCount,
-                    startAt: currentTime,
-                    endAt: null,
-                    certainty: 'trustworthy',
-                    stopCause: 'infinite',
-                })
-            );
-            terminalCause = 'infinite';
-            terminalAt = null;
-            attention = { mode: i === 0 ? ATTENTION_MODE_RUNS_INFINITE : ATTENTION_MODE_QUEUE_INFINITE };
+            pushInfinite(actionObj, actionDetails, i, remainingQueuedCount);
             break;
         }
 
@@ -548,38 +550,21 @@ export function computeLiveProjection(now = Date.now()) {
                 break;
             }
 
-            segments.push(
-                buildSegment({
-                    actionObj,
-                    actionDetails,
-                    queuedIndex: i,
-                    remainingQueuedCount,
-                    startAt: currentTime,
-                    endAt: null,
-                    certainty: 'trustworthy',
-                    stopCause: 'infinite',
-                })
-            );
-            terminalCause = 'infinite';
-            terminalAt = null;
-            attention = { mode: i === 0 ? ATTENTION_MODE_RUNS_INFINITE : ATTENTION_MODE_QUEUE_INFINITE };
+            pushInfinite(actionObj, actionDetails, i, remainingQueuedCount);
             break;
         }
 
         const stopCause = classifyStopCause(timing.limitType);
 
         const footprint = getSegmentInventoryFootprint(actionDetails, actionObj);
-        if (intersects(footprint.consumed, unknownBalanceHrids)) {
-            pushUncertain(actionObj, actionDetails, i, remainingQueuedCount, currentTime, 'inventory-dependency');
-            attention = findGuaranteedInfiniteAttentionTail(actions, i + 1, inventoryLookup, now, drinkCutoffCache);
-            break;
-        }
-
         // A prior random drop is only relevant when the deterministic lower-bound inventory actually
         // binds this segment. If full finite work is already supported by deterministic stock alone,
         // possible extra random inventory must not poison an otherwise deterministic queue.
         const limitingHrid = getLimitHrid(timing.limitType);
-        if (limitingHrid && possibleExtraHrids.has(limitingHrid)) {
+        if (
+            intersects(footprint.consumed, unknownBalanceHrids) ||
+            (limitingHrid && possibleExtraHrids.has(limitingHrid))
+        ) {
             pushUncertain(actionObj, actionDetails, i, remainingQueuedCount, currentTime, 'inventory-dependency');
             attention = findGuaranteedInfiniteAttentionTail(actions, i + 1, inventoryLookup, now, drinkCutoffCache);
             break;
@@ -687,35 +672,26 @@ export function resolveDisplayProjection(stored, rawFreshLastOfflineTime) {
                 mooPassExpireTime > freshLastOfflineTime &&
                 mooPassExpireTime < offlineLimitAt));
 
-    if (terminalCause === 'unknown') {
-        if (attentionMode) {
-            if (!hasTrustworthyCap) {
-                return {
-                    segments,
-                    terminalCause: 'unknown',
-                    terminalAt: null,
-                    attentionMode,
-                    offlineLimitState: 'unavailable',
-                };
-            }
-            if (mooPassAmbiguous) {
-                return {
-                    segments,
-                    terminalCause: 'unknown',
-                    terminalAt: null,
-                    attentionMode,
-                    offlineLimitState: 'uncertain',
-                };
-            }
+    if (terminalCause === 'infinite' || (terminalCause === 'unknown' && attentionMode)) {
+        if (!hasTrustworthyCap || mooPassAmbiguous) {
             return {
                 segments,
-                terminalCause: 'offline',
-                terminalAt: offlineLimitAt,
+                terminalCause: 'unknown',
+                terminalAt: null,
                 attentionMode,
-                offlineLimitState: 'known',
+                offlineLimitState: hasTrustworthyCap ? 'uncertain' : 'unavailable',
             };
         }
+        return {
+            segments,
+            terminalCause: 'offline',
+            terminalAt: offlineLimitAt,
+            attentionMode,
+            offlineLimitState: attentionMode ? 'known' : undefined,
+        };
+    }
 
+    if (terminalCause === 'unknown') {
         const trustworthySegments = segments.filter((s) => s.certainty === 'trustworthy');
         if (trustworthySegments.length === 0 || !hasTrustworthyCap || mooPassAmbiguous) {
             return { segments, terminalCause, terminalAt };
@@ -727,29 +703,15 @@ export function resolveDisplayProjection(stored, rawFreshLastOfflineTime) {
         return { segments, terminalCause, terminalAt };
     }
 
-    if (!hasTrustworthyCap) {
-        return terminalCause === 'infinite'
-            ? { segments, terminalCause: 'unknown', terminalAt: null, attentionMode, offlineLimitState: 'unavailable' }
-            : { segments, terminalCause, terminalAt };
-    }
-
+    if (!hasTrustworthyCap) return { segments, terminalCause, terminalAt };
     if (mooPassAmbiguous) {
-        if (terminalCause === 'infinite') {
-            return {
-                segments,
-                terminalCause: 'unknown',
-                terminalAt: null,
-                attentionMode,
-                offlineLimitState: 'uncertain',
-            };
-        }
         if (terminalAt != null && terminalAt > mooPassExpireTime) {
             return { segments, terminalCause: 'unknown', terminalAt: null };
         }
         return { segments, terminalCause, terminalAt };
     }
 
-    if (terminalCause === 'infinite' || terminalAt === null || offlineLimitAt < terminalAt) {
+    if (terminalAt === null || offlineLimitAt < terminalAt) {
         return {
             segments,
             terminalCause: 'offline',

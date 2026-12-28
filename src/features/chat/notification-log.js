@@ -31,6 +31,31 @@ import {
 const ENTRIES_KEY_PREFIX = 'notificationLog_entries';
 const FILTERS_KEY_PREFIX = 'notificationLog_filters';
 const MENTION_CATEGORY = 'mentions';
+
+const CATEGORY_LABEL_KEYS = {
+    trading: 'notificationLog.categoryTrading',
+    guild: 'notificationLog.categoryGuild',
+    party: 'notificationLog.categoryParty',
+    progression: 'notificationLog.categoryProgression',
+    house: 'notificationLog.categoryHouse',
+    social: 'notificationLog.categorySocial',
+    cosmetic: 'notificationLog.categoryCosmetic',
+    loadout: 'notificationLog.categoryLoadout',
+    purchases: 'notificationLog.categoryPurchases',
+    community: 'notificationLog.categoryCommunity',
+    referral: 'notificationLog.categoryReferral',
+    labyrinth: 'notificationLog.categoryLabyrinth',
+    other: 'notificationLog.categoryOther',
+    [MENTION_CATEGORY]: 'notificationLog.categoryMentions',
+};
+
+const CATEGORY_BADGE_COLOR = {
+    trading: '#e3b341',
+    progression: '#3fb950',
+    party: '#bc8cff',
+    guild: '#a371f7',
+    [MENTION_CATEGORY]: '#58a6ff',
+};
 const TAB_ID = 'mwi-notification-log-tab';
 const PANEL_ID = 'mwi-notification-log-panel';
 const ACTIVE_CLASS = 'mwi-notification-log-active';
@@ -161,22 +186,6 @@ function getEntryCategory(entry) {
  * @returns {string}
  */
 function getCategoryLabel(category) {
-    const CATEGORY_LABEL_KEYS = {
-        trading: 'notificationLog.categoryTrading',
-        guild: 'notificationLog.categoryGuild',
-        party: 'notificationLog.categoryParty',
-        progression: 'notificationLog.categoryProgression',
-        house: 'notificationLog.categoryHouse',
-        social: 'notificationLog.categorySocial',
-        cosmetic: 'notificationLog.categoryCosmetic',
-        loadout: 'notificationLog.categoryLoadout',
-        purchases: 'notificationLog.categoryPurchases',
-        community: 'notificationLog.categoryCommunity',
-        referral: 'notificationLog.categoryReferral',
-        labyrinth: 'notificationLog.categoryLabyrinth',
-        other: 'notificationLog.categoryOther',
-        [MENTION_CATEGORY]: 'notificationLog.categoryMentions',
-    };
     const key = CATEGORY_LABEL_KEYS[category];
     return key ? t(key) : category;
 }
@@ -188,13 +197,6 @@ function getCategoryLabel(category) {
  * @returns {string}
  */
 function badgeColor(category) {
-    const CATEGORY_BADGE_COLOR = {
-        trading: '#e3b341',
-        progression: '#3fb950',
-        party: '#bc8cff',
-        guild: '#a371f7',
-        [MENTION_CATEGORY]: '#58a6ff',
-    };
     return CATEGORY_BADGE_COLOR[category] || '#8b949e';
 }
 
@@ -363,10 +365,9 @@ class NotificationLog {
 
         if (!document.getElementById(TAB_ID)) {
             const flexContainer = container.querySelector(GAME.TABS_FLEX_CONTAINER) || container;
-            const existingTabs = Array.from(flexContainer.querySelectorAll('button[role="tab"]'));
-            if (existingTabs.length === 0) return;
-
-            this.tabButton = this._createTabButton(existingTabs[0]);
+            const template = flexContainer.querySelector('button[role="tab"]');
+            if (!template) return;
+            this.tabButton = this._createTabButton(template);
             flexContainer.appendChild(this.tabButton);
             this._bindGameTabs(flexContainer);
         }

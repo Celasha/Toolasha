@@ -1,102 +1,74 @@
-/**
- * Chinese-locale regression tests for character-sheet locale-aware helpers.
- *
- * BUG #13: the character share-modal parser used English literals to find
- * the Combat Level row, house room names, and achievement tier names.
- * The fix dual-matches both English and translated labels.
- */
+import { test, expect } from 'vitest';
+import { buildCharacterSheetLink, buildSegmentsFromCharacterData } from './character-sheet.js';
 
-/* @vitest-environment jsdom */
-
-import { describe, test, expect, vi } from 'vitest';
-
-vi.mock('../../utils/game-i18n.js', () => ({
-    translateGameName: vi.fn((_ns, _key, fallback) => {
-        if (_ns === 'sharableProfile' && _key === 'combatLevel') return '战斗等级';
-        if (_ns === 'achievementTierNames') {
-            const tier = _key.split('/').pop();
-            const zh = {
-                beginner: '新手',
-                novice: '初学者',
-                adept: '熟手',
-                veteran: '老手',
-                elite: '精英',
-                champion: '冠军',
-            };
-            return zh[tier] || fallback;
-        }
-        return fallback;
-    }),
-    getHouseRoomName: vi.fn((_hrid, fallback) => {
-        const zh = {
-            '/house_rooms/dining_room': '餐厅',
-            '/house_rooms/library': '图书馆',
-            '/house_rooms/dojo': '道场',
-            '/house_rooms/armory': '军械库',
-            '/house_rooms/gym': '健身房',
-            '/house_rooms/archery_range': '射箭场',
-            '/house_rooms/mystical_study': '神秘书房',
-        };
-        return zh[_hrid] || fallback;
-    }),
-}));
-
-const { getCombatLevelLabels, getHousingKeyByName, getAchTierNameToOrder } = await import('./character-sheet.js');
-
-describe('getCombatLevelLabels — zh client dual-match (BUG #13)', () => {
-    test('Set contains both English and Chinese labels (lowercased)', () => {
-        const labels = getCombatLevelLabels();
-        expect(labels.has('combat level')).toBe(true);
-        expect(labels.has('战斗等级')).toBe(true);
-    });
-
-    test('Set is cached across calls', () => {
-        const a = getCombatLevelLabels();
-        const b = getCombatLevelLabels();
-        expect(a).toBe(b);
-    });
+test('shared cards preserve localized names, slot order and partial tier completion in the URL', () => {
+    const character = {
+        sharableCharacter: { name: '玩家', avatarHrid: '/avatars/default' },
+        characterSkills: [
+            { skillHrid: '/skills/magic', level: 70 },
+            { skillHrid: '/skills/combat', level: 88 },
+            { skillHrid: '/skills/defense', level: 50 },
+        ],
+        wearableItemMap: {
+            '/item_locations/avatar': { itemHrid: '/items/cat', itemLocationHrid: '/item_locations/avatar' },
+            '/item_locations/two_hand': {
+                itemLocationHrid: '/item_locations/two_hand',
+                itemHrid: '/items/staff',
+                enhancementLevel: 5,
+            },
+            '/item_locations/feet': { itemLocationHrid: '/item_locations/feet', itemHrid: '/items/boots' },
+            '/item_locations/neck': { itemLocationHrid: '/item_locations/neck', itemHrid: '/items/amulet' },
+        },
+        equippedAbilities: [{ abilityHrid: '/abilities/special' }, { abilityHrid: '/abilities/heal', level: 4 }],
+        characterHouseRoomMap: { '/house_rooms/dojo': { level: 8 }, '/house_rooms/mystical_study': { level: 12 } },
+        characterAchievements: [
+            { achievementHrid: 'a', isCompleted: true },
+            { achievementHrid: 'b', isCompleted: true },
+            { achievementHrid: 'c', isCompleted: false },
+            { achievementHrid: 'd', isCompleted: true },
+        ],
+    };
+    const client = {
+        abilityDetailMap: { '/abilities/special': { isSpecialAbility: true }, '/abilities/heal': {} },
+        achievementDetailMap: {
+            a: { tierHrid: '/achievement_tiers/veteran' },
+            b: { tierHrid: '/achievement_tiers/elite' },
+            c: { tierHrid: '/achievement_tiers/elite' },
+            d: { tierHrid: '/achievement_tiers/unknown' },
+        },
+    };
+    const consumables = {
+        actionTypeFoodSlotsMap: { '/action_types/combat': [null, { itemHrid: '/items/cake' }] },
+        actionTypeDrinkSlotsMap: {
+            '/action_types/combat': [
+                { itemHrid: '/items/tea' },
+                null,
+                { itemHrid: '/items/coffee' },
+                { itemHrid: '/items/extra' },
+            ],
+        },
+    };
+    expect(buildCharacterSheetLink(null, undefined, character, client, consumables, 10.456)).toBe(
+        'https://tib-san.gitlab.io/mwi-character-sheet/?urpt=玩家,cat,tshirt_default,,,10.46;88,,,,50,,,70;,,,staff.5,,,,,,boots.,amulet.,,,;heal.4,special.1,,,,,,;,cake,,tea,,coffee;,,8,,,,12;000100'
+    );
 });
 
-describe('getHousingKeyByName — zh client dual-match (BUG #13)', () => {
-    test('maps English "Dining Room" to "dining_room" key', () => {
-        const map = getHousingKeyByName();
-        expect(map.get('Dining Room')).toBe('dining_room');
+test('owned cards take equipped items only and retain empty fields', () => {
+    const character = {
+        characterItems: [
+            { itemLocationHrid: '/equipment_types/main_hand', itemHrid: '/items/sword', enhancementLevel: 0 },
+            { itemLocationHrid: '/item_locations/main_hand', itemHrid: '/items/staff' },
+            { itemLocationHrid: '/equipment_types/neck', itemHrid: '/items/amulet', enhancementLevel: 3 },
+        ],
+    };
+    expect(buildSegmentsFromCharacterData(character, {})).toEqual({
+        general: 'Player,person_default,tshirt_default,,,',
+        skills: ',,,,,,,',
+        equipment: ',,,sword.,,,,,,,amulet.3,,,',
+        abilities: ',,,,,,,',
+        food: ',,,,,',
+        housing: ',,,,,,',
+        achievements: '000000',
     });
-
-    test('maps Chinese "餐厅" to "dining_room" key', () => {
-        const map = getHousingKeyByName();
-        expect(map.get('餐厅')).toBe('dining_room');
-    });
-
-    test('maps Chinese "图书馆" to "library" key', () => {
-        const map = getHousingKeyByName();
-        expect(map.get('图书馆')).toBe('library');
-    });
-
-    test('returns undefined for unknown room name', () => {
-        const map = getHousingKeyByName();
-        expect(map.get('Unknown Room')).toBeUndefined();
-    });
-});
-
-describe('getAchTierNameToOrder — zh client dual-match (BUG #13)', () => {
-    test('maps English "Beginner" to order 0', () => {
-        const map = getAchTierNameToOrder();
-        expect(map.get('Beginner')).toBe(0);
-    });
-
-    test('maps Chinese "新手" to order 0', () => {
-        const map = getAchTierNameToOrder();
-        expect(map.get('新手')).toBe(0);
-    });
-
-    test('maps Chinese "冠军" to last order (5)', () => {
-        const map = getAchTierNameToOrder();
-        expect(map.get('冠军')).toBe(5);
-    });
-
-    test('returns undefined for unknown tier name', () => {
-        const map = getAchTierNameToOrder();
-        expect(map.get('UnknownTier')).toBeUndefined();
-    });
+    expect(() => buildCharacterSheetLink()).toThrow('Character data and client data are required');
 });

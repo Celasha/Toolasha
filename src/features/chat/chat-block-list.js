@@ -14,10 +14,7 @@ class ChatBlockList {
     constructor() {
         this.isInitialized = false;
         this.blockedNames = new Set();
-        this.handlers = {
-            initCharacterData: (data) => this._syncFromMap(data?.blockedCharacterMap),
-            blocksUpdated: (data) => this._syncFromMap(data?.blockedCharacterMap),
-        };
+        this.syncBlockedNames = (data) => this._syncFromMap(data?.blockedCharacterMap);
     }
 
     /**
@@ -33,16 +30,16 @@ class ChatBlockList {
         // Seed from already-received init_character_data (the WS event fires before features initialize)
         this._syncFromMap(dataManager.getBlockedCharacterMap());
 
-        webSocketHook.on('init_character_data', this.handlers.initCharacterData);
-        webSocketHook.on('character_blocks_updated', this.handlers.blocksUpdated);
+        webSocketHook.on('init_character_data', this.syncBlockedNames);
+        webSocketHook.on('character_blocks_updated', this.syncBlockedNames);
     }
 
     /**
      * Disable the block list — unregister WS listeners and clear state.
      */
     disable() {
-        webSocketHook.off('init_character_data', this.handlers.initCharacterData);
-        webSocketHook.off('character_blocks_updated', this.handlers.blocksUpdated);
+        webSocketHook.off('init_character_data', this.syncBlockedNames);
+        webSocketHook.off('character_blocks_updated', this.syncBlockedNames);
 
         this.blockedNames.clear();
         this.isInitialized = false;

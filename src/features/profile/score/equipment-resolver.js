@@ -37,7 +37,7 @@ import { priceLegFromTable, buildTargetCostLadder, applyMirrorOptimization } fro
  * expectation table (`score-enhancement-worker.js`) - the exact same Markov statistics the
  * canonical enhancement calculator produces, but solved once for every start level/target/strategy
  * combination instead of once per protection strategy per target level (TLA-041C). Exact pruning
- * (report §3.5 / PSP-14): once a known-complete candidate exists, any acquisition-origin candidate
+ * (PSP-14): once a known-complete candidate exists, any acquisition-origin candidate
  * whose own live Ask is already >= that candidate can never win (enhancement cost is non-negative),
  * so its enhancement math - and the shared table request itself - is skipped entirely.
  * @param {string} itemHrid
@@ -58,26 +58,27 @@ export async function resolveEquipmentItemCost(itemHrid, N, itemDetails, enhanci
     const exactAskInfo = getItemPriceOutlierInfo(itemHrid, { enhancementLevel: N, mode: 'ask' });
     const exactAsk = exactAskInfo.value;
     const base = resolveItemAcquisitionCost(itemHrid, context);
+    const candidates = [];
+    let best = Infinity;
+    if (exactAsk > 0) {
+        best = exactAsk;
+        candidates.push({ cost: exactAsk, isOutlier: !!exactAskInfo.isOutlier });
+    }
     const lowerAsks = [];
     if (itemDetails?.enhancementCosts?.length) {
         for (let K = 1; K < N; K++) {
             const kAskInfo = getItemPriceOutlierInfo(itemHrid, { enhancementLevel: K, mode: 'ask' });
-            if (kAskInfo.value > 0) lowerAsks.push({ K, ask: kAskInfo.value, isOutlier: kAskInfo.isOutlier });
+            if (kAskInfo.value > 0 && kAskInfo.value < best)
+                lowerAsks.push({ K, ask: kAskInfo.value, isOutlier: kAskInfo.isOutlier });
         }
     }
 
-    const candidates = [];
-    if (exactAsk > 0) candidates.push({ cost: exactAsk, isOutlier: !!exactAskInfo.isOutlier });
-    const best = exactAsk > 0 ? exactAsk : Infinity;
-
-    // Phase 2: exact pruning.
     const needsReconstruction = base.complete && base.cost < best;
-    const survivingLowerAsks = lowerAsks.filter(({ ask }) => ask < best);
 
     // Every enhancement route needs a priced starting item and complete materials.
     // Check both before requesting a full worker table for this item level.
     const materials =
-        needsReconstruction || survivingLowerAsks.length ? resolvePerAttemptMaterialCost(itemDetails, context) : null;
+        needsReconstruction || lowerAsks.length ? resolvePerAttemptMaterialCost(itemDetails, context) : null;
     if (materials?.complete) {
         const { cost: perAttemptMaterialCost, isOutlier: materialIsOutlier } = materials;
         let table = null;
@@ -101,21 +102,20 @@ export async function resolveEquipmentItemCost(itemHrid, N, itemDetails, enhanci
             // protection leg's cost can never be flagged, only the material/base/mirror legs can.
             const { price: protectionUnitPrice } = getCheapestProtectionPrice(itemHrid);
 
+            function addDirectRoute(start, price, outlier) {
+                const leg = priceLegFromTable(table, N, start, perAttemptMaterialCost, protectionUnitPrice);
+                if (leg.complete)
+                    candidates.push({ cost: price + leg.cost, isOutlier: !!(outlier || materialIsOutlier) });
+            }
             if (needsReconstruction) {
                 if (findShopPurchaseInfo(itemHrid) !== null) {
                     // Token items skip Mirror entirely - their real value is in the token
                     // opportunity base, not a mirror-tier consumption chain (matches the existing
                     // direct-only token behavior, F-09).
-                    const leg = priceLegFromTable(table, N, 0, perAttemptMaterialCost, protectionUnitPrice);
-                    if (leg.complete) {
-                        candidates.push({
-                            cost: base.cost + leg.cost,
-                            isOutlier: !!(base.isOutlier || materialIsOutlier),
-                        });
-                    }
+                    addDirectRoute(0, base.cost, base.isOutlier);
                 } else {
                     // Never getRealisticBaseItemPrice() here - it mixes Bid data; the Score
-                    // contract is Ask/acquisition-only (report's pricing guard).
+                    // contract is Ask/acquisition-only.
                     const mirrorPriceInfo = getItemPriceOutlierInfo('/items/philosophers_mirror', { mode: 'ask' });
                     const ladder = buildTargetCostLadder(
                         table,
@@ -134,11 +134,8 @@ export async function resolveEquipmentItemCost(itemHrid, N, itemDetails, enhanci
                 }
             }
 
-            for (const { K, ask, isOutlier: kIsOutlier } of survivingLowerAsks) {
-                const leg = priceLegFromTable(table, N, K, perAttemptMaterialCost, protectionUnitPrice);
-                if (leg.complete) {
-                    candidates.push({ cost: ask + leg.cost, isOutlier: !!(kIsOutlier || materialIsOutlier) });
-                }
+            for (const { K, ask, isOutlier: kIsOutlier } of lowerAsks) {
+                addDirectRoute(K, ask, kIsOutlier);
             }
         }
     }

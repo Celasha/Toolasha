@@ -45,6 +45,7 @@ describe('Chat History Extender', () => {
         history.initialize();
         const second = addMessage(tab, 'b');
         const third = addMessage(tab, 'c');
+        Object.assign(second.__reactProps$test, { onMouseEnter: vi.fn(), onMouseOver: vi.fn(), onMouseOut: vi.fn() });
         await Promise.resolve();
 
         const clone = vi.spyOn(Element.prototype, 'cloneNode');
@@ -57,6 +58,11 @@ describe('Chat History Extender', () => {
         buffer.firstElementChild.click();
         expect(second.__reactProps$test.onClick).toHaveBeenCalledOnce();
         expect(third.__reactProps$test.onClick).not.toHaveBeenCalled();
+        buffer.firstElementChild.dispatchEvent(new MouseEvent('mouseover'));
+        buffer.firstElementChild.dispatchEvent(new MouseEvent('mouseout'));
+        expect(second.__reactProps$test.onMouseEnter).toHaveBeenCalledOnce();
+        expect(second.__reactProps$test.onMouseOver).not.toHaveBeenCalled();
+        expect(second.__reactProps$test.onMouseOut).toHaveBeenCalledOnce();
         const link = buffer.lastElementChild.firstElementChild;
         link.click();
         expect(third.firstElementChild.__reactProps$test.goToMarketplaceHandler).toHaveBeenCalledWith(

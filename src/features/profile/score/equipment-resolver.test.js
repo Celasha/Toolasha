@@ -9,13 +9,14 @@ const mocks = vi.hoisted(() => ({
     protectionPrice: { price: 0, itemHrid: null },
     table: { targets: [] },
     tableError: null,
-    getTableCalls: 0,
+    outlierLevel: null,
 }));
 
 vi.mock('../../../utils/market-data.js', () => ({
     getItemPriceOutlierInfo: vi.fn((itemHrid, opts = {}) => {
+        expect(opts.mode).toBe('ask');
         const level = opts.enhancementLevel ?? 0;
-        return { value: mocks.askPrices[`${itemHrid}|${level}`] ?? -1, isOutlier: false };
+        return { value: mocks.askPrices[`${itemHrid}|${level}`] ?? -1, isOutlier: level === mocks.outlierLevel };
     }),
 }));
 
@@ -32,12 +33,10 @@ vi.mock('./score-acquisition-resolver.js', () => ({
         (itemHrid) => mocks.acquisitionCosts[itemHrid] ?? { cost: null, complete: false }
     ),
     resolvePerAttemptMaterialCost: vi.fn(() => mocks.perAttemptCost),
-    createAcquisitionContext: vi.fn(() => ({})),
 }));
 
 vi.mock('./score-enhancement-worker.js', () => ({
     getScoreEnhancementExpectationTable: vi.fn(() => {
-        mocks.getTableCalls += 1;
         if (mocks.tableError) return Promise.reject(mocks.tableError);
         return Promise.resolve(mocks.table);
     }),
@@ -61,7 +60,7 @@ function tableWithLeg(targetLevel, attemptsByK) {
     return { targets };
 }
 
-function resetMocks() {
+beforeEach(() => {
     mocks.askPrices = {};
     mocks.shopPurchaseInfo = {};
     mocks.acquisitionCosts = {};
@@ -69,13 +68,10 @@ function resetMocks() {
     mocks.protectionPrice = { price: 0, itemHrid: null };
     mocks.table = { targets: [] };
     mocks.tableError = null;
-    mocks.getTableCalls = 0;
+    mocks.outlierLevel = null;
     getScoreEnhancementExpectationTable.mockClear();
-}
-
+});
 describe('resolveEquipmentItemCost - N=0 degeneration', () => {
-    beforeEach(resetMocks);
-
     test('at +0, delegates directly to the acquisition resolver (no enhancement candidates)', async () => {
         mocks.acquisitionCosts[ITEM] = { cost: 5_000_000, complete: true };
         const result = await resolveEquipmentItemCost(ITEM, 0, itemDetails, ENHANCING_PARAMS, CONTEXT);
@@ -90,9 +86,8 @@ describe('resolveEquipmentItemCost - N=0 degeneration', () => {
 });
 
 describe('resolveEquipmentItemCost - F-01: exact finished item wins', () => {
-    beforeEach(resetMocks);
-
     test('exact Ask 400M beats base reconstruction 650M and lower+17 path 510M', async () => {
+        mocks.outlierLevel = 20;
         mocks.askPrices[`${ITEM}|20`] = 400_000_000;
         mocks.acquisitionCosts[ITEM] = { cost: 50_000_000, complete: true }; // base ask
         mocks.askPrices[`${ITEM}|17`] = 150_000_000;
@@ -100,13 +95,11 @@ describe('resolveEquipmentItemCost - F-01: exact finished item wins', () => {
         mocks.table = tableWithLeg(20, { 0: 600_000_000, 17: 360_000_000 });
 
         const result = await resolveEquipmentItemCost(ITEM, 20, itemDetails, ENHANCING_PARAMS, CONTEXT);
-        expect(result).toEqual({ cost: 400_000_000, complete: true, isOutlier: false });
+        expect(result).toEqual({ cost: 400_000_000, complete: true, isOutlier: true });
     });
 });
 
 describe('resolveEquipmentItemCost - F-02: lower enhancement wins when exact target absent', () => {
-    beforeEach(resetMocks);
-
     test('missing +20 Ask -> Ask(+17) 150M + direct 17->20 260M = 410M beats base reconstruction 700M', async () => {
         mocks.askPrices[`${ITEM}|17`] = 150_000_000;
         mocks.acquisitionCosts[ITEM] = { cost: 100_000_000, complete: true }; // base ask
@@ -118,9 +111,8 @@ describe('resolveEquipmentItemCost - F-02: lower enhancement wins when exact tar
 });
 
 describe('resolveEquipmentItemCost - F-03: inflated exact target loses, no heuristic needed', () => {
-    beforeEach(resetMocks);
-
     test('exact Ask 2.5B loses to Ask(+17)+direct(17->20)=610M by plain minimum-selection', async () => {
+        mocks.outlierLevel = 20;
         mocks.askPrices[`${ITEM}|20`] = 2_500_000_000;
         mocks.askPrices[`${ITEM}|17`] = 350_000_000;
         mocks.table = tableWithLeg(20, { 17: 260_000_000 });
@@ -131,8 +123,6 @@ describe('resolveEquipmentItemCost - F-03: inflated exact target loses, no heuri
 });
 
 describe('resolveEquipmentItemCost - F-05: missing one candidate is not global failure', () => {
-    beforeEach(resetMocks);
-
     test('+20 and +17 Ask both missing, but base reconstruction completes at 720M', async () => {
         mocks.acquisitionCosts[ITEM] = { cost: 20_000_000, complete: true };
         mocks.table = tableWithLeg(20, { 0: 700_000_000 });
@@ -143,8 +133,6 @@ describe('resolveEquipmentItemCost - F-05: missing one candidate is not global f
 });
 
 describe('resolveEquipmentItemCost - F-06: no complete path -> partial, never zero/base-only', () => {
-    beforeEach(resetMocks);
-
     test('no exact ask, no lower ask, and no complete base reconstruction -> incomplete', async () => {
         // acquisition resolver has nothing for this item -> base is incomplete.
         const result = await resolveEquipmentItemCost(ITEM, 20, itemDetails, ENHANCING_PARAMS, CONTEXT);
@@ -181,10 +169,8 @@ describe('resolveEquipmentItemCost - F-06: no complete path -> partial, never ze
 
 describe('resolveEquipmentItemCost - F-09 / TLA-041E: token equipment must include enhancement value', () => {
     const TOKEN_ITEM = '/items/chimerical_quiver';
-    const tokenItemDetails = { itemLevel: 50, enhancementCosts: [{ itemHrid: '/items/mat', count: 1 }] };
 
     beforeEach(() => {
-        resetMocks();
         mocks.shopPurchaseInfo[TOKEN_ITEM] = {
             currencyHrid: '/items/chimerical_token',
             tokenCost: 35000,
@@ -194,15 +180,17 @@ describe('resolveEquipmentItemCost - F-09 / TLA-041E: token equipment must inclu
     });
 
     test('+0 token item prices at the token opportunity value alone', async () => {
-        const result = await resolveEquipmentItemCost(TOKEN_ITEM, 0, tokenItemDetails, ENHANCING_PARAMS, CONTEXT);
+        const result = await resolveEquipmentItemCost(TOKEN_ITEM, 0, itemDetails, ENHANCING_PARAMS, CONTEXT);
         expect(result).toEqual({ cost: 100_000_000, complete: true });
     });
 
     test('+20 token item = token opportunity value (100M) + direct 0->20 enhancement (300M) = 400M, never collapsing to 100M, and never uses a Mirror chain', async () => {
         mocks.table = tableWithLeg(20, { 0: 300_000_000 });
+        mocks.table.targets[18] = tableWithLeg(18, { 0: 100 }).targets[18];
+        mocks.table.targets[19] = tableWithLeg(19, { 0: 200 }).targets[19];
         mocks.askPrices['/items/philosophers_mirror|0'] = 1; // priced Mirror must still be ignored for token items
 
-        const result = await resolveEquipmentItemCost(TOKEN_ITEM, 20, tokenItemDetails, ENHANCING_PARAMS, CONTEXT);
+        const result = await resolveEquipmentItemCost(TOKEN_ITEM, 20, itemDetails, ENHANCING_PARAMS, CONTEXT);
         expect(result.complete).toBe(true);
         expect(result.cost).toBeCloseTo(400_000_000, -2);
     });
@@ -212,15 +200,16 @@ describe('resolveEquipmentItemCost - F-09 / TLA-041E: token equipment must inclu
         mocks.acquisitionCosts[BADGE] = { cost: 10_000_000, complete: true };
         // findShopPurchaseInfo returns null for crafted items - no shopPurchaseInfo entry set for BADGE.
         mocks.table = tableWithLeg(20, { 0: 50_000_000 });
+        mocks.table.targets[18] = tableWithLeg(18, { 0: 100 }).targets[18];
+        mocks.table.targets[19] = tableWithLeg(19, { 0: 200 }).targets[19];
+        mocks.askPrices['/items/philosophers_mirror|0'] = 1;
 
-        const result = await resolveEquipmentItemCost(BADGE, 20, tokenItemDetails, ENHANCING_PARAMS, CONTEXT);
-        expect(result).toEqual({ cost: 60_000_000, complete: true, isOutlier: false }); // base + direct 0->20, no token-only collapse
+        const result = await resolveEquipmentItemCost(BADGE, 20, itemDetails, ENHANCING_PARAMS, CONTEXT);
+        expect(result).toEqual({ cost: 20_000_301, complete: true, isOutlier: false });
     });
 });
 
 describe("resolveEquipmentItemCost - PSP-12: Philosopher's Mirror remains available where valid", () => {
-    beforeEach(resetMocks);
-
     test('a priced Mirror substitutes a cheaper route at +20 than the traditional ladder', async () => {
         mocks.acquisitionCosts[ITEM] = { cost: 10_000_000, complete: true };
         mocks.askPrices['/items/philosophers_mirror|0'] = 5_000_000;
@@ -242,8 +231,6 @@ describe("resolveEquipmentItemCost - PSP-12: Philosopher's Mirror remains availa
 });
 
 describe('resolveEquipmentItemCost - PSP-14: exact pruning skips the table entirely once already beaten', () => {
-    beforeEach(resetMocks);
-
     test('exact Ask already best, and every other acquisition-origin price is >= it -> no table request', async () => {
         mocks.askPrices[`${ITEM}|20`] = 100_000_000; // best
         mocks.acquisitionCosts[ITEM] = { cost: 200_000_000, complete: true }; // base alone already >= best
@@ -267,8 +254,6 @@ describe('resolveEquipmentItemCost - PSP-14: exact pruning skips the table entir
 });
 
 describe('resolveEquipmentItemCost - PSP-15: worker failure fails closed, never falls back synchronously', () => {
-    beforeEach(resetMocks);
-
     test('a rejected table request keeps the exact Ask usable but drops every enhancement-dependent route', async () => {
         mocks.askPrices[`${ITEM}|20`] = 400_000_000;
         mocks.acquisitionCosts[ITEM] = { cost: 50_000_000, complete: true };
@@ -276,6 +261,13 @@ describe('resolveEquipmentItemCost - PSP-15: worker failure fails closed, never 
         mocks.tableError = new Error('worker exploded');
 
         const result = await resolveEquipmentItemCost(ITEM, 20, itemDetails, ENHANCING_PARAMS, CONTEXT);
+        expect(getScoreEnhancementExpectationTable).toHaveBeenCalledExactlyOnceWith({
+            enhancingLevel: 140,
+            toolBonus: 8,
+            itemLevel: 50,
+            blessedTea: true,
+            guzzlingBonus: 1.2,
+        });
         expect(result).toEqual({ cost: 400_000_000, complete: true, isOutlier: false });
     });
 
@@ -284,6 +276,13 @@ describe('resolveEquipmentItemCost - PSP-15: worker failure fails closed, never 
         mocks.tableError = new Error('worker exploded');
 
         const result = await resolveEquipmentItemCost(ITEM, 20, itemDetails, ENHANCING_PARAMS, CONTEXT);
+        expect(getScoreEnhancementExpectationTable).toHaveBeenCalledExactlyOnceWith({
+            enhancingLevel: 140,
+            toolBonus: 8,
+            itemLevel: 50,
+            blessedTea: true,
+            guzzlingBonus: 1.2,
+        });
         expect(result).toEqual({
             cost: null,
             complete: false,

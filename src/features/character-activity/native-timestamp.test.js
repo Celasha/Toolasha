@@ -15,12 +15,12 @@ describe('normalizeNativeTimestamp', () => {
 
     test('a valid ISO date string normalizes to a finite epoch ms', () => {
         const result = normalizeNativeTimestamp('2026-01-15T12:00:00.000Z');
-        expect(result).toBe(new Date('2026-01-15T12:00:00.000Z').getTime());
+        expect(result).toBe(Date.UTC(2026, 0, 15, 12));
     });
 
     test('a valid native (non-ISO) date string normalizes to a finite epoch ms', () => {
         const result = normalizeNativeTimestamp('Thu Jan 15 2026 12:00:00 GMT+0000');
-        expect(Number.isFinite(result)).toBe(true);
+        expect(result).toBe(Date.UTC(2026, 0, 15, 12));
     });
 
     test('null/undefined normalize to null', () => {
@@ -60,7 +60,6 @@ describe('normalizeNativeTimestamp', () => {
         // "1000" parses via `new Date(...)` as the year 1000, proving this never takes the
         // `+value`/`Number(value)` shortcut, which would silently produce the epoch-ms number 1000.
         const result = normalizeNativeTimestamp('1000');
-        expect(result).not.toBe(1000);
-        expect(result).toBe(new Date('1000').getTime());
+        expect(result).toBe(Date.UTC(1000, 0, 1));
     });
 });

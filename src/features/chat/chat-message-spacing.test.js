@@ -29,10 +29,13 @@ describe('Chat Message Spacing', () => {
     test('initialize() injects a CSS rule targeting the native username element', () => {
         feature.initialize();
 
-        const style = document.getElementById('mwi-chat-message-spacing-css');
-        expect(style).not.toBeNull();
-        expect(style.textContent).toContain('ChatMessage_username');
-        expect(style.textContent).toContain('margin-right');
+        const user = document.createElement('span');
+        user.className = 'ChatMessage_username__test';
+        document.body.appendChild(user);
+        expect(getComputedStyle(user).marginRight).toBe('6px');
+        feature.disable();
+        expect(getComputedStyle(user).marginRight).not.toBe('6px');
+        user.remove();
     });
 
     test('initialize() is a no-op when the setting is off', () => {

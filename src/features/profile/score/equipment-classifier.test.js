@@ -3,12 +3,20 @@ import { classifyEquipmentItem } from './equipment-classifier.js';
 
 describe('classifyEquipmentItem (TLA-041)', () => {
     test('combatStats with a non-zero key classifies combat-only', () => {
-        const result = classifyEquipmentItem({ combatStats: { armor: 5 }, noncombatStats: {} });
+        const result = classifyEquipmentItem({
+            levelRequirements: [{ skillHrid: '/skills/foraging', level: 50 }],
+            combatStats: { armor: 5 },
+            noncombatStats: {},
+        });
         expect(result).toEqual({ combat: true, skiller: false });
     });
 
     test('noncombatStats with a non-zero key classifies skiller-only', () => {
-        const result = classifyEquipmentItem({ combatStats: {}, noncombatStats: { skillingEfficiency: 0.02 } });
+        const result = classifyEquipmentItem({
+            levelRequirements: [{ skillHrid: '/skills/attack', level: 50 }],
+            combatStats: {},
+            noncombatStats: { skillingEfficiency: 0.02 },
+        });
         expect(result).toEqual({ combat: false, skiller: true });
     });
 

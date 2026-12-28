@@ -89,9 +89,8 @@ describe('calculateEquipmentScore - value-once-fan-out (TLA-041 / PB-19, PB-20)'
         expect(result.skiller.score).toBeCloseTo(2);
     });
 
-    test('two different itemHrids are each priced once (dedup key is itemHrid+level, not just level)', async () => {
+    test('different levels of the same item are priced independently', async () => {
         mocks.itemDetailMap['/items/a'] = { name: 'A', equipmentDetail: {} };
-        mocks.itemDetailMap['/items/b'] = { name: 'B', equipmentDetail: {} };
         resolveEquipmentItemCost.mockResolvedValue({ cost: 1_000_000, complete: true });
         classifyEquipmentItem.mockReturnValue({ combat: true, skiller: false });
 
@@ -99,13 +98,16 @@ describe('calculateEquipmentScore - value-once-fan-out (TLA-041 / PB-19, PB-20)'
             profile: {
                 wearableItemMap: {
                     slotA: { itemHrid: '/items/a', enhancementLevel: 0 },
-                    slotB: { itemHrid: '/items/b', enhancementLevel: 0 },
+                    slotB: { itemHrid: '/items/a', enhancementLevel: 3 },
                 },
             },
         };
 
         await calculateEquipmentScore(profileData, {});
-        expect(resolveEquipmentItemCost).toHaveBeenCalledTimes(2);
+        expect(resolveEquipmentItemCost.mock.calls.map(([hrid, level]) => [hrid, level])).toEqual([
+            ['/items/a', 0],
+            ['/items/a', 3],
+        ]);
     });
 
     test('an incomplete leaf marks its category incomplete without discarding priced leaves', async () => {

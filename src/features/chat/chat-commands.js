@@ -8,7 +8,6 @@ import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { getItemName } from '../../utils/game-i18n.js';
 import { canOpenInMarketplace } from '../../utils/marketplace-tabs.js';
 
@@ -17,9 +16,8 @@ class ChatCommands {
         this.gameCore = null;
         this.itemData = null;
         this.chatInput = null;
-        this.boundKeydownHandler = null;
+        this.boundKeydownHandler = (event) => this.handleKeydown(event);
         this.initialized = false;
-        this.timerRegistry = createTimerRegistry();
         this.unregisterObserver = null;
     }
 
@@ -54,11 +52,8 @@ class ChatCommands {
      * @param {HTMLInputElement} input
      */
     attachToInput(input) {
-        if (this.chatInput && this.boundKeydownHandler) {
-            this.chatInput.removeEventListener('keydown', this.boundKeydownHandler, true);
-        }
+        this.chatInput?.removeEventListener('keydown', this.boundKeydownHandler, true);
         this.chatInput = input;
-        this.boundKeydownHandler = (event) => this.handleKeydown(event);
         this.chatInput.addEventListener('keydown', this.boundKeydownHandler, true);
     }
 
@@ -66,11 +61,8 @@ class ChatCommands {
      * Disable the feature and cleanup
      */
     disable() {
-        if (this.chatInput && this.boundKeydownHandler) {
-            this.chatInput.removeEventListener('keydown', this.boundKeydownHandler, true);
-            this.chatInput = null;
-            this.boundKeydownHandler = null;
-        }
+        this.chatInput?.removeEventListener('keydown', this.boundKeydownHandler, true);
+        this.chatInput = null;
         if (this.unregisterObserver) {
             this.unregisterObserver();
             this.unregisterObserver = null;
@@ -83,7 +75,6 @@ class ChatCommands {
      */
     cleanup() {
         this.disable();
-        this.timerRegistry.clearAll();
     }
 
     /**
@@ -146,10 +137,8 @@ class ChatCommands {
         event.preventDefault();
         event.stopPropagation();
 
-        // Execute command
         this.executeCommand(command);
 
-        // Clear input
         this.clearChatInput(event.target);
     }
 
@@ -164,19 +153,16 @@ class ChatCommands {
 
         if (lower.startsWith('/item ')) {
             const itemName = trimmed.substring(6).trim();
-            if (!itemName) return null;
             return { type: 'item', itemName };
         }
 
         if (lower.startsWith('/wiki ')) {
             const itemName = trimmed.substring(6).trim();
-            if (!itemName) return null;
             return { type: 'wiki', itemName };
         }
 
         if (lower.startsWith('/market ')) {
             let itemName = trimmed.substring(8).trim();
-            if (!itemName) return null;
             let enhancementLevel = 0;
             const enhMatch = itemName.match(/\s*\+(\d+)$/);
             if (enhMatch) {
@@ -202,14 +188,13 @@ class ChatCommands {
         const lowerName = normalizedName.replace(/_/g, ' ').toLowerCase();
         const itemHrid = this.itemData?.itemNameToHrid[lowerName];
 
+        if ((command.type === 'item' || command.type === 'market') && !itemHrid) {
+            this.showError(t('chatCommands.itemNotFoundMessage', { itemName: command.itemName }));
+            return;
+        }
         switch (command.type) {
             case 'item':
-                if (itemHrid) {
-                    this.openItemDictionary(itemHrid);
-                } else {
-                    // Item not found in game data (best effort normalization was used)
-                    this.showError(t('chatCommands.itemNotFoundMessage', { itemName: command.itemName }));
-                }
+                this.openItemDictionary(itemHrid);
                 break;
 
             case 'wiki':
@@ -218,12 +203,7 @@ class ChatCommands {
                 break;
 
             case 'market':
-                if (itemHrid) {
-                    this.openMarketplace(itemHrid, command.enhancementLevel ?? 0);
-                } else {
-                    // Item not found in game data (best effort normalization was used)
-                    this.showError(t('chatCommands.itemNotFoundMessage', { itemName: command.itemName }));
-                }
+                this.openMarketplace(itemHrid, command.enhancementLevel ?? 0);
                 break;
         }
     }
@@ -257,13 +237,11 @@ class ChatCommands {
         }
 
         if (matches.length === 1) {
-            // Single match found
             const hrid = this.itemData.itemNameToHrid[matches[0]];
             return this.itemData.itemHridToName[hrid].replace(/ /g, '_');
         }
 
         if (matches.length > 1) {
-            // Multiple matches - show user
             this.showMultipleMatches(matches);
             return null;
         }
@@ -280,48 +258,17 @@ class ChatCommands {
      * @param {Array<string>} matches - Array of matching item names (lowercase keys)
      */
     showMultipleMatches(matches) {
-        // Find all chat history elements
-        const allChatHistories = document.querySelectorAll('[class*="ChatHistory_chatHistory"]');
+        this._renderWarning(() => {
+            // Convert lowercase keys to proper item names (localized for the match-list echo;
+            // the English maps above stay untouched since command arguments match English names)
+            const properNames = matches.slice(0, 5).map((lowerName) => {
+                const hrid = this.itemData.itemNameToHrid[lowerName];
+                return getItemName(hrid, this.itemData.itemHridToName[hrid]);
+            });
 
-        // Find the visible one by checking if the grandparent TabPanel is not hidden
-        let chatHistory = null;
-        for (const history of allChatHistories) {
-            const grandparent = history.parentElement?.parentElement;
-            if (grandparent && !grandparent.classList.contains('TabPanel_hidden__26UM3')) {
-                chatHistory = history;
-                break;
-            }
-        }
-
-        if (!chatHistory) {
-            console.warn('[Chat Commands] No visible chat history found');
-            return;
-        }
-
-        const messageDiv = document.createElement('div');
-        messageDiv.style.cssText = `
-            padding: 8px;
-            margin: 4px 0;
-            background: rgba(255, 100, 100, 0.2);
-            border-left: 3px solid #ff6464;
-            border-radius: 4px;
-            font-family: monospace;
-            font-size: 12px;
-            color: #ffcccc;
-        `;
-
-        // Convert lowercase keys to proper item names (localized for the match-list echo;
-        // the English maps above stay untouched since command arguments match English names)
-        const properNames = matches.slice(0, 5).map((lowerName) => {
-            const hrid = this.itemData.itemNameToHrid[lowerName];
-            return getItemName(hrid, this.itemData.itemHridToName[hrid]);
+            const matchList = properNames.join(', ') + (matches.length > 5 ? '...' : '');
+            return t('chatCommands.multipleMatchesMessage', { matchList });
         });
-
-        const matchList = properNames.join(', ') + (matches.length > 5 ? '...' : '');
-        messageDiv.textContent = t('chatCommands.multipleMatchesMessage', { matchList });
-
-        chatHistory.appendChild(messageDiv);
-        chatHistory.scrollTop = chatHistory.scrollHeight;
     }
 
     /**
@@ -329,7 +276,10 @@ class ChatCommands {
      * @param {string} message - Error message to display
      */
     showError(message) {
-        // Find all chat history elements
+        this._renderWarning(() => message);
+    }
+
+    _renderWarning(getMessage) {
         const allChatHistories = document.querySelectorAll('[class*="ChatHistory_chatHistory"]');
 
         // Find the visible one by checking if the grandparent TabPanel is not hidden
@@ -359,7 +309,7 @@ class ChatCommands {
             color: #ffcccc;
         `;
 
-        messageDiv.textContent = message;
+        messageDiv.textContent = getMessage();
 
         chatHistory.appendChild(messageDiv);
         chatHistory.scrollTop = chatHistory.scrollHeight;
@@ -419,7 +369,6 @@ class ChatCommands {
     }
 }
 
-// Export as feature module
 export default {
     name: 'Chat Commands',
     initialize: async () => {

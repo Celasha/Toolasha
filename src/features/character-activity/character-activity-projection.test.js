@@ -71,6 +71,7 @@ const {
 const { default: actionTimeDisplay } = await import('../actions/action-time-display.js');
 const { resolveCurrentActionContext } = await import('../../utils/action-context.js');
 const { default: dataManager } = await import('../../core/data-manager.js');
+const { default: loadoutState } = await import('../../core/loadout-state.js');
 
 function action(overrides = {}) {
     return {
@@ -105,8 +106,24 @@ function inventoryItem(itemHrid, count, overrides = {}) {
     return { itemLocationHrid: '/item_locations/inventory', itemHrid, count, ...overrides };
 }
 
+function attentionRecord(mode, overrides = {}) {
+    return {
+        offline: { hourCap: 10, mooPassExpireTime: null },
+        ...overrides,
+        projection: {
+            segments: [{ startAt: 1000, endAt: null, queuedIndex: 0, certainty: 'trustworthy', stopCause: 'infinite' }],
+            terminalCause: 'infinite',
+            terminalAt: null,
+            attention: { mode },
+            ...overrides.projection,
+        },
+    };
+}
+
 beforeEach(() => {
     vi.clearAllMocks();
+    resolveCurrentActionContext.mockReset();
+    dataManager.getItemDetails.mockReset();
     mocks.currentActions = [];
     mocks.actionDetailsByHrid = {};
     mocks.inventory = [];
@@ -392,22 +409,25 @@ describe('computeLiveProjection - live context for the front action, predictive 
         );
     });
 
-    test('queued (i>0) segments with no explicit characterLoadoutID keep the predictive default', () => {
-        mocks.currentActions = [action({ id: 'a1' }), action({ id: 'a2' })];
-        mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
-        mocks.timingByActionId.a1 = timing({ totalTime: 100 });
-        mocks.timingByActionId.a2 = timing({ totalTime: 100 });
+    test.each([{}, { characterLoadoutID: null }, { characterLoadoutID: 0 }, { characterLoadoutID: '0' }])(
+        'CA-02/04 queued %j uses predictive defaults without a loadout lookup',
+        (options) => {
+            mocks.currentActions = [action(), action({ id: 'a2', ...options })];
+            mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
+            mocks.timingByActionId.a1 = timing({ totalTime: 100 });
+            mocks.timingByActionId.a2 = timing({ totalTime: 100 });
 
-        computeLiveProjection(1000);
-
-        expect(actionTimeDisplay.calculateSingleQueueActionTime).toHaveBeenNthCalledWith(
-            2,
-            expect.objectContaining({ id: 'a2' }),
-            expect.anything(),
-            expect.anything(),
-            undefined
-        );
-    });
+            computeLiveProjection(1000);
+            expect(loadoutState.getUsableSnapshotById).not.toHaveBeenCalled();
+            expect(actionTimeDisplay.calculateSingleQueueActionTime).toHaveBeenNthCalledWith(
+                2,
+                expect.objectContaining({ id: 'a2' }),
+                expect.anything(),
+                expect.anything(),
+                undefined
+            );
+        }
+    );
 
     test('TLA-025 DEV4 fix: native characterLoadoutID (capital ID) is the field actually consumed, not a lowercase alias', () => {
         // Deliberately no `characterLoadoutId` anywhere in this fixture - only the real native
@@ -428,40 +448,6 @@ describe('computeLiveProjection - live context for the front action, predictive 
         const call = actionTimeDisplay.calculateSingleQueueActionTime.mock.calls[1];
         expect(call[3].equipment.get('/item_locations/tool')).toBe(equipmentEntry);
         expect(call[3].drinks).toEqual([{ itemHrid: '/items/tea' }]);
-    });
-
-    test('CA-02: characterLoadoutID === null means no explicit native loadout - no lookup is attempted', () => {
-        mocks.currentActions = [action({ id: 'a1' }), action({ id: 'a2', characterLoadoutID: null })];
-        mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
-        mocks.timingByActionId.a1 = timing({ totalTime: 100 });
-        mocks.timingByActionId.a2 = timing({ totalTime: 100 });
-
-        computeLiveProjection(1000);
-
-        expect(actionTimeDisplay.calculateSingleQueueActionTime).toHaveBeenNthCalledWith(
-            2,
-            expect.objectContaining({ id: 'a2' }),
-            expect.anything(),
-            expect.anything(),
-            undefined
-        );
-    });
-
-    test("CA-04: characterLoadoutID === '0' (string) means no explicit native loadout - no lookup is attempted", () => {
-        mocks.currentActions = [action({ id: 'a1' }), action({ id: 'a2', characterLoadoutID: '0' })];
-        mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
-        mocks.timingByActionId.a1 = timing({ totalTime: 100 });
-        mocks.timingByActionId.a2 = timing({ totalTime: 100 });
-
-        computeLiveProjection(1000);
-
-        expect(actionTimeDisplay.calculateSingleQueueActionTime).toHaveBeenNthCalledWith(
-            2,
-            expect.objectContaining({ id: 'a2' }),
-            expect.anything(),
-            expect.anything(),
-            undefined
-        );
     });
 
     test('CA-06: an equivalent string-numeric characterLoadoutID resolves to the same exact snapshot as the numeric form', () => {
@@ -514,15 +500,22 @@ describe('computeLiveProjection - live context for the front action, predictive 
     });
 
     test('CA-11: an All Skills explicit queued loadout (drinksApplicable === false) uses current action drinks, not its always-blank saved drinks', () => {
-        mocks.currentActions = [action({ id: 'a1' }), action({ id: 'a2', characterLoadoutID: 7 })];
+        mocks.currentActions = [
+            action({ id: 'a1', actionHrid: '/actions/foraging/berry' }),
+            action({ id: 'a2', characterLoadoutID: 7 }),
+        ];
         mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
+        mocks.actionDetailsByHrid['/actions/foraging/berry'] = actionDetails({ type: '/action_types/foraging' });
         mocks.timingByActionId.a1 = timing({ totalTime: 100 });
         mocks.timingByActionId.a2 = timing({ totalTime: 100 });
         const equipmentEntry = { itemLocationHrid: '/item_locations/tool', itemHrid: '/items/rainbow_hatchet' };
         // All Skills loadouts structurally never carry real drinks - drinks is always blank.
         mocks.usableSnapshotsById['7'] = { equipment: [equipmentEntry], drinks: [], drinksApplicable: false };
         const currentDrinks = [{ itemHrid: '/items/current_tea' }];
-        resolveCurrentActionContext.mockReturnValue({ equipment: new Map(), drinks: currentDrinks });
+        resolveCurrentActionContext.mockImplementation((type) => ({
+            equipment: new Map(),
+            drinks: type === '/action_types/woodcutting' ? currentDrinks : [],
+        }));
 
         computeLiveProjection(1000);
 
@@ -548,25 +541,6 @@ describe('computeLiveProjection - live context for the front action, predictive 
         expect(actionTimeDisplay.calculateSingleQueueActionTime).toHaveBeenCalledTimes(1);
     });
 
-    test('TLA-025 DEV4 fix: characterLoadoutID === 0 means no explicit native loadout - no lookup is attempted', () => {
-        mocks.currentActions = [action({ id: 'a1' }), action({ id: 'a2', characterLoadoutID: 0 })];
-        mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
-        mocks.timingByActionId.a1 = timing({ totalTime: 100 });
-        mocks.timingByActionId.a2 = timing({ totalTime: 100 });
-
-        computeLiveProjection(1000);
-
-        // Falls through to the predictive-default path (no explicit context passed), never a
-        // loadout lookup or a fail-closed segment.
-        expect(actionTimeDisplay.calculateSingleQueueActionTime).toHaveBeenNthCalledWith(
-            2,
-            expect.objectContaining({ id: 'a2' }),
-            expect.anything(),
-            expect.anything(),
-            undefined
-        );
-    });
-
     test.each([[-1], [1.5], ['not-a-number']])(
         'TLA-025 DEV4 fix: a malformed non-zero characterLoadoutID (%p) fails closed, never falls back to a predictive default',
         (malformedId) => {
@@ -587,7 +561,7 @@ describe('computeLiveProjection - fail-closed on calculation failure (does not b
     test('timingUnavailable is treated as uncertain, never a zero-time deterministic terminal', () => {
         mocks.currentActions = [action({ id: 'a1' })];
         mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
-        mocks.timingByActionId.a1 = { timingUnavailable: true, totalTime: 0, isTrulyInfinite: false, limitType: null };
+        mocks.timingByActionId.a1 = timing({ timingUnavailable: true, totalTime: 0 });
 
         const result = computeLiveProjection(1000);
 
@@ -601,14 +575,13 @@ describe('computeLiveProjection - fail-closed on calculation failure (does not b
     test('TLA-025 DEV4 fix: NaN totalTime fails closed, never becomes a NaN terminalAt', () => {
         mocks.currentActions = [action({ id: 'a1' })];
         mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
-        mocks.timingByActionId.a1 = timing({ totalTime: NaN });
+        mocks.timingByActionId.a1 = timing({ totalTime: NaN, actionTimeSeconds: 1 });
 
         const result = computeLiveProjection(1000);
 
         expect(result.terminalCause).toBe('unknown');
         expect(result.terminalAt).toBeNull();
         expect(result.segments[0].stopCause).toBe('timing-unavailable');
-        expect(Number.isNaN(result.terminalAt)).toBe(false);
     });
 
     test('TLA-025 DEV4 fix: NaN actionTimeSeconds fails closed', () => {
@@ -625,7 +598,7 @@ describe('computeLiveProjection - fail-closed on calculation failure (does not b
     test('TLA-025 DEV4 fix: a negative totalTime fails closed', () => {
         mocks.currentActions = [action({ id: 'a1' })];
         mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
-        mocks.timingByActionId.a1 = timing({ totalTime: -50, actionTimeSeconds: -50 });
+        mocks.timingByActionId.a1 = timing({ totalTime: -50, actionTimeSeconds: 1 });
 
         const result = computeLiveProjection(1000);
 
@@ -638,7 +611,7 @@ describe('computeLiveProjection - fail-closed on calculation failure (does not b
         mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
         mocks.timingByActionId.a1 = timing({
             totalTime: Infinity,
-            actionTimeSeconds: Infinity,
+            actionTimeSeconds: 1,
             isTrulyInfinite: false,
         });
 
@@ -648,7 +621,7 @@ describe('computeLiveProjection - fail-closed on calculation failure (does not b
         expect(result.segments[0].stopCause).toBe('timing-unavailable');
     });
 
-    test('TLA-025 DEV4 fix: isTrulyInfinite + totalTime Infinity is accepted as a genuine unbounded action', () => {
+    test('TLA-025 CA-A01: isTrulyInfinite + totalTime Infinity is accepted as a genuine unbounded action', () => {
         mocks.currentActions = [action({ id: 'a1', hasMaxCount: false })];
         mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
         mocks.timingByActionId.a1 = timing({
@@ -662,6 +635,7 @@ describe('computeLiveProjection - fail-closed on calculation failure (does not b
 
         expect(result.terminalCause).toBe('infinite');
         expect(result.segments[0].stopCause).toBe('infinite');
+        expect(result.attention).toEqual({ mode: 'runs-infinite' });
     });
 
     test('TLA-025 DEV4 fix: a finite queued row with remaining work but count:0/no limiter fails closed (contradictory helper output)', () => {
@@ -747,22 +721,32 @@ describe('computeLiveProjection - resource limiter identity (TLA-025 item 9)', (
 });
 
 describe('computeLiveProjection - sequential deterministic inventory projection (TLA-041A)', () => {
+    function recordBalances() {
+        const balances = {};
+        actionTimeDisplay.calculateSingleQueueActionTime.mockImplementation(({ id }, _details, inventory) => {
+            balances[id] = { ...inventory.byHrid };
+            return mocks.timingByActionId[id];
+        });
+        return balances;
+    }
     test('CA-Q2: a later segment consuming an earlier segment’s deterministic output is trustworthy (fix for the old identity-only bug)', () => {
         mocks.currentActions = [
             action({ id: 'a1', actionHrid: '/actions/woodcutting/log' }),
             action({ id: 'a2', actionHrid: '/actions/cheesesmithing/bar' }),
         ];
         mocks.actionDetailsByHrid['/actions/woodcutting/log'] = actionDetails({
-            outputItems: [{ itemHrid: '/items/log' }],
+            outputItems: [{ itemHrid: '/items/log', count: 1 }],
         });
         mocks.actionDetailsByHrid['/actions/cheesesmithing/bar'] = actionDetails({
-            inputItems: [{ itemHrid: '/items/log' }],
+            inputItems: [{ itemHrid: '/items/log', count: 1 }],
         });
         mocks.timingByActionId.a1 = timing({ totalTime: 100, limitType: null });
         mocks.timingByActionId.a2 = timing({ totalTime: 50, limitType: 'material:/items/log' });
 
+        const balances = recordBalances();
         const result = computeLiveProjection(1000);
 
+        expect(balances.a2['/items/log']).toBe(1);
         expect(result.segments).toHaveLength(2);
         expect(result.segments[1].certainty).toBe('trustworthy');
         expect(result.segments[1].stopCause).toBe('materials');
@@ -803,8 +787,11 @@ describe('computeLiveProjection - sequential deterministic inventory projection 
         mocks.timingByActionId.a2 = timing({ totalTime: 15, limitType: null });
         mocks.timingByActionId.a3 = timing({ totalTime: 31, limitType: null });
 
+        const balances = recordBalances();
         const result = computeLiveProjection(1000);
 
+        expect(balances.a2['/items/reptile_tunic']).toBe(1);
+        expect(balances.a3['/items/gobo_tunic']).toBe(1);
         expect(result.segments).toHaveLength(3);
         expect(result.segments.every((s) => s.certainty === 'trustworthy')).toBe(true);
         expect(result.segments.every((s) => s.stopCause !== 'inventory-dependency')).toBe(true);
@@ -827,8 +814,10 @@ describe('computeLiveProjection - sequential deterministic inventory projection 
         mocks.timingByActionId.a1 = timing({ totalTime: 10, count: 1, limitType: null });
         mocks.timingByActionId.a2 = timing({ totalTime: 10, count: 1, limitType: null });
 
+        const balances = recordBalances();
         const result = computeLiveProjection(1000);
 
+        expect(balances.a2['/items/log']).toBe(60);
         expect(result.segments).toHaveLength(2);
         expect(result.segments.every((s) => s.certainty === 'trustworthy')).toBe(true);
     });
@@ -890,7 +879,7 @@ describe('computeLiveProjection - sequential deterministic inventory projection 
         expect(result.segments[1].stopCause).toBe('coins');
     });
 
-    test('CA-Q6: a later segment whose own real limiter resolves to a possibly-extra random-output hrid becomes uncertain', () => {
+    test('CA-Q6 / CA-A10/A18: a later segment whose own real limiter resolves to a possibly-extra random-output hrid becomes uncertain', () => {
         mocks.currentActions = [
             action({ id: 'a1', actionHrid: '/actions/foraging/berry' }),
             action({ id: 'a2', actionHrid: '/actions/cheesesmithing/bar' }),
@@ -911,6 +900,7 @@ describe('computeLiveProjection - sequential deterministic inventory projection 
         expect(result.segments[1].certainty).toBe('uncertain');
         expect(result.segments[1].stopCause).toBe('inventory-dependency');
         expect(result.terminalCause).toBe('unknown');
+        expect(result.attention).toBeNull();
     });
 
     test('CA-Q7: an unrelated random output does not poison a later segment consuming a different item', () => {
@@ -1018,16 +1008,18 @@ describe('computeLiveProjection - sequential deterministic inventory projection 
             action({ id: 'a2', actionHrid: '/actions/cheesesmithing/bar' }),
         ];
         mocks.actionDetailsByHrid['/actions/woodcutting/log'] = actionDetails({
-            outputItems: [{ itemHrid: '/items/log' }],
+            outputItems: [{ itemHrid: '/items/log', count: 1 }],
         });
         mocks.actionDetailsByHrid['/actions/cheesesmithing/bar'] = actionDetails({
-            inputItems: [{ itemHrid: '/items/log' }],
+            inputItems: [{ itemHrid: '/items/log', count: 1 }],
         });
         mocks.timingByActionId.a1 = timing({ totalTime: 100, limitType: null });
         mocks.timingByActionId.a2 = timing({ totalTime: 50, limitType: null });
 
+        const balances = recordBalances();
         const result = computeLiveProjection(1000);
 
+        expect(balances.a2['/items/log']).toBe(1);
         expect(result.segments).toHaveLength(2);
         expect(result.segments[1].certainty).toBe('trustworthy');
         expect(result.terminalCause).toBe('queue');
@@ -1035,7 +1027,7 @@ describe('computeLiveProjection - sequential deterministic inventory projection 
 
     test('CA-Q11: the live front segment (i===0) projects the full timing.count worth of consumption regardless of currentCount/elapsed progress', () => {
         mocks.currentActions = [
-            action({ id: 'a1', actionHrid: '/actions/cheesesmithing/bar', currentCount: 7, maxCount: 20 }),
+            action({ id: 'a1', actionHrid: '/actions/cheesesmithing/bar', currentCount: 7, maxCount: 10 }),
             action({ id: 'a2', actionHrid: '/actions/cheesesmithing/bar2' }),
         ];
         mocks.actionDetailsByHrid['/actions/cheesesmithing/bar'] = actionDetails({
@@ -1045,7 +1037,7 @@ describe('computeLiveProjection - sequential deterministic inventory projection 
             inputItems: [{ itemHrid: '/items/log', count: 30 }],
         });
         mocks.inventory = [inventoryItem('/items/log', 100)];
-        // a1 (the live front action, already 7/20 complete) still has 3 remaining units queued.
+        // a1 (the live front action, already 7/10 complete) still has 3 remaining units queued.
         mocks.timingByActionId.a1 = timing({ totalTime: 10, count: 3, limitType: null });
 
         actionTimeDisplay.calculateSingleQueueActionTime.mockImplementation(
@@ -1068,22 +1060,6 @@ describe('computeLiveProjection - sequential deterministic inventory projection 
 });
 
 describe('computeLiveProjection - infinite-tail attention continuity (TLA-025A)', () => {
-    test('CA-A01: the current active segment itself proven truly infinite sets attention runs-infinite', () => {
-        mocks.currentActions = [action({ id: 'a1', hasMaxCount: false })];
-        mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
-        mocks.timingByActionId.a1 = timing({
-            isTrulyInfinite: true,
-            totalTime: Infinity,
-            count: 0,
-            baseActionsNeeded: 0,
-        });
-
-        const result = computeLiveProjection(1000);
-
-        expect(result.terminalCause).toBe('infinite');
-        expect(result.attention).toEqual({ mode: 'runs-infinite' });
-    });
-
     test('CA-A02: an exact finite prefix leading into a later truly infinite segment sets attention queue-infinite, not runs-infinite', () => {
         mocks.currentActions = [action({ id: 'a1' }), action({ id: 'a2', hasMaxCount: false })];
         mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
@@ -1129,27 +1105,6 @@ describe('computeLiveProjection - infinite-tail attention continuity (TLA-025A)'
         expect(result.attention).toEqual({ mode: 'queue-infinite' });
     });
 
-    test('CA-A10/A18: resource/inventory uncertainty followed only by a finite queue end never sets attention', () => {
-        mocks.currentActions = [
-            action({ id: 'a1', actionHrid: '/actions/foraging/berry' }),
-            action({ id: 'a2', actionHrid: '/actions/cheesesmithing/bar' }),
-        ];
-        mocks.actionDetailsByHrid['/actions/foraging/berry'] = actionDetails({
-            type: '/action_types/foraging',
-            dropTable: [{ itemHrid: '/items/rare_gem' }],
-        });
-        mocks.actionDetailsByHrid['/actions/cheesesmithing/bar'] = actionDetails({
-            inputItems: [{ itemHrid: '/items/rare_gem' }],
-        });
-        mocks.timingByActionId.a1 = timing({ totalTime: 100, limitType: null });
-        mocks.timingByActionId.a2 = timing({ totalTime: 50, limitType: 'material:/items/rare_gem' });
-
-        const result = computeLiveProjection(1000);
-
-        expect(result.terminalCause).toBe('unknown');
-        expect(result.attention).toBeNull();
-    });
-
     test.each([
         ['CA-A11 Dungeon', { actionHrid: '/actions/combat/chimerical_den' }, { combatZoneInfo: { isDungeon: true } }],
         ['CA-A12 Labyrinth', { actionHrid: '/actions/labyrinth/explore' }, { type: '/action_types/labyrinth' }],
@@ -1159,9 +1114,12 @@ describe('computeLiveProjection - infinite-tail attention continuity (TLA-025A)'
             { actionHrid: '/actions/special/party_ready' },
             { type: '/action_types/special' },
         ],
+        ['CA-A15 unavailable loadout', { characterLoadoutID: 99 }, {}],
+        ['CA-A16 missing timing', {}, {}, true],
+        ['CA-A17 missing details', { actionHrid: '/actions/unknown/thing' }, null],
     ])(
-        '%s between the uncertain segment and a later true-∞ tail blocks attention',
-        (_label, actionOverrides, detailsOverrides) => {
+        '%s blocks attention before the infinite tail',
+        (_label, actionOverrides, detailsOverrides, missingTiming = false) => {
             mocks.currentActions = [
                 action({ id: 'a1', actionHrid: '/actions/foraging/berry' }),
                 action({ id: 'a2', actionHrid: '/actions/cheesesmithing/bar' }),
@@ -1175,7 +1133,9 @@ describe('computeLiveProjection - infinite-tail attention continuity (TLA-025A)'
             mocks.actionDetailsByHrid['/actions/cheesesmithing/bar'] = actionDetails({
                 inputItems: [{ itemHrid: '/items/rare_gem' }],
             });
-            mocks.actionDetailsByHrid[actionOverrides.actionHrid] = actionDetails(detailsOverrides);
+            if (detailsOverrides)
+                mocks.actionDetailsByHrid[mocks.currentActions[2].actionHrid] = actionDetails(detailsOverrides);
+            if (!missingTiming) mocks.timingByActionId.a3 = timing();
             mocks.actionDetailsByHrid['/actions/foraging/star_fruit'] = actionDetails({
                 type: '/action_types/foraging',
             });
@@ -1191,100 +1151,12 @@ describe('computeLiveProjection - infinite-tail attention continuity (TLA-025A)'
             const result = computeLiveProjection(1000);
 
             expect(result.attention).toBeNull();
+            expect(result.segments[1].stopCause).toBe('inventory-dependency');
+            expect(actionTimeDisplay.calculateSingleQueueActionTime.mock.calls.map(([a]) => a.id)).toEqual(
+                missingTiming ? ['a1', 'a2', 'a3'] : ['a1', 'a2']
+            );
         }
     );
-
-    test('CA-A15: an unresolvable explicit loadout between the uncertain segment and a later true-∞ tail blocks attention', () => {
-        mocks.currentActions = [
-            action({ id: 'a1', actionHrid: '/actions/foraging/berry' }),
-            action({ id: 'a2', actionHrid: '/actions/cheesesmithing/bar' }),
-            action({ id: 'a3', characterLoadoutID: 99 }),
-            action({ id: 'a4', actionHrid: '/actions/foraging/star_fruit', hasMaxCount: false }),
-        ];
-        mocks.actionDetailsByHrid['/actions/foraging/berry'] = actionDetails({
-            type: '/action_types/foraging',
-            dropTable: [{ itemHrid: '/items/rare_gem' }],
-        });
-        mocks.actionDetailsByHrid['/actions/cheesesmithing/bar'] = actionDetails({
-            inputItems: [{ itemHrid: '/items/rare_gem' }],
-        });
-        mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
-        mocks.actionDetailsByHrid['/actions/foraging/star_fruit'] = actionDetails({ type: '/action_types/foraging' });
-        mocks.timingByActionId.a1 = timing({ totalTime: 100, limitType: null });
-        mocks.timingByActionId.a2 = timing({ totalTime: 50, limitType: 'material:/items/rare_gem' });
-        mocks.timingByActionId.a4 = timing({
-            isTrulyInfinite: true,
-            totalTime: Infinity,
-            count: 0,
-            baseActionsNeeded: 0,
-        });
-        // No entry in usableSnapshotsById for id 99 - deleted/unusable/missing equipment.
-
-        const result = computeLiveProjection(1000);
-
-        expect(result.attention).toBeNull();
-    });
-
-    test('CA-A16: a timing-unavailable action between the uncertain segment and a later true-∞ tail blocks attention', () => {
-        mocks.currentActions = [
-            action({ id: 'a1', actionHrid: '/actions/foraging/berry' }),
-            action({ id: 'a2', actionHrid: '/actions/cheesesmithing/bar' }),
-            action({ id: 'a3' }),
-            action({ id: 'a4', actionHrid: '/actions/foraging/star_fruit', hasMaxCount: false }),
-        ];
-        mocks.actionDetailsByHrid['/actions/foraging/berry'] = actionDetails({
-            type: '/action_types/foraging',
-            dropTable: [{ itemHrid: '/items/rare_gem' }],
-        });
-        mocks.actionDetailsByHrid['/actions/cheesesmithing/bar'] = actionDetails({
-            inputItems: [{ itemHrid: '/items/rare_gem' }],
-        });
-        mocks.actionDetailsByHrid['/actions/woodcutting/redwood'] = actionDetails();
-        mocks.actionDetailsByHrid['/actions/foraging/star_fruit'] = actionDetails({ type: '/action_types/foraging' });
-        mocks.timingByActionId.a1 = timing({ totalTime: 100, limitType: null });
-        mocks.timingByActionId.a2 = timing({ totalTime: 50, limitType: 'material:/items/rare_gem' });
-        // a3 intentionally has no timingByActionId entry - the default mock returns undefined.
-        mocks.timingByActionId.a4 = timing({
-            isTrulyInfinite: true,
-            totalTime: Infinity,
-            count: 0,
-            baseActionsNeeded: 0,
-        });
-
-        const result = computeLiveProjection(1000);
-
-        expect(result.attention).toBeNull();
-    });
-
-    test('CA-A17: missing action details between the uncertain segment and a later true-∞ tail blocks attention', () => {
-        mocks.currentActions = [
-            action({ id: 'a1', actionHrid: '/actions/foraging/berry' }),
-            action({ id: 'a2', actionHrid: '/actions/cheesesmithing/bar' }),
-            action({ id: 'a3', actionHrid: '/actions/unknown/thing' }),
-            action({ id: 'a4', actionHrid: '/actions/foraging/star_fruit', hasMaxCount: false }),
-        ];
-        mocks.actionDetailsByHrid['/actions/foraging/berry'] = actionDetails({
-            type: '/action_types/foraging',
-            dropTable: [{ itemHrid: '/items/rare_gem' }],
-        });
-        mocks.actionDetailsByHrid['/actions/cheesesmithing/bar'] = actionDetails({
-            inputItems: [{ itemHrid: '/items/rare_gem' }],
-        });
-        mocks.actionDetailsByHrid['/actions/foraging/star_fruit'] = actionDetails({ type: '/action_types/foraging' });
-        mocks.timingByActionId.a1 = timing({ totalTime: 100, limitType: null });
-        mocks.timingByActionId.a2 = timing({ totalTime: 50, limitType: 'material:/items/rare_gem' });
-        mocks.timingByActionId.a4 = timing({
-            isTrulyInfinite: true,
-            totalTime: Infinity,
-            count: 0,
-            baseActionsNeeded: 0,
-        });
-
-        const result = computeLiveProjection(1000);
-
-        expect(result.attention).toBeNull();
-    });
-
     test('CA-A09: an active drink for an intervening action type blocks attention even though a later true-∞ tail exists', () => {
         mocks.currentActions = [
             action({ id: 'a1', actionHrid: '/actions/foraging/berry' }),
@@ -1678,7 +1550,7 @@ describe('resolveDisplayProjection - offline cap overlay', () => {
         expect(result.terminalAt).toBe(1 * 3600 * 1000);
     });
 
-    test('already-uncertain terminal cause is never overridden by the offline cap', () => {
+    test('unknown activity without a trustworthy prefix or guaranteed tail retains its unknown deadline', () => {
         const stored = storedRecord({
             projection: { segments: [{ endAt: null }], terminalCause: 'unknown', terminalAt: null },
         });
@@ -2013,22 +1885,6 @@ describe('resolveDisplayProjection - MooPass historical-expiry matrix (TLA-025B)
 });
 
 describe('resolveDisplayProjection - attention/offline continuity overlay (TLA-025A)', () => {
-    function attentionRecord(mode, overrides = {}) {
-        return {
-            offline: { hourCap: 10, mooPassExpireTime: null },
-            projection: {
-                segments: [
-                    { startAt: 1000, endAt: null, queuedIndex: 0, certainty: 'trustworthy', stopCause: 'infinite' },
-                ],
-                terminalCause: 'infinite',
-                terminalAt: null,
-                attention: { mode },
-                ...overrides.projection,
-            },
-            ...overrides,
-        };
-    }
-
     test('CA-A01: direct runs-infinite + known trustworthy cap resolves to offline/known', () => {
         const result = resolveDisplayProjection(attentionRecord('runs-infinite'), 5000);
 
@@ -2137,15 +1993,6 @@ describe('resolveDisplayProjection - attention/offline continuity overlay (TLA-0
         expect(result.offlineLimitState).toBe('uncertain');
     });
 
-    test('CA-A08: a passed offline cap keeps the ordinary offline terminalCause/terminalAt untouched by attentionMode (no ∞ prefix locked at the renderer)', () => {
-        const result = resolveDisplayProjection(attentionRecord('runs-infinite'), 1000);
-
-        // lastOfflineTime(1000) + 10h cap is far in the future relative to terminalAt: null (infinite),
-        // so this just confirms the same 'offline' shape used by the existing passed-cap path.
-        expect(result.terminalCause).toBe('offline');
-        expect(result.attentionMode).toBe('runs-infinite');
-    });
-
     test('an ordinary unknown terminalCause with no attention recorded (e.g. Combat) never synthesizes an attentionMode', () => {
         const stored = {
             offline: { hourCap: 10, mooPassExpireTime: null },
@@ -2165,25 +2012,9 @@ describe('resolveDisplayProjection - attention/offline continuity overlay (TLA-0
 });
 
 describe('resolveDisplayProjection - native timestamp normalization (TLA-025C)', () => {
-    function infiniteRecord(overrides = {}) {
-        return {
-            offline: { hourCap: 10, mooPassExpireTime: null },
-            projection: {
-                segments: [
-                    { startAt: 1000, endAt: null, queuedIndex: 0, certainty: 'trustworthy', stopCause: 'infinite' },
-                ],
-                terminalCause: 'infinite',
-                terminalAt: null,
-                attention: { mode: 'runs-infinite' },
-                ...overrides.projection,
-            },
-            ...overrides,
-        };
-    }
-
-    function queueInfiniteRecord(overrides = {}) {
-        return {
-            offline: { hourCap: 10, mooPassExpireTime: null },
+    const infiniteRecord = (overrides) => attentionRecord('runs-infinite', overrides);
+    function queueInfiniteRecord() {
+        return attentionRecord('queue-infinite', {
             projection: {
                 segments: [
                     {
@@ -2195,15 +2026,11 @@ describe('resolveDisplayProjection - native timestamp normalization (TLA-025C)',
                     },
                 ],
                 terminalCause: 'unknown',
-                terminalAt: null,
-                attention: { mode: 'queue-infinite' },
-                ...overrides.projection,
             },
-            ...overrides,
-        };
+        });
     }
 
-    test('TLA025C-01: ISO lastOfflineTime string + direct runs-infinite resolves to a finite known deadline', () => {
+    test('CA-A08 / TLA025C-01/11/14: ISO lastOfflineTime and null expiry give a known deadline with direct attention', () => {
         const lastOfflineTime = '2026-01-15T12:00:00.000Z';
         const expectedStart = new Date(lastOfflineTime).getTime();
 
@@ -2211,7 +2038,8 @@ describe('resolveDisplayProjection - native timestamp normalization (TLA-025C)',
 
         expect(result.terminalCause).toBe('offline');
         expect(result.terminalAt).toBe(expectedStart + 10 * 3600 * 1000);
-        expect(Number.isFinite(result.terminalAt)).toBe(true);
+        expect(result.offlineLimitState).toBe('known');
+        expect(result.attentionMode).toBe('runs-infinite');
     });
 
     test('TLA025C-02: ISO lastOfflineTime string + queue-infinite resolves to a finite known deadline', () => {
@@ -2223,7 +2051,6 @@ describe('resolveDisplayProjection - native timestamp normalization (TLA-025C)',
         expect(result.terminalCause).toBe('offline');
         expect(result.attentionMode).toBe('queue-infinite');
         expect(result.terminalAt).toBe(expectedStart + 10 * 3600 * 1000);
-        expect(Number.isFinite(result.terminalAt)).toBe(true);
     });
 
     test('TLA025C-03: a plain numeric epoch lastOfflineTime is completely unaffected', () => {
@@ -2253,7 +2080,9 @@ describe('resolveDisplayProjection - native timestamp normalization (TLA-025C)',
     test('TLA025C-08: a historical ISO MooPass expiry before offline start preserves the known exact deadline', () => {
         const lastOfflineTime = '2026-01-15T12:00:00.000Z';
         const startMs = new Date(lastOfflineTime).getTime();
-        const record = infiniteRecord({ offline: { hourCap: 10, mooPassExpireTime: startMs - 1000 } });
+        const record = infiniteRecord({
+            offline: { hourCap: 10, mooPassExpireTime: new Date(startMs - 1000).toISOString() },
+        });
 
         const result = resolveDisplayProjection(record, lastOfflineTime);
 
@@ -2265,7 +2094,9 @@ describe('resolveDisplayProjection - native timestamp normalization (TLA-025C)',
     test('TLA025C-09: an active ISO MooPass expiry inside the current offline window preserves the protected true ambiguity', () => {
         const lastOfflineTime = '2026-01-15T12:00:00.000Z';
         const startMs = new Date(lastOfflineTime).getTime();
-        const record = infiniteRecord({ offline: { hourCap: 10, mooPassExpireTime: startMs + 1000 } });
+        const record = infiniteRecord({
+            offline: { hourCap: 10, mooPassExpireTime: new Date(startMs + 1000).toISOString() },
+        });
 
         const result = resolveDisplayProjection(record, lastOfflineTime);
 
@@ -2278,24 +2109,14 @@ describe('resolveDisplayProjection - native timestamp normalization (TLA-025C)',
         const lastOfflineTime = '2026-01-15T12:00:00.000Z';
         const startMs = new Date(lastOfflineTime).getTime();
         const offlineLimitAt = startMs + 10 * 3600 * 1000;
-        const record = infiniteRecord({ offline: { hourCap: 10, mooPassExpireTime: offlineLimitAt + 1000 } });
+        const record = infiniteRecord({
+            offline: { hourCap: 10, mooPassExpireTime: new Date(offlineLimitAt + 1000).toISOString() },
+        });
 
         const result = resolveDisplayProjection(record, lastOfflineTime);
 
         expect(result.terminalCause).toBe('offline');
         expect(result.terminalAt).toBe(offlineLimitAt);
-        expect(result.offlineLimitState).toBe('known');
-    });
-
-    test('TLA025C-11: a null MooPass expiry with a native ISO lastOfflineTime resolves to the known exact deadline', () => {
-        const lastOfflineTime = '2026-01-15T12:00:00.000Z';
-        const startMs = new Date(lastOfflineTime).getTime();
-        const record = infiniteRecord({ offline: { hourCap: 10, mooPassExpireTime: null } });
-
-        const result = resolveDisplayProjection(record, lastOfflineTime);
-
-        expect(result.terminalCause).toBe('offline');
-        expect(result.terminalAt).toBe(startMs + 10 * 3600 * 1000);
         expect(result.offlineLimitState).toBe('known');
     });
 
@@ -2325,18 +2146,6 @@ describe('resolveDisplayProjection - native timestamp normalization (TLA-025C)',
 
         expect(result.terminalCause).toBe('unknown');
         expect(result.terminalAt).toBeNull();
-    });
-
-    test('TLA025C-14: passed offline cap with an ISO lastOfflineTime start resolves to a finite past deadline', () => {
-        const lastOfflineTime = '2026-01-15T12:00:00.000Z';
-        const startMs = new Date(lastOfflineTime).getTime();
-        const record = infiniteRecord();
-
-        const result = resolveDisplayProjection(record, lastOfflineTime);
-
-        expect(result.terminalCause).toBe('offline');
-        expect(result.terminalAt).toBe(startMs + 10 * 3600 * 1000);
-        expect(Number.isFinite(result.terminalAt)).toBe(true);
     });
 
     test('a malformed queue-infinite lastOfflineTime fails closed to unavailable rather than an unresolvable arithmetic result', () => {

@@ -20,6 +20,7 @@ vi.mock('../../core/loadout-state.js', () => ({
     },
 }));
 
+const { t } = await import('../../core/i18n.js');
 const { SkillingSimulatorUI } = await import('./skilling-optimizer-ui.js');
 const { default: domObserver } = await import('../../core/dom-observer.js');
 
@@ -51,17 +52,6 @@ describe('per-Skill loadout retargeting (TLA-024/OPT-24)', () => {
         expect(ui._simulatorLoadoutUnavailableName).toBeNull();
     });
 
-    test('no preferred loadout for the Skill starts a clean "No loadout" scenario for both modes', () => {
-        const ui = new SkillingSimulatorUI();
-        ui.currentSkill = 'Milking';
-        ui._ensureRetargetedForCurrentSkill();
-
-        expect(ui.equipment.size).toBe(0);
-        expect(ui.teas).toEqual([null, null, null]);
-        expect(ui.optimizerLoadout).toBeNull();
-        expect(ui._simulatorLoadoutUnavailableName).toBeNull();
-    });
-
     test('an unavailable preferred loadout fails closed and is not substituted with Current Gear/+0/stale gear', () => {
         mocks.selectionByActionType.set('/action_types/woodcutting', {
             status: 'unavailable',
@@ -85,25 +75,9 @@ describe('per-Skill loadout retargeting (TLA-024/OPT-24)', () => {
         expect(ui.optimizerLoadout).toEqual({ name: 'Old Woodcutting Set' });
     });
 
-    test('fallback priority: skill default -> all-skills default -> skill non-default -> all non-default -> none', () => {
-        // findSnapshotSelectionForActionType already implements and owns this priority order in
-        // Core (loadout-state.js) - this proves the UI defers to it rather than reimplementing
-        // the rule locally, by driving the mock through each tier for a fresh Skill each time.
-        const tiers = ['skill default', 'all-skills default', 'skill non-default', 'all non-default'];
-        for (const tierName of tiers) {
-            const snap = usableSnapshot(tierName);
-            mocks.selectionByActionType.set('/action_types/cooking', { status: 'usable', snapshot: snap });
-            mocks.usableByName.set(tierName, snap);
-
-            const ui = new SkillingSimulatorUI();
-            ui.currentSkill = 'Cooking';
-            ui._ensureRetargetedForCurrentSkill();
-
-            expect(ui.optimizerLoadout.name).toBe(tierName);
-        }
-    });
-
-    test('manual override after auto-selection is preserved until the next actual Skill change', () => {
+    test('manual override after auto-selection is preserved until the next actual Skill change', async () => {
+        const { default: loadouts } = await import('../../core/loadout-state.js');
+        loadouts.findSnapshotSelectionForActionType.mockClear();
         const snap = usableSnapshot('Auto Seeded');
         mocks.selectionByActionType.set('/action_types/brewing', { status: 'usable', snapshot: snap });
         mocks.usableByName.set('Auto Seeded', snap);
@@ -123,6 +97,18 @@ describe('per-Skill loadout retargeting (TLA-024/OPT-24)', () => {
             itemHrid: '/items/manual_pick',
             enhancementLevel: 0,
         });
+        ui.teas = ['/items/manual_tea', null, null];
+        ui.currentSkill = 'Milking';
+        ui._ensureRetargetedForCurrentSkill();
+
+        expect(ui.equipment.size).toBe(0);
+        expect(ui.teas).toEqual([null, null, null]);
+        expect(ui.optimizerLoadout).toBeNull();
+        expect(ui._simulatorLoadoutUnavailableName).toBeNull();
+        expect(loadouts.findSnapshotSelectionForActionType.mock.calls).toEqual([
+            ['/action_types/brewing'],
+            ['/action_types/milking'],
+        ]);
     });
 });
 
@@ -154,37 +140,33 @@ describe('Equipment Progression table cell builders (Cost/Profit/XP-ratio/Paybac
         expect(ui._makeDeltaCell(600, 10_000, null).textContent).toBe('+600 (+6.0%)');
     });
 
-    test('_makeXpRatioCell shows a dash without a cost, a gain, or a baseline to divide by', () => {
+    test('_makeRatioCell shows a dash without a cost, a gain, or a baseline to divide by', () => {
         const ui = new SkillingSimulatorUI();
-        expect(ui._makeXpRatioCell(500, 100_000, 0, false).textContent).toBe('—');
-        expect(ui._makeXpRatioCell(-50, 100_000, 1_000_000, false).textContent).toBe('—');
-        expect(ui._makeXpRatioCell(500, 0, 1_000_000, false).textContent).toBe('—');
+        expect(ui._makeRatioCell(500, 100_000, 0, false).textContent).toBe('—');
+        expect(ui._makeRatioCell(-50, 100_000, 1_000_000, false).textContent).toBe('—');
+        expect(ui._makeRatioCell(500, 0, 1_000_000, false).textContent).toBe('—');
     });
 
-    test('_makeXpRatioCell shows gold cost per 0.01 percentage point of XP/hr gain', () => {
+    test('_makeRatioCell shows gold cost per 0.01 percentage point of XP/hr gain', () => {
         const ui = new SkillingSimulatorUI();
         // 5% XP gain (pctPoints = (5,000/100,000)*100 = 5) for a 1M gold cost.
         // 5 / 0.01 = 500 increments; 1M / 500 = 2,000.
-        expect(ui._makeXpRatioCell(5_000, 100_000, 1_000_000, false).textContent).toBe('2.0K');
+        expect(ui._makeRatioCell(5_000, 100_000, 1_000_000, false).textContent).toBe('2.0K');
     });
 
-    test('_makeXpRatioCell marks an incomplete cost as approximate', () => {
+    test('_makeRatioCell marks an incomplete cost as approximate', () => {
         const ui = new SkillingSimulatorUI();
-        expect(ui._makeXpRatioCell(5_000, 100_000, 1_000_000, true).textContent).toBe('~2.0K');
+        expect(ui._makeRatioCell(5_000, 100_000, 1_000_000, true).textContent).toBe('~2.0K');
     });
 
-    test('_makeProfitRatioCell shows a dash without a cost, a gain, or a baseline to divide by', () => {
+    test('the metric row keeps the different XP and Gold ratios in their own columns', () => {
         const ui = new SkillingSimulatorUI();
-        expect(ui._makeProfitRatioCell(0, 10_000, 1_000_000, false).textContent).toBe('—');
-        expect(ui._makeProfitRatioCell(500, 0, 1_000_000, false).textContent).toBe('—');
-        expect(ui._makeProfitRatioCell(500, 10_000, 0, false).textContent).toBe('—');
-    });
-
-    test('_makeProfitRatioCell shows gold cost per 0.01 percentage point of Gold/hr gain', () => {
-        const ui = new SkillingSimulatorUI();
-        // 5% gold gain (500 pct-points... i.e. 500 * 0.01% increments) for a 1M gold cost.
-        // pctPoints = (5_000/100_000)*100 = 5; 5 / 0.01 = 500 increments; 1M / 500 = 2,000.
-        expect(ui._makeProfitRatioCell(5_000, 100_000, 1_000_000, false).textContent).toBe('2.0K');
+        const row = document.createElement('tr');
+        ui._appendMetricCells(row, { cost: 1_000_000, xpScore: 105_000, goldScore: 22_000 }, 100_000, 20_000, null);
+        expect(row.cells).toHaveLength(6);
+        expect(row.cells[2].textContent).toBe('1.0K');
+        expect(row.cells[4].textContent).toBe('2.0K');
+        expect(ui._makeRatioCell(0, 10_000, 1_000_000, false).textContent).toBe('—');
     });
 
     test('_makePaybackCell shows a dash without a cost or a real Gold/hr gain', () => {
@@ -249,7 +231,7 @@ describe('_computeSlotMetrics - Equipment Progression sort metrics', () => {
         expect(metrics.xpPct).toBeCloseTo(6);
         expect(metrics.xpPerMillion).toBeCloseTo(300);
         expect(metrics.paybackHours).toBeNull();
-        // Matches _makeXpRatioCell exactly: cost / ((xpDelta/xpBaseline)*100 / 0.01)
+        // Matches _makeRatioCell exactly: cost / ((xpDelta/xpBaseline)*100 / 0.01)
         expect(metrics.xpRatio).toBeCloseTo(2_000_000 / 600);
         expect(metrics.profitRatio).toBeNull(); // goldBaseline is 0 here, so unrankable
     });
@@ -276,12 +258,18 @@ describe('_computeSlotMetrics - Equipment Progression sort metrics', () => {
         expect(metrics.profitRatio).toBeNull();
     });
 
-    test('an unresolved required price never backs a ratio, even with a positive delta', () => {
+    test('incomplete cost has approximate ratios and no payback or XP per million', () => {
         const ui = new SkillingSimulatorUI();
-        const slotData = makeSlotData({ cost: 1_000_000, costIsIncomplete: true, xpScore: 500, goldScore: 500 });
-        const metrics = ui._computeSlotMetrics(slotData, 0, 0);
+        const slotData = makeSlotData({ cost: 1_000_000, costIsIncomplete: true, xpScore: 105_000, goldScore: 22_000 });
+        const metrics = ui._computeSlotMetrics(slotData, 100_000, 20_000);
         expect(metrics.xpPerMillion).toBeNull();
         expect(metrics.paybackHours).toBeNull();
+        expect(metrics.xpRatio).toBeCloseTo(2000);
+        expect(metrics.profitRatio).toBeCloseTo(1000);
+        const row = document.createElement('tr');
+        ui._appendMetricCells(row, metrics.entry, 100_000, 20_000, null);
+        expect(row.cells[2].textContent).toBe('~1.0K');
+        expect(row.cells[4].textContent).toBe('~2.0K');
     });
 });
 
@@ -389,6 +377,9 @@ describe('_renderOptimizerResults - Equipment Progression sort control', () => {
 
         const select = container.querySelector('select');
         const [charlie, alpha, upgrade, bravo, house] = container.querySelectorAll('tbody tr');
+        expect(container.querySelectorAll('tbody tr')).toHaveLength(5);
+        expect(upgrade.textContent).toContain('Upgrade');
+        expect(house.textContent).toContain('Shed');
         select.value = 'cost';
         select.dispatchEvent(new Event('change'));
         expect(container.querySelector('select')).toBe(select);
@@ -416,7 +407,9 @@ describe('_renderOptimizerResults - Equipment Progression sort control', () => {
     test('switching to "G/0.01% Exp/Hr (cheapest)" re-renders in ascending xpRatio order', () => {
         const ui = new SkillingSimulatorUI();
         const container = document.createElement('div');
+        ui.optimizerSortMode = 'slot';
         ui._renderOptimizerResults(container, buildResult(), null, null);
+        expect(slotLabelOrder(container)).toEqual(['Alpha', 'Bravo', 'Charlie']);
 
         const select = container.querySelector('select');
         select.value = 'xpRatio';
@@ -459,7 +452,9 @@ describe('_renderOptimizerResults - Equipment Progression sort control', () => {
             },
         };
         const container = document.createElement('div');
+        ui.optimizerSortMode = 'slot';
         ui._renderOptimizerResults(container, result, null, null);
+        expect(slotLabelOrder(container)).toEqual(['Alpha', 'Bravo', 'Charlie']);
 
         const select = container.querySelector('select');
         select.value = 'profitRatio';
@@ -499,8 +494,8 @@ describe("_groupTiers - tier cost follows the tier's first breakpoint", () => {
         const ui = new SkillingSimulatorUI();
         const tiers = ui._groupTiers([
             entry('/items/brewers_bottoms', 7, 285e6),
-            entry('/items/brewers_bottoms', 10, 5e9),
-            entry('/items/brewers_bottoms', 20, 577.7e9),
+            entry('/items/brewers_bottoms', 10, 5e9, { xpScore: 130, goldScore: 140, isOutlier: true }),
+            entry('/items/brewers_bottoms', 20, 577.7e9, { xpScore: 200, goldScore: 300, hasMissingPrice: true }),
         ]);
 
         expect(tiers).toHaveLength(1);
@@ -509,6 +504,29 @@ describe("_groupTiers - tier cost follows the tier's first breakpoint", () => {
         expect(tiers[0].cost).toBe(285e6);
         expect(tiers[0].xpScore).toBe(110);
         expect(tiers[0].goldScore).toBe(120);
+        expect(tiers[0]).toMatchObject({ hasMissingPrice: true, isOutlier: false });
+    });
+
+    test('a missing winner closes the preceding tier and a later winner starts a fresh one', () => {
+        const ui = new SkillingSimulatorUI();
+        const progression = [
+            entry('/items/cape', 7, 100),
+            entry(null, 10, 0),
+            entry('/items/cape', 12, 300),
+            entry(null, 13, 0),
+        ];
+        const tbody = document.createElement('tbody');
+        ui._appendSlotTableRows(
+            tbody,
+            { progression, locationHrid: '/item_locations/back', name: 'Back' },
+            null,
+            0,
+            0,
+            null
+        );
+        expect(tbody.rows).toHaveLength(2);
+        expect(tbody.rows[0].textContent).toContain('+7–+7');
+        expect(tbody.rows[1].textContent).toContain('+12–+12');
     });
 
     test('costIsIncomplete also stays with the first breakpoint', () => {
@@ -532,6 +550,37 @@ describe("_groupTiers - tier cost follows the tier's first breakpoint", () => {
 
         expect(tiers.map((tier) => tier.cost)).toEqual([1e6, 4e6]);
     });
+});
+
+test('the run button recovers from a failed simulation and skips work after panel replacement', () => {
+    vi.useFakeTimers();
+    const ui = new SkillingSimulatorUI();
+    ui.currentMode = 'simulator';
+    ui.currentSkill = 'Crafting';
+    const run = vi.spyOn(ui, '_runSimulation').mockImplementation(() => {
+        throw new Error('simulated failure');
+    });
+    const panel = ui._buildPanel();
+    document.body.appendChild(panel);
+    try {
+        const label = t('skillingOptimizer.simulateButton');
+        const button = [...panel.querySelectorAll('button')].find((btn) => btn.textContent === label);
+        button.click();
+        expect(button.disabled).toBe(true);
+        expect(button.textContent).toBe(t('skillingOptimizer.simulatingButton'));
+        expect(run).not.toHaveBeenCalled();
+        expect(() => vi.advanceTimersByTime(50)).toThrow('simulated failure');
+        expect(button.disabled).toBe(false);
+        expect(button.textContent).toBe(label);
+        button.click();
+        panel.remove();
+        vi.advanceTimersByTime(50);
+        expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+        panel.remove();
+        ui.cleanup();
+        vi.useRealTimers();
+    }
 });
 
 test('item search reuses rows, keeps locked choices separate and cancels delayed listeners on close', () => {
@@ -648,4 +697,23 @@ describe('tab injection watcher', () => {
 
         expect(unregister).toHaveBeenCalledTimes(1);
     });
+});
+
+test.each(['drag', 'resize'])('cleanup releases an active %s gesture', (kind) => {
+    const ui = new SkillingSimulatorUI();
+    const panel = document.createElement('div');
+    document.body.appendChild(panel);
+    ui.panel = panel;
+    const handle = document.createElement('div');
+    panel.appendChild(handle);
+    if (kind === 'drag') ui._setupDrag(handle, null);
+    else ui._setupResize(handle);
+    handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 15, clientY: 20 }));
+    expect(kind === 'drag' ? panel.style.left : panel.style.width).not.toBe('');
+    ui.cleanup();
+    const layout = panel.style.cssText;
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 1000, clientY: 1000 }));
+    expect(panel.style.cssText).toBe(layout);
+    expect(ui.isDragging).toBe(false);
 });

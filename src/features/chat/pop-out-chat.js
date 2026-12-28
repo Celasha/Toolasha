@@ -65,6 +65,20 @@ const SKILL_HRID_TO_NAME = {
     '/skills/magic': 'Magic',
 };
 
+function chatSkillName(hrid) {
+    return getSkillName(hrid, SKILL_HRID_TO_NAME[hrid] || hrid.split('/').pop().replace(/_/g, ' '));
+}
+
+function chatItemName(hrid) {
+    return getItemName(hrid, dataManager.getItemDetails(hrid)?.name || hrid.split('/').pop().replace(/_/g, ' '));
+}
+
+function chatItemLabel(link) {
+    const enhancement = link.itemEnhancementLevel > 0 ? ` +${link.itemEnhancementLevel}` : '';
+    const count = link.itemCount > 1 ? ` ×${link.itemCount}` : '';
+    return `${chatItemName(link.itemHrid)}${enhancement}${count}`;
+}
+
 /**
  * Resolve a system message with systemMetadata into a human-readable string.
  * @param {string} messageKey - e.g. "systemChatMessage.characterLeveledUp"
@@ -73,9 +87,7 @@ const SKILL_HRID_TO_NAME = {
  */
 function resolveSystemMessage(messageKey, meta) {
     if (messageKey === 'systemChatMessage.characterLeveledUp') {
-        const fallbackSkillName =
-            SKILL_HRID_TO_NAME[meta.skillHrid] || meta.skillHrid.split('/').pop().replace(/_/g, ' ');
-        const skillName = getSkillName(meta.skillHrid, fallbackSkillName);
+        const skillName = chatSkillName(meta.skillHrid);
         return t('popOutChat.levelUpMessage', { name: meta.name, skillName, level: meta.level });
     }
     return null;
@@ -88,22 +100,13 @@ function resolveSystemMessage(messageKey, meta) {
  */
 function resolveLink(link) {
     if (link.linkType === '/chat_link_types/market_listing') {
-        const itemDetails = dataManager.getItemDetails(link.itemHrid);
-        const fallbackName = itemDetails?.name || link.itemHrid.split('/').pop().replace(/_/g, ' ');
-        const itemName = getItemName(link.itemHrid, fallbackName);
-        const enhancement = link.itemEnhancementLevel > 0 ? ` +${link.itemEnhancementLevel}` : '';
-        const count = link.itemCount > 1 ? ` ×${link.itemCount}` : '';
+        const item = chatItemLabel(link);
         const price = formatKMB(link.price);
         const side = link.isSell ? t('popOutChat.marketLinkSellLabel') : t('popOutChat.marketLinkBuyLabel');
-        return `[${itemName}${enhancement}${count} @ ${price} ${side}]`;
+        return `[${item} @ ${price} ${side}]`;
     }
     if (link.linkType === '/chat_link_types/item') {
-        const itemDetails = dataManager.getItemDetails(link.itemHrid);
-        const fallbackName = itemDetails?.name || link.itemHrid.split('/').pop().replace(/_/g, ' ');
-        const itemName = getItemName(link.itemHrid, fallbackName);
-        const enhancement = link.itemEnhancementLevel > 0 ? ` +${link.itemEnhancementLevel}` : '';
-        const count = link.itemCount > 1 ? ` ×${link.itemCount}` : '';
-        return `[${itemName}${enhancement}${count}]`;
+        return `[${chatItemLabel(link)}]`;
     }
     if (link.linkType === '/chat_link_types/ability') {
         const abilityDetails = dataManager.getInitClientData()?.abilityDetailMap?.[link.abilityHrid];
@@ -112,8 +115,7 @@ function resolveLink(link) {
         return `[${abilityName} ${t('popOutChat.levelAbbreviation')}${link.abilityLevel}]`;
     }
     if (link.linkType === '/chat_link_types/skill') {
-        const fallbackName = SKILL_HRID_TO_NAME[link.skillHrid] || link.skillHrid.split('/').pop().replace(/_/g, ' ');
-        const skillName = getSkillName(link.skillHrid, fallbackName);
+        const skillName = chatSkillName(link.skillHrid);
         return `[${skillName} ${t('popOutChat.levelAbbreviation')}${link.skillLevel}]`;
     }
     if (link.linkType === '/chat_link_types/party') {
@@ -124,9 +126,7 @@ function resolveLink(link) {
         return `[${t('popOutChat.partyLinkLabel')} ${zoneName}${tier}]`;
     }
     if (link.linkType === '/chat_link_types/collection') {
-        const itemDetails = dataManager.getItemDetails(link.itemHrid);
-        const fallbackName = itemDetails?.name || link.itemHrid.split('/').pop().replace(/_/g, ' ');
-        const itemName = getItemName(link.itemHrid, fallbackName);
+        const itemName = chatItemName(link.itemHrid);
         return `[${t('popOutChat.collectionLinkLabel')} ${itemName} ×${formatKMB(link.itemCount)}]`;
     }
     if (link.linkType === '/chat_link_types/bestiary') {
@@ -523,7 +523,6 @@ class PopOutChat {
     border: 1px solid rgba(215,183,255,0.25); border-radius: 6px; cursor: pointer;
   }
   #add-pane-btn:hover { background: rgba(215,183,255,0.2); }
-  #add-pane-btn:disabled { opacity: 0.4; cursor: default; }
   #vertical-label {
     display: flex; align-items: center; gap: 4px;
     font-size: 12px; color: #8b949e; cursor: pointer; user-select: none;
@@ -656,7 +655,7 @@ class PopOutChat {
 
   const RELAY = '${RELAY_CHANNEL}';
   const SEND  = '${SEND_CHANNEL}';
-  const MAX_PER_CHANNEL = 500;
+  const MAX_PER_CHANNEL = ${MAX_BUFFER};
   const STORAGE_KEY = 'mwi-chat-popout-layout';
 
   const FILTER_PRESETS = [
@@ -689,7 +688,6 @@ class PopOutChat {
   const sendCh = new BroadcastChannel(SEND);
 
   let channels     = [];
-  let characterName = '';
   let messageBuffer = {}; // hrid → Array<msg>
   let panes        = [];
   let pingTimeout  = null;
@@ -717,10 +715,13 @@ class PopOutChat {
     }
     if (data.type === 'init') {
       channels      = data.channels || [];
-      characterName = data.characterName || '';
+      const characterName = data.characterName || '';
       messageBuffer = data.messageBuffer || {};
       nameEl.textContent = characterName ? '— ' + characterName : '';
-      panes.forEach(p => refreshPaneSelect(p));
+      panes.forEach(p => {
+        refreshPaneSelect(p);
+        if (!p.messages.childElementCount && messageBuffer[p.channelHrid]?.length) refilterPane(p);
+      });
       resetPingWatchdog();
       return;
     }
@@ -798,7 +799,6 @@ class PopOutChat {
     filterInput.type = 'text';
     filterInput.placeholder = '${filterInputPlaceholder}';
     filterInput.value = savedFilterCustom || '';
-    filterInput.style.display = filterSelect.value === 'custom' ? '' : 'none';
 
     filterRow.appendChild(filterSelect);
     filterRow.appendChild(filterInput);
@@ -847,23 +847,22 @@ class PopOutChat {
     pane.addEventListener('dragstart', (e) => {
       e.dataTransfer.effectAllowed = 'move';
       e.dataTransfer.setData('text/plain', String(id));
-      // Use the handle as the drag image anchor so the whole pane moves naturally
       setTimeout(() => pane.style.opacity = '0.5', 0);
     });
     pane.addEventListener('dragend', () => {
       pane.style.opacity = '';
       clearDragOver();
     });
+    function isBefore(e) {
+      const rect = pane.getBoundingClientRect();
+      return verticalToggle.checked ? e.clientY < rect.top + rect.height / 2 : e.clientX < rect.left + rect.width / 2;
+    }
     pane.addEventListener('dragover', (e) => {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
       clearDragOver();
-      const vertical = verticalToggle.checked;
-      const rect = pane.getBoundingClientRect();
-      const mid = vertical ? rect.top + rect.height / 2 : rect.left + rect.width / 2;
-      const before = vertical ? e.clientY < mid : e.clientX < mid;
-      pane.classList.add(before ? 'drag-over-before' : 'drag-over-after');
-      if (vertical) pane.classList.add('vertical-drop');
+      pane.classList.add(isBefore(e) ? 'drag-over-before' : 'drag-over-after');
+      if (verticalToggle.checked) pane.classList.add('vertical-drop');
     });
     pane.addEventListener('dragleave', () => clearDragOver());
     pane.addEventListener('drop', (e) => {
@@ -873,10 +872,7 @@ class PopOutChat {
       const srcIdx = panes.findIndex(p => p.id === srcId);
       const tgtIdx = panes.findIndex(p => p.id === id);
       if (srcIdx === -1 || tgtIdx === -1) return;
-      const vertical = verticalToggle.checked;
-      const rect = pane.getBoundingClientRect();
-      const mid = vertical ? rect.top + rect.height / 2 : rect.left + rect.width / 2;
-      const insertBefore = vertical ? e.clientY < mid : e.clientX < mid;
+      const insertBefore = isBefore(e);
       // Reorder DOM
       if (insertBefore) {
         panesEl.insertBefore(panes[srcIdx].pane, pane);
@@ -893,25 +889,23 @@ class PopOutChat {
 
     panesEl.appendChild(pane);
 
-    const paneObj = { id, pane, select, messages, input, channelHrid: hrid };
+    const paneObj = { id, pane, select, messages, channelHrid: hrid };
     panes.push(paneObj);
 
-    // Initialize filter state
-    const initPreset = FILTER_PRESETS.find(p => p.value === (savedFilterPreset || 'none')) || FILTER_PRESETS[0];
-    paneObj.filterPreset = initPreset.value;
-    paneObj.filterCustom = savedFilterCustom || '';
-    paneObj.filterRegex = initPreset.value === 'custom'
-      ? buildCustomRegex(paneObj.filterCustom)
-      : initPreset.regex;
-
-    filterSelect.addEventListener('change', () => {
-      clearTimeout(paneObj.filterDebounce);
+    function applyFilterPreset() {
       const preset = FILTER_PRESETS.find(p => p.value === filterSelect.value) || FILTER_PRESETS[0];
       paneObj.filterPreset = preset.value;
       filterInput.style.display = preset.value === 'custom' ? '' : 'none';
       paneObj.filterRegex = preset.value === 'custom'
         ? buildCustomRegex(paneObj.filterCustom)
         : preset.regex;
+    }
+    paneObj.filterCustom = filterInput.value;
+    applyFilterPreset();
+
+    filterSelect.addEventListener('change', () => {
+      clearTimeout(paneObj.filterDebounce);
+      applyFilterPreset();
       refilterPane(paneObj);
       saveLayout();
     });
@@ -942,8 +936,6 @@ class PopOutChat {
     if (messageBuffer[hrid]?.length) refilterPane(paneObj);
 
     updateGrid();
-    updateAddButton();
-    return paneObj;
   }
 
   function removePane(id) {
@@ -954,7 +946,6 @@ class PopOutChat {
     panes[idx].pane.remove();
     panes.splice(idx, 1);
     updateGrid();
-    updateAddButton();
     saveLayout();
   }
 
@@ -965,18 +956,13 @@ class PopOutChat {
   }
 
   function updateGrid() {
-    const vertical = document.getElementById('vertical-toggle')?.checked;
-    if (vertical) {
+    if (verticalToggle.checked) {
       panesEl.style.gridTemplateRows = '1fr';
       panesEl.style.gridTemplateColumns = panes.map(() => '1fr').join(' ');
     } else {
       panesEl.style.gridTemplateColumns = '1fr';
       panesEl.style.gridTemplateRows = panes.map(() => '1fr').join(' ');
     }
-  }
-
-  function updateAddButton() {
-    // No pane limit
   }
 
   function populateSelect(select, channelList, activeHrid) {
@@ -1009,7 +995,6 @@ class PopOutChat {
   }
 
   function linkifyText(el, text) {
-    // Use RegExp constructor to avoid literal slashes being misread by document.write HTML parser
     const URL_RE = new RegExp('https?://[^ \\t\\r\\n<>\\x22\\x27]+', 'g');
     let last = 0;
     let match;
@@ -1061,29 +1046,22 @@ class PopOutChat {
     const row = document.createElement('div');
     row.className = msg.isSystem ? 'msg msg-system' : 'msg';
 
+    const timeEl = document.createElement('span');
+    timeEl.className = 'msg-time';
+    timeEl.textContent = formatTime(msg.t);
+    const textEl = document.createElement('span');
+    textEl.className = 'msg-text';
+    row.appendChild(timeEl);
     if (msg.isSystem) {
-      const timeEl = document.createElement('span');
-      timeEl.className = 'msg-time';
-      timeEl.textContent = formatTime(msg.t);
-      const textEl = document.createElement('span');
-      textEl.className = 'msg-text';
       textEl.textContent = msg.m;
-      row.appendChild(timeEl);
       row.appendChild(textEl);
     } else {
-      const timeEl = document.createElement('span');
-      timeEl.className = 'msg-time';
-      timeEl.textContent = formatTime(msg.t);
-
       const nameEl = document.createElement('span');
       nameEl.className = 'msg-name';
       nameEl.textContent = msg.sName;
 
-      const textEl = document.createElement('span');
-      textEl.className = 'msg-text';
       linkifyText(textEl, msg.m);
 
-      row.appendChild(timeEl);
       row.appendChild(nameEl);
       row.appendChild(textEl);
 
@@ -1136,20 +1114,11 @@ class PopOutChat {
 
   // Restore saved layout, or create a single default pane
   const savedLayout = loadLayout();
-  if (savedLayout) {
-    if (savedLayout.vertical) {
-      verticalToggle.checked = true;
-    }
-    const savedPanes = savedLayout.panes || [];
-    if (savedPanes.length > 0) {
-      savedPanes.forEach(p => createPane(p.channelHrid, p.filterPreset, p.filterCustom));
-    } else {
-      createPane(channels[0]?.hrid || '/chat_channel_types/general');
-    }
+  if (savedLayout?.vertical) verticalToggle.checked = true;
+  if (savedLayout?.panes?.length) {
+    savedLayout.panes.forEach(p => createPane(p.channelHrid, p.filterPreset, p.filterCustom));
   } else {
-    // Create initial pane (default to General, or first available)
-    const defaultHrid = channels[0]?.hrid || '/chat_channel_types/general';
-    createPane(defaultHrid);
+    createPane('/chat_channel_types/general');
   }
 
 })();

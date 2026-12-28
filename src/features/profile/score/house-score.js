@@ -42,8 +42,7 @@ export function calculateHouseScore(profileData) {
                 isOutlier: house.isOutlier,
             });
         }
-        // Fail-closed guard: an aggregate-level incompleteness with no representable room leaf
-        // (e.g. missing upgradeCostsMap entirely) still marks the category incomplete.
+        // Preserve the domain's completeness even if its breakdown omits an unpriced room.
         category.complete = category.complete && complete;
     }
 

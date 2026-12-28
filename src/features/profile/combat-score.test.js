@@ -1,9 +1,7 @@
 /* @vitest-environment jsdom */
 
-// TLA-038: the profile overlay panel is content-sized (~180-280px) but positionPanel() used to
-// assume a fixed 220px width, causing a false gap on normal profiles and a ~60px overlap with the
-// native modal when the Equipment-hidden panel expanded to 280px. positionPanel() now measures the
-// panel's actual rendered width instead of assuming a constant.
+// The desktop panel has a nominal 280px width. Position from its actual rectangle
+// so viewport-constrained layouts and fractional geometry also keep the requested gap.
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
@@ -34,9 +32,6 @@ vi.mock('./character-card-button.js', () => ({
     handleViewCardClick: vi.fn(),
     handleViewCardFromSnapshot: vi.fn(),
 }));
-vi.mock('../../utils/timer-registry.js', () => ({
-    createTimerRegistry: vi.fn(() => ({ clearAll: vi.fn(), setTimeout: vi.fn(), setInterval: vi.fn() })),
-}));
 vi.mock('../../core/loadout-state.js', () => ({ default: {} }));
 vi.mock('../combat-sim/combat-sim-ui.js', () => ({ default: {} }));
 vi.mock('../combat-sim/combat-sim-adapter.js', () => ({
@@ -49,6 +44,20 @@ const { default: config } = await import('../../core/config.js');
 const { calculateCombatScore } = await import('./score-calculator.js');
 const { default: loadoutState } = await import('../../core/loadout-state.js');
 loadoutState.getAllSnapshots = vi.fn(() => []);
+
+afterEach(() => {
+    combatScore.removeScorePanel();
+    combatScore.removeAbilitiesPanel();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+function mockPanelGeometry(width) {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function () {
+        if (this.id === 'mwi-combat-score-panel') return mockRect({ width });
+        return mockRect({ left: 500, right: 700, top: 30 });
+    });
+}
 
 function mockRect({ left = 0, right = 0, top = 0, width = 0 } = {}) {
     return { left, right, top, width, bottom: 0, height: 0, x: left, y: top, toJSON: () => ({}) };
@@ -81,7 +90,6 @@ describe('positionPanel geometry (TLA-038 PROF-LAYOUT)', () => {
         const panel = makePanel(280);
         combatScore.positionPanel(panel, makeModal({ left: 400, right: 600 }));
         expect(panel.style.left).toBe('112px'); // 400 - 280 - 8
-        expect(parseFloat(panel.style.left) + 280).toBeLessThanOrEqual(400 - 8);
     });
 
     test('PROF-LAYOUT-04: left has room for the old fixed 220px but not the actual 280px -> right fallback', () => {
@@ -198,10 +206,7 @@ describe('showScorePanel lifecycle (PROF-LAYOUT-09/10/11)', () => {
         // jsdom performs no layout, so every element reports a zero-rect unless told otherwise.
         // Give the panel a distinct, non-fixed width to prove positioning reads *this* element's
         // live geometry rather than a cached/default/fixed value.
-        Element.prototype.getBoundingClientRect = function () {
-            if (this.id === 'mwi-combat-score-panel') return mockRect({ width: 235 });
-            return mockRect({ left: 500, right: 700, top: 30 });
-        };
+        mockPanelGeometry(235);
     });
 
     test('PROF-LAYOUT-09: repeated open/close/remount leaves exactly one panel, positioned from live geometry', () => {
@@ -307,10 +312,7 @@ describe('showScorePanel lifecycle (PROF-LAYOUT-09/10/11)', () => {
 describe('showScorePanel TLA-041 additions (Shrines / Skiller Houses / partial suffix)', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
-        Element.prototype.getBoundingClientRect = function () {
-            if (this.id === 'mwi-combat-score-panel') return mockRect({ width: 235 });
-            return mockRect({ left: 500, right: 700, top: 30 });
-        };
+        mockPanelGeometry(235);
     });
 
     test('renders Combat Shrines, Skiller Houses, and Skiller Shrines rows', () => {
@@ -352,7 +354,7 @@ describe('showScorePanel TLA-041 additions (Shrines / Skiller Houses / partial s
         expect(panel.innerHTML).not.toContain('House: 100.0+');
     });
 
-    test('TLA041D-02: only Combat House incomplete propagates top -> House only', () => {
+    test('TLA041D-02/12: only Combat House incomplete propagates top -> House only', () => {
         const modal = document.createElement('div');
         document.body.appendChild(modal);
         combatScore.showScorePanel(
@@ -364,6 +366,8 @@ describe('showScorePanel TLA-041 additions (Shrines / Skiller Houses / partial s
         const panel = document.getElementById('mwi-combat-score-panel');
         expect(panel.innerHTML).toContain('Combat Score: 930.0+');
         expect(panel.innerHTML).toContain('House: 100.0+');
+        expect(panel.innerHTML).toContain('Dojo 3: 100.0');
+        expect(panel.innerHTML).not.toContain('Dojo 3: 100.0+');
         // Unaffected Combat categories stay exact-looking.
         expect(panel.innerHTML).toContain('Ability: 50.0');
         expect(panel.innerHTML).not.toContain('Ability: 50.0+');
@@ -413,10 +417,7 @@ describe('showScorePanel TLA-041 additions (Shrines / Skiller Houses / partial s
 describe('Profile Score category lower-bound propagation matrix (TLA-041D)', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
-        Element.prototype.getBoundingClientRect = function () {
-            if (this.id === 'mwi-combat-score-panel') return mockRect({ width: 280 });
-            return mockRect({ left: 500, right: 700, top: 30 });
-        };
+        mockPanelGeometry(280);
     });
 
     test('TLA041D-03: only Combat Ability incomplete propagates top -> Ability only, with the affected leaf marked', () => {
@@ -596,6 +597,9 @@ describe('Profile Score category lower-bound propagation matrix (TLA-041D)', () 
         expect(panel.innerHTML).toContain('Equipment: 700.0+');
         const skillerEquipmentToggle = panel.querySelector('#mwi-skiller-equipment-toggle');
         expect(skillerEquipmentToggle.innerHTML).toContain('15.0+');
+        for (const id of ['mwi-equipment-breakdown', 'mwi-skiller-equipment-breakdown']) {
+            expect(panel.querySelector('#' + id).textContent).toContain('Dual-Purpose Tool +5: 300.0+');
+        }
     });
 
     test('TLA041D-11: wholly hidden Equipment keeps both top totals "+" and Equipment N/A + info, never N/A+ or a deceptive zero', () => {
@@ -620,40 +624,12 @@ describe('Profile Score category lower-bound propagation matrix (TLA-041D)', () 
         expect(equipmentToggle.innerHTML).not.toContain('0.0');
         expect(equipmentToggle.innerHTML).toContain('Equipment is hidden in this profile');
     });
-
-    test('TLA041D-12: aggregate-only incompleteness still marks category and top total without a fabricated leaf', () => {
-        const modal = document.createElement('div');
-        document.body.appendChild(modal);
-        // The calculator can only prove House incompleteness at the aggregate level here - every
-        // individual room leaf still reports complete: true, matching a real "aggregate-only"
-        // calculator result. No leaf is invented merely to satisfy provenance depth.
-        const scoreData = makeFullScoreData({
-            complete: false,
-            houseComplete: false,
-            breakdown: {
-                houses: [{ name: 'Dojo 3', value: '100.0', complete: true }],
-                abilities: [{ name: 'Fireball 5', value: '50.0', complete: true }],
-                equipment: [{ name: 'Sword +10', value: '700.0', complete: true }],
-                shrines: [{ name: 'Shrine of Force 1', value: '80.0', complete: true }],
-            },
-        });
-        combatScore.showScorePanel({ profile: {} }, scoreData, modal);
-
-        const panel = document.getElementById('mwi-combat-score-panel');
-        expect(panel.innerHTML).toContain('Combat Score: 930.0+');
-        expect(panel.innerHTML).toContain('House: 100.0+');
-        expect(panel.innerHTML).toContain('Dojo 3: 100.0');
-        expect(panel.innerHTML).not.toContain('Dojo 3: 100.0+');
-    });
 });
 
 describe('handleProfileOpen - async shell lifecycle (TLA-041C PSP-01/02/16/17)', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
-        Element.prototype.getBoundingClientRect = function () {
-            if (this.id === 'mwi-combat-score-panel') return mockRect({ width: 280 });
-            return mockRect({ left: 500, right: 700, top: 30 });
-        };
+        mockPanelGeometry(280);
         vi.stubGlobal('requestAnimationFrame', (cb) => {
             cb();
             return 0;
@@ -668,8 +644,19 @@ describe('handleProfileOpen - async shell lifecycle (TLA-041C PSP-01/02/16/17)',
         config.getSetting.mockImplementation(() => false);
     });
 
+    function holdScore() {
+        let resolveScore;
+        calculateCombatScore.mockReturnValueOnce(
+            new Promise((resolve) => {
+                resolveScore = resolve;
+            })
+        );
+        return resolveScore;
+    }
+
     test('PSP-01: the Score shell (loading text + action buttons) exists before the Score promise resolves', async () => {
-        calculateCombatScore.mockResolvedValueOnce(makeScoreData());
+        config.getSetting.mockImplementation((key) => key === 'combatScore');
+        const resolveScore = holdScore();
         const modal = document.createElement('div');
         document.body.appendChild(modal);
         const generation = ++combatScore.profileGeneration;
@@ -684,25 +671,39 @@ describe('handleProfileOpen - async shell lifecycle (TLA-041C PSP-01/02/16/17)',
         expect(panel.querySelector('#mwi-sim-character-btn')).not.toBeNull();
         expect(panel.querySelector('#mwi-score-details')).toBeNull(); // nothing to expand yet
 
+        for (const selector of ['#mwi-score-toggle', '#mwi-skiller-score-toggle']) {
+            expect(getComputedStyle(panel.querySelector(selector)).display).not.toBe('none');
+        }
+        expect(panel.querySelector('#mwi-character-card-btn')).toBeNull();
+        expect(panel.querySelector('#mwi-metz-sim-export-btn')).not.toBeNull();
+        resolveScore(makeScoreData());
         await openPromise;
+        for (const selector of ['#mwi-score-toggle', '#mwi-skiller-score-toggle']) {
+            expect(getComputedStyle(panel.querySelector(selector)).display).not.toBe('none');
+        }
         expect(document.getElementById('mwi-combat-score-panel').innerHTML).toContain('Combat Score: 100');
     });
 
     test('PSP-02: Abilities & Triggers panel is not gated behind Score resolution', async () => {
         config.getSetting.mockImplementation((key) => key === 'abilitiesTriggers');
-        const spy = vi.spyOn(combatScore, 'showAbilitiesTriggersPanel').mockImplementation(() => {});
-        calculateCombatScore.mockResolvedValueOnce(makeScoreData());
+        const resolveScore = holdScore();
+        document.body.innerHTML = '<svg><use href="abilities_sprite.svg#other"></use></svg>';
         const modal = document.createElement('div');
         document.body.appendChild(modal);
         const generation = ++combatScore.profileGeneration;
 
-        const openPromise = combatScore.handleProfileOpen({ profile: {} }, modal, generation);
-        expect(spy).toHaveBeenCalledTimes(1); // called before Score is even requested to resolve
-
+        const profile = { equippedAbilities: [{ abilityHrid: '/abilities/heal' }] };
+        const openPromise = combatScore.handleProfileOpen({ profile }, modal, generation);
+        expect(document.querySelector('#mwi-abilities-triggers-panel use')?.getAttribute('href')).toBe(
+            'abilities_sprite.svg#heal'
+        );
+        expect(getComputedStyle(combatScore.currentPanel.querySelector('#mwi-score-toggle')).display).toBe('none');
+        resolveScore(makeScoreData());
         await openPromise;
     });
 
     test("PSP-16: a stale profile A resolving after profile B opened must never overwrite B's panel", async () => {
+        const update = vi.spyOn(combatScore, 'updateScorePanel');
         let resolveA;
         let resolveB;
         calculateCombatScore.mockImplementationOnce(() => new Promise((r) => (resolveA = r)));
@@ -734,10 +735,27 @@ describe('handleProfileOpen - async shell lifecycle (TLA-041C PSP-01/02/16/17)',
         expect(document.querySelectorAll('#mwi-combat-score-panel')).toHaveLength(1);
         const panel = document.getElementById('mwi-combat-score-panel');
         expect(panel.innerHTML).toContain('Combat Score: 42');
+        expect(update).toHaveBeenCalledExactlyOnceWith(panel, expect.objectContaining({ total: 42 }));
         expect(panel.innerHTML).not.toContain('999');
     });
 
-    test('PSP-17: closing the panel while Score is pending does not resurrect it', async () => {
+    test('PSP-17: closing a panel after calculation starts suppresses the stale update', async () => {
+        const update = vi.spyOn(combatScore, 'updateScorePanel');
+        const resolveScore = holdScore();
+        const modal = document.createElement('div');
+        document.body.appendChild(modal);
+        const generation = ++combatScore.profileGeneration;
+
+        const openPromise = combatScore.handleProfileOpen({ profile: {} }, modal, generation);
+        await vi.waitFor(() => expect(calculateCombatScore).toHaveBeenCalledOnce());
+        combatScore.currentPanel.querySelector('#mwi-score-close-btn').click();
+        resolveScore(makeScoreData());
+        await openPromise;
+        expect(update).not.toHaveBeenCalled();
+        expect(combatScore.currentPanel).toBeNull();
+    });
+
+    test('PSP-17: closing the panel before the first frame does not resurrect it', async () => {
         calculateCombatScore.mockResolvedValueOnce(makeScoreData());
         const modal = document.createElement('div');
         document.body.appendChild(modal);
@@ -791,15 +809,30 @@ describe('positionPanel - rev2 exact runtime geometry fixture (PSP-23/24/25)', (
         combatScore.positionPanel(panel, makeModal({ left: 652.5, right: 1074.5, top: 212.5 }));
         expect(panel.style.left).toBe('364.5px'); // 652.5 - 280 - 8
         expect(panel.style.top).toBe('212.5px');
-        expect(parseFloat(panel.style.left) + 280 + 8).toBeCloseTo(652.5);
     });
 
-    test("never anchors to the inner TabPanel rect (right=655.5 is the old bug's signature)", () => {
-        const panel = makePanel(280);
-        combatScore.positionPanel(panel, makeModal({ left: 652.5, right: 1074.5, top: 212.5 }));
-        const right = parseFloat(panel.style.left) + 280;
-        expect(right).not.toBeCloseTo(655.5);
-        expect(right).toBeCloseTo(644.5);
+    test('handleProfileShared anchors on the outer modal instead of the inner TabPanel', async () => {
+        mockPanelGeometry(280);
+        const storage = (await import('../../core/storage.js')).default;
+        storage.set.mockResolvedValueOnce(true);
+        vi.stubGlobal('requestAnimationFrame', (callback) => callback());
+        calculateCombatScore.mockResolvedValueOnce(makeScoreData());
+        document.body.innerHTML = `
+            <div class="SharableProfile_modalContainer__abc">
+                <div class="SharableProfile_modal__xyz" id="outer-modal">
+                    <div class="SharableProfile_modalContent__def">
+                        <div class="TabPanel_tabPanel__ghi">
+                            <div class="SharableProfile_overviewTab__W4dCV" id="profile-panel"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+        const outer = document.getElementById('outer-modal');
+        outer.getBoundingClientRect = () => mockRect({ left: 652.5, right: 1074.5, top: 212.5 });
+        await combatScore.handleProfileShared({ profile: {} });
+        expect(combatScore.currentPanel.style.left).toBe('364.5px');
+        expect(combatScore.currentPanel.style.top).toBe('212.5px');
     });
 
     test('PSP-26: a viewport too narrow for either side shrinks only for viewport safety, never overlapping the modal', () => {
@@ -813,6 +846,7 @@ describe('positionPanel - rev2 exact runtime geometry fixture (PSP-23/24/25)', (
         const left = parseFloat(panel.style.left);
         // Fully inside the viewport and not overlapping the modal on whichever side was chosen.
         expect(left).toBeGreaterThanOrEqual(0);
+        expect(left + width).toBeLessThanOrEqual(700.001);
         expect(left + width <= 50 - 8 + 0.001 || left >= 650 + 8 - 0.001).toBe(true);
 
         vi.unstubAllGlobals();
@@ -822,10 +856,7 @@ describe('positionPanel - rev2 exact runtime geometry fixture (PSP-23/24/25)', (
 describe('rev2 stable geometry - width invariance across every panel state (PSP-18/21/22)', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
-        Element.prototype.getBoundingClientRect = function () {
-            if (this.id === 'mwi-combat-score-panel') return mockRect({ width: 280 });
-            return mockRect({ left: 500, right: 700, top: 30 });
-        };
+        mockPanelGeometry(280);
     });
 
     afterEach(() => {
@@ -869,10 +900,11 @@ describe('rev2 stable geometry - width invariance across every panel state (PSP-
         const loadoutBtn = panel.querySelector('#mwi-character-card-loadout-btn');
         expect(loadoutBtn.style.display).toBe(''); // revealed for own character
         expect(combatScore.dropdownListeners).toHaveLength(2);
+        expect(panel.isConnected).toBe(true);
+        expect(panel.style.width).toBe('280px'); // unchanged after reveal
         panel.querySelector('#mwi-score-close-btn').click();
         expect(combatScore.dropdownListeners).toHaveLength(0);
         expect(combatScore.stopScoreWatch).toBeNull();
-        expect(panel.style.width).toBe('280px'); // unchanged after reveal
 
         loadoutState.getAllSnapshots.mockReturnValue([]);
     });
@@ -901,21 +933,34 @@ describe('rev2 stable geometry - width invariance across every panel state (PSP-
     test('collapsed vs expanded top-level rows does not change panel width (expansion is display:none toggling only)', () => {
         const modal = document.createElement('div');
         document.body.appendChild(modal);
-        combatScore.showScorePanel({ profile: {} }, makeFullScoreData(), modal);
+        combatScore.showScorePanel(
+            { profile: {} },
+            makeFullScoreData({ hasOutlierPrice: true, skillerHasOutlierPrice: true }),
+            modal
+        );
         const panel = document.getElementById('mwi-combat-score-panel');
 
-        panel.querySelector('#mwi-score-toggle').click();
-        expect(panel.style.width).toBe('280px');
+        for (const id of ['score', 'skiller-score']) {
+            const toggle = panel.querySelector('#mwi-' + id + '-toggle');
+            const details = panel.querySelector('#mwi-' + id + '-details');
+            const warning = toggle.querySelector('span[title]');
+            expect(warning.title).toBeTruthy();
+            expect(details.style.display).toBe('none');
+            toggle.click();
+            expect(details.style.display).toBe('block');
+            expect(panel.style.width).toBe('280px');
+            toggle.click();
+            expect(details.style.display).toBe('none');
+            expect(toggle.querySelector('span[title]')).toBe(warning);
+            expect(panel.style.width).toBe('280px');
+        }
     });
 });
 
 describe('lower-bound leaf rendering (TLA-041C LB-01/02/03/08)', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
-        Element.prototype.getBoundingClientRect = function () {
-            if (this.id === 'mwi-combat-score-panel') return mockRect({ width: 280 });
-            return mockRect({ left: 500, right: 700, top: 30 });
-        };
+        mockPanelGeometry(280);
     });
 
     test('LB-02/03: an N/A leaf and a positive-partial "+" leaf both render distinctly in the breakdown', () => {
@@ -960,7 +1005,13 @@ describe('lower-bound leaf rendering (TLA-041C LB-01/02/03/08)', () => {
         const panel = document.getElementById('mwi-combat-score-panel');
         const equipmentToggle = panel.querySelector('#mwi-equipment-toggle');
         const skillerEquipmentToggle = panel.querySelector('#mwi-skiller-equipment-toggle');
-
+        for (const prefix of ['', 'skiller-']) {
+            panel.querySelector('#mwi-' + prefix + 'score-toggle').click();
+            const header = panel.querySelector('#mwi-' + prefix + 'equipment-toggle');
+            header.click();
+            expect(panel.querySelector('#mwi-' + prefix + 'equipment-breakdown').style.display).toBe('block');
+            expect(header.querySelector('span[title]').title).toContain('Equipment is hidden');
+        }
         expect(equipmentToggle.innerHTML).toContain('N/A');
         expect(equipmentToggle.innerHTML).not.toContain('0.0');
         expect(equipmentToggle.innerHTML).toContain('Equipment is hidden in this profile');
@@ -1117,5 +1168,39 @@ describe('Abilities & Triggers panel position setting', () => {
             expect(observers[0].disconnect).toHaveBeenCalled();
             expect(observers).toHaveLength(2);
         });
+    });
+});
+
+describe('Milkonomy export feedback', () => {
+    afterEach(() => {
+        combatScore.timerRegistry.clearAll();
+        vi.useRealTimers();
+    });
+    test.each([
+        ['empty', 'No Data', 'rgb(255, 0, 0)'],
+        ['copied', 'Copied', 'rgb(0, 255, 0)'],
+        ['failed', 'Failed', 'rgb(255, 0, 0)'],
+    ])('%s shows the status then restores the original button', async (outcome, status, color) => {
+        vi.useFakeTimers();
+        const { constructMilkonomyExport } = await import('../combat/milkonomy-export.js');
+        constructMilkonomyExport.mockResolvedValueOnce(outcome === 'empty' ? null : { id: 10 });
+        const writeText = vi.fn();
+        if (outcome === 'failed') {
+            writeText.mockRejectedValueOnce(new Error('mock clipboard'));
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+        }
+        vi.stubGlobal('navigator', { clipboard: { writeText } });
+        const button = document.createElement('button');
+        button.textContent = 'Export';
+        button.style.background = 'blue';
+        await combatScore.handleMilkonomyExport(button);
+        expect(button.textContent).toContain(status);
+        expect(button.style.background).toBe(color);
+        expect(writeText).toHaveBeenCalledTimes(outcome === 'empty' ? 0 : 1);
+        vi.advanceTimersByTime(2999);
+        expect(button.textContent).toContain(status);
+        vi.advanceTimersByTime(1);
+        expect(button.textContent).toBe('Export');
+        expect(button.style.background).toBe('blue');
     });
 });

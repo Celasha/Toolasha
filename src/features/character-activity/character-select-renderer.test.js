@@ -31,15 +31,17 @@ vi.mock('../../core/dom-observer.js', () => ({
                 },
             };
             mocks.onClassRegistrations.push(registration);
-            return vi.fn();
+            registration.dispose = vi.fn();
+            return registration.dispose;
         }),
         onReady: vi.fn((_name, callback) => {
             const registration = { callback, active: true };
             mocks.onReadyRegistrations.push(registration);
             if (mocks.domReady) callback();
-            return vi.fn(() => {
+            registration.dispose = vi.fn(() => {
                 registration.active = false;
             });
+            return registration.dispose;
         }),
     },
 }));
@@ -57,56 +59,8 @@ vi.mock('./character-activity-storage.js', () => ({
     loadAccountPreferences: vi.fn(async () => mocks.accountPrefs),
 }));
 
-// The `characterActivity` locale namespace is merged centrally into src/locales/en.js elsewhere
-// and isn't present there yet, so mock i18n.js with the exact English text the production code
-// was written against, mirroring the real i18n.js fallback contract (unknown key -> key itself).
-const CHARACTER_ACTIVITY_FIXTURE = {
-    futureActionEnds: 'Action ends',
-    futureQueueEnds: 'Queue ends',
-    futureMaterialsRunOut: 'Materials run out',
-    futureCoinsRunOut: 'Coins run out',
-    futureUpgradeMaterialsRunOut: 'Upgrade materials run out',
-    futureBuffExpiring: 'Buff expiring',
-    futureOfflineLimit: 'Offline limit',
-    pastActionEnded: 'Action ended',
-    pastQueueEnded: 'Queue ended',
-    pastMaterialsRanOut: 'Materials ran out',
-    pastCoinsRanOut: 'Coins ran out',
-    pastUpgradeMaterialsRanOut: 'Upgrade materials ran out',
-    pastBuffExpired: 'Buff expired',
-    pastOfflineProgressStopped: 'Offline progress stopped',
-    uncertainCombat: 'Variable duration · ETA unavailable',
-    uncertainLabyrinth: 'Variable duration · ETA unavailable',
-    uncertainEnhancing: 'Stochastic outcome · ETA unavailable',
-    uncertainSpecial: 'Waiting for party · ETA unavailable',
-    uncertainLoadoutUnavailable: 'Configured loadout unavailable · ETA unavailable',
-    queueUncertain: 'Queue duration uncertain · ETA unavailable',
-    endTimeUnavailable: 'End time unavailable',
-    runsInfiniteKnown: 'Runs ∞ · Offline limit · {{time}}',
-    runsInfiniteUnavailable: 'Runs ∞ · Offline ETA unavailable',
-    runsInfiniteUncertain: 'Runs ∞ · Offline limit uncertain',
-    queueInfiniteKnown: 'Queue → ∞ · Offline limit · {{time}}',
-    queueInfiniteUnavailable: 'Queue → ∞ · Offline ETA unavailable',
-    queueInfiniteUncertain: 'Queue → ∞ · Offline limit uncertain',
-    queuedSuffix: '+{{count}} queued',
-    noActivityDataYet: 'No activity data yet',
-    openCharacterOnceToEnableStatus: 'Open character once to enable status',
-    activityStatusOutdated: 'Activity status outdated',
-    openCharacterToRefresh: 'Open character to refresh',
-    noActiveAction: 'No active action',
-    characterIsIdle: 'Character is idle',
-    noActiveActionExpected: 'No active action expected',
-};
-
-vi.mock('../../core/i18n.js', () => ({
-    default: { getLocale: () => 'en' },
-    t: (key, params = {}) => {
-        const shortKey = key.replace(/^characterActivity\./, '');
-        const template = CHARACTER_ACTIVITY_FIXTURE[shortKey];
-        if (template === undefined) return key;
-        return template.replace(/\{\{(\w+)\}\}/g, (match, name) => (name in params ? String(params[name]) : match));
-    },
-}));
+const { default: i18n } = await import('../../core/i18n.js');
+vi.spyOn(i18n, 'getLocale').mockReturnValue('en');
 
 const characterSelectRendererModule = await import('./character-select-renderer.js');
 const { default: characterSelectRenderer, computeSlotDisplayState } = characterSelectRendererModule;
@@ -117,6 +71,27 @@ const { formatActivityStatusTime } = await import('../../utils/formatters.js');
 const characterActivityCollectorMock = { checkpointForCharacterSelect: vi.fn(async () => {}) };
 
 const PREFS = { dateFormat: 'MM-DD', timeFormat: '24hour' };
+
+function infiniteCheese(observedAt = 1000) {
+    return record({
+        observedAt,
+        offline: { hourCap: 1, mooPassExpireTime: null },
+        projection: {
+            segments: [
+                {
+                    actionName: 'Cheese',
+                    startAt: 1000,
+                    endAt: null,
+                    queuedIndex: 0,
+                    certainty: 'trustworthy',
+                    stopCause: 'infinite',
+                },
+            ],
+            terminalCause: 'infinite',
+            terminalAt: null,
+        },
+    });
+}
 
 function record(overrides = {}) {
     return {
@@ -278,7 +253,7 @@ describe('computeSlotDisplayState', () => {
         expect(state.limiterText).toContain('Action ends');
     });
 
-    test('queue not yet ended, 1h or less away -> yellow Queue ends, with +N queued', () => {
+    test('the final queued action has a yellow deadline and no queued suffix', () => {
         const rec = record({
             offline: { hourCap: null, mooPassExpireTime: null },
             projection: {
@@ -330,41 +305,38 @@ describe('computeSlotDisplayState', () => {
         expect(state.limiterText).toContain('Action ended');
     });
 
-    test('past queue -> "No active action expected" / red "Queue ended"', () => {
+    test.each([
+        ['queue', 'Queue ended', 1],
+        ['materials', 'Materials ran out', 0],
+    ])('expired %s removes the active action and shows a red deadline', (terminalCause, label, queuedIndex) => {
         const rec = record({
             offline: { hourCap: null, mooPassExpireTime: null },
             projection: {
-                segments: [{ actionName: 'X', startAt: 1000, endAt: 5000, queuedIndex: 1 }],
-                terminalCause: 'queue',
+                segments: [{ actionName: 'Cheese', startAt: 1000, endAt: 5000, queuedIndex }],
+                terminalCause,
                 terminalAt: 5000,
             },
         });
-
         const state = computeSlotDisplayState(rec, character(), PREFS, 10000);
-
-        expect(state.limiterText).toContain('Queue ended');
-    });
-
-    test('past materials -> red "Materials ran out"', () => {
-        const rec = record({
-            offline: { hourCap: null, mooPassExpireTime: null },
-            projection: {
-                segments: [{ actionName: 'Cheese', startAt: 1000, endAt: 5000, queuedIndex: 0 }],
-                terminalCause: 'materials',
-                terminalAt: 5000,
-            },
-        });
-
-        const state = computeSlotDisplayState(rec, character(), PREFS, 10000);
-
-        expect(state.limiterText).toContain('Materials ran out');
+        expect(state.firstLineText).toBe('No active action expected');
+        expect(state.limiterColor).toBe('red');
+        expect(state.limiterText).toContain(label);
     });
 
     test('offline cap already passed -> action name + pause icon + queued count preserved, red Offline progress stopped', () => {
         const rec = record({
             offline: { hourCap: 1, mooPassExpireTime: null },
             projection: {
-                segments: [{ actionName: 'Cheese', startAt: 1000, endAt: null, queuedIndex: 0, stopCause: 'infinite' }],
+                segments: [
+                    {
+                        actionName: 'Cheese',
+                        startAt: 1000,
+                        endAt: null,
+                        queuedIndex: 0,
+                        remainingQueuedCount: 2,
+                        stopCause: 'infinite',
+                    },
+                ],
                 terminalCause: 'infinite',
                 terminalAt: null,
             },
@@ -374,7 +346,7 @@ describe('computeSlotDisplayState', () => {
 
         const state = computeSlotDisplayState(rec, char, PREFS, offlineLimitAt + 10000);
 
-        expect(state.firstLineText).toBe('Cheese ⏸');
+        expect(state.firstLineText).toBe('Cheese ⏸ +2 queued');
         expect(state.limiterColor).toBe('red');
         expect(state.limiterText).toContain('Offline progress stopped');
     });
@@ -446,23 +418,7 @@ describe('computeSlotDisplayState', () => {
     });
 
     test('an online character never receives an offline-cap deadline derived from a stale lastOfflineTime', () => {
-        const rec = record({
-            offline: { hourCap: 1, mooPassExpireTime: null },
-            projection: {
-                segments: [
-                    {
-                        actionName: 'Cheese',
-                        startAt: 1000,
-                        endAt: null,
-                        queuedIndex: 0,
-                        certainty: 'trustworthy',
-                        stopCause: 'infinite',
-                    },
-                ],
-                terminalCause: 'infinite',
-                terminalAt: null,
-            },
-        });
+        const rec = infiniteCheese();
         const char = character({ isOnline: true, lastOfflineTime: 1000 }); // stale offline stretch, but online now
         const offlineLimitAt = 1000 + 1 * 3600 * 1000;
 
@@ -472,23 +428,7 @@ describe('computeSlotDisplayState', () => {
     });
 
     test('an offline character with the same lastOfflineTime does get the offline-cap deadline', () => {
-        const rec = record({
-            offline: { hourCap: 1, mooPassExpireTime: null },
-            projection: {
-                segments: [
-                    {
-                        actionName: 'Cheese',
-                        startAt: 1000,
-                        endAt: null,
-                        queuedIndex: 0,
-                        certainty: 'trustworthy',
-                        stopCause: 'infinite',
-                    },
-                ],
-                terminalCause: 'infinite',
-                terminalAt: null,
-            },
-        });
+        const rec = infiniteCheese();
         const char = character({ isOnline: false, lastOfflineTime: 1000 });
         const offlineLimitAt = 1000 + 1 * 3600 * 1000;
 
@@ -497,7 +437,7 @@ describe('computeSlotDisplayState', () => {
         expect(state.limiterText).toContain('Offline progress stopped');
     });
 
-    describe('TLA-025A: locked infinite-tail attention copy - evidence/COPY_MATRIX_LOCKED.md', () => {
+    describe('TLA-025A: locked infinite-tail attention copy', () => {
         test('CA-A01: direct runs-infinite + known offline cap -> exact locked "Runs ∞ · Offline limit · <time>"', () => {
             const rec = record({
                 offline: { hourCap: 10, mooPassExpireTime: null },
@@ -832,24 +772,7 @@ describe('computeSlotDisplayState - native timestamp normalization (TLA-025C)', 
 
     test('TLA025C-13: a currently-online character still never receives an offline deadline from an ISO lastOfflineTime', () => {
         const lastOfflineTime = '2026-01-15T12:00:00.000Z';
-        const rec = record({
-            observedAt: new Date(lastOfflineTime).getTime(),
-            offline: { hourCap: 1, mooPassExpireTime: null },
-            projection: {
-                segments: [
-                    {
-                        actionName: 'Cheese',
-                        startAt: 1000,
-                        endAt: null,
-                        queuedIndex: 0,
-                        certainty: 'trustworthy',
-                        stopCause: 'infinite',
-                    },
-                ],
-                terminalCause: 'infinite',
-                terminalAt: null,
-            },
-        });
+        const rec = infiniteCheese(new Date(lastOfflineTime).getTime());
         const char = character({ isOnline: true, lastOfflineTime });
         const offlineLimitAt = new Date(lastOfflineTime).getTime() + 1 * 3600 * 1000;
 
@@ -862,24 +785,7 @@ describe('computeSlotDisplayState - native timestamp normalization (TLA-025C)', 
 
     test('TLA025C-14: an offline character with a passed offline cap and ISO lastOfflineTime renders a valid formatted time, never NaN/Invalid Date', () => {
         const lastOfflineTime = '2026-01-15T12:00:00.000Z';
-        const rec = record({
-            observedAt: new Date(lastOfflineTime).getTime(),
-            offline: { hourCap: 1, mooPassExpireTime: null },
-            projection: {
-                segments: [
-                    {
-                        actionName: 'Cheese',
-                        startAt: 1000,
-                        endAt: null,
-                        queuedIndex: 0,
-                        certainty: 'trustworthy',
-                        stopCause: 'infinite',
-                    },
-                ],
-                terminalCause: 'infinite',
-                terminalAt: null,
-            },
-        });
+        const rec = infiniteCheese(new Date(lastOfflineTime).getTime());
         const char = character({ isOnline: false, lastOfflineTime });
         const offlineLimitAt = new Date(lastOfflineTime).getTime() + 1 * 3600 * 1000;
 
@@ -916,9 +822,6 @@ describe('computeSlotDisplayState - native timestamp normalization (TLA-025C)', 
 
             const state = computeSlotDisplayState(rec, char, PREFS, 60000);
 
-            expect(state.limiterText).not.toContain('NaN');
-            expect(state.limiterText).not.toContain('Invalid Date');
-            expect(state.limiterText).not.toContain('undefined');
             expect(state.limiterText).toBe('Runs ∞ · Offline ETA unavailable');
         });
 
@@ -947,9 +850,6 @@ describe('computeSlotDisplayState - native timestamp normalization (TLA-025C)', 
 
                 const state = computeSlotDisplayState(rec, char, PREFS, 60000);
 
-                expect(state.limiterText).not.toContain('NaN');
-                expect(state.limiterText).not.toContain('Invalid Date');
-                expect(state.limiterText).not.toContain('undefined');
                 // A malformed non-null MooPass expiry fails closed to the protected true-ambiguity copy,
                 // never a fabricated known deadline.
                 expect(state.limiterText).toBe('Runs ∞ · Offline limit uncertain');
@@ -1063,33 +963,40 @@ describe('idempotent Character Select injection and lifecycle', () => {
         const root = buildRoot();
         const slot = buildSlot(root);
         mocks.resolvedSlots = [{ slotElement: slot, character: character() }];
+        const deadline = new Date(2035, 2, 14, 17, 23).getTime();
         mocks.activityRecords.set(
             'char-a',
             record({
+                observedAt: Date.now(),
                 offline: { hourCap: null, mooPassExpireTime: null },
                 projection: {
-                    segments: [{ actionName: 'Redwood Tree', startAt: 1000, endAt: 1000 + 7200_000, queuedIndex: 0 }],
+                    segments: [{ actionName: 'Redwood Tree', startAt: 1000, endAt: deadline, queuedIndex: 0 }],
                     terminalCause: 'action',
-                    terminalAt: 1000 + 7200_000,
+                    terminalAt: deadline,
                 },
             })
         );
 
         characterSelectRenderer.startWatching();
         await mocks.onClassRegistrations[0].callback(root);
-        const firstText = slot.querySelector('.toolasha-character-activity-status').textContent;
-
-        mocks.accountPrefs = { enabled: true, dateFormat: 'DD-MM', timeFormat: '12hour' };
+        expect(slot.textContent).toContain('03-14 17:23');
+        mocks.accountPrefs.dateFormat = 'DD-MM';
         await characterSelectRenderer.refreshNow();
-
+        expect(slot.textContent).toContain('14-03 17:23');
+        mocks.accountPrefs.timeFormat = '12hour';
+        await characterSelectRenderer.refreshNow();
+        expect(slot.textContent).toMatch(/14-03 5:23\sPM/);
         expect(slot.querySelectorAll('.toolasha-character-activity-status')).toHaveLength(1);
-        // The limiter line embeds the formatted deadline, which depends on the prefs just changed.
-        expect(slot.querySelector('.toolasha-character-activity-status').textContent).not.toBe(firstText);
     });
 
     test('TLA-025 DEV4 fix: refreshNow() is a no-op before startWatching() / after stopWatching()', async () => {
         characterSelectRenderer.stopWatching();
-        await expect(characterSelectRenderer.refreshNow()).resolves.toBeUndefined();
+        const { loadAccountPreferences } = await import('./character-activity-storage.js');
+        loadAccountPreferences.mockClear();
+        await characterSelectRenderer.refreshNow();
+        expect(loadAccountPreferences).not.toHaveBeenCalled();
+        expect(characterSelectRenderer.refreshTimer).toBeNull();
+        expect(document.querySelector('.toolasha-character-activity-status')).toBeNull();
     });
 
     test('loading does no storage or timer work and the next refresh releases detached slots', async () => {
@@ -1134,6 +1041,8 @@ describe('idempotent Character Select injection and lifecycle', () => {
         characterSelectRenderer.stopWatching();
 
         expect(slot.querySelector('.toolasha-character-activity-status')).toBeNull();
+        expect(mocks.onClassRegistrations[0].dispose).toHaveBeenCalledTimes(1);
+        expect(mocks.onReadyRegistrations[0].dispose).toHaveBeenCalledTimes(1);
     });
 
     test('when the resolver cannot validate an owner, nothing is injected (fails closed, no crash)', async () => {
@@ -1141,7 +1050,12 @@ describe('idempotent Character Select injection and lifecycle', () => {
         const root = buildRoot();
 
         characterSelectRenderer.startWatching();
-        await expect(mocks.onClassRegistrations[0].callback(root)).resolves.not.toThrow();
+        const { loadAccountPreferences } = await import('./character-activity-storage.js');
+        loadAccountPreferences.mockClear();
+        await mocks.onClassRegistrations[0].callback(root);
+        expect(loadAccountPreferences).not.toHaveBeenCalled();
+        expect(characterSelectRenderer.refreshTimer).toBeNull();
+        expect(document.querySelector('.toolasha-character-activity-status')).toBeNull();
     });
 
     // TLA-025: native Character Select mounts its root with isLoading=true/characters=[] first,
@@ -1223,14 +1137,30 @@ describe('idempotent Character Select injection and lifecycle', () => {
         expect(slot.querySelectorAll('.toolasha-character-activity-status')).toHaveLength(1);
     });
 
+    function woodcuttingRecord() {
+        return record({
+            projection: {
+                segments: [
+                    {
+                        actionName: 'Redwood Tree',
+                        actionTypeHrid: '/action_types/woodcutting',
+                        startAt: 1000,
+                        endAt: null,
+                        queuedIndex: 0,
+                        certainty: 'trustworthy',
+                        stopCause: 'infinite',
+                    },
+                ],
+                terminalCause: 'infinite',
+                terminalAt: null,
+            },
+        });
+    }
     test('TLA-025 item 6: text renders immediately even when sprite resolution hangs - icons are non-blocking', async () => {
         const root = buildRoot();
         const slot = buildSlot(root);
         mocks.resolvedSlots = [{ slotElement: slot, character: character() }];
-        mocks.activityRecords.set(
-            'char-a',
-            record({ projection: { segments: [], terminalCause: 'idle', terminalAt: 1000 } })
-        );
+        mocks.activityRecords.set('char-a', woodcuttingRecord());
 
         const { default: assetManifest } = await import('../../utils/asset-manifest.js');
         let releaseSprites;
@@ -1241,16 +1171,13 @@ describe('idempotent Character Select injection and lifecycle', () => {
 
         characterSelectRenderer.startWatching();
         const mountPromise = mocks.onClassRegistrations[0].callback(root);
-        // Flush the per-slot record load (not sprite-gated) without resolving the sprite gate.
-        await Promise.resolve();
-        await Promise.resolve();
-
-        expect(slot.textContent).toContain('Character is idle');
+        await vi.waitFor(() => expect(slot.textContent).toContain('Redwood Tree'));
         expect(slot.querySelector('svg')).toBeNull();
 
         releaseSprites();
         await mountPromise;
-        expect(slot.textContent).toContain('Character is idle');
+        expect(slot.textContent).toContain('Redwood Tree');
+        expect(slot.innerHTML).toContain(`${mocks.spriteUrl}#woodcutting`);
 
         // Restore the default implementation so later tests in this file aren't affected.
         assetManifest.getSpriteUrl.mockImplementation(async (key) =>
@@ -1262,10 +1189,7 @@ describe('idempotent Character Select injection and lifecycle', () => {
         const root = buildRoot();
         const slot = buildSlot(root);
         mocks.resolvedSlots = [{ slotElement: slot, character: character() }];
-        mocks.activityRecords.set(
-            'char-a',
-            record({ projection: { segments: [], terminalCause: 'idle', terminalAt: 1000 } })
-        );
+        mocks.activityRecords.set('char-a', woodcuttingRecord());
 
         const { default: assetManifest } = await import('../../utils/asset-manifest.js');
         // getSpriteUrl never actually rejects in production (asset-manifest.js swallows fetch
@@ -1275,7 +1199,7 @@ describe('idempotent Character Select injection and lifecycle', () => {
         characterSelectRenderer.startWatching();
         await mocks.onClassRegistrations[0].callback(root);
 
-        expect(slot.textContent).toContain('Character is idle');
+        expect(slot.textContent).toContain('Redwood Tree');
         expect(slot.querySelector('svg')).toBeNull();
 
         // Restore the default implementation so later tests in this file aren't affected.
@@ -1284,7 +1208,7 @@ describe('idempotent Character Select injection and lifecycle', () => {
         );
     });
 
-    test('TLA-025 item 1: Combat/Labyrinth icons resolve from the misc sprite sheet, not skills', async () => {
+    test.each(['combat', 'labyrinth'])('TLA-025 item 1: %s icons use the misc sprite sheet', async (type) => {
         const root = buildRoot();
         const slot = buildSlot(root);
         mocks.resolvedSlots = [{ slotElement: slot, character: character() }];
@@ -1295,7 +1219,7 @@ describe('idempotent Character Select injection and lifecycle', () => {
                     segments: [
                         {
                             actionName: 'Aqua Planet',
-                            actionTypeHrid: '/action_types/combat',
+                            actionTypeHrid: `/action_types/${type}`,
                             startAt: 1000,
                             endAt: null,
                             queuedIndex: 0,
@@ -1312,34 +1236,15 @@ describe('idempotent Character Select injection and lifecycle', () => {
         characterSelectRenderer.startWatching();
         await mocks.onClassRegistrations[0].callback(root);
 
-        expect(slot.innerHTML).toContain(`${mocks.miscSpriteUrl}#combat`);
-        expect(slot.innerHTML).not.toContain(`${mocks.spriteUrl}#combat`);
+        expect(slot.innerHTML).toContain(`${mocks.miscSpriteUrl}#${type}`);
+        expect(slot.innerHTML).not.toContain(`${mocks.spriteUrl}#${type}`);
     });
 
     test('TLA-025 item 1: an ordinary skilling type still resolves from the skills sprite sheet', async () => {
         const root = buildRoot();
         const slot = buildSlot(root);
         mocks.resolvedSlots = [{ slotElement: slot, character: character() }];
-        mocks.activityRecords.set(
-            'char-a',
-            record({
-                projection: {
-                    segments: [
-                        {
-                            actionName: 'Redwood Tree',
-                            actionTypeHrid: '/action_types/woodcutting',
-                            startAt: 1000,
-                            endAt: null,
-                            queuedIndex: 0,
-                            certainty: 'trustworthy',
-                            stopCause: 'infinite',
-                        },
-                    ],
-                    terminalCause: 'infinite',
-                    terminalAt: null,
-                },
-            })
-        );
+        mocks.activityRecords.set('char-a', woodcuttingRecord());
 
         characterSelectRenderer.startWatching();
         await mocks.onClassRegistrations[0].callback(root);
@@ -1396,10 +1301,14 @@ describe('idempotent Character Select injection and lifecycle', () => {
         const { loadAccountPreferences } = await import('./character-activity-storage.js');
         // The FIRST mount's preferences load hangs until explicitly released, simulating a slow
         // async continuation that resolves only after a second, newer mount has already rendered.
-        loadAccountPreferences.mockImplementationOnce(() => firstLoadGate.then(() => mocks.accountPrefs));
-
+        loadAccountPreferences.mockClear();
+        loadAccountPreferences.mockImplementationOnce(async () => {
+            await firstLoadGate;
+            return { ...mocks.accountPrefs, enabled: false };
+        });
         characterSelectRenderer.startWatching();
         const firstMountPromise = mocks.onClassRegistrations[0].callback(rootA);
+        await vi.waitFor(() => expect(loadAccountPreferences).toHaveBeenCalled());
 
         // A second, newer mount arrives and completes fully before the first one's gate opens.
         mocks.resolvedSlots = [{ slotElement: slotB, character: character({ id: 'char-b', name: 'Bob' }) }];
@@ -1426,19 +1335,25 @@ describe('idempotent Character Select injection and lifecycle', () => {
             mocks.activityRecords.set('char-a', record());
 
             const { loadCharacterActivity } = await import('./character-activity-storage.js');
-            const callOrder = [];
-            characterActivityCollectorMock.checkpointForCharacterSelect.mockImplementationOnce(async () => {
-                callOrder.push('checkpoint');
-            });
-            loadCharacterActivity.mockImplementationOnce(async (id) => {
-                callOrder.push('read');
-                return mocks.activityRecords.get(id) || null;
-            });
-
+            let finishCheckpoint;
+            characterActivityCollectorMock.checkpointForCharacterSelect.mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        finishCheckpoint = resolve;
+                    })
+            );
+            loadCharacterActivity.mockClear();
+            mocks.domReady = false;
             characterSelectRenderer.startWatching();
-            await mocks.onClassRegistrations[0].callback(root);
-
-            expect(callOrder).toEqual(['checkpoint', 'read']);
+            const callback = mocks.onClassRegistrations[0].callback;
+            const pending = [callback(root), callback(root)];
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(loadCharacterActivity).not.toHaveBeenCalled();
+            expect(characterActivityCollectorMock.checkpointForCharacterSelect).toHaveBeenCalledTimes(1);
+            finishCheckpoint();
+            await Promise.all(pending);
+            expect(loadCharacterActivity).toHaveBeenCalledExactlyOnceWith('char-a');
         });
 
         test('TLA025D-04: a mount with no populated slots does not checkpoint', async () => {

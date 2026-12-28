@@ -6,20 +6,15 @@
 import config from '../../core/config.js';
 import domObserver from '../../core/dom-observer.js';
 import dataManager from '../../core/data-manager.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { getItemName } from '../../utils/game-i18n.js';
 import { formatFixed } from '../../utils/formatters.js';
 
-/**
- * TransmuteRates class manages success rate display in Item Dictionary
- */
 class TransmuteRates {
     constructor() {
-        this.unregisterHandlers = [];
+        this.unregisterObserver = null;
         this.isInitialized = false;
         this.injectTimeout = null;
         this.nameToHridCache = new Map();
-        this.timerRegistry = createTimerRegistry();
     }
 
     /**
@@ -34,18 +29,11 @@ class TransmuteRates {
             }
         });
 
-        // Listen for base rate inclusion toggle
-        config.onSettingChange('itemDictionary_transmuteIncludeBaseRate', () => {
-            if (this.isInitialized) {
-                this.refreshRates();
-            }
-        });
-
-        config.onSettingChange('color_transmute', () => {
-            if (this.isInitialized) {
-                this.refreshRates();
-            }
-        });
+        const refresh = () => {
+            if (this.isInitialized) this.refreshRates();
+        };
+        config.onSettingChange('itemDictionary_transmuteIncludeBaseRate', refresh);
+        config.onSettingChange('color_transmute', refresh);
     }
 
     /**
@@ -63,7 +51,7 @@ class TransmuteRates {
         this.isInitialized = true;
 
         // Watch for individual source items being added to the dictionary
-        const unregister = domObserver.onClass('TransmuteRates', 'ItemDictionary_item', (elem) => {
+        this.unregisterObserver = domObserver.onClass('TransmuteRates', 'ItemDictionary_item', (elem) => {
             // When a new source item appears, find the parent section and inject rates
             const section = elem.closest('[class*="ItemDictionary_transmutedFrom"]');
 
@@ -73,12 +61,13 @@ class TransmuteRates {
                 this.injectTimeout = setTimeout(() => {
                     this.injectRates(section);
                 }, 50);
-                this.timerRegistry.registerTimeout(this.injectTimeout);
             }
         });
-        this.unregisterHandlers.push(unregister);
 
-        // Check if dictionary is already open
+        this._injectVisibleSection();
+    }
+
+    _injectVisibleSection() {
         const existingSection = document.querySelector('[class*="ItemDictionary_transmutedFrom"]');
         if (existingSection) {
             this.injectRates(existingSection);
@@ -90,7 +79,6 @@ class TransmuteRates {
      * @param {HTMLElement} transmutedFromSection - The "Transmuted From" section
      */
     injectRates(transmutedFromSection) {
-        // Get current item name from modal title
         const titleElem = document.querySelector('[class*="ItemDictionary_title"]');
         if (!titleElem) {
             return;
@@ -122,14 +110,12 @@ class TransmuteRates {
             }
         }
 
-        // Find current item HRID by name (O(1) lookup)
         const currentItemHrid = this.nameToHridCache.get(currentItemName);
 
         if (!currentItemHrid) {
             return;
         }
 
-        // Find all source items in "Transmuted From" list
         const sourceItems = transmutedFromSection.querySelectorAll('[class*="ItemDictionary_item"]');
 
         for (const sourceItemElem of sourceItems) {
@@ -139,7 +125,6 @@ class TransmuteRates {
                 existingRate.remove();
             }
 
-            // Get source item name
             const nameElem = sourceItemElem.querySelector('[class*="Item_name"]');
             if (!nameElem) {
                 continue;
@@ -147,14 +132,12 @@ class TransmuteRates {
 
             const sourceItemName = nameElem.textContent.trim();
 
-            // Find source item HRID by name (O(1) lookup)
             const sourceItemHrid = this.nameToHridCache.get(sourceItemName);
 
             if (!sourceItemHrid) {
                 continue;
             }
 
-            // Get source item's alchemy details
             const sourceItem = gameData.itemDetailMap[sourceItemHrid];
             if (!sourceItem.alchemyDetail || !sourceItem.alchemyDetail.transmuteDropTable) {
                 continue;
@@ -162,7 +145,6 @@ class TransmuteRates {
 
             const transmuteSuccessRate = sourceItem.alchemyDetail.transmuteSuccessRate;
 
-            // Find current item in source's drop table
             const dropEntry = sourceItem.alchemyDetail.transmuteDropTable.find(
                 (entry) => entry.itemHrid === currentItemHrid
             );
@@ -178,7 +160,6 @@ class TransmuteRates {
                 : dropEntry.dropRate; // Conditional probability
             const percentageText = `${formatFixed(effectiveRate * 100, (effectiveRate * 100) % 1 === 0 ? 1 : 2)}%`;
 
-            // Create rate element
             const rateElem = document.createElement('span');
             rateElem.className = 'mwi-transmute-rate';
             rateElem.textContent = ` ~${percentageText}`;
@@ -204,31 +185,22 @@ class TransmuteRates {
      * Refresh all displayed rates (e.g., after color change)
      */
     refreshRates() {
-        // Remove all existing rate displays
         document.querySelectorAll('.mwi-transmute-rate').forEach((elem) => elem.remove());
 
-        // Re-inject if section is visible
-        const existingSection = document.querySelector('[class*="ItemDictionary_transmutedFrom"]');
-        if (existingSection) {
-            this.injectRates(existingSection);
-        }
+        this._injectVisibleSection();
     }
 
     /**
      * Disable the feature and clean up
      */
     disable() {
-        // Clear any pending injection timeouts
         clearTimeout(this.injectTimeout);
-        this.timerRegistry.clearAll();
 
-        this.unregisterHandlers.forEach((unregister) => unregister());
-        this.unregisterHandlers = [];
+        this.unregisterObserver?.();
+        this.unregisterObserver = null;
 
-        // Remove all injected rate displays
         document.querySelectorAll('.mwi-transmute-rate').forEach((elem) => elem.remove());
 
-        // Clear cache
         this.nameToHridCache.clear();
 
         this.isInitialized = false;

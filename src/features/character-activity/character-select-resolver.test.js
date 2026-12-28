@@ -114,6 +114,8 @@ describe('getCharacterIdFromSlotLink', () => {
         const link = document.createElement('a');
 
         expect(getCharacterIdFromSlotLink(link)).toBeNull();
+        link.setAttribute('href', 'http://[invalid');
+        expect(getCharacterIdFromSlotLink(link)).toBeNull();
     });
 });
 
@@ -176,16 +178,21 @@ describe('findPopulatedCharacterSlots', () => {
 describe('resolveCharacterSelectSlots', () => {
     test('joins each populated slot to its native character data by exact ID', () => {
         const characterA = { id: 'char-a', name: 'Alice', isOnline: false, lastOfflineTime: 1000 };
-        const owner = makeOwner({ state: { ...makeOwner().state, characters: [characterA] } });
+        const characterB = { id: 'char-b', name: 'Bob' };
+        const owner = makeOwner({ state: { ...makeOwner().state, characters: [characterB, characterA] } });
         const root = document.createElement('div');
         document.body.appendChild(root);
         attachFiber(root, owner);
         const slotA = buildSlot('char-a');
-        root.appendChild(slotA);
+        const slotB = buildSlot('char-b');
+        root.append(slotA, slotB);
 
         const result = resolveCharacterSelectSlots(root);
 
-        expect(result).toEqual([{ slotElement: slotA, character: characterA }]);
+        expect(result).toEqual([
+            { slotElement: slotA, character: characterA },
+            { slotElement: slotB, character: characterB },
+        ]);
     });
 
     test('fails closed (excludes the slot) when its ID has no match in the resolved owner state', () => {

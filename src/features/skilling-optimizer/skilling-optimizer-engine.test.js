@@ -128,8 +128,13 @@ vi.mock('../../utils/enhancement-config.js', () => ({
     getEnhancingParams: vi.fn(() => ({ enhancingLevel: 100 })),
 }));
 
-const { optimizeSkill, buildAchievableEquipment, getHouseRoomCandidate, getRelevantEquipmentLocations } =
-    await import('./skilling-optimizer-engine.js');
+const {
+    optimizeSkill,
+    getItemsForSlot,
+    buildAchievableEquipment,
+    getHouseRoomCandidate,
+    getRelevantEquipmentLocations,
+} = await import('./skilling-optimizer-engine.js');
 const { scoreEquipmentSetup, findOptimalTeas, resolveActiveAlchemyItemContext } =
     await import('../../utils/tea-optimizer.js');
 const { resolveItemPrice } = await import('../../utils/profit-helpers.js');
@@ -140,6 +145,7 @@ describe('optimizeSkill - refined item breakpoint labeling', () => {
         const result = optimizeSkill('Crafting', 50, null);
         const progression = result.slots[BACK_LOCATION].progression;
 
+        expect(progression.map((e) => e.breakpoint)).toEqual([3, 5, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
         const byBreakpoint = new Map(progression.map((entry) => [entry.breakpoint, entry]));
 
         // Real cape breakpoints below +10 (+3, +5, +7 per BREAKPOINTS_BACK) are common enough in
@@ -148,7 +154,6 @@ describe('optimizeSkill - refined item breakpoint labeling', () => {
         for (const bp of [3, 5, 7]) {
             const entry = byBreakpoint.get(bp);
             expect(entry.itemHrid).toBe(REFINED_HRID);
-            expect(entry.breakpoint).toBe(bp);
             expect(entry.enhancementLevel).toBe(bp);
         }
 
@@ -157,7 +162,6 @@ describe('optimizeSkill - refined item breakpoint labeling', () => {
         for (const bp of [10, 12]) {
             const entry = byBreakpoint.get(bp);
             expect(entry.itemHrid).toBe(NONREFINED_HRID);
-            expect(entry.breakpoint).toBe(bp);
             expect(entry.enhancementLevel).toBe(bp);
         }
     });
@@ -214,7 +218,11 @@ describe('optimizeSkill - Compare is a one-slot replacement of the full loadout 
 
         // Every candidate call for the BACK slot must still carry the untouched HEAD slot from
         // the same loadout - never an otherwise-empty Map with just the candidate in it.
-        const backSlotCalls = calls.filter((c) => c.equipment.has(BACK_LOCATION) && c.equipment.size >= 2);
+        const backSlotCalls = calls.filter(
+            (c) =>
+                c.equipment.has(BACK_LOCATION) &&
+                c.equipment.get(BACK_LOCATION).itemHrid !== compareEquipment.get(BACK_LOCATION).itemHrid
+        );
         expect(backSlotCalls.length).toBeGreaterThan(0);
         for (const call of backSlotCalls) {
             expect(call.equipment.get(HEAD_LOCATION)?.itemHrid).toBe(OTHER_ITEM_HRID);
@@ -253,10 +261,17 @@ describe('optimizeSkill - Compare is a one-slot replacement of the full loadout 
 
         expect(calls[0].size).toBe(0);
         expect(calls[0].teaHrids).toEqual([]);
+        expect(calls).toContainEqual({ size: 1, teaHrids: [] });
     });
 });
 
 describe('optimizeSkill - equipment recommendation cost (marginal gain per gold / payback support)', () => {
+    function comparedCapeAt12(itemHrid, enhancementLevel) {
+        const equipment = new Map([[BACK_LOCATION, { itemHrid, enhancementLevel }]]);
+        const result = optimizeSkill('Crafting', 50, null, { equipment, drinks: [] });
+        return result.slots[BACK_LOCATION].progression.find((e) => e.breakpoint === 12);
+    }
+
     const originalResolveImpl = resolveItemPrice.getMockImplementation();
     const originalEnhCostImpl = calculateDirectEnhancementCost.getMockImplementation();
 
@@ -292,9 +307,7 @@ describe('optimizeSkill - equipment recommendation cost (marginal gain per gold 
             return { price: 0, custom: false, missing: false };
         });
 
-        const compareEquipment = new Map([[BACK_LOCATION, { itemHrid: REFINED_HRID, enhancementLevel: 5 }]]);
-        const result = optimizeSkill('Crafting', 50, null, { equipment: compareEquipment, drinks: [] });
-        const entry = result.slots[BACK_LOCATION].progression.find((e) => e.breakpoint === 12);
+        const entry = comparedCapeAt12(REFINED_HRID, 5);
 
         expect(entry.itemHrid).toBe(NONREFINED_HRID);
         expect(entry.cost).toBe(12000 - 4000);
@@ -311,14 +324,22 @@ describe('optimizeSkill - equipment recommendation cost (marginal gain per gold 
             return { price: 0, custom: false, missing: false };
         });
 
-        const compareEquipment = new Map([[BACK_LOCATION, { itemHrid: REFINED_HRID, enhancementLevel: 5 }]]);
-        const result = optimizeSkill('Crafting', 50, null, { equipment: compareEquipment, drinks: [] });
-        const entry = result.slots[BACK_LOCATION].progression.find((e) => e.breakpoint === 12);
+        const entry = comparedCapeAt12(REFINED_HRID, 5);
 
         expect(entry.cost).toBe(0);
     });
 
-    test('a missing buy or sell price marks the cost as incomplete rather than silently free', () => {
+    test('a missing sale price on tradable gear leaves the priced replacement incomplete', () => {
+        resolveItemPrice.mockClear();
+        resolveItemPrice.mockImplementation((_hrid, { side }) =>
+            side === 'sell' ? { price: 0, missing: true } : { price: 1200, missing: false }
+        );
+        const entry = comparedCapeAt12(REFINED_HRID, 5);
+        expect(resolveItemPrice).toHaveBeenCalledWith(REFINED_HRID, { side: 'sell', enhancementLevel: 5 });
+        expect(entry).toMatchObject({ cost: 1200, costIsIncomplete: true });
+    });
+
+    test('a missing buy price marks the cost as incomplete rather than silently free', () => {
         resolveItemPrice.mockImplementation((itemHrid, { side }) => {
             if (itemHrid === NONREFINED_HRID && side === 'buy') {
                 return { price: 0, custom: false, missing: true };
@@ -341,9 +362,7 @@ describe('optimizeSkill - equipment recommendation cost (marginal gain per gold 
         });
         calculateDirectEnhancementCost.mockReturnValue({ cost: 7500, complete: true, protectFrom: 0 });
 
-        const compareEquipment = new Map([[BACK_LOCATION, { itemHrid: NONREFINED_HRID, enhancementLevel: 7 }]]);
-        const result = optimizeSkill('Crafting', 50, null, { equipment: compareEquipment, drinks: [] });
-        const entry = result.slots[BACK_LOCATION].progression.find((e) => e.breakpoint === 12);
+        const entry = comparedCapeAt12(NONREFINED_HRID, 7);
 
         expect(entry.itemHrid).toBe(NONREFINED_HRID);
         expect(entry.cost).toBe(7500);
@@ -360,9 +379,7 @@ describe('optimizeSkill - equipment recommendation cost (marginal gain per gold 
         });
         calculateDirectEnhancementCost.mockReturnValue({ cost: 7500, complete: true, protectFrom: 0, isOutlier: true });
 
-        const compareEquipment = new Map([[BACK_LOCATION, { itemHrid: NONREFINED_HRID, enhancementLevel: 7 }]]);
-        const result = optimizeSkill('Crafting', 50, null, { equipment: compareEquipment, drinks: [] });
-        const entry = result.slots[BACK_LOCATION].progression.find((e) => e.breakpoint === 12);
+        const entry = comparedCapeAt12(NONREFINED_HRID, 7);
 
         expect(entry.isOutlier).toBe(true);
     });
@@ -376,9 +393,7 @@ describe('optimizeSkill - equipment recommendation cost (marginal gain per gold 
         });
         calculateDirectEnhancementCost.mockReturnValue({ cost: null, complete: false, protectFrom: null });
 
-        const compareEquipment = new Map([[BACK_LOCATION, { itemHrid: NONREFINED_HRID, enhancementLevel: 7 }]]);
-        const result = optimizeSkill('Crafting', 50, null, { equipment: compareEquipment, drinks: [] });
-        const entry = result.slots[BACK_LOCATION].progression.find((e) => e.breakpoint === 12);
+        const entry = comparedCapeAt12(NONREFINED_HRID, 7);
 
         expect(entry.cost).toBe(0);
         expect(entry.costIsIncomplete).toBe(true);
@@ -397,9 +412,7 @@ describe('optimizeSkill - equipment recommendation cost (marginal gain per gold 
                 return { price: 0, custom: false, missing: false };
             });
 
-            const compareEquipment = new Map([[BACK_LOCATION, { itemHrid: REFINED_HRID, enhancementLevel: 5 }]]);
-            const result = optimizeSkill('Crafting', 50, null, { equipment: compareEquipment, drinks: [] });
-            const entry = result.slots[BACK_LOCATION].progression.find((e) => e.breakpoint === 12);
+            const entry = comparedCapeAt12(REFINED_HRID, 5);
 
             expect(entry.itemHrid).toBe(NONREFINED_HRID);
             expect(entry.cost).toBe(12000); // full buy price, no netting against the untradable current item
@@ -423,9 +436,7 @@ describe('optimizeSkill - equipment recommendation cost (marginal gain per gold 
         });
         calculateDirectEnhancementCost.mockReturnValue({ cost: 1000, complete: true, protectFrom: 0 });
 
-        const compareEquipment = new Map([[BACK_LOCATION, { itemHrid: REFINED_HRID, enhancementLevel: 5 }]]);
-        const result = optimizeSkill('Crafting', 50, null, { equipment: compareEquipment, drinks: [] });
-        const entry = result.slots[BACK_LOCATION].progression.find((e) => e.breakpoint === 12);
+        const entry = comparedCapeAt12(REFINED_HRID, 5);
 
         expect(entry.itemHrid).toBe(NONREFINED_HRID);
         expect(entry.cost).toBe(500 + 1000 - 200);
@@ -442,9 +453,7 @@ describe('optimizeSkill - equipment recommendation cost (marginal gain per gold 
         });
         calculateDirectEnhancementCost.mockClear();
 
-        const compareEquipment = new Map([[BACK_LOCATION, { itemHrid: REFINED_HRID, enhancementLevel: 5 }]]);
-        const result = optimizeSkill('Crafting', 50, null, { equipment: compareEquipment, drinks: [] });
-        const entry = result.slots[BACK_LOCATION].progression.find((e) => e.breakpoint === 12);
+        const entry = comparedCapeAt12(REFINED_HRID, 5);
 
         expect(entry.itemHrid).toBe(NONREFINED_HRID);
         expect(entry.cost).toBe(0);
@@ -477,7 +486,7 @@ test('simulator row discovery includes locked two-hand items and checks skill re
 });
 
 describe('getRelevantStatsForSkill via getItemsForSlot (TLA-024/OPT-17)', () => {
-    test('includes skillingExperience, skill-specific Experience, and drinkConcentration fields', async () => {
+    test('includes skillingExperience, skill-specific Experience, and drinkConcentration fields', () => {
         const wisdomCharmHrid = '/items/wisdom_charm_test';
         const skillCharmHrid = '/items/crafting_charm_test';
         const pouchHrid = '/items/guzzling_pouch_test';
@@ -510,14 +519,9 @@ describe('getRelevantStatsForSkill via getItemsForSlot (TLA-024/OPT-17)', () => 
             },
         };
 
-        vi.doMock('../../core/data-manager.js', () => ({
-            default: {
-                getInitClientData: vi.fn(() => ({ itemDetailMap: extendedItemDetailMap })),
-                getSkills: vi.fn(() => [{ skillHrid: '/skills/crafting', level: 50 }]),
-            },
-        }));
-        vi.resetModules();
-        const { getItemsForSlot } = await import('./skilling-optimizer-engine.js');
+        dataManager.getInitClientData
+            .mockReturnValueOnce({ itemDetailMap: extendedItemDetailMap })
+            .mockReturnValueOnce({ itemDetailMap: extendedItemDetailMap });
 
         const charmItems = getItemsForSlot('/item_locations/charm', 'Crafting').map((i) => i.hrid);
         expect(charmItems).toContain(wisdomCharmHrid);
@@ -529,7 +533,7 @@ describe('getRelevantStatsForSkill via getItemsForSlot (TLA-024/OPT-17)', () => 
 });
 
 describe('getItemsForSlot - level requirement gating uses the real skillHrid field', () => {
-    test('an item whose skillHrid level requirement the player does not meet is marked unavailable', async () => {
+    test('an item whose skillHrid level requirement the player does not meet is marked unavailable', () => {
         const highReqHrid = '/items/high_req_charm_test';
         const extendedItemDetailMap = {
             ...itemDetailMap,
@@ -543,21 +547,14 @@ describe('getItemsForSlot - level requirement gating uses the real skillHrid fie
             },
         };
 
-        vi.doMock('../../core/data-manager.js', () => ({
-            default: {
-                getInitClientData: vi.fn(() => ({ itemDetailMap: extendedItemDetailMap })),
-                getSkills: vi.fn(() => [{ skillHrid: '/skills/crafting', level: 50 }]),
-            },
-        }));
-        vi.resetModules();
-        const { getItemsForSlot } = await import('./skilling-optimizer-engine.js');
+        dataManager.getInitClientData.mockReturnValueOnce({ itemDetailMap: extendedItemDetailMap });
 
         const entry = getItemsForSlot('/item_locations/charm', 'Crafting').find((i) => i.hrid === highReqHrid);
         expect(entry.available).toBe(false);
         expect(entry.maxReq).toBe(999);
     });
 
-    test('an item whose skillHrid level requirement the player meets is marked available', async () => {
+    test('an item whose skillHrid level requirement the player meets is marked available', () => {
         const lowReqHrid = '/items/low_req_charm_test';
         const extendedItemDetailMap = {
             ...itemDetailMap,
@@ -571,14 +568,7 @@ describe('getItemsForSlot - level requirement gating uses the real skillHrid fie
             },
         };
 
-        vi.doMock('../../core/data-manager.js', () => ({
-            default: {
-                getInitClientData: vi.fn(() => ({ itemDetailMap: extendedItemDetailMap })),
-                getSkills: vi.fn(() => [{ skillHrid: '/skills/crafting', level: 50 }]),
-            },
-        }));
-        vi.resetModules();
-        const { getItemsForSlot } = await import('./skilling-optimizer-engine.js');
+        dataManager.getInitClientData.mockReturnValueOnce({ itemDetailMap: extendedItemDetailMap });
 
         const entry = getItemsForSlot('/item_locations/charm', 'Crafting').find((i) => i.hrid === lowReqHrid);
         expect(entry.available).toBe(true);
@@ -653,10 +643,7 @@ describe('optimizeSkill - Guzzling Pouch / Drink Concentration joint interaction
         expect(result.slots[BACK_LOCATION].progression.at(-1).itemHrid).toBe(NONREFINED_HRID);
     });
 
-    test('a Drink Concentration item that loses under a fixed no-tea score still wins once jointly evaluated against its own best tea', () => {
-        // The fixed-tea score never distinguishes which tea is active, so Guzzling Pouch is
-        // systematically undervalued (1) versus a plain, tea-independent pouch (10) unless the
-        // engine jointly re-checks it against a tea search of its own.
+    function mockPouchCompetition(avgScore) {
         scoreEquipmentSetup.mockImplementation((_skillName, _goal, equipment) => {
             const entry = equipment.get(POUCH_LOCATION);
             if (!entry) return { score: 0, hasMissingPrice: false };
@@ -669,8 +656,22 @@ describe('optimizeSkill - Guzzling Pouch / Drink Concentration joint interaction
             const hasPouch = equipmentOverride?.get(POUCH_LOCATION)?.itemHrid === GUZZLING_POUCH_HRID;
             if (!hasPouch) return { optimal: null };
             // Only Guzzling Pouch's amplified Drink Concentration makes this tea worth running.
-            return { optimal: { teas: [{ hrid: GUZZLING_TEA_HRID, name: 'Some Tea' }], avgScore: 100 } };
+            return {
+                optimal: { teas: [{ hrid: GUZZLING_TEA_HRID, name: 'Some Tea' }], avgScore, hasMissingPrice: false },
+            };
         });
+    }
+    test('a lower complete joint score does not displace the plain pouch', () => {
+        mockPouchCompetition(5);
+        const result = optimizeSkill('Crafting', 50, null);
+        expect(result.slots[POUCH_LOCATION].progression.at(-1).itemHrid).toBe(NO_DC_POUCH_HRID);
+    });
+
+    test('a Drink Concentration item that loses under a fixed no-tea score still wins once jointly evaluated against its own best tea', () => {
+        // The fixed-tea score never distinguishes which tea is active, so Guzzling Pouch is
+        // systematically undervalued (1) versus a plain, tea-independent pouch (10) unless the
+        // engine jointly re-checks it against a tea search of its own.
+        mockPouchCompetition(100);
 
         const result = optimizeSkill('Crafting', 50, null);
 
@@ -686,19 +687,7 @@ describe('optimizeSkill - Guzzling Pouch / Drink Concentration joint interaction
         // the engine must never call into it: every candidate, DC or not, is scored purely
         // against the loadout's own real teas. If this regressed, Guzzling Pouch would wrongly
         // win at 100 here exactly like the no-Compare case above.
-        scoreEquipmentSetup.mockImplementation((_skillName, _goal, equipment) => {
-            const entry = equipment.get(POUCH_LOCATION);
-            if (!entry) return { score: 0, hasMissingPrice: false };
-            if (entry.itemHrid === GUZZLING_POUCH_HRID) return { score: 1, hasMissingPrice: false };
-            if (entry.itemHrid === NO_DC_POUCH_HRID) return { score: 10, hasMissingPrice: false };
-            return { score: 0, hasMissingPrice: false };
-        });
-
-        findOptimalTeas.mockImplementation((_skillName, _goal, _l, _a, _c, _al, equipmentOverride) => {
-            const hasPouch = equipmentOverride?.get(POUCH_LOCATION)?.itemHrid === GUZZLING_POUCH_HRID;
-            if (!hasPouch) return { optimal: null };
-            return { optimal: { teas: [{ hrid: GUZZLING_TEA_HRID, name: 'Some Tea' }], avgScore: 100 } };
-        });
+        mockPouchCompetition(100);
 
         const result = optimizeSkill('Crafting', 50, null, { equipment: new Map(), drinks: [] });
 
@@ -766,28 +755,28 @@ describe('optimizeSkill - Alchemy item-basis resolution (auto-detect vs manual o
         resolveActiveAlchemyItemContext.mockImplementation(originalResolveActiveImpl);
     });
 
+    function verifyContext(context) {
+        for (const [scorer, index] of [
+            [scoreEquipmentSetup, 6],
+            [findOptimalTeas, 5],
+        ]) {
+            expect(new Set(scorer.mock.calls.map((args) => args[1]))).toEqual(new Set(['xp', 'gold']));
+            for (const args of scorer.mock.calls) expect(args[index]).toBe(context);
+        }
+    }
+
     test('auto-detects from the live queue and threads it into scoreEquipmentSetup/findOptimalTeas', () => {
         const liveContext = { actionType: 'decompose', itemHrid: '/items/moonstone', enhancementLevel: 3 };
         resolveActiveAlchemyItemContext.mockImplementation(() => liveContext);
 
-        const scoreCalls = [];
-        scoreEquipmentSetup.mockImplementation((_skillName, _goal, _equipment, _playerLevel, _sel, _teas, ctx) => {
-            scoreCalls.push(ctx);
-            return { score: 0, hasMissingPrice: false };
-        });
-        const teaCalls = [];
-        findOptimalTeas.mockImplementation((_skillName, _goal, _l, _a, _c, ctx) => {
-            teaCalls.push(ctx);
-            return { optimal: null };
-        });
+        scoreEquipmentSetup.mockClear();
+        findOptimalTeas.mockClear();
 
         const result = optimizeSkill('Alchemy', 30, null);
 
         expect(result.alchemyContext).toEqual(liveContext);
         expect(result.alchemyContextIsManual).toBe(false);
-        expect(scoreCalls.every((ctx) => ctx === liveContext)).toBe(true);
-        expect(teaCalls.length).toBeGreaterThan(0);
-        expect(teaCalls.every((ctx) => ctx === liveContext)).toBe(true);
+        verifyContext(liveContext);
     });
 
     test('a manual override wins over the live queue', () => {
@@ -798,7 +787,10 @@ describe('optimizeSkill - Alchemy item-basis resolution (auto-detect vs manual o
         }));
         const manualContext = { actionType: 'transmute', itemHrid: '/items/manual_item', enhancementLevel: 5 };
 
+        scoreEquipmentSetup.mockClear();
+        findOptimalTeas.mockClear();
         const result = optimizeSkill('Alchemy', 30, null, null, manualContext);
+        verifyContext(manualContext);
 
         expect(result.alchemyContext).toEqual(manualContext);
         expect(result.alchemyContextIsManual).toBe(true);
@@ -834,11 +826,10 @@ describe('buildAchievableEquipment - AVG XP/HR-AVG GOLD/HR must not silently dis
     const LOADOUT_BACK_ITEM = '/items/loadout_back_item';
     const LOADOUT_HEAD_ITEM = '/items/loadout_head_item';
 
-    function makeSlots(overrides) {
+    function makeSlots() {
         return {
             [BACK_LOCATION]: { progression: [{ itemHrid: OWNED_UPGRADE_HRID }] },
             [HEAD_LOCATION]: { progression: [{ itemHrid: UNOWNED_UPGRADE_HRID }] },
-            ...overrides,
         };
     }
 
@@ -876,9 +867,12 @@ describe('buildAchievableEquipment - AVG XP/HR-AVG GOLD/HR must not silently dis
         expect(result.get(BACK_LOCATION)).toEqual({ itemHrid: LOADOUT_BACK_ITEM, enhancementLevel: 7 });
     });
 
-    test('handles a null/undefined slots argument without throwing', () => {
-        expect(() => buildAchievableEquipment(null, new Map(), null)).not.toThrow();
-        expect(() => buildAchievableEquipment(undefined, new Map(), null)).not.toThrow();
+    test.each([null, undefined])('missing slots %s preserve a copy of any loadout', (slots) => {
+        const equipment = new Map([[BACK_LOCATION, { itemHrid: LOADOUT_BACK_ITEM, enhancementLevel: 7 }]]);
+        const result = buildAchievableEquipment(slots, new Map(), equipment);
+        expect(result).toEqual(equipment);
+        expect(result).not.toBe(equipment);
+        expect(buildAchievableEquipment(slots, new Map(), null)).toEqual(new Map());
     });
 });
 
@@ -905,7 +899,10 @@ describe('getHouseRoomCandidate - house room upgrade suggestion (§5)', () => {
         dataManager.getHouseRoomLevel.mockReturnValue(1); // -> target level 2, coin-only cost
         const compareEquipment = new Map([[BACK_LOCATION, { itemHrid: REFINED_HRID, enhancementLevel: 10 }]]);
 
-        const candidate = getHouseRoomCandidate('Woodcutting', 50, null, compareEquipment, [], null);
+        const copy = structuredClone(compareEquipment);
+        const drinks = ['/items/tea'];
+        scoreEquipmentSetup.mockClear();
+        const candidate = getHouseRoomCandidate('Woodcutting', 50, null, compareEquipment, drinks, null);
 
         expect(candidate.houseRoomHrid).toBe(LOG_SHED_HRID);
         expect(candidate.roomName).toBe('Log Shed');
@@ -913,8 +910,13 @@ describe('getHouseRoomCandidate - house room upgrade suggestion (§5)', () => {
         expect(candidate.targetLevel).toBe(2);
         expect(candidate.cost).toBe(5000);
         expect(candidate.costIsIncomplete).toBe(false);
-        // Mocked scoreEquipmentSetup keys off houseRoomLevelOverride.level (2), not equipment -
-        // proves the equipment map is passed through unmodified but the room level is what varies.
+        expect(compareEquipment).toEqual(copy);
+        for (const goal of ['xp', 'gold']) {
+            expect(scoreEquipmentSetup).toHaveBeenCalledWith('Woodcutting', goal, copy, 50, null, drinks, null, {
+                hrid: LOG_SHED_HRID,
+                level: 2,
+            });
+        }
         expect(candidate.xpScore).toBe(20);
         expect(candidate.goldScore).toBe(40);
     });

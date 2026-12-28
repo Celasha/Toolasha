@@ -7,7 +7,7 @@
  * recipe (e.g. Pathbreaker Boots: 10 Lodestones + ordinary Bear Shoes) could return a positive,
  * apparently-complete cost even though a required special-currency leg was actually unpriced. Score
  * needs every crafting candidate to carry `{cost, complete}` so a missing required input can never
- * silently become free (report's completeness-aware crafting requirement).
+ * silently become free.
  *
  * `resolveItemAcquisitionCost` is the single recursive, memoized entry point used for BOTH a
  * top-level equipped item's base (+0) acquisition AND every material/upgrade input encountered while
@@ -23,6 +23,32 @@ import { getItemPriceOutlierInfo } from '../../../utils/market-data.js';
 import { getShopCoinCost } from '../../../utils/game-lookups.js';
 import { getDrinkConcentration, parseArtisanBonus } from '../../../utils/tea-parser.js';
 import { getSpecialCurrencyAcquisitionCost } from './special-currency-valuation.js';
+
+function incompleteCost() {
+    return { cost: null, complete: false, isOutlier: false };
+}
+
+function sumMaterialCosts(items, context, multiplier) {
+    let total = 0;
+    let complete = true;
+    let isOutlier = false;
+
+    for (const input of items) {
+        if (input.itemHrid === '/items/coin') {
+            total += input.count * multiplier;
+            continue;
+        }
+
+        const materialCost = resolveItemAcquisitionCost(input.itemHrid, context);
+        if (!materialCost.complete) {
+            complete = false;
+            continue;
+        }
+        if (materialCost.isOutlier) isOutlier = true;
+        total += materialCost.cost * input.count * multiplier;
+    }
+    return { total, complete, isOutlier };
+}
 
 let cachedActionIndex = null;
 let cachedActionIndexSource = null;
@@ -53,7 +79,7 @@ function getActionOutputIndex(gameData) {
 /**
  * Create a fresh per-Score-generation acquisition context. Market prices/opportunity values are
  * never persisted across profile opens - a new context per `calculateEquipmentScore` call is
- * sufficient and safer than stale global state (report's own allowance).
+ * sufficient and safer than stale global state.
  * @returns {{acquisitionCache: Map, opportunityCache: Map, resolving: Set}}
  */
 export function createAcquisitionContext() {
@@ -79,7 +105,7 @@ export function resolveItemAcquisitionCost(itemHrid, context) {
 
     if (context.resolving.has(itemHrid)) {
         // Defensive cycle guard - not cached, since a future call outside the cycle may still resolve.
-        return { cost: null, complete: false, isOutlier: false };
+        return incompleteCost();
     }
 
     context.resolving.add(itemHrid);
@@ -114,7 +140,7 @@ function computeItemAcquisitionCost(itemHrid, context) {
     const craft = resolveProductionCraftCost(itemHrid, context);
     if (craft.complete) candidates.push({ cost: craft.cost, isOutlier: craft.isOutlier || false });
 
-    if (candidates.length === 0) return { cost: null, complete: false, isOutlier: false };
+    if (candidates.length === 0) return incompleteCost();
     const best = candidates.reduce((min, c) => (c.cost < min.cost ? c : min));
     return { cost: best.cost, complete: true, isOutlier: best.isOutlier };
 }
@@ -124,17 +150,17 @@ function computeItemAcquisitionCost(itemHrid, context) {
  * item via `resolveItemAcquisitionCost` (so special-currency materials, and materials that are
  * themselves crafted, resolve through the same cheapest-complete-route logic) and requires every one
  * of them to price completely - a missing required input excludes the whole candidate rather than
- * contributing 0 (report's completeness-aware crafting requirement / TLA041E-19).
+ * contributing 0 (TLA041E-19).
  * @param {string} itemHrid
  * @param {Object} context
  * @returns {{cost: number|null, complete: boolean, isOutlier: boolean}}
  */
 function resolveProductionCraftCost(itemHrid, context) {
     const gameData = dataManager.getInitClientData();
-    if (!gameData) return { cost: null, complete: false, isOutlier: false };
+    if (!gameData) return incompleteCost();
 
     const action = getActionOutputIndex(gameData).get(itemHrid);
-    if (!action) return { cost: null, complete: false, isOutlier: false };
+    if (!action) return incompleteCost();
 
     const outputCount = action.outputItems?.[0]?.count || 1;
 
@@ -149,24 +175,7 @@ function resolveProductionCraftCost(itemHrid, context) {
         // Fall back to no reduction if viewer equipment/drink data is unavailable.
     }
 
-    let total = 0;
-    let complete = true;
-    let isOutlier = false;
-
-    for (const input of action.inputItems || []) {
-        if (input.itemHrid === '/items/coin') {
-            total += input.count * (1 - artisanBonus);
-            continue;
-        }
-
-        const materialCost = resolveItemAcquisitionCost(input.itemHrid, context);
-        if (!materialCost.complete) {
-            complete = false;
-            continue;
-        }
-        if (materialCost.isOutlier) isOutlier = true;
-        total += materialCost.cost * input.count * (1 - artisanBonus);
-    }
+    let { total, complete, isOutlier } = sumMaterialCosts(action.inputItems || [], context, 1 - artisanBonus);
 
     if (action.upgradeItemHrid) {
         const upgradeCost = resolveItemAcquisitionCost(action.upgradeItemHrid, context);
@@ -178,7 +187,7 @@ function resolveProductionCraftCost(itemHrid, context) {
         }
     }
 
-    if (!complete) return { cost: null, complete: false, isOutlier: false };
+    if (!complete) return incompleteCost();
     return { cost: total / outputCount, complete: true, isOutlier };
 }
 
@@ -192,27 +201,10 @@ function resolveProductionCraftCost(itemHrid, context) {
  * @returns {{cost: number|null, complete: boolean, isOutlier: boolean}}
  */
 export function resolvePerAttemptMaterialCost(itemDetails, context) {
-    if (!itemDetails?.enhancementCosts?.length) return { cost: null, complete: false, isOutlier: false };
+    if (!itemDetails?.enhancementCosts?.length) return incompleteCost();
 
-    let cost = 0;
-    let complete = true;
-    let isOutlier = false;
+    const { total: cost, complete, isOutlier } = sumMaterialCosts(itemDetails.enhancementCosts, context, 1);
 
-    for (const material of itemDetails.enhancementCosts) {
-        if (material.itemHrid === '/items/coin') {
-            cost += material.count;
-            continue;
-        }
-
-        const materialCost = resolveItemAcquisitionCost(material.itemHrid, context);
-        if (!materialCost.complete) {
-            complete = false;
-            continue;
-        }
-        if (materialCost.isOutlier) isOutlier = true;
-        cost += material.count * materialCost.cost;
-    }
-
-    if (!complete) return { cost: null, complete: false, isOutlier: false };
+    if (!complete) return incompleteCost();
     return { cost, complete: true, isOutlier };
 }

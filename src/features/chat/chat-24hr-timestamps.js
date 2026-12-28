@@ -53,8 +53,7 @@ function processTimestampNode(span) {
 }
 
 /**
- * Re-process all timestamp spans currently in the DOM. Used on initialize() and whenever
- * the user changes the time/date format settings, so already-rendered messages update too.
+ * Scan native labels on initialize and format changes. Converted 24-hour labels lack an AM/PM token.
  */
 function reprocessAllTimestamps() {
     document.querySelectorAll('[class*="ChatMessage_timestamp"]').forEach(processTimestampNode);
@@ -64,7 +63,6 @@ class Chat24hrTimestamps {
     constructor() {
         this.isInitialized = false;
         this.unregisterObserver = null;
-        this.onSettingChange = null;
     }
 
     initialize() {
@@ -80,9 +78,8 @@ class Chat24hrTimestamps {
         );
         reprocessAllTimestamps();
 
-        this.onSettingChange = () => reprocessAllTimestamps();
-        config.onSettingChange('market_listingTimeFormat', this.onSettingChange);
-        config.onSettingChange('market_listingDateFormat', this.onSettingChange);
+        config.onSettingChange('market_listingTimeFormat', reprocessAllTimestamps);
+        config.onSettingChange('market_listingDateFormat', reprocessAllTimestamps);
     }
 
     disable() {
@@ -90,10 +87,9 @@ class Chat24hrTimestamps {
             this.unregisterObserver();
             this.unregisterObserver = null;
         }
-        if (this.onSettingChange) {
-            config.offSettingChange('market_listingTimeFormat', this.onSettingChange);
-            config.offSettingChange('market_listingDateFormat', this.onSettingChange);
-            this.onSettingChange = null;
+        if (this.isInitialized) {
+            config.offSettingChange('market_listingTimeFormat', reprocessAllTimestamps);
+            config.offSettingChange('market_listingDateFormat', reprocessAllTimestamps);
         }
         this.isInitialized = false;
     }

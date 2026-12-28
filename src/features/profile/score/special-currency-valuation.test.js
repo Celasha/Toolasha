@@ -115,10 +115,13 @@ describe('getCurrencyOpportunityValue - TLA041E-02/03/04/18', () => {
     test('TLA041E-28/29: opportunity value and EV are each computed once per currency per context, even if requested repeatedly', () => {
         mocks.ev['/items/large_artisans_crate'] = 900;
         const context = createContext();
-        getCurrencyOpportunityValue('/items/task_token', context);
-        getCurrencyOpportunityValue('/items/task_token', context);
-        getCurrencyOpportunityValue('/items/task_token', context);
-        expect(expectedValueCalculator.calculateExpectedValue).toHaveBeenCalledTimes(2); // 2 openables in the fixture shop, scanned once
+        const first = getCurrencyOpportunityValue('/items/task_token', context);
+        expect(first.value).toBe(30);
+        expect(getCurrencyOpportunityValue('/items/task_token', context)).toBe(first);
+        expect(expectedValueCalculator.calculateExpectedValue.mock.calls.map(([hrid]) => hrid).sort()).toEqual([
+            '/items/large_artisans_crate',
+            '/items/large_meteorite_cache',
+        ]);
     });
 
     test('a currency with no shop entries at all resolves to unavailable, never a crash', () => {
@@ -138,6 +141,15 @@ describe('getSpecialCurrencyAcquisitionCost - TLA041E-06', () => {
         const result = getSpecialCurrencyAcquisitionCost('/items/pathbreaker_lodestone', context);
         // Lodestone's own shop cost is 1000 tokens, outputCount 1 -> 20 * 1000 / 1 = 20,000
         expect(result).toEqual({ cost: 20_000, complete: true, isOutlier: false });
+    });
+
+    test('a 10-essence purchase divides the opportunity price of one token over the output', () => {
+        mocks.askPrices['/items/pathbreaker_lodestone'] = 5000;
+        expect(getSpecialCurrencyAcquisitionCost('/items/labyrinth_essence', createContext())).toEqual({
+            cost: 0.5,
+            complete: true,
+            isOutlier: false,
+        });
     });
 
     test('an item not purchasable via any special currency shop is incomplete, not zero', () => {

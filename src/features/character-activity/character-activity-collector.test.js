@@ -51,13 +51,15 @@ const { saveAccountPreferences } = await import('./character-activity-storage.js
 const { default: characterActivityCollector } = await import('./character-activity-collector.js');
 
 beforeEach(() => {
-    mocks.on.mockClear();
-    mocks.off.mockClear();
+    characterActivityCollector.cleanup();
+    vi.clearAllMocks();
+    mocks.offlineHourCap = 10;
+    mocks.mooPassExpireTime = null;
+    mocks.liveProjection = { segments: [], terminalCause: 'idle', terminalAt: 1000, certainty: 'trustworthy' };
     mocks.currentCharacterId = 'char-a';
     mocks.currentCharacterName = 'Alice';
     mocks.savedRecords.clear();
     mocks.savedPrefs = null;
-    characterActivityCollector.cleanup();
 });
 
 describe('lifecycle registration', () => {
@@ -81,7 +83,10 @@ describe('lifecycle registration', () => {
         await characterActivityCollector.initialize();
 
         expect(mocks.savedRecords.get('char-a').immediate).toBe(true);
-        expect(saveAccountPreferences).toHaveBeenLastCalledWith(mocks.savedPrefs, true);
+        expect(saveAccountPreferences).toHaveBeenLastCalledWith(
+            { enabled: true, dateFormat: 'MM-DD', timeFormat: '24hour' },
+            true
+        );
     });
 
     test('persisted record captures the current offline cap and MooPass expiry', async () => {
@@ -92,16 +97,6 @@ describe('lifecycle registration', () => {
 
         expect(mocks.savedRecords.get('char-a').record.offline).toEqual({ hourCap: 14, mooPassExpireTime: 99999 });
     });
-
-    test('also mirrors the account-level enabled/date-time preferences on persist', async () => {
-        await characterActivityCollector.initialize();
-
-        expect(mocks.savedPrefs).toEqual({
-            enabled: true,
-            dateFormat: 'MM-DD',
-            timeFormat: '24hour',
-        });
-    });
 });
 
 describe('refresh triggers', () => {
@@ -109,10 +104,16 @@ describe('refresh triggers', () => {
         await characterActivityCollector.initialize();
         const handler = mocks.on.mock.calls.find(([event]) => event === 'actions_updated')[1];
 
+        mocks.liveProjection = { ...mocks.liveProjection, terminalCause: 'infinite', terminalAt: null };
+        mocks.offlineHourCap = 14;
         mocks.savedRecords.clear();
         await handler();
 
         expect(mocks.savedRecords.get('char-a').immediate).toBe(false);
+        expect(mocks.savedRecords.get('char-a').record).toMatchObject({
+            projection: mocks.liveProjection,
+            offline: { hourCap: 14 },
+        });
     });
 
     test('character_switching flushes immediately (not debounced) before the character changes', async () => {
@@ -129,6 +130,8 @@ describe('refresh triggers', () => {
 describe('checkpointForCharacterSelect (TLA-025D)', () => {
     test('TLA025D-01: persists the current activity snapshot immediately', async () => {
         await characterActivityCollector.initialize();
+        mocks.liveProjection = { ...mocks.liveProjection, terminalCause: 'infinite', terminalAt: null };
+        mocks.offlineHourCap = 14;
         mocks.savedRecords.clear();
 
         await characterActivityCollector.checkpointForCharacterSelect();
@@ -136,6 +139,7 @@ describe('checkpointForCharacterSelect (TLA-025D)', () => {
         expect(mocks.savedRecords.get('char-a').immediate).toBe(true);
         expect(mocks.savedRecords.get('char-a').record.characterId).toBe('char-a');
         expect(mocks.savedRecords.get('char-a').record.projection).toBe(mocks.liveProjection);
+        expect(mocks.savedRecords.get('char-a').record.offline.hourCap).toBe(14);
     });
 
     test('TLA025D-09: does not also persist the account-preferences mirror (no 3s-debounce dependency)', async () => {
@@ -198,18 +202,27 @@ describe('lifecycle generation guard', () => {
         mocks.currentCharacterId = 'char-b';
         await characterActivityCollector.initialize();
         mocks.savedRecords.clear();
+        saveAccountPreferences.mockClear();
 
         await staleHandler();
 
-        expect(mocks.savedRecords.has('char-a')).toBe(false);
+        expect(mocks.savedRecords.size).toBe(0);
+        expect(saveAccountPreferences).not.toHaveBeenCalled();
     });
 
     test('cleanup unregisters every handler it registered', async () => {
-        await characterActivityCollector.initialize();
-        characterActivityCollector.cleanup();
-
-        expect(mocks.off).toHaveBeenCalledWith('actions_updated', expect.any(Function));
-        expect(mocks.off).toHaveBeenCalledWith('character_info_updated', expect.any(Function));
-        expect(mocks.off).toHaveBeenCalledWith('character_switching', expect.any(Function));
+        const add = vi.spyOn(window, 'addEventListener');
+        const remove = vi.spyOn(window, 'removeEventListener');
+        try {
+            await characterActivityCollector.initialize();
+            const unload = add.mock.calls.find(([event]) => event === 'beforeunload');
+            expect(unload).toBeDefined();
+            characterActivityCollector.cleanup();
+            expect(mocks.off.mock.calls).toEqual(mocks.on.mock.calls);
+            expect(remove).toHaveBeenCalledWith('beforeunload', unload[1]);
+        } finally {
+            add.mockRestore();
+            remove.mockRestore();
+        }
     });
 });

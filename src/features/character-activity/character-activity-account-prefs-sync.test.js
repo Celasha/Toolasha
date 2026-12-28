@@ -9,13 +9,14 @@ const mocks = vi.hoisted(() => ({
     settingsLoadedCallbacks: [],
     settingChangeCallbacks: {},
     settingValue: true,
+    formats: {},
     savedPrefs: null,
 }));
 
 vi.mock('../../core/config.js', () => ({
     default: {
         getSetting: vi.fn(() => mocks.settingValue),
-        getSettingValue: vi.fn((key, defaultValue) => defaultValue),
+        getSettingValue: vi.fn((key, defaultValue) => mocks.formats[key] ?? defaultValue),
         onSettingsLoaded: vi.fn((cb) => mocks.settingsLoadedCallbacks.push(cb)),
         onSettingChange: vi.fn((key, cb) => {
             (mocks.settingChangeCallbacks[key] ||= []).push(cb);
@@ -44,6 +45,7 @@ beforeEach(() => {
     mocks.settingsLoadedCallbacks = [];
     mocks.settingChangeCallbacks = {};
     mocks.settingValue = true;
+    mocks.formats = {};
     mocks.savedPrefs = null;
 });
 
@@ -82,11 +84,14 @@ describe('startAccountPreferencesSync', () => {
     test('changing the date/time format settings also refreshes the mirror', async () => {
         startAccountPreferencesSync();
 
+        mocks.formats.market_listingDateFormat = 'DD-MM';
         await mocks.settingChangeCallbacks.market_listingDateFormat[0]();
-        expect(saveAccountPreferences).toHaveBeenCalled();
-
+        expect(mocks.savedPrefs).toEqual({ enabled: true, dateFormat: 'DD-MM', timeFormat: '24hour' });
+        expect(characterSelectRenderer.refreshNow).toHaveBeenCalledTimes(1);
+        mocks.formats.market_listingTimeFormat = '12hour';
         await mocks.settingChangeCallbacks.market_listingTimeFormat[0]();
-        expect(saveAccountPreferences).toHaveBeenCalledTimes(2);
+        expect(mocks.savedPrefs).toEqual({ enabled: true, dateFormat: 'DD-MM', timeFormat: '12hour' });
+        expect(characterSelectRenderer.refreshNow).toHaveBeenCalledTimes(2);
     });
 
     test('TLA-025 DEV4 fix: a slow immediate write does not skip the renderer refresh', async () => {
@@ -153,5 +158,6 @@ describe('startAccountPreferencesSync', () => {
         await Promise.all([first, second]);
 
         expect(order).toEqual(['first-saved', 'refresh', 'second-saved', 'refresh']);
+        expect(saveAccountPreferences.mock.calls.map(([prefs]) => prefs.enabled)).toEqual([false, true]);
     });
 });

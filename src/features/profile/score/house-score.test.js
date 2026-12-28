@@ -21,7 +21,12 @@ describe('calculateHouseScore (TLA-041)', () => {
                   }
         );
 
-        const result = calculateHouseScore({ profile: { characterHouseRoomMap: {} } });
+        const rooms = { '/house_rooms/dojo': { level: 3 } };
+        const result = calculateHouseScore({ profile: { characterHouseRoomMap: rooms } });
+        expect(calculateHousesCostByDomain.mock.calls).toEqual([
+            [rooms, 'combat'],
+            [rooms, 'skilling'],
+        ]);
 
         expect(result.combat.score).toBeCloseTo(5);
         expect(result.combat.breakdown).toEqual([
@@ -33,7 +38,7 @@ describe('calculateHouseScore (TLA-041)', () => {
         ]);
     });
 
-    test('an incomplete domain propagates incompleteness to the category', () => {
+    test('an aggregate-level incompleteness with no representable room leaf still fails the category closed', () => {
         calculateHousesCostByDomain.mockReturnValue({ totalCost: 0, complete: false, breakdown: [] });
 
         const result = calculateHouseScore({ profile: { characterHouseRoomMap: {} } });
@@ -43,7 +48,9 @@ describe('calculateHouseScore (TLA-041)', () => {
 
     test('missing profile data does not throw', () => {
         calculateHousesCostByDomain.mockReturnValue({ totalCost: 0, complete: true, breakdown: [] });
-        expect(() => calculateHouseScore({})).not.toThrow();
+        const result = calculateHouseScore({});
+        for (const category of [result.combat, result.skiller])
+            expect(category).toMatchObject({ score: 0, breakdown: [], complete: true });
     });
 });
 
@@ -84,12 +91,5 @@ describe('calculateHouseScore - LB-04/LB-05: room-level completeness propagation
         expect(result.combat.breakdown).toEqual([
             { name: 'Observatory 8', value: '55.0', complete: false, reason: null, isOutlier: false },
         ]);
-    });
-
-    test('an aggregate-level incompleteness with no representable room leaf still fails the category closed', () => {
-        calculateHousesCostByDomain.mockReturnValue({ totalCost: 0, complete: false, breakdown: [] });
-
-        const result = calculateHouseScore({ profile: { characterHouseRoomMap: {} } });
-        expect(result.combat.complete).toBe(false);
     });
 });

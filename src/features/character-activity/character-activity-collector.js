@@ -17,8 +17,7 @@ class CharacterActivityCollector {
         this.characterName = null;
         this.lifecycleGeneration = 0;
         this.recomputeHandler = null;
-        this.switchingHandler = null;
-        this.beforeUnloadHandler = null;
+        this.departureHandler = null;
     }
 
     async initialize() {
@@ -33,15 +32,28 @@ class CharacterActivityCollector {
         dataManager.on('actions_updated', this.recomputeHandler);
         dataManager.on('character_info_updated', this.recomputeHandler);
 
-        this.switchingHandler = () => this.recomputeAndPersist(generation, true);
-        dataManager.on('character_switching', this.switchingHandler);
-
-        this.beforeUnloadHandler = () => this.recomputeAndPersist(generation, true);
-        window.addEventListener('beforeunload', this.beforeUnloadHandler);
+        this.departureHandler = () => this.recomputeAndPersist(generation, true);
+        dataManager.on('character_switching', this.departureHandler);
+        window.addEventListener('beforeunload', this.departureHandler);
 
         // Immediate so a previously-unseen character's first observation is visible right away on
         // Character Select, without waiting for the normal 3s debounce or a later action update.
         await this.recomputeAndPersist(generation, true);
+    }
+
+    _saveActivity(immediate) {
+        const record = {
+            characterId: this.characterId,
+            characterName: this.characterName,
+            observedAt: Date.now(),
+            offline: {
+                hourCap: dataManager.getOfflineHourCap(),
+                mooPassExpireTime: dataManager.getMooPassExpireTime(),
+            },
+            projection: computeLiveProjection(),
+        };
+
+        return saveCharacterActivity(this.characterId, record, immediate);
     }
 
     /**
@@ -55,18 +67,7 @@ class CharacterActivityCollector {
         if (generation !== this.lifecycleGeneration) return;
         if (!this.characterId) return;
 
-        const record = {
-            characterId: this.characterId,
-            characterName: this.characterName,
-            observedAt: Date.now(),
-            offline: {
-                hourCap: dataManager.getOfflineHourCap(),
-                mooPassExpireTime: dataManager.getMooPassExpireTime(),
-            },
-            projection: computeLiveProjection(),
-        };
-
-        await saveCharacterActivity(this.characterId, record, immediate);
+        await this._saveActivity(immediate);
         if (generation !== this.lifecycleGeneration) return;
 
         await saveAccountPreferences(
@@ -94,18 +95,7 @@ class CharacterActivityCollector {
         if (!this.isInitialized || !this.characterId) return;
         if (dataManager.getCurrentCharacterId() !== this.characterId) return;
 
-        const record = {
-            characterId: this.characterId,
-            characterName: this.characterName,
-            observedAt: Date.now(),
-            offline: {
-                hourCap: dataManager.getOfflineHourCap(),
-                mooPassExpireTime: dataManager.getMooPassExpireTime(),
-            },
-            projection: computeLiveProjection(),
-        };
-
-        await saveCharacterActivity(this.characterId, record, true);
+        await this._saveActivity(true);
     }
 
     cleanup() {
@@ -116,13 +106,10 @@ class CharacterActivityCollector {
             dataManager.off('character_info_updated', this.recomputeHandler);
             this.recomputeHandler = null;
         }
-        if (this.switchingHandler) {
-            dataManager.off('character_switching', this.switchingHandler);
-            this.switchingHandler = null;
-        }
-        if (this.beforeUnloadHandler) {
-            window.removeEventListener('beforeunload', this.beforeUnloadHandler);
-            this.beforeUnloadHandler = null;
+        if (this.departureHandler) {
+            dataManager.off('character_switching', this.departureHandler);
+            window.removeEventListener('beforeunload', this.departureHandler);
+            this.departureHandler = null;
         }
 
         this.isInitialized = false;

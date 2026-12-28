@@ -12,16 +12,13 @@ import { movePopup } from '../../utils/panel-drag.js';
 class MentionPopup {
     constructor() {
         this.container = null;
-        this.currentChannel = null;
         this.onCloseFn = null;
 
-        // Dragging state
         this.isDragging = false;
         this.dragOffset = { x: 0, y: 0 };
         this.dragMoveHandler = null;
         this.dragUpHandler = null;
 
-        // Click-outside handler
         this.clickOutsideHandler = null;
     }
 
@@ -37,13 +34,11 @@ class MentionPopup {
 
     /**
      * Open (or replace) the popup for a given channel
-     * @param {string} channel - Channel HRID
      * @param {Array<{sName: string, m: string, t: string}>} mentions - Mention list
      * @param {string} channelDisplayName - Human-readable channel name
      * @param {Function} onClose - Callback when popup is closed (to clear mentions)
      */
-    open(channel, mentions, channelDisplayName, onClose) {
-        this.currentChannel = channel;
+    open(mentions, channelDisplayName, onClose) {
         this.onCloseFn = onClose;
 
         if (this.container) {
@@ -92,7 +87,6 @@ class MentionPopup {
             user-select: none;
         `;
 
-        // Header
         const header = document.createElement('div');
         header.id = 'mwi-mention-popup-header';
         header.style.cssText = `
@@ -133,7 +127,6 @@ class MentionPopup {
         header.appendChild(title);
         header.appendChild(closeBtn);
 
-        // Body
         const body = document.createElement('div');
         body.id = 'mwi-mention-popup-body';
         body.style.cssText = `
@@ -303,7 +296,6 @@ class MentionPopup {
             this.container = null;
         }
 
-        this.currentChannel = null;
         this.isDragging = false;
     }
 }

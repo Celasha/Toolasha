@@ -28,6 +28,7 @@ import {
     getScoreEnhancementExpectationTable,
     buildExpectationCacheKey,
     terminateScoreEnhancementWorkerPool,
+    clearScoreEnhancementExpectationCache,
 } from './score-enhancement-worker.js';
 
 const PARAMS = { enhancingLevel: 140, toolBonus: 8, itemLevel: 100, blessedTea: true, guzzlingBonus: 1.2 };
@@ -80,6 +81,10 @@ describe('getScoreEnhancementExpectationTable - PSP-06 coalescing / PSP-07 cache
         await getScoreEnhancementExpectationTable(PARAMS);
 
         expect(mocks.execute).toHaveBeenCalledTimes(1);
+        clearScoreEnhancementExpectationCache();
+        await getScoreEnhancementExpectationTable(PARAMS);
+        expect(mocks.execute).toHaveBeenCalledTimes(2);
+        expect(mocks.instances).toHaveLength(1);
     });
 
     test('unblessed requests share work across drink concentration changes, with separate partial tables', async () => {
@@ -89,6 +94,8 @@ describe('getScoreEnhancementExpectationTable - PSP-06 coalescing / PSP-07 cache
         await getScoreEnhancementExpectationTable(params);
         await getScoreEnhancementExpectationTable({ ...params, guzzlingBonus: 1.5 });
         expect(mocks.execute).toHaveBeenCalledTimes(2);
+        expect(mocks.execute.mock.calls[0][0].params).toMatchObject({ ...params, maxTarget: 5 });
+        expect(mocks.execute.mock.calls[1][0].params).toEqual(params);
     });
 
     test('the inline worker matches the kernel and skips duplicate target-level protection solves', async () => {
@@ -109,6 +116,18 @@ describe('getScoreEnhancementExpectationTable - PSP-06 coalescing / PSP-07 cache
             expect(strategies.at(-1)).toEqual({ ...strategies[0], protectFrom: level });
             expect(strategies.at(-1).attemptsByStart).not.toBe(strategies[0].attemptsByStart);
         }
+        for (const params of [
+            { ...PARAMS, blessedTea: false },
+            { ...PARAMS, enhancingLevel: 35, maxTarget: 5 },
+        ]) {
+            self.onmessage({ data: { taskId: 2, data: { params } } });
+            expect(self.postMessage.mock.lastCall[0].result).toEqual(
+                calculateScoreEnhancementExpectationTables(params)
+            );
+        }
+        await getScoreEnhancementExpectationTable({ ...PARAMS, maxTarget: 0 });
+        self.onmessage({ data: { taskId: 3, data: mocks.execute.mock.lastCall[0] } });
+        expect(self.postMessage.mock.lastCall[0].error).toContain('maxTarget');
     });
 
     test('a changed probability-affecting parameter is a cache miss', async () => {
@@ -118,6 +137,7 @@ describe('getScoreEnhancementExpectationTable - PSP-06 coalescing / PSP-07 cache
         await getScoreEnhancementExpectationTable({ ...PARAMS, itemLevel: 101 });
 
         expect(mocks.execute).toHaveBeenCalledTimes(2);
+        expect(mocks.instances).toHaveLength(1);
     });
 
     test('changing only speedBonus (not probability-affecting) still reuses the cached table', async () => {
@@ -128,29 +148,19 @@ describe('getScoreEnhancementExpectationTable - PSP-06 coalescing / PSP-07 cache
 
         expect(mocks.execute).toHaveBeenCalledTimes(1);
     });
-
-    test('the worker pool is created once and reused across distinct requests', async () => {
-        mocks.execute.mockResolvedValue(FAKE_TABLE);
-
-        await getScoreEnhancementExpectationTable(PARAMS);
-        await getScoreEnhancementExpectationTable({ ...PARAMS, itemLevel: 101 });
-
-        expect(mocks.instances).toHaveLength(1);
-    });
 });
 
 describe('getScoreEnhancementExpectationTable - PSP-15 worker failure fails closed, never falls back', () => {
-    test('a rejected request propagates the rejection to the caller', async () => {
-        mocks.execute.mockRejectedValue(new Error('worker exploded'));
-
-        await expect(getScoreEnhancementExpectationTable(PARAMS)).rejects.toThrow('worker exploded');
-    });
-
     test('a rejected request clears its cache entry so a later call retries instead of caching the failure', async () => {
         mocks.execute.mockRejectedValueOnce(new Error('worker exploded'));
         mocks.execute.mockResolvedValueOnce(FAKE_TABLE);
 
-        await expect(getScoreEnhancementExpectationTable(PARAMS)).rejects.toThrow('worker exploded');
+        const first = getScoreEnhancementExpectationTable(PARAMS);
+        const second = getScoreEnhancementExpectationTable(PARAMS);
+        await Promise.all([
+            expect(first).rejects.toThrow('worker exploded'),
+            expect(second).rejects.toThrow('worker exploded'),
+        ]);
         await expect(getScoreEnhancementExpectationTable(PARAMS)).resolves.toBe(FAKE_TABLE);
 
         expect(mocks.execute).toHaveBeenCalledTimes(2);

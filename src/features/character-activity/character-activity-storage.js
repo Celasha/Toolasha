@@ -72,6 +72,3 @@ export async function saveAccountPreferences(prefs, immediate = false) {
     const current = complete ? null : await loadAccountPreferences();
     return storage.setJSON(ACCOUNT_PREFS_KEY, { ...current, ...prefs }, STORE_NAME, immediate);
 }
-
-export const CHARACTER_ACTIVITY_STORE = STORE_NAME;
-export const CHARACTER_ACTIVITY_SCHEMA_VERSION = SCHEMA_VERSION;
