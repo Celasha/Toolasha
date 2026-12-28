@@ -656,16 +656,7 @@ export default {
         buyCheapestButtonLabel: '🛒 购买最便宜：{{name}}（{{price}}）',
     },
     skillCalculatorUi: {
-        skillToLevelLabel: (p) => `${p.skillName} 升到`,
-        daysAfterLabel: '天后',
-        resultsHeaderToLevel: (p) => `${p.skillName} 升到 ${p.level} 级所需时间：`,
-        noExperienceGainMessage: '无经验增长（模拟中未训练）',
-        alreadyAchievedMessage: '已达成',
         invalidTargetLevelMessage: '无效的目标等级',
-        resultsHeaderAfterDays: (p) => `${p.days} 天后：`,
-        skillLevelPercentLine: (p) => `${p.skillName} ${p.level} 级 ${p.percentage}%`,
-        combatLevelLine: (p) => `战斗等级：${p.level}`,
-        unableToCalculateProjectionMessage: '无法计算预测',
     },
     abilityBookCalculator: {
         currentLevelLabel: '当前等级：',

@@ -1853,13 +1853,6 @@ export default {
         activeIndicatorLabel: 'Active',
         queuedIndicatorLabel: 'Queued',
     },
-    profileExportButton: {
-        exportButtonLabel: 'Export to Clipboard',
-        noDataAlert:
-            "No character data found. Please:\n1. Refresh the game page\n2. Wait for it to fully load\n3. Try again\n\nIf viewing another player's profile, make sure you opened it in-game first.",
-        clipboardAccessDeniedAlert: 'Clipboard access denied. Please allow clipboard permissions for this site.',
-        exportFailedAlert: (p) => `Export failed: ${p.error}`,
-    },
     combatLive: {
         panelTitle: 'Combat Live',
         headerSummary: (p) => `${p.dps} DPS`,
@@ -2082,16 +2075,7 @@ export default {
         returnToHouseTabLabel: '↩ Return to House',
     },
     skillCalculatorUi: {
-        skillToLevelLabel: (p) => `${p.skillName} to level `,
-        daysAfterLabel: 'days after',
-        resultsHeaderToLevel: (p) => `${p.skillName} to level ${p.level} takes:`,
-        noExperienceGainMessage: 'No experience gain (not trained in simulation)',
-        alreadyAchievedMessage: 'Already achieved',
         invalidTargetLevelMessage: 'Invalid target level',
-        resultsHeaderAfterDays: (p) => `After ${p.days} days:`,
-        skillLevelPercentLine: (p) => `${p.skillName} level ${p.level} ${p.percentage}%`,
-        combatLevelLine: (p) => `Combat level: ${p.level}`,
-        unableToCalculateProjectionMessage: 'Unable to calculate projection',
     },
     quickInputButtons: {
         toggleAddModeTooltip: 'Toggle add mode: click to accumulate counts instead of setting them',

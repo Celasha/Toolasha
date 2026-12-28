@@ -241,13 +241,6 @@ export default {
         activeIndicatorLabel: '进行中',
         queuedIndicatorLabel: '排队中',
     },
-    profileExportButton: {
-        exportButtonLabel: '导出到剪贴板',
-        noDataAlert:
-            '未找到角色数据。请：\n1. 刷新游戏页面\n2. 等待页面完全加载\n3. 重试\n\n如果你正在查看其他玩家的档案，请确保已在游戏内打开过该档案。',
-        clipboardAccessDeniedAlert: '剪贴板访问被拒绝，请允许此网站使用剪贴板权限。',
-        exportFailedAlert: (p) => `导出失败：${p.error}`,
-    },
     taskTokenThreshold: {
         configureButtonTitle: '配置任务代币重掷阈值',
         popupTitle: '任务代币阈值',

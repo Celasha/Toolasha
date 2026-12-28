@@ -2,9 +2,7 @@
  * Score Enhancement Worker Manager (TLA-041C)
  *
  * Dedicated Blob-worker manager for the Profile Score's cost-only enhancement expectation kernel.
- * Deliberately separate from `src/utils/enhancement-worker-manager.js` (the older generic
- * enhancement-tooltip worker) - that worker's inline implementation has fixed matrix sizing and no
- * `startLevel` support, so it is not a safe drop-in for the Score's per-start-level statistics.
+ * Profile scores need a variable table size and probabilities for each starting level.
  *
  * Caching lives on the main-thread side (`expectationCache`), keyed by the table size and parameters that
  * affect Markov transition probabilities (`buildExpectationCacheKey`) - `speedBonus`, market
@@ -41,10 +39,7 @@ export function buildExpectationCacheKey({
 
 // Inline copy of `calculateScoreEnhancementExpectationTables` (+ its `solveTwoRightHandSides`
 // helper) from `enhancement-expectation-kernel.js`, since a Blob-URL worker can't import this
-// project's ES modules - the same duplication tradeoff `ev-worker-manager.js`/
-// `enhancement-worker-manager.js`/`risk-of-ruin-worker-manager.js` already accept. Keep this
-// manually in sync with the exported kernel; `enhancement-expectation-kernel.test.js` exercises the
-// exported version against canonical semantics and the worker test checks this string against it.
+// project's ES modules. The worker test checks the inline implementation against the kernel.
 const WORKER_SCRIPT = `
 const BASE_SUCCESS_RATES = [50,45,45,40,40,40,35,35,35,35,30,30,30,30,30,30,30,30,30,30];
 

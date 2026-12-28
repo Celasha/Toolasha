@@ -152,41 +152,6 @@ const ALLOWLIST = [
     },
     // --- verified safe (reason required) ---
     {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'stamina',
-        reason: 'safe: matches DOM of an external English-only site (Shykai calculator), not the game',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'intelligence',
-        reason: 'safe: external English-only site DOM',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'attack',
-        reason: 'safe: external English-only site DOM',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'melee',
-        reason: 'safe: external English-only site DOM',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'defense',
-        reason: 'safe: external English-only site DOM',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'ranged',
-        reason: 'safe: external English-only site DOM',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'magic',
-        reason: 'safe: external English-only site DOM',
-    },
-    {
         file: 'src/features/market/listing-price-display.js',
         literal: String.raw`/([0-9,.]+)\s*([KMB]?)\s*\/\s*([0-9,.]+)\s*([KMB]?)/i`,
         reason: 'safe: number/KMB quantity format is locale-independent',

@@ -11,10 +11,6 @@
  *   fixed number of actions.
  * - 'levelWalk' (enhancing): a per-level {prob, nextLevel, net} outcome list, walked until a
  *   target level is reached.
- * Each worker re-implements risk-of-ruin-engine.js's createSeededRng/drawFromDistribution/
- * simulateRuin core inline (the same duplication tradeoff ev-worker-manager.js and
- * enhancement-worker-manager.js already accept, since a Blob-URL worker can't import this
- * project's ES modules) — kept deliberately tiny and mirrored closely so the two stay in sync.
  */
 
 import WorkerPool from './worker-pool.js';
@@ -119,8 +115,7 @@ export function runBatch(model) {
 }
 
 // Inline copy of createSeededRng/drawFromDistribution/runFixedOutcomeTrials/runLevelWalkTrials/
-// runBatch above, since a Blob-URL worker can't import this project's ES modules — the same
-// duplication tradeoff ev-worker-manager.js and enhancement-worker-manager.js already accept.
+// runBatch above, since a Blob-URL worker can't import this project's ES modules.
 // Keep this manually in sync with the exported functions above; risk-of-ruin-worker-manager.test.js
 // exercises the real exported versions, not this string.
 const WORKER_SCRIPT = `
