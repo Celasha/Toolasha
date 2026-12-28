@@ -65,3 +65,13 @@ describe('market order totals - narrow header', () => {
         expect(el.style.whiteSpace).toBe('nowrap');
     });
 });
+
+describe('market order totals - header height', () => {
+    test('takes one row of height even when it wraps, so the header and the page below never move', () => {
+        const el = render();
+        expect(el.style.flexWrap).toBe('wrap');
+        expect(el.style.height).toBe('20px');
+        expect(el.style.overflow).toBe('visible');
+        expect(el.style.alignContent).toBe('flex-start');
+    });
+});
