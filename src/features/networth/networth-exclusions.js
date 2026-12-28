@@ -91,6 +91,7 @@ function commitExclusions(list) {
     // Persist in the background after updating the in-memory index.
     storage.setJSON(cacheKey, list, 'settings');
 }
+
 /**
  * Add an exclusion if it does not already exist. Persists to storage.
  * @param {string} type
@@ -128,5 +129,6 @@ export async function removeExclusion(type, value) {
  */
 export async function clearExclusions() {
     cacheKey = getStorageKey();
-    commitExclusions([]);
+    replaceCache([]);
+    storage.setJSON(cacheKey, [], 'settings');
 }
