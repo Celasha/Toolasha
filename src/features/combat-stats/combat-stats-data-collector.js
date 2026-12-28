@@ -10,6 +10,7 @@ import { calculateLevelGapDebuff, calculateCombatLevelFromLevelFields } from '..
 import dungeonTracker from '../combat/dungeon-tracker.js';
 import ExpectedLootTracker from './expected-loot-tracker.js';
 import consumableDebugRecorder from './combat-stats-consumable-debug.js';
+import { resolveDungeonLootSeconds } from './dungeon-loot-seconds.js';
 import {
     reconcileSnapshot,
     wavesElapsed,
@@ -1147,6 +1148,17 @@ class CombatStatsDataCollector {
                     };
                 }),
             };
+
+            // When the dungeon chests on record last grew, so their daily rates leave out the run in progress
+            Object.assign(
+                combatData,
+                resolveDungeonLootSeconds(
+                    this.latestCombatData,
+                    combatData.players,
+                    data.combatStartTime,
+                    durationSeconds
+                )
+            );
 
             // Store in memory
             this.latestCombatData = combatData;

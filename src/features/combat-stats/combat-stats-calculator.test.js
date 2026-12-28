@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('../../api/marketplace.js', () => ({
     default: {
@@ -609,6 +609,37 @@ describe('calculateKeyCosts - Constellation Temple', () => {
         const counts = Object.fromEntries(breakdown.map((row) => [row.itemHrid, row.count]));
         expect(counts).toEqual({ '/items/constellation_entry_key': 3, '/items/constellation_chest_key': 6 });
         expect(ask).toBe(900);
+    });
+});
+
+describe('calculatePlayerStats - dungeon run in progress', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        config.getSettingValue.mockReturnValue('ask');
+        dataManager.getItemDetails.mockReturnValue({ name: 'Chest', isOpenable: true });
+        expectedValueCalculator.getCachedValue.mockReturnValue(1000);
+    });
+
+    afterEach(() => {
+        expectedValueCalculator.getCachedValue.mockReturnValue(null);
+        dataManager.getItemDetails.mockReset();
+    });
+
+    test('rates chest income over the time the chests cover, not the unfinished run', () => {
+        const player = { name: 'A', loot: { a: { itemHrid: '/items/pirate_chest', count: 2 } }, consumables: [] };
+
+        const whole = calculatePlayerStats(player, 7200, null, 0);
+        const covered = calculatePlayerStats(player, 7200, null, 3600);
+
+        expect(whole.dailyIncome.ask).toBeCloseTo(2000 * 12);
+        expect(covered.dailyIncome.ask).toBeCloseTo(2000 * 24);
+    });
+
+    test('leaves a planet zone on all elapsed time', () => {
+        dataManager.getItemDetails.mockReturnValue({ name: 'Crate', isOpenable: true });
+        const player = { name: 'A', loot: { a: { itemHrid: '/items/small_crate', count: 2 } }, consumables: [] };
+
+        expect(calculatePlayerStats(player, 7200, null, 3600).dailyIncome.ask).toBeCloseTo(2000 * 12);
     });
 });
 
