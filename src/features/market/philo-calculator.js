@@ -30,6 +30,7 @@ const CATALYTIC_TEA_BUFF_TYPE = '/buff_types/alchemy_success';
 class PhiloCalculator {
     constructor() {
         this.isInitialized = false;
+        this.settingsHookRegistered = false;
         this.modal = null;
         this.sortColumn = 'cost';
         this.sortDirection = 'desc';
@@ -68,11 +69,12 @@ class PhiloCalculator {
      * Disable / cleanup the feature
      */
     disable() {
+        this.isInitialized = false;
+        document.querySelectorAll('.mwi-philo-calc-button').forEach((button) => button.remove());
         if (this.modal) {
             this.modal.remove();
             this.modal = null;
         }
-        this.isInitialized = false;
     }
 
     /**
@@ -80,6 +82,7 @@ class PhiloCalculator {
      */
     addSettingsButton() {
         const ensureButtonExists = () => {
+            if (!this.isInitialized) return;
             const settingsPanel = document.querySelector('[class*="SettingsPanel"]');
             if (!settingsPanel) return;
 
@@ -123,8 +126,10 @@ class PhiloCalculator {
         };
 
         const settingsUI = window.Toolasha?.UI?.settingsUI;
-        if (settingsUI && typeof settingsUI.onSettingsPanelAppear === 'function') {
+        // Settings keeps callbacks for its lifetime and may not return a disposer.
+        if (!this.settingsHookRegistered && typeof settingsUI?.onSettingsPanelAppear === 'function') {
             settingsUI.onSettingsPanelAppear(ensureButtonExists);
+            this.settingsHookRegistered = true;
         }
 
         ensureButtonExists();

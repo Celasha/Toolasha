@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -20,6 +22,7 @@ vi.mock('../../utils/market-data.js', () => ({
     getItemPriceOutlierInfo: mocks.getItemPriceOutlierInfo,
 }));
 
+import config from '../../core/config.js';
 import philoCalculator from './philo-calculator.js';
 
 const PHILO_HRID = '/items/philosophers_stone';
@@ -52,6 +55,49 @@ beforeEach(() => {
     philoCalculator.sortDirection = 'desc';
 });
 afterEach(() => vi.restoreAllMocks());
+
+describe('PhiloCalculator settings launcher', () => {
+    afterEach(() => {
+        philoCalculator.disable();
+        vi.unstubAllGlobals();
+        document.body.replaceChildren();
+    });
+
+    test('uses one settings hook across panel remounts and disable/re-enable', () => {
+        const onSettingsPanelAppear = vi.fn();
+        vi.stubGlobal('Toolasha', { UI: { settingsUI: { onSettingsPanelAppear } } });
+        const remount = () => {
+            document.body.innerHTML = '<div class="SettingsPanel_settingsPanel__test"></div>';
+        };
+        const buttons = () => document.querySelectorAll('.mwi-philo-calc-button');
+        const open = vi.spyOn(philoCalculator, 'openModal').mockResolvedValue();
+
+        remount();
+        config.getSetting.mockReturnValueOnce(false);
+        philoCalculator.initialize();
+        expect(buttons()).toHaveLength(0);
+        expect(onSettingsPanelAppear).not.toHaveBeenCalled();
+
+        philoCalculator.initialize();
+        expect(buttons()).toHaveLength(1);
+        const [onAppear] = onSettingsPanelAppear.mock.calls[0];
+        philoCalculator.disable();
+        expect(buttons()).toHaveLength(0);
+        remount();
+        onAppear();
+        expect(buttons()).toHaveLength(0);
+
+        philoCalculator.initialize();
+        expect(buttons()).toHaveLength(1);
+        remount();
+        onAppear();
+        onAppear();
+        expect(onSettingsPanelAppear).toHaveBeenCalledTimes(1);
+        expect(buttons()).toHaveLength(1);
+        buttons()[0].click();
+        expect(open).toHaveBeenCalledTimes(1);
+    });
+});
 
 describe('PhiloCalculator - outlier guard propagation', () => {
     test('loadDefaultPrices stores isOutlier flags for philo and catalyst prices', () => {
