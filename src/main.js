@@ -70,9 +70,6 @@ if (combatSimSite === 'metz') {
     });
     marketValuesAPI.startAutoRefresh();
 
-    // Start capturing client data from localStorage (for Combat Sim export)
-    webSocketHook.captureClientDataFromLocalStorage();
-
     // Initialize storage and config THIRD (async)
     (async () => {
         try {

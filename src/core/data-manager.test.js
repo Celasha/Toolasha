@@ -2169,6 +2169,28 @@ describe('DataManager client data for the combat sim exports', () => {
         expect(store.toolasha_init_client_data_version).toBe('2026-11-01T00:00:00Z');
     });
 
+    test('initialization exports delayed game data and stops polling once loaded', async () => {
+        vi.useFakeTimers();
+        const { default: dataManager } = await import('./data-manager.js');
+        try {
+            globalThis.GM_getValue = vi.fn();
+            globalThis.GM_setValue = vi.fn();
+            dataManager.initialize();
+            const data = { versionTimestamp: 'v3', guildBuffDetailMap: { a: 1 } };
+            const getInitClientData = vi.fn(() => data);
+            globalThis.localStorageUtil = { getInitClientData };
+
+            vi.advanceTimersByTime(1500);
+
+            expect(dataManager.getInitClientData()).toEqual(data);
+            expect(globalThis.GM_setValue).toHaveBeenCalledWith('toolasha_init_client_data', JSON.stringify(data));
+            expect(getInitClientData).toHaveBeenCalledTimes(1);
+        } finally {
+            dataManager.cleanupIntervals();
+            vi.useRealTimers();
+        }
+    });
+
     test('does not rewrite the large copy while its version is unchanged', async () => {
         await loadWith({ versionTimestamp: 'v1' }, 'v1');
 
