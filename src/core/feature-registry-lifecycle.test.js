@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createDeferred } from '../test-support/deferred.js';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 
@@ -42,16 +43,6 @@ vi.mock('./marketplace-session.js', () => ({
 
 function registerFeature(registry, featureModule, key, name, healthCheck) {
     registry.replaceFeatures([{ key, name, module: featureModule, initialize: featureModule.initialize, healthCheck }]);
-}
-
-function createDeferred() {
-    let resolve;
-    let reject;
-    const promise = new Promise((onResolve, onReject) => {
-        resolve = onResolve;
-        reject = onReject;
-    });
-    return { promise, resolve, reject };
 }
 
 beforeEach(() => {

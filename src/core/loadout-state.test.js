@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { createDeferred } from '../test-support/deferred.js';
 
 const mocks = vi.hoisted(() => ({
     wsHandlers: new Map(),
@@ -98,14 +99,6 @@ function setActiveCharacter(characterId, characterData = null) {
     mocks.characterData = characterData;
 }
 
-function deferred() {
-    let resolve;
-    const promise = new Promise((res) => {
-        resolve = res;
-    });
-    return { promise, resolve };
-}
-
 beforeEach(() => {
     mocks.wsHandlers.clear();
     mocks.dataHandlers.clear();
@@ -164,7 +157,7 @@ describe('Core LoadoutState ownership and lifecycle', () => {
     });
 
     test('server state wins even when an older cache read is already in flight', async () => {
-        const read = deferred();
+        const read = createDeferred();
         mocks.storageGet.mockReturnValueOnce(read.promise);
 
         const state = new LoadoutState();
@@ -381,7 +374,7 @@ describe('Core LoadoutState ownership and lifecycle', () => {
     });
 
     test('late cache hydration for character A cannot overwrite character B', async () => {
-        const read = deferred();
+        const read = createDeferred();
         mocks.storageGet.mockReturnValueOnce(read.promise);
 
         const state = new LoadoutState();
