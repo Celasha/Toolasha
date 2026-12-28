@@ -62,7 +62,6 @@ describe('RiskOfRuinUI feature toggle', () => {
         // the handler must already be registered - proving the toggle is wired up live, not
         // just read once at startup (which previously required a page refresh to take effect).
         expect(config.onSettingChange).toHaveBeenCalledWith('riskOfRuin', expect.any(Function));
-        expect(mocks.settingChangeHandlers.riskOfRuin).toBeTypeOf('function');
     });
 
     test('initialize() is a no-op when the riskOfRuin setting is disabled', () => {
@@ -113,25 +112,36 @@ describe('RiskOfRuinUI feature toggle', () => {
         }
     });
 
-    test('toggling the riskOfRuin setting off removes the panel and launcher with no refresh', () => {
+    test('disabling during a drag releases both document listeners', () => {
+        riskOfRuinUI.initialize();
+        const header = riskOfRuinUI.panel.querySelector('#mwi-ror-close').parentElement;
+        const listen = vi.spyOn(document, 'addEventListener');
+        const unlisten = vi.spyOn(document, 'removeEventListener');
+        try {
+            header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 10, clientY: 10 }));
+            document.dispatchEvent(new MouseEvent('mousemove', { clientX: 35, clientY: 40 }));
+            expect(riskOfRuinUI.panel.style.left).toBe('25px');
+            riskOfRuinUI.disable();
+            for (const event of ['mousemove', 'mouseup']) {
+                const handler = listen.mock.calls.find(([name]) => name === event)[1];
+                expect(unlisten).toHaveBeenCalledWith(event, handler);
+            }
+        } finally {
+            listen.mockRestore();
+            unlisten.mockRestore();
+        }
+    });
+
+    test('turning the setting off and on removes and rebuilds both controls', () => {
         riskOfRuinUI.initialize();
         expect(document.getElementById(PANEL_ID)).not.toBeNull();
         expect(document.getElementById(LAUNCHER_ID)).not.toBeNull();
 
-        // Simulate the settings panel checkbox being unchecked.
+        mocks.riskOfRuinEnabled = false;
         mocks.settingChangeHandlers.riskOfRuin(false);
 
         expect(document.getElementById(PANEL_ID)).toBeNull();
         expect(document.getElementById(LAUNCHER_ID)).toBeNull();
-    });
-
-    test('toggling the riskOfRuin setting back on rebuilds the panel and launcher', () => {
-        riskOfRuinUI.initialize();
-        mocks.settingChangeHandlers.riskOfRuin(false);
-        expect(document.getElementById(LAUNCHER_ID)).toBeNull();
-
-        // Simulate the checkbox being re-checked - this is the live listener's other branch,
-        // not feature-registry's own startup pass, which never re-runs mid-session.
         mocks.riskOfRuinEnabled = true;
         mocks.settingChangeHandlers.riskOfRuin(true);
 
@@ -147,11 +157,11 @@ describe('_chestDepthCapItems (EV-share cost attribution)', () => {
             { itemHrid: '/items/b', dropRate: 0.5, avgCount: 4, hasPriceData: true, expectedValue: 300 },
         ];
 
-        const items = riskOfRuinUI._chestDepthCapItems(dropBreakdown, 500);
+        const items = riskOfRuinUI._chestDepthCapItems(dropBreakdown, 1000);
 
         expect(items).toEqual([
-            { itemHrid: '/items/a', quantityPerAction: 2, costShare: 200 },
-            { itemHrid: '/items/b', quantityPerAction: 2, costShare: 300 },
+            { itemHrid: '/items/a', quantityPerAction: 2, costShare: 400 },
+            { itemHrid: '/items/b', quantityPerAction: 2, costShare: 600 },
         ]);
     });
 
@@ -201,18 +211,18 @@ describe('_alchemyDepthCapItems (EV-share cost attribution)', () => {
     test('attributes costPerAction across main branches and bonus drops by their share of expected value', () => {
         const data = breakdown({
             successRate: 0.5,
-            mainBranches: [{ itemHrid: '/items/a', dropRate: 1, count: 2, payout: 400, isSelfReturn: false }],
+            mainBranches: [{ itemHrid: '/items/a', dropRate: 0.25, count: 2, payout: 1600, isSelfReturn: false }],
             bonusDrops: [{ itemHrid: '/items/b', dropRate: 0.5, count: 1, payout: 600 }],
         });
-        // a: expectedValue = payout * successRate * dropRate = 400 * 0.5 * 1 = 200
+        // Main EV is 1600 x 0.5 x 0.25 = 200.
         // b: expectedValue = payout * dropRate = 600 * 0.5 = 300
         // totalEV = 500
 
-        const items = riskOfRuinUI._alchemyDepthCapItems(data, 500);
+        const items = riskOfRuinUI._alchemyDepthCapItems(data, 1000);
 
         expect(items).toEqual([
-            { itemHrid: '/items/a', quantityPerAction: 1, costShare: 200 },
-            { itemHrid: '/items/b', quantityPerAction: 0.5, costShare: 300 },
+            { itemHrid: '/items/a', quantityPerAction: 0.25, costShare: 400 },
+            { itemHrid: '/items/b', quantityPerAction: 0.5, costShare: 600 },
         ]);
     });
 
@@ -264,44 +274,58 @@ describe('_protectionSubstituteCellHTML', () => {
             isOutlier: false,
             viaItemHrid: '/items/mirror_of_protection',
         });
-
+        dataManager.getItemDetails.mockReturnValueOnce({ name: 'Protective Mirror' });
         const html = riskOfRuinUI._protectionSubstituteCellHTML({ itemHrid: '/items/chimerical_quiver' });
 
-        expect(html).toContain('192,000');
-        expect(html).toContain('mwi-ror-apply-substitute-price');
-        expect(html).toContain('data-item-hrid="/items/chimerical_quiver"');
-        expect(html).toContain('data-suggested-price="192000"');
+        const host = document.createElement('div');
+        host.innerHTML = html;
+        expect(host.textContent).toContain('192,000');
+        expect(host.textContent).toContain('Protective Mirror');
+        const apply = host.querySelector('button.mwi-ror-apply-substitute-price');
+        expect(apply.dataset.itemHrid).toBe('/items/chimerical_quiver');
+        expect(apply.dataset.suggestedPrice).toBe('192000');
     });
 });
 
 describe('_handleApplySubstitutePriceClick', () => {
+    beforeEach(() => {
+        mocks.riskOfRuinEnabled = true;
+        riskOfRuinUI.initialize();
+    });
     afterEach(() => {
+        riskOfRuinUI.disable();
+        vi.restoreAllMocks();
         vi.clearAllMocks();
     });
 
     test('saves the suggested price via setCustomPriceOverride and reruns the calculation', async () => {
         const runSpy = vi.spyOn(riskOfRuinUI, '_run').mockImplementation(() => {});
-        document.body.innerHTML = `<button class="mwi-ror-apply-substitute-price" data-item-hrid="/items/chimerical_quiver" data-suggested-price="192000"></button>`;
-        const button = document.querySelector('.mwi-ror-apply-substitute-price');
-
-        await riskOfRuinUI._handleApplySubstitutePriceClick({ target: button });
-
-        expect(setCustomPriceOverride).toHaveBeenCalledWith('/items/chimerical_quiver', 0, null, 192000);
-        expect(runSpy).toHaveBeenCalled();
-        runSpy.mockRestore();
-        document.body.innerHTML = '';
+        suggestProtectionSubstituteProxyPrice.mockReturnValue({
+            price: 192000,
+            isOutlier: false,
+            viaItemHrid: '/items/mirror_of_protection',
+        });
+        const results = riskOfRuinUI.panel.querySelector('#mwi-ror-results');
+        results.innerHTML = riskOfRuinUI._protectionSubstituteCellHTML({ itemHrid: '/items/chimerical_quiver' });
+        let finishSaving;
+        const saving = new Promise((resolve) => {
+            finishSaving = resolve;
+        });
+        setCustomPriceOverride.mockReturnValueOnce(saving);
+        results.querySelector('button').click();
+        expect(setCustomPriceOverride).toHaveBeenCalledExactlyOnceWith('/items/chimerical_quiver', 0, null, 192000);
+        expect(runSpy).not.toHaveBeenCalled();
+        finishSaving();
+        await saving;
+        expect(runSpy).toHaveBeenCalledOnce();
     });
 
     test('does nothing when the click target is not the Apply button', async () => {
         const runSpy = vi.spyOn(riskOfRuinUI, '_run').mockImplementation(() => {});
-        document.body.innerHTML = `<div id="unrelated"></div>`;
-        const target = document.querySelector('#unrelated');
-
-        await riskOfRuinUI._handleApplySubstitutePriceClick({ target });
+        riskOfRuinUI.panel.querySelector('#mwi-ror-results').click();
+        await Promise.resolve();
 
         expect(setCustomPriceOverride).not.toHaveBeenCalled();
         expect(runSpy).not.toHaveBeenCalled();
-        runSpy.mockRestore();
-        document.body.innerHTML = '';
     });
 });

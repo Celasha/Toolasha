@@ -14,7 +14,6 @@ import {
     addCoinCost,
     addProtectionCost,
     finalizeSession,
-    sessionMatches,
     canExtendSession,
     extendSession,
     validateSession,
@@ -102,7 +101,7 @@ export class EnhancementTracker {
 
     /**
      * Capture the active character lifecycle and session collection for an async write.
-     * @returns {{characterId: string, generation: number, sessions: Object}|null} Persistence context
+     * @returns {{characterId:string,sessions:Object}|null} Persistence context
      * @private
      */
     _captureContext() {
@@ -112,11 +111,15 @@ export class EnhancementTracker {
 
         return {
             characterId: this.characterId,
-            generation: this.lifecycleGeneration,
             sessions: this.sessions,
         };
     }
 
+    _captureCurrentSession() {
+        const context = this._captureContext();
+        const session = context?.sessions[this.currentSessionId];
+        return session ? { ...context, session } : null;
+    }
     /**
      * Start a new enhancement session
      * @param {string} itemHrid - Item HRID being enhanced
@@ -162,48 +165,6 @@ export class EnhancementTracker {
         ]);
 
         return session.id;
-    }
-
-    /**
-     * Find a matching previous session that can be resumed
-     * @param {string} itemHrid - Item HRID
-     * @param {number} currentLevel - Current enhancement level
-     * @param {number} targetLevel - Target level
-     * @param {number} protectFrom - Protection level
-     * @returns {string|null} Session ID if found, null otherwise
-     */
-    findMatchingSession(itemHrid, currentLevel, targetLevel, protectFrom = 0) {
-        for (const [sessionId, session] of Object.entries(this.sessions)) {
-            if (sessionMatches(session, itemHrid, currentLevel, targetLevel, protectFrom)) {
-                return sessionId;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Resume an existing session
-     * @param {string} sessionId - Session ID to resume
-     * @returns {Promise<boolean>} True if resumed successfully
-     */
-    async resumeSession(sessionId) {
-        const context = this._captureContext();
-        if (!context || !context.sessions[sessionId]) {
-            return false;
-        }
-
-        const session = context.sessions[sessionId];
-
-        // Can only resume tracking sessions
-        if (session.state !== SessionState.TRACKING) {
-            return false;
-        }
-
-        this.currentSessionId = sessionId;
-        await saveCurrentSessionId(sessionId, context.characterId);
-
-        return true;
     }
 
     /**
@@ -277,15 +238,9 @@ export class EnhancementTracker {
      * @returns {Promise<void>}
      */
     async finalizeCurrentSession() {
-        const context = this._captureContext();
-        if (!context) {
-            return;
-        }
-
-        const session = context.sessions[this.currentSessionId];
-        if (!session) {
-            return;
-        }
+        const context = this._captureCurrentSession();
+        if (!context) return;
+        const { session } = context;
 
         finalizeSession(session);
         this.currentSessionId = null;
@@ -305,24 +260,15 @@ export class EnhancementTracker {
      * @returns {Promise<void>}
      */
     async recordSuccess(previousLevel, newLevel, wasBlessed = false, expectedChance = null) {
-        const context = this._captureContext();
-        if (!context) {
-            return;
-        }
-
-        const session = context.sessions[this.currentSessionId];
-        if (!session) {
-            return;
-        }
+        const context = this._captureCurrentSession();
+        if (!context) return;
+        const { session } = context;
 
         recordSuccess(session, previousLevel, newLevel, wasBlessed, expectedChance);
 
         // Check if target reached
         if (session.state === SessionState.COMPLETED) {
             this.currentSessionId = null;
-        }
-
-        if (session.state === SessionState.COMPLETED) {
             await Promise.all([
                 saveSessions(context.sessions, context.characterId),
                 saveCurrentSessionId(null, context.characterId),
@@ -341,15 +287,9 @@ export class EnhancementTracker {
      * @returns {Promise<void>}
      */
     async recordFailure(previousLevel, newLevel, expectedChance = null) {
-        const context = this._captureContext();
-        if (!context) {
-            return;
-        }
-
-        const session = context.sessions[this.currentSessionId];
-        if (!session) {
-            return;
-        }
+        const context = this._captureCurrentSession();
+        if (!context) return;
+        const { session } = context;
 
         recordFailure(session, previousLevel, newLevel, expectedChance);
         await saveSessions(context.sessions, context.characterId);
@@ -362,11 +302,9 @@ export class EnhancementTracker {
      * @returns {Promise<void>}
      */
     async trackMaterialCost(itemHrid, count) {
-        const context = this._captureContext();
+        const context = this._captureCurrentSession();
         if (!context) return;
-
-        const session = context.sessions[this.currentSessionId];
-        if (!session) return;
+        const { session } = context;
 
         // Get market price, outlier-guard aware - ask first, falling back to bid if ask is unset
         let priceInfo = getItemPriceOutlierInfo(itemHrid, { mode: 'ask' });
@@ -386,11 +324,9 @@ export class EnhancementTracker {
      * @returns {Promise<void>}
      */
     async trackCoinCost(amount) {
-        const context = this._captureContext();
+        const context = this._captureCurrentSession();
         if (!context) return;
-
-        const session = context.sessions[this.currentSessionId];
-        if (!session) return;
+        const { session } = context;
 
         addCoinCost(session, amount);
         await saveSessions(context.sessions, context.characterId);
@@ -404,11 +340,9 @@ export class EnhancementTracker {
      * @returns {Promise<void>}
      */
     async trackProtectionCost(protectionItemHrid, cost, isOutlier = false) {
-        const context = this._captureContext();
+        const context = this._captureCurrentSession();
         if (!context) return;
-
-        const session = context.sessions[this.currentSessionId];
-        if (!session) return;
+        const { session } = context;
 
         addProtectionCost(session, protectionItemHrid, cost, isOutlier);
         await saveSessions(context.sessions, context.characterId);
@@ -420,26 +354,6 @@ export class EnhancementTracker {
      */
     getAllSessions() {
         return this.sessions;
-    }
-
-    /**
-     * Get session by ID
-     * @param {string} sessionId - Session ID
-     * @returns {Object|null} Session or null
-     */
-    getSession(sessionId) {
-        return this.sessions[sessionId] || null;
-    }
-
-    /**
-     * Save sessions to storage (can be called directly)
-     * @returns {Promise<void>}
-     */
-    async saveSessions() {
-        const context = this._captureContext();
-        if (!context) return;
-
-        await saveSessions(context.sessions, context.characterId);
     }
 
     /**

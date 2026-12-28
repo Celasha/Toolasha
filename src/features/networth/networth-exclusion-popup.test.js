@@ -43,7 +43,8 @@ describe('NetworthExclusionPopup.refresh', () => {
         networthExclusionPopup.container = null;
         const buildList = vi
             .spyOn(networthExclusionPopup, '_buildSearchList')
-            .mockReturnValue([{ name: 'Updated entry' }]);
+            .mockReturnValueOnce([{ name: 'Initial entry' }])
+            .mockReturnValueOnce([{ name: 'Updated entry' }]);
         const build = vi.spyOn(networthExclusionPopup, '_build').mockImplementation(() => {});
         const render = vi.spyOn(networthExclusionPopup, '_refreshContent').mockImplementation(() => {});
         try {
@@ -56,6 +57,7 @@ describe('NetworthExclusionPopup.refresh', () => {
             networthExclusionPopup.open(closedData, vi.fn());
             expect(buildList).toHaveBeenCalledExactlyOnceWith(closedData);
             expect(build).toHaveBeenCalledOnce();
+            expect(networthExclusionPopup.searchList).toEqual([{ name: 'Initial entry' }]);
 
             networthExclusionPopup.container = {};
             const openData = { totalNetworth: 200 };
@@ -79,19 +81,21 @@ describe('NetworthExclusionPopup - outlier guard propagation', () => {
             {
                 name: 'Combat',
                 equipment: [{ itemHrid: '/items/sword' }],
-                unavailableEquipment: [],
+                unavailableEquipment: [{ itemHrid: '/items/hat' }],
             },
         ];
     });
 
     test('_buildSearchList flags a loadout entry as outlier when any of its items were substituted', () => {
-        mocks.getItemPriceOutlierInfo.mockReturnValue({ value: 1000, isOutlier: true });
+        mocks.getItemPriceOutlierInfo.mockImplementation((hrid) =>
+            hrid === '/items/hat' ? { value: 250, isOutlier: true } : { value: 1000, isOutlier: false }
+        );
 
         const entries = networthExclusionPopup._buildSearchList({});
         const loadoutEntry = entries.find((e) => e.type === 'loadout');
 
         expect(loadoutEntry.isOutlier).toBe(true);
-        expect(loadoutEntry.amount).toBe(1000);
+        expect(loadoutEntry.amount).toBe(1250);
     });
 
     test('_buildSearchList does not flag a loadout entry when no item was substituted', () => {
@@ -104,12 +108,17 @@ describe('NetworthExclusionPopup - outlier guard propagation', () => {
     });
 
     test('_getBreakdownItems flags each loadout item individually', () => {
-        mocks.getItemPriceOutlierInfo.mockReturnValue({ value: 500, isOutlier: true });
+        mocks.getItemPriceOutlierInfo.mockImplementation((hrid) =>
+            hrid === '/items/hat' ? { value: 250, isOutlier: true } : { value: 500, isOutlier: false }
+        );
         networthExclusionPopup.networthData = {};
 
         const items = networthExclusionPopup._getBreakdownItems({ type: 'loadout', value: 'Combat' });
 
-        expect(items).toEqual([{ name: 'sword', value: 500, isOutlier: true }]);
+        expect(items).toEqual([
+            { name: 'sword', value: 500, isOutlier: false },
+            { name: 'hat', value: 250, isOutlier: true },
+        ]);
     });
 });
 
@@ -120,7 +129,11 @@ test('a results render resolves loadouts once, limits matches to 40 and releases
             name: 'Test ' + i,
             equipment: [{ itemHrid: '/items/hat' }],
         }));
+        mocks.snapshots.unshift({ name: 'Unrelated', equipment: [{ itemHrid: '/items/hat' }] });
         mocks.getItemPriceOutlierInfo.mockReturnValue({ value: 10, isOutlier: false });
+        networthExclusionPopup.open({}, vi.fn());
+        networthExclusionPopup.close();
+        expect(vi.getTimerCount()).toBe(0);
         networthExclusionPopup.open({}, vi.fn());
         const input = networthExclusionPopup.container.querySelector('input[type="search"]');
         mocks.readSnapshots.mockClear();
@@ -129,8 +142,12 @@ test('a results render resolves loadouts once, limits matches to 40 and releases
         vi.advanceTimersByTime(150);
         expect(mocks.readSnapshots).toHaveBeenCalledOnce();
         expect(networthExclusionPopup.container.querySelector('#mwi-nex-results').children).toHaveLength(40);
+        expect(networthExclusionPopup.container.querySelector('#mwi-nex-results').textContent).not.toContain(
+            'Unrelated'
+        );
         input.dispatchEvent(new Event('input'));
         networthExclusionPopup.close();
+        expect(vi.getTimerCount()).toBe(0);
         vi.advanceTimersByTime(150);
         expect(mocks.readSnapshots).toHaveBeenCalledOnce();
         expect(networthExclusionPopup.networthData).toBeNull();

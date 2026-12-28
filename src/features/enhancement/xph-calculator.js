@@ -8,7 +8,7 @@ import domObserver from '../../core/dom-observer.js';
 import dataManager from '../../core/data-manager.js';
 import { t } from '../../core/i18n.js';
 import { calculateEnhancement } from '../../utils/enhancement-calculator.js';
-import { calculateSuccessXP, calculateFailureXP } from './enhancement-xp.js';
+import { calculateSuccessXP } from './enhancement-xp.js';
 import { getEnhancingParams } from '../../utils/enhancement-config.js';
 import { formatKMB, formatWithSeparator, formatFixed } from '../../utils/formatters.js';
 import { getItemName } from '../../utils/game-i18n.js';
@@ -21,6 +21,7 @@ import { trackPanelDrag } from '../../utils/panel-drag.js';
 const PANEL_ID = 'mwi-xph-calc-panel';
 const BTN_CLASS = 'mwi-xph-calc-btn';
 
+const SORT_COLUMNS = { name: 'name', xph: 'xph', gpx: 'goldPerXP', cphr: 'costPerHour' };
 /**
  * Calculate XPH and cost metrics for a single item.
  * @param {string} itemHrid
@@ -59,7 +60,7 @@ function calculateItemXPH(itemHrid, itemDetails, maxLevel, protectFrom, params) 
         if (!visits) continue;
         const successRate = (calc.successRates[i]?.actualRate ?? 0) / 100;
         const successXP = calculateSuccessXP(i, itemHrid);
-        const failXP = calculateFailureXP(i, itemHrid);
+        const failXP = Math.floor(successXP * 0.1);
         totalXP += visits * (successRate * successXP + (1 - successRate) * failXP);
     }
 
@@ -67,15 +68,13 @@ function calculateItemXPH(itemHrid, itemDetails, maxLevel, protectFrom, params) 
 
     const xph = Math.round((totalXP / calc.totalTime) * 3600);
 
-    // Material cost calculation
     const perAttempt = calculatePerAttemptMaterialCost(itemDetails);
     const materialCost = perAttempt.cost * calc.attempts;
     let costPartial = perAttempt.costPartial;
     const hasCost = perAttempt.hasCost;
     const isOutlier = perAttempt.isOutlier;
 
-    let goldPerXP = hasCost ? materialCost / totalXP : null;
-    let costPerHour = hasCost ? goldPerXP * xph : null;
+    let totalCost = hasCost ? materialCost : null;
 
     // Protection cost — find cheapest option for this item
     let protectionItemName = null;
@@ -83,9 +82,7 @@ function calculateItemXPH(itemHrid, itemDetails, maxLevel, protectFrom, params) 
         const protectionInfo = getCheapestProtectionPrice(itemHrid);
         if (protectionInfo.price > 0) {
             const protCost = protectionInfo.price * calc.protectionCount;
-            const totalCost = (materialCost || 0) + protCost;
-            goldPerXP = totalCost / totalXP;
-            costPerHour = goldPerXP * xph;
+            totalCost = (materialCost || 0) + protCost;
             protectionItemName = getItemName(
                 protectionInfo.itemHrid,
                 dataManager.getInitClientData()?.itemDetailMap[protectionInfo.itemHrid]?.name || null
@@ -95,6 +92,8 @@ function calculateItemXPH(itemHrid, itemDetails, maxLevel, protectFrom, params) 
         }
     }
 
+    const goldPerXP = totalCost === null ? null : totalCost / totalXP;
+    const costPerHour = goldPerXP === null ? null : goldPerXP * xph;
     return {
         itemHrid,
         name: getItemName(itemHrid, itemDetails.name),
@@ -118,6 +117,7 @@ class XPHCalculator {
         this.sortAsc = false;
         this.lastResults = [];
         this.isDragging = false;
+        this.stopDrag = null;
         this.dragOffset = { x: 0, y: 0 };
     }
 
@@ -188,7 +188,6 @@ class XPHCalculator {
             box-shadow: 0 8px 24px rgba(0,0,0,0.6);
         `;
 
-        // Header
         const header = document.createElement('div');
         header.style.cssText = `
             display: flex;
@@ -209,7 +208,6 @@ class XPHCalculator {
         `;
         this._setupDrag(header);
 
-        // Controls row
         const controls = document.createElement('div');
         controls.style.cssText = `
             display: flex;
@@ -243,7 +241,6 @@ class XPHCalculator {
                 cursor: pointer;">${t('riskOfRuinUi.calculateButton')}</button>
         `;
 
-        // Table container
         const tableContainer = document.createElement('div');
         tableContainer.style.cssText = 'overflow-y: auto; flex: 1;';
 
@@ -263,7 +260,6 @@ class XPHCalculator {
             </table>
         `;
 
-        // Status bar
         const status = document.createElement('div');
         status.id = 'mwi-xph-status';
         status.style.cssText =
@@ -285,7 +281,7 @@ class XPHCalculator {
         this.panel.querySelector('#mwi-xph-run').addEventListener('click', () => this._run());
         this.panel.addEventListener('mousedown', () => bringPanelToFront(this.panel));
 
-        ['name', 'xph', 'gpx', 'cphr'].forEach((col) => {
+        Object.keys(SORT_COLUMNS).forEach((col) => {
             this.panel.querySelector(`#mwi-xph-th-${col}`)?.addEventListener('click', () => this._sort(col));
         });
     }
@@ -293,13 +289,13 @@ class XPHCalculator {
     _setupDrag(header) {
         header.addEventListener('mousedown', (e) => {
             if (e.target.id === 'mwi-xph-close') return;
+            this.stopDrag?.();
             this.isDragging = true;
             header.style.cursor = 'grabbing';
             const rect = this.panel.getBoundingClientRect();
             this.dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-            bringPanelToFront(this.panel);
 
-            trackPanelDrag(this, header);
+            this.stopDrag = trackPanelDrag(this, header);
         });
     }
 
@@ -354,8 +350,7 @@ class XPHCalculator {
     }
 
     _sort(col) {
-        const colMap = { name: 'name', xph: 'xph', gpx: 'goldPerXP', cphr: 'costPerHour' };
-        const key = colMap[col];
+        const key = SORT_COLUMNS[col];
         if (this.sortColumn === key) {
             this.sortAsc = !this.sortAsc;
         } else {
@@ -367,13 +362,11 @@ class XPHCalculator {
     }
 
     _updateSortIndicators() {
-        const colMap = { name: 'name', xph: 'xph', goldPerXP: 'gpx', costPerHour: 'cphr' };
-        const activeId = colMap[this.sortColumn];
-        ['name', 'xph', 'gpx', 'cphr'].forEach((col) => {
+        Object.keys(SORT_COLUMNS).forEach((col) => {
             const th = this.panel.querySelector(`#mwi-xph-th-${col}`);
             if (!th) return;
             const base = th.textContent.replace(/\s*[▲▼]$/, '').trimEnd();
-            th.textContent = col === activeId ? `${base} ${this.sortAsc ? '▲' : '▼'}` : base;
+            th.textContent = SORT_COLUMNS[col] === this.sortColumn ? `${base} ${this.sortAsc ? '▲' : '▼'}` : base;
         });
     }
 
@@ -411,6 +404,8 @@ class XPHCalculator {
     }
 
     disable() {
+        this.stopDrag?.();
+        this.stopDrag = null;
         this.unregisterHandlers.forEach((fn) => fn());
         this.unregisterHandlers = [];
         this.timerRegistry.clearAll();

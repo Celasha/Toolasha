@@ -19,6 +19,8 @@ import {
 
 test('indexes ordered exclusions by type and updates the index on edits', async () => {
     character.mockReturnValue('a');
+    const writes = [];
+    setJSON.mockImplementation((key, list, store) => writes.push([key, structuredClone(list), store]));
     getJSON.mockResolvedValueOnce([{ type: 'item', value: 'test' }]);
     await initExclusions();
     expect(isExcluded('item', 'test')).toBe(true);
@@ -35,7 +37,14 @@ test('indexes ordered exclusions by type and updates the index on edits', async 
     await clearExclusions();
     expect(getExclusions()).toEqual([]);
     expect(isExcluded('loadout', 'test')).toBe(false);
-    expect(setJSON).toHaveBeenCalledTimes(3);
+    const key = 'networth_exclusions_a';
+    const item = { type: 'item', value: 'test' };
+    const loadout = { type: 'loadout', value: 'test' };
+    expect(writes).toEqual([
+        [key, [item, loadout], 'settings'],
+        [key, [loadout], 'settings'],
+        [key, [], 'settings'],
+    ]);
 });
 
 test('late exclusions cannot replace a new character’s index', async () => {

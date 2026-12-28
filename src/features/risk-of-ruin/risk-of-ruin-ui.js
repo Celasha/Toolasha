@@ -40,6 +40,9 @@ const MAX_STEPS = 20000;
 const TRANSMUTE_LIST = 'mwi-ror-transmute-items';
 const ENHANCE_LIST = 'mwi-ror-enhance-items';
 
+const labelStyle = 'color:#888; font-size:12px; display:block; margin-bottom:2px;';
+const inputStyle =
+    'width:100%; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:5px 8px; font-size:12px; box-sizing:border-box; margin-bottom:10px;';
 const CHEST_HRIDS = [
     '/items/chimerical_chest',
     '/items/chimerical_refinement_chest',
@@ -78,10 +81,9 @@ class RiskOfRuinUI {
         this.panel = null;
         this.itemHridsByList = new Map();
         this.isDragging = false;
+        this.stopDrag = null;
         this.dragOffset = { x: 0, y: 0 };
-        // Last computed cost-per-action + per-item output quantities, for market-depth-cap.js's
-        // live order-book widget to read — null whenever the last run had no revenue distribution
-        // to key off (enhancement mode, or no successful run yet).
+        // Market depth is available for priced outputs, including tradeable enhancements.
         this.lastDepthCapContext = null;
     }
 
@@ -205,7 +207,13 @@ class RiskOfRuinUI {
         this.panel.querySelector('#mwi-ror-mode').addEventListener('change', () => this._renderModeInputs());
         this.panel.querySelector('#mwi-ror-run').addEventListener('click', () => this._run());
         this.panel.addEventListener('click', (e) => this._handleApplySubstitutePriceClick(e));
-
+        const bankrollInput = this.panel.querySelector('#mwi-ror-bankroll');
+        bankrollInput.addEventListener('input', () => {
+            bankrollInput.dataset.userEdited = 'true';
+        });
+        bankrollInput.addEventListener('blur', () => {
+            bankrollInput.value = fmtGold(parseItemCount(bankrollInput.value, 0));
+        });
         this._renderModeInputs();
     }
 
@@ -227,13 +235,9 @@ class RiskOfRuinUI {
     }
 
     _bodyHTML() {
-        const labelStyle = 'color:#888; font-size:12px; display:block; margin-bottom:2px;';
-        const inputStyle =
-            'width:100%; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:5px 8px; font-size:12px; box-sizing:border-box;';
-
         return `
             <label style="${labelStyle}">${t('riskOfRuinUi.modeLabel')}</label>
-            <select id="mwi-ror-mode" style="${inputStyle} margin-bottom:10px;">
+            <select id="mwi-ror-mode" style="${inputStyle}">
                 <option value="chest">${t('riskOfRuinUi.modeChestOption')}</option>
                 <option value="alchemy">${t('riskOfRuinUi.modeAlchemyOption')}</option>
                 <option value="enhancement">${t('riskOfRuinUi.modeEnhancingOption')}</option>
@@ -242,7 +246,7 @@ class RiskOfRuinUI {
             <div id="mwi-ror-mode-inputs"></div>
 
             <label style="${labelStyle} margin-top:10px;">${t('riskOfRuinUi.startingGoldLabel')}</label>
-            <input id="mwi-ror-bankroll" type="text" inputmode="decimal" placeholder="${t('riskOfRuinUi.startingGoldPlaceholder')}" style="${inputStyle} margin-bottom:10px;">
+            <input id="mwi-ror-bankroll" type="text" inputmode="decimal" placeholder="${t('riskOfRuinUi.startingGoldPlaceholder')}" style="${inputStyle}">
 
             <button id="mwi-ror-run" style="
                 width: 100%;
@@ -263,10 +267,6 @@ class RiskOfRuinUI {
     _renderModeInputs() {
         const mode = this.panel.querySelector('#mwi-ror-mode').value;
         const container = this.panel.querySelector('#mwi-ror-mode-inputs');
-        const labelStyle = 'color:#888; font-size:12px; display:block; margin-bottom:2px;';
-        const inputStyle =
-            'width:100%; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:5px 8px; font-size:12px; box-sizing:border-box; margin-bottom:10px;';
-
         if (mode === 'chest') {
             const options = CHEST_HRIDS.map((hrid) => {
                 const name = getItemName(hrid, dataManager.getItemDetails(hrid)?.name || hrid);
@@ -350,27 +350,18 @@ class RiskOfRuinUI {
         if (bankrollInput && !bankrollInput.dataset.userEdited) {
             bankrollInput.value = fmtGold(getCoinBalance());
         }
-        if (bankrollInput && !bankrollInput.dataset.wired) {
-            bankrollInput.dataset.wired = 'true';
-            bankrollInput.addEventListener('input', () => {
-                bankrollInput.dataset.userEdited = 'true';
-            });
-            bankrollInput.addEventListener('blur', () => {
-                bankrollInput.value = fmtGold(parseItemCount(bankrollInput.value, 0));
-            });
-        }
     }
 
     _setupDrag(header) {
         header.addEventListener('mousedown', (e) => {
             if (e.target.id === 'mwi-ror-close') return;
+            this.stopDrag?.();
             this.isDragging = true;
             header.style.cursor = 'grabbing';
             const rect = this.panel.getBoundingClientRect();
             this.dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-            bringPanelToFront(this.panel);
 
-            trackPanelDrag(this, header);
+            this.stopDrag = trackPanelDrag(this, header);
         });
     }
 
@@ -410,8 +401,10 @@ class RiskOfRuinUI {
         const startingBalance = parseItemCount(this.panel.querySelector('#mwi-ror-bankroll').value, 0);
         const trials = getTrialCount();
         const rngSeed = Math.floor(Math.random() * 2 ** 31);
-
+        const target = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
+        const common = { startingBalance, trials, maxSteps: MAX_STEPS, rngSeed };
         let simModel;
+        let fixedOutcome;
         let maxSinglePossibleLoss;
         let detailInfo;
         let optimalCommit = null;
@@ -419,18 +412,8 @@ class RiskOfRuinUI {
 
         if (mode === 'chest') {
             const hrid = this.panel.querySelector('#mwi-ror-chest').value;
-            const targetActionCount = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
             const chestModel = buildDungeonChestModel(hrid);
-            maxSinglePossibleLoss = chestModel.maxSinglePossibleLoss;
-            simModel = {
-                type: 'fixedOutcome',
-                startingBalance,
-                trials,
-                maxSteps: MAX_STEPS,
-                rngSeed,
-                outcomeDistribution: chestModel.outcomeDistribution,
-                targetActionCount,
-            };
+            fixedOutcome = chestModel;
             const dropBreakdown = expectedValueCalculator.getDropBreakdown(hrid);
             detailInfo = {
                 mode: 'chest',
@@ -442,16 +425,9 @@ class RiskOfRuinUI {
                 costPerAction: chestModel.cost,
                 items: this._chestDepthCapItems(dropBreakdown, chestModel.cost),
             };
-            optimalCommit = calculateOptimalCommit({
-                outcomeDistribution: chestModel.outcomeDistribution,
-                costPerAction: chestModel.cost,
-                actionCount: targetActionCount,
-                bankroll: startingBalance,
-            });
         } else if (mode === 'alchemy') {
             const name = this.panel.querySelector('#mwi-ror-item').value;
             const hrid = this._resolveItemHrid(name, TRANSMUTE_LIST);
-            const targetActionCount = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
             const catalystSelection = this.panel.querySelector('#mwi-ror-catalyst').value;
             const catalystChoice = catalystSelection === 'best' ? null : catalystSelection;
             const alchemyModel = hrid ? buildAlchemyTransmuteModel(hrid, { catalystChoice }) : null;
@@ -459,32 +435,17 @@ class RiskOfRuinUI {
                 status.textContent = t('riskOfRuinUi.statusInvalidTransmuteItem');
                 return;
             }
-            maxSinglePossibleLoss = alchemyModel.maxSinglePossibleLoss;
-            simModel = {
-                type: 'fixedOutcome',
-                startingBalance,
-                trials,
-                maxSteps: MAX_STEPS,
-                rngSeed,
-                outcomeDistribution: alchemyModel.outcomeDistribution,
-                targetActionCount,
-            };
+            fixedOutcome = alchemyModel;
             detailInfo = { mode: 'alchemy', breakdown: alchemyModel.breakdown };
             this.lastDepthCapContext = {
                 costPerAction: alchemyModel.cost,
                 items: this._alchemyDepthCapItems(alchemyModel.breakdown, alchemyModel.cost),
             };
             detailInfo.untrackedOutputs = this._findUntrackedAlchemyOutputs(hrid, alchemyModel.breakdown);
-            optimalCommit = calculateOptimalCommit({
-                outcomeDistribution: alchemyModel.outcomeDistribution,
-                costPerAction: alchemyModel.cost,
-                actionCount: targetActionCount,
-                bankroll: startingBalance,
-            });
         } else {
             const name = this.panel.querySelector('#mwi-ror-item').value;
             const hrid = this._resolveItemHrid(name, ENHANCE_LIST);
-            const targetLevel = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
+            const targetLevel = target;
             const startLevel = parseInt(this.panel.querySelector('#mwi-ror-start-level').value) || 0;
             const protectFrom = parseInt(this.panel.querySelector('#mwi-ror-protect-from').value) || 0;
             const itemDetails = hrid ? dataManager.getItemDetails(hrid) : null;
@@ -513,10 +474,7 @@ class RiskOfRuinUI {
             maxSinglePossibleLoss = enhancementModel.maxSinglePossibleLoss;
             simModel = {
                 type: 'levelWalk',
-                startingBalance,
-                trials,
-                maxSteps: MAX_STEPS,
-                rngSeed,
+                ...common,
                 perLevelOutcomeDistributions: enhancementModel.perLevelOutcomeDistributions,
                 targetLevel,
                 startLevel,
@@ -540,6 +498,17 @@ class RiskOfRuinUI {
             }
         }
 
+        if (fixedOutcome) {
+            const { outcomeDistribution, cost } = fixedOutcome;
+            maxSinglePossibleLoss = fixedOutcome.maxSinglePossibleLoss;
+            simModel = { type: 'fixedOutcome', ...common, outcomeDistribution, targetActionCount: target };
+            optimalCommit = calculateOptimalCommit({
+                outcomeDistribution,
+                costPerAction: cost,
+                actionCount: target,
+                bankroll: startingBalance,
+            });
+        }
         const simResult = await simulateRuinAsync(simModel);
         const minActions = minActionsForNonZeroRisk(startingBalance, maxSinglePossibleLoss);
         this._renderResults(results, simResult, minActions);
@@ -616,7 +585,7 @@ class RiskOfRuinUI {
         return tracked.map((c) => ({
             itemHrid: c.itemHrid,
             quantityPerAction: c.quantityPerAction,
-            costShare: totalEV > 0 ? costPerAction * (c.expectedValue / totalEV) : costPerAction,
+            costShare: costPerAction * (c.expectedValue / totalEV),
         }));
     }
 
@@ -788,24 +757,18 @@ class RiskOfRuinUI {
         minActions
     ) {
         const rows = [];
-        if (costBreakdown.entryKey) {
+        for (const [key, label] of [
+            [costBreakdown.entryKey, 'riskOfRuinUi.entryKeyLine'],
+            [costBreakdown.chestKey, 'riskOfRuinUi.chestKeyLine'],
+        ]) {
+            if (!key) continue;
             rows.push(
-                `<div>${t('riskOfRuinUi.entryKeyLine', {
-                    name: getItemName(costBreakdown.entryKey.hrid, costBreakdown.entryKey.name),
-                    price:
-                        fmtGold(costBreakdown.entryKey.price) +
-                        buildOutlierPriceWarningIcon(costBreakdown.entryKey.isOutlier),
-                })}</div>`
-            );
-        }
-        if (costBreakdown.chestKey) {
-            rows.push(
-                `<div>${t('riskOfRuinUi.chestKeyLine', {
-                    name: getItemName(costBreakdown.chestKey.hrid, costBreakdown.chestKey.name),
-                    price:
-                        fmtGold(costBreakdown.chestKey.price) +
-                        buildOutlierPriceWarningIcon(costBreakdown.chestKey.isOutlier),
-                })}</div>`
+                '<div>' +
+                    t(label, {
+                        name: getItemName(key.hrid, key.name),
+                        price: fmtGold(key.price) + buildOutlierPriceWarningIcon(key.isOutlier),
+                    }) +
+                    '</div>'
             );
         }
         rows.push(`<div>${t('riskOfRuinUi.totalCostPerOpenLine', { total: fmtGold(costBreakdown.total) })}</div>`);
@@ -915,20 +878,21 @@ class RiskOfRuinUI {
         rows.push(`<div>${t('riskOfRuinUi.maxLossLine', { value: fmtGold(maxSinglePossibleLoss) })}</div>`);
         rows.push(this._riskFormulaLine(startingBalance, maxSinglePossibleLoss, minActions));
 
-        const mainRows = breakdown.mainBranches
-            .map((branch) => {
-                const itemName = getItemName(
-                    branch.itemHrid,
-                    dataManager.getItemDetails(branch.itemHrid)?.name || branch.itemHrid
-                );
-                return `<tr>
+        const dropRow = (branch, probability, selfReturn = false) => {
+            const itemName = getItemName(
+                branch.itemHrid,
+                dataManager.getItemDetails(branch.itemHrid)?.name || branch.itemHrid
+            );
+            return `<tr>
                         <td style="padding:2px 6px;">${
-                            branch.isSelfReturn ? t('riskOfRuinUi.selfReturnLabel', { itemName }) : itemName
+                            selfReturn ? t('riskOfRuinUi.selfReturnLabel', { itemName }) : itemName
                         }</td>
-                        <td style="padding:2px 6px; text-align:right;">${formatPercentage(breakdown.successRate * branch.dropRate, 2)}</td>
+                        <td style="padding:2px 6px; text-align:right;">${formatPercentage(probability, 2)}</td>
                         <td style="padding:2px 6px; text-align:right;">${fmtGold(branch.payout)}${buildOutlierPriceWarningIcon(branch.isOutlier)}</td>
                     </tr>`;
-            })
+        };
+        const mainRows = breakdown.mainBranches
+            .map((branch) => dropRow(branch, breakdown.successRate * branch.dropRate, branch.isSelfReturn))
             .join('');
         const mainCoverage = breakdown.mainBranches.reduce((sum, b) => sum + b.dropRate, 0);
         const failRow = `<tr>
@@ -941,19 +905,7 @@ class RiskOfRuinUI {
                 ? `<div style="color:#c98; margin-top:4px; font-size:11px;">${t('riskOfRuinUi.unpricedProbabilityNote', { percent: formatPercentage(1 - mainCoverage, 1) })}</div>`
                 : '';
 
-        const bonusRows = breakdown.bonusDrops
-            .map((bonus) => {
-                const itemName = getItemName(
-                    bonus.itemHrid,
-                    dataManager.getItemDetails(bonus.itemHrid)?.name || bonus.itemHrid
-                );
-                return `<tr>
-                        <td style="padding:2px 6px;">${itemName}</td>
-                        <td style="padding:2px 6px; text-align:right;">${formatPercentage(bonus.dropRate, 2)}</td>
-                        <td style="padding:2px 6px; text-align:right;">${fmtGold(bonus.payout)}${buildOutlierPriceWarningIcon(bonus.isOutlier)}</td>
-                    </tr>`;
-            })
-            .join('');
+        const bonusRows = breakdown.bonusDrops.map((bonus) => dropRow(bonus, bonus.dropRate)).join('');
         const bonusSection = breakdown.bonusDrops.length
             ? this._wrapDetails(
                   t('riskOfRuinUi.bonusDropsSummary', { count: breakdown.bonusDrops.length }),
@@ -1042,6 +994,8 @@ class RiskOfRuinUI {
     }
 
     disable() {
+        this.stopDrag?.();
+        this.stopDrag = null;
         this.timerRegistry.clearAll();
         this.itemHridsByList.clear();
         if (this.panel) {

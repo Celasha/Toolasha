@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const { mockGetInitClientData, mockCalculateExperienceMultiplier, mockGetStateFingerprint } = vi.hoisted(() => ({
     mockGetInitClientData: vi.fn(),
@@ -60,6 +60,11 @@ describe('AlchemyProfitDisplay subscribes to the common buffs_updated event (TLA
         display = new AlchemyProfitDisplay();
     });
 
+    afterEach(() => {
+        display.disable();
+        vi.useRealTimers();
+    });
+
     test('initialize registers a buffs_updated listener alongside items_updated/consumables_updated', () => {
         display.initialize();
 
@@ -74,13 +79,13 @@ describe('AlchemyProfitDisplay subscribes to the common buffs_updated event (TLA
 
         display.disable();
 
-        expect(dataManager.off).toHaveBeenCalledWith('buffs_updated', expect.any(Function));
+        const [, handler] = dataManager.on.mock.calls.find(([event]) => event === 'buffs_updated');
+        expect(dataManager.off).toHaveBeenCalledWith('buffs_updated', handler);
     });
 
     test('a buffs_updated notification clears the cached fingerprint and re-checks the display while active', () => {
         vi.useFakeTimers();
         display.initialize();
-        display.isActive = true;
         display.lastFingerprint = 'stale';
         const checkSpy = vi.spyOn(display, 'checkAndUpdateDisplay').mockImplementation(() => {});
 
@@ -90,7 +95,6 @@ describe('AlchemyProfitDisplay subscribes to the common buffs_updated event (TLA
 
         expect(display.lastFingerprint).toBeNull();
         expect(checkSpy).toHaveBeenCalledTimes(1);
-        vi.useRealTimers();
     });
 });
 
@@ -179,6 +183,7 @@ describe('Alchemy inline XP/hour calculation', () => {
                 efficiency: 0,
             })
         ).toBe(0);
+        display.calculateAlchemyXPPerAction.mockReturnValue(100);
         expect(
             display.calculateAlchemyXpPerHour('coinify', '/items/test', {
                 successRate: 1,

@@ -15,11 +15,11 @@
  */
 
 import config from '../../core/config.js';
+import { findFrontAction, countAttempts, extractItemHrid } from './alchemy-history-utils.js';
 import storage from '../../core/storage.js';
 import webSocketHook from '../../core/websocket.js';
 import dataManager from '../../core/data-manager.js';
 import { getItemPriceOutlierInfo } from '../../utils/market-data.js';
-import { getItemName as getLocalizedItemName } from '../../utils/game-i18n.js';
 
 const TRANSMUTE_ACTION_HRID = '/actions/alchemy/transmute';
 const COIN_ITEM_HRID = '/items/coin';
@@ -30,7 +30,7 @@ class TransmuteHistoryTracker {
     constructor() {
         this.isInitialized = false;
         this.characterId = null;
-        this.activeSession = null; // Current in-progress session object
+        this.activeSession = null;
         this.handlers = {
             actionsUpdated: (data) => this.handleActionsUpdated(data),
             actionCompleted: (data) => this.handleActionCompleted(data),
@@ -67,7 +67,7 @@ class TransmuteHistoryTracker {
     }
 
     /**
-     * One-time cleanup of 0-attempt sessions persisted by a prior bug
+     * Prune old 0-attempt sessions when initializing or switching characters.
      * (queue reorders were mistaken for action changes, creating empty session rows)
      */
     async pruneEmptySessions() {
@@ -104,12 +104,7 @@ class TransmuteHistoryTracker {
      * @param {Object} data - WebSocket message data
      */
     async handleActionsUpdated(data) {
-        const actions = data.endCharacterActions || [];
-        // Queue reordering can reshuffle array order without anything actually starting —
-        // only the lowest-ordinal match is the active/front action.
-        const transmuteAction = actions
-            .filter((a) => a.actionHrid === TRANSMUTE_ACTION_HRID)
-            .reduce((front, a) => (!front || a.ordinal < front.ordinal ? a : front), null);
+        const transmuteAction = findFrontAction(data.endCharacterActions || [], TRANSMUTE_ACTION_HRID);
 
         if (transmuteAction) {
             const inputItemHrid = this.extractItemHrid(transmuteAction.primaryItemHash);
@@ -118,16 +113,12 @@ class TransmuteHistoryTracker {
             }
 
             if (!this.activeSession) {
-                // No active session — start one
                 await this.startSession(inputItemHrid, Date.now());
             } else if (this.activeSession.inputItemHrid !== inputItemHrid) {
-                // Different item — end current session and start new one
                 await this.endSession();
                 await this.startSession(inputItemHrid, Date.now());
             }
-            // Same item and active session — nothing to do (player restarted same action)
         } else if (this.activeSession) {
-            // No transmute action in the update — end any active session
             await this.endSession();
         }
     }
@@ -174,8 +165,7 @@ class TransmuteHistoryTracker {
         // If the input is also returned (self-return), it sends additional entries.
         // Only the extra entries (beyond the first consumed one) represent actual returns.
         const inputItemEntries = nonCoinItems.filter((item) => item.itemHrid === inputItemHrid);
-        const inputReturned = inputItemEntries.length > 1;
-        const selfReturnEntries = inputReturned ? inputItemEntries.slice(1) : [];
+        const selfReturnEntries = inputItemEntries.slice(1);
 
         // Other non-input outputs
         const otherOutputs = nonCoinItems.filter((item) => item.itemHrid !== inputItemHrid);
@@ -187,12 +177,7 @@ class TransmuteHistoryTracker {
         // Each entry corresponds to one successful action; failures produce no output.
         // Derive actual attempt count from currentCount delta (handles batched efficiency procs)
         const currentCount = action.currentCount || 0;
-        let attemptCount;
-        if (this.lastCurrentCount !== null && currentCount > this.lastCurrentCount) {
-            attemptCount = currentCount - this.lastCurrentCount;
-        } else {
-            attemptCount = Math.max(outputItems.length, 1);
-        }
+        const attemptCount = countAttempts(currentCount, this.lastCurrentCount, outputItems.length);
         this.lastCurrentCount = currentCount;
 
         this.activeSession.totalAttempts += attemptCount;
@@ -348,33 +333,12 @@ class TransmuteHistoryTracker {
 
     /**
      * Extract item HRID from a primaryItemHash string
-     * Format: "characterId::/item_locations/inventory::/items/item_name::0"
+     * Format: "characterId::/item_locations/inventory::/items/item_name::N"
      * @param {string} hash - Primary item hash
      * @returns {string|null} Item HRID or null
      */
     extractItemHrid(hash) {
-        if (!hash) {
-            return null;
-        }
-
-        const parts = hash.split('::');
-        if (parts.length < 3) {
-            return null;
-        }
-
-        const hrid = parts[2];
-        return hrid.startsWith('/items/') ? hrid : null;
-    }
-
-    /**
-     * Get the item name from HRID via dataManager
-     * @param {string} itemHrid - Item HRID
-     * @returns {string} Item display name
-     */
-    getItemName(itemHrid) {
-        const details = dataManager.getItemDetails(itemHrid);
-        const fallback = details?.name || itemHrid.split('/').pop().replace(/_/g, ' ');
-        return getLocalizedItemName(itemHrid, fallback);
+        return extractItemHrid(hash);
     }
 }
 

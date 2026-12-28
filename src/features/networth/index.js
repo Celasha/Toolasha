@@ -9,7 +9,6 @@ import dataManager from '../../core/data-manager.js';
 import marketAPI from '../../api/marketplace.js';
 import { calculateNetworth } from './networth-calculator.js';
 import { networthHeaderDisplay, networthInventoryDisplay } from './networth-display.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { createPauseRegistry } from '../../utils/pause-registry.js';
 import networthCache from './networth-cache.js';
 import networthHistory from './networth-history.js';
@@ -23,7 +22,6 @@ class NetworthFeature {
         this.currentData = null;
         this.generation = 0;
         this.initialization = null;
-        this.timerRegistry = createTimerRegistry();
         this.pauseRegistry = null;
         this.priceUpdateHandler = null;
         this.pricingModeHandler = null;
@@ -50,11 +48,9 @@ class NetworthFeature {
     }
 
     async _initialize(generation) {
-        // Set reference in display components so they can trigger recalculation
         networthHeaderDisplay.setNetworthFeature(this);
         networthInventoryDisplay.setNetworthFeature(this);
 
-        // Initialize exclusions from storage
         await initExclusions();
         if (this.generation !== generation) return;
 
@@ -77,10 +73,8 @@ class NetworthFeature {
             );
         }
 
-        // Set up event-driven updates instead of polling
         this.setupEventListeners();
 
-        // Initial calculation
         if (connectionState.isConnected()) {
             await this.recalculate();
             if (this.generation !== generation) return;
@@ -100,20 +94,18 @@ class NetworthFeature {
      * Set up event listeners for automatic updates
      */
     setupEventListeners() {
-        // Listen for market price updates
         this.priceUpdateHandler = () => {
             // Debounce price updates to avoid excessive recalculation
             clearTimeout(this.priceUpdateDebounceTimer);
             this.priceUpdateDebounceTimer = setTimeout(() => {
-                if (this.isActive && connectionState.isConnected()) {
+                if (this.isActive) {
                     this.recalculate();
                 }
-            }, 1000); // 1 second debounce for price updates
+            }, 1000);
         };
 
         marketAPI.on(this.priceUpdateHandler);
 
-        // Listen for pricing mode changes
         this.pricingModeHandler = () => {
             if (this.isActive && connectionState.isConnected()) {
                 networthCache.clear();
@@ -122,7 +114,6 @@ class NetworthFeature {
         };
         config.onSettingChange('networth_pricingMode', this.pricingModeHandler);
 
-        // Listen for inventory changes
         this.itemsUpdateHandler = () => {
             // Debounce item updates with a maxWait so continuous actions still trigger a refresh
             clearTimeout(this.itemsUpdateDebounceTimer);
@@ -132,7 +123,7 @@ class NetworthFeature {
                     this.itemsUpdateMaxWaitTimer = null;
                     this.recalculate();
                 }
-            }, 500); // 500ms debounce for inventory changes
+            }, 500);
 
             // maxWait: force a recalculation at least every 30s under continuous load
             if (!this.itemsUpdateMaxWaitTimer) {
@@ -140,7 +131,7 @@ class NetworthFeature {
                     this.itemsUpdateMaxWaitTimer = null;
                     clearTimeout(this.itemsUpdateDebounceTimer);
                     this.itemsUpdateDebounceTimer = null;
-                    if (this.isActive && connectionState.isConnected()) {
+                    if (this.isActive) {
                         this.recalculate();
                     }
                 }, 30_000);
@@ -154,7 +145,6 @@ class NetworthFeature {
      * Pause event listeners (called when tab is hidden)
      */
     pauseListeners() {
-        // Clear any pending debounce timers
         clearTimeout(this.priceUpdateDebounceTimer);
         clearTimeout(this.itemsUpdateDebounceTimer);
         clearTimeout(this.itemsUpdateMaxWaitTimer);
@@ -165,8 +155,7 @@ class NetworthFeature {
      * Resume event listeners (called when tab is visible)
      */
     resumeListeners() {
-        // Recalculate immediately when resuming
-        if (this.isActive && connectionState.isConnected()) {
+        if (this.isActive) {
             this.recalculate();
         }
     }
@@ -204,13 +193,11 @@ class NetworthFeature {
 
     async updateNetworth() {
         try {
-            // Calculate networth
             const generation = this.generation;
             const networthData = await calculateNetworth(() => generation === this.generation);
             if (generation !== this.generation) return;
             this.currentData = networthData;
 
-            // Update displays
             if (config.isFeatureEnabled('networth')) {
                 networthHeaderDisplay.update(networthData);
             }
@@ -235,13 +222,8 @@ class NetworthFeature {
         this.initialization = null;
         this.recalculation = null;
 
-        // Clear debounce timers
-        clearTimeout(this.priceUpdateDebounceTimer);
-        clearTimeout(this.itemsUpdateDebounceTimer);
-        clearTimeout(this.itemsUpdateMaxWaitTimer);
-        this.itemsUpdateMaxWaitTimer = null;
+        this.pauseListeners();
 
-        // Unregister event listeners
         if (this.priceUpdateHandler) {
             marketAPI.off(this.priceUpdateHandler);
             this.priceUpdateHandler = null;
@@ -262,8 +244,6 @@ class NetworthFeature {
             this.pauseRegistry.cleanup();
             this.pauseRegistry = null;
         }
-
-        this.timerRegistry.clearAll();
 
         networthHeaderDisplay.disable();
         networthInventoryDisplay.disable();

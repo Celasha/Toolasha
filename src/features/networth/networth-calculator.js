@@ -22,6 +22,7 @@ import { getUntradableCapeValue } from '../enhancement/untradable-cape-value.js'
 import { calculateTaskTokenValue } from '../tasks/task-profit-calculator.js';
 import {
     calculateDungeonTokenValue,
+    DUNGEON_TOKEN_HRIDS,
     calculateLabyrinthItemValue,
     LABYRINTH_VALUED_HRIDS,
 } from '../../utils/token-valuation.js';
@@ -59,24 +60,29 @@ function getCachedGuildCreditTable(itemDetailMap, excludeToken) {
     return entry[key];
 }
 
-/**
- * Translated display label for a guild shrine hrid, mirroring the labels already
- * used by src/features/guild/guild-credit-value.js (guildCreditValue.shrine* keys).
- * Built at call time (not module scope) so it stays correct if the locale changes.
- * @param {string} shrineHrid - e.g. '/guild_shrines/force'
- * @returns {string|undefined}
- */
+const SHRINE_LABEL_KEYS = {
+    '/guild_shrines/force': 'guildCreditValue.shrineForce',
+    '/guild_shrines/tempo': 'guildCreditValue.shrineTempo',
+    '/guild_shrines/rarity': 'guildCreditValue.shrineRarity',
+    '/guild_shrines/scholar': 'guildCreditValue.shrineScholar',
+    '/guild_shrines/spirit': 'guildCreditValue.shrineSpirit',
+};
+
 function getGuildShrineLabel(shrineHrid) {
-    const labels = {
-        '/guild_shrines/force': t('guildCreditValue.shrineForce'),
-        '/guild_shrines/tempo': t('guildCreditValue.shrineTempo'),
-        '/guild_shrines/rarity': t('guildCreditValue.shrineRarity'),
-        '/guild_shrines/scholar': t('guildCreditValue.shrineScholar'),
-        '/guild_shrines/spirit': t('guildCreditValue.shrineSpirit'),
-    };
-    return labels[shrineHrid];
+    const key = SHRINE_LABEL_KEYS[shrineHrid];
+    return key ? t(key) : undefined;
 }
 
+function getPricingMode() {
+    return config.getSettingValue('networth_pricingMode') || 'ask';
+}
+
+function getCostThreshold() {
+    return {
+        useHighEnhancementCost: config.getSetting('networth_highEnhancementUseCost'),
+        minLevel: config.getSetting('networth_highEnhancementMinLevel') || 13,
+    };
+}
 /**
  * Calculate the value of a single item
  * @param {Object} item - Item data {itemHrid, enhancementLevel, count}
@@ -100,78 +106,26 @@ function priceItem(item, priceCache, getCreditTable, strategyStats) {
         return (getUntradableCapeValue(itemHrid, enhancementLevel) ?? 0) * count;
     }
 
-    let itemValue = 0;
-
-    // For enhanced items (1+)
-    if (enhancementLevel >= 1) {
-        const useHighEnhancementCost = config.getSetting('networth_highEnhancementUseCost');
-        const minLevel = config.getSetting('networth_highEnhancementMinLevel') || 13;
-        // For high enhancement levels, use cost instead of market price (if enabled)
-        if (useHighEnhancementCost && enhancementLevel >= minLevel) {
-            // Check cache first
-            const cachedCost = networthCache.get(itemHrid, enhancementLevel);
-            if (cachedCost !== null) {
-                itemValue = cachedCost;
-            } else {
-                // Calculate enhancement cost (ignore market price)
-                const enhancementParams = getEnhancingParams();
-                const enhancementPath = calculateEnhancementPath(
-                    itemHrid,
-                    enhancementLevel,
-                    enhancementParams,
-                    strategyStats
-                );
-
-                if (enhancementPath && enhancementPath.optimalStrategy) {
-                    itemValue = enhancementPath.optimalStrategy.totalCost;
-                    // Cache the result
-                    networthCache.set(itemHrid, enhancementLevel, itemValue);
-                } else {
-                    // Enhancement calculation failed, fallback to base item price
-                    console.warn('[Networth] Enhancement calculation failed for:', itemHrid, '+' + enhancementLevel);
-                    itemValue = getMarketPrice(itemHrid, 0, priceCache, getCreditTable);
-                }
-            }
-        } else {
-            // Normal logic for lower enhancement levels: try market price first, then calculate
-            const marketPrice = getMarketPrice(itemHrid, enhancementLevel, priceCache, getCreditTable);
-
-            if (marketPrice > 0) {
-                itemValue = marketPrice;
-            } else {
-                // No market data, calculate enhancement cost
-                const cachedCost = networthCache.get(itemHrid, enhancementLevel);
-                if (cachedCost !== null) {
-                    itemValue = cachedCost;
-                } else {
-                    const enhancementParams = getEnhancingParams();
-                    const enhancementPath = calculateEnhancementPath(
-                        itemHrid,
-                        enhancementLevel,
-                        enhancementParams,
-                        strategyStats
-                    );
-
-                    if (enhancementPath && enhancementPath.optimalStrategy) {
-                        itemValue = enhancementPath.optimalStrategy.totalCost;
-                        networthCache.set(itemHrid, enhancementLevel, itemValue);
-                    } else {
-                        console.warn(
-                            '[Networth] Enhancement calculation failed for:',
-                            itemHrid,
-                            '+' + enhancementLevel
-                        );
-                        itemValue = getMarketPrice(itemHrid, 0, priceCache, getCreditTable);
-                    }
-                }
-            }
-        }
-    } else {
-        // Unenhanced items: use market price or crafting cost
-        itemValue = getMarketPrice(itemHrid, enhancementLevel, priceCache, getCreditTable);
+    if (!(enhancementLevel >= 1)) {
+        return getMarketPrice(itemHrid, enhancementLevel, priceCache, getCreditTable) * count;
     }
 
-    return itemValue * count;
+    const { useHighEnhancementCost, minLevel } = getCostThreshold();
+    if (!(useHighEnhancementCost && enhancementLevel >= minLevel)) {
+        const price = getMarketPrice(itemHrid, enhancementLevel, priceCache, getCreditTable);
+        if (price > 0) return price * count;
+    }
+
+    const cachedCost = networthCache.get(itemHrid, enhancementLevel);
+    if (cachedCost !== null) return cachedCost * count;
+    const path = calculateEnhancementPath(itemHrid, enhancementLevel, getEnhancingParams(), strategyStats);
+    if (path?.optimalStrategy) {
+        const value = path.optimalStrategy.totalCost;
+        networthCache.set(itemHrid, enhancementLevel, value);
+        return value * count;
+    }
+    console.warn('[Networth] Enhancement calculation failed for:', itemHrid, '+' + enhancementLevel);
+    return getMarketPrice(itemHrid, 0, priceCache, getCreditTable) * count;
 }
 
 /**
@@ -183,18 +137,15 @@ function priceItem(item, priceCache, getCreditTable, strategyStats) {
  * @returns {number} Price per item (uses networth pricing mode setting)
  */
 function getMarketPrice(itemHrid, enhancementLevel, priceCache = null, getCreditTable) {
-    // Special handling for currencies
     const currencyValue = calculateCurrencyValue(itemHrid, getCreditTable);
     if (currencyValue !== null) {
         return currencyValue;
     }
 
-    // Determine which price field to use based on networth pricing mode
-    const pricingMode = config.getSettingValue('networth_pricingMode') || 'ask';
+    const pricingMode = getPricingMode();
 
     let prices;
 
-    // Use cache if provided, otherwise fetch directly
     if (priceCache) {
         const key = `${itemHrid}:${enhancementLevel}`;
         prices = priceCache.get(key);
@@ -202,9 +153,8 @@ function getMarketPrice(itemHrid, enhancementLevel, priceCache = null, getCredit
         prices = getItemPrices(itemHrid, enhancementLevel);
     }
 
-    // Try selected pricing mode first
     const price = prices?.[pricingMode];
-    if (price && price > 0) {
+    if (price > 0) {
         return price;
     }
 
@@ -228,7 +178,6 @@ function getMarketPrice(itemHrid, enhancementLevel, priceCache = null, getCredit
             }
         }
 
-        // Try crafting cost as fallback
         const craftingCost = calculateCraftingCost(itemHrid, getCreditTable);
         if (craftingCost > 0) {
             return craftingCost;
@@ -245,7 +194,7 @@ function getMarketPrice(itemHrid, enhancementLevel, priceCache = null, getCredit
         // the enhancement path (replacement cost) whenever this returns 0, which is a more
         // accurate estimate than this generic reference value would be.
         const referenceValue = marketValuesAPI.getValue(itemHrid, 0);
-        if (referenceValue && referenceValue > 0) {
+        if (referenceValue > 0) {
             return referenceValue;
         }
     }
@@ -260,21 +209,19 @@ function getMarketPrice(itemHrid, enhancementLevel, priceCache = null, getCredit
  * @returns {number|null} Currency value per unit, or null if not a currency
  */
 function calculateCurrencyValue(itemHrid, getCreditTable) {
-    // Coins: Face value (1 coin = 1 value)
     if (itemHrid === '/items/coin') {
         return 1;
     }
 
     // Cowbells: Market value of Bag of 10 Cowbells / 10 (if enabled)
     if (itemHrid === '/items/cowbell') {
-        // Check if cowbells should be included in net worth
         const includeCowbells = config.getSetting('networth_includeCowbells');
         if (!includeCowbells) {
             return null; // Don't include cowbells in net worth
         }
 
-        const pricingMode = config.getSettingValue('networth_pricingMode') || 'ask';
-        const bagPrice = getItemPrice('/items/bag_of_10_cowbells', { mode: pricingMode }) || 0;
+        const pricingMode = getPricingMode();
+        const bagPrice = getItemPrice(COWBELL_BAG_HRID, { mode: pricingMode }) || 0;
         if (bagPrice > 0) {
             return bagPrice / 10;
         }
@@ -287,7 +234,7 @@ function calculateCurrencyValue(itemHrid, getCreditTable) {
         if (config.getSetting('networth_includeGuildCredits') === false) {
             return null;
         }
-        const side = (config.getSettingValue('networth_pricingMode') || 'ask') === 'bid' ? 'buy' : 'sell';
+        const side = getPricingMode() === 'bid' ? 'buy' : 'sell';
         const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap;
         const credit = getGuildCreditValue(itemHrid, itemDetailMap, side, getCreditTable?.(itemDetailMap));
         return credit ? credit.value : null;
@@ -321,19 +268,7 @@ function calculateCurrencyValue(itemHrid, getCreditTable) {
     // into the per-item breakdown here - that breakdown's outlier flags come from a separate
     // batch ask/bid priceCache check (applyOutlierGuardToPriceCache) that dungeon tokens never
     // populate, since they have no direct market price of their own.
-    if (itemHrid === '/items/chimerical_token') {
-        return calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null)?.value || 0;
-    }
-    if (itemHrid === '/items/sinister_token') {
-        return calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null)?.value || 0;
-    }
-    if (itemHrid === '/items/enchanted_token') {
-        return calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null)?.value || 0;
-    }
-    if (itemHrid === '/items/pirate_token') {
-        return calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null)?.value || 0;
-    }
-    if (itemHrid === '/items/constellation_token') {
+    if (DUNGEON_TOKEN_HRIDS.has(itemHrid)) {
         return calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null)?.value || 0;
     }
 
@@ -392,10 +327,7 @@ function calculateCraftingCost(itemHrid, getCreditTable) {
  * @returns {Object} {totalCost, breakdown: [{name, level, cost}]}
  */
 export function calculateAllHousesCost(characterHouseRooms) {
-    const gameData = dataManager.getInitClientData();
-    if (!gameData) return { totalCost: 0, breakdown: [] };
-
-    const houseRoomDetailMap = gameData.houseRoomDetailMap;
+    const houseRoomDetailMap = dataManager.getInitClientData()?.houseRoomDetailMap;
     if (!houseRoomDetailMap) return { totalCost: 0, breakdown: [] };
 
     let totalCost = 0;
@@ -408,7 +340,6 @@ export function calculateAllHousesCost(characterHouseRooms) {
         const { cost, isOutlier } = calculateHouseBuildCost(houseRoomHrid, level);
         totalCost += cost;
 
-        // Get human-readable name
         const houseDetail = houseRoomDetailMap[houseRoomHrid];
         const houseName = getHouseRoomName(
             houseRoomHrid,
@@ -424,12 +355,14 @@ export function calculateAllHousesCost(characterHouseRooms) {
         });
     }
 
-    // Sort by cost descending
     breakdown.sort((a, b) => b.cost - a.cost);
 
     return { totalCost, breakdown };
 }
 
+function emptyAbilityCosts() {
+    return { totalCost: 0, equippedCost: 0, breakdown: [], equippedBreakdown: [], otherBreakdown: [] };
+}
 /**
  * Calculate total value of all abilities
  * @param {Array} characterAbilities - Array of character abilities
@@ -438,13 +371,7 @@ export function calculateAllHousesCost(characterHouseRooms) {
  */
 export function calculateAllAbilitiesCost(characterAbilities, abilityCombatTriggersMap) {
     if (!characterAbilities || characterAbilities.length === 0) {
-        return {
-            totalCost: 0,
-            equippedCost: 0,
-            breakdown: [],
-            equippedBreakdown: [],
-            otherBreakdown: [],
-        };
+        return emptyAbilityCosts();
     }
 
     let totalCost = 0;
@@ -453,7 +380,6 @@ export function calculateAllAbilitiesCost(characterAbilities, abilityCombatTrigg
     const equippedBreakdown = [];
     const otherBreakdown = [];
 
-    // Create set of equipped ability HRIDs from abilityCombatTriggersMap keys
     const equippedHrids = new Set(Object.keys(abilityCombatTriggersMap || {}));
 
     const gameData = dataManager.getInitClientData();
@@ -530,7 +456,7 @@ export function calculateAllGuildShrinesCost() {
     const gameData = dataManager.getInitClientData();
     if (!gameData?.guildBuffDetailMap) return { totalCost: 0, breakdown: [] };
 
-    const pricingMode = config.getSettingValue('networth_pricingMode') || 'ask';
+    const pricingMode = getPricingMode();
     const itemDetailMap = gameData.itemDetailMap;
     let cheapestPerCredit;
 
@@ -587,11 +513,8 @@ async function calculateItemValuesParallel(
     preserveListingPricing = false
 ) {
     if (!items.length) return [];
-    // Prepare configuration options
-    const useHighEnhancementCost = config.getSetting('networth_highEnhancementUseCost');
-    const minLevel = config.getSetting('networth_highEnhancementMinLevel') || 13;
+    const { useHighEnhancementCost, minLevel } = getCostThreshold();
 
-    // Separate items into those that need workers vs those that don't
     const itemsNeedingWorkers = [];
     const itemsNotNeedingWorkers = [];
     const itemMapping = []; // Track which original index goes where
@@ -600,7 +523,6 @@ async function calculateItemValuesParallel(
         const item = items[i];
         const enhancementLevel = item.enhancementLevel || 0;
 
-        // Check if this specific item needs worker processing
         let needsWorker = false;
 
         if (enhancementLevel >= 1 && !isUntradableCape(item.itemHrid)) {
@@ -618,13 +540,8 @@ async function calculateItemValuesParallel(
             } else {
                 // Check if market price is missing
                 const priceKey = `${item.itemHrid}:${enhancementLevel}`;
-                const prices = priceCache ? priceCache.get(priceKey) : null;
-                const hasMarketPrice =
-                    prices && ((typeof prices === 'number' && prices > 0) || (prices.ask && prices.ask > 0));
-
-                if (!hasMarketPrice) {
-                    needsWorker = true;
-                }
+                const prices = priceCache?.get(priceKey);
+                needsWorker = !(typeof prices === 'number' ? prices > 0 : prices?.ask > 0);
             }
         }
 
@@ -639,7 +556,6 @@ async function calculateItemValuesParallel(
 
     // Calculate both groups in parallel
     const [workerResults, sequentialResults] = await Promise.all([
-        // Worker group
         itemsNeedingWorkers.length > 0
             ? (async () => {
                   const enhancementParams = getEnhancingParams();
@@ -664,7 +580,7 @@ async function calculateItemValuesParallel(
 
                   const priceMap = {};
                   if (priceCache) {
-                      const networthMode = config.getSettingValue('networth_pricingMode') || 'ask';
+                      const networthMode = getPricingMode();
                       for (const [key, prices] of priceCache.entries()) {
                           if (typeof prices === 'number') {
                               priceMap[key] = prices;
@@ -674,7 +590,7 @@ async function calculateItemValuesParallel(
                               priceMap[key + '_bid'] = prices.bid;
                               // Store selected pricing mode at the base key for worker item valuation
                               const modePrice = prices[networthMode];
-                              priceMap[key] = modePrice && modePrice > 0 ? modePrice : prices.ask;
+                              priceMap[key] = modePrice > 0 ? modePrice : prices.ask;
                           } else {
                               priceMap[key] = 0;
                           }
@@ -682,13 +598,12 @@ async function calculateItemValuesParallel(
                   }
 
                   try {
-                      const values = await calculateItemValueBatch(
+                      return await calculateItemValueBatch(
                           itemsNeedingWorkers,
                           priceMap,
                           { useHighEnhancementCost, minLevel, enhancementParams },
                           gameData
                       );
-                      return values;
                   } catch (error) {
                       if (!isCurrent()) return [];
                       // Fallback to sequential for worker items
@@ -696,13 +611,11 @@ async function calculateItemValuesParallel(
                       return itemsNeedingWorkers.map((item) => priceItem(item, priceCache, getCreditTable));
                   }
               })()
-            : Promise.resolve([]),
+            : [],
 
-        // Sequential group
         itemsNotNeedingWorkers.map((item) => priceItem(item, priceCache, getCreditTable)),
     ]);
 
-    // Reconstruct results in original order
     const finalResults = new Array(items.length);
     for (const mapping of itemMapping) {
         if (mapping.useWorker) {
@@ -757,7 +670,6 @@ export async function calculateNetworth(isCurrent = () => true) {
     const itemsToFetch = new Set();
     const primaryRecipes = getRecipeIndex(gameData.actionDetailMap)?.primary;
 
-    // Helper to recursively add upgrade items
     const addItemWithUpgrades = (itemHrid) => {
         if (itemsToFetch.has(itemHrid)) return; // Already added
         itemsToFetch.add(itemHrid);
@@ -768,19 +680,12 @@ export async function calculateNetworth(isCurrent = () => true) {
         if (action.upgradeItemHrid) addItemWithUpgrades(action.upgradeItemHrid);
     };
 
-    // Collect all items that need pricing
-    for (const item of characterItems) {
-        itemsToPrice.push({ itemHrid: item.itemHrid, enhancementLevel: item.enhancementLevel || 0 });
-        addItemWithUpgrades(item.itemHrid); // Add upgrade chain
+    for (const items of [characterItems, marketListings]) {
+        for (const { itemHrid, enhancementLevel } of items) {
+            if (enhancementLevel) itemsToPrice.push({ itemHrid, enhancementLevel });
+            addItemWithUpgrades(itemHrid);
+        }
     }
-
-    // Collect market listings items
-    for (const listing of marketListings) {
-        itemsToPrice.push({ itemHrid: listing.itemHrid, enhancementLevel: listing.enhancementLevel || 0 });
-        addItemWithUpgrades(listing.itemHrid); // Add upgrade chain
-    }
-
-    // Add all collected base items at enhancement level 0
     for (const itemHrid of itemsToFetch) {
         itemsToPrice.push({ itemHrid, enhancementLevel: 0 });
     }
@@ -820,7 +725,40 @@ export async function calculateNetworth(isCurrent = () => true) {
         excludedByKey.get(key).amount += amount;
     };
 
-    // Calculate equipped items value using workers
+    const makeBreakdownEntry = (item, value, itemDetails) => {
+        const { itemHrid } = item;
+        const enhancementLevel = item.enhancementLevel || 0;
+        const name = getItemName(itemHrid, itemDetails?.name || itemHrid.replace('/items/', ''));
+        return {
+            name: enhancementLevel > 0 ? name + ' +' + enhancementLevel : name,
+            value,
+            itemHrid,
+            enhancementLevel,
+            isOutlier: outlierKeys.has(itemHrid + ':' + enhancementLevel),
+        };
+    };
+
+    const excludeItemOrLoadout = ({ itemHrid, name, value }) => {
+        if (isExcluded('item', itemHrid)) {
+            trackExcluded('item', itemHrid, name, value);
+            return true;
+        }
+        const loadoutName = loadoutExcludedHridToName.get(itemHrid);
+        if (!loadoutName) return false;
+        trackExcluded(
+            'loadout',
+            loadoutName,
+            t('networthExclusionPopup.loadoutNameLabel', { name: loadoutName }),
+            value
+        );
+        return true;
+    };
+
+    const categoryLabel = (hrid) =>
+        getItemCategoryName(
+            hrid,
+            gameData.itemCategoryDetailMap?.[hrid]?.name || t('networthCalculator.otherCategoryFallbackLabel')
+        );
     let equippedValue = 0;
     const equippedBreakdown = [];
 
@@ -839,41 +777,18 @@ export async function calculateNetworth(isCurrent = () => true) {
         const item = equippedItems[i];
         const value = equippedValues[i];
 
-        const itemDetails = gameData.itemDetailMap[item.itemHrid];
-        const itemName = getItemName(item.itemHrid, itemDetails?.name || item.itemHrid.replace('/items/', ''));
-        const displayName = item.enhancementLevel > 0 ? `${itemName} +${item.enhancementLevel}` : itemName;
-
         // Check exclusions in priority order: assetType > item > loadout
         if (entireEquippedExcluded) {
             trackExcluded('assetType', 'equipped', t('networthExclusionPopup.allEquippedItemsLabel'), value);
             continue;
         }
-        if (isExcluded('item', item.itemHrid)) {
-            trackExcluded('item', item.itemHrid, displayName, value);
-            continue;
-        }
-        const loadoutName = loadoutExcludedHridToName.get(item.itemHrid);
-        if (loadoutName) {
-            trackExcluded(
-                'loadout',
-                loadoutName,
-                t('networthExclusionPopup.loadoutNameLabel', { name: loadoutName }),
-                value
-            );
-            continue;
-        }
+        const itemData = makeBreakdownEntry(item, value, gameData.itemDetailMap[item.itemHrid]);
+        if (excludeItemOrLoadout(itemData)) continue;
 
         equippedValue += value;
-        equippedBreakdown.push({
-            name: displayName,
-            value,
-            itemHrid: item.itemHrid,
-            enhancementLevel: item.enhancementLevel || 0,
-            isOutlier: outlierKeys.has(`${item.itemHrid}:${item.enhancementLevel || 0}`),
-        });
+        equippedBreakdown.push(itemData);
     }
 
-    // Calculate inventory items value using workers
     let inventoryValue = 0;
     const inventoryBreakdown = [];
     const inventoryByCategory = {};
@@ -905,46 +820,18 @@ export async function calculateNetworth(isCurrent = () => true) {
             coinCount = item.count || 0;
         }
 
-        // Add to breakdown
         const itemDetails = gameData.itemDetailMap[item.itemHrid];
-        const itemName = getItemName(item.itemHrid, itemDetails?.name || item.itemHrid.replace('/items/', ''));
-        const displayName = item.enhancementLevel > 0 ? `${itemName} +${item.enhancementLevel}` : itemName;
+        const itemData = makeBreakdownEntry(item, value, itemDetails);
+        itemData.count = item.count;
+        itemData.isOpenable = itemDetails?.isOpenable === true;
 
-        const itemData = {
-            name: displayName,
-            value,
-            count: item.count,
-            itemHrid: item.itemHrid,
-            enhancementLevel: item.enhancementLevel || 0,
-            isOpenable: itemDetails?.isOpenable === true,
-            isOutlier: outlierKeys.has(`${item.itemHrid}:${item.enhancementLevel || 0}`),
-        };
-
-        // Check if this is an ability book
         const categoryHrid = itemDetails?.categoryHrid || '/item_categories/other';
         const isAbilityBook = categoryHrid === '/item_categories/ability_book';
 
         // Check item-level, loadout-identity, and category-level exclusions
-        if (isExcluded('item', item.itemHrid)) {
-            trackExcluded('item', item.itemHrid, displayName, value);
-            continue;
-        }
-        const loadoutName = loadoutExcludedHridToName.get(item.itemHrid);
-        if (loadoutName) {
-            trackExcluded(
-                'loadout',
-                loadoutName,
-                t('networthExclusionPopup.loadoutNameLabel', { name: loadoutName }),
-                value
-            );
-            continue;
-        }
+        if (excludeItemOrLoadout(itemData)) continue;
         if (isExcluded('category', categoryHrid)) {
-            const categoryName = getItemCategoryName(
-                categoryHrid,
-                gameData.itemCategoryDetailMap?.[categoryHrid]?.name ||
-                    t('networthCalculator.otherCategoryFallbackLabel')
-            );
+            const categoryName = categoryLabel(categoryHrid);
             trackExcluded(
                 'category',
                 categoryHrid,
@@ -953,12 +840,12 @@ export async function calculateNetworth(isCurrent = () => true) {
             );
             continue;
         }
-        if (isAbilityBook && !booksAsInventory && isExcluded('assetType', 'abilityBooks')) {
-            trackExcluded('assetType', 'abilityBooks', t('networthExclusionPopup.allAbilityBooksLabel'), value);
-            continue;
-        }
-
         if (isAbilityBook && !booksAsInventory) {
+            if (isExcluded('assetType', 'abilityBooks')) {
+                trackExcluded('assetType', 'abilityBooks', t('networthExclusionPopup.allAbilityBooksLabel'), value);
+                continue;
+            }
+
             // Add to ability books (Fixed Assets)
             abilityBooksValue += value;
             abilityBooksBreakdown.push(itemData);
@@ -969,11 +856,7 @@ export async function calculateNetworth(isCurrent = () => true) {
 
             // Coin is always listed individually — never bucketed into a category
             if (item.itemHrid !== '/items/coin') {
-                const categoryName = getItemCategoryName(
-                    categoryHrid,
-                    gameData.itemCategoryDetailMap?.[categoryHrid]?.name ||
-                        t('networthCalculator.otherCategoryFallbackLabel')
-                );
+                const categoryName = categoryLabel(categoryHrid);
 
                 if (!inventoryByCategory[categoryName]) {
                     inventoryByCategory[categoryName] = {
@@ -989,15 +872,12 @@ export async function calculateNetworth(isCurrent = () => true) {
         }
     }
 
-    // Sort items within each category by value descending
     for (const category of Object.values(inventoryByCategory)) {
         category.items.sort((a, b) => b.value - a.value);
     }
 
-    // Sort ability books by value descending
     abilityBooksBreakdown.sort((a, b) => b.value - a.value);
 
-    // Calculate market listings value
     let listingsValue = 0;
     const listingsBreakdown = [];
     const clientData = dataManager.getInitClientData();
@@ -1043,118 +923,80 @@ export async function calculateNetworth(isCurrent = () => true) {
 
     listingsBreakdown.sort((a, b) => b.value - a.value);
 
-    // Apply listings exclusion
     if (isExcluded('assetType', 'listings') && listingsValue > 0) {
         trackExcluded('assetType', 'listings', t('networthExclusionPopup.allMarketListingsLabel'), listingsValue);
         listingsValue = 0;
     }
 
-    // Calculate houses value — apply per-room and whole-section exclusions
-    let housesData = calculateAllHousesCost(characterHouseRooms);
-    if (isExcluded('assetType', 'houses') && housesData.totalCost > 0) {
-        trackExcluded('assetType', 'houses', t('networthExclusionPopup.allHousesLabel'), housesData.totalCost);
-        housesData = { totalCost: 0, breakdown: [] };
-    } else {
-        let excludedRoomCost = 0;
-        const remainingRooms = [];
-        for (const room of housesData.breakdown) {
-            if (isExcluded('houseRoom', room.hrid)) {
-                trackExcluded('houseRoom', room.hrid, room.name, room.cost);
-                excludedRoomCost += room.cost;
+    const applySectionExclusions = (section, assetType, entryType, label) => {
+        if (isExcluded('assetType', assetType) && section.totalCost > 0) {
+            trackExcluded('assetType', assetType, t(label), section.totalCost);
+            return { totalCost: 0, breakdown: [] };
+        }
+        let excludedCost = 0;
+        const breakdown = [];
+        for (const entry of section.breakdown) {
+            if (isExcluded(entryType, entry.hrid)) {
+                trackExcluded(entryType, entry.hrid, entry.name, entry.cost);
+                excludedCost += entry.cost;
             } else {
-                remainingRooms.push(room);
+                breakdown.push(entry);
             }
         }
-        if (excludedRoomCost > 0) {
-            housesData = { totalCost: housesData.totalCost - excludedRoomCost, breakdown: remainingRooms };
-        }
-    }
+        return excludedCost > 0 ? { totalCost: section.totalCost - excludedCost, breakdown } : section;
+    };
+    const housesData = applySectionExclusions(
+        calculateAllHousesCost(characterHouseRooms),
+        'houses',
+        'houseRoom',
+        'networthExclusionPopup.allHousesLabel'
+    );
 
     // Calculate abilities value — apply per-ability and whole-section exclusions
     let abilitiesData = calculateAllAbilitiesCost(characterAbilities, abilityCombatTriggersMap);
     if (isExcluded('assetType', 'abilities') && abilitiesData.totalCost > 0) {
         trackExcluded('assetType', 'abilities', t('networthExclusionPopup.allAbilitiesLabel'), abilitiesData.totalCost);
-        abilitiesData = {
-            totalCost: 0,
-            equippedCost: 0,
-            breakdown: [],
-            equippedBreakdown: [],
-            otherBreakdown: [],
-        };
+        abilitiesData = emptyAbilityCosts();
     } else {
         let excludedAbilityCost = 0;
         let excludedEquippedCost = 0;
-        const remainingBreakdown = [];
-        const remainingEquipped = [];
-        const remainingOther = [];
-        const equippedHridSet = new Set(abilitiesData.equippedBreakdown.map((a) => a.hrid));
+        const excludedAbilities = new Set();
         for (const ability of abilitiesData.breakdown) {
-            if (isExcluded('ability', ability.hrid)) {
-                trackExcluded('ability', ability.hrid, ability.name, ability.cost);
-                excludedAbilityCost += ability.cost;
-                if (equippedHridSet.has(ability.hrid)) {
-                    excludedEquippedCost += ability.cost;
-                }
-            } else {
-                remainingBreakdown.push(ability);
-                if (equippedHridSet.has(ability.hrid)) {
-                    remainingEquipped.push(ability);
-                } else {
-                    remainingOther.push(ability);
-                }
-            }
+            if (!isExcluded('ability', ability.hrid)) continue;
+            trackExcluded('ability', ability.hrid, ability.name, ability.cost);
+            excludedAbilities.add(ability.hrid);
+            excludedAbilityCost += ability.cost;
         }
         if (excludedAbilityCost > 0) {
+            const included = (ability) => !excludedAbilities.has(ability.hrid);
+            for (const ability of abilitiesData.equippedBreakdown) {
+                if (!included(ability)) excludedEquippedCost += ability.cost;
+            }
             abilitiesData = {
                 totalCost: abilitiesData.totalCost - excludedAbilityCost,
                 equippedCost: abilitiesData.equippedCost - excludedEquippedCost,
-                breakdown: remainingBreakdown,
-                equippedBreakdown: remainingEquipped,
-                otherBreakdown: remainingOther,
+                breakdown: abilitiesData.breakdown.filter(included),
+                equippedBreakdown: abilitiesData.equippedBreakdown.filter(included),
+                otherBreakdown: abilitiesData.otherBreakdown.filter(included),
             };
         }
     }
 
-    // Calculate guild shrines value — apply per-buff and whole-section exclusions
-    let guildShrinesData = calculateAllGuildShrinesCost();
-    if (isExcluded('assetType', 'guildShrines') && guildShrinesData.totalCost > 0) {
-        trackExcluded(
-            'assetType',
-            'guildShrines',
-            t('networthExclusionPopup.allGuildShrinesLabel'),
-            guildShrinesData.totalCost
-        );
-        guildShrinesData = { totalCost: 0, breakdown: [] };
-    } else {
-        let excludedBuffCost = 0;
-        const remainingBuffs = [];
-        for (const buff of guildShrinesData.breakdown) {
-            if (isExcluded('guildBuff', buff.hrid)) {
-                trackExcluded('guildBuff', buff.hrid, buff.name, buff.cost);
-                excludedBuffCost += buff.cost;
-            } else {
-                remainingBuffs.push(buff);
-            }
-        }
-        if (excludedBuffCost > 0) {
-            guildShrinesData = {
-                totalCost: guildShrinesData.totalCost - excludedBuffCost,
-                breakdown: remainingBuffs,
-            };
-        }
-    }
+    const guildShrinesData = applySectionExclusions(
+        calculateAllGuildShrinesCost(),
+        'guildShrines',
+        'guildBuff',
+        'networthExclusionPopup.allGuildShrinesLabel'
+    );
 
-    // Build excluded summary
     const excludedItems = [...excludedByKey.values()].sort((a, b) => b.amount - a.amount);
     const excludedTotal = excludedItems.reduce((sum, e) => sum + e.amount, 0);
 
-    // Calculate totals
     const currentAssetsTotal = equippedValue + inventoryValue + listingsValue;
     const fixedAssetsTotal =
         housesData.totalCost + abilitiesData.totalCost + abilityBooksValue + guildShrinesData.totalCost;
     const totalNetworth = currentAssetsTotal + fixedAssetsTotal;
 
-    // Sort breakdowns by value descending
     equippedBreakdown.sort((a, b) => b.value - a.value);
     inventoryBreakdown.sort((a, b) => b.value - a.value);
 
@@ -1203,13 +1045,7 @@ function createEmptyNetworthData() {
         fixedAssets: {
             total: 0,
             houses: { totalCost: 0, breakdown: [] },
-            abilities: {
-                totalCost: 0,
-                equippedCost: 0,
-                breakdown: [],
-                equippedBreakdown: [],
-                otherBreakdown: [],
-            },
+            abilities: emptyAbilityCosts(),
             abilityBooks: {
                 totalCost: 0,
                 breakdown: [],

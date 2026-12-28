@@ -28,12 +28,7 @@ vi.mock('../../core/storage.js', () => ({
 }));
 
 import storage from '../../core/storage.js';
-import {
-    getCharacterStorageKey,
-    loadEnhancementState,
-    saveCurrentSessionId,
-    saveSessions,
-} from './enhancement-storage.js';
+import { loadEnhancementState, saveCurrentSessionId, saveSessions } from './enhancement-storage.js';
 
 beforeEach(() => {
     mocks.values.clear();
@@ -90,14 +85,16 @@ describe('Enhancement storage character scoping', () => {
         await saveSessions({ session_1: {} }, 'character-a');
         await saveCurrentSessionId('session_1', 'character-a');
 
+        expect(storage.setJSON).toHaveBeenCalledTimes(1);
         expect(storage.setJSON).toHaveBeenCalledWith(
-            getCharacterStorageKey('enhancementTracker_sessions', 'character-a'),
+            'enhancementTracker_sessions:character-a',
             { session_1: {} },
             'settings',
             true
         );
+        expect(storage.set).toHaveBeenCalledTimes(1);
         expect(storage.set).toHaveBeenCalledWith(
-            getCharacterStorageKey('enhancementTracker_currentSession', 'character-a'),
+            'enhancementTracker_currentSession:character-a',
             'session_1',
             'settings',
             true

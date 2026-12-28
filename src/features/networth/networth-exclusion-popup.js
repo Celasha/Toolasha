@@ -16,6 +16,25 @@ import loadoutState from '../../core/loadout-state.js';
 import { getItemName, getAbilityName, getHouseRoomName, getItemCategoryName } from '../../utils/game-i18n.js';
 import { movePopup } from '../../utils/panel-drag.js';
 
+const SEARCH_LIMIT = 40;
+const ASSET_LABELS = {
+    equipped: 'networthExclusionPopup.allEquippedItemsLabel',
+    listings: 'networthExclusionPopup.allMarketListingsLabel',
+    houses: 'networthExclusionPopup.allHousesLabel',
+    abilities: 'networthExclusionPopup.allAbilitiesLabel',
+    abilityBooks: 'networthExclusionPopup.allAbilityBooksLabel',
+    guildShrines: 'networthExclusionPopup.allGuildShrinesLabel',
+};
+
+function countedItem(item) {
+    return { name: item.name + (item.count > 1 ? ' x' + item.count : ''), value: item.value ?? 0 };
+}
+
+function showAmount(element, amount, isOutlier) {
+    if (!(amount > 0)) return;
+    element.textContent = networthFormatter(Math.round(amount)) + (isOutlier ? ' ⚠' : '');
+    if (isOutlier) element.title = t('marketData.outlierPriceWarningTooltip');
+}
 class NetworthExclusionPopup {
     constructor() {
         this.container = null;
@@ -99,48 +118,11 @@ class NetworthExclusionPopup {
         // Asset types — only show if not already excluded and have remaining value
         const ca = networthData?.currentAssets;
         const fa = networthData?.fixedAssets;
-        if (!isExcluded('assetType', 'equipped') && (ca?.equipped?.value ?? 0) > 0)
-            add({
-                type: 'assetType',
-                value: 'equipped',
-                name: t('networthExclusionPopup.allEquippedItemsLabel'),
-                amount: ca.equipped.value,
-            });
-        if (!isExcluded('assetType', 'listings') && (ca?.listings?.value ?? 0) > 0)
-            add({
-                type: 'assetType',
-                value: 'listings',
-                name: t('networthExclusionPopup.allMarketListingsLabel'),
-                amount: ca.listings.value,
-            });
-        if (!isExcluded('assetType', 'houses') && (fa?.houses?.totalCost ?? 0) > 0)
-            add({
-                type: 'assetType',
-                value: 'houses',
-                name: t('networthExclusionPopup.allHousesLabel'),
-                amount: fa.houses.totalCost,
-            });
-        if (!isExcluded('assetType', 'abilities') && (fa?.abilities?.totalCost ?? 0) > 0)
-            add({
-                type: 'assetType',
-                value: 'abilities',
-                name: t('networthExclusionPopup.allAbilitiesLabel'),
-                amount: fa.abilities.totalCost,
-            });
-        if (!isExcluded('assetType', 'abilityBooks') && (fa?.abilityBooks?.totalCost ?? 0) > 0)
-            add({
-                type: 'assetType',
-                value: 'abilityBooks',
-                name: t('networthExclusionPopup.allAbilityBooksLabel'),
-                amount: fa.abilityBooks.totalCost,
-            });
-        if (!isExcluded('assetType', 'guildShrines') && (fa?.guildShrines?.totalCost ?? 0) > 0)
-            add({
-                type: 'assetType',
-                value: 'guildShrines',
-                name: t('networthExclusionPopup.allGuildShrinesLabel'),
-                amount: fa.guildShrines.totalCost,
-            });
+        for (const [value, label] of Object.entries(ASSET_LABELS)) {
+            const amount = ca?.[value]?.value ?? fa?.[value]?.totalCost;
+            if (amount > 0 && !isExcluded('assetType', value))
+                add({ type: 'assetType', value, name: t(label), amount });
+        }
 
         // Inventory categories — byCategory already reflects post-exclusion items
         for (const [catName, catData] of Object.entries(ca?.inventory?.byCategory ?? {})) {
@@ -169,22 +151,14 @@ class NetworthExclusionPopup {
             add({ type: 'item', value: itemHrid, name, amount, dedupKey: `item:${key}` });
         }
 
-        // Individual house rooms — breakdown already reflects post-exclusion
-        for (const room of fa?.houses?.breakdown ?? []) {
-            if (!room.hrid || isExcluded('houseRoom', room.hrid)) continue;
-            add({ type: 'houseRoom', value: room.hrid, name: room.name, amount: room.cost });
-        }
-
-        // Individual abilities — breakdown already reflects post-exclusion
-        for (const ability of fa?.abilities?.breakdown ?? []) {
-            if (!ability.hrid || isExcluded('ability', ability.hrid)) continue;
-            add({ type: 'ability', value: ability.hrid, name: ability.name, amount: ability.cost });
-        }
-
-        // Individual guild shrine buffs — breakdown already reflects post-exclusion
-        for (const buff of fa?.guildShrines?.breakdown ?? []) {
-            if (!buff.hrid || isExcluded('guildBuff', buff.hrid)) continue;
-            add({ type: 'guildBuff', value: buff.hrid, name: buff.name, amount: buff.cost });
+        for (const [type, section] of [
+            ['houseRoom', fa?.houses],
+            ['ability', fa?.abilities],
+            ['guildBuff', fa?.guildShrines],
+        ]) {
+            for (const { hrid, name, cost } of section?.breakdown ?? []) {
+                if (hrid && !isExcluded(type, hrid)) add({ type, value: hrid, name, amount: cost });
+            }
         }
 
         // Loadout snapshots — only show if not already excluded
@@ -217,12 +191,12 @@ class NetworthExclusionPopup {
      * @returns {Array}
      */
     _filterEntries(query) {
-        if (!query) return this.searchList.slice(0, 40);
+        if (!query) return this.searchList.slice(0, SEARCH_LIMIT);
         const lower = query.toLowerCase();
         const matches = [];
         for (const entry of this.searchList) {
             if (entry.name.toLowerCase().includes(lower)) matches.push(entry);
-            if (matches.length === 40) break;
+            if (matches.length === SEARCH_LIMIT) break;
         }
         return matches;
     }
@@ -437,45 +411,21 @@ class NetworthExclusionPopup {
         if (entry.type === 'assetType') {
             switch (entry.value) {
                 case 'equipped':
-                    return (ca?.equipped?.breakdown ?? []).map((i) => ({
-                        name: i.name,
-                        value: i.value ?? 0,
-                    }));
                 case 'listings':
-                    return (ca?.listings?.breakdown ?? []).map((i) => ({
-                        name: i.name,
-                        value: i.value ?? 0,
-                    }));
+                    return (ca?.[entry.value]?.breakdown ?? []).map(({ name, value }) => ({ name, value: value ?? 0 }));
                 case 'houses':
-                    return (fa?.houses?.breakdown ?? []).map((i) => ({
-                        name: i.name,
-                        value: i.cost ?? 0,
-                    }));
                 case 'abilities':
-                    return (fa?.abilities?.breakdown ?? []).map((i) => ({
-                        name: i.name,
-                        value: i.cost ?? 0,
-                    }));
-                case 'abilityBooks':
-                    return (fa?.abilityBooks?.breakdown ?? []).map((i) => ({
-                        name: `${i.name}${i.count > 1 ? ` x${i.count}` : ''}`,
-                        value: i.value ?? 0,
-                    }));
                 case 'guildShrines':
-                    return (fa?.guildShrines?.breakdown ?? []).map((i) => ({
-                        name: i.name,
-                        value: i.cost ?? 0,
-                    }));
+                    return (fa?.[entry.value]?.breakdown ?? []).map(({ name, cost }) => ({ name, value: cost ?? 0 }));
+                case 'abilityBooks':
+                    return (fa?.abilityBooks?.breakdown ?? []).map(countedItem);
             }
         }
 
         if (entry.type === 'category') {
             for (const [, catData] of Object.entries(ca?.inventory?.byCategory ?? {})) {
                 if (catData.categoryHrid === entry.value) {
-                    return (catData.items ?? []).map((i) => ({
-                        name: `${i.name}${i.count > 1 ? ` x${i.count}` : ''}`,
-                        value: i.value ?? 0,
-                    }));
+                    return (catData.items ?? []).map(countedItem);
                 }
             }
         }
@@ -544,7 +494,8 @@ class NetworthExclusionPopup {
             const nameSpan = document.createElement('span');
             nameSpan.style.cssText = `flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;`;
 
-            if (breakdownItems && breakdownItems.length > 0) {
+            const hasBreakdown = !!breakdownItems?.length;
+            if (hasBreakdown) {
                 const toggle = document.createElement('span');
                 toggle.textContent = isExpanded ? '▾ ' : '▸ ';
                 toggle.style.cssText = `cursor: pointer; color: rgba(255,255,255,0.4); font-size: 0.7rem; margin-right: 2px;`;
@@ -564,9 +515,7 @@ class NetworthExclusionPopup {
 
             const amountSpan = document.createElement('span');
             amountSpan.style.cssText = `color: rgba(255,255,255,0.5); white-space: nowrap; font-size: 0.78rem;`;
-            amountSpan.textContent =
-                entry.amount > 0 ? networthFormatter(Math.round(entry.amount)) + (entry.isOutlier ? ' ⚠' : '') : '';
-            if (entry.amount > 0 && entry.isOutlier) amountSpan.title = t('marketData.outlierPriceWarningTooltip');
+            showAmount(amountSpan, entry.amount, entry.isOutlier);
 
             const actionBtn = document.createElement('button');
             actionBtn.style.cssText = `
@@ -599,7 +548,7 @@ class NetworthExclusionPopup {
             wrapper.appendChild(row);
 
             // Expanded detail sub-list
-            if (isExpanded && breakdownItems && breakdownItems.length > 0) {
+            if (isExpanded && hasBreakdown) {
                 const detail = document.createElement('div');
                 detail.style.cssText = `
                     padding: 4px 0 4px 16px;
@@ -607,7 +556,7 @@ class NetworthExclusionPopup {
                     border-left: 1px solid rgba(255,255,255,0.08);
                 `;
 
-                const sorted = [...breakdownItems].sort((a, b) => b.value - a.value);
+                const sorted = breakdownItems.sort((a, b) => b.value - a.value);
 
                 for (const sub of sorted) {
                     const subRow = document.createElement('div');
@@ -625,9 +574,7 @@ class NetworthExclusionPopup {
 
                     const subVal = document.createElement('span');
                     subVal.style.cssText = `white-space: nowrap; color: rgba(255,255,255,0.4);`;
-                    subVal.textContent =
-                        sub.value > 0 ? networthFormatter(Math.round(sub.value)) + (sub.isOutlier ? ' ⚠' : '') : '';
-                    if (sub.value > 0 && sub.isOutlier) subVal.title = t('marketData.outlierPriceWarningTooltip');
+                    showAmount(subVal, sub.value, sub.isOutlier);
 
                     subRow.appendChild(subName);
                     subRow.appendChild(subVal);
@@ -651,15 +598,10 @@ class NetworthExclusionPopup {
         const entry = this.searchList.find((e) => e.type === exc.type && e.value === exc.value);
         if (entry) return entry.name;
 
-        const ASSET_TYPE_NAMES = {
-            equipped: t('networthExclusionPopup.allEquippedItemsLabel'),
-            listings: t('networthExclusionPopup.allMarketListingsLabel'),
-            houses: t('networthExclusionPopup.allHousesLabel'),
-            abilities: t('networthExclusionPopup.allAbilitiesLabel'),
-            abilityBooks: t('networthExclusionPopup.allAbilityBooksLabel'),
-            guildShrines: t('networthExclusionPopup.allGuildShrinesLabel'),
-        };
-        if (exc.type === 'assetType') return ASSET_TYPE_NAMES[exc.value] ?? exc.value;
+        if (exc.type === 'assetType') {
+            const key = ASSET_LABELS[exc.value];
+            return key ? t(key) : exc.value;
+        }
         if (exc.type === 'loadout') return t('networthExclusionPopup.loadoutNameLabel', { name: exc.value });
 
         const gd = dataManager.getInitClientData();

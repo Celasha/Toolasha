@@ -15,6 +15,7 @@
  */
 
 import config from '../../core/config.js';
+import { findFrontAction, countAttempts, extractItemHrid, extractEnhancementLevel } from './alchemy-history-utils.js';
 import storage from '../../core/storage.js';
 import webSocketHook from '../../core/websocket.js';
 import dataManager from '../../core/data-manager.js';
@@ -30,7 +31,7 @@ class CoinifyHistoryTracker {
     constructor() {
         this.isInitialized = false;
         this.characterId = null;
-        this.activeSession = null; // Current in-progress session object
+        this.activeSession = null;
         this.handlers = {
             actionsUpdated: (data) => this.handleActionsUpdated(data),
             actionCompleted: (data) => this.handleActionCompleted(data),
@@ -67,7 +68,7 @@ class CoinifyHistoryTracker {
     }
 
     /**
-     * One-time cleanup of 0-attempt sessions persisted by a prior bug
+     * Prune old 0-attempt sessions when initializing or switching characters.
      * (queue reorders were mistaken for action changes, creating empty session rows)
      */
     async pruneEmptySessions() {
@@ -104,12 +105,7 @@ class CoinifyHistoryTracker {
      * @param {Object} data - WebSocket message data
      */
     async handleActionsUpdated(data) {
-        const actions = data.endCharacterActions || [];
-        // Queue reordering can reshuffle array order without anything actually starting —
-        // only the lowest-ordinal match is the active/front action.
-        const coinifyAction = actions
-            .filter((a) => a.actionHrid === COINIFY_ACTION_HRID)
-            .reduce((front, a) => (!front || a.ordinal < front.ordinal ? a : front), null);
+        const coinifyAction = findFrontAction(data.endCharacterActions || [], COINIFY_ACTION_HRID);
 
         if (coinifyAction) {
             const inputItemHrid = this.extractItemHrid(coinifyAction.primaryItemHash);
@@ -120,19 +116,15 @@ class CoinifyHistoryTracker {
             }
 
             if (!this.activeSession) {
-                // No active session — start one
                 await this.startSession(inputItemHrid, enhancementLevel, Date.now());
             } else if (
                 this.activeSession.inputItemHrid !== inputItemHrid ||
                 this.activeSession.enhancementLevel !== enhancementLevel
             ) {
-                // Different item or enhancement level — end current session and start new one
                 await this.endSession();
                 await this.startSession(inputItemHrid, enhancementLevel, Date.now());
             }
-            // Same item and level and active session — nothing to do
         } else if (this.activeSession) {
-            // No coinify action in the update — end any active session
             await this.endSession();
         }
     }
@@ -169,13 +161,7 @@ class CoinifyHistoryTracker {
 
         // Derive actual attempt count from currentCount delta (handles batched efficiency procs)
         const currentCount = action.currentCount || 0;
-        let attemptCount;
-        if (this.lastCurrentCount !== null && currentCount > this.lastCurrentCount) {
-            attemptCount = currentCount - this.lastCurrentCount;
-        } else {
-            // First tick or counter reset — fall back to at least the success count
-            attemptCount = Math.max(successCount, 1);
-        }
+        const attemptCount = countAttempts(currentCount, this.lastCurrentCount, successCount);
         this.lastCurrentCount = currentCount;
 
         this.activeSession.totalAttempts += attemptCount;
@@ -329,17 +315,7 @@ class CoinifyHistoryTracker {
      * @returns {string|null} Item HRID or null
      */
     extractItemHrid(hash) {
-        if (!hash) {
-            return null;
-        }
-
-        const parts = hash.split('::');
-        if (parts.length < 3) {
-            return null;
-        }
-
-        const hrid = parts[2];
-        return hrid.startsWith('/items/') ? hrid : null;
+        return extractItemHrid(hash);
     }
 
     /**
@@ -349,21 +325,7 @@ class CoinifyHistoryTracker {
      * @returns {number} Enhancement level (0 if not present or not a number)
      */
     extractEnhancementLevel(hash) {
-        if (!hash) {
-            return 0;
-        }
-
-        const parts = hash.split('::');
-        const last = parts[parts.length - 1];
-
-        if (last && !last.startsWith('/')) {
-            const parsed = parseInt(last, 10);
-            if (!isNaN(parsed) && parsed >= 0) {
-                return parsed;
-            }
-        }
-
-        return 0;
+        return extractEnhancementLevel(hash);
     }
 }
 

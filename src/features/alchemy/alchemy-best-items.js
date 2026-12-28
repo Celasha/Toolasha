@@ -20,6 +20,7 @@ import assetManifest from '../../utils/asset-manifest.js';
 import { resolveActionContext } from '../../utils/action-context.js';
 import { navigateToMarketplace } from '../../utils/marketplace-tabs.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
+import { createAlchemyTab } from './alchemy-tab.js';
 import { getAlchemyBaseXP } from './alchemy-xp.js';
 
 /**
@@ -97,12 +98,11 @@ function getCatalystLabel(catalystHrid) {
 /**
  * Calculate expected XP per action for an item
  */
-function calcXpPerAction(actionType, itemLevel, successRate) {
+function calcXpPerAction(actionType, itemLevel, successRate, multiplier) {
     const baseXP = getAlchemyBaseXP(actionType, itemLevel);
     if (baseXP === 0) return 0;
 
-    const xpData = calculateExperienceMultiplier('/skills/alchemy', '/action_types/alchemy');
-    const fullXP = baseXP * xpData.totalMultiplier;
+    const fullXP = baseXP * multiplier;
 
     // Expected value: success gives full XP, failure gives 10%
     return successRate * fullXP + (1 - successRate) * fullXP * 0.1;
@@ -172,38 +172,15 @@ export class AlchemyBestItems {
 
             // Verify this is the alchemy tablist via the game-translated Coinify action label
             const tabButtons = Array.from(tablist.children);
-            const hasCoinify = tabButtons.some((btn) => isAlchemyActionTab(btn, 'coinify'));
-            if (!hasCoinify) return;
-
-            // Already injected?
             if (tablist.querySelector('[data-mwi-best-items-tab="true"]')) return;
 
             // Clone an existing tab for structure
             const referenceTab = tabButtons.find((btn) => isAlchemyActionTab(btn, 'coinify'));
             if (!referenceTab) return;
 
-            const tab = referenceTab.cloneNode(true);
-            tab.setAttribute('data-mwi-best-items-tab', 'true');
-            tab.classList.remove('Mui-selected');
-            tab.setAttribute('aria-selected', 'false');
-            tab.setAttribute('tabindex', '-1');
-
-            // Set label
-            const badge = tab.querySelector('.TabsComponent_badge__1Du26');
-            if (badge) {
-                const badgeSpan = badge.querySelector('.MuiBadge-badge');
-                badge.textContent = '';
-                badge.appendChild(document.createTextNode(t('alchemyBestItems.tabLabel')));
-                if (badgeSpan) badge.appendChild(badgeSpan);
-            } else {
-                tab.textContent = t('alchemyBestItems.tabLabel');
-            }
-
-            tab.addEventListener('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                this.openModal();
-            });
+            const tab = createAlchemyTab(referenceTab, 'data-mwi-best-items-tab', t('alchemyBestItems.tabLabel'), () =>
+                this.openModal()
+            );
 
             tablist.appendChild(tab);
             this.alchemyTab = tab;
@@ -253,13 +230,14 @@ export class AlchemyBestItems {
     /**
      * Calculate rankings for a given alchemy type
      * @param {string} alchemyType - 'coinify', 'decompose', or 'transmute'
-     * @returns {Array} Sorted array of item results
+     * @returns {Array} Item results in source order, sorted later by renderTable
      */
     calculateRankings(alchemyType) {
         const gameData = dataManager.getInitClientData();
         if (!gameData?.itemDetailMap) return [];
 
         const results = [];
+        let xpMultiplier;
         // Rank with the saved alchemy loadout when "Use saved loadouts" is on (current gear otherwise),
         // the same as the item tooltips
         const actionContext = resolveActionContext('/action_types/alchemy');
@@ -292,7 +270,8 @@ export class AlchemyBestItems {
             if (!profitData) continue;
 
             const itemLevel = itemDetails.itemLevel || 1;
-            const xpPerAction = calcXpPerAction(alchemyType, itemLevel, profitData.successRate);
+            xpMultiplier ??= calculateExperienceMultiplier('/skills/alchemy', '/action_types/alchemy').totalMultiplier;
+            const xpPerAction = calcXpPerAction(alchemyType, itemLevel, profitData.successRate, xpMultiplier);
             const xpPerHour = profitData.actionsPerHour * xpPerAction;
 
             results.push({
@@ -417,7 +396,6 @@ export class AlchemyBestItems {
             controls.appendChild(tab);
         }
 
-        // Spacer
         const spacer = document.createElement('div');
         spacer.style.flex = '1';
         controls.appendChild(spacer);
@@ -491,19 +469,6 @@ export class AlchemyBestItems {
             font-size: 0.75rem; outline: none;
         `;
 
-        // Profit/hr filter
-        const profitFilter = document.createElement('span');
-        profitFilter.style.cssText = 'display: flex; align-items: center; gap: 4px;';
-        profitFilter.innerHTML = t('alchemyBestItems.profitFilterLabel');
-        const profitMin = document.createElement('input');
-        profitMin.type = 'text';
-        profitMin.placeholder = t('alchemyBestItems.minPlaceholder');
-        profitMin.style.cssText = filterInputStyle;
-        const profitMax = document.createElement('input');
-        profitMax.type = 'text';
-        profitMax.placeholder = t('alchemyBestItems.maxPlaceholder');
-        profitMax.style.cssText = filterInputStyle;
-
         const parseFilterValue = (val) => {
             if (!val) return null;
             val = normalizeGameNumbers(val).trim().toLowerCase().replace(',', '.');
@@ -530,31 +495,26 @@ export class AlchemyBestItems {
             this.renderTable();
         };
 
-        profitMin.addEventListener('change', onFilterChange);
-        profitMax.addEventListener('change', onFilterChange);
-        profitFilter.appendChild(profitMin);
-        profitFilter.appendChild(document.createTextNode('–'));
-        profitFilter.appendChild(profitMax);
-        filterRow.appendChild(profitFilter);
-
-        // Item price filter
-        const priceFilter = document.createElement('span');
-        priceFilter.style.cssText = 'display: flex; align-items: center; gap: 4px;';
-        priceFilter.innerHTML = t('alchemyBestItems.itemPriceFilterLabel');
-        const priceMin = document.createElement('input');
-        priceMin.type = 'text';
-        priceMin.placeholder = t('alchemyBestItems.minPlaceholder');
-        priceMin.style.cssText = filterInputStyle;
-        const priceMax = document.createElement('input');
-        priceMax.type = 'text';
-        priceMax.placeholder = t('alchemyBestItems.maxPlaceholder');
-        priceMax.style.cssText = filterInputStyle;
-        priceMin.addEventListener('change', onFilterChange);
-        priceMax.addEventListener('change', onFilterChange);
-        priceFilter.appendChild(priceMin);
-        priceFilter.appendChild(document.createTextNode('–'));
-        priceFilter.appendChild(priceMax);
-        filterRow.appendChild(priceFilter);
+        const addRange = (label) => {
+            const filter = document.createElement('span');
+            filter.style.cssText = 'display: flex; align-items: center; gap: 4px;';
+            filter.innerHTML = label;
+            const inputs = [t('alchemyBestItems.minPlaceholder'), t('alchemyBestItems.maxPlaceholder')].map(
+                (placeholder) => {
+                    const input = document.createElement('input');
+                    input.type = 'text';
+                    input.placeholder = placeholder;
+                    input.style.cssText = filterInputStyle;
+                    input.addEventListener('change', onFilterChange);
+                    return input;
+                }
+            );
+            filter.append(inputs[0], '–', inputs[1]);
+            filterRow.appendChild(filter);
+            return inputs;
+        };
+        const [profitMin, profitMax] = addRange(t('alchemyBestItems.profitFilterLabel'));
+        const [priceMin, priceMax] = addRange(t('alchemyBestItems.itemPriceFilterLabel'));
 
         // Max level filter - pre-filled from the player's current Alchemy skill level when the
         // setting is on, so results default to recipes the player can actually perform today.
@@ -599,7 +559,6 @@ export class AlchemyBestItems {
 
         content.appendChild(filterRow);
 
-        // Table container
         const tableContainer = document.createElement('div');
         tableContainer.setAttribute('data-mwi-best-table', 'true');
         content.appendChild(tableContainer);
@@ -648,38 +607,32 @@ export class AlchemyBestItems {
             return primary !== 0 ? primary : b.xpPerHour - a.xpPerHour;
         });
 
-        // Update title
         const title = this.modal.querySelector('[data-mwi-best-title]');
         if (title) {
             title.textContent = t('alchemyBestItems.modalTitle', { type: getAlchemyTypeLabel(this.currentType) });
         }
 
-        // Update tab styling
         this.modal.querySelectorAll('[data-mwi-type-tab]').forEach((tab) => {
             const isActive = tab.getAttribute('data-mwi-type-tab') === this.currentType;
             tab.style.background = isActive ? config.COLOR_ACCENT : 'transparent';
         });
 
-        // Update sort button styling
         this.modal.querySelectorAll('[data-mwi-sort-btn]').forEach((btn) => {
             const isActive = btn.getAttribute('data-mwi-sort-btn') === this.sortMode;
             btn.style.background = isActive ? '#555' : 'transparent';
         });
 
-        // Update profitable toggle styling
         const profitToggle = this.modal.querySelector('[data-mwi-profit-toggle]');
         if (profitToggle) {
             profitToggle.style.background = this.profitableOnly ? '#555' : 'transparent';
         }
 
-        // Build table
         const container = this.modal.querySelector('[data-mwi-best-table]');
         if (!container) return;
 
         const table = document.createElement('table');
         table.style.cssText = 'width: 100%; border-collapse: collapse; font-size: 0.8rem;';
 
-        // Header row
         const thead = document.createElement('thead');
         const headerRow = document.createElement('tr');
         headerRow.style.cssText = 'border-bottom: 1px solid #555;';
@@ -694,14 +647,12 @@ export class AlchemyBestItems {
         ]) {
             const th = document.createElement('th');
             th.textContent = col.label;
-            th.style.cssText = 'padding: 6px 8px; text-align: left; color: #aaa; font-weight: 500;';
-            th.style.textAlign = col.align;
+            th.style.cssText = `padding: 6px 8px; text-align: ${col.align}; color: #aaa; font-weight: 500;`;
             headerRow.appendChild(th);
         }
         thead.appendChild(headerRow);
         table.appendChild(thead);
 
-        // Body rows
         const tbody = document.createElement('tbody');
         const maxRows = 100;
         const playerAlchemyLevel = getPlayerAlchemyLevel();
@@ -711,7 +662,6 @@ export class AlchemyBestItems {
             const row = document.createElement('tr');
             row.style.cssText = 'border-bottom: 1px solid #333;';
 
-            // Rank
             const rankTd = document.createElement('td');
             rankTd.textContent = i + 1;
             rankTd.style.cssText = 'padding: 4px 8px; text-align: center; color: #888;';
@@ -720,14 +670,7 @@ export class AlchemyBestItems {
             // Name (clickable → marketplace)
             const nameTd = document.createElement('td');
             nameTd.style.cssText = 'padding: 4px 8px;';
-            const nameLink = document.createElement('span');
-            nameLink.textContent = getItemName(item.itemHrid, item.name);
-            nameLink.style.cssText = 'color: #93c5fd; cursor: pointer; text-decoration: underline;';
-            nameLink.addEventListener('click', (e) => {
-                e.stopPropagation();
-                navigateToMarketplace(item.itemHrid);
-            });
-            nameTd.appendChild(nameLink);
+            nameTd.appendChild(this._makeItemLink(getItemName(item.itemHrid, item.name), item.itemHrid));
             // Untradable items have no market price, so their value here is an assumption
             if (isUntradableCape(item.itemHrid)) {
                 const assumedMarker = document.createElement('span');

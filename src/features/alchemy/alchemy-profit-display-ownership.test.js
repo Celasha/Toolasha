@@ -79,14 +79,11 @@ const catalystWhatIf = await import('./alchemy-catalyst-whatif.js');
 
 function makeFullProfitData(overrides = {}) {
     return {
-        actionType: 'coinify',
-        itemHrid: ITEM_HRID,
+        ...makePureMetrics(),
         enhancementLevel: 0,
         profitPerHour: 1000,
         profitPerDay: 24000,
         revenuePerHour: 2000,
-        actionsPerHour: 100,
-        actionTime: 10,
         materialCost: 5,
         catalystPrice: 0,
         costPerAttempt: 5,
@@ -115,21 +112,8 @@ function makeFullProfitData(overrides = {}) {
         ],
         catalystCost: { itemHrid: null, price: 0, costPerSuccess: 0, costPerAttempt: 0, costPerHour: 0 },
         consumableCosts: [],
-        successRate: 0.7,
-        efficiency: 0,
-        successRateBreakdown: { total: 0.7, base: 0.7, tea: 0, catalyst: 0 },
-        efficiencyBreakdown: {
-            levelEfficiency: 0,
-            houseEfficiency: 0,
-            teaEfficiency: 0,
-            equipmentEfficiency: 0,
-            communityEfficiency: 0,
-            achievementEfficiency: 0,
-        },
-        actionSpeedBreakdown: { total: 0, equipment: 0, tea: 0, equipmentDetails: [], teaDetails: [] },
         winningCatalystHrid: null,
         winningTeaUsed: false,
-        pricingMode: 'hybrid',
         ...overrides,
     };
 }
@@ -244,8 +228,18 @@ describe('AlchemyProfitDisplay.createDisplay ownership split (TLA-026)', () => {
         expect(document.querySelectorAll('[data-mwi-inline-xp-owner="alchemy"]').length).toBe(1);
     });
 
-    test('7. removeDisplay cleans up all sections and the inline rate, whether or not Profitability was ever shown', () => {
-        display.createDisplay(infoContainer, makePureMetrics(), 'coinify', ITEM_HRID, false);
+    test.each([true, false])('7. removeDisplay clears sections and inline XP with hasProfitData=%s', (full) => {
+        display.createDisplay(
+            infoContainer,
+            full ? makeFullProfitData() : makePureMetrics(),
+            'coinify',
+            ITEM_HRID,
+            full
+        );
+        expect(!!document.getElementById('mwi-alchemy-profit')).toBe(full);
+        expect(document.getElementById('mwi-alchemy-speed-time')).not.toBeNull();
+        expect(document.getElementById('mwi-alchemy-level-progress')).not.toBeNull();
+        expect(document.querySelector('[data-mwi-inline-xp-owner="alchemy"]')).not.toBeNull();
 
         display.removeDisplay();
 
@@ -293,28 +287,32 @@ describe('AlchemyProfitDisplay.createDisplay ownership split (TLA-026)', () => {
         expect(document.getElementById('mwi-alchemy-profit')).toBeNull();
         expect(document.getElementById('mwi-alchemy-speed-time')).toBeNull();
         expect(document.getElementById('mwi-alchemy-level-progress')).toBeNull();
-        expect(display.displayElement?.parentNode).toBe(infoContainer);
+        const anchor = document.getElementById('mwi-alchemy-display-anchor');
+        expect(anchor).toBe(display.displayElement);
+        expect(anchor.parentNode).toBe(infoContainer);
+        expect(anchor.style.display).toBe('none');
 
         display.removeDisplay();
 
-        expect(document.getElementById('mwi-alchemy-display-anchor')).toBeNull();
+        expect(anchor.isConnected).toBe(false);
     });
 
     test('15. editing the target level fills the Repeat input with the actions needed', () => {
-        display.createDisplay(infoContainer, makeFullProfitData(), 'coinify', ITEM_HRID, true);
-        const repeatInput = document.querySelector('.maxActionCountInput__x input');
-        const targetInput = document.getElementById('mwi-alchemy-target-level-input');
-        const expectedActions = document
-            .getElementById('mwi-alchemy-target-level-result')
-            .textContent.match(/[\d,]+/)[0]
-            .replace(/,/g, '');
+        gameDataState.levelExperienceTable[12] = 3000;
+        try {
+            display.createDisplay(infoContainer, makeFullProfitData(), 'coinify', ITEM_HRID, true);
+            const repeatInput = document.querySelector('.maxActionCountInput__x input');
+            const targetInput = document.getElementById('mwi-alchemy-target-level-input');
 
-        repeatInput.value = '';
-        targetInput.value = '11';
-        targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+            repeatInput.value = '';
+            targetInput.value = '12';
+            targetInput.dispatchEvent(new Event('input', { bubbles: true }));
 
-        expect(Number(repeatInput.value)).toBeGreaterThan(0);
-        expect(repeatInput.value).toBe(expectedActions);
+            // 14.6 XP per action. Queue 35 to level 11, then 69 with the extra 1% efficiency.
+            expect(repeatInput.value).toBe('104');
+        } finally {
+            delete gameDataState.levelExperienceTable[12];
+        }
     });
 
     test('16. an invalid target level leaves the Repeat input alone', () => {
@@ -349,6 +347,8 @@ describe('AlchemyProfitDisplay.createDisplay ownership split (TLA-026)', () => {
         const primeData = () =>
             makeFullProfitData({
                 successRate: 0.75,
+                actionTime: 5,
+                actionsPerHour: 720,
                 profitPerHour: 5000,
                 profitPerDay: 120000,
                 catalystCost: {
@@ -396,8 +396,8 @@ describe('AlchemyProfitDisplay.createDisplay ownership split (TLA-026)', () => {
 
             const profitText = document.getElementById('mwi-alchemy-profit').textContent;
             expect(profitText).toContain('do not reflect your real outcome');
-            expect(profitText).toContain('75');
-            expect(document.getElementById('mwi-alchemy-speed-time')).not.toBeNull();
+            expect(profitText).toContain('75.0%');
+            expect(document.getElementById('mwi-alchemy-speed-time').textContent).toContain('10.00');
             expect(document.getElementById('mwi-alchemy-level-progress')).not.toBeNull();
             const levelText = document.getElementById('mwi-alchemy-level-progress').textContent;
             expect(levelText).toContain('70.00% success');
@@ -405,14 +405,16 @@ describe('AlchemyProfitDisplay.createDisplay ownership split (TLA-026)', () => {
         });
     });
 
-    test('transmute/decompose still work end-to-end through the non-market path', () => {
-        display.createDisplay(
-            buildAlchemyComponentDom(),
-            makePureMetrics({ actionType: 'decompose' }),
-            'decompose',
-            ITEM_HRID,
-            false
+    test.each(['transmute', 'decompose'])('%s retains XP and timing when prices are missing', async (type) => {
+        alchemyProfitMock.getCurrentActionHrid.mockReturnValue(`/actions/alchemy/${type}`);
+        alchemyProfitMock.extractRequirements.mockResolvedValue([{ itemHrid: ITEM_HRID }]);
+        alchemyProfitCalculatorMock.calculateAlchemyActionMetrics.mockReturnValue(
+            makePureMetrics({ actionType: type })
         );
+        await display.updateDisplay(infoContainer);
+        expect(alchemyProfitCalculatorMock.calculateAlchemyActionMetrics).toHaveBeenCalledWith(ITEM_HRID, type);
+        expect(document.getElementById('mwi-alchemy-profit')).toBeNull();
+        expect(document.querySelector('[data-mwi-inline-xp-owner="alchemy"]')).not.toBeNull();
         expect(document.getElementById('mwi-alchemy-speed-time')).not.toBeNull();
         expect(document.getElementById('mwi-alchemy-level-progress')).not.toBeNull();
     });
@@ -512,9 +514,11 @@ describe('AlchemyProfitDisplay.updateDisplay routing to the pure metrics fallbac
 
     test('13. with the equipped catalyst selected, no what-if is computed or published', async () => {
         alchemyProfitCalculatorMock.calculateCoinifyProfit.mockReturnValue(makeFullProfitData());
-
+        const notify = vi.fn();
+        const unsubscribe = catalystWhatIf.onCatalystWhatIfChange(notify);
         await display.updateDisplay(infoContainer);
-
+        unsubscribe();
+        expect(notify).not.toHaveBeenCalled();
         expect(alchemyProfitCalculatorMock.calculateCoinifyProfit).toHaveBeenCalledTimes(1);
         expect(catalystWhatIf.getCatalystWhatIfResult()).toBeNull();
     });

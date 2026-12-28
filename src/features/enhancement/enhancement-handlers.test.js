@@ -126,7 +126,6 @@ const mocks = vi.hoisted(() => {
     };
 
     const config = { getSetting: vi.fn(() => true) };
-    const marketAPI = { getPrice: vi.fn(() => ({ ask: 0, bid: 0 })) };
     const enhancementUI = { switchToSession: vi.fn(), scheduleUpdate: vi.fn() };
 
     return {
@@ -136,7 +135,6 @@ const mocks = vi.hoisted(() => {
         tracker,
         dataManager,
         config,
-        marketAPI,
         enhancementUI,
     };
 });
@@ -144,7 +142,8 @@ const mocks = vi.hoisted(() => {
 vi.mock('../../core/websocket.js', () => ({ default: mocks.webSocketHook }));
 vi.mock('../../core/data-manager.js', () => ({ default: mocks.dataManager }));
 vi.mock('../../core/config.js', () => ({ default: mocks.config }));
-vi.mock('../../api/marketplace.js', () => ({ default: mocks.marketAPI }));
+// Indirect dependency of market-data. Keep its socket listeners out of this handler test.
+vi.mock('../../api/marketplace.js', () => ({ default: { getPrice: vi.fn(() => ({ ask: 0, bid: 0 })) } }));
 vi.mock('./enhancement-ui.js', () => ({ default: mocks.enhancementUI }));
 vi.mock('./enhancement-tracker.js', () => ({ default: mocks.tracker }));
 vi.mock('./enhancement-xp.js', () => ({
@@ -212,12 +211,7 @@ describe('Enhancement Tracker mid-run bootstrap (TLA-043)', () => {
 
         setupEnhancementHandlers();
 
-        expect(mocks.callOrder).toEqual([
-            'on:action_completed',
-            'on:actions_updated',
-            'on:*',
-            'inspect:getCurrentActions',
-        ]);
+        expect(mocks.callOrder).toEqual(['on:action_completed', 'on:actions_updated', 'inspect:getCurrentActions']);
         expect(tracker.pendingSessionStart).toBe(true);
 
         await invoke('action_completed', completedPayload({ currentCount: 2071, primaryItemHash: '/items/tome::0' }));
@@ -272,9 +266,7 @@ describe('Enhancement Tracker mid-run bootstrap (TLA-043)', () => {
         const session = tracker.getCurrentSession();
         // previousLevel 0, enhancingLevel 50 (mocked skill), toolBonus 0, itemLevel 10 - above item
         // level, so multiplier > 1; base rate for level 0 is 50%.
-        expect(session.lastExpectedChance).not.toBeNull();
-        expect(session.lastExpectedChance).toBeGreaterThan(0.5);
-        expect(session.lastExpectedChance).toBeLessThanOrEqual(1);
+        expect(session.lastExpectedChance).toBeCloseTo(0.51);
     });
 
     test('ET-MR22: an unknown item level (not in itemDetailMap) passes a null expected chance rather than throwing', async () => {
@@ -290,9 +282,10 @@ describe('Enhancement Tracker mid-run bootstrap (TLA-043)', () => {
     test('ET-MR04: unrelated action_completed never creates an Enhancement Tracker session', async () => {
         setupEnhancementHandlers();
 
-        await invoke('action_completed', {
-            endCharacterAction: { actionHrid: '/actions/tailoring/umbral_tunic', currentCount: 99 },
-        });
+        await invoke(
+            'action_completed',
+            completedPayload({ actionHrid: '/actions/tailoring/umbral_tunic', currentCount: 99 })
+        );
 
         expect(tracker.getCurrentSession()).toBeNull();
     });
@@ -365,17 +358,10 @@ describe('Enhancement Tracker mid-run bootstrap (TLA-043)', () => {
         expect(tracker.getCurrentSession()).toBeTruthy();
     });
 
-    test('ET-MR08: init with characterActions already containing Enhance does not wait for actions_updated', async () => {
-        mocks.dataManager.getCurrentActions.mockImplementation(() => {
-            mocks.callOrder.push('inspect:getCurrentActions');
-            return [activeEnhanceAction()];
-        });
-
+    test('ET-MR08: a cached completed action does not arm a pending session', () => {
+        mocks.dataManager.getCurrentActions.mockReturnValue([activeEnhanceAction({ isDone: true })]);
         setupEnhancementHandlers();
-
-        await invoke('action_completed', completedPayload({ currentCount: 2071, primaryItemHash: '/items/tome::0' }));
-
-        expect(tracker.getCurrentSession()).toBeTruthy();
+        expect(tracker.pendingSessionStart).toBe(false);
     });
 
     test('ET-MR09: Clear mid-session (pendingSessionStart already set) still bootstraps the next result', async () => {
@@ -493,14 +479,12 @@ describe('Enhancement Tracker mid-run bootstrap (TLA-043)', () => {
         expect(tracker.getCurrentSession()).toBeNull();
     });
 
-    test('ET-MR17: disable cleanup removes action_completed/actions_updated/wildcard handlers exactly once', () => {
+    test('ET-MR17: cleanup removes each registered action handler exactly once', () => {
         setupEnhancementHandlers();
         cleanupEnhancementHandlers();
 
-        expect(mocks.webSocketHook.off).toHaveBeenCalledTimes(3);
-        expect(mocks.webSocketHook.off).toHaveBeenCalledWith('action_completed', expect.any(Function));
-        expect(mocks.webSocketHook.off).toHaveBeenCalledWith('actions_updated', expect.any(Function));
-        expect(mocks.webSocketHook.off).toHaveBeenCalledWith('*', expect.any(Function));
+        expect(mocks.webSocketHook.off).toHaveBeenCalledTimes(2);
+        expect(mocks.capturedHandlers).toEqual({});
     });
 
     test('ET-MR18: setting disabled skips bootstrap and ignores enhancement completions', async () => {

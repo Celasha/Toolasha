@@ -24,10 +24,6 @@ vi.mock('../../core/data-manager.js', () => ({
     },
 }));
 
-vi.mock('../../api/marketplace.js', () => ({
-    default: { getPrice: vi.fn(() => ({ ask: 100 })) },
-}));
-
 vi.mock('../../utils/market-data.js', () => ({
     getItemPriceOutlierInfo: (...args) => mocks.getItemPriceOutlierInfo(...args),
 }));
@@ -185,15 +181,18 @@ describe('EnhancementTracker character lifecycle', () => {
 });
 
 describe('EnhancementTracker cost tracking - outlier guard propagation', () => {
-    test('trackMaterialCost flags the material as outlier when the resolved price was substituted', async () => {
+    let tracker;
+    beforeEach(async () => {
         const session = createSession('/items/sword', 'Sword', 0, 5, 0);
         mocks.loadEnhancementState.mockResolvedValue({
             sessions: { [session.id]: session },
             currentSessionId: session.id,
         });
-        mocks.getItemPriceOutlierInfo.mockReturnValueOnce({ value: 100, isOutlier: true });
-        const tracker = new EnhancementTracker();
+        tracker = new EnhancementTracker();
         await tracker.initialize();
+    });
+    test('trackMaterialCost flags the material as outlier when the resolved price was substituted', async () => {
+        mocks.getItemPriceOutlierInfo.mockReturnValueOnce({ value: 100, isOutlier: true });
 
         await tracker.trackMaterialCost('/items/ore', 5);
 
@@ -201,49 +200,34 @@ describe('EnhancementTracker cost tracking - outlier guard propagation', () => {
     });
 
     test('trackMaterialCost falls back to the bid-mode lookup when ask resolves to no price', async () => {
-        const session = createSession('/items/sword', 'Sword', 0, 5, 0);
-        mocks.loadEnhancementState.mockResolvedValue({
-            sessions: { [session.id]: session },
-            currentSessionId: session.id,
-        });
         mocks.getItemPriceOutlierInfo
             .mockReturnValueOnce({ value: null, isOutlier: false })
             .mockReturnValueOnce({ value: 80, isOutlier: true });
-        const tracker = new EnhancementTracker();
-        await tracker.initialize();
 
         await tracker.trackMaterialCost('/items/ore', 5);
-
+        expect(mocks.getItemPriceOutlierInfo.mock.calls).toEqual([
+            ['/items/ore', { mode: 'ask' }],
+            ['/items/ore', { mode: 'bid' }],
+        ]);
         const material = tracker.getCurrentSession().materialCosts['/items/ore'];
         expect(material.totalCost).toBe(400);
         expect(material.isOutlier).toBe(true);
     });
 
     test('trackProtectionCost threads a caller-provided isOutlier flag into the session', async () => {
-        const session = createSession('/items/sword', 'Sword', 0, 5, 0);
-        mocks.loadEnhancementState.mockResolvedValue({
-            sessions: { [session.id]: session },
-            currentSessionId: session.id,
-        });
-        const tracker = new EnhancementTracker();
-        await tracker.initialize();
-
         await tracker.trackProtectionCost('/items/mirror_of_protection', 5000, true);
 
         expect(tracker.getCurrentSession().protectionCostIsOutlier).toBe(true);
     });
 
     test('trackProtectionCost defaults isOutlier to false when the caller omits it', async () => {
-        const session = createSession('/items/sword', 'Sword', 0, 5, 0);
-        mocks.loadEnhancementState.mockResolvedValue({
-            sessions: { [session.id]: session },
-            currentSessionId: session.id,
-        });
-        const tracker = new EnhancementTracker();
-        await tracker.initialize();
-
         await tracker.trackProtectionCost('/items/mirror_of_protection', 5000);
 
-        expect(tracker.getCurrentSession().protectionCostIsOutlier).toBe(false);
+        expect(tracker.getCurrentSession()).toMatchObject({
+            protectionCount: 1,
+            protectionItemHrid: '/items/mirror_of_protection',
+            protectionCost: 5000,
+            protectionCostIsOutlier: false,
+        });
     });
 });
