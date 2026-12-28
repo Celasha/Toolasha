@@ -142,7 +142,9 @@ control of every row. Generated cards exercise host lookup and discovery with mi
 
 ### Replaying an open history
 
-Run this separate comparison after building both versions above.
+Run this separate comparison after building both versions above. The saved report includes a seven-pair
+session and an additional fourteen-pair session. Both used the commands below with the corresponding
+`REPEATS` count. The second session's round numbers were offset by seven before combining the records.
 
 ```bash
 CASES=dungeon,open,live,keys CONTROL=1 REPEATS=7 node perf/benchmark.cjs \
@@ -161,6 +163,26 @@ Neither measures 49 separately painted frames or typical wall time between waves
 separate native scroll test on a blank page with the same 200 px viewport height, approximate 500-row scroll
 distance and frame count. It has no Toolasha code or row validation. This reference is outside the workload
 totals and is never subtracted from them.
+
+### Comparing the history fix to the previous PR build
+
+To isolate this revision, build the previous commit of the PR in a temporary directory under Toolasha.
+The [saved results](history-revision.jsonl) cover showing the tracker, advancing ten waves, opening the group
+and scrolling it. A [second run](closed-waves.jsonl) isolates the tracker and wave updates with history
+closed. The initial build is available from this PR's Git history.
+
+```bash
+previous=$(mktemp -d "$PWD/.tmp/prior-XXXXXXXX")
+git archive 7b0ab82c | tar -x --exclude='*.test.js' -C "$previous"
+ln -s "$PWD/node_modules" "$previous/node_modules"
+(cd "$previous" && npm run build:dev)
+CASES=dungeon,waves,open REPEATS=7 node perf/benchmark.cjs \
+    "$previous/dist/Toolasha-dev.user.js" dist/Toolasha-dev.user.js > .tmp/history-revision.jsonl
+node perf/summarize.cjs .tmp/history-revision.jsonl
+CASES=dungeon,waves REPEATS=21 node perf/benchmark.cjs \
+    "$previous/dist/Toolasha-dev.user.js" dist/Toolasha-dev.user.js > .tmp/closed-waves.jsonl
+node perf/summarize.cjs .tmp/closed-waves.jsonl
+```
 
 ### Inventory and separate coverage pass
 

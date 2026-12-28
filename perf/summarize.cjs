@@ -25,7 +25,22 @@ const summaries = cases.map((name) => {
     }
     const cpu = pairs.map((rows) => median(rows.map((row) => row.ThreadTime)));
     const elapsed = pairs.map((rows) => median(rows.map((row) => row.frame ?? row.scroll.elapsed)));
-    return { name, cpu, elapsed, reduction: 100 * (1 - cpu[1] / cpu[0]), ratio: cpu[0] / cpu[1] };
+    const baseline = new Map(pairs[0].map((row) => [row.round, row.ThreadTime]));
+    const changes = pairs[1].map((row) => {
+        assert(baseline.has(row.round), 'Missing paired round for ' + name);
+        return row.ThreadTime - baseline.get(row.round);
+    });
+    const improved = changes.filter((change) => change < 0).length;
+    const pairedChange = median(changes);
+    return {
+        name,
+        cpu,
+        elapsed,
+        improved,
+        pairedChange,
+        reduction: 100 * (1 - cpu[1] / cpu[0]),
+        ratio: cpu[0] / cpu[1],
+    };
 });
 const cpuTotals = byBuild.map((rows) =>
     median(
@@ -40,13 +55,15 @@ if (process.env.JSON_OUTPUT) {
 } else {
     const display = (values) => values.map((v) => v.toFixed(1)).join(' → ');
     console.log(builds.join(' → '));
-    console.log('One startup per build (ms)', display(loginMs));
+    console.log('First startup per build (ms)', display(loginMs));
     console.log('Median main thread CPU per complete round (ms)', display(cpuTotals));
     console.table(
-        summaries.map(({ name, cpu, elapsed, ratio }) => ({
+        summaries.map(({ name, cpu, elapsed, ratio, improved, pairedChange }) => ({
             workload: name,
             'CPU ms': display(cpu),
             'CPU ratio': ratio.toFixed(2),
+            'Reduced CPU': improved + '/' + rounds,
+            'Median paired change (ms)': pairedChange.toFixed(2),
             'Elapsed ms': display(elapsed),
         }))
     );
