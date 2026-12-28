@@ -1,11 +1,11 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.42.8
+ * Version: 3.43.0
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (config, i18n_js, dataManager, domObserver, marketAPI, houseEfficiency_js, efficiency_js, bonusRevenueCalculator_js, enhancementCalculator_js, formatters_js, marketData_js, teaParser_js, profitConstants_js, marketValuesAPI, profitHelpers_js, warningIcon_js, enhancementConfig_js, buffParser_js, equipmentParser_js, actionCalculator_js, tokenValuation_js, dom, marketplaceSession_js, materialCalculator_js, storage, loadoutState, timerRegistry_js, cleanupRegistry_js, priceCacheOutlierGuard_js, domObserverHelpers_js, webSocketHook, abilityCostCalculator_js, houseCostCalculator_js, enhancementMultipliers_js, reactInput_js, tooltipObserver) {
+(function (config, i18n_js, dataManager, actionOutputIndex_js, domObserver, marketAPI, houseEfficiency_js, efficiency_js, bonusRevenueCalculator_js, enhancementCalculator_js, formatters_js, marketData_js, teaParser_js, profitConstants_js, marketValuesAPI, profitHelpers_js, warningIcon_js, enhancementConfig_js, buffParser_js, equipmentParser_js, actionCalculator_js, tokenValuation_js, dom, marketplaceSession_js, materialCalculator_js, storage, loadoutState, timerRegistry_js, cleanupRegistry_js, priceCacheOutlierGuard_js, domObserverHelpers_js, webSocketHook, abilityCostCalculator_js, houseCostCalculator_js, enhancementMultipliers_js, reactInput_js, tooltipObserver) {
     'use strict';
 
     function _interopNamespaceDefault(e) {
@@ -37,6 +37,7 @@
      */
 
     let cachedI18n = null;
+    let missingRoot = null;
 
     /**
      * Walk the React fiber tree from #root to find the i18next instance.
@@ -48,7 +49,7 @@
 
         const root = document.getElementById('root');
         const fiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-        if (!fiber) return null;
+        if (!fiber || fiber === missingRoot) return null;
 
         const stack = [fiber];
         while (stack.length > 0) {
@@ -70,6 +71,13 @@
             if (f.sibling) stack.push(f.sibling);
             if (f.child) stack.push(f.child);
         }
+
+        // A single render can ask for thousands of item names before the game provides
+        // its translator. Retry after this synchronous pass or as soon as the root changes.
+        missingRoot = fiber;
+        queueMicrotask(() => {
+            missingRoot = null;
+        });
         return null;
     }
 
@@ -327,11 +335,30 @@
     const _chainTimeCache = new Map();
     const _craftCostCache = new Map();
 
-    marketAPI.on(() => {
+    let cachedActionMap;
+    let cachedCharacterId;
+
+    function clearCostCaches() {
         _costCache.clear();
         _chainTimeCache.clear();
         _craftCostCache.clear();
-    });
+        cachedActionMap = null;
+    }
+
+    marketAPI.on(clearCostCaches);
+
+    // A patch or character switch can invalidate previously computed costs and
+    // chain times before the next price event. Keep lookups local to this bundle.
+    function getCurrentRecipeData() {
+        const gameData = dataManager.getInitClientData();
+        const characterId = dataManager.getCurrentCharacterId?.();
+        if (gameData?.actionDetailMap !== cachedActionMap || characterId !== cachedCharacterId) {
+            clearCostCaches();
+            cachedActionMap = gameData?.actionDetailMap;
+            cachedCharacterId = characterId;
+        }
+        return gameData;
+    }
 
     /**
      * Calculate optimal enhancement path for an item
@@ -1064,40 +1091,25 @@
      * @private
      */
     function getProductionCost(itemHrid, mode = 'ask') {
+        const gameData = getCurrentRecipeData();
         const cacheKey = `${itemHrid}|${mode}|${getCapeBaseValueMode()}`;
         if (_costCache.has(cacheKey)) return _costCache.get(cacheKey);
-        const result = _computeProductionCost(itemHrid, mode);
+        const result = _computeProductionCost(itemHrid, mode, gameData);
         _costCache.set(cacheKey, result);
         return result;
     }
 
-    function _computeProductionCost(itemHrid, mode = 'ask') {
-        const gameData = dataManager.getInitClientData();
-        const itemDetails = gameData.itemDetailMap[itemHrid];
+    function _computeProductionCost(itemHrid, mode, gameData) {
+        const itemDetails = gameData?.itemDetailMap?.[itemHrid];
 
         if (!itemDetails || !itemDetails.name) {
             return 0;
         }
 
-        // Find the action that produces this item
-        let actionHrid = null;
-        let outputCount = 1;
-        for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.outputItems && action.outputItems.length > 0) {
-                const output = action.outputItems[0];
-                if (output.itemHrid === itemHrid) {
-                    actionHrid = hrid;
-                    outputCount = output.count || 1;
-                    break;
-                }
-            }
-        }
-
-        if (!actionHrid) {
-            return 0;
-        }
-
-        const action = gameData.actionDetailMap[actionHrid];
+        const recipe = actionOutputIndex_js.findProductionRecipe(gameData.actionDetailMap, itemHrid, true);
+        if (!recipe) return 0;
+        const { action, output } = recipe;
+        const outputCount = output.count || 1;
         let totalPrice = 0;
 
         // Compute artisan tea reduction dynamically (same approach as material-calculator.js)
@@ -1157,6 +1169,7 @@
      * @private
      */
     function getTooltipCraftCostCached(itemHrid, mode = 'ask') {
+        getCurrentRecipeData();
         const cacheKey = `${itemHrid}|${mode}|${profitHelpers_js.isCraftCostIncludingSubMaterials()}`;
         if (_craftCostCache.has(cacheKey)) return _craftCostCache.get(cacheKey);
 
@@ -1178,24 +1191,17 @@
      * @returns {number} Total chain time in seconds (base times, no speed bonuses applied)
      */
     function getProductionChainTime(itemHrid) {
+        const gameData = getCurrentRecipeData();
         if (_chainTimeCache.has(itemHrid)) return _chainTimeCache.get(itemHrid);
-        const result = _computeProductionChainTime(itemHrid);
+        const result = _computeProductionChainTime(itemHrid, gameData);
         _chainTimeCache.set(itemHrid, result);
         return result;
     }
 
-    function _computeProductionChainTime(itemHrid) {
-        const gameData = dataManager.getInitClientData();
+    function _computeProductionChainTime(itemHrid, gameData) {
         if (!gameData?.actionDetailMap) return 0;
 
-        let action = null;
-        for (const act of Object.values(gameData.actionDetailMap)) {
-            if (act.outputItems?.[0]?.itemHrid === itemHrid) {
-                action = act;
-                break;
-            }
-        }
-
+        const action = actionOutputIndex_js.findProductionRecipe(gameData.actionDetailMap, itemHrid, true)?.action;
         if (!action || !action.baseTimeCost) return 0;
 
         let totalTime = action.baseTimeCost / 1e9;
@@ -1733,47 +1739,28 @@
      * ProfitCalculator class handles profit calculations for production actions
      */
     class ProfitCalculator {
-        constructor() {
-            // Cached static game data (never changes during session)
-            this._itemDetailMap = null;
-            this._actionDetailMap = null;
-            this._communityBuffMap = null;
-        }
-
         /**
-         * Get item detail map (lazy-loaded and cached)
+         * Get item detail map
          * @returns {Object} Item details map from init_client_data
          */
         getItemDetailMap() {
-            if (!this._itemDetailMap) {
-                const initData = dataManager.getInitClientData();
-                this._itemDetailMap = initData?.itemDetailMap || {};
-            }
-            return this._itemDetailMap;
+            return dataManager.getInitClientData()?.itemDetailMap || {};
         }
 
         /**
-         * Get action detail map (lazy-loaded and cached)
+         * Get action detail map
          * @returns {Object} Action details map from init_client_data
          */
         getActionDetailMap() {
-            if (!this._actionDetailMap) {
-                const initData = dataManager.getInitClientData();
-                this._actionDetailMap = initData?.actionDetailMap || {};
-            }
-            return this._actionDetailMap;
+            return dataManager.getInitClientData()?.actionDetailMap || {};
         }
 
         /**
-         * Get community buff map (lazy-loaded and cached)
+         * Get community buff map
          * @returns {Object} Community buff details map from init_client_data
          */
         getCommunityBuffMap() {
-            if (!this._communityBuffMap) {
-                const initData = dataManager.getInitClientData();
-                this._communityBuffMap = initData?.communityBuffTypeDetailMap || {};
-            }
-            return this._communityBuffMap;
+            return dataManager.getInitClientData()?.communityBuffTypeDetailMap || {};
         }
 
         /**
@@ -2039,23 +2026,18 @@
          * @returns {number} Estimated price (0 if no crafting action found)
          */
         calculateCraftingCostFallback(itemHrid, getCachedPrice) {
-            const actionDetailMap = this.getActionDetailMap();
-            for (const action of Object.values(actionDetailMap)) {
-                if (!action.outputItems) continue;
-                const output = action.outputItems.find((o) => o.itemHrid === itemHrid);
-                if (!output) continue;
-                let totalCost = 0;
-                if (action.upgradeItemHrid) {
-                    const price = getCachedPrice(action.upgradeItemHrid, { context: 'profit', side: 'buy' }) ?? 0;
-                    totalCost += price;
-                }
-                for (const input of action.inputItems || []) {
-                    const price = getCachedPrice(input.itemHrid, { context: 'profit', side: 'buy' }) ?? 0;
-                    totalCost += price * (input.count || 1);
-                }
-                return totalCost / (output.count || 1);
+            const recipe = actionOutputIndex_js.findProductionRecipe(this.getActionDetailMap(), itemHrid);
+            if (!recipe) return 0;
+            const { action, output } = recipe;
+            let totalCost = 0;
+            if (action.upgradeItemHrid) {
+                totalCost += getCachedPrice(action.upgradeItemHrid, { context: 'profit', side: 'buy' }) ?? 0;
             }
-            return 0;
+            for (const input of action.inputItems || []) {
+                const price = getCachedPrice(input.itemHrid, { context: 'profit', side: 'buy' }) ?? 0;
+                totalCost += price * (input.count || 1);
+            }
+            return totalCost / (output.count || 1);
         }
 
         /**
@@ -2064,23 +2046,8 @@
          * @returns {Object|null} Action output data or null
          */
         findProductionAction(itemHrid) {
-            const actionDetailMap = this.getActionDetailMap();
-
-            // Search through all actions for one that produces this item
-            for (const [actionHrid, action] of Object.entries(actionDetailMap)) {
-                if (action.outputItems) {
-                    for (const output of action.outputItems) {
-                        if (output.itemHrid === itemHrid) {
-                            return {
-                                actionHrid,
-                                ...output,
-                            };
-                        }
-                    }
-                }
-            }
-
-            return null;
+            const recipe = actionOutputIndex_js.findProductionRecipe(this.getActionDetailMap(), itemHrid);
+            return recipe ? { actionHrid: recipe.actionHrid, ...recipe.output } : null;
         }
 
         /**
@@ -6072,34 +6039,41 @@ self.onmessage = function (e) {
         return rootContainer?.current || rootContainer?._internalRoot?.current || null;
     }
 
-    function findReactFiberFromRoot(element) {
+    function findReactFiberFromRoot(element, pass) {
         const rootFiber = getReactRootFiber();
         if (!rootFiber || !element) return null;
-
         const stack = [rootFiber];
         const visited = new Set();
-        let matchedFiber = null;
+        const matches = new Map();
 
         while (stack.length > 0) {
             const fiber = stack.pop();
             if (!fiber || visited.has(fiber)) continue;
             visited.add(fiber);
 
-            if (visited.size > MAX_REACT_TREE_FIBERS) return null;
+            if (visited.size > MAX_REACT_TREE_FIBERS) {
+                return null;
+            }
 
-            if (fiber.stateNode === element) {
-                if (matchedFiber && matchedFiber !== fiber) return null;
-                matchedFiber = fiber;
+            const node = fiber.stateNode;
+            if (node === element || (pass)) {
+                // Multiple owners for one element are ambiguous, even when indexed in bulk.
+                matches.set(node, matches.has(node) ? null : fiber);
             }
 
             if (fiber.sibling) stack.push(fiber.sibling);
             if (fiber.child) stack.push(fiber.child);
         }
-
-        return matchedFiber;
+        return matches.get(element) ?? null;
     }
 
-    function getReactFiberFromElement(element) {
+    /**
+     * Resolve the unique host fiber. A fresh optional Map shares a root scan within one synchronous pass.
+     * @param {Element} element
+     * @param {Map} [pass] Do not retain between renders.
+     * @returns {Object|null}
+     */
+    function getReactFiberFromElement(element, pass) {
         if (!element) return null;
 
         const directFibers = new Set(
@@ -6113,7 +6087,7 @@ self.onmessage = function (e) {
 
         // Current MWI builds no longer expose __reactFiber$ keys on DOM nodes.
         // Resolve the exact host fiber from the public React root instead.
-        return findReactFiberFromRoot(element);
+        return findReactFiberFromRoot(element, pass);
     }
 
     function normalizeMarketplaceState(state) {
@@ -6342,23 +6316,20 @@ self.onmessage = function (e) {
     const MAX_DEPTH = 15;
 
     /**
-     * Find the production action that creates a given item.
-     * @param {string} itemHrid
-     * @returns {{ actionHrid: string, action: Object, outputCount: number } | null}
+     * Index all outputs once per calculation. Keep the first matching action and count,
+     * including secondary outputs, in the same order as the catalog scan.
      */
-    function findProductionAction(itemHrid) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.actionDetailMap) return null;
-
-        for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (!action.outputItems) continue;
-            for (const output of action.outputItems) {
-                if (output.itemHrid === itemHrid) {
-                    return { actionHrid, action, outputCount: output.count || 1 };
+    function indexProductionActions() {
+        const byItem = new Map();
+        const actions = dataManager.getInitClientData()?.actionDetailMap;
+        for (const [actionHrid, action] of Object.entries(actions || {})) {
+            for (const output of action.outputItems || []) {
+                if (!byItem.has(output.itemHrid)) {
+                    byItem.set(output.itemHrid, { actionHrid, action, outputCount: output.count || 1 });
                 }
             }
         }
-        return null;
+        return byItem;
     }
 
     /**
@@ -6394,7 +6365,9 @@ self.onmessage = function (e) {
      * @param {boolean} [forceRootCraft=false] - When true, forces the root item (depth 0) to be crafted
      * @param {number} [timeCostPerHour=0] - Gold value per hour of player time (0 = disabled)
      * @param {boolean} [skipProcessing=false] - When true, forces buy for processing actions (single input, no upgrade)
-     * @returns {CraftingPlanNode}
+     * @param {Object} [run] - Scratch state shared only within a synchronous plan or fulfillment pass
+     * @param {boolean} [run.strategyOnly] - Fulfillment probes may return the cached decision without a display tree
+     * @returns {CraftingPlanNode|{strategy: string, actionHrid: string|null, unitCost: number}}
      */
     function computeBestCraftingPlan(
         itemHrid,
@@ -6407,8 +6380,13 @@ self.onmessage = function (e) {
         buyRawOnly = false,
         forceRootCraft = false,
         timeCostPerHour = 0,
-        skipProcessing = false
+        skipProcessing = false,
+        run = {}
     ) {
+        // Fulfillment only needs the unit decision. A cutoff can leave part of a memoized
+        // recipe unresolved until a shallower visit, so keep normal expansion in that case.
+        if (run.strategyOnly && !run.hitGuard && memo.has(itemHrid)) return memo.get(itemHrid);
+
         const itemDetails = dataManager.getItemDetails(itemHrid);
         const itemName = itemDetails?.name || itemHrid.split('/').pop();
         const isTradable = itemDetails?.isTradable ?? false;
@@ -6448,6 +6426,32 @@ self.onmessage = function (e) {
             };
         }
 
+        const planChild = (hrid, count) =>
+            computeBestCraftingPlan(
+                hrid,
+                count,
+                mode,
+                visited,
+                memo,
+                depth + 1,
+                maxDepth,
+                buyRawOnly,
+                forceRootCraft,
+                timeCostPerHour,
+                skipProcessing,
+                run
+            );
+
+        const expandChildren = (decision, actions) =>
+            decision.childrenTemplate.map((child) =>
+                planChild(
+                    child.itemHrid,
+                    child.isUpgrade
+                        ? actions
+                        : materialCalculator_js.calculateTotalRequired(child.basePerAction, decision.artisanBonus, actions, artisanMode)
+                )
+            );
+
         // Check memo for previously computed unit cost
         if (memo.has(itemHrid)) {
             const cachedUnitCost = memo.get(itemHrid);
@@ -6465,36 +6469,13 @@ self.onmessage = function (e) {
                 craftCost: cachedUnitCost.craftCost,
                 actionHrid: cachedUnitCost.actionHrid,
                 actionsNeeded,
-                children:
-                    cachedUnitCost.strategy === 'craft'
-                        ? cachedUnitCost.childrenTemplate.map((c) =>
-                              computeBestCraftingPlan(
-                                  c.itemHrid,
-                                  c.isUpgrade
-                                      ? actionsNeeded
-                                      : materialCalculator_js.calculateTotalRequired(
-                                            c.basePerAction,
-                                            cachedUnitCost.artisanBonus,
-                                            actionsNeeded,
-                                            artisanMode
-                                        ),
-                                  mode,
-                                  visited,
-                                  memo,
-                                  depth + 1,
-                                  maxDepth,
-                                  buyRawOnly,
-                                  forceRootCraft,
-                                  timeCostPerHour,
-                                  skipProcessing
-                              )
-                          )
-                        : [],
+                children: cachedUnitCost.strategy === 'craft' ? expandChildren(cachedUnitCost, actionsNeeded) : [],
             };
         }
 
         // Circular dependency or depth limit — must buy
         if (visited.has(itemHrid) || depth >= maxDepth) {
+            run.hitGuard = true;
             return {
                 itemHrid,
                 itemName,
@@ -6512,7 +6493,8 @@ self.onmessage = function (e) {
         }
 
         // Find production action
-        const production = findProductionAction(itemHrid);
+        run.productionByItem ??= indexProductionActions();
+        const production = run.productionByItem.get(itemHrid);
         if (!production) {
             // No recipe — must buy
             const unitCost = buyPrice ?? 0;
@@ -6579,6 +6561,7 @@ self.onmessage = function (e) {
         const actionsNeeded = Math.ceil(quantity / outputCount);
 
         let craftCostPerUnit = 0;
+        const childPlans = [];
         const childrenTemplate = []; // { itemHrid, basePerAction, isUpgrade } for memo reconstruction
 
         // Input items (affected by artisan bonus)
@@ -6588,20 +6571,8 @@ self.onmessage = function (e) {
                 const qtyPerUnit = inputCountPerAction * (1 - artisanBonus) * actionsForOne;
 
                 const inputQty = materialCalculator_js.calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-                const childPlan = computeBestCraftingPlan(
-                    input.itemHrid,
-                    inputQty,
-                    mode,
-                    visited,
-                    memo,
-                    depth + 1,
-                    maxDepth,
-                    buyRawOnly,
-                    forceRootCraft,
-                    timeCostPerHour,
-                    skipProcessing
-                );
-
+                const childPlan = planChild(input.itemHrid, inputQty);
+                childPlans.push(childPlan);
                 craftCostPerUnit += childPlan.unitCost * qtyPerUnit;
                 childrenTemplate.push({ itemHrid: input.itemHrid, basePerAction: inputCountPerAction, isUpgrade: false });
             }
@@ -6610,20 +6581,8 @@ self.onmessage = function (e) {
         // Upgrade item (NOT affected by artisan bonus)
         if (action.upgradeItemHrid) {
             const qtyPerUnit = actionsForOne; // 1 upgrade per action
-            const upgradePlan = computeBestCraftingPlan(
-                action.upgradeItemHrid,
-                actionsNeeded,
-                mode,
-                visited,
-                memo,
-                depth + 1,
-                maxDepth,
-                buyRawOnly,
-                forceRootCraft,
-                timeCostPerHour,
-                skipProcessing
-            );
-
+            const upgradePlan = planChild(action.upgradeItemHrid, actionsNeeded);
+            childPlans.push(upgradePlan);
             craftCostPerUnit += upgradePlan.unitCost * qtyPerUnit;
             childrenTemplate.push({ itemHrid: action.upgradeItemHrid, basePerAction: 1, isUpgrade: true });
         }
@@ -6655,7 +6614,7 @@ self.onmessage = function (e) {
         const unitCost = shouldBuy ? buyPrice : craftCostPerUnit;
 
         // Cache the decision
-        memo.set(itemHrid, {
+        const decision = {
             strategy,
             unitCost,
             craftCost: craftCostPerUnit,
@@ -6663,51 +6622,13 @@ self.onmessage = function (e) {
             outputCount,
             artisanBonus,
             childrenTemplate: strategy === 'craft' ? childrenTemplate : [],
-        });
+        };
+        memo.set(itemHrid, decision);
 
-        // Build children for the actual quantities
-        let children = [];
-        if (!shouldBuy) {
-            children = [];
-            if (action.inputItems) {
-                for (const input of action.inputItems) {
-                    const inputCountPerAction = input.count || 1;
-                    const inputQty = materialCalculator_js.calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-                    children.push(
-                        computeBestCraftingPlan(
-                            input.itemHrid,
-                            inputQty,
-                            mode,
-                            visited,
-                            memo,
-                            depth + 1,
-                            maxDepth,
-                            buyRawOnly,
-                            forceRootCraft,
-                            timeCostPerHour,
-                            skipProcessing
-                        )
-                    );
-                }
-            }
-            if (action.upgradeItemHrid) {
-                children.push(
-                    computeBestCraftingPlan(
-                        action.upgradeItemHrid,
-                        actionsNeeded,
-                        mode,
-                        visited,
-                        memo,
-                        depth + 1,
-                        maxDepth,
-                        buyRawOnly,
-                        forceRootCraft,
-                        timeCostPerHour,
-                        skipProcessing
-                    )
-                );
-            }
-        }
+        // Pricing already used the actual quantities for this branch, including upgrades.
+        // Only a guard can leave a node unresolved that a later sibling may have since
+        // filled in. Preserve the original memo reconstruction in that uncommon case.
+        const children = shouldBuy ? [] : run.hitGuard ? expandChildren(decision, actionsNeeded) : childPlans;
 
         return {
             itemHrid,
@@ -7198,7 +7119,11 @@ self.onmessage = function (e) {
             }
 
             // Show enhancement milestones for unenhanced equipment items
-            if (enhancementLevel === 0 && config.getSetting('itemTooltip_enhancementMilestones')) {
+            if (
+                enhancementLevel === 0 &&
+                itemDetails.enhancementCosts?.length &&
+                config.getSetting('itemTooltip_enhancementMilestones')
+            ) {
                 const isTradeable = itemDetails.isTradable !== false;
                 const enhancementConfig = isTradeable ? enhancementConfig_js.getEnhancingParams() : enhancementConfig_js.getAutoDetectedParams();
                 if (enhancementConfig) {
@@ -7219,7 +7144,11 @@ self.onmessage = function (e) {
             }
 
             // Show enhancement path for enhanced items (1-20)
-            if (enhancementLevel > 0 && config.getSetting('itemTooltip_enhancementPath')) {
+            if (
+                enhancementLevel > 0 &&
+                itemDetails.enhancementCosts?.length &&
+                config.getSetting('itemTooltip_enhancementPath')
+            ) {
                 // Use auto-detected stats for untradeable items (you're the one enhancing)
                 const isTradeable = itemDetails.isTradable !== false;
                 const enhancementConfig = isTradeable ? enhancementConfig_js.getEnhancingParams() : enhancementConfig_js.getAutoDetectedParams();
@@ -7790,62 +7719,16 @@ self.onmessage = function (e) {
                 return null;
             }
 
-            const GATHERING_TYPES = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-
             const soloActions = [];
             const zoneActions = [];
-
-            // Search through all actions
-            for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-                // Skip non-gathering actions
-                if (!GATHERING_TYPES.includes(action.type)) {
-                    continue;
-                }
-
-                // Check if this action produces our item
-                let foundInDrop = false;
-                let dropRate = 0;
-                let isSolo = false;
-
-                // Check drop table (both solo and zone actions)
-                if (action.dropTable) {
-                    for (const drop of action.dropTable) {
-                        if (drop.itemHrid === itemHrid) {
-                            foundInDrop = true;
-                            dropRate = drop.dropRate;
-                            // Solo gathering has 100% drop rate (dropRate === 1)
-                            // Zone gathering has < 100% drop rate
-                            isSolo = dropRate === 1;
-                            break;
-                        }
-                    }
-                }
-
-                // Check rare drop table (rare finds - always zone actions)
-                if (!foundInDrop && action.rareDropTable) {
-                    for (const drop of action.rareDropTable) {
-                        if (drop.itemHrid === itemHrid) {
-                            foundInDrop = true;
-                            dropRate = drop.dropRate;
-                            isSolo = false; // Rare drops are never solo
-                            break;
-                        }
-                    }
-                }
-
-                if (foundInDrop || isSolo) {
-                    const actionData = {
-                        actionHrid,
-                        actionName: getActionName(actionHrid, action.name),
-                        dropRate,
-                    };
-
-                    if (isSolo) {
-                        soloActions.push(actionData);
-                    } else {
-                        zoneActions.push(actionData);
-                    }
-                }
+            for (const { actionHrid, action, drop, isSolo } of actionOutputIndex_js.getGatheringSources(gameData.actionDetailMap, itemHrid)) {
+                // Tooltip results acquire live rates and prices below. Keep them separate from the shared index.
+                const destination = isSolo ? soloActions : zoneActions;
+                destination.push({
+                    actionHrid,
+                    actionName: getActionName(actionHrid, action.name),
+                    dropRate: drop.dropRate,
+                });
             }
 
             // Only return if we found something
@@ -9729,11 +9612,19 @@ self.onmessage = function (e) {
      */
 
 
+    const MARKET_ROOT_CLASS = 'MarketplacePanel_marketplacePanel';
+    const MARKET_CONTAINER_CLASS = 'MarketplacePanel_marketItems';
+    const MARKET_ROOT = `[class*="${MARKET_ROOT_CLASS}"]`;
+    const MARKET_CONTAINER = `[class*="${MARKET_CONTAINER_CLASS}"]`;
+
     class ItemCountDisplay {
         constructor() {
-            this.unregisterObserver = null;
+            this.unregisterObservers = [];
             this.isInitialized = false;
             this.itemsUpdatedHandler = null;
+            this.roots = new Set();
+            this.containers = new Set();
+            this.debounceTimer = null;
         }
 
         /**
@@ -9757,34 +9648,59 @@ self.onmessage = function (e) {
          * Setup DOM observer to watch for market panels
          */
         setupObserver() {
-            // Watch for market items container
-            this.unregisterObserver = domObserver.onClass(
-                'ItemCountDisplay',
-                'MarketplacePanel_marketItems',
-                (marketContainer) => {
-                    this.updateItemCounts(marketContainer);
-                }
+            const trackContainer = (container) => {
+                if (!container.isConnected) return;
+                this.pruneContainers();
+                this.containers.add(container);
+                this.updateItemCounts(container);
+            };
+            const trackRoot = (root) => {
+                if (!root.isConnected) return;
+                this.pruneContainers();
+                this.roots.add(root);
+            };
+            this.unregisterObservers.push(
+                domObserver.onClass('ItemCountDisplay', MARKET_CONTAINER_CLASS, trackContainer),
+                domObserver.onClass('ItemCountDisplay-Root', MARKET_ROOT_CLASS, trackRoot),
+                domObserver.onReady('ItemCountDisplay', () => {
+                    document.querySelectorAll(MARKET_ROOT).forEach(trackRoot);
+                    document.querySelectorAll(MARKET_CONTAINER).forEach(trackContainer);
+                })
             );
+        }
 
-            // Check for existing market container
-            const existingContainer = document.querySelector('[class*="MarketplacePanel_marketItems"]');
-            if (existingContainer) {
-                this.updateItemCounts(existingContainer);
-            }
+        /** @private */
+        pruneContainers() {
+            for (const root of this.roots) if (!root.isConnected) this.roots.delete(root);
+            for (const container of this.containers) if (!container.isConnected) this.containers.delete(container);
         }
 
         /**
          * Listen for inventory changes and refresh counts
          */
         setupInventoryListener() {
-            let debounceTimer = null;
             this.itemsUpdatedHandler = () => {
-                if (debounceTimer) clearTimeout(debounceTimer);
-                debounceTimer = setTimeout(() => {
-                    const container = document.querySelector('[class*="MarketplacePanel_marketItems"]');
-                    if (container) {
-                        this.updateItemCounts(container);
+                if (this.debounceTimer !== null) {
+                    clearTimeout(this.debounceTimer);
+                    this.debounceTimer = null;
+                }
+                this.pruneContainers();
+                if (!this.containers.size && !this.roots.size) return;
+                this.debounceTimer = setTimeout(() => {
+                    this.debounceTimer = null;
+                    this.pruneContainers();
+                    // React can reuse a mounted element by changing only its class.
+                    // Look for a newly active grid only within an open marketplace.
+                    const active = [...this.containers].filter((container) => container.matches(MARKET_CONTAINER));
+                    for (const root of this.roots) {
+                        if (!root.matches(MARKET_ROOT) || active.some((grid) => root.contains(grid))) continue;
+                        const grid = root.querySelector(MARKET_CONTAINER);
+                        if (grid) {
+                            this.containers.add(grid);
+                            active.push(grid);
+                        }
                     }
+                    for (const container of active) this.updateItemCounts(container);
                 }, 250);
             };
             dataManager.on('items_updated', this.itemsUpdatedHandler);
@@ -9801,8 +9717,9 @@ self.onmessage = function (e) {
             // Find all clickable item tiles
             const itemTiles = marketContainer.querySelectorAll('[class*="Item_clickable"]');
 
+            const dimOpacity = String(config.getSettingValue('market_visibleItemCountOpacity', 0.25));
             for (const itemTile of itemTiles) {
-                this.updateSingleItem(itemTile, itemCountMap);
+                this.updateSingleItem(itemTile, itemCountMap, dimOpacity);
             }
         }
 
@@ -9844,8 +9761,9 @@ self.onmessage = function (e) {
          * Update a single item tile with count
          * @param {HTMLElement} itemTile - The item tile element
          * @param {Object} itemCountMap - Map of item HRIDs to counts
+         * @param {string} dimOpacity - Opacity when an item is not owned
          */
-        updateSingleItem(itemTile, itemCountMap) {
+        updateSingleItem(itemTile, itemCountMap, dimOpacity) {
             // Extract item HRID from SVG use element
             const useElement = itemTile.querySelector('use');
             if (!useElement || !useElement.href || !useElement.href.baseVal) {
@@ -9879,29 +9797,22 @@ self.onmessage = function (e) {
                 countDiv.style.pointerEvents = 'none';
             }
 
-            // Get opacity setting (use getSettingValue for non-boolean settings)
-            const opacity = config.getSettingValue('market_visibleItemCountOpacity', 0.25);
-
-            // Update display based on count
-            if (itemCount === 0) {
-                // No items: dim the tile, hide the count text
-                itemTile.style.opacity = opacity.toString();
-                countDiv.textContent = '';
-            } else {
-                // Has items: full opacity, show count
-                itemTile.style.opacity = '1.0';
-                countDiv.textContent = itemCount.toString();
-            }
+            const opacity = itemCount === 0 ? dimOpacity : '1';
+            const text = itemCount === 0 ? '' : String(itemCount);
+            if (itemTile.style.opacity !== opacity) itemTile.style.opacity = opacity;
+            if (countDiv.textContent !== text) countDiv.textContent = text;
         }
 
         /**
          * Disable the item count display
          */
         disable() {
-            if (this.unregisterObserver) {
-                this.unregisterObserver();
-                this.unregisterObserver = null;
-            }
+            clearTimeout(this.debounceTimer);
+            this.debounceTimer = null;
+            this.containers.clear();
+            this.roots.clear();
+            this.unregisterObservers.forEach((unregister) => unregister());
+            this.unregisterObservers = [];
 
             if (this.itemsUpdatedHandler) {
                 dataManager.off('items_updated', this.itemsUpdatedHandler);
@@ -13436,6 +13347,63 @@ self.onmessage = function (e) {
     const marketOrderTotals = new MarketOrderTotals();
 
     /**
+     * Track the marketplace roots seen by one observer. Check mutations against the
+     * current roots, including hidden duplicates and visibility changes on ancestors.
+     * Only discovery/removal of a panel needs a new document-wide query.
+     */
+    const PANEL_CLASS$1 = 'MarketplacePanel_marketplacePanel';
+    const MARKETPLACE_PANEL_SELECTOR = `[class*="${PANEL_CLASS$1}"]`;
+
+    function isPanel(node) {
+        return node.getAttribute('class')?.includes(PANEL_CLASS$1) ?? false;
+    }
+
+    /**
+     * Create a filter for a body observer watching child lists and class/visibility
+     * attributes. Deliver every batch to this filter, even during a debounce window.
+     * @returns {(records: MutationRecord[]) => boolean}
+     */
+    function createMarketplaceMutationFilter() {
+        const readPanels = () => Array.from(document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR));
+        let panels = readPanels();
+        const rescan = () => {
+            panels = readPanels();
+            return true;
+        };
+
+        return (records) => {
+            let relevant = false;
+            for (const record of records) {
+                const target = record.target;
+                if (record.type === 'attributes') {
+                    // React can give an existing shell the marketplace class without adding a node.
+                    if (record.attributeName === 'class' && isPanel(target) !== panels.includes(target)) {
+                        return rescan();
+                    }
+                } else {
+                    if (record.removedNodes.length && panels.some((panel) => !panel.isConnected)) return rescan();
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType !== 1) continue;
+                        if (isPanel(node) || (node.childElementCount && node.querySelector(MARKETPLACE_PANEL_SELECTOR))) {
+                            return rescan();
+                        }
+                    }
+                }
+
+                if (!relevant) {
+                    for (const panel of panels) {
+                        if (panel.contains(target) || (record.type === 'attributes' && target.contains(panel))) {
+                            relevant = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            return relevant;
+        };
+    }
+
+    /**
      * Marketplace Custom Tabs Utility
      * Provides shared functionality for creating and managing custom marketplace tabs
      * Used by missing materials features (actions, houses, etc.)
@@ -13483,7 +13451,7 @@ self.onmessage = function (e) {
     function getMarketplaceTabContainerCandidates() {
         const candidates = new Set();
 
-        for (const panel of document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]')) {
+        for (const panel of document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)) {
             if (!isElementActuallyVisible(panel)) continue;
 
             for (const tabsContainer of panel.querySelectorAll('.MuiTabs-flexContainer[role="tablist"]')) {
@@ -13511,7 +13479,7 @@ self.onmessage = function (e) {
      */
     function findMarketplaceTabContainer() {
         const containers = [];
-        for (const panel of document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]')) {
+        for (const panel of document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)) {
             for (const tabsContainer of panel.querySelectorAll('.MuiTabs-flexContainer[role="tablist"]')) {
                 const hasNativeTab = Array.from(tabsContainer.children).some((tab) => {
                     const text = tab.textContent || '';
@@ -13700,7 +13668,6 @@ self.onmessage = function (e) {
         return tab;
     }
 
-    const MARKETPLACE_PANEL_SELECTOR = '[class*="MarketplacePanel_marketplacePanel"]';
     const MARKETPLACE_TAB_STRUCTURE_SELECTOR = '.MuiTabs-flexContainer[role="tablist"], [role="tab"], [role="tabpanel"]';
 
     function truncateText(text, max) {
@@ -14099,7 +14066,12 @@ self.onmessage = function (e) {
         const markersAtArm = summarizeNativeTabMarkers();
 
         if (document.body && typeof MutationObserver === 'function') {
-            mutationObserver = new MutationObserver(poll);
+            // Legacy callers may track tabs outside the panel. Owner-based workflows
+            // only need to validate when a panel or one of its ancestors changes.
+            const affectsMarketplace = owner ? createMarketplaceMutationFilter() : null;
+            mutationObserver = new MutationObserver((mutations) => {
+                if (!affectsMarketplace || affectsMarketplace(mutations)) poll(mutations);
+            });
             mutationObserver.observe(document.body, {
                 childList: true,
                 subtree: true,
@@ -14222,8 +14194,8 @@ self.onmessage = function (e) {
      * One way for a feature to add its own tab to the Marketplace's tab bar (Market History, Wishlist,
      * ...), so every such tab is found, built, placed and re-installed under the same conditions.
      *
-     * The host looks for the tab bar whenever tab-bar elements appear and, a moment after any page
-     * change, until its tab is in place: the game keeps panels mounted and reveals them with a class
+     * The host looks for the tab bar whenever tab-bar elements appear and after changes to
+     * the marketplace itself: the game keeps panels mounted and reveals them with a class
      * change, and React can replace the whole tab bar when the marketplace remounts. The tab is a clone
      * of an unselected native tab, with its native identity stripped, so it looks like the others.
      */
@@ -14294,9 +14266,20 @@ self.onmessage = function (e) {
             this.unregisterObserver = domObserver.onClass(
                 this.options.name,
                 ['TabsComponent_tabPanelsContainer', 'MuiTabs-flexContainer'],
-                () => this.ensure()
+                (node) => {
+                    if (!node || node.closest(MARKETPLACE_PANEL_SELECTOR)) this.ensure();
+                }
             );
-            this.unwatchBody = domObserverHelpers_js.createMutationWatcher(document.body, () => this.scheduleRecheck(), {
+            const affectsMarketplace = createMarketplaceMutationFilter();
+            const onChanges = (mutations) => {
+                if (
+                    affectsMarketplace(mutations) ||
+                    (this.tab?.isConnected && this.options.isHealthy && !this.options.isHealthy())
+                ) {
+                    this.scheduleRecheck();
+                }
+            };
+            this.unwatchBody = domObserverHelpers_js.createMutationWatcher(document.body, onChanges, {
                 childList: true,
                 subtree: true,
                 attributes: true,
@@ -14368,15 +14351,18 @@ self.onmessage = function (e) {
         }
 
         /**
-         * Look again shortly after a page change, until the tab is in place. Runs after nearly every
-         * page change, so the common case (nothing to do) must stay cheap.
+         * Coalesce changes while the marketplace tab bar is being rebuilt.
          */
         scheduleRecheck() {
             if (this.recheckTimer) return;
             this.recheckTimer = setTimeout(() => {
                 this.recheckTimer = null;
-                const panels = document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]');
-                if (panels.length === 0) return;
+                const panels = document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR);
+                if (panels.length === 0) {
+                    this.tab = null;
+                    this.tablist = null;
+                    return;
+                }
 
                 const installed = this.tab?.isConnected && this.tablist?.isConnected;
                 const healthy = this.options.isHealthy ? this.options.isHealthy() : true;
@@ -17782,8 +17768,9 @@ self.onmessage = function (e) {
             if (!marketData || !marketData.marketData) return 'empty';
 
             // Sample first 10 items for hash (performance vs accuracy tradeoff)
-            const items = Object.entries(marketData.marketData).slice(0, 10);
-            const hashParts = items.map(([hrid, data]) => {
+            const items = Object.keys(marketData.marketData).slice(0, 10);
+            const hashParts = items.map((hrid) => {
+                const data = marketData.marketData[hrid];
                 const ask = data[0]?.a || 0;
                 const bid = data[0]?.b || 0;
                 return `${hrid}:${ask}:${bid}`;
@@ -18473,6 +18460,18 @@ self.onmessage = function (e) {
 
     /** @type {Array<{type: string, value: string}>|null} In-memory cache */
     let cache = null;
+    let cacheKey = null;
+    const byType = new Map();
+
+    // Preserve the ordered storage format, but do not scan it twice per inventory item.
+    function replaceCache(list) {
+        cache = list;
+        byType.clear();
+        for (const { type, value } of list || []) {
+            if (!byType.has(type)) byType.set(type, new Set());
+            byType.get(type).add(value);
+        }
+    }
 
     /**
      * Get the character-scoped storage key.
@@ -18485,11 +18484,18 @@ self.onmessage = function (e) {
 
     /**
      * Load exclusions from storage into memory.
-     * @returns {Promise<Array<{type: string, value: string}>>}
+     * @returns {Promise<Array<{type: string, value: string}>|null>} Null when a different character took over
      */
     async function loadExclusions() {
+        const key = getStorageKey$1();
+        if (cacheKey !== key) {
+            cacheKey = key;
+            replaceCache(null);
+        }
         if (cache === null) {
-            cache = (await storage.getJSON(getStorageKey$1(), 'settings', [])) || [];
+            const list = await storage.getJSON(key, 'settings', []);
+            if (cacheKey !== key) return null;
+            if (cache === null) replaceCache(list || []);
         }
         return cache;
     }
@@ -18517,8 +18523,7 @@ self.onmessage = function (e) {
      * @returns {boolean}
      */
     function isExcluded(type, value) {
-        const list = cache ?? [];
-        return list.some((e) => e.type === type && e.value === value);
+        return byType.get(type)?.has(value) ?? false;
     }
 
     /**
@@ -18529,11 +18534,12 @@ self.onmessage = function (e) {
      */
     async function addExclusion(type, value) {
         const list = await loadExclusions();
-        if (!list.some((e) => e.type === type && e.value === value)) {
+        if (!list || list !== cache || cacheKey !== getStorageKey$1()) return;
+        if (!isExcluded(type, value)) {
             list.push({ type, value });
-            cache = list;
+            replaceCache(list);
             // Fire-and-forget: persist in background so the UI updates instantly
-            storage.setJSON(getStorageKey$1(), list, 'settings');
+            storage.setJSON(cacheKey, list, 'settings');
         }
     }
 
@@ -18545,12 +18551,13 @@ self.onmessage = function (e) {
      */
     async function removeExclusion(type, value) {
         const list = await loadExclusions();
+        if (!list || list !== cache || cacheKey !== getStorageKey$1()) return;
         const idx = list.findIndex((e) => e.type === type && e.value === value);
         if (idx !== -1) {
             list.splice(idx, 1);
-            cache = list;
+            replaceCache(list);
             // Fire-and-forget: persist in background so the UI updates instantly
-            storage.setJSON(getStorageKey$1(), list, 'settings');
+            storage.setJSON(cacheKey, list, 'settings');
         }
     }
 
@@ -18559,8 +18566,9 @@ self.onmessage = function (e) {
      * @returns {Promise<void>}
      */
     async function clearExclusions() {
-        cache = [];
-        storage.setJSON(getStorageKey$1(), [], 'settings');
+        cacheKey = getStorageKey$1();
+        replaceCache([]);
+        storage.setJSON(cacheKey, [], 'settings');
     }
 
     /**
@@ -18741,9 +18749,14 @@ self.onmessage = function (e) {
      * @param {Map} priceCache - Optional price cache from getPricesBatch()
      * @param {Function} [getCreditTable] - Lazy Guild Credit conversion table shared by this pass
      * @param {Object} [strategyStats] - Precomputed enhancement strategy results from a worker
-     * @returns {number} Total value in coins
+     * @returns {Promise<number>} Total value in coins
      */
     async function calculateItemValue(item, priceCache = null, getCreditTable, strategyStats) {
+        return priceItem(item, priceCache, getCreditTable, strategyStats);
+    }
+
+    // Local pricing is synchronous. Avoid a Promise and microtask per stack in the batch path.
+    function priceItem(item, priceCache, getCreditTable, strategyStats) {
         const { itemHrid, enhancementLevel = 0, count = 1 } = item;
 
         // Untradable capes have no market: value them at base value + refinement + the average cost of
@@ -18755,12 +18768,10 @@ self.onmessage = function (e) {
 
         let itemValue = 0;
 
-        // Check if high enhancement cost mode is enabled
-        const useHighEnhancementCost = config.getSetting('networth_highEnhancementUseCost');
-        const minLevel = config.getSetting('networth_highEnhancementMinLevel') || 13;
-
         // For enhanced items (1+)
         if (enhancementLevel >= 1) {
+            const useHighEnhancementCost = config.getSetting('networth_highEnhancementUseCost');
+            const minLevel = config.getSetting('networth_highEnhancementMinLevel') || 13;
             // For high enhancement levels, use cost instead of market price (if enabled)
             if (useHighEnhancementCost && enhancementLevel >= minLevel) {
                 // Check cache first
@@ -18995,6 +19006,29 @@ self.onmessage = function (e) {
         return null; // Not a currency
     }
 
+    // The client replaces the action map on a data refresh. Cache recipes only, never their prices.
+    // Prefetch follows the first *primary* output, whereas crafting fallback accepts any output.
+    const recipeIndexes = new WeakMap();
+
+    function getRecipeIndex(actionDetailMap) {
+        if (!actionDetailMap) return null;
+        let index = recipeIndexes.get(actionDetailMap);
+        if (index) return index;
+
+        index = { primary: new Map(), any: new Map() };
+        for (const action of Object.values(actionDetailMap)) {
+            const outputs = action.outputItems;
+            if (!outputs?.length) continue;
+            const primary = outputs[0].itemHrid;
+            if (!index.primary.has(primary)) index.primary.set(primary, action);
+            for (const output of outputs) {
+                if (!index.any.has(output.itemHrid)) index.any.set(output.itemHrid, { action, output });
+            }
+        }
+        recipeIndexes.set(actionDetailMap, index);
+        return index;
+    }
+
     /**
      * Calculate crafting cost for an item (simple version without efficiency bonuses)
      * Applies Artisan Tea reduction (0.9x) to input materials
@@ -19003,45 +19037,19 @@ self.onmessage = function (e) {
      * @returns {number} Total material cost or 0 if not craftable
      */
     function calculateCraftingCost(itemHrid, getCreditTable) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData) return 0;
+        const recipe = getRecipeIndex(dataManager.getInitClientData()?.actionDetailMap)?.any.get(itemHrid);
+        if (!recipe) return 0;
 
-        // Find the action that produces this item
-        for (const action of Object.values(gameData.actionDetailMap || {})) {
-            if (action.outputItems) {
-                for (const output of action.outputItems) {
-                    if (output.itemHrid === itemHrid) {
-                        // Found the crafting action, calculate material costs
-                        let inputCost = 0;
-
-                        // Add input items
-                        if (action.inputItems && action.inputItems.length > 0) {
-                            for (const input of action.inputItems) {
-                                const inputPrice = getMarketPrice(input.itemHrid, 0, null, getCreditTable);
-                                inputCost += inputPrice * input.count;
-                            }
-                        }
-
-                        // Apply Artisan Tea reduction (0.9x) to input materials
-                        inputCost *= 0.9;
-
-                        // Add upgrade item cost (not affected by Artisan Tea)
-                        let upgradeCost = 0;
-                        if (action.upgradeItemHrid) {
-                            const upgradePrice = getMarketPrice(action.upgradeItemHrid, 0, null, getCreditTable);
-                            upgradeCost = upgradePrice;
-                        }
-
-                        const totalCost = inputCost + upgradeCost;
-
-                        // Divide by output count to get per-item cost
-                        return totalCost / (output.count || 1);
-                    }
-                }
-            }
+        const { action, output } = recipe;
+        let inputCost = 0;
+        for (const input of action.inputItems || []) {
+            const inputPrice = getMarketPrice(input.itemHrid, 0, null, getCreditTable);
+            inputCost += inputPrice * input.count;
         }
 
-        return 0;
+        // Artisan Tea only reduces the materials, not the upgrade item.
+        const upgradeCost = action.upgradeItemHrid ? getMarketPrice(action.upgradeItemHrid, 0, null, getCreditTable) : 0;
+        return (inputCost * 0.9 + upgradeCost) / (output.count || 1);
     }
 
     /**
@@ -19241,13 +19249,13 @@ self.onmessage = function (e) {
         priceCache,
         gameData,
         getCreditTable,
+        isCurrent,
         preserveListingPricing = false
     ) {
         if (!items.length) return [];
         // Prepare configuration options
         const useHighEnhancementCost = config.getSetting('networth_highEnhancementUseCost');
         const minLevel = config.getSetting('networth_highEnhancementMinLevel') || 13;
-        const enhancementParams = enhancementConfig_js.getEnhancingParams();
 
         // Separate items into those that need workers vs those that don't
         const itemsNeedingWorkers = [];
@@ -19300,6 +19308,7 @@ self.onmessage = function (e) {
             // Worker group
             itemsNeedingWorkers.length > 0
                 ? (async () => {
+                      const enhancementParams = enhancementConfig_js.getEnhancingParams();
                       if (preserveListingPricing) {
                           // The legacy item worker uses a different price and enhancement model. Only
                           // delegate the simulations here so listings keep their exact prior valuation.
@@ -19313,15 +19322,15 @@ self.onmessage = function (e) {
                           } catch (error) {
                               console.warn('[NetworthCalculator] Worker failed, falling back to sequential:', error);
                           }
-                          return Promise.all(
-                              itemsNeedingWorkers.map((item, i) =>
-                                  calculateItemValue(item, priceCache, getCreditTable, strategies?.[i])
-                              )
+                          if (!isCurrent()) return [];
+                          return itemsNeedingWorkers.map((item, i) =>
+                              priceItem(item, priceCache, getCreditTable, strategies?.[i])
                           );
                       }
 
                       const priceMap = {};
                       if (priceCache) {
+                          const networthMode = config.getSettingValue('networth_pricingMode') || 'ask';
                           for (const [key, prices] of priceCache.entries()) {
                               if (typeof prices === 'number') {
                                   priceMap[key] = prices;
@@ -19330,7 +19339,6 @@ self.onmessage = function (e) {
                                   priceMap[key + '_ask'] = prices.ask;
                                   priceMap[key + '_bid'] = prices.bid;
                                   // Store selected pricing mode at the base key for worker item valuation
-                                  const networthMode = config.getSettingValue('networth_pricingMode') || 'ask';
                                   const modePrice = prices[networthMode];
                                   priceMap[key] = modePrice && modePrice > 0 ? modePrice : prices.ask;
                               } else {
@@ -19348,28 +19356,16 @@ self.onmessage = function (e) {
                           );
                           return values;
                       } catch (error) {
+                          if (!isCurrent()) return [];
                           // Fallback to sequential for worker items
                           console.warn('[NetworthCalculator] Worker failed, falling back to sequential:', error);
-                          const values = [];
-                          for (const item of itemsNeedingWorkers) {
-                              values.push(await calculateItemValue(item, priceCache, getCreditTable));
-                          }
-                          return values;
+                          return itemsNeedingWorkers.map((item) => priceItem(item, priceCache, getCreditTable));
                       }
                   })()
                 : Promise.resolve([]),
 
             // Sequential group
-            itemsNotNeedingWorkers.length > 0
-                ? (async () => {
-                      const values = [];
-                      for (const item of itemsNotNeedingWorkers) {
-                          const value = await calculateItemValue(item, priceCache, getCreditTable);
-                          values.push(value);
-                      }
-                      return values;
-                  })()
-                : Promise.resolve([]),
+            itemsNotNeedingWorkers.map((item) => priceItem(item, priceCache, getCreditTable)),
         ]);
 
         // Reconstruct results in original order
@@ -19387,9 +19383,10 @@ self.onmessage = function (e) {
 
     /**
      * Calculate total networth
+     * @param {Function} isCurrent - Whether asynchronous results still belong to the active character.
      * @returns {Promise<Object>} Networth data with breakdowns
      */
-    async function calculateNetworth() {
+    async function calculateNetworth(isCurrent = () => true) {
         const gameData = dataManager.getCombinedData();
         if (!gameData) {
             console.error('[Networth] No game data available');
@@ -19399,6 +19396,7 @@ self.onmessage = function (e) {
         // Ensure market data is loaded (check in-memory first to avoid storage reads)
         if (!marketAPI.isLoaded()) {
             const marketData = await marketAPI.fetch();
+            if (!isCurrent()) return createEmptyNetworthData();
             if (!marketData) {
                 console.error('[Networth] Failed to fetch market data');
                 return createEmptyNetworthData();
@@ -19423,32 +19421,17 @@ self.onmessage = function (e) {
         // OPTIMIZATION: Pre-fetch all market prices in one batch
         const itemsToPrice = [];
         const itemsToFetch = new Set();
+        const primaryRecipes = getRecipeIndex(gameData.actionDetailMap)?.primary;
 
         // Helper to recursively add upgrade items
         const addItemWithUpgrades = (itemHrid) => {
             if (itemsToFetch.has(itemHrid)) return; // Already added
             itemsToFetch.add(itemHrid);
 
-            // Find the crafting action for this item
-            for (const actionHrid in gameData.actionDetailMap) {
-                const action = gameData.actionDetailMap[actionHrid];
-                if (action.outputItems && action.outputItems.length > 0 && action.outputItems[0].itemHrid === itemHrid) {
-                    // Add all input materials to price fetch list
-                    if (action.inputItems) {
-                        for (const input of action.inputItems) {
-                            if (!itemsToFetch.has(input.itemHrid)) {
-                                itemsToFetch.add(input.itemHrid);
-                            }
-                        }
-                    }
-
-                    // If this item has an upgrade item (e.g., refined items), recursively fetch that too
-                    if (action.upgradeItemHrid) {
-                        addItemWithUpgrades(action.upgradeItemHrid); // Recursive call
-                    }
-                    break;
-                }
-            }
+            const action = primaryRecipes?.get(itemHrid);
+            if (!action) return;
+            for (const input of action.inputItems || []) itemsToFetch.add(input.itemHrid);
+            if (action.upgradeItemHrid) addItemWithUpgrades(action.upgradeItemHrid);
         };
 
         // Collect all items that need pricing
@@ -19509,7 +19492,14 @@ self.onmessage = function (e) {
 
         const entireEquippedExcluded = isExcluded('assetType', 'equipped');
         const equippedItems = characterItems.filter((item) => item.itemLocationHrid !== '/item_locations/inventory');
-        const equippedValues = await calculateItemValuesParallel(equippedItems, priceCache, gameData, getCreditTable);
+        const equippedValues = await calculateItemValuesParallel(
+            equippedItems,
+            priceCache,
+            gameData,
+            getCreditTable,
+            isCurrent
+        );
+        if (!isCurrent()) return createEmptyNetworthData();
 
         for (let i = 0; i < equippedItems.length; i++) {
             const item = equippedItems[i];
@@ -19562,8 +19552,16 @@ self.onmessage = function (e) {
         let coinCount = 0;
 
         const inventoryItems = characterItems.filter((item) => item.itemLocationHrid === '/item_locations/inventory');
-        const inventoryValues = await calculateItemValuesParallel(inventoryItems, priceCache, gameData, getCreditTable);
+        const inventoryValues = await calculateItemValuesParallel(
+            inventoryItems,
+            priceCache,
+            gameData,
+            getCreditTable,
+            isCurrent
+        );
+        if (!isCurrent()) return createEmptyNetworthData();
 
+        const booksAsInventory = config.getSetting('networth_abilityBooksAsInventory') === true;
         for (let i = 0; i < inventoryItems.length; i++) {
             const item = inventoryItems[i];
             const value = inventoryValues[i];
@@ -19591,7 +19589,6 @@ self.onmessage = function (e) {
             // Check if this is an ability book
             const categoryHrid = itemDetails?.categoryHrid || '/item_categories/other';
             const isAbilityBook = categoryHrid === '/item_categories/ability_book';
-            const booksAsInventory = config.getSetting('networth_abilityBooksAsInventory') === true;
 
             // Check item-level, loadout-identity, and category-level exclusions
             if (isExcluded('item', item.itemHrid)) {
@@ -19681,8 +19678,10 @@ self.onmessage = function (e) {
             priceCache,
             gameData,
             getCreditTable,
+            isCurrent,
             true
         );
+        if (!isCurrent()) return createEmptyNetworthData();
 
         for (let i = 0; i < marketListings.length; i++) {
             const listing = marketListings[i];
@@ -21122,6 +21121,7 @@ self.onmessage = function (e) {
             this.isInitialized = false;
             this.watcher = null;
             this.refreshBtn = null;
+            this.sessionListeners = new Set();
             this.session = null; // { items: [{itemHrid, enhancementLevel, listingId}], currentIndex }
         }
 
@@ -21207,6 +21207,7 @@ self.onmessage = function (e) {
 
             this.session = { items, currentIndex: startIndex };
             this._navigateToCurrent();
+            for (const listener of this.sessionListeners) listener(true);
         }
 
         _navigateToCurrent() {
@@ -21241,8 +21242,20 @@ self.onmessage = function (e) {
             return true;
         }
 
+        /**
+         * Notify a subscriber when cycling starts or ends.
+         * @param {(active: boolean) => void} listener
+         * @returns {Function} Unregister function
+         */
+        onSessionChange(listener) {
+            this.sessionListeners.add(listener);
+            return () => this.sessionListeners.delete(listener);
+        }
+
         endSession() {
+            if (!this.session) return;
             this.session = null;
+            for (const listener of this.sessionListeners) listener(false);
         }
 
         cleanup() {
@@ -21254,7 +21267,7 @@ self.onmessage = function (e) {
                 this.refreshBtn.remove();
                 this.refreshBtn = null;
             }
-            this.session = null;
+            this.endSession();
             this.isInitialized = false;
         }
     }
@@ -21282,6 +21295,8 @@ self.onmessage = function (e) {
         constructor() {
             this.isInitialized = false;
             this.watcher = null;
+            this.unsubscribeSession = null;
+            this.unsubscribeMount = null;
             this.nextBtn = null;
             this.nativeRefreshBtn = null;
         }
@@ -21290,20 +21305,44 @@ self.onmessage = function (e) {
             if (this.isInitialized) return;
             if (!config.getSetting('market_listingRefreshNavigator')) return;
             this.isInitialized = true;
-            this._watch();
+            // Only an active Refresh session can own the Next button. Outside the
+            // session there is no reason to observe each mutation in the game.
+            this.unsubscribeSession = listingRefreshNavigator.onSessionChange((active) => {
+                if (active) this._watch();
+                else this._stopWatching();
+            });
+            if (listingRefreshNavigator.getSessionProgress()) this._watch();
         }
 
         _watch() {
-            const update = () => this._update();
-
-            if (!this.watcher) {
-                this.watcher = domObserverHelpers_js.createMutationWatcher(document.body, update, {
-                    childList: true,
-                    subtree: true,
+            const mount = (container) => {
+                if (!container?.isConnected) return;
+                this.watcher?.();
+                const panel = container.closest('[class*="MarketplacePanel_marketplacePanel"]') || container;
+                const observer = new MutationObserver((records) => {
+                    if (!container.isConnected) {
+                        // Navigation may leave the session unfinished. Keep only the
+                        // shared mount callback until an order book opens again.
+                        this._detachPanel();
+                    } else if (records.some((record) => panel.contains(record.target))) {
+                        this._update();
+                    }
                 });
-            }
+                observer.observe(panel, { childList: true, subtree: true });
+                // A removed subtree receives no mutation for its own removal.
+                for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
+                    observer.observe(parent, { childList: true });
+                }
+                this.watcher = () => observer.disconnect();
+                this._update();
+            };
 
-            update();
+            this.unsubscribeMount ??= domObserver.onClass(
+                'ListingNextNavigator',
+                'MarketplacePanel_marketNavButtonContainer',
+                mount
+            );
+            mount(document.querySelector(CONTAINER_SEL));
         }
 
         /**
@@ -21329,7 +21368,7 @@ self.onmessage = function (e) {
                 this.nativeRefreshBtn.style.display = '';
                 this.nativeRefreshBtn = null;
             }
-            if (this.nextBtn && document.body.contains(this.nextBtn)) {
+            if (this.nextBtn) {
                 this.nextBtn.remove();
             }
             this.nextBtn = null;
@@ -21391,8 +21430,7 @@ self.onmessage = function (e) {
                 this.nextBtn = btn;
             }
 
-            // textContent write is itself an observed childList mutation (document.body,
-            // childList/subtree) — writing unconditionally re-triggers _update() indefinitely.
+            // textContent write is itself an observed childList mutation — writing unconditionally re-triggers _update() indefinitely.
             if (this.nextBtn.textContent !== label) {
                 this.nextBtn.textContent = label;
             }
@@ -21411,12 +21449,24 @@ self.onmessage = function (e) {
             }
         }
 
-        cleanup() {
+        _stopWatching() {
+            this.unsubscribeMount?.();
+            this.unsubscribeMount = null;
+            this._detachPanel();
+        }
+
+        _detachPanel() {
             if (this.watcher) {
                 this.watcher();
                 this.watcher = null;
             }
             this._restore();
+        }
+
+        cleanup() {
+            this.unsubscribeSession?.();
+            this.unsubscribeSession = null;
+            this._stopWatching();
             this.isInitialized = false;
         }
     }
@@ -24623,6 +24673,7 @@ self.onmessage = function (e) {
 
     class NetworthHistory {
         constructor() {
+            this.generation = 0;
             this.history = [];
             this.detailHistory = [];
             this.characterId = null;
@@ -24635,6 +24686,8 @@ self.onmessage = function (e) {
          * @param {Object} networthFeature - Reference to NetworthFeature instance (for currentData)
          */
         async initialize(networthFeature) {
+            this.disable();
+            const generation = this.generation;
             this.networthFeature = networthFeature;
             this.characterId = dataManager.getCurrentCharacterId();
 
@@ -24645,14 +24698,18 @@ self.onmessage = function (e) {
 
             // Load existing history from storage
             const storageKey = `networth_${this.characterId}`;
-            this.history = await storage.get(storageKey, STORE_NAME$2, []);
-
-            // Load existing detail history from storage
             const detailKey = `networthDetail_${this.characterId}`;
-            this.detailHistory = await storage.get(detailKey, STORE_NAME$2, []);
+            const [history, details] = await Promise.all([
+                storage.get(storageKey, STORE_NAME$2, []),
+                storage.get(detailKey, STORE_NAME$2, []),
+            ]);
+            if (generation !== this.generation) return;
+            this.history = history;
+            this.detailHistory = details;
 
             // Take an immediate first snapshot
             await this.takeSnapshot();
+            if (generation !== this.generation) return;
 
             // Start hourly interval
             const intervalId = setInterval(() => this.takeSnapshot(), SNAPSHOT_INTERVAL);
@@ -24688,7 +24745,9 @@ self.onmessage = function (e) {
 
             // Persist to storage
             const storageKey = `networth_${this.characterId}`;
+            const generation = this.generation;
             await storage.set(storageKey, this.history, STORE_NAME$2, true);
+            if (generation !== this.generation) return;
 
             const detailKey = `networthDetail_${this.characterId}`;
             await storage.set(detailKey, this.detailHistory, STORE_NAME$2, true);
@@ -24828,6 +24887,7 @@ self.onmessage = function (e) {
          * Cleanup when disabled
          */
         disable() {
+            this.generation++;
             this.timerRegistry.clearAll();
             this.history = [];
             this.detailHistory = [];
@@ -24873,6 +24933,8 @@ self.onmessage = function (e) {
     class NetworthHistoryChart {
         constructor() {
             this.chartInstance = null;
+            this._generation = 0;
+            this._breakdownOutsideHandler = null;
             this.escHandler = null;
             this.networthFeature = null;
             this.activeRange = '7d'; // Track current active range
@@ -24901,8 +24963,9 @@ self.onmessage = function (e) {
         /**
          * Load persisted chart toggle preferences
          */
-        async _loadChartPrefs() {
+        async _loadChartPrefs(generation) {
             const prefs = await storage.get('networthChartPrefs', 'networthHistory', {});
+            if (generation !== this._generation) return;
             if (prefs.connectGaps !== undefined) this.connectGaps = prefs.connectGaps;
             if (prefs.showBars !== undefined) this.showBars = prefs.showBars;
             if (prefs.movingAvgWindow !== undefined) this.movingAvgWindow = prefs.movingAvgWindow;
@@ -24965,14 +25028,10 @@ self.onmessage = function (e) {
          * Open the chart modal
          */
         async openModal() {
-            // Ensure preferences are loaded before building UI
-            await this._loadChartPrefs();
-
-            // Remove existing modal if any
-            const existing = document.getElementById('mwi-nw-chart-modal');
-            if (existing) {
-                existing.remove();
-            }
+            this.closeModal();
+            const generation = this._generation;
+            await this._loadChartPrefs(generation);
+            if (generation !== this._generation) return;
 
             // Create modal container
             const modal = document.createElement('div');
@@ -25933,7 +25992,7 @@ self.onmessage = function (e) {
             // Close if already open
             const existing = document.getElementById('mwi-nw-24h-breakdown');
             if (existing) {
-                existing.remove();
+                this._dismissBreakdown();
                 return;
             }
 
@@ -25966,19 +26025,19 @@ self.onmessage = function (e) {
             this.render24hBreakdown(container);
             document.body.appendChild(container);
 
-            // Close popout when clicking outside
-            const closeHandler = (e) => {
-                if (!container.contains(e.target) && e.target !== toggle && !toggle.contains(e.target)) {
-                    container.remove();
-                    document.removeEventListener('mousedown', closeHandler);
-                }
+            // The toggle opens on click, after the opening mousedown has already fired.
+            this._breakdownOutsideHandler = (e) => {
+                if (!container.contains(e.target) && !toggle.contains(e.target)) this._dismissBreakdown();
             };
-            // Delay so the current click doesn't immediately close it.
-            // Guard against race: if the popout is removed before the timer fires, skip attaching.
-            setTimeout(() => {
-                if (!document.body.contains(container)) return;
-                document.addEventListener('mousedown', closeHandler);
-            }, 0);
+            document.addEventListener('mousedown', this._breakdownOutsideHandler);
+        }
+
+        _dismissBreakdown() {
+            document.getElementById('mwi-nw-24h-breakdown')?.remove();
+            if (this._breakdownOutsideHandler) {
+                document.removeEventListener('mousedown', this._breakdownOutsideHandler);
+                this._breakdownOutsideHandler = null;
+            }
         }
 
         /**
@@ -26547,6 +26606,7 @@ self.onmessage = function (e) {
         }
 
         closeModal() {
+            this._generation++;
             this._dismissDeletePopup();
 
             if (this.chartInstance) {
@@ -26554,11 +26614,7 @@ self.onmessage = function (e) {
                 this.chartInstance = null;
             }
 
-            // Remove 24h breakdown popout if open
-            const breakdown = document.getElementById('mwi-nw-24h-breakdown');
-            if (breakdown) {
-                breakdown.remove();
-            }
+            this._dismissBreakdown();
 
             const modal = document.getElementById('mwi-nw-chart-modal');
             if (modal) {
@@ -26652,6 +26708,7 @@ self.onmessage = function (e) {
             this.onChangeFn = null;
             this.searchList = [];
             this.searchTimeout = null;
+            this.focusTimeout = null;
             this.expandedEntries = new Set();
 
             // Dragging state
@@ -26686,6 +26743,9 @@ self.onmessage = function (e) {
          */
         close() {
             this._teardown();
+            this.searchList = [];
+            this.networthData = null;
+            this.onChangeFn = null;
         }
 
         /**
@@ -26844,7 +26904,12 @@ self.onmessage = function (e) {
         _filterEntries(query) {
             if (!query) return this.searchList.slice(0, 40);
             const lower = query.toLowerCase();
-            return this.searchList.filter((e) => e.name.toLowerCase().includes(lower)).slice(0, 40);
+            const matches = [];
+            for (const entry of this.searchList) {
+                if (entry.name.toLowerCase().includes(lower)) matches.push(entry);
+                if (matches.length === 40) break;
+            }
+            return matches;
         }
 
         /**
@@ -26924,6 +26989,8 @@ self.onmessage = function (e) {
         _refreshContent() {
             const body = this.container?.querySelector('#mwi-nex-body');
             if (!body) return;
+            clearTimeout(this.searchTimeout);
+            clearTimeout(this.focusTimeout);
             const prevQuery = body.querySelector('input[type="search"]')?.value ?? '';
             body.innerHTML = '';
             this._renderBody(body, prevQuery);
@@ -27036,15 +27103,16 @@ self.onmessage = function (e) {
             });
 
             // Focus the search input (preventScroll avoids snapping body to top on refresh)
-            setTimeout(() => searchInput.focus({ preventScroll: true }), 50);
+            this.focusTimeout = setTimeout(() => searchInput.focus({ preventScroll: true }), 50);
         }
 
         /**
          * Get breakdown items for a multi-item exclusion entry.
          * @param {Object} entry - Search list entry {type, value, name, amount}
+         * @param {Array} [loadouts] - Resolved snapshots shared within this results render
          * @returns {Array<{name, value}>|null} Array of sub-items, or null if not expandable
          */
-        _getBreakdownItems(entry) {
+        _getBreakdownItems(entry, loadouts) {
             const data = this.networthData;
             if (!data) return null;
 
@@ -27098,7 +27166,7 @@ self.onmessage = function (e) {
             }
 
             if (entry.type === 'loadout') {
-                const snapshot = loadoutState.getAllSnapshots().find((s) => s.name === entry.value);
+                const snapshot = (loadouts ?? loadoutState.getAllSnapshots()).find((s) => s.name === entry.value);
                 if (snapshot) {
                     const loadoutItems = [...(snapshot.equipment || []), ...(snapshot.unavailableEquipment || [])];
                     return loadoutItems.map((eq) => {
@@ -27130,9 +27198,11 @@ self.onmessage = function (e) {
                 return;
             }
 
+            let loadouts;
             for (const entry of filtered) {
                 const alreadyExcluded = isExcluded(entry.type, entry.value);
-                const breakdownItems = this._getBreakdownItems(entry);
+                if (entry.type === 'loadout') loadouts ??= loadoutState.getAllSnapshots();
+                const breakdownItems = this._getBreakdownItems(entry, loadouts);
                 const entryKey = `${entry.type}:${entry.value}`;
                 const isExpanded = this.expandedEntries.has(entryKey);
 
@@ -27402,6 +27472,7 @@ self.onmessage = function (e) {
 
         _teardown() {
             clearTimeout(this.searchTimeout);
+            clearTimeout(this.focusTimeout);
             if (this.dragMoveHandler) {
                 document.removeEventListener('mousemove', this.dragMoveHandler);
                 this.dragMoveHandler = null;
@@ -27655,11 +27726,12 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             // Insert after total level
             totalLevelElem.insertAdjacentElement('afterend', this.container);
 
-            // Initial render with loading state
-            this.renderGoldDisplay(i18n_js.t('taskProfitDisplay.loadingEllipsis'));
+            // The coordinator already calculates on startup. A remounted header can show
+            // the last snapshot immediately while a fresh calculation runs.
+            if (this.networthFeature?.currentData) this.update(this.networthFeature.currentData);
+            else this.renderGoldDisplay(i18n_js.t('taskProfitDisplay.loadingEllipsis'));
 
-            // Trigger recalculation immediately to update from "Loading..." to actual value
-            if (this.networthFeature && typeof this.networthFeature.recalculate === 'function') {
+            if (this.networthFeature?.isActive) {
                 this.networthFeature.recalculate().catch((error) => {
                     console.error('[NetworthHeaderDisplay] Immediate recalculation failed:', error);
                 });
@@ -27671,6 +27743,13 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
          * @param {string} value - Formatted value text
          */
         renderGoldDisplay(value) {
+            const label = i18n_js.t('networthDisplay.goldLabel');
+            const previous = this.goldDisplay;
+            if (previous && this.container.contains(previous.valueSpan) && previous.accent === config.COLOR_ACCENT) {
+                if (previous.labelSpan.textContent !== label) previous.labelSpan.textContent = label;
+                if (previous.valueSpan.textContent !== value) previous.valueSpan.textContent = value;
+                if (previous.hasSprite || !this.getItemsSpriteUrl()) return;
+            }
             this.container.innerHTML = '';
 
             // Create wrapper for icon + text
@@ -27714,7 +27793,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             // Create label + value spans
             const labelSpan = document.createElement('span');
             labelSpan.style.cssText = 'color: #888; font-weight: 500;';
-            labelSpan.textContent = i18n_js.t('networthDisplay.goldLabel');
+            labelSpan.textContent = label;
 
             const valueSpan = document.createElement('span');
             valueSpan.style.cssText = `color: ${config.COLOR_ACCENT}; font-weight: 600;`;
@@ -27724,6 +27803,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             wrapper.appendChild(labelSpan);
             wrapper.appendChild(valueSpan);
             this.container.appendChild(wrapper);
+            this.goldDisplay = { labelSpan, valueSpan, accent: config.COLOR_ACCENT, hasSprite: !!itemsSpriteUrl };
         }
 
         /**
@@ -27753,6 +27833,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
          * Disable and cleanup
          */
         disable() {
+            this.goldDisplay = null;
             if (this.container) {
                 this.container.remove();
                 this.container = null;
@@ -27773,6 +27854,8 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             this.container = null;
             this.unregisterHandlers = [];
             this.currentData = null;
+            this.panelShell = null;
+            this.detailsDirty = false;
             this.isInitialized = false;
             this.networthFeature = null;
         }
@@ -27858,19 +27941,57 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                 return;
             }
 
-            // Preserve <details> open state across re-render (generic: any details with an id)
-            const prevOpenIds = new Set(
-                Array.from(this.container.querySelectorAll('details[id]'))
-                    .filter((d) => d.open)
-                    .map((d) => d.id)
-            );
-            // First render starts collapsed; afterwards preserve the user's toggle state.
-            const prevRoot = this.container.querySelector('#mwi-networth-details');
-            const rootWasOpen = prevRoot ? prevRoot.style.display !== 'none' : false;
-
             const totalNetworth = formatters_js.networthFormatter(Math.round(networthData.totalNetworth));
-            const share = getSharePercent(networthData);
             const showChartBtn = config.getSetting('networth_historyChart');
+            // Keep the icon row (including the Openable Analytics button) and its listeners
+            // mounted until a translated label, chart setting or panel mount changes.
+            const shell = `
+            <div class="mwi-nw-root">
+                <div class="mwi-networth-icon-row mwi-nw-iconrow">
+                    <div class="mwi-nw-headtoggle" id="mwi-networth-toggle">
+                        <span class="mwi-nw-headname"><span class="mwi-nw-chev" id="mwi-networth-chev">▸</span>${i18n_js.t('networthDisplay.netWorthName')}</span>
+                        <span class="mwi-nw-big"></span>
+                    </div>
+                    ${
+                        showChartBtn
+                            ? `<span id="mwi-networth-chart-btn" class="mwi-nw-iconbtn" title="${i18n_js.t('networthDisplay.netWorthHistoryChartTooltip')}">📈</span>`
+                            : ''
+                    }
+                    <span id="mwi-networth-exclusions-btn" class="mwi-nw-iconbtn" title="${i18n_js.t('networthDisplay.configureExclusionsTooltip')}">🔧</span>
+                </div>
+                <div id="mwi-networth-details" style="display: none; margin-left: 20px;"></div>
+            </div>
+        `;
+
+            let details = this.container.querySelector('#mwi-networth-details');
+            const rebuild = !details || this.panelShell !== shell;
+            const rootWasOpen = details && details.style.display !== 'none';
+            if (rebuild) {
+                this.panelShell = shell;
+                this.container.innerHTML = shell;
+                const nextDetails = this.container.querySelector('#mwi-networth-details');
+                if (details) nextDetails.replaceWith(details);
+                else details = nextDetails;
+                this.setupActionListeners();
+                if (rootWasOpen) this.container.querySelector('#mwi-networth-chev').classList.add('mwi-nw-chev-open');
+            }
+            const total = this.container.querySelector('.mwi-nw-big');
+            if (total.textContent !== totalNetworth) total.textContent = totalNetworth;
+
+            // Keep the initial breakdown ready. While collapsed, coalesce further changes
+            // into one render of the latest snapshot when the user opens the panel.
+            if (!rebuild && !rootWasOpen) {
+                this.detailsDirty = true;
+                return;
+            }
+            if (rootWasOpen) details.style.display = '';
+            this._renderDetails(details, networthData);
+        }
+
+        _renderDetails(details, networthData) {
+            this.detailsDirty = false;
+            const prevOpenIds = new Set(Array.from(details.querySelectorAll('details[id][open]'), (node) => node.id));
+            const share = getSharePercent(networthData);
             const ca = networthData.currentAssets;
             const fa = networthData.fixedAssets;
             const excl = networthData.excluded ?? { total: 0, items: [] };
@@ -28008,36 +28129,13 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                 );
             }
 
-            this.container.innerHTML = `
-            <div class="mwi-nw-root">
-                <div class="mwi-networth-icon-row mwi-nw-iconrow">
-                    <div class="mwi-nw-headtoggle" id="mwi-networth-toggle">
-                        <span class="mwi-nw-headname"><span class="mwi-nw-chev" id="mwi-networth-chev">▸</span>${i18n_js.t('networthDisplay.netWorthName')}</span>
-                        <span class="mwi-nw-big">${totalNetworth}</span>
-                    </div>
-                    ${
-                        showChartBtn
-                            ? `<span id="mwi-networth-chart-btn" class="mwi-nw-iconbtn" title="${i18n_js.t('networthDisplay.netWorthHistoryChartTooltip')}">📈</span>`
-                            : ''
-                    }
-                    <span id="mwi-networth-exclusions-btn" class="mwi-nw-iconbtn" title="${i18n_js.t('networthDisplay.configureExclusionsTooltip')}">🔧</span>
-                </div>
-                <div id="mwi-networth-details" style="${rootWasOpen ? '' : 'display: none;'} margin-left: 20px;">
-                    ${renderShareBar(share)}
-                    ${sections.join('')}
-                </div>
-            </div>
-        `;
-
-            // Restore details open state
-            prevOpenIds.forEach((id) => {
-                const el = this.container.querySelector(`details[id="${id}"]`);
-                if (el) {
-                    el.open = true;
+            details.innerHTML = renderShareBar(share) + sections.join('');
+            if (prevOpenIds.size) {
+                for (const node of details.querySelectorAll('details[id]')) {
+                    if (prevOpenIds.has(node.id)) node.open = true;
                 }
-            });
-
-            this.setupActionListeners(networthData);
+            }
+            this._bindRemoveButtons(details);
         }
 
         /**
@@ -28215,17 +28313,16 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
         }
 
         /**
-         * Bind chart / exclusions / excluded-row remove listeners.
-         * Expand/collapse itself is native <details> behavior — no toggle handlers needed.
-         * @param {Object} networthData - Networth data
+         * Bind the persistent summary controls.
          */
-        setupActionListeners(networthData) {
+        setupActionListeners() {
             // Root collapse toggle
             const rootToggle = this.container.querySelector('#mwi-networth-toggle');
             const rootDetails = this.container.querySelector('#mwi-networth-details');
             if (rootToggle && rootDetails) {
                 rootToggle.addEventListener('click', () => {
                     const isCollapsed = rootDetails.style.display === 'none';
+                    if (isCollapsed && this.detailsDirty) this._renderDetails(rootDetails, this.currentData);
                     rootDetails.style.display = isCollapsed ? 'block' : 'none';
                     this.container.querySelector('#mwi-networth-chev')?.classList.toggle('mwi-nw-chev-open', isCollapsed);
                 });
@@ -28247,16 +28344,17 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             if (exclusionsBtn) {
                 exclusionsBtn.addEventListener('click', (e) => {
                     e.stopPropagation();
-                    networthExclusionPopup.open(networthData, () => {
+                    networthExclusionPopup.open(this.currentData, () => {
                         if (this.networthFeature) this.networthFeature.recalculate();
                     });
                 });
                 exclusionsBtn.addEventListener('mouseenter', () => (exclusionsBtn.style.opacity = '1'));
                 exclusionsBtn.addEventListener('mouseleave', () => (exclusionsBtn.style.opacity = '0.6'));
             }
+        }
 
-            // ✕ remove buttons on excluded rows
-            this.container.querySelectorAll('.mwi-excluded-remove').forEach((btn) => {
+        _bindRemoveButtons(details) {
+            details.querySelectorAll('.mwi-excluded-remove').forEach((btn) => {
                 btn.addEventListener('mouseenter', () => (btn.style.color = 'rgba(255,100,100,1)'));
                 btn.addEventListener('mouseleave', () => (btn.style.color = 'rgba(255,100,100,0.7)'));
                 btn.addEventListener('click', async () => {
@@ -28355,6 +28453,8 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             this.unregisterHandlers.forEach((unregister) => unregister());
             this.unregisterHandlers = [];
             this.currentData = null;
+            this.panelShell = null;
+            this.detailsDirty = false;
             this.isInitialized = false;
         }
     }
@@ -28509,6 +28609,8 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
         constructor() {
             this.isActive = false;
             this.currentData = null;
+            this.generation = 0;
+            this.initialization = null;
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
             this.pauseRegistry = null;
             this.priceUpdateHandler = null;
@@ -28525,13 +28627,24 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
          */
         async initialize() {
             if (this.isActive) return;
+            if (this.initialization) return this.initialization;
+            const generation = this.generation;
+            this.initialization = this._initialize(generation);
+            try {
+                await this.initialization;
+            } finally {
+                if (this.generation === generation) this.initialization = null;
+            }
+        }
 
+        async _initialize(generation) {
             // Set reference in display components so they can trigger recalculation
             networthHeaderDisplay.setNetworthFeature(this);
             networthInventoryDisplay.setNetworthFeature(this);
 
             // Initialize exclusions from storage
             await initExclusions();
+            if (this.generation !== generation) return;
 
             // Initialize header display (always enabled with networth feature)
             if (config.isFeatureEnabled('networth')) {
@@ -28558,12 +28671,14 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             // Initial calculation
             if (connectionState.isConnected()) {
                 await this.recalculate();
+                if (this.generation !== generation) return;
             }
 
             // Initialize networth history tracker (hourly snapshots for chart)
             if (config.getSetting('networth_historyChart')) {
                 networthHistoryChart.setNetworthFeature(this);
                 await networthHistory.initialize(this);
+                if (this.generation !== generation) return;
             }
 
             this.isActive = true;
@@ -28662,21 +28777,25 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
         }
 
         async runRecalculations() {
+            const generation = this.generation;
             try {
                 // Refresh once more if state changed while a worker was still running.
                 do {
                     this.recalculationQueued = false;
                     await this.updateNetworth();
+                    if (generation !== this.generation) return;
                 } while (this.recalculationQueued && connectionState.isConnected());
             } finally {
-                this.recalculation = null;
+                if (generation === this.generation) this.recalculation = null;
             }
         }
 
         async updateNetworth() {
             try {
                 // Calculate networth
-                const networthData = await calculateNetworth();
+                const generation = this.generation;
+                const networthData = await calculateNetworth(() => generation === this.generation);
+                if (generation !== this.generation) return;
                 this.currentData = networthData;
 
                 // Update displays
@@ -28699,6 +28818,11 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
          * Disable the feature
          */
         disable() {
+            // Invalidate pending initialization and calculations without blocking a new character.
+            this.generation++;
+            this.initialization = null;
+            this.recalculation = null;
+
             // Clear debounce timers
             clearTimeout(this.priceUpdateDebounceTimer);
             clearTimeout(this.itemsUpdateDebounceTimer);
@@ -28904,6 +29028,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             this.currentOfflineData = null;
             this.currentBlock = null;
             this.pricingModeChangeHandler = null;
+            this.cleanupObserver = null;
         }
 
         /**
@@ -29039,19 +29164,20 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             const cleanupObserver = domObserverHelpers_js.createMutationWatcher(
                 document.body,
                 () => {
-                    if (!document.body.contains(modal)) {
-                        this.teardownBlock();
-                        cleanupObserver();
-                    }
+                    // A later modal may already own the replacement block.
+                    if (this.cleanupObserver === cleanupObserver && !modal.isConnected) this.teardownBlock();
                 },
                 { childList: true, subtree: true }
             );
+            this.cleanupObserver = cleanupObserver;
         }
 
         /**
          * Remove the injected block and unsubscribe its pricing-mode listener.
          */
         teardownBlock() {
+            this.cleanupObserver?.();
+            this.cleanupObserver = null;
             if (this.pricingModeChangeHandler) {
                 config.offSettingChange('profitCalc_pricingMode', this.pricingModeChangeHandler);
                 this.pricingModeChangeHandler = null;
@@ -29331,6 +29457,20 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
      */
 
 
+    // Reassigning a dataset property, even to the same value, generates an attribute mutation.
+    // Most items in a refresh retain both their prices and their counts.
+    function setItemPrices(itemElem, ask, bid, count, outlier) {
+        const data = itemElem.dataset;
+        if (data.askPrice !== String(ask)) data.askPrice = ask;
+        if (data.bidPrice !== String(bid)) data.bidPrice = bid;
+        if (data.askValue !== String(ask * count)) data.askValue = ask * count;
+        if (data.bidValue !== String(bid * count)) data.bidValue = bid * count;
+        if (outlier !== undefined) {
+            const flag = outlier ? '1' : '0';
+            if (data.priceOutlier !== flag) data.priceOutlier = flag;
+        }
+    }
+
     /**
      * InventoryBadgeManager class manages all inventory item badges from multiple features
      */
@@ -29447,6 +29587,11 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
          */
         async renderAllBadges() {
             if (!this.currentInventoryElem) return;
+            // A hidden inventory can still be mounted after the other copy closes.
+            if (!this.currentInventoryElem.isConnected) {
+                this.currentInventoryElem = document.querySelector('[class*="Inventory_items"]');
+                if (!this.currentInventoryElem) return;
+            }
 
             // Cooldown check for renderAllBadges
             const now = Date.now();
@@ -29461,23 +29606,36 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                 return;
             }
             this.isRendering = true;
+            const inventoryElem = this.currentInventoryElem;
+            try {
+                const itemElems = inventoryElem.querySelectorAll('[class*="Item_itemContainer"]');
+                if (!itemElems.length) return;
+                await this.calculatePricesForAllItems(itemElems);
+                if (this.currentInventoryElem === inventoryElem && inventoryElem.isConnected) {
+                    this.renderItemBadges(itemElems);
+                }
+            } finally {
+                this.isRendering = false;
+            }
 
-            // Calculate prices for all items
-            await this.calculatePricesForAllItems();
+            // A React remount during the await above can miss both cooldown windows.
+            // Price the replacement itself instead of rendering its predecessor's snapshot.
+            if (this.currentInventoryElem !== inventoryElem && this.currentInventoryElem?.isConnected) {
+                this.lastCalculationTime = 0;
+                this.lastRenderTime = 0;
+                await this.renderAllBadges();
+            }
+        }
 
-            const itemElems = this.currentInventoryElem.querySelectorAll('[class*="Item_itemContainer"]');
-
+        /** @private */
+        renderItemBadges(itemElems) {
             // Sort providers by priority
             const sortedProviders = Array.from(this.providers.entries()).sort((a, b) => a[1].priority - b[1].priority);
 
             for (const itemElem of itemElems) {
                 // Check if already processed AND badges still exist
                 // React can destroy inner content while keeping container reference
-                const wasProcessed = this.processedItems.has(itemElem);
-                const hasBadges = this.itemHasBadges(itemElem);
-
-                // Skip only if processed AND badges still exist
-                if (wasProcessed && hasBadges) {
+                if (this.processedItems.has(itemElem) && this.itemHasBadges(itemElem)) {
                     continue;
                 }
 
@@ -29493,15 +29651,13 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                 // Mark as processed
                 this.processedItems.add(itemElem);
             }
-
-            // Clear rendering guard
-            this.isRendering = false;
         }
 
         /**
-         * Calculate prices for all items in inventory
+         * Calculate prices once across all wrappers, including duplicated tiles in other tabs.
+         * @param {NodeList} [itemElems] - Snapshot shared with the badge render pass
          */
-        async calculatePricesForAllItems() {
+        async calculatePricesForAllItems(itemElems) {
             if (!this.currentInventoryElem) return;
 
             // Prevent recursive calls
@@ -29519,41 +29675,33 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
 
             this.isCalculating = true;
 
-            const inventoryElem = this.currentInventoryElem;
+            try {
+                const tiles = itemElems ?? this.currentInventoryElem.querySelectorAll('[class*="Item_itemContainer"]');
+                const { inventory, lookup } = this.getInventoryLookup(now);
+                if (inventory) await this.calculateItemPrices(tiles, inventory, lookup);
+            } finally {
+                this.isCalculating = false;
+            }
+        }
 
-            // Build inventory cache once if expired or missing (500ms TTL)
-            let inventory = null;
-            let inventoryLookup = null;
+        /** @private */
+        getInventoryLookup(now) {
+            if (this.inventoryLookupCache && now - this.inventoryLookupCacheTime < this.INVENTORY_CACHE_TTL) {
+                return this.inventoryLookupCache;
+            }
+            const inventory = dataManager.getInventory();
+            if (!inventory) return {};
 
-            const cacheAge = now - this.inventoryLookupCacheTime;
-            if (this.inventoryLookupCache && cacheAge < this.INVENTORY_CACHE_TTL) {
-                // Use cached data
-                inventory = this.inventoryLookupCache.inventory;
-                inventoryLookup = this.inventoryLookupCache.lookup;
-            } else {
-                // Rebuild cache
-                inventory = dataManager.getInventory();
-                if (inventory) {
-                    inventoryLookup = new Map();
-                    for (const item of inventory) {
-                        if (item.itemLocationHrid === '/item_locations/inventory') {
-                            const key = `${item.itemHrid}|${item.count}|${item.enhancementLevel || 0}`;
-                            inventoryLookup.set(key, item);
-                        }
-                    }
-                    // Store in cache
-                    this.inventoryLookupCache = { inventory, lookup: inventoryLookup };
-                    this.inventoryLookupCacheTime = now;
+            const lookup = new Map();
+            for (const item of inventory) {
+                if (item.itemLocationHrid === '/item_locations/inventory') {
+                    const key = `${item.itemHrid}|${item.count}|${item.enhancementLevel || 0}`;
+                    lookup.set(key, item);
                 }
             }
-
-            // Process each category
-            for (const categoryDiv of inventoryElem.children) {
-                const itemElems = categoryDiv.querySelectorAll('[class*="Item_itemContainer"]');
-                await this.calculateItemPrices(itemElems, inventory, inventoryLookup);
-            }
-
-            this.isCalculating = false;
+            this.inventoryLookupCache = { inventory, lookup };
+            this.inventoryLookupCacheTime = now;
+            return this.inventoryLookupCache;
         }
 
         /**
@@ -29630,10 +29778,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
 
                 // Skip actual currency items
                 if (currencyHrids.has(itemHrid)) {
-                    itemElem.dataset.askPrice = 0;
-                    itemElem.dataset.bidPrice = 0;
-                    itemElem.dataset.askValue = 0;
-                    itemElem.dataset.bidValue = 0;
+                    setItemPrices(itemElem, 0, 0, 0);
                     continue;
                 }
 
@@ -29650,11 +29795,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                 if (tokenValuation_js.DUNGEON_TOKEN_HRIDS.has(itemHrid)) {
                     const tokenValue = tokenValuation_js.calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null);
                     const perToken = tokenValue?.value > 0 ? tokenValue.value : 0;
-                    itemElem.dataset.askPrice = perToken;
-                    itemElem.dataset.bidPrice = perToken;
-                    itemElem.dataset.askValue = perToken * itemCount;
-                    itemElem.dataset.bidValue = perToken * itemCount;
-                    itemElem.dataset.priceOutlier = perToken > 0 && tokenValue.isOutlier ? '1' : '0';
+                    setItemPrices(itemElem, perToken, perToken, itemCount, Boolean(perToken > 0 && tokenValue.isOutlier));
                     continue;
                 }
 
@@ -29666,11 +29807,13 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                     const bidCredit = getGuildCreditValue(itemHrid, gameData.itemDetailMap, 'buy');
                     const askPerCredit = askCredit?.value || 0;
                     const bidPerCredit = bidCredit?.value || 0;
-                    itemElem.dataset.askPrice = askPerCredit;
-                    itemElem.dataset.bidPrice = bidPerCredit;
-                    itemElem.dataset.askValue = askPerCredit * itemCount;
-                    itemElem.dataset.bidValue = bidPerCredit * itemCount;
-                    itemElem.dataset.priceOutlier = askCredit?.isOutlier || bidCredit?.isOutlier ? '1' : '0';
+                    setItemPrices(
+                        itemElem,
+                        askPerCredit,
+                        bidPerCredit,
+                        itemCount,
+                        Boolean(askCredit?.isOutlier || bidCredit?.isOutlier)
+                    );
                     continue;
                 }
 
@@ -29682,11 +29825,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                 ) {
                     const labyrinthValue = tokenValuation_js.calculateLabyrinthItemValue(itemHrid);
                     const perItem = labyrinthValue?.value > 0 ? labyrinthValue.value : 0;
-                    itemElem.dataset.askPrice = perItem;
-                    itemElem.dataset.bidPrice = perItem;
-                    itemElem.dataset.askValue = perItem * itemCount;
-                    itemElem.dataset.bidValue = perItem * itemCount;
-                    itemElem.dataset.priceOutlier = perItem > 0 && labyrinthValue.isOutlier ? '1' : '0';
+                    setItemPrices(itemElem, perItem, perItem, itemCount, Boolean(perItem > 0 && labyrinthValue.isOutlier));
                     continue;
                 }
 
@@ -29700,19 +29839,8 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                     const isCharm = equipmentType === '/equipment_types/charm';
                     const sellPrice = itemDetails?.sellPrice;
 
-                    if (isCharm && sellPrice) {
-                        // Use sell price for trainee charms
-                        itemElem.dataset.askPrice = sellPrice;
-                        itemElem.dataset.bidPrice = sellPrice;
-                        itemElem.dataset.askValue = sellPrice * itemCount;
-                        itemElem.dataset.bidValue = sellPrice * itemCount;
-                    } else {
-                        // Other trainee items (weapons/armor) remain at 0
-                        itemElem.dataset.askPrice = 0;
-                        itemElem.dataset.bidPrice = 0;
-                        itemElem.dataset.askValue = 0;
-                        itemElem.dataset.bidValue = 0;
-                    }
+                    const price = isCharm && sellPrice ? sellPrice : 0;
+                    setItemPrices(itemElem, price, price, itemCount);
                     continue;
                 }
 
@@ -29730,11 +29858,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                             isOutlier = isOutlier || keyPriceInfo.isOutlier;
                         }
 
-                        itemElem.dataset.askPrice = netValue;
-                        itemElem.dataset.bidPrice = netValue;
-                        itemElem.dataset.askValue = netValue * itemCount;
-                        itemElem.dataset.bidValue = netValue * itemCount;
-                        itemElem.dataset.priceOutlier = isOutlier ? '1' : '0';
+                        setItemPrices(itemElem, netValue, netValue, itemCount, isOutlier);
                         continue;
                     }
                 }
@@ -29854,14 +29978,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                     bidPrice *= 1 - taxRate;
                 }
 
-                // Store per-item prices (for badge display)
-                itemElem.dataset.askPrice = askPrice;
-                itemElem.dataset.bidPrice = bidPrice;
-                itemElem.dataset.priceOutlier = outlierKeys.has(`${itemHrid}:${enhancementLevel}`) ? '1' : '0';
-
-                // Store stack totals (for sorting and stack value badges)
-                itemElem.dataset.askValue = askPrice * itemCount;
-                itemElem.dataset.bidValue = bidPrice * itemCount;
+                setItemPrices(itemElem, askPrice, bidPrice, itemCount, outlierKeys.has(`${itemHrid}:${enhancementLevel}`));
             }
         }
 
@@ -29871,45 +29988,17 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
          * @returns {number} Total material cost or 0 if not craftable
          */
         calculateCraftingCost(itemHrid) {
-            const gameData = dataManager.getInitClientData();
-            if (!gameData) return 0;
-
-            // Find the action that produces this item
-            for (const action of Object.values(gameData.actionDetailMap || {})) {
-                if (action.outputItems) {
-                    for (const output of action.outputItems) {
-                        if (output.itemHrid === itemHrid) {
-                            // Found the crafting action, calculate material costs
-                            let inputCost = 0;
-
-                            // Add input items
-                            if (action.inputItems && action.inputItems.length > 0) {
-                                for (const input of action.inputItems) {
-                                    const inputPrice = marketData_js.getItemPrice(input.itemHrid, { mode: 'ask' }) || 0;
-                                    inputCost += inputPrice * input.count;
-                                }
-                            }
-
-                            // Apply Artisan Tea reduction (0.9x) to input materials
-                            inputCost *= 0.9;
-
-                            // Add upgrade item cost (not affected by Artisan Tea)
-                            let upgradeCost = 0;
-                            if (action.upgradeItemHrid) {
-                                const upgradePrice = marketData_js.getItemPrice(action.upgradeItemHrid, { mode: 'ask' }) || 0;
-                                upgradeCost = upgradePrice;
-                            }
-
-                            const totalCost = inputCost + upgradeCost;
-
-                            // Divide by output count to get per-item cost
-                            return totalCost / (output.count || 1);
-                        }
-                    }
-                }
+            const recipe = actionOutputIndex_js.findProductionRecipe(dataManager.getInitClientData()?.actionDetailMap, itemHrid);
+            if (!recipe) return 0;
+            const { action, output } = recipe;
+            let inputCost = 0;
+            for (const input of action.inputItems || []) {
+                const inputPrice = marketData_js.getItemPrice(input.itemHrid, { mode: 'ask' }) || 0;
+                inputCost += inputPrice * input.count;
             }
-
-            return 0;
+            // Artisan Tea applies only to materials, never to the upgrade item.
+            const upgradeCost = action.upgradeItemHrid ? marketData_js.getItemPrice(action.upgradeItemHrid, { mode: 'ask' }) || 0 : 0;
+            return (inputCost * 0.9 + upgradeCost) / (output.count || 1);
         }
 
         /**
@@ -29933,11 +30022,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
          * @returns {boolean} True if item has any badge elements
          */
         itemHasBadges(itemElem) {
-            return !!(
-                itemElem.querySelector('.mwi-badge-price-bid') ||
-                itemElem.querySelector('.mwi-badge-price-ask') ||
-                itemElem.querySelector('.mwi-stack-price')
-            );
+            return !!itemElem.querySelector('.mwi-badge-price-bid, .mwi-badge-price-ask, .mwi-stack-price');
         }
 
         /**
@@ -29947,7 +30032,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             this.unregisterHandlers.forEach((unregister) => unregister());
             this.unregisterHandlers = [];
             this.providers.clear();
-            this.processedItems = new WeakSet();
+            this.invalidateCache();
             this.currentInventoryElem = null;
             this.isInitialized = false;
         }
@@ -30382,19 +30467,17 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
             // Prevent recursive calls (guard against DOM observer triggering during calculation)
             if (this.isCalculating) return;
             this.isCalculating = true;
+            try {
+                await inventoryBadgeManager.renderAllBadges();
 
-            // Trigger badge manager to calculate prices and render badges
-            await inventoryBadgeManager.renderAllBadges();
-
-            // Every inventory in the page, not just the last one seen: the visible copy is not always
-            // the one that was found last.
-            const inventoryElems = [...document.querySelectorAll('[class*="Inventory_items"]')];
-            for (const inventoryElem of inventoryElems) {
-                this.sortInventoryElem(inventoryElem);
+                // Narrow screens can have both a visible and a hidden inventory. Drop
+                // detached references so an absent panel costs no further page scans.
+                const inventoryElems = document.querySelectorAll('[class*="Inventory_items"]');
+                if (!this.currentInventoryElem?.isConnected) this.currentInventoryElem = inventoryElems[0] ?? null;
+                for (const inventoryElem of inventoryElems) this.sortInventoryElem(inventoryElem);
+            } finally {
+                this.isCalculating = false;
             }
-
-            // Clear guard flag
-            this.isCalculating = false;
         }
 
         /**
@@ -30439,7 +30522,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                 } else {
                     // Reset to default order
                     itemElems.forEach((itemElem) => {
-                        itemElem.style.order = 0;
+                        if (itemElem.style.order !== '0') itemElem.style.order = '0';
                     });
                 }
             }
@@ -30462,7 +30545,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
 
             // Assign sequential order values (0, 1, 2, 3...)
             items.forEach((item, index) => {
-                item.elem.style.order = index;
+                if (item.elem.style.order !== String(index)) item.elem.style.order = index;
             });
         }
 
@@ -30504,8 +30587,9 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                         // Preserves this update path's existing precision (0), distinct from the
                         // newly-created badge's precision (2) below - a pre-existing inconsistency,
                         // not something to unify here.
-                        existingBadge.textContent = formatters_js.formatKMB(stackValue, 0) + outlierSuffix;
-                        existingBadge.title = outlierTitle;
+                        const text = formatters_js.formatKMB(stackValue, 0) + outlierSuffix;
+                        if (existingBadge.textContent !== text) existingBadge.textContent = text;
+                        if (existingBadge.title !== outlierTitle) existingBadge.title = outlierTitle;
                     } else {
                         this.renderPriceBadge(itemElem, stackValue, outlierSuffix, outlierTitle);
                     }
@@ -30806,8 +30890,10 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
          * @param {boolean} isOutlier - Whether the market-data outlier guard substituted this price
          */
         updatePriceBadgeText(badge, price, isOutlier) {
-            badge.textContent = formatters_js.formatKMB(Math.round(price), 0) + (isOutlier ? ' ⚠' : '');
-            badge.title = isOutlier ? i18n_js.t('marketData.outlierPriceWarningTooltip') : '';
+            const text = formatters_js.formatKMB(Math.round(price), 0) + (isOutlier ? ' ⚠' : '');
+            const title = isOutlier ? i18n_js.t('marketData.outlierPriceWarningTooltip') : '';
+            if (badge.textContent !== text) badge.textContent = text;
+            if (badge.title !== title) badge.title = title;
         }
 
         /**
@@ -32701,7 +32787,8 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
                 labelEl.appendChild(span);
             }
 
-            span.textContent = formatters_js.formatKMB(total);
+            const text = formatters_js.formatKMB(total);
+            if (span.textContent !== text) span.textContent = text;
         }
     }
 
@@ -41111,4 +41198,4 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
 
     console.log('[Toolasha] Market library loaded');
 
-})(Toolasha.Core.config, Toolasha.Core.i18n, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core.marketAPI, Toolasha.Utils.houseEfficiency, Toolasha.Utils.efficiency, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.formatters, Toolasha.Utils.marketData, Toolasha.Utils.teaParser, Toolasha.Utils.profitConstants, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.warningIcon, Toolasha.Utils.enhancementConfig, Toolasha.Utils.buffParser, Toolasha.Utils.equipmentParser, Toolasha.Utils.actionCalculator, Toolasha.Utils.tokenValuation, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Utils.materialCalculator, Toolasha.Core.storage, Toolasha.Core.loadoutState, Toolasha.Utils.timerRegistry, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.priceCacheOutlierGuard, Toolasha.Utils.domObserverHelpers, Toolasha.Core.webSocketHook, Toolasha.Utils.abilityCalc, Toolasha.Utils.houseCostCalculator, Toolasha.Utils.enhancementMultipliers, Toolasha.Utils.reactInput, Toolasha.Core.tooltipObserver);
+})(Toolasha.Core.config, Toolasha.Core.i18n, Toolasha.Core.dataManager, Toolasha.Utils.actionOutputIndex, Toolasha.Core.domObserver, Toolasha.Core.marketAPI, Toolasha.Utils.houseEfficiency, Toolasha.Utils.efficiency, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.formatters, Toolasha.Utils.marketData, Toolasha.Utils.teaParser, Toolasha.Utils.profitConstants, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.warningIcon, Toolasha.Utils.enhancementConfig, Toolasha.Utils.buffParser, Toolasha.Utils.equipmentParser, Toolasha.Utils.actionCalculator, Toolasha.Utils.tokenValuation, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Utils.materialCalculator, Toolasha.Core.storage, Toolasha.Core.loadoutState, Toolasha.Utils.timerRegistry, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.priceCacheOutlierGuard, Toolasha.Utils.domObserverHelpers, Toolasha.Core.webSocketHook, Toolasha.Utils.abilityCalc, Toolasha.Utils.houseCostCalculator, Toolasha.Utils.enhancementMultipliers, Toolasha.Utils.reactInput, Toolasha.Core.tooltipObserver);

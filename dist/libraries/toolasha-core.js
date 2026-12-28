@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.42.8
+ * Version: 3.43.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -905,8 +905,8 @@
             const isStandaloneDevBuild = globalThis.__TOOLASHA_BUILD_CHANNEL__ === 'dev-standalone';
             this.dbName = isStandaloneDevBuild ? `ToolashaDB-dev-v${this.dbVersion}` : 'ToolashaDB';
             this.saveDebounceTimers = new Map(); // Per-key debounce timers
-            this.pendingWrites = new Map(); // Per-key pending write data: {value, storeName, resolvers, generation}
-            this._writeGeneration = new Map(); // Per-key monotonic generation counter
+            this.pendingWrites = new Map(); // Per-key latest value and shared completion promise
+            this._inFlightWrites = new Map(); // In-flight timer attempts that can still requeue on failure
             this.SAVE_DEBOUNCE_DELAY = 3000; // 3 seconds
             this._reconnecting = false; // Guard against concurrent reconnection attempts
             this._dbNulledReason = null; // Track why db was last set to null
@@ -1136,10 +1136,10 @@
          * @param {boolean} immediate - If true, save immediately without debouncing
          * @returns {Promise<boolean>} Success status
          */
-        async set(key, value, storeName = 'settings', immediate = false) {
+        set(key, value, storeName = 'settings', immediate = false) {
             if (!this.db) {
                 console.warn(`[Storage] Database not available, cannot save key: ${key}`);
-                return false;
+                return Promise.resolve(false);
             }
 
             if (immediate) {
@@ -1161,17 +1161,14 @@
                 clearTimeout(this.saveDebounceTimers.get(timerKey));
                 this.saveDebounceTimers.delete(timerKey);
             }
-            // Claim the slot so a same-tick-scheduled old timer sees `!pending` and no-ops, and bump
-            // the generation as a second guard against any already-in-flight timer callback.
+            // Invalidate a timer already in flight so it cannot requeue an older failed write.
             const pending = this.pendingWrites.get(timerKey);
             this.pendingWrites.delete(timerKey);
-            this._writeGeneration.set(timerKey, (this._writeGeneration.get(timerKey) || 0) + 1);
+            this._inFlightWrites.delete(timerKey);
 
             const success = await this._saveToIndexedDB(key, value, storeName);
 
-            if (pending) {
-                for (const resolve of pending.resolvers) resolve(success);
-            }
+            pending?.completion?.resolve(success);
             return success;
         }
 
@@ -1208,63 +1205,43 @@
         _debouncedSave(key, value, storeName) {
             const timerKey = `${storeName}:${key}`;
 
-            const existing = this.pendingWrites.get(timerKey);
-            const resolvers = existing?.resolvers || [];
+            // An uninterrupted stream can keep resetting the timer for hours. Share one promise
+            // per batch and return it directly from set/setJSON, without async wrapper reactions.
+            let completion = this.pendingWrites.get(timerKey)?.completion;
+            if (!completion) {
+                let resolve;
+                const promise = new Promise((settle) => {
+                    resolve = settle;
+                });
+                completion = { promise, resolve };
+            }
 
-            const generation = (this._writeGeneration.get(timerKey) || 0) + 1;
-            this._writeGeneration.set(timerKey, generation);
-            this.pendingWrites.set(timerKey, { value, storeName, resolvers, generation });
-
+            const pending = { key, value, storeName, completion };
+            this.pendingWrites.set(timerKey, pending);
+            this._inFlightWrites.delete(timerKey);
             if (this.saveDebounceTimers.has(timerKey)) {
                 clearTimeout(this.saveDebounceTimers.get(timerKey));
             }
 
-            return new Promise((resolve) => {
-                resolvers.push(resolve);
+            const timer = setTimeout(async () => {
+                if (this.saveDebounceTimers.get(timerKey) !== timer) return;
+                this.saveDebounceTimers.delete(timerKey);
+                this.pendingWrites.delete(timerKey);
+                this._inFlightWrites.set(timerKey, pending);
 
-                const timer = setTimeout(async () => {
-                    this.saveDebounceTimers.delete(timerKey);
-
-                    const pending = this.pendingWrites.get(timerKey);
-                    if (!pending || pending.generation !== generation) {
-                        // A newer write arrived and owns this slot — do nothing.
-                        // The newer timer will handle persistence and resolve all coalesced callers.
-                        return;
-                    }
-
-                    // Take ownership: remove from queue before attempting save
-                    // so a concurrent newer write can claim the slot cleanly.
-                    this.pendingWrites.delete(timerKey);
-
-                    const success = await this._saveToIndexedDB(key, pending.value, pending.storeName);
-
+                const success = await this._saveToIndexedDB(key, value, storeName);
+                if (this._inFlightWrites.get(timerKey) === pending) {
+                    this._inFlightWrites.delete(timerKey);
                     if (!success) {
-                        // Requeue without a timer so the value survives for the next
-                        // flushAll() or the next debounced write to this key.
-                        if (!this.pendingWrites.has(timerKey)) {
-                            this.pendingWrites.set(timerKey, {
-                                value: pending.value,
-                                storeName: pending.storeName,
-                                resolvers: pending.resolvers,
-                                generation: pending.generation,
-                            });
-                        }
-                        // A newer write already reclaimed the slot — resolve callers with false.
-                        else {
-                            for (const r of pending.resolvers) {
-                                r(false);
-                            }
-                        }
+                        // Preserve this batch for a later flush unless a newer write took ownership.
+                        this.pendingWrites.set(timerKey, pending);
                         return;
                     }
-
-                    for (const r of pending.resolvers) {
-                        r(true);
-                    }
-                }, this.SAVE_DEBOUNCE_DELAY);
-
-                this.saveDebounceTimers.set(timerKey, timer);
-            });
+                }
+                completion.resolve(success);
+            }, this.SAVE_DEBOUNCE_DELAY);
+            this.saveDebounceTimers.set(timerKey, timer);
+            return completion.promise;
         }
 
         /**
@@ -1303,7 +1280,7 @@
          * @param {boolean} immediate - If true, save immediately
          * @returns {Promise<boolean>} Success status
          */
-        async setJSON(key, value, storeName = 'settings', immediate = false) {
+        setJSON(key, value, storeName = 'settings', immediate = false) {
             // IndexedDB can store objects directly, no need to stringify
             return this.set(key, value, storeName, immediate);
         }
@@ -1447,25 +1424,15 @@
                 // Skip if a newer write has already replaced this entry.
                 if (this.pendingWrites.get(timerKey) !== pending) continue;
 
-                const colonIndex = timerKey.indexOf(':');
-                const key = timerKey.substring(colonIndex + 1);
-
-                const success = await this._saveToIndexedDB(key, pending.value, pending.storeName);
-
-                if (success) {
-                    // Only remove if no newer write has claimed the slot since we started.
-                    if (this.pendingWrites.get(timerKey) === pending) {
-                        this.pendingWrites.delete(timerKey);
-                    }
-                    for (const r of pending.resolvers || []) {
-                        r(true);
-                    }
-                } else {
-                    // Leave the entry in pendingWrites so reconnect / next flush can retry.
-                    for (const r of pending.resolvers || []) {
-                        r(false);
-                    }
+                // A write queued during this await starts a new batch with its own promise.
+                const completion = pending.completion;
+                pending.completion = null;
+                const success = await this._saveToIndexedDB(pending.key, pending.value, pending.storeName);
+                if (success && this.pendingWrites.get(timerKey) === pending) {
+                    this.pendingWrites.delete(timerKey);
                 }
+                // A failed flush leaves the value queued, but settles this attempt's callers.
+                completion?.resolve(success);
             }
         }
 
@@ -1482,12 +1449,10 @@
 
             // Resolve all pending Promises with false before clearing
             for (const pending of this.pendingWrites.values()) {
-                for (const r of pending.resolvers || []) {
-                    r(false);
-                }
+                pending.completion?.resolve(false);
             }
             this.pendingWrites.clear();
-            this._writeGeneration.clear();
+            this._inFlightWrites.clear();
         }
 
         /**
@@ -3074,6 +3039,8 @@
             partyExportYouLabel: 'You',
             partyExportAgeAgoLabel: (p) => `${p.age} ago`,
             partyExportMissingLabel: 'Missing (open profile)',
+            partyProfilesTitle: 'Party profiles held for Metz',
+            partyProfileJustNowLabel: 'Saved just now',
             partyExportUnknownMemberLabel: 'Unknown',
             noDataStatus: '✗ No Data',
             openProfileFirstStatus: '✗ Open their Profile first',
@@ -4033,6 +4000,7 @@
             equippedProfile: (p) => `Equipped gear, profile viewed ${p.age} ago`,
             noProfile: 'Skipped: open their Profile first',
             noSharedLoadouts: 'No group loadout yet: open their View Loadout',
+            noLoadoutSelected: 'No loadout selected: equipped gear is used',
             changedSince: 'They have changed their group loadout since: open their View Loadout again',
             groupTag: 'Group loadout',
             ownGroupLoadout: (p) => `Group loadout: ${p.name}`,
@@ -8130,6 +8098,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             partyExportYouLabel: '你',
             partyExportAgeAgoLabel: (p) => `${p.age}前`,
             partyExportMissingLabel: '缺失（请打开资料页）',
+            partyProfilesTitle: '已为 Metz 保存的队伍资料',
+            partyProfileJustNowLabel: '刚刚保存',
             partyExportUnknownMemberLabel: '未知',
             noDataStatus: '✗ 无数据',
             openProfileFirstStatus: '✗ 请先打开其资料页',
@@ -8178,6 +8148,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             equippedProfile: (p) => `当前装备，资料页于 ${p.age} 前查看`,
             noProfile: '已跳过：请先打开其资料页',
             noSharedLoadouts: '尚无组队配装：请打开其“查看配装”',
+            noLoadoutSelected: '未选择配装：使用当前装备',
             changedSince: '对方此后已更换组队配装：请重新打开其“查看配装”',
             groupTag: '组队配装',
             ownGroupLoadout: (p) => `组队配装：${p.name}`,
@@ -14398,7 +14369,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             // Some character event types must bypass the lossy first-100-char dedup because two
             // genuine messages can share the same prefix. Keep a tiny socket-scoped exact-message
             // guard for duplicate interception of the same physical payload instead.
-            this.recentExactMessages = new Map(); // socket + type + full message -> timestamp
+            this.recentExactMessages = new WeakMap(); // socket -> raw message -> timestamp
+            this.noSocketScope = {};
             this.messageCleanupInterval = null;
             this.isSocketWrapped = false;
             this.originalWebSocket = null;
@@ -14689,19 +14661,25 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 // a short 50ms TTL window, scoped per socket and message type so a reconnect can
                 // replay identical state without being suppressed by the old socket's guard.
                 const now = Date.now();
-                const socketKey = this.getSocketDedupKey(socket);
-                const exactKey = `${socketKey}:${messageType}:${message}`;
-                const previous = this.recentExactMessages.get(exactKey);
+                // The raw payload already contains its type. Index it directly under its socket
+                // instead of building another full string for every combat tick.
+                const scope =
+                    socket && (typeof socket === 'object' || typeof socket === 'function') ? socket : this.noSocketScope;
+                let recent = this.recentExactMessages.get(scope);
+                if (!recent) {
+                    recent = new Map();
+                    this.recentExactMessages.set(scope, recent);
+                }
+                const previous = recent.get(message);
                 if (previous !== undefined && now - previous <= 50) {
                     return; // Duplicate from second listener — skip
                 }
-                this.recentExactMessages.set(exactKey, now);
-                // Prune entries older than 50ms to keep memory bounded
-                for (const [key, ts] of this.recentExactMessages) {
-                    if (now - ts > 50) {
-                        this.recentExactMessages.delete(key);
-                    }
+                // Insertions are time ordered. Remove the expired prefix before appending.
+                for (const [key, ts] of recent) {
+                    if (now - ts <= 50) break;
+                    recent.delete(key);
                 }
+                recent.set(message, now);
             }
 
             this.dispatchMessage(message, socket);
@@ -14727,10 +14705,17 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 }
 
                 // Save critical data to GM storage for Combat Sim export
-                this.saveCombatSimData(parsedMessageType, message);
+                if (
+                    parsedMessageType === 'init_character_data' ||
+                    parsedMessageType === 'init_client_data' ||
+                    parsedMessageType === 'new_battle' ||
+                    parsedMessageType === 'profile_shared'
+                ) {
+                    this.saveCombatSimData(parsedMessageType, message);
+                }
 
                 // Call registered handlers for this message type
-                const handlers = [...(this.messageHandlers.get(parsedMessageType) || [])];
+                const handlers = this.messageHandlers.get(parsedMessageType) || [];
 
                 for (const handler of handlers) {
                     const handlerStarted = timed ? performance.now() : 0;
@@ -14753,7 +14738,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 }
 
                 // Call wildcard handlers (receive all messages)
-                const wildcardHandlers = [...(this.messageHandlers.get('*') || [])];
+                const wildcardHandlers = this.messageHandlers.get('*') || [];
                 for (const handler of wildcardHandlers) {
                     const handlerStarted = timed ? performance.now() : 0;
                     try {
@@ -14950,7 +14935,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         cleanup() {
             this.clearClientDataRetry();
             this.processedMessages.clear();
-            this.recentExactMessages.clear();
+            this.recentExactMessages = new WeakMap();
         }
 
         /**
@@ -14959,12 +14944,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @param {Function} handler - Function to call when message received
          */
         on(messageType, handler) {
-            if (!this.messageHandlers.has(messageType)) {
-                this.messageHandlers.set(messageType, []);
-            }
-            const handlers = this.messageHandlers.get(messageType);
+            // Replace the array on subscription changes so dispatch can iterate its snapshot
+            // without allocating a fresh copy per message.
+            const handlers = this.messageHandlers.get(messageType) || [];
             if (!handlers.includes(handler)) {
-                handlers.push(handler);
+                this.messageHandlers.set(messageType, [...handlers, handler]);
                 perfProbe.labelHandler(handler);
             }
         }
@@ -14988,11 +14972,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          */
         off(messageType, handler) {
             const handlers = this.messageHandlers.get(messageType);
-            if (handlers) {
-                const index = handlers.indexOf(handler);
-                if (index > -1) {
-                    handlers.splice(index, 1);
-                }
+            if (handlers?.includes(handler)) {
+                this.messageHandlers.set(
+                    messageType,
+                    handlers.filter((entry) => entry !== handler)
+                );
             }
         }
 
@@ -15259,6 +15243,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      */
 
     let cachedI18n = null;
+    let missingRoot = null;
 
     /**
      * Walk the React fiber tree from #root to find the i18next instance.
@@ -15270,7 +15255,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
         const root = document.getElementById('root');
         const fiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-        if (!fiber) return null;
+        if (!fiber || fiber === missingRoot) return null;
 
         const stack = [fiber];
         while (stack.length > 0) {
@@ -15292,6 +15277,13 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             if (f.sibling) stack.push(f.sibling);
             if (f.child) stack.push(f.child);
         }
+
+        // A single render can ask for thousands of item names before the game provides
+        // its translator. Retry after this synchronous pass or as soon as the root changes.
+        missingRoot = fiber;
+        queueMicrotask(() => {
+            missingRoot = null;
+        });
         return null;
     }
 
@@ -15533,6 +15525,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             this.characterData = null;
             this.characterSkills = null;
             this.characterItems = null;
+            this.indexedItems = null;
+            this.itemIndexByHash = null;
             this.characterActions = [];
             this.characterQuests = []; // Active quests including tasks
             this.characterEquipment = new Map();
@@ -15541,6 +15535,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             this.characterGuildBuffMap = {}; // Guild buff HRID -> {guildBuffHrid, level}
             this.guildBuildingLevelMap = {}; // Building/shrine HRID -> level
             this.monsterSortIndexMap = new Map(); // Monster HRID -> combat zone sortIndex
+            this.monsterZoneMap = new Map(); // Monster HRID -> first matching zone, including dungeons
             this.bossMonsterHrids = new Set(); // Monster HRIDs that appear in bossSpawns
             this.battleData = null; // Current battle data (for Combat Sim export on Steam)
 
@@ -15861,6 +15856,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 this.characterData = { ...data, characterItems, characterActions: this.characterActions };
                 this.characterSkills = data.characterSkills;
                 this.characterItems = characterItems;
+                this.indexedItems = null;
+                this.itemIndexByHash = null;
                 this.characterQuests = data.characterQuests || [];
 
                 // Restore/establish the current-unit timing boundary for whatever action is now
@@ -16015,6 +16012,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     ...this.characterData,
                     characterTalismans: mergeCharacterTalismans(this.characterData.characterTalismans, data),
                 };
+                this.emit('talismans_updated', data);
             });
 
             // Handle items_updated (inventory/equipment changes)
@@ -16426,6 +16424,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 'guild_buffs_updated',
                 'guild_updated',
                 'moo_pass_buffs_updated',
+                'talismans_updated',
             ]);
             this.webSocketHook.on('*', (data) => {
                 if (frequentCharacterDataEvents.has(data?.type)) {
@@ -16502,6 +16501,25 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         }
 
         /**
+         * Index a new inventory once, on its first hash update. An ambiguous legacy snapshot
+         * with duplicate hashes keeps the original first-match scan for that inventory.
+         * @private
+         */
+        _indexItemHashes() {
+            this.indexedItems = this.characterItems;
+            this.itemIndexByHash = new Map();
+            for (let index = 0; index < this.characterItems.length; index++) {
+                const hash = this.characterItems[index]?.hash;
+                if (!hash) continue;
+                if (this.itemIndexByHash.has(hash)) {
+                    this.itemIndexByHash = null;
+                    return;
+                }
+                this.itemIndexByHash.set(hash, index);
+            }
+        }
+
+        /**
          * Find the existing record targeted by an incremental character-item update. Current MWI
          * payloads expose `hash` (character + location + item + enhancement), which is authoritative.
          * Older/fallback payloads may only expose `id`, so matching deliberately supports transitions
@@ -16513,9 +16531,20 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         findCharacterItemIndex(item) {
             if (!item || typeof item !== 'object' || !Array.isArray(this.characterItems)) return -1;
 
-            if (item.hash) {
-                const hashIndex = this.characterItems.findIndex((existing) => existing?.hash === item.hash);
-                if (hashIndex !== -1) return hashIndex;
+            const hash = item.hash;
+            if (hash) {
+                if (this.indexedItems !== this.characterItems) this._indexItemHashes();
+                // Splicing out a stack shifts later positions. Repair a shifted entry on
+                // its next access instead of reindexing the entire tail after every sale.
+                const hint = this.itemIndexByHash?.get(hash);
+                if (hint !== undefined && this.characterItems[hint]?.hash === hash) return hint;
+                if (hint !== undefined || !this.itemIndexByHash) {
+                    const index = this.characterItems.findIndex((existing) => existing?.hash === hash);
+                    if (index !== -1) {
+                        this.itemIndexByHash?.set(hash, index);
+                        return index;
+                    }
+                }
 
                 // A current hash-aware update may replace a legacy cached record that never had a hash.
                 if (item.id !== null && item.id !== undefined) {
@@ -16580,6 +16609,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
                 if (item.count === 0) {
                     if (index !== -1) this.characterItems.splice(index, 1);
+                    if (previous?.hash) this.itemIndexByHash?.delete(previous.hash);
 
                     if (!inventoryOnly) {
                         const removedLocation = item.itemLocationHrid || previousLocation;
@@ -16602,6 +16632,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 // cannot inherit stale state from an older object. Legacy id-only payloads still
                 // merge because they may be partial compatibility updates.
                 const storedItem = item.hash ? item : previous ? { ...previous, ...item } : item;
+                if (previous?.hash && !storedItem.hash) this.itemIndexByHash?.delete(previous.hash);
+                if (storedItem.hash && !previous?.hash) {
+                    this.itemIndexByHash?.set(storedItem.hash, index === -1 ? this.characterItems.length : index);
+                }
                 if (index !== -1) this.characterItems[index] = storedItem;
                 else this.characterItems.push(storedItem);
 
@@ -17219,19 +17253,15 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @private
          */
         buildMonsterSortIndexMap() {
+            this.monsterSortIndexMap.clear();
+            this.monsterZoneMap.clear();
+            this.bossMonsterHrids.clear();
             if (!this.initClientData || !this.initClientData.actionDetailMap) {
                 return;
             }
 
-            this.monsterSortIndexMap.clear();
-            this.bossMonsterHrids.clear();
-
-            // Extract combat zones (non-dungeon only)
-            for (const [_zoneHrid, action] of Object.entries(this.initClientData.actionDetailMap)) {
-                // Skip non-combat actions and dungeons
-                if (action.type !== '/action_types/combat' || action.combatZoneInfo?.isDungeon) {
-                    continue;
-                }
+            for (const [zoneHrid, action] of Object.entries(this.initClientData.actionDetailMap)) {
+                if (action.type !== '/action_types/combat') continue;
 
                 const sortIndex = action.sortIndex;
 
@@ -17241,20 +17271,14 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 // Get boss monsters (every 10 battles)
                 const bossMonsters = action.combatZoneInfo?.fightInfo?.bossSpawns || [];
 
-                // Track boss monster HRIDs
-                for (const boss of bossMonsters) {
-                    if (boss.combatMonsterHrid) {
-                        this.bossMonsterHrids.add(boss.combatMonsterHrid);
-                    }
-                }
-
-                // Combine all monsters from this zone
-                const allMonsters = [...regularMonsters, ...bossMonsters];
-
-                // Map each monster to this zone's sortIndex
-                for (const spawn of allMonsters) {
+                for (const spawn of [...regularMonsters, ...bossMonsters]) {
                     const monsterHrid = spawn.combatMonsterHrid;
                     if (!monsterHrid) continue;
+
+                    // Zone lookup uses the first match in server order, including dungeons.
+                    // Task sorting and boss detection consider only non-dungeon zones.
+                    if (!this.monsterZoneMap.has(monsterHrid)) this.monsterZoneMap.set(monsterHrid, zoneHrid);
+                    if (action.combatZoneInfo?.isDungeon) continue;
 
                     // If monster appears in multiple zones, use earliest zone (lowest sortIndex)
                     if (
@@ -17262,6 +17286,12 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                         sortIndex < this.monsterSortIndexMap.get(monsterHrid)
                     ) {
                         this.monsterSortIndexMap.set(monsterHrid, sortIndex);
+                    }
+                }
+
+                if (!action.combatZoneInfo?.isDungeon) {
+                    for (const boss of bossMonsters) {
+                        if (boss.combatMonsterHrid) this.bossMonsterHrids.add(boss.combatMonsterHrid);
                     }
                 }
             }
@@ -17273,21 +17303,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @returns {string|null} Zone actionHrid or null
          */
         getCombatZoneForMonster(monsterHrid) {
-            if (!this.initClientData?.actionDetailMap) return null;
-
-            for (const [zoneHrid, action] of Object.entries(this.initClientData.actionDetailMap)) {
-                if (action.type !== '/action_types/combat') continue;
-
-                const spawns = action.combatZoneInfo?.fightInfo?.randomSpawnInfo?.spawns || [];
-                const bosses = action.combatZoneInfo?.fightInfo?.bossSpawns || [];
-
-                for (const spawn of [...spawns, ...bosses]) {
-                    if (spawn.combatMonsterHrid === monsterHrid) {
-                        return zoneHrid;
-                    }
-                }
-            }
-            return null;
+            return this.monsterZoneMap.get(monsterHrid) ?? null;
         }
 
         /**
@@ -17335,12 +17351,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @param {Function} callback - Handler function
          */
         on(event, callback) {
-            if (!this.eventListeners.has(event)) {
-                this.eventListeners.set(event, []);
-            }
-            const listeners = this.eventListeners.get(event);
+            // Copy only on subscription changes so emit can reuse the array as a snapshot.
+            const listeners = this.eventListeners.get(event) || [];
             if (!listeners.includes(callback)) {
-                listeners.push(callback);
+                this.eventListeners.set(event, [...listeners, callback]);
             }
         }
 
@@ -17351,11 +17365,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          */
         off(event, callback) {
             const listeners = this.eventListeners.get(event);
-            if (listeners) {
-                const index = listeners.indexOf(callback);
-                if (index > -1) {
-                    listeners.splice(index, 1);
-                }
+            if (listeners?.includes(callback)) {
+                this.eventListeners.set(
+                    event,
+                    listeners.filter((listener) => listener !== callback)
+                );
             }
         }
 
@@ -17373,7 +17387,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             // during character_switching; iterating the live array would shift entries and
             // deterministically skip the next cleanup handler. Deferred events must also not
             // be delivered to listeners that subscribed after the event was emitted.
-            const listeners = [...(this.eventListeners.get(event) || [])];
+            const listeners = this.eventListeners.get(event);
+            if (!listeners?.length) return;
 
             // character_switching (cleanup) and loot_opened (accepted character-scoped event) must
             // run immediately. character_switched can be deferred - it just schedules re-init anyway.
@@ -18359,10 +18374,15 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      */
 
 
+    // CSS modules reuse a small set of class strings. Bound the cache for pages with dynamic classes.
+    const CLASS_CACHE_LIMIT = 1024;
+
     class DOMObserver {
         constructor() {
             this.observer = null;
             this.handlers = [];
+            this.classTargets = null;
+            this.classCache = new Map();
             this.readyHandlers = []; // Callbacks fired when the shared observer is actually attached to document.body
             this.isObserving = false;
             this.debounceTimers = new Map(); // Track debounce timers per handler
@@ -18379,7 +18399,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @returns {boolean}
          */
         touchesSelector(node, selector) {
-            return Boolean(node.closest?.(selector) || node.querySelector?.(selector));
+            return Boolean(node.closest?.(selector) || (node.childElementCount !== 0 && node.querySelector?.(selector)));
         }
 
         /**
@@ -18397,13 +18417,18 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 }
 
                 this.observer = new MutationObserver((mutations) => {
+                    const profiling = performanceMonitor.enabled || performanceMonitor.handlerTotalsEnabled;
                     for (const mutation of mutations) {
                         for (const node of mutation.addedNodes) {
                             if (node.nodeType !== Node.ELEMENT_NODE) continue;
 
                             // Share one lazy descendant snapshot across immediate handlers for this added node.
-                            const classSnapshot = {};
+                            const classSnapshot = { noMatches: false, descendants: null };
                             this.handlers.forEach((handler) => {
+                                // Nothing to dispatch to plain class handlers until user code can edit the node.
+                                // Filters, timers and per-handler profiling must still see every addition.
+                                if (classSnapshot.noMatches && handler.plainClass && !profiling) return;
+                                classSnapshot.noMatches = false;
                                 try {
                                     // Before the debounce, so a relevant node is never replaced by a later irrelevant one
                                     if (handler.filter && !handler.filter(node)) return;
@@ -18531,34 +18556,62 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             }
         }
 
+        /** Cache substring matches by class string, never by DOM node. @private */
+        matchingTargets(classes) {
+            const cached = this.classCache.get(classes);
+            if (cached) return cached;
+            this.classTargets ??= new Set(this.handlers.flatMap((handler) => handler.classNames || []));
+            const matches = new Set();
+            for (const target of this.classTargets) {
+                if (classes.includes(target)) matches.add(target);
+            }
+            if (this.classCache.size >= CLASS_CACHE_LIMIT) this.classCache.clear();
+            this.classCache.set(classes, matches);
+            return matches;
+        }
+
+        /** Index the live collection before the first descendant callback can change it. @private */
+        indexDescendants(node) {
+            const byTarget = new Map();
+            for (const element of node.getElementsByTagName('*')) {
+                const classes = typeof element.className === 'string' ? element.className : element.getAttribute('class');
+                if (!classes) continue;
+                for (const target of this.matchingTargets(classes)) {
+                    let elements = byTarget.get(target);
+                    if (!elements) {
+                        elements = [];
+                        byTarget.set(target, elements);
+                    }
+                    elements.push(element);
+                }
+            }
+            return byTarget;
+        }
+
         /** @private */
         matchClasses({ callback, classNames }, node, classSnapshot = {}) {
-            const className = typeof node.className === 'string' ? node.className : '';
+            if (!classNames.length) return;
+            // Read the root live: an earlier callback can change its classes.
+            const root = this.matchingTargets(typeof node.className === 'string' ? node.className : '');
             for (const targetClass of classNames) {
-                if (className.includes(targetClass)) {
+                if (root.has(targetClass)) {
                     callback(node);
                     return;
                 }
             }
 
-            if (!classNames.length) return;
-            if (!classSnapshot.descendants) {
-                if (!node.childElementCount) return;
-                const descendants = [];
-                // The collection is live. Read it before any callbacks can move or add children.
-                for (const element of node.getElementsByTagName('*')) {
-                    const classes =
-                        typeof element.className === 'string' ? element.className : element.getAttribute('class');
-                    if (classes) descendants.push([element, classes]);
-                }
-                classSnapshot.descendants = descendants;
+            if (!classSnapshot.descendants && node.childElementCount) {
+                classSnapshot.descendants = this.indexDescendants(node);
+            }
+            if (!classSnapshot.descendants?.size) {
+                classSnapshot.noMatches = !root.size;
+                return;
             }
 
             // Preserve target order, including one callback per target for descendants matching multiple targets.
             for (const targetClass of classNames) {
-                for (const [element, classes] of classSnapshot.descendants) {
-                    if (classes.includes(targetClass)) callback(element);
-                }
+                const matches = classSnapshot.descendants.get(targetClass);
+                if (matches) for (const element of matches) callback(element);
             }
         }
 
@@ -18600,17 +18653,26 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 name,
                 callback,
                 classNames,
+                plainClass: Boolean(classNames && !options.filter && !options.debounce),
                 filter: options.filter,
                 debounce: options.debounce || false,
                 debounceDelay: options.debounceDelay,
             };
             this.handlers.push(handler);
+            if (classNames) {
+                this.classTargets = null;
+                this.classCache.clear();
+            }
 
             // Return unregister function
             return () => {
                 const index = this.handlers.indexOf(handler);
                 if (index > -1) {
                     this.handlers.splice(index, 1);
+                    if (classNames) {
+                        this.classTargets = null;
+                        this.classCache.clear();
+                    }
 
                     // Clean up any pending debounced callbacks
                     if (this.debounceTimers.has(handler)) {
@@ -18747,6 +18809,22 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
     }
 
     /**
+     * A loadout's talismans as the game saves them: belt slot -> talisman id. Empty slots (id 0) are dropped.
+     * @param {Object} talismanIdMap
+     * @returns {Object}
+     */
+    function cloneTalismanIdMap(talismanIdMap) {
+        const clone = {};
+        if (!talismanIdMap || typeof talismanIdMap !== 'object' || Array.isArray(talismanIdMap)) return clone;
+        for (const [slot, id] of Object.entries(talismanIdMap)) {
+            const slotIndex = Number.parseInt(slot, 10);
+            if (!(slotIndex > 0) || !id || (typeof id !== 'number' && typeof id !== 'string')) continue;
+            clone[slotIndex] = id;
+        }
+        return clone;
+    }
+
+    /**
      * Convert one server loadout entry into Toolasha's raw snapshot shape.
      * The saved enhancement number is intentionally preserved even when useExactEnhancement=false;
      * it is historical server state, not the effective level to use in calculations.
@@ -18785,6 +18863,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             drinks,
             abilityCombatTriggersMap: cloneTriggerMap(loadout?.abilityCombatTriggersMap),
             consumableCombatTriggersMap: cloneTriggerMap(loadout?.consumableCombatTriggersMap),
+            talismanIdMap: cloneTalismanIdMap(loadout?.talismanIdMap),
             capturedAt: Date.now(),
         };
     }
@@ -18816,10 +18895,16 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         return index;
     }
 
+    function isBaseInventoryItem(item) {
+        return item.itemLocationHrid === INVENTORY_LOCATION && getOwnedEnhancementLevel(item) === 0;
+    }
+
     function buildInventoryResolutionIndex(characterItems) {
         const itemsByHrid = new Map();
-        const inventoryPresence = new Set();
+        const inventoryPresence = new Map();
+        let position = -1;
         for (const item of characterItems || []) {
+            position++;
             const itemHrid = item?.itemHrid;
             if (!itemHrid || item.count === 0) continue;
 
@@ -18827,9 +18912,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             if (ownedItems) ownedItems.push(item);
             else itemsByHrid.set(itemHrid, [item]);
 
-            if (item.itemLocationHrid === INVENTORY_LOCATION && getOwnedEnhancementLevel(item) === 0) {
-                inventoryPresence.add(itemHrid);
-            }
+            if (isBaseInventoryItem(item)) inventoryPresence.set(itemHrid, position);
         }
         return { itemsByHrid, inventoryPresence };
     }
@@ -18940,6 +19023,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 drinks: normalizeConsumables(snapshot.drinks),
                 abilityCombatTriggersMap: cloneTriggerMap(snapshot.abilityCombatTriggersMap),
                 consumableCombatTriggersMap: cloneTriggerMap(snapshot.consumableCombatTriggersMap),
+                talismanIdMap: cloneTalismanIdMap(snapshot.talismanIdMap),
                 capturedAt: Number(snapshot.capturedAt ?? snapshot.savedAt) || Date.now(),
             };
         }
@@ -18959,6 +19043,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             this.persistenceReady = false;
             this.updateListeners = new Set();
             this.inventoryResolutionSignatures = new Map();
+            this.consumablePositions = new Map();
             // Effective snapshots are expensive to resolve: each equipment slot validates against
             // current ownership and consumables validate against inventory presence. Action-card
             // calculations can read the same saved loadout hundreds of times while mounting a
@@ -19015,7 +19100,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
             const generation = this.generation;
             if (this.authority === 'server') {
-                await this._persistCurrent(characterId, generation);
+                // Startup awaits this cache write when login beat IndexedDB. Do not hold every
+                // feature behind the save debounce used for subsequent loadout edits.
+                await this._persistCurrent(characterId, generation, true);
                 return;
             }
 
@@ -19134,8 +19221,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             const inventoryIndex = snapshots.length ? buildInventoryResolutionIndex(dataManager.getInventory?.()) : null;
             const nextSignatures = new Map();
             const nextResolved = new Map();
+            this.consumablePositions.clear();
             for (const [snapshotId, rawSnapshot] of snapshots) {
-                const resolved = this._resolveRawSnapshot(rawSnapshot, inventoryIndex);
+                const resolved = this._resolveAndTrackSnapshot(rawSnapshot, inventoryIndex);
                 nextResolved.set(snapshotId, resolved);
                 nextSignatures.set(snapshotId, this._buildResolutionSignature(resolved));
             }
@@ -19161,6 +19249,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             this.authority = 'none';
             this.rawSnapshots = {};
             this.inventoryResolutionSignatures = new Map();
+            this.consumablePositions.clear();
             this.resolvedSnapshotCache = new Map();
             this.actionTypeSelectionIdCache = new Map();
 
@@ -19216,6 +19305,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 this.authority = 'none';
                 this._refreshResolvedState();
                 this._emitUpdate();
+            } else {
+                // A resync can replace inventory without replacing the saved loadouts.
+                this.consumablePositions.clear();
             }
 
             if (this.persistenceReady && this.authority !== 'server') {
@@ -19223,9 +19315,41 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             }
         }
 
+        _resolveAndTrackSnapshot(snapshot, inventoryIndex) {
+            const resolved = this._resolveRawSnapshot(snapshot, inventoryIndex);
+            // A position belongs to this saved slot's last resolution. Keep only referenced
+            // slots and never retain mutable inventory records or write to the raw snapshot.
+            for (const entry of [...snapshot.food, ...snapshot.drinks]) {
+                if (!entry?.itemHrid) continue;
+                this.consumablePositions.set(entry, inventoryIndex.inventoryPresence.get(entry.itemHrid));
+            }
+            return resolved;
+        }
+
         _onItemsUpdated(data) {
-            const changedHrids = new Set((data?.endCharacterItems || []).map((item) => item?.itemHrid).filter(Boolean));
+            const changedHrids = new Set();
+            for (const item of data?.endCharacterItems || []) {
+                // A legacy id-only update may have changed another slot in the same snapshot.
+                if (!item?.itemHrid) this.consumablePositions.clear();
+                else changedHrids.add(item.itemHrid);
+            }
             if (changedHrids.size === 0) return;
+
+            // Food and drinks depend only on the presence of one +0 inventory copy. Recheck
+            // the position against DataManager's live array: updates can be partial or stale,
+            // and a splice, move or in-place edit can invalidate the hint. A miss proves nothing.
+            const stillAvailable = new Set();
+            const needsConsumableResolution = (entry) => {
+                const { itemHrid } = entry;
+                if (!changedHrids.has(itemHrid)) return false;
+                const position = this.consumablePositions.get(entry);
+                if (position === undefined) return true;
+                if (stillAvailable.has(itemHrid)) return false;
+                const item = dataManager.characterItems?.[position];
+                if (item?.itemHrid !== itemHrid || item.count === 0 || !isBaseInventoryItem(item)) return true;
+                stillAvailable.add(itemHrid);
+                return false;
+            };
 
             // Effective highest-owned state changes with inventory/equipment, while raw saved
             // snapshots intentionally do not. Only notify consumers when a changed item is
@@ -19234,14 +19358,14 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             let effectiveStateChanged = false;
 
             for (const [snapshotId, snapshot] of Object.entries(this.rawSnapshots)) {
-                const referencesChangedItem =
+                const needsResolution =
                     (snapshot.equipment || []).some((item) => changedHrids.has(item.itemHrid)) ||
-                    (snapshot.food || []).some((item) => changedHrids.has(item.itemHrid)) ||
-                    (snapshot.drinks || []).some((item) => changedHrids.has(item.itemHrid));
-                if (!referencesChangedItem) continue;
+                    snapshot.food.some(needsConsumableResolution) ||
+                    snapshot.drinks.some(needsConsumableResolution);
+                if (!needsResolution) continue;
 
                 inventoryIndex ??= buildInventoryResolutionIndex(dataManager.getInventory?.());
-                const nextResolved = this._resolveRawSnapshot(snapshot, inventoryIndex);
+                const nextResolved = this._resolveAndTrackSnapshot(snapshot, inventoryIndex);
                 const nextSignature = this._buildResolutionSignature(nextResolved);
                 const previousSignature = this.inventoryResolutionSignatures.get(snapshotId);
                 if (nextSignature !== previousSignature) {
@@ -19332,13 +19456,13 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             void this._persistCurrent(characterId, generation);
         }
 
-        async _persistCurrent(characterId, generation) {
+        async _persistCurrent(characterId, generation, immediate = false) {
             if (!this.persistenceReady || !characterId) return false;
             if (generation !== this.generation || this.activeCharacterId !== characterId) return false;
 
             const snapshots = this._cloneRawSnapshots();
             try {
-                return await storage.setJSON(getStorageKey(characterId), snapshots, 'settings');
+                return await storage.setJSON(getStorageKey(characterId), snapshots, 'settings', immediate);
             } catch (error) {
                 console.error('[LoadoutState] Failed to persist loadout cache:', error);
                 return false;
@@ -19372,6 +19496,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     drinks: (snapshot.drinks || []).map((entry) => ({ itemHrid: entry?.itemHrid || '' })),
                     abilityCombatTriggersMap: cloneTriggerMap(snapshot.abilityCombatTriggersMap),
                     consumableCombatTriggersMap: cloneTriggerMap(snapshot.consumableCombatTriggersMap),
+                    talismanIdMap: cloneTalismanIdMap(snapshot.talismanIdMap),
                     capturedAt: Number(snapshot.capturedAt) || Date.now(),
                 };
             }
@@ -19434,6 +19559,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 drinks: resolvedDrinks.map((entry) => ({ itemHrid: entry.isAvailable ? entry.itemHrid : '' })),
                 abilityCombatTriggersMap: cloneTriggerMap(rawSnapshot.abilityCombatTriggersMap),
                 consumableCombatTriggersMap: cloneTriggerMap(rawSnapshot.consumableCombatTriggersMap),
+                talismanIdMap: cloneTalismanIdMap(rawSnapshot.talismanIdMap),
             };
         }
 
@@ -19473,7 +19599,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             let resolved = this.resolvedSnapshotCache.get(snapshotId);
             if (!resolved) {
                 const inventoryIndex = buildInventoryResolutionIndex(dataManager.getInventory?.());
-                resolved = this._resolveRawSnapshot(this.rawSnapshots[snapshotId], inventoryIndex);
+                resolved = this._resolveAndTrackSnapshot(this.rawSnapshots[snapshotId], inventoryIndex);
                 this.resolvedSnapshotCache.set(snapshotId, resolved);
                 this.inventoryResolutionSignatures.set(snapshotId, this._buildResolutionSignature(resolved));
             }
@@ -20852,8 +20978,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     );
                     // Clear old patches (they may have corrupted data)
                     this.pricePatchs = {};
-                    await storage.set(this.CACHE_KEY_PATCHES, {}, 'settings');
-                    await storage.set(this.CACHE_KEY_MIGRATION, this.CURRENT_MIGRATION_VERSION, 'settings');
+                    // Startup awaits both migration writes in order. Skip the normal three-second debounce.
+                    await storage.set(this.CACHE_KEY_PATCHES, {}, 'settings', true);
+                    await storage.set(this.CACHE_KEY_MIGRATION, this.CURRENT_MIGRATION_VERSION, 'settings', true);
                     console.log('[MarketAPI] Price patches cleared due to migration');
                     return;
                 }

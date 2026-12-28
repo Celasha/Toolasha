@@ -1,7 +1,7 @@
 /**
  * Toolasha Utils Library
  * All utility modules
- * Version: 3.42.8
+ * Version: 3.43.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -48,6 +48,9 @@
      * Pure functions for formatting numbers and time
      */
 
+
+    // Construct one formatter per precision instead of one per item or table cell.
+    const numberFormats = new Map();
 
     /**
      * Put the browser's decimal separator into a plain number string.
@@ -101,7 +104,7 @@
         const rounded = digits > 0 ? num.toFixed(digits) : Math.round(num);
 
         // Format with thousand separators
-        return new Intl.NumberFormat(getNumberLocale()).format(rounded);
+        return formatWithSeparator(rounded);
     }
 
     /**
@@ -218,9 +221,15 @@
      * formatWithSeparator(1234.5, 3) // "1,234.500" (US locale)
      */
     function formatWithSeparator(num, decimals) {
-        const options =
-            decimals !== undefined ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals } : undefined;
-        return new Intl.NumberFormat(getNumberLocale(), options).format(num);
+        const locale = getNumberLocale();
+        let formatter = numberFormats.get(decimals);
+        if (!formatter) {
+            const options =
+                decimals !== undefined ? { minimumFractionDigits: decimals, maximumFractionDigits: decimals } : undefined;
+            formatter = new Intl.NumberFormat(locale, options);
+            numberFormats.set(decimals, formatter);
+        }
+        return formatter.format(num);
     }
 
     /**
@@ -370,29 +379,29 @@
         }
         // 1,000-9,999: comma format
         if (absNum < 10000) {
-            return sign + new Intl.NumberFormat(getNumberLocale()).format(Math.floor(absNum));
+            return sign + formatWithSeparator(Math.floor(absNum));
         }
         // 10K-9,999K (10,000 to 9,999,999)
         if (absNum < 10000000) {
             const val = Math.floor(absNum / 1000);
-            const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
+            const formatted = val >= 1000 ? formatWithSeparator(val) : val;
             return sign + formatted + 'K';
         }
         // 10M-9,999M (10,000,000 to 9,999,999,999)
         if (absNum < 10000000000) {
             const val = Math.floor(absNum / 1000000);
-            const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
+            const formatted = val >= 1000 ? formatWithSeparator(val) : val;
             return sign + formatted + 'M';
         }
         // 10B-9,999B (10,000,000,000 to 9,999,999,999,999)
         if (absNum < 10000000000000) {
             const val = Math.floor(absNum / 1000000000);
-            const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
+            const formatted = val >= 1000 ? formatWithSeparator(val) : val;
             return sign + formatted + 'B';
         }
         // 10T+ (10,000,000,000,000+)
         const val = Math.floor(absNum / 1000000000000);
-        const formatted = val >= 1000 ? new Intl.NumberFormat(getNumberLocale()).format(val) : val;
+        const formatted = val >= 1000 ? formatWithSeparator(val) : val;
         return sign + formatted + 'T';
     }
 
@@ -480,10 +489,7 @@
         }
 
         const percentage = value * 100;
-        const formatted = new Intl.NumberFormat(getNumberLocale(), {
-            minimumFractionDigits: decimals,
-            maximumFractionDigits: decimals,
-        }).format(percentage);
+        const formatted = formatWithSeparator(percentage, decimals);
 
         return formatted + '%';
     }
@@ -559,7 +565,7 @@
         const sign = num < 0 ? '-' : '';
 
         if (absNum < 10000) {
-            return sign + new Intl.NumberFormat(getNumberLocale()).format(Math.round(absNum));
+            return sign + formatWithSeparator(Math.round(absNum));
         }
 
         return sign + _abbreviate(absNum, decimals);
@@ -637,6 +643,51 @@
         return String((sign * Math.floor((scaled + EPSILON) * factor)) / factor) + suffix;
     }
 
+    // Reuse the formatter across a synchronous list render. Release it afterwards so a
+    // system timezone change is visible on the next refresh, even in long-running tabs.
+    let clockFormat;
+    function getLocalClock(use24h, includeSeconds) {
+        const locale = i18n.getLocale();
+        if (
+            !clockFormat ||
+            clockFormat.locale !== locale ||
+            clockFormat.use24h !== use24h ||
+            clockFormat.seconds !== includeSeconds
+        ) {
+            const options = { hour: 'numeric', minute: '2-digit', hour12: !use24h };
+            if (includeSeconds) options.second = '2-digit';
+            if (!clockFormat)
+                queueMicrotask(() => {
+                    clockFormat = null;
+                });
+            const formatter = new Intl.DateTimeFormat(locale, options);
+            clockFormat = {
+                locale,
+                use24h,
+                seconds: includeSeconds,
+                format: (date) =>
+                    Number.isFinite(date.getTime()) ? formatter.format(date).trim() : date.toLocaleString(locale),
+            };
+        }
+        return clockFormat.format;
+    }
+
+    function shortDate(date, dateFormat) {
+        const month = String(date.getMonth() + 1).padStart(2, '0');
+        const day = String(date.getDate()).padStart(2, '0');
+        return dateFormat === 'DD-MM' ? `${day}-${month}` : `${month}-${day}`;
+    }
+
+    /**
+     * Snapshot the default date and clock preferences once for a synchronous list render.
+     * @returns {(date: Date) => string} Equivalent to formatDateTime(date) with default options.
+     */
+    function createDateTimeFormatter() {
+        const dateFormat = config.getSettingValue('market_listingDateFormat', 'MM-DD');
+        const clock = getLocalClock(config.getSettingValue('market_listingTimeFormat', '24hour') === '24hour', true);
+        return (date) => `${shortDate(date, dateFormat)} ${clock(date)}`;
+    }
+
     /**
      * Format a Date using the user's date/time format settings.
      * @param {Date} date - The date to format
@@ -654,18 +705,12 @@
         const parts = [];
 
         if (includeDate) {
-            const month = String(date.getMonth() + 1).padStart(2, '0');
-            const day = String(date.getDate()).padStart(2, '0');
-            let datePart = dateFormat === 'DD-MM' ? `${day}-${month}` : `${month}-${day}`;
+            let datePart = shortDate(date, dateFormat);
             if (includeYear) datePart += `-${String(date.getFullYear()).slice(-2)}`;
             parts.push(datePart);
         }
 
-        if (includeTime) {
-            const timeOpts = { hour: 'numeric', minute: '2-digit', hour12: !use24h };
-            if (includeSeconds) timeOpts.second = '2-digit';
-            parts.push(date.toLocaleString(i18n.getLocale(), timeOpts).trim());
-        }
+        if (includeTime) parts.push(getLocalClock(use24h, includeSeconds)(date));
 
         return parts.join(' ');
     }
@@ -702,17 +747,13 @@
         const date = new Date(timestamp);
         const use24h = timeFormat === '24hour';
 
-        const timePart = date
-            .toLocaleString(i18n.getLocale(), { hour: 'numeric', minute: '2-digit', hour12: !use24h })
-            .trim();
+        const timePart = getLocalClock(use24h, false)(date);
 
         if (isSameLocalDay(timestamp, now)) {
             return timePart;
         }
 
-        const month = String(date.getMonth() + 1).padStart(2, '0');
-        const day = String(date.getDate()).padStart(2, '0');
-        const datePart = dateFormat === 'DD-MM' ? `${day}-${month}` : `${month}-${day}`;
+        const datePart = shortDate(date, dateFormat);
 
         return `${datePart} ${timePart}`;
     }
@@ -720,6 +761,7 @@
     var formatters = /*#__PURE__*/Object.freeze({
         __proto__: null,
         coinFormatter: coinFormatter,
+        createDateTimeFormatter: createDateTimeFormatter,
         formatActivityStatusTime: formatActivityStatusTime,
         formatCompactNumber: formatCompactNumber,
         formatCurrency: formatCurrency,
@@ -2499,6 +2541,84 @@
     });
 
     /**
+     * Static client data is replaced as a unit on a new init_client_data payload.
+     * Share its reverse lookups across features without retaining obsolete maps.
+     * Prices, equipment, buffs and localized names are resolved by each caller.
+     */
+    const indexes = new WeakMap();
+    const gatheringTypes = new Set(['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking']);
+
+    function getIndex(actions) {
+        if (!actions || typeof actions !== 'object') return null;
+        const existing = indexes.get(actions);
+        if (existing) return existing;
+
+        const all = new Map();
+        const primary = new Map();
+        const gathering = new Map();
+        for (const [actionHrid, action] of Object.entries(actions)) {
+            if (!action) continue;
+            // Preserve the insertion order and first matching slot of the original
+            // scans. A secondary output can precede another recipe's primary output.
+            const outputs = action.outputItems;
+            for (let slot = 0; slot < (outputs?.length ?? 0); slot++) {
+                const output = outputs[slot];
+                if (!output?.itemHrid) continue;
+                const recipe = { actionHrid, action, output };
+                if (!all.has(output.itemHrid)) all.set(output.itemHrid, recipe);
+                if (slot === 0 && !primary.has(output.itemHrid)) primary.set(output.itemHrid, recipe);
+            }
+
+            if (!gatheringTypes.has(action.type)) continue;
+            const seen = new Set();
+            for (const table of [action.dropTable, action.rareDropTable]) {
+                if (!Array.isArray(table)) continue;
+                for (const drop of table) {
+                    if (!drop?.itemHrid || seen.has(drop.itemHrid)) continue;
+                    seen.add(drop.itemHrid);
+                    let sources = gathering.get(drop.itemHrid);
+                    if (!sources) {
+                        sources = [];
+                        gathering.set(drop.itemHrid, sources);
+                    }
+                    sources.push({ actionHrid, action, drop, isSolo: table === action.dropTable && drop.dropRate === 1 });
+                }
+            }
+        }
+        const index = { all, primary, gathering };
+        if (all.size || gathering.size) indexes.set(actions, index);
+        return index;
+    }
+
+    /**
+     * Get the first production recipe in client order, or null for an unknown item.
+     * @param {Object} actions - Current client actionDetailMap
+     * @param {string} itemHrid - Output item
+     * @param {boolean} [primaryOnly=false] - Restrict matches to the first output slot
+     * @returns {{actionHrid: string, action: Object, output: Object}|null} Read-only source references
+     */
+    function findProductionRecipe(actions, itemHrid, primaryOnly = false) {
+        const index = getIndex(actions);
+        return (primaryOnly ? index?.primary : index?.all)?.get(itemHrid) ?? null;
+    }
+
+    /**
+     * Find all gathering actions yielding an item, with normal drops taking precedence over rare ones.
+     * @param {Object} actions - Current client actionDetailMap
+     * @param {string} itemHrid - Dropped item
+     * @returns {ReadonlyArray<{actionHrid: string, action: Object, drop: Object, isSolo: boolean}>} Read-only source references
+     */
+    function getGatheringSources(actions, itemHrid) {
+        return getIndex(actions)?.gathering.get(itemHrid) ?? [];
+    }
+
+    var actionOutputIndex = /*#__PURE__*/Object.freeze({
+        __proto__: null,
+        findProductionRecipe: findProductionRecipe,
+        getGatheringSources: getGatheringSources
+    });
+
+    /**
      * Custom Price Overrides
      * Manages user-defined buy/sell price overrides for profit calculations.
      * Overrides are stored in IndexedDB and cached in memory.
@@ -2939,6 +3059,7 @@
      */
 
     let cachedI18n = null;
+    let missingRoot = null;
 
     /**
      * Walk the React fiber tree from #root to find the i18next instance.
@@ -2950,7 +3071,7 @@
 
         const root = document.getElementById('root');
         const fiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-        if (!fiber) return null;
+        if (!fiber || fiber === missingRoot) return null;
 
         const stack = [fiber];
         while (stack.length > 0) {
@@ -2972,6 +3093,13 @@
             if (f.sibling) stack.push(f.sibling);
             if (f.child) stack.push(f.child);
         }
+
+        // A single render can ask for thousands of item names before the game provides
+        // its translator. Retry after this synchronous pass or as soon as the root changes.
+        missingRoot = fiber;
+        queueMicrotask(() => {
+            missingRoot = null;
+        });
         return null;
     }
 
@@ -3454,11 +3582,30 @@
     const _chainTimeCache = new Map();
     const _craftCostCache = new Map();
 
-    marketAPI.on(() => {
+    let cachedActionMap;
+    let cachedCharacterId;
+
+    function clearCostCaches() {
         _costCache.clear();
         _chainTimeCache.clear();
         _craftCostCache.clear();
-    });
+        cachedActionMap = null;
+    }
+
+    marketAPI.on(clearCostCaches);
+
+    // A patch or character switch can invalidate previously computed costs and
+    // chain times before the next price event. Keep lookups local to this bundle.
+    function getCurrentRecipeData() {
+        const gameData = dataManager.getInitClientData();
+        const characterId = dataManager.getCurrentCharacterId?.();
+        if (gameData?.actionDetailMap !== cachedActionMap || characterId !== cachedCharacterId) {
+            clearCostCaches();
+            cachedActionMap = gameData?.actionDetailMap;
+            cachedCharacterId = characterId;
+        }
+        return gameData;
+    }
 
     /**
      * Calculate production cost from crafting recipe
@@ -3468,40 +3615,25 @@
      * @private
      */
     function getProductionCost(itemHrid, mode = 'ask') {
+        const gameData = getCurrentRecipeData();
         const cacheKey = `${itemHrid}|${mode}|${getCapeBaseValueMode()}`;
         if (_costCache.has(cacheKey)) return _costCache.get(cacheKey);
-        const result = _computeProductionCost(itemHrid, mode);
+        const result = _computeProductionCost(itemHrid, mode, gameData);
         _costCache.set(cacheKey, result);
         return result;
     }
 
-    function _computeProductionCost(itemHrid, mode = 'ask') {
-        const gameData = dataManager.getInitClientData();
-        const itemDetails = gameData.itemDetailMap[itemHrid];
+    function _computeProductionCost(itemHrid, mode, gameData) {
+        const itemDetails = gameData?.itemDetailMap?.[itemHrid];
 
         if (!itemDetails || !itemDetails.name) {
             return 0;
         }
 
-        // Find the action that produces this item
-        let actionHrid = null;
-        let outputCount = 1;
-        for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.outputItems && action.outputItems.length > 0) {
-                const output = action.outputItems[0];
-                if (output.itemHrid === itemHrid) {
-                    actionHrid = hrid;
-                    outputCount = output.count || 1;
-                    break;
-                }
-            }
-        }
-
-        if (!actionHrid) {
-            return 0;
-        }
-
-        const action = gameData.actionDetailMap[actionHrid];
+        const recipe = findProductionRecipe(gameData.actionDetailMap, itemHrid, true);
+        if (!recipe) return 0;
+        const { action, output } = recipe;
+        const outputCount = output.count || 1;
         let totalPrice = 0;
 
         // Compute artisan tea reduction dynamically (same approach as material-calculator.js)
@@ -5256,23 +5388,20 @@
     const MAX_DEPTH = 15;
 
     /**
-     * Find the production action that creates a given item.
-     * @param {string} itemHrid
-     * @returns {{ actionHrid: string, action: Object, outputCount: number } | null}
+     * Index all outputs once per calculation. Keep the first matching action and count,
+     * including secondary outputs, in the same order as the catalog scan.
      */
-    function findProductionAction(itemHrid) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.actionDetailMap) return null;
-
-        for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (!action.outputItems) continue;
-            for (const output of action.outputItems) {
-                if (output.itemHrid === itemHrid) {
-                    return { actionHrid, action, outputCount: output.count || 1 };
+    function indexProductionActions() {
+        const byItem = new Map();
+        const actions = dataManager.getInitClientData()?.actionDetailMap;
+        for (const [actionHrid, action] of Object.entries(actions || {})) {
+            for (const output of action.outputItems || []) {
+                if (!byItem.has(output.itemHrid)) {
+                    byItem.set(output.itemHrid, { actionHrid, action, outputCount: output.count || 1 });
                 }
             }
         }
-        return null;
+        return byItem;
     }
 
     /**
@@ -5308,7 +5437,9 @@
      * @param {boolean} [forceRootCraft=false] - When true, forces the root item (depth 0) to be crafted
      * @param {number} [timeCostPerHour=0] - Gold value per hour of player time (0 = disabled)
      * @param {boolean} [skipProcessing=false] - When true, forces buy for processing actions (single input, no upgrade)
-     * @returns {CraftingPlanNode}
+     * @param {Object} [run] - Scratch state shared only within a synchronous plan or fulfillment pass
+     * @param {boolean} [run.strategyOnly] - Fulfillment probes may return the cached decision without a display tree
+     * @returns {CraftingPlanNode|{strategy: string, actionHrid: string|null, unitCost: number}}
      */
     function computeBestCraftingPlan(
         itemHrid,
@@ -5321,8 +5452,13 @@
         buyRawOnly = false,
         forceRootCraft = false,
         timeCostPerHour = 0,
-        skipProcessing = false
+        skipProcessing = false,
+        run = {}
     ) {
+        // Fulfillment only needs the unit decision. A cutoff can leave part of a memoized
+        // recipe unresolved until a shallower visit, so keep normal expansion in that case.
+        if (run.strategyOnly && !run.hitGuard && memo.has(itemHrid)) return memo.get(itemHrid);
+
         const itemDetails = dataManager.getItemDetails(itemHrid);
         const itemName = itemDetails?.name || itemHrid.split('/').pop();
         const isTradable = itemDetails?.isTradable ?? false;
@@ -5362,6 +5498,32 @@
             };
         }
 
+        const planChild = (hrid, count) =>
+            computeBestCraftingPlan(
+                hrid,
+                count,
+                mode,
+                visited,
+                memo,
+                depth + 1,
+                maxDepth,
+                buyRawOnly,
+                forceRootCraft,
+                timeCostPerHour,
+                skipProcessing,
+                run
+            );
+
+        const expandChildren = (decision, actions) =>
+            decision.childrenTemplate.map((child) =>
+                planChild(
+                    child.itemHrid,
+                    child.isUpgrade
+                        ? actions
+                        : calculateTotalRequired(child.basePerAction, decision.artisanBonus, actions, artisanMode)
+                )
+            );
+
         // Check memo for previously computed unit cost
         if (memo.has(itemHrid)) {
             const cachedUnitCost = memo.get(itemHrid);
@@ -5379,36 +5541,13 @@
                 craftCost: cachedUnitCost.craftCost,
                 actionHrid: cachedUnitCost.actionHrid,
                 actionsNeeded,
-                children:
-                    cachedUnitCost.strategy === 'craft'
-                        ? cachedUnitCost.childrenTemplate.map((c) =>
-                              computeBestCraftingPlan(
-                                  c.itemHrid,
-                                  c.isUpgrade
-                                      ? actionsNeeded
-                                      : calculateTotalRequired(
-                                            c.basePerAction,
-                                            cachedUnitCost.artisanBonus,
-                                            actionsNeeded,
-                                            artisanMode
-                                        ),
-                                  mode,
-                                  visited,
-                                  memo,
-                                  depth + 1,
-                                  maxDepth,
-                                  buyRawOnly,
-                                  forceRootCraft,
-                                  timeCostPerHour,
-                                  skipProcessing
-                              )
-                          )
-                        : [],
+                children: cachedUnitCost.strategy === 'craft' ? expandChildren(cachedUnitCost, actionsNeeded) : [],
             };
         }
 
         // Circular dependency or depth limit — must buy
         if (visited.has(itemHrid) || depth >= maxDepth) {
+            run.hitGuard = true;
             return {
                 itemHrid,
                 itemName,
@@ -5426,7 +5565,8 @@
         }
 
         // Find production action
-        const production = findProductionAction(itemHrid);
+        run.productionByItem ??= indexProductionActions();
+        const production = run.productionByItem.get(itemHrid);
         if (!production) {
             // No recipe — must buy
             const unitCost = buyPrice ?? 0;
@@ -5493,6 +5633,7 @@
         const actionsNeeded = Math.ceil(quantity / outputCount);
 
         let craftCostPerUnit = 0;
+        const childPlans = [];
         const childrenTemplate = []; // { itemHrid, basePerAction, isUpgrade } for memo reconstruction
 
         // Input items (affected by artisan bonus)
@@ -5502,20 +5643,8 @@
                 const qtyPerUnit = inputCountPerAction * (1 - artisanBonus) * actionsForOne;
 
                 const inputQty = calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-                const childPlan = computeBestCraftingPlan(
-                    input.itemHrid,
-                    inputQty,
-                    mode,
-                    visited,
-                    memo,
-                    depth + 1,
-                    maxDepth,
-                    buyRawOnly,
-                    forceRootCraft,
-                    timeCostPerHour,
-                    skipProcessing
-                );
-
+                const childPlan = planChild(input.itemHrid, inputQty);
+                childPlans.push(childPlan);
                 craftCostPerUnit += childPlan.unitCost * qtyPerUnit;
                 childrenTemplate.push({ itemHrid: input.itemHrid, basePerAction: inputCountPerAction, isUpgrade: false });
             }
@@ -5524,20 +5653,8 @@
         // Upgrade item (NOT affected by artisan bonus)
         if (action.upgradeItemHrid) {
             const qtyPerUnit = actionsForOne; // 1 upgrade per action
-            const upgradePlan = computeBestCraftingPlan(
-                action.upgradeItemHrid,
-                actionsNeeded,
-                mode,
-                visited,
-                memo,
-                depth + 1,
-                maxDepth,
-                buyRawOnly,
-                forceRootCraft,
-                timeCostPerHour,
-                skipProcessing
-            );
-
+            const upgradePlan = planChild(action.upgradeItemHrid, actionsNeeded);
+            childPlans.push(upgradePlan);
             craftCostPerUnit += upgradePlan.unitCost * qtyPerUnit;
             childrenTemplate.push({ itemHrid: action.upgradeItemHrid, basePerAction: 1, isUpgrade: true });
         }
@@ -5569,7 +5686,7 @@
         const unitCost = shouldBuy ? buyPrice : craftCostPerUnit;
 
         // Cache the decision
-        memo.set(itemHrid, {
+        const decision = {
             strategy,
             unitCost,
             craftCost: craftCostPerUnit,
@@ -5577,51 +5694,13 @@
             outputCount,
             artisanBonus,
             childrenTemplate: strategy === 'craft' ? childrenTemplate : [],
-        });
+        };
+        memo.set(itemHrid, decision);
 
-        // Build children for the actual quantities
-        let children = [];
-        if (!shouldBuy) {
-            children = [];
-            if (action.inputItems) {
-                for (const input of action.inputItems) {
-                    const inputCountPerAction = input.count || 1;
-                    const inputQty = calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-                    children.push(
-                        computeBestCraftingPlan(
-                            input.itemHrid,
-                            inputQty,
-                            mode,
-                            visited,
-                            memo,
-                            depth + 1,
-                            maxDepth,
-                            buyRawOnly,
-                            forceRootCraft,
-                            timeCostPerHour,
-                            skipProcessing
-                        )
-                    );
-                }
-            }
-            if (action.upgradeItemHrid) {
-                children.push(
-                    computeBestCraftingPlan(
-                        action.upgradeItemHrid,
-                        actionsNeeded,
-                        mode,
-                        visited,
-                        memo,
-                        depth + 1,
-                        maxDepth,
-                        buyRawOnly,
-                        forceRootCraft,
-                        timeCostPerHour,
-                        skipProcessing
-                    )
-                );
-            }
-        }
+        // Pricing already used the actual quantities for this branch, including upgrades.
+        // Only a guard can leave a node unresolved that a later sibling may have since
+        // filled in. Preserve the original memo reconstruction in that uncommon case.
+        const children = shouldBuy ? [] : run.hitGuard ? expandChildren(decision, actionsNeeded) : childPlans;
 
         return {
             itemHrid,
@@ -6137,7 +6216,7 @@
         const gameData = dataManager.getInitClientData();
         if (!gameData?.actionDetailMap) return [];
 
-        const action = Object.values(gameData.actionDetailMap).find((act) => act.outputItems?.[0]?.itemHrid === itemHrid);
+        const action = findProductionRecipe(gameData.actionDetailMap, itemHrid, true)?.action;
         if (!action || !action.upgradeItemHrid) return [];
 
         const upgradeHrid = action.upgradeItemHrid;
@@ -6326,7 +6405,7 @@
     function findProductionActionFor(itemHrid) {
         const actionDetailMap = dataManager.getInitClientData()?.actionDetailMap;
         if (!actionDetailMap) return null;
-        return Object.values(actionDetailMap).find((a) => a.outputItems?.[0]?.itemHrid === itemHrid) || null;
+        return findProductionRecipe(actionDetailMap, itemHrid, true)?.action || null;
     }
 
     var profitHelpers$1 = /*#__PURE__*/Object.freeze({
@@ -10594,6 +10673,7 @@ self.onmessage = function (e) {
     toolashaRoot.Utils = {
         formatters,
         efficiency: efficiency$1,
+        actionOutputIndex,
         profitHelpers: profitHelpers$1,
         profitConstants: profitConstants$1,
         dom: dom$1,

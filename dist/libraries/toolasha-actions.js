@@ -1,11 +1,11 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.42.8
+ * Version: 3.43.0
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (dataManager, config, domObserver, i18n_js, enhancementConfig_js, enhancementCalculator_js, profitConstants_js, formatters_js, marketData_js, warningIcon_js, domObserverHelpers_js, bonusRevenueCalculator_js, efficiency_js, profitHelpers_js, profitCalculator, uiComponents_js, actionPanelHelper_js, loadoutState, storage, dom_js, timerRegistry_js, marketplaceSession_js, teaParser_js, marketAPI, marketValuesAPI, tooltipObserver, alchemyProfitCalculator, actionCalculator_js, cleanupRegistry_js, buffParser_js, equipmentParser_js, experienceParser_js, reactInput_js, experienceCalculator_js, materialCalculator_js, expectedValueCalculator, houseEfficiency_js) {
+(function (dataManager, config, domObserver, i18n_js, enhancementConfig_js, enhancementCalculator_js, profitConstants_js, formatters_js, marketData_js, warningIcon_js, domObserverHelpers_js, bonusRevenueCalculator_js, efficiency_js, profitHelpers_js, profitCalculator, uiComponents_js, actionPanelHelper_js, loadoutState, storage, dom_js, timerRegistry_js, marketplaceSession_js, actionOutputIndex_js, teaParser_js, marketAPI, marketValuesAPI, tooltipObserver, alchemyProfitCalculator, actionCalculator_js, cleanupRegistry_js, buffParser_js, equipmentParser_js, experienceParser_js, reactInput_js, experienceCalculator_js, materialCalculator_js, expectedValueCalculator, houseEfficiency_js) {
     'use strict';
 
     /**
@@ -110,6 +110,7 @@
      */
 
     let cachedI18n = null;
+    let missingRoot = null;
 
     /**
      * Walk the React fiber tree from #root to find the i18next instance.
@@ -121,7 +122,7 @@
 
         const root = document.getElementById('root');
         const fiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-        if (!fiber) return null;
+        if (!fiber || fiber === missingRoot) return null;
 
         const stack = [fiber];
         while (stack.length > 0) {
@@ -143,6 +144,13 @@
             if (f.sibling) stack.push(f.sibling);
             if (f.child) stack.push(f.child);
         }
+
+        // A single render can ask for thousands of item names before the game provides
+        // its translator. Retry after this synchronous pass or as soon as the root changes.
+        missingRoot = fiber;
+        queueMicrotask(() => {
+            missingRoot = null;
+        });
         return null;
     }
 
@@ -6471,34 +6479,41 @@
         return rootContainer?.current || rootContainer?._internalRoot?.current || null;
     }
 
-    function findReactFiberFromRoot(element) {
+    function findReactFiberFromRoot(element, pass) {
         const rootFiber = getReactRootFiber();
         if (!rootFiber || !element) return null;
-
         const stack = [rootFiber];
         const visited = new Set();
-        let matchedFiber = null;
+        const matches = new Map();
 
         while (stack.length > 0) {
             const fiber = stack.pop();
             if (!fiber || visited.has(fiber)) continue;
             visited.add(fiber);
 
-            if (visited.size > MAX_REACT_TREE_FIBERS) return null;
+            if (visited.size > MAX_REACT_TREE_FIBERS) {
+                return null;
+            }
 
-            if (fiber.stateNode === element) {
-                if (matchedFiber && matchedFiber !== fiber) return null;
-                matchedFiber = fiber;
+            const node = fiber.stateNode;
+            if (node === element || (pass)) {
+                // Multiple owners for one element are ambiguous, even when indexed in bulk.
+                matches.set(node, matches.has(node) ? null : fiber);
             }
 
             if (fiber.sibling) stack.push(fiber.sibling);
             if (fiber.child) stack.push(fiber.child);
         }
-
-        return matchedFiber;
+        return matches.get(element) ?? null;
     }
 
-    function getReactFiberFromElement(element) {
+    /**
+     * Resolve the unique host fiber. A fresh optional Map shares a root scan within one synchronous pass.
+     * @param {Element} element
+     * @param {Map} [pass] Do not retain between renders.
+     * @returns {Object|null}
+     */
+    function getReactFiberFromElement(element, pass) {
         if (!element) return null;
 
         const directFibers = new Set(
@@ -6512,7 +6527,7 @@
 
         // Current MWI builds no longer expose __reactFiber$ keys on DOM nodes.
         // Resolve the exact host fiber from the public React root instead.
-        return findReactFiberFromRoot(element);
+        return findReactFiberFromRoot(element, pass);
     }
 
     function normalizeMarketplaceState(state) {
@@ -7163,11 +7178,30 @@
     const _chainTimeCache = new Map();
     const _craftCostCache = new Map();
 
-    marketAPI.on(() => {
+    let cachedActionMap;
+    let cachedCharacterId;
+
+    function clearCostCaches() {
         _costCache.clear();
         _chainTimeCache.clear();
         _craftCostCache.clear();
-    });
+        cachedActionMap = null;
+    }
+
+    marketAPI.on(clearCostCaches);
+
+    // A patch or character switch can invalidate previously computed costs and
+    // chain times before the next price event. Keep lookups local to this bundle.
+    function getCurrentRecipeData() {
+        const gameData = dataManager.getInitClientData();
+        const characterId = dataManager.getCurrentCharacterId?.();
+        if (gameData?.actionDetailMap !== cachedActionMap || characterId !== cachedCharacterId) {
+            clearCostCaches();
+            cachedActionMap = gameData?.actionDetailMap;
+            cachedCharacterId = characterId;
+        }
+        return gameData;
+    }
 
     /**
      * Calculate optimal enhancement path for an item
@@ -7900,40 +7934,25 @@
      * @private
      */
     function getProductionCost(itemHrid, mode = 'ask') {
+        const gameData = getCurrentRecipeData();
         const cacheKey = `${itemHrid}|${mode}|${getCapeBaseValueMode()}`;
         if (_costCache.has(cacheKey)) return _costCache.get(cacheKey);
-        const result = _computeProductionCost(itemHrid, mode);
+        const result = _computeProductionCost(itemHrid, mode, gameData);
         _costCache.set(cacheKey, result);
         return result;
     }
 
-    function _computeProductionCost(itemHrid, mode = 'ask') {
-        const gameData = dataManager.getInitClientData();
-        const itemDetails = gameData.itemDetailMap[itemHrid];
+    function _computeProductionCost(itemHrid, mode, gameData) {
+        const itemDetails = gameData?.itemDetailMap?.[itemHrid];
 
         if (!itemDetails || !itemDetails.name) {
             return 0;
         }
 
-        // Find the action that produces this item
-        let actionHrid = null;
-        let outputCount = 1;
-        for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.outputItems && action.outputItems.length > 0) {
-                const output = action.outputItems[0];
-                if (output.itemHrid === itemHrid) {
-                    actionHrid = hrid;
-                    outputCount = output.count || 1;
-                    break;
-                }
-            }
-        }
-
-        if (!actionHrid) {
-            return 0;
-        }
-
-        const action = gameData.actionDetailMap[actionHrid];
+        const recipe = actionOutputIndex_js.findProductionRecipe(gameData.actionDetailMap, itemHrid, true);
+        if (!recipe) return 0;
+        const { action, output } = recipe;
+        const outputCount = output.count || 1;
         let totalPrice = 0;
 
         // Compute artisan tea reduction dynamically (same approach as material-calculator.js)
@@ -7993,6 +8012,7 @@
      * @private
      */
     function getTooltipCraftCostCached(itemHrid, mode = 'ask') {
+        getCurrentRecipeData();
         const cacheKey = `${itemHrid}|${mode}|${profitHelpers_js.isCraftCostIncludingSubMaterials()}`;
         if (_craftCostCache.has(cacheKey)) return _craftCostCache.get(cacheKey);
 
@@ -14975,6 +14995,61 @@
 
     const outputTotals = new OutputTotals();
 
+    // Markers are appended as their own text node to preserve the nested sell-tax warning.
+    function updateMarker(span, marker, enabled) {
+        if (!span) return false;
+        const hasMarker = span.textContent.endsWith(marker);
+        if (hasMarker === enabled) return false;
+        if (enabled) {
+            span.append(marker);
+        } else {
+            const last = span.lastChild;
+            if (last.textContent === marker) last.remove();
+            else last.textContent = last.textContent.slice(0, -marker.length);
+        }
+        return true;
+    }
+
+    /**
+     * Update the existing stats on a gathering or production tile. Only visible text
+     * changes require fitting the font again. A tooltip change alone doesn't.
+     * @returns {boolean} Whether any visible text changed.
+     */
+    function updateActionStatIndicators(
+        data,
+        { bestProfit, bestProfitExp, bestProfitName, isBestProfit, isBestExp, isBestOverall }
+    ) {
+        const display = data.displayElement;
+        const profitChanged = updateMarker(display.querySelector('[data-stat="profit"]'), ' 💰', isBestProfit);
+        const expChanged = updateMarker(display.querySelector('[data-stat="exp"]'), ' 🧠', isBestExp);
+        const overall = display.querySelector('[data-stat="overall"]');
+        if (!overall) return profitChanged || expChanged;
+
+        const effXp = data.effectiveXpPerHour;
+        const label = i18n_js.t('maxProduceable.effXpPerHourLine', { value: formatters_js.formatKMB(effXp ?? data.expPerHour) });
+        const text = label + (isBestOverall ? ' 🏆' : '');
+        const overallChanged = overall.textContent !== text;
+        if (overallChanged) overall.textContent = text;
+
+        let title = '';
+        if (data.profitPerHour < 0 && bestProfit > 0 && effXp != null) {
+            const loss = Math.abs(data.profitPerHour);
+            const ratio = loss / bestProfit;
+            title = i18n_js.t('maxProduceable.goldNeutralTooltip', {
+                expPerHour: formatters_js.formatKMB(data.expPerHour),
+                loss: formatters_js.formatKMB(loss),
+                bestProfitName,
+                bestProfit: formatters_js.formatKMB(bestProfit),
+                bestProfitExp: formatters_js.formatKMB(bestProfitExp || 0),
+                ratio: formatters_js.formatFixed(ratio, 2),
+                ratioPlus1: formatters_js.formatFixed(1 + ratio, 2),
+                effXp: formatters_js.formatKMB(effXp),
+            });
+        }
+        if (overall.title !== title) overall.title = title;
+        return profitChanged || expChanged || overallChanged;
+    }
+
     /**
      * Max Produceable Display Module
      *
@@ -15039,6 +15114,8 @@
             this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
             this.resizeObserver = null;
+            this.pendingFits = new WeakSet();
+            this.waitingForWidth = new WeakSet();
         }
 
         /**
@@ -15186,6 +15263,7 @@
 
             // Check if already injected
             const existingDisplay = actionPanel.querySelector('.mwi-max-produceable');
+            if (existingDisplay?.style.visibility === 'hidden') this.fitLineFontSizes(actionPanel, existingDisplay);
             const existingPin = actionPanel.querySelector('.mwi-action-pin');
             if (existingPin) {
                 // Re-register existing elements
@@ -15598,12 +15676,21 @@
             // Rewriting innerHTML inserts new elements every time, which wakes every DOM observer handler.
             // When the rendered lines are unchanged keep the existing elements (and their emoji/font fit).
             if (data.lastHtml === html && (!html || data.displayElement.firstElementChild)) {
+                // A detached tile can miss its initial animation frame and return unchanged.
+                if (
+                    html &&
+                    this.waitingForWidth.has(data.displayElement) &&
+                    data.displayElement.style.visibility === 'hidden'
+                ) {
+                    this.fitLineFontSizes(actionPanel, data.displayElement);
+                }
                 return;
             }
             data.lastHtml = html;
             data.displayElement.innerHTML = html;
             if (!html) {
                 data.displayElement.style.display = 'none';
+                this.syncStatsLayout(actionPanel, data.displayElement);
                 return;
             }
             data.displayElement.style.display = 'block';
@@ -15615,6 +15702,7 @@
          * Update all counts
          */
         async updateAllCounts() {
+            if (!this.actionElements.size) return;
             // This prevents all 20+ calculations from triggering simultaneous fetches
             if (!marketAPI.isLoaded()) {
                 await marketAPI.fetch();
@@ -15663,8 +15751,6 @@
 
             // Trigger sort via shared manager
             actionPanelSort.triggerSort();
-
-            this.syncAllStatsLayouts();
         }
 
         /**
@@ -15718,6 +15804,8 @@
                     continue;
                 }
 
+                // A previously profitable comparison may no longer be available after a price update.
+                data.effectiveXpPerHour = null;
                 const { profitPerHour, expPerHour, hasMissingPrices, outputPriceEstimated } = data;
                 const unreliablePrice = hasMissingPrices || outputPriceEstimated;
                 if (unreliablePrice || profitPerHour === null || expPerHour === null || expPerHour <= 0) {
@@ -15745,15 +15833,7 @@
                 }
             }
 
-            // Third pass: update emoji indicators in-place on existing spans.
-            // Avoids rewriting innerHTML (which would cause a flash + re-size).
-            const EMOJIS = [' 💰', ' 🧠', ' 🏆'];
-            const stripEmoji = (text) => {
-                let t = text;
-                for (const e of EMOJIS) t = t.replace(e, '');
-                return t;
-            };
-
+            // Only update text and refit lines on tiles whose indicators changed.
             const bestProfitName = bestProfitHrid
                 ? getActionName(bestProfitHrid, dataManager.getActionDetails(bestProfitHrid)?.name || bestProfitHrid)
                 : null;
@@ -15763,49 +15843,15 @@
                     continue;
                 }
 
-                const isBestProfit = bestProfitPanels.includes(actionPanel);
-                const isBestExp = bestExpPanels.includes(actionPanel);
-                const isBestOverall = bestOverallPanels.includes(actionPanel);
-
-                const profitSpan = data.displayElement.querySelector('[data-stat="profit"]');
-                if (profitSpan) {
-                    profitSpan.textContent = stripEmoji(profitSpan.textContent) + (isBestProfit ? ' 💰' : '');
-                }
-
-                const expSpan = data.displayElement.querySelector('[data-stat="exp"]');
-                if (expSpan) {
-                    expSpan.textContent = stripEmoji(expSpan.textContent) + (isBestExp ? ' 🧠' : '');
-                }
-
-                const overallSpan = data.displayElement.querySelector('[data-stat="overall"]');
-                if (overallSpan) {
-                    const effXp = data.effectiveXpPerHour;
-                    const label =
-                        effXp != null
-                            ? i18n_js.t('maxProduceable.effXpPerHourLine', { value: formatters_js.formatKMB(effXp) })
-                            : stripEmoji(overallSpan.textContent);
-                    overallSpan.textContent = label + (isBestOverall ? ' 🏆' : '');
-
-                    if (data.profitPerHour < 0 && bestProfit > 0 && effXp != null) {
-                        const loss = Math.abs(data.profitPerHour);
-                        const ratio = loss / bestProfit;
-                        overallSpan.title = i18n_js.t('maxProduceable.goldNeutralTooltip', {
-                            expPerHour: formatters_js.formatKMB(data.expPerHour),
-                            loss: formatters_js.formatKMB(loss),
-                            bestProfitName,
-                            bestProfit: formatters_js.formatKMB(bestProfit),
-                            bestProfitExp: formatters_js.formatKMB(bestProfitExp || 0),
-                            ratio: formatters_js.formatFixed(ratio, 2),
-                            ratioPlus1: formatters_js.formatFixed(1 + ratio, 2),
-                            effXp: formatters_js.formatKMB(effXp),
-                        });
-                    } else {
-                        overallSpan.title = '';
-                    }
-                }
-
-                // Re-fit font sizes now that emoji may have changed span widths.
-                this.fitLineFontSizes(actionPanel, data.displayElement);
+                const changed = updateActionStatIndicators(data, {
+                    bestProfit,
+                    bestProfitExp,
+                    bestProfitName,
+                    isBestProfit: bestProfitPanels.includes(actionPanel),
+                    isBestExp: bestExpPanels.includes(actionPanel),
+                    isBestOverall: bestOverallPanels.includes(actionPanel),
+                });
+                if (changed) this.fitLineFontSizes(actionPanel, data.displayElement);
             }
         }
 
@@ -15815,12 +15861,20 @@
          * @param {HTMLElement} displayElement - Stats container
          */
         fitLineFontSizes(actionPanel, displayElement, retries = 4) {
+            // A render and the best-action pass can request the same fit before a single paint.
+            if (this.pendingFits.has(displayElement)) return;
+            this.pendingFits.add(displayElement);
             requestAnimationFrame(() => {
-                const panelWidth = actionPanel.getBoundingClientRect().width;
-                const fallbackWidth = displayElement.getBoundingClientRect().width;
-                const rawWidth = panelWidth || fallbackWidth;
+                this.pendingFits.delete(displayElement);
+                if (!displayElement.isConnected) {
+                    this.waitingForWidth.add(displayElement);
+                    return;
+                }
+                if (displayElement.style.display === 'none') return;
+                const rawWidth = actionPanel.getBoundingClientRect().width || displayElement.getBoundingClientRect().width;
                 const availableWidth = Math.max(0, rawWidth - 16);
                 if (!availableWidth) {
+                    this.waitingForWidth.add(displayElement);
                     if (retries > 0) {
                         setTimeout(() => this.fitLineFontSizes(actionPanel, displayElement, retries - 1), 60);
                     } else {
@@ -15830,6 +15884,7 @@
                     return;
                 }
 
+                this.waitingForWidth.delete(displayElement);
                 const baseFontSize = 11;
                 const minFontSize = 5;
                 const lines = displayElement.querySelectorAll('.mwi-action-stat-line');
@@ -15872,11 +15927,20 @@
 
         getResizeObserver() {
             if (!this.resizeObserver) {
+                // A resize can require a new font fit even while every label stays unchanged.
+                const widths = new WeakMap();
                 this.resizeObserver = new ResizeObserver((entries) => {
                     for (const entry of entries) {
                         const displayElement = entry.target;
                         const actionPanel = displayElement.parentElement;
                         if (actionPanel) {
+                            const width = entry.contentRect.width;
+                            // An initially hidden tile may deliver its first resize only once shown.
+                            const changed = widths.has(displayElement) && widths.get(displayElement) !== width;
+                            if (width && (changed || this.waitingForWidth.has(displayElement))) {
+                                this.fitLineFontSizes(actionPanel, displayElement);
+                            }
+                            widths.set(displayElement, width);
                             this.syncStatsLayout(actionPanel, displayElement);
                             this.scheduleStatsLayoutSync(actionPanel, displayElement);
                         }
@@ -15916,13 +15980,6 @@
                     this.syncStatsLayout(actionPanel, displayElement);
                 });
             });
-        }
-
-        syncAllStatsLayouts() {
-            for (const [actionPanel, data] of this.actionElements.entries()) {
-                if (!document.body.contains(actionPanel) || !data.displayElement) continue;
-                this.scheduleStatsLayoutSync(actionPanel, data.displayElement);
-            }
         }
 
         /**
@@ -16126,6 +16183,8 @@
             this.indicatorUpdateDebounceTimer = null; // Debounce timer for indicator rendering
             this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
             this.resizeObserver = null;
+            this.pendingFits = new WeakSet();
+            this.waitingForWidth = new WeakSet();
         }
 
         /**
@@ -16246,6 +16305,7 @@
 
             // Check if already injected
             const existingDisplay = actionPanel.querySelector('.mwi-gathering-stats');
+            if (existingDisplay?.style.visibility === 'hidden') this.fitLineFontSizes(actionPanel, existingDisplay);
             if (existingDisplay) {
                 // If the panel is already registered in our Map, it's being re-added by a
                 // sort reorder (DocumentFragment move) — not genuine navigation. Skip
@@ -16415,6 +16475,7 @@
          * Update all stats
          */
         async updateAllStats() {
+            if (!this.actionElements.size) return;
             // Clean up stale references and update valid ones
             const updatePromises = [];
             for (const actionPanel of [...this.actionElements.keys()]) {
@@ -16450,8 +16511,6 @@
 
             // Trigger sort via shared manager
             actionPanelSort.triggerSort();
-
-            this.syncAllStatsLayouts();
         }
 
         /**
@@ -16514,6 +16573,8 @@
                     continue;
                 }
 
+                // A previously profitable comparison may no longer be available after a price update.
+                data.effectiveXpPerHour = null;
                 const { profitPerHour, expPerHour, hasMissingPrices } = data;
                 if (hasMissingPrices || profitPerHour === null || expPerHour === null || expPerHour <= 0) {
                     continue;
@@ -16540,15 +16601,7 @@
                 }
             }
 
-            // Third pass: update emoji indicators and effective XP display in-place.
-            // Avoids rewriting innerHTML (which would cause a flash + re-size).
-            const EMOJIS = [' 💰', ' 🧠', ' 🏆'];
-            const stripEmoji = (text) => {
-                let t = text;
-                for (const e of EMOJIS) t = t.replace(e, '');
-                return t;
-            };
-
+            // Only update text and refit lines on tiles whose indicators changed.
             const bestProfitName = bestProfitHrid
                 ? getActionName(bestProfitHrid, dataManager.getActionDetails(bestProfitHrid)?.name || bestProfitHrid)
                 : null;
@@ -16558,53 +16611,15 @@
                     continue;
                 }
 
-                const isBestProfit = bestProfitPanels.includes(actionPanel);
-                const isBestExp = bestExpPanels.includes(actionPanel);
-                const isBestOverall = bestOverallPanels.includes(actionPanel);
-
-                const profitSpan = data.displayElement.querySelector('[data-stat="profit"]');
-                if (profitSpan) {
-                    profitSpan.textContent = stripEmoji(profitSpan.textContent) + (isBestProfit ? ' 💰' : '');
-                }
-
-                const expSpan = data.displayElement.querySelector('[data-stat="exp"]');
-                if (expSpan) {
-                    expSpan.textContent = stripEmoji(expSpan.textContent) + (isBestExp ? ' 🧠' : '');
-                }
-
-                const overallSpan = data.displayElement.querySelector('[data-stat="overall"]');
-                if (overallSpan) {
-                    const effXp = data.effectiveXpPerHour;
-                    // Reuses maxProduceable's key: this text is identical to the one built for
-                    // production action panels in max-produceable.js.
-                    const label =
-                        effXp != null
-                            ? i18n_js.t('maxProduceable.effXpPerHourLine', { value: formatters_js.formatKMB(effXp) })
-                            : stripEmoji(overallSpan.textContent);
-                    overallSpan.textContent = label + (isBestOverall ? ' 🏆' : '');
-
-                    if (data.profitPerHour < 0 && bestProfit > 0 && effXp != null) {
-                        const loss = Math.abs(data.profitPerHour);
-                        const ratio = loss / bestProfit;
-                        // Reuses maxProduceable's key: this tooltip is identical to the one built for
-                        // production action panels in max-produceable.js.
-                        overallSpan.title = i18n_js.t('maxProduceable.goldNeutralTooltip', {
-                            expPerHour: formatters_js.formatKMB(data.expPerHour),
-                            loss: formatters_js.formatKMB(loss),
-                            bestProfitName,
-                            bestProfit: formatters_js.formatKMB(bestProfit),
-                            bestProfitExp: formatters_js.formatKMB(bestProfitExp || 0),
-                            ratio: formatters_js.formatFixed(ratio, 2),
-                            ratioPlus1: formatters_js.formatFixed(1 + ratio, 2),
-                            effXp: formatters_js.formatKMB(effXp),
-                        });
-                    } else {
-                        overallSpan.title = '';
-                    }
-                }
-
-                // Re-fit font sizes now that emoji may have changed span widths.
-                this.fitLineFontSizes(actionPanel, data.displayElement);
+                const changed = updateActionStatIndicators(data, {
+                    bestProfit,
+                    bestProfitExp,
+                    bestProfitName,
+                    isBestProfit: bestProfitPanels.includes(actionPanel),
+                    isBestExp: bestExpPanels.includes(actionPanel),
+                    isBestOverall: bestOverallPanels.includes(actionPanel),
+                });
+                if (changed) this.fitLineFontSizes(actionPanel, data.displayElement);
             }
         }
 
@@ -16640,6 +16655,19 @@
                 html += `<span data-stat="overall" style="color: #fff;">${i18n_js.t('maxProduceable.effXpPerHourLine', { value: formatters_js.formatKMB(expPerHour) })}</span></div>`;
             }
 
+            // Keep the fitted lines, markers and warning tooltips across inventory ticks.
+            if (data.lastHtml === html && (!html || data.displayElement.firstElementChild)) {
+                // A detached tile can miss its initial animation frame and return unchanged.
+                if (
+                    html &&
+                    this.waitingForWidth.has(data.displayElement) &&
+                    data.displayElement.style.visibility === 'hidden'
+                ) {
+                    this.fitLineFontSizes(actionPanel, data.displayElement);
+                }
+                return;
+            }
+            data.lastHtml = html;
             data.displayElement.innerHTML = html;
             if (!html) {
                 data.displayElement.style.display = 'none';
@@ -16657,12 +16685,20 @@
          * @param {HTMLElement} displayElement - Stats container
          */
         fitLineFontSizes(actionPanel, displayElement, retries = 4) {
+            // A render and the best-action pass can request the same fit before a single paint.
+            if (this.pendingFits.has(displayElement)) return;
+            this.pendingFits.add(displayElement);
             requestAnimationFrame(() => {
-                const panelWidth = actionPanel.getBoundingClientRect().width;
-                const fallbackWidth = displayElement.getBoundingClientRect().width;
-                const rawWidth = panelWidth || fallbackWidth;
+                this.pendingFits.delete(displayElement);
+                if (!displayElement.isConnected) {
+                    this.waitingForWidth.add(displayElement);
+                    return;
+                }
+                if (displayElement.style.display === 'none') return;
+                const rawWidth = actionPanel.getBoundingClientRect().width || displayElement.getBoundingClientRect().width;
                 const availableWidth = Math.max(0, rawWidth - 16);
                 if (!availableWidth) {
+                    this.waitingForWidth.add(displayElement);
                     if (retries > 0) {
                         setTimeout(() => this.fitLineFontSizes(actionPanel, displayElement, retries - 1), 60);
                     } else {
@@ -16672,6 +16708,7 @@
                     return;
                 }
 
+                this.waitingForWidth.delete(displayElement);
                 const baseFontSize = 11;
                 const minFontSize = 5;
                 const lines = displayElement.querySelectorAll('.mwi-action-stat-line');
@@ -16714,11 +16751,20 @@
 
         getResizeObserver() {
             if (!this.resizeObserver) {
+                // A resize can require a new font fit even while every label stays unchanged.
+                const widths = new WeakMap();
                 this.resizeObserver = new ResizeObserver((entries) => {
                     for (const entry of entries) {
                         const displayElement = entry.target;
                         const actionPanel = displayElement.parentElement;
                         if (actionPanel) {
+                            const width = entry.contentRect.width;
+                            // An initially hidden tile may deliver its first resize only once shown.
+                            const changed = widths.has(displayElement) && widths.get(displayElement) !== width;
+                            if (width && (changed || this.waitingForWidth.has(displayElement))) {
+                                this.fitLineFontSizes(actionPanel, displayElement);
+                            }
+                            widths.set(displayElement, width);
                             this.syncStatsLayout(actionPanel, displayElement);
                             this.scheduleStatsLayoutSync(actionPanel, displayElement);
                         }
@@ -16758,13 +16804,6 @@
                     this.syncStatsLayout(actionPanel, displayElement);
                 });
             });
-        }
-
-        syncAllStatsLayouts() {
-            for (const [actionPanel, data] of this.actionElements.entries()) {
-                if (!document.body.contains(actionPanel) || !data.displayElement) continue;
-                this.scheduleStatsLayoutSync(actionPanel, data.displayElement);
-            }
         }
 
         /**
@@ -17339,6 +17378,63 @@
     }
 
     /**
+     * Track the marketplace roots seen by one observer. Check mutations against the
+     * current roots, including hidden duplicates and visibility changes on ancestors.
+     * Only discovery/removal of a panel needs a new document-wide query.
+     */
+    const PANEL_CLASS$1 = 'MarketplacePanel_marketplacePanel';
+    const MARKETPLACE_PANEL_SELECTOR = `[class*="${PANEL_CLASS$1}"]`;
+
+    function isPanel(node) {
+        return node.getAttribute('class')?.includes(PANEL_CLASS$1) ?? false;
+    }
+
+    /**
+     * Create a filter for a body observer watching child lists and class/visibility
+     * attributes. Deliver every batch to this filter, even during a debounce window.
+     * @returns {(records: MutationRecord[]) => boolean}
+     */
+    function createMarketplaceMutationFilter() {
+        const readPanels = () => Array.from(document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR));
+        let panels = readPanels();
+        const rescan = () => {
+            panels = readPanels();
+            return true;
+        };
+
+        return (records) => {
+            let relevant = false;
+            for (const record of records) {
+                const target = record.target;
+                if (record.type === 'attributes') {
+                    // React can give an existing shell the marketplace class without adding a node.
+                    if (record.attributeName === 'class' && isPanel(target) !== panels.includes(target)) {
+                        return rescan();
+                    }
+                } else {
+                    if (record.removedNodes.length && panels.some((panel) => !panel.isConnected)) return rescan();
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType !== 1) continue;
+                        if (isPanel(node) || (node.childElementCount && node.querySelector(MARKETPLACE_PANEL_SELECTOR))) {
+                            return rescan();
+                        }
+                    }
+                }
+
+                if (!relevant) {
+                    for (const panel of panels) {
+                        if (panel.contains(target) || (record.type === 'attributes' && target.contains(panel))) {
+                            relevant = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            return relevant;
+        };
+    }
+
+    /**
      * Marketplace Custom Tabs Utility
      * Provides shared functionality for creating and managing custom marketplace tabs
      * Used by missing materials features (actions, houses, etc.)
@@ -17386,7 +17482,7 @@
     function getMarketplaceTabContainerCandidates() {
         const candidates = new Set();
 
-        for (const panel of document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]')) {
+        for (const panel of document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)) {
             if (!isElementActuallyVisible(panel)) continue;
 
             for (const tabsContainer of panel.querySelectorAll('.MuiTabs-flexContainer[role="tablist"]')) {
@@ -17612,7 +17708,6 @@
         }
     }
 
-    const MARKETPLACE_PANEL_SELECTOR = '[class*="MarketplacePanel_marketplacePanel"]';
     const MARKETPLACE_TAB_STRUCTURE_SELECTOR = '.MuiTabs-flexContainer[role="tablist"], [role="tab"], [role="tabpanel"]';
 
     function truncateText(text, max) {
@@ -18011,7 +18106,12 @@
         const markersAtArm = summarizeNativeTabMarkers();
 
         if (document.body && typeof MutationObserver === 'function') {
-            mutationObserver = new MutationObserver(poll);
+            // Legacy callers may track tabs outside the panel. Owner-based workflows
+            // only need to validate when a panel or one of its ancestors changes.
+            const affectsMarketplace = owner ? createMarketplaceMutationFilter() : null;
+            mutationObserver = new MutationObserver((mutations) => {
+                if (!affectsMarketplace || affectsMarketplace(mutations)) poll(mutations);
+            });
             mutationObserver.observe(document.body, {
                 childList: true,
                 subtree: true,
@@ -20664,23 +20764,20 @@
     const MAX_DEPTH = 15;
 
     /**
-     * Find the production action that creates a given item.
-     * @param {string} itemHrid
-     * @returns {{ actionHrid: string, action: Object, outputCount: number } | null}
+     * Index all outputs once per calculation. Keep the first matching action and count,
+     * including secondary outputs, in the same order as the catalog scan.
      */
-    function findProductionAction(itemHrid) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.actionDetailMap) return null;
-
-        for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (!action.outputItems) continue;
-            for (const output of action.outputItems) {
-                if (output.itemHrid === itemHrid) {
-                    return { actionHrid, action, outputCount: output.count || 1 };
+    function indexProductionActions() {
+        const byItem = new Map();
+        const actions = dataManager.getInitClientData()?.actionDetailMap;
+        for (const [actionHrid, action] of Object.entries(actions || {})) {
+            for (const output of action.outputItems || []) {
+                if (!byItem.has(output.itemHrid)) {
+                    byItem.set(output.itemHrid, { actionHrid, action, outputCount: output.count || 1 });
                 }
             }
         }
-        return null;
+        return byItem;
     }
 
     /**
@@ -20716,7 +20813,9 @@
      * @param {boolean} [forceRootCraft=false] - When true, forces the root item (depth 0) to be crafted
      * @param {number} [timeCostPerHour=0] - Gold value per hour of player time (0 = disabled)
      * @param {boolean} [skipProcessing=false] - When true, forces buy for processing actions (single input, no upgrade)
-     * @returns {CraftingPlanNode}
+     * @param {Object} [run] - Scratch state shared only within a synchronous plan or fulfillment pass
+     * @param {boolean} [run.strategyOnly] - Fulfillment probes may return the cached decision without a display tree
+     * @returns {CraftingPlanNode|{strategy: string, actionHrid: string|null, unitCost: number}}
      */
     function computeBestCraftingPlan(
         itemHrid,
@@ -20729,8 +20828,13 @@
         buyRawOnly = false,
         forceRootCraft = false,
         timeCostPerHour = 0,
-        skipProcessing = false
+        skipProcessing = false,
+        run = {}
     ) {
+        // Fulfillment only needs the unit decision. A cutoff can leave part of a memoized
+        // recipe unresolved until a shallower visit, so keep normal expansion in that case.
+        if (run.strategyOnly && !run.hitGuard && memo.has(itemHrid)) return memo.get(itemHrid);
+
         const itemDetails = dataManager.getItemDetails(itemHrid);
         const itemName = itemDetails?.name || itemHrid.split('/').pop();
         const isTradable = itemDetails?.isTradable ?? false;
@@ -20770,6 +20874,32 @@
             };
         }
 
+        const planChild = (hrid, count) =>
+            computeBestCraftingPlan(
+                hrid,
+                count,
+                mode,
+                visited,
+                memo,
+                depth + 1,
+                maxDepth,
+                buyRawOnly,
+                forceRootCraft,
+                timeCostPerHour,
+                skipProcessing,
+                run
+            );
+
+        const expandChildren = (decision, actions) =>
+            decision.childrenTemplate.map((child) =>
+                planChild(
+                    child.itemHrid,
+                    child.isUpgrade
+                        ? actions
+                        : materialCalculator_js.calculateTotalRequired(child.basePerAction, decision.artisanBonus, actions, artisanMode)
+                )
+            );
+
         // Check memo for previously computed unit cost
         if (memo.has(itemHrid)) {
             const cachedUnitCost = memo.get(itemHrid);
@@ -20787,36 +20917,13 @@
                 craftCost: cachedUnitCost.craftCost,
                 actionHrid: cachedUnitCost.actionHrid,
                 actionsNeeded,
-                children:
-                    cachedUnitCost.strategy === 'craft'
-                        ? cachedUnitCost.childrenTemplate.map((c) =>
-                              computeBestCraftingPlan(
-                                  c.itemHrid,
-                                  c.isUpgrade
-                                      ? actionsNeeded
-                                      : materialCalculator_js.calculateTotalRequired(
-                                            c.basePerAction,
-                                            cachedUnitCost.artisanBonus,
-                                            actionsNeeded,
-                                            artisanMode
-                                        ),
-                                  mode,
-                                  visited,
-                                  memo,
-                                  depth + 1,
-                                  maxDepth,
-                                  buyRawOnly,
-                                  forceRootCraft,
-                                  timeCostPerHour,
-                                  skipProcessing
-                              )
-                          )
-                        : [],
+                children: cachedUnitCost.strategy === 'craft' ? expandChildren(cachedUnitCost, actionsNeeded) : [],
             };
         }
 
         // Circular dependency or depth limit — must buy
         if (visited.has(itemHrid) || depth >= maxDepth) {
+            run.hitGuard = true;
             return {
                 itemHrid,
                 itemName,
@@ -20834,7 +20941,8 @@
         }
 
         // Find production action
-        const production = findProductionAction(itemHrid);
+        run.productionByItem ??= indexProductionActions();
+        const production = run.productionByItem.get(itemHrid);
         if (!production) {
             // No recipe — must buy
             const unitCost = buyPrice ?? 0;
@@ -20901,6 +21009,7 @@
         const actionsNeeded = Math.ceil(quantity / outputCount);
 
         let craftCostPerUnit = 0;
+        const childPlans = [];
         const childrenTemplate = []; // { itemHrid, basePerAction, isUpgrade } for memo reconstruction
 
         // Input items (affected by artisan bonus)
@@ -20910,20 +21019,8 @@
                 const qtyPerUnit = inputCountPerAction * (1 - artisanBonus) * actionsForOne;
 
                 const inputQty = materialCalculator_js.calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-                const childPlan = computeBestCraftingPlan(
-                    input.itemHrid,
-                    inputQty,
-                    mode,
-                    visited,
-                    memo,
-                    depth + 1,
-                    maxDepth,
-                    buyRawOnly,
-                    forceRootCraft,
-                    timeCostPerHour,
-                    skipProcessing
-                );
-
+                const childPlan = planChild(input.itemHrid, inputQty);
+                childPlans.push(childPlan);
                 craftCostPerUnit += childPlan.unitCost * qtyPerUnit;
                 childrenTemplate.push({ itemHrid: input.itemHrid, basePerAction: inputCountPerAction, isUpgrade: false });
             }
@@ -20932,20 +21029,8 @@
         // Upgrade item (NOT affected by artisan bonus)
         if (action.upgradeItemHrid) {
             const qtyPerUnit = actionsForOne; // 1 upgrade per action
-            const upgradePlan = computeBestCraftingPlan(
-                action.upgradeItemHrid,
-                actionsNeeded,
-                mode,
-                visited,
-                memo,
-                depth + 1,
-                maxDepth,
-                buyRawOnly,
-                forceRootCraft,
-                timeCostPerHour,
-                skipProcessing
-            );
-
+            const upgradePlan = planChild(action.upgradeItemHrid, actionsNeeded);
+            childPlans.push(upgradePlan);
             craftCostPerUnit += upgradePlan.unitCost * qtyPerUnit;
             childrenTemplate.push({ itemHrid: action.upgradeItemHrid, basePerAction: 1, isUpgrade: true });
         }
@@ -20977,7 +21062,7 @@
         const unitCost = shouldBuy ? buyPrice : craftCostPerUnit;
 
         // Cache the decision
-        memo.set(itemHrid, {
+        const decision = {
             strategy,
             unitCost,
             craftCost: craftCostPerUnit,
@@ -20985,51 +21070,13 @@
             outputCount,
             artisanBonus,
             childrenTemplate: strategy === 'craft' ? childrenTemplate : [],
-        });
+        };
+        memo.set(itemHrid, decision);
 
-        // Build children for the actual quantities
-        let children = [];
-        if (!shouldBuy) {
-            children = [];
-            if (action.inputItems) {
-                for (const input of action.inputItems) {
-                    const inputCountPerAction = input.count || 1;
-                    const inputQty = materialCalculator_js.calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-                    children.push(
-                        computeBestCraftingPlan(
-                            input.itemHrid,
-                            inputQty,
-                            mode,
-                            visited,
-                            memo,
-                            depth + 1,
-                            maxDepth,
-                            buyRawOnly,
-                            forceRootCraft,
-                            timeCostPerHour,
-                            skipProcessing
-                        )
-                    );
-                }
-            }
-            if (action.upgradeItemHrid) {
-                children.push(
-                    computeBestCraftingPlan(
-                        action.upgradeItemHrid,
-                        actionsNeeded,
-                        mode,
-                        visited,
-                        memo,
-                        depth + 1,
-                        maxDepth,
-                        buyRawOnly,
-                        forceRootCraft,
-                        timeCostPerHour,
-                        skipProcessing
-                    )
-                );
-            }
-        }
+        // Pricing already used the actual quantities for this branch, including upgrades.
+        // Only a guard can leave a node unresolved that a later sibling may have since
+        // filled in. Preserve the original memo reconstruction in that uncommon case.
+        const children = shouldBuy ? [] : run.hitGuard ? expandChildren(decision, actionsNeeded) : childPlans;
 
         return {
             itemHrid,
@@ -21396,6 +21443,7 @@
      * @param {boolean} params.forceRootCraft - Task mode; applies only to the root, never recursive deficits
      * @param {number} params.timeCostPerHour - Gold value per hour of player time (0 = disabled)
      * @param {boolean} params.skipProcessing - "No processing" setting
+     * @param {Map<string, number>} [params.owned] - Unenhanced inventory counts shared with the progress display
      * @param {Map<string, number>} [params.craftQuantities] - Filled with how many of each item still
      *   have to be crafted, after what is already owned
      * @returns {{itemHrid: string, itemName: string, required: number, missing: number, isTradeable: boolean}[]}
@@ -21410,16 +21458,19 @@
         forceRootCraft,
         timeCostPerHour,
         skipProcessing,
+        owned,
         craftQuantities,
     }) {
         const gameData = dataManager.getInitClientData();
         const actionDetailMap = gameData?.actionDetailMap || {};
         const artisanMode = materialCalculator_js.getArtisanMaterialMode();
 
-        const ledger = buildInventoryLedger();
+        // The progress display needs the original counts even after consumption and batch credits.
+        const ledger = owned ? new Map(owned) : buildInventoryLedger();
         const buyRequirements = new Map(); // itemHrid -> total missing
         const consumedByItem = new Map(); // itemHrid -> total consumed from the ledger
         const strategyMemo = new Map(); // shared across every computeBestCraftingPlan probe call
+        const strategyRun = { strategyOnly: true };
 
         function consume(itemHrid, quantity) {
             const have = ledger.get(itemHrid) || 0;
@@ -21471,7 +21522,8 @@
                     buyRawOnly,
                     forceRootCraft,
                     timeCostPerHour,
-                    skipProcessing
+                    skipProcessing,
+                    strategyRun
                 );
                 actionHrid = probe.strategy === 'craft' ? probe.actionHrid : null;
             }
@@ -21628,28 +21680,37 @@
         const equipment = dataManager.getEquipment();
         let totalCraftSeconds = 0;
         let totalXP = 0;
+        const rates = new Map();
 
         const steps = craftSteps.map((step) => {
             let totalSeconds = 0;
             let expPerHour = 0;
 
             if (step.actionHrid) {
-                const actionDetails = gameData?.actionDetailMap?.[step.actionHrid];
-                if (actionDetails) {
-                    const stats = actionCalculator_js.calculateActionStats(actionDetails, {
-                        skills,
-                        equipment,
-                        itemDetailMap: gameData.itemDetailMap,
+                // The same craft can occur in several branches. Share rates, retaining
+                // each step's independently rounded action count and original sum order.
+                if (!rates.has(step.actionHrid)) {
+                    const action = gameData?.actionDetailMap?.[step.actionHrid];
+                    const stats =
+                        action &&
+                        actionCalculator_js.calculateActionStats(action, {
+                            skills,
+                            equipment,
+                            itemDetailMap: gameData.itemDetailMap,
+                        });
+                    rates.set(step.actionHrid, {
+                        actionTime: stats?.actionTime,
+                        efficiencyMultiplier: stats && efficiency_js.calculateEfficiencyMultiplier(stats.totalEfficiency),
+                        expData: experienceCalculator_js.calculateExpPerHour(step.actionHrid),
                     });
-                    const efficiencyMultiplier = efficiency_js.calculateEfficiencyMultiplier(stats.totalEfficiency);
-                    const calculatedSeconds = (stats.actionTime * step.actionsNeeded) / efficiencyMultiplier;
-                    if (Number.isFinite(calculatedSeconds) && calculatedSeconds > 0) {
-                        totalSeconds = calculatedSeconds;
-                        totalCraftSeconds += calculatedSeconds;
-                    }
+                }
+                const { actionTime, efficiencyMultiplier, expData } = rates.get(step.actionHrid);
+                const calculatedSeconds = (actionTime * step.actionsNeeded) / efficiencyMultiplier;
+                if (Number.isFinite(calculatedSeconds) && calculatedSeconds > 0) {
+                    totalSeconds = calculatedSeconds;
+                    totalCraftSeconds += calculatedSeconds;
                 }
 
-                const expData = experienceCalculator_js.calculateExpPerHour(step.actionHrid);
                 if (expData?.expPerHour > 0 && expData.actionsPerHour > 0) {
                     const xpPerAction = expData.expPerHour / expData.actionsPerHour;
                     totalXP += xpPerAction * step.actionsNeeded;
@@ -21718,9 +21779,11 @@
             }
         }
 
-        row.firstChild.textContent = `${name} ${amount}${outlierSuffix}`;
+        const label = `${name} ${amount}${outlierSuffix}`;
+        if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
         row.firstChild.style.color = color;
-        row.title = titles.join('\n');
+        const title = titles.join('\n');
+        if (row.title !== title) row.title = title;
     }
 
     /**
@@ -21766,7 +21829,8 @@
 
             const marker = done ? '✓ ' : isNext ? '▶ ' : '';
             const name = getItemName(step.itemHrid, step.itemName);
-            row.firstChild.textContent = `${marker}${index + 1}. ${name}`;
+            const label = `${marker}${index + 1}. ${name}`;
+            if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
 
             let amount = `x${formatters_js.formatWithSeparator(step.quantity)}${suffix}`;
             if (done) {
@@ -21775,7 +21839,7 @@
                 const count = formatters_js.formatWithSeparator(remaining);
                 amount = `${i18n_js.t('craftingPlanTreeRenderer.stepRemainingLabel', { count })}${suffix}`;
             }
-            row.lastChild.textContent = amount;
+            if (row.lastChild.textContent !== amount) row.lastChild.textContent = amount;
 
             row.style.color = done ? 'var(--text-color-secondary, #888)' : isNext ? '#fbbf24' : '';
         });
@@ -22431,9 +22495,10 @@
             return compactActionPanelSection(section);
         }
 
-        const computeFulfillment = (numActions, craftQuantities) =>
+        const computeFulfillment = (numActions, craftQuantities, owned) =>
             computeInventoryAwareMissingMaterials({
                 craftQuantities,
+                owned,
                 rootActionHrid: actionHrid,
                 rootItemHrid: output.itemHrid,
                 rootOutputCount: output.count || 1,
@@ -22448,7 +22513,8 @@
         // === Shopping List + Crafting Steps (shared renderer, also used by Combat Stats) ===
         const breakdown = renderCraftingPlanBreakdown(plan, {
             craftMetrics,
-            getInventoryProgress: () => buildInventoryProgress((craft) => computeFulfillment(requestedActions, craft)),
+            getInventoryProgress: () =>
+                buildInventoryProgress((craft, owned) => computeFulfillment(requestedActions, craft, owned)),
             onShoppingListRendered: (shoppingListContainer) => {
                 const divider = document.createElement('div');
                 divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
@@ -22503,9 +22569,11 @@
                         }
                         if (!marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) return;
 
+                        const materials = missingMaterials.map((material) => ({ ...material }));
                         activeWorkflowModel = {
                             sessionId: capturedSessionId,
-                            materials: missingMaterials.map((material) => ({ ...material })),
+                            materials,
+                            byHrid: new Map(materials.map((material) => [material.itemHrid, material])),
                             returnContext: { actionHrid, numActions },
                         };
                         autofillManager.startSession({ sessionId: capturedSessionId });
@@ -22533,9 +22601,7 @@
                             quantityProvider: () => {
                                 const model = activeWorkflowModel;
                                 if (model?.sessionId !== capturedSessionId) return 0;
-                                return (
-                                    model.materials.find((entry) => entry.itemHrid === firstMaterial.itemHrid)?.missing ?? 0
-                                );
+                                return model.byHrid.get(firstMaterial.itemHrid)?.missing ?? 0;
                             },
                         });
                         if (!armed) {
@@ -22562,16 +22628,9 @@
                                 return;
                             }
 
-                            const currentInventory = dataManager.getInventory() || [];
+                            const owned = buildInventoryLedger();
                             for (const material of model.materials) {
-                                const have = currentInventory
-                                    .filter(
-                                        (inventoryItem) =>
-                                            inventoryItem.itemHrid === material.itemHrid &&
-                                            inventoryItem.itemLocationHrid === '/item_locations/inventory' &&
-                                            !inventoryItem.enhancementLevel
-                                    )
-                                    .reduce((sum, item) => sum + (item.count || 0), 0);
+                                const have = owned.get(material.itemHrid) || 0;
                                 material.missing = Math.max(0, material.required - have);
                             }
 
@@ -22579,9 +22638,7 @@
                                 `[data-mwi-custom-tab][data-mwi-tab-owner="${marketplaceSession_js.MARKETPLACE_OWNER.CRAFTING_PLAN}"][data-item-hrid]`
                             );
                             for (const tab of connectedTabs) {
-                                const material = model.materials.find(
-                                    (entry) => entry.itemHrid === tab.getAttribute('data-item-hrid')
-                                );
+                                const material = model.byHrid.get(tab.getAttribute('data-item-hrid'));
                                 if (material) updateTabBadge(tab, material);
                             }
                         };
@@ -22633,19 +22690,17 @@
     /**
      * Read the player's progress through the plan: unenhanced inventory counts, what the
      * inventory-aware calculation says still has to be bought, and what still has to be crafted.
-     * @param {(craftQuantities: Map<string, number>) => Array<{itemHrid: string, missing: number}>} computeFulfillment
+     * @param {(craftQuantities: Map, owned: Map) => Array<{itemHrid: string, missing: number}>} computeFulfillment
      * @returns {{getStatus: Function, getCraftRemaining: Function}|null} Null when the calculation
      *   fails, so the lists keep their plain quantities.
      */
     function buildInventoryProgress(computeFulfillment) {
         try {
             const craft = new Map();
-            const missing = new Map(computeFulfillment(craft).map((material) => [material.itemHrid, material.missing]));
-            const owned = new Map();
-            for (const item of dataManager.getInventory() || []) {
-                if (item.itemLocationHrid !== '/item_locations/inventory' || item.enhancementLevel) continue;
-                owned.set(item.itemHrid, (owned.get(item.itemHrid) || 0) + (item.count || 0));
-            }
+            const owned = buildInventoryLedger();
+            const missing = new Map(
+                computeFulfillment(craft, owned).map((material) => [material.itemHrid, material.missing])
+            );
             return {
                 getStatus: (itemHrid) => ({ have: owned.get(itemHrid) || 0, missing: missing.get(itemHrid) || 0 }),
                 getCraftRemaining: (itemHrid) => craft.get(itemHrid) || 0,
@@ -22814,7 +22869,7 @@
                     quantityProvider: () => {
                         const model = activeWorkflowModel;
                         if (model?.sessionId !== sessionId) return 0;
-                        return model.materials.find((entry) => entry.itemHrid === material.itemHrid)?.missing ?? 0;
+                        return model.byHrid.get(material.itemHrid)?.missing ?? 0;
                     },
                 });
                 if (!armed || !navigateToMarketplace(material.itemHrid, 0)) marketplaceSession_js.marketplaceSession.end(sessionId);
@@ -22865,12 +22920,20 @@
         });
     }
 
+    function affectsPlanPosition(nodes) {
+        for (const node of nodes) {
+            if (node.id === UI_ID || node.getAttribute?.('data-mwi-profit-display')) return true;
+        }
+        return false;
+    }
+
     class CraftingPlanDisplay {
         constructor() {
             this.isInitialized = false;
             this.unregisterHandlers = [];
             this.processedPanels = new WeakSet();
-            this.panelObservers = new Map();
+            this.panelObserver = null;
+            this.positionByTarget = new WeakMap();
         }
 
         initialize() {
@@ -22880,6 +22943,20 @@
             this.isInitialized = true;
             autofillManager.initialize();
 
+            // One observer can watch multiple targets. Keep callbacks keyed weakly so removing
+            // an action panel also releases its controls, plan tree and event closures.
+            this.panelObserver = new MutationObserver((mutations) => {
+                const positions = new Set();
+                for (const mutation of mutations) {
+                    if (!affectsPlanPosition(mutation.addedNodes) && !affectsPlanPosition(mutation.removedNodes)) continue;
+                    for (let node = mutation.target; node; node = node.parentElement) {
+                        const position = this.positionByTarget.get(node);
+                        if (position) positions.add(position);
+                    }
+                }
+                for (const position of positions) position();
+            });
+
             const unregister = domObserver.onClass('CraftingPlan', 'SkillActionDetail_skillActionDetail', () =>
                 this._processActionPanels()
             );
@@ -22887,6 +22964,7 @@
 
             // Redraw owned and remaining quantities in place as the inventory changes
             const refreshProgress = () => {
+                if (!document.getElementById(UI_ID)) return;
                 document.querySelectorAll(`#${UI_ID}`).forEach((section) => section.refreshInventoryProgress?.());
             };
             dataManager.on('items_updated', refreshProgress);
@@ -22952,16 +23030,8 @@
 
             // Watch for profit section or crafting plan being added/removed
             const observeTarget = ui.parentNode || panel;
-            const obs = new MutationObserver((mutations) => {
-                const relevant = mutations.some((m) =>
-                    [...m.addedNodes, ...m.removedNodes].some(
-                        (n) => n.id === UI_ID || (n.getAttribute && n.getAttribute('data-mwi-profit-display'))
-                    )
-                );
-                if (relevant) position();
-            });
-            obs.observe(observeTarget, { childList: true, subtree: true });
-            this.panelObservers.set(panel, obs);
+            this.positionByTarget.set(observeTarget, position);
+            this.panelObserver.observe(observeTarget, { childList: true, subtree: true });
         }
 
         disable() {
@@ -22974,9 +23044,9 @@
 
             document.querySelectorAll(`#${UI_ID}`).forEach((el) => el.remove());
 
-            // Disconnect panel observers
-            this.panelObservers.forEach((obs) => obs.disconnect());
-            this.panelObservers = new Map();
+            this.panelObserver?.disconnect();
+            this.panelObserver = null;
+            this.positionByTarget = new WeakMap();
             this.processedPanels = new WeakSet();
             this.isInitialized = false;
         }
@@ -24300,7 +24370,7 @@
 
             // Check for processing conversion
             if (processingChance > 0) {
-                const processedData = findProcessingConversion(drop.itemHrid, gameData);
+                const processedData = getActionIndex(gameData.actionDetailMap).processingByInput.get(drop.itemHrid);
                 if (processedData) {
                     const processedPriceInfo = marketData_js.getItemPriceOutlierInfo(processedData.outputItemHrid, {
                         context: 'profit',
@@ -24697,38 +24767,36 @@
         return actionsPerHour * xpPerAction;
     }
 
-    /**
-     * Find processing conversion for an item
-     * @param {string} itemHrid - Item HRID
-     * @param {Object} gameData - Game data
-     * @returns {Object|null} Conversion data or null
-     */
-    function findProcessingConversion(itemHrid, gameData) {
-        const validProcessingTypes = ['/action_types/cheesesmithing', '/action_types/crafting', '/action_types/tailoring'];
+    // Equipment trials and processing tea combinations all use the same static action definitions.
+    // A fresh init_client_data replaces the map. Prices, level gates and buffs stay live per trial.
+    const actionIndexes = new WeakMap();
+    const PROCESSING_TYPES = new Set(['/action_types/cheesesmithing', '/action_types/crafting', '/action_types/tailoring']);
 
-        for (const [_actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (!validProcessingTypes.includes(action.type)) continue;
+    function getActionIndex(actionDetailMap) {
+        const cached = actionIndexes.get(actionDetailMap);
+        if (cached) return cached;
 
-            const inputItem = action.inputItems?.[0];
-            const outputItem = action.outputItems?.[0];
+        const byType = new Map();
+        const processingByInput = new Map();
+        for (const entry of Object.entries(actionDetailMap)) {
+            const action = entry[1];
+            if (!byType.has(action.type)) byType.set(action.type, []);
+            byType.get(action.type).push(entry);
 
-            if (inputItem?.itemHrid === itemHrid && outputItem) {
-                return {
-                    outputItemHrid: outputItem.itemHrid,
-                    conversionRatio: inputItem.count,
-                };
+            if (!PROCESSING_TYPES.has(action.type)) continue;
+            const input = action.inputItems?.[0];
+            const output = action.outputItems?.[0];
+            // As in the original search, the first applicable recipe wins in server order.
+            if (input && output && !processingByInput.has(input.itemHrid)) {
+                processingByInput.set(input.itemHrid, { outputItemHrid: output.itemHrid, conversionRatio: input.count });
             }
         }
 
-        return null;
+        const index = { byType, processingByInput };
+        actionIndexes.set(actionDetailMap, index);
+        return index;
     }
 
-    /**
-     * Get all actions for a skill that the player can do
-     * @param {string} skillName - Skill name
-     * @param {number} playerLevel - Player's skill level
-     * @returns {Array<Object>} Array of action details
-     */
     /**
      * Get all actions for a skill, separating available from excluded
      * @param {string} skillName - Skill name
@@ -24745,8 +24813,7 @@
         const available = [];
         const excluded = [];
 
-        for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.type !== actionType) continue;
+        for (const [hrid, action] of getActionIndex(gameData.actionDetailMap).byType.get(actionType) || []) {
             if (selectedActionHrids && !selectedActionHrids.has(hrid)) continue;
 
             const requiredLevel = action.levelRequirement?.level || 1;
@@ -24801,8 +24868,7 @@
         if (!actionType) return [];
 
         const result = [];
-        for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.type !== actionType) continue;
+        for (const [hrid, action] of getActionIndex(gameData.actionDetailMap).byType.get(actionType) || []) {
             const requiredLevel = action.levelRequirement?.level || 1;
             result.push({
                 hrid,
@@ -27007,6 +27073,7 @@
             this.DEBOUNCE_DELAY = 300;
             this.debounceTimer = null;
             this.settingChangeHandler = null;
+            this.batchCounts = null;
         }
 
         initialize() {
@@ -27035,6 +27102,8 @@
             this._setupDetailObserver();
 
             this.itemsUpdatedHandler = () => {
+                this.batchCounts = null;
+                if (!this.tileElements.size && !this.detailPanels.size) return;
                 clearTimeout(this.debounceTimer);
                 this.debounceTimer = setTimeout(() => this._refreshAll(), this.DEBOUNCE_DELAY);
             };
@@ -27058,11 +27127,24 @@
             document.querySelectorAll('.mwi-inv-count-tile').forEach((el) => el.remove());
             document.querySelectorAll('.mwi-inv-count-detail').forEach((el) => el.remove());
 
+            this.batchCounts = null;
             this.tileElements.clear();
             this.detailPanels.clear();
         }
 
         // ─── Tile observer ────────────────────────────────────────────────────────
+
+        // The shared observer injects all tiles from a new panel synchronously.
+        // Limit reuse to that turn, as inventory data can change between deliveries.
+        _getBatchCounts() {
+            if (!this.batchCounts) {
+                this.batchCounts = buildCountMap();
+                queueMicrotask(() => {
+                    this.batchCounts = null;
+                });
+            }
+            return this.batchCounts;
+        }
 
         _setupTileObserver() {
             const unregister = domObserver.onClass('InventoryCountDisplay-Tile', 'SkillAction_skillAction', (actionPanel) =>
@@ -27136,12 +27218,13 @@
             }
 
             this.tileElements.set(actionPanel, { outputHrid, span });
-            this._updateTileSpan(span, outputHrid, buildCountMap());
+            this._updateTileSpan(span, outputHrid, this._getBatchCounts());
         }
 
         _updateTileSpan(span, outputHrid, countMap) {
             const count = countMap.get(outputHrid) || 0;
-            span.textContent = count > 0 ? formatCount(count) : '';
+            const text = count > 0 ? formatCount(count) : '';
+            if (span.textContent !== text) span.textContent = text;
             span.style.color = config.COLOR_INV_COUNT;
         }
 
@@ -27186,7 +27269,7 @@
             const scopeEl = infoContainer.parentElement ?? infoContainer;
             scopeEl.querySelector('.mwi-inv-count-detail')?.remove();
 
-            const count = buildCountMap().get(outputHrid) || 0;
+            const count = this._getBatchCounts().get(outputHrid) || 0;
 
             const span = document.createElement('span');
             span.className = 'mwi-inv-count-detail';
@@ -27235,8 +27318,8 @@
                 if (!span || !span.dataset.outputHrid) continue;
                 const count = countMap.get(span.dataset.outputHrid) || 0;
                 span.style.color = config.COLOR_INV_COUNT;
-                span.textContent =
-                    count > 0 ? i18n_js.t('inventoryCountDisplay.inInventorySuffix', { count: formatCount(count) }) : '';
+                const text = count > 0 ? i18n_js.t('inventoryCountDisplay.inInventorySuffix', { count: formatCount(count) }) : '';
+                if (span.textContent !== text) span.textContent = text;
             }
         }
 
@@ -28668,11 +28751,22 @@
 
 
     const SECONDS_PER_HOUR = 3600;
+    const SLOT_CLASS = 'ActionTypeConsumableSlots_actionTypeConsumableSlots';
+    const SLOT_SELECTOR = `[class*="${SLOT_CLASS}"]`;
+    const PANEL_CLASSES = [
+        'GatheringProductionSkillPanel_consumablesContainer',
+        'AlchemyPanel_consumablesContainer',
+        'EnhancingPanel_consumablesContainer',
+    ];
+    const PANEL_SELECTOR = PANEL_CLASSES.map((name) => `[class*="${name}"]`).join(', ');
 
     class DrinkTimer {
         constructor() {
             this.initialized = false;
             this.observers = [];
+            this.panels = new Set();
+            this.pendingSlots = new Set();
+            this.renderedTimers = new WeakMap();
         }
 
         /**
@@ -28692,24 +28786,33 @@
             if (this.initialized) return;
             if (!config.getSetting('drinkTimer')) return;
 
-            const unregister = domObserver.onClass(
-                'DrinkTimer',
-                'GatheringProductionSkillPanel_consumablesContainer',
-                (el) => this._updatePanel(el)
+            // The slots may arrive after the wrapper, or before React assigns the wrapper's
+            // class. Keep unresolved slots as local anchors for the next inventory update.
+            const trackPanel = (element) => {
+                if (!element.isConnected) return;
+                this._pruneDetached();
+                if (element.matches(SLOT_SELECTOR)) {
+                    const panel = element.closest(PANEL_SELECTOR);
+                    if (!panel) {
+                        this.pendingSlots.add(element);
+                        return;
+                    }
+                    this.panels.add(panel);
+                    this._updatePanel(panel);
+                } else {
+                    this.panels.add(element);
+                    this._updatePanel(element);
+                }
+            };
+            this.observers.push(domObserver.onClass('DrinkTimer', [...PANEL_CLASSES, SLOT_CLASS], trackPanel));
+            this.observers.push(
+                domObserver.onReady('DrinkTimer', () => {
+                    document.querySelectorAll(PANEL_SELECTOR).forEach(trackPanel);
+                    document.querySelectorAll(SLOT_SELECTOR).forEach((slot) => {
+                        if (!slot.closest(PANEL_SELECTOR)) this.pendingSlots.add(slot);
+                    });
+                })
             );
-            this.observers.push(unregister);
-
-            const unregisterAlchemy = domObserver.onClass('DrinkTimer-Alchemy', 'AlchemyPanel_consumablesContainer', (el) =>
-                this._updatePanel(el)
-            );
-            this.observers.push(unregisterAlchemy);
-
-            const unregisterEnhancing = domObserver.onClass(
-                'DrinkTimer-Enhancing',
-                'EnhancingPanel_consumablesContainer',
-                (el) => this._updatePanel(el)
-            );
-            this.observers.push(unregisterEnhancing);
 
             const onUpdate = () => this._updateAllPanels();
             dataManager.on('consumables_updated', onUpdate);
@@ -28719,42 +28822,43 @@
                 dataManager.off('items_updated', onUpdate);
             });
 
-            this._updateAllPanels();
             this.initialized = true;
         }
 
+        _pruneDetached() {
+            for (const panel of this.panels) if (!panel.isConnected) this.panels.delete(panel);
+            for (const slot of this.pendingSlots) if (!slot.isConnected) this.pendingSlots.delete(slot);
+        }
+
         _updateAllPanels() {
-            document.querySelectorAll('[class*="GatheringProductionSkillPanel_consumablesContainer"]').forEach((el) => {
-                this._updatePanel(el);
-            });
-            document.querySelectorAll('[class*="AlchemyPanel_consumablesContainer"]').forEach((el) => {
-                this._updatePanel(el);
-            });
-            document.querySelectorAll('[class*="EnhancingPanel_consumablesContainer"]').forEach((el) => {
-                this._updatePanel(el);
-            });
+            this._pruneDetached();
+            for (const slot of this.pendingSlots) {
+                const panel = slot.closest(PANEL_SELECTOR);
+                if (panel) {
+                    this.panels.add(panel);
+                    this.pendingSlots.delete(slot);
+                }
+            }
+            for (const panel of this.panels) {
+                if (panel.matches(PANEL_SELECTOR)) this._updatePanel(panel);
+            }
         }
 
         _updatePanel(consumablesContainer) {
-            consumablesContainer.querySelector('.mwi-drink-timer')?.remove();
-
-            const slotsEl = consumablesContainer.querySelector(
-                '[class*="ActionTypeConsumableSlots_actionTypeConsumableSlots"]'
-            );
-            if (!slotsEl) return;
-
-            const actionTypeHrid = this._getActionTypeHrid(slotsEl);
-            if (!actionTypeHrid || actionTypeHrid === '/action_types/combat') return;
-
-            const drinks = calculateDrinkRemainingSeconds(actionTypeHrid);
-            if (!drinks.length) return;
+            const previous = consumablesContainer.querySelector('.mwi-drink-timer');
+            const slotsEl = consumablesContainer.querySelector(SLOT_SELECTOR);
+            const actionTypeHrid = slotsEl && this._getActionTypeHrid(slotsEl);
+            const drinks =
+                actionTypeHrid && actionTypeHrid !== '/action_types/combat'
+                    ? calculateDrinkRemainingSeconds(actionTypeHrid)
+                    : [];
+            if (!drinks.length) {
+                previous?.remove();
+                return;
+            }
 
             const thresholdSeconds = config.getSettingValue('drinkTimer_warningThreshold', 24) * SECONDS_PER_HOUR;
             const queueSeconds = calculateQueueTimeSeconds(actionTypeHrid);
-
-            const wrapper = document.createElement('div');
-            wrapper.className = 'mwi-drink-timer';
-            wrapper.style.cssText = 'padding: 3px 8px 4px; font-size: 11px; line-height: 1.5;';
 
             // Per-drink time row
             const drinkParts = drinks.map(({ itemHrid, name, totalSeconds }) => {
@@ -28765,9 +28869,8 @@
                 const titleAttr = low ? ` title="${i18n_js.t('warningHover.lowDrinkSupply')}"` : '';
                 return `<span style="color:${color};"${titleAttr}>${prefix}${getItemName(itemHrid, name)}: ${this._formatTime(totalSeconds)}</span>`;
             });
-            const drinkRow = document.createElement('div');
-            drinkRow.innerHTML = drinkParts.join('<span style="color:#4b5563;"> · </span>');
-            wrapper.appendChild(drinkRow);
+            const drinkHtml = drinkParts.join('<span style="color:#4b5563;"> · </span>');
+            let warning = '';
 
             // Queue warning row
             if (queueSeconds > 0) {
@@ -28775,17 +28878,32 @@
                 const shortfall = queueSeconds - minDrinkSeconds;
                 if (shortfall > 0) {
                     const shortDrink = drinks.find((d) => d.totalSeconds === minDrinkSeconds);
-                    const queueRow = document.createElement('div');
-                    queueRow.style.color = '#f0a830';
-                    queueRow.textContent = i18n_js.t('drinkTimer.queueOutlastsWarning', {
+                    warning = i18n_js.t('drinkTimer.queueOutlastsWarning', {
                         queueTime: this._formatTime(queueSeconds),
                         drinkName: getItemName(shortDrink.itemHrid, shortDrink.name),
                         shortfallTime: this._formatTime(shortfall),
                     });
-                    wrapper.appendChild(queueRow);
                 }
             }
 
+            // Counts change much more often than the displayed minutes or days.
+            const last = this.renderedTimers.get(previous);
+            if (previous === slotsEl.nextElementSibling && last?.drinkHtml === drinkHtml && last.warning === warning)
+                return;
+            previous?.remove();
+            const wrapper = document.createElement('div');
+            wrapper.className = 'mwi-drink-timer';
+            wrapper.style.cssText = 'padding: 3px 8px 4px; font-size: 11px; line-height: 1.5;';
+            const drinkRow = document.createElement('div');
+            drinkRow.innerHTML = drinkHtml;
+            wrapper.appendChild(drinkRow);
+            if (warning) {
+                const queueRow = document.createElement('div');
+                queueRow.style.color = '#f0a830';
+                queueRow.textContent = warning;
+                wrapper.appendChild(queueRow);
+            }
+            this.renderedTimers.set(wrapper, { drinkHtml, warning });
             slotsEl.insertAdjacentElement('afterend', wrapper);
         }
 
@@ -28820,6 +28938,8 @@
         cleanup() {
             this.observers.forEach((fn) => fn());
             this.observers = [];
+            this.panels.clear();
+            this.pendingSlots.clear();
             document.querySelectorAll('.mwi-drink-timer').forEach((el) => el.remove());
             this.initialized = false;
         }
@@ -28857,10 +28977,13 @@
             this.updateTimeout = null;
             this.lastFingerprint = null;
             this.isInitialized = false;
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
+            this.observedComponent = null;
+            this.contentChangeTimeout = null;
+            this.unregisterReady = null;
             this.equipmentChangeHandler = null;
             this.sectionExpanded = new Map(); // Persistent expand/collapse state across rebuilds
             this.cachedInputField = null; // Cache input field since it gets removed when action starts
+            this.unsubscribeRepeatInput = null;
             this._alchemyTargetLevel = null;
             this.inlineXpPerHour = 0;
             this.catalystWhatIfUnsubscribe = null;
@@ -28891,6 +29014,11 @@
 
             // Listen for equipment changes (alchemy allows equipment changes while panel is open)
             this.equipmentChangeHandler = () => {
+                // This event also fires for every inventory change outside Alchemy.
+                if (!this.observedComponent?.isConnected) {
+                    if (this.observedComponent) this.disconnectPanel();
+                    return;
+                }
                 // Debounce to avoid excessive updates
                 clearTimeout(this.equipmentChangeTimeout);
                 this.equipmentChangeTimeout = setTimeout(() => {
@@ -28936,23 +29064,34 @@
          * Setup DOM observer to watch for alchemy panel
          */
         setupObserver() {
-            // Observer for alchemy component appearing
+            const mount = (component) => {
+                if (!component?.isConnected) return;
+                this.setupContentObserver(component);
+                this.checkAndUpdateDisplay();
+            };
             this.unregisterObserver = domObserver.onClass(
                 'AlchemyProfitDisplay',
                 'SkillActionDetail_alchemyComponent',
-                (alchemyComponent) => {
-                    this.checkAndUpdateDisplay();
-                    // Setup content observer when alchemy component appears
-                    this.setupContentObserver(alchemyComponent);
-                }
+                mount
             );
+            this.unregisterReady = domObserver.onReady('AlchemyProfitDisplay', () => {
+                mount(document.querySelector('[class*="SkillActionDetail_alchemyComponent"]'));
+            });
+        }
 
-            // Initial check for existing panel
-            const existingComponent = document.querySelector('[class*="SkillActionDetail_alchemyComponent"]');
-            if (existingComponent) {
-                this.checkAndUpdateDisplay();
-                this.setupContentObserver(existingComponent);
-            }
+        /** @private */
+        disconnectPanel() {
+            clearTimeout(this.contentChangeTimeout);
+            clearTimeout(this.updateTimeout);
+            this.contentChangeTimeout = null;
+            this.updateTimeout = null;
+            this.contentObserver?.disconnect();
+            this.tabObserver?.disconnect();
+            this.contentObserver = null;
+            this.tabObserver = null;
+            this.observedComponent = null;
+            this.cachedInputField = null;
+            if (this.displayElement && !this.displayElement.isConnected) this.removeDisplay();
         }
 
         /**
@@ -28961,23 +29100,18 @@
          * @param {HTMLElement} alchemyComponent - The alchemy component container
          */
         setupContentObserver(alchemyComponent) {
-            // Don't create duplicate observers
-            if (this.contentObserver) {
-                this.contentObserver.disconnect();
-            }
-            if (this.tabObserver) {
-                this.tabObserver.disconnect();
-            }
-
-            // Debounce timer for update calls
-            let debounceTimer = null;
+            // The shared ready and mount callbacks may both report a single panel.
+            // Keep the pending render that already recorded its fingerprint.
+            if (this.observedComponent === alchemyComponent) return;
+            this.disconnectPanel();
+            this.observedComponent = alchemyComponent;
 
             const triggerUpdate = () => {
-                if (debounceTimer) {
-                    clearTimeout(debounceTimer);
-                }
-                debounceTimer = setTimeout(() => {
-                    this.checkAndUpdateDisplay();
+                clearTimeout(this.contentChangeTimeout);
+                this.contentChangeTimeout = setTimeout(() => {
+                    this.contentChangeTimeout = null;
+                    if (alchemyComponent.isConnected) this.checkAndUpdateDisplay();
+                    else this.disconnectPanel();
                 }, 50);
             };
 
@@ -29066,6 +29200,10 @@
         checkAndUpdateDisplay() {
             // Query current DOM state
             const alchemyComponent = document.querySelector('[class*="SkillActionDetail_alchemyComponent"]');
+            if (!alchemyComponent) {
+                if (this.displayElement) this.removeDisplay();
+                return;
+            }
             const instructionsEl = document.querySelector('[class*="SkillActionDetail_instructions"]');
             const infoContainer = document.querySelector('[class*="SkillActionDetail_info"]');
 
@@ -29118,9 +29256,9 @@
             }
 
             this.updateTimeout = setTimeout(() => {
-                this.updateDisplay(infoContainer);
+                this.updateTimeout = null;
+                if (infoContainer.isConnected) this.updateDisplay(infoContainer);
             }, 100);
-            this.timerRegistry.registerTimeout(this.updateTimeout);
         }
 
         /**
@@ -30422,10 +30560,13 @@
                 updateTotalTime();
 
                 // Watch for input changes
-                const updateOnInput = () => updateTotalTime();
-                const updateOnChange = () => updateTotalTime();
-                inputField.addEventListener('input', updateOnInput);
-                inputField.addEventListener('change', updateOnChange);
+                this.unsubscribeRepeatInput?.();
+                inputField.addEventListener('input', updateTotalTime);
+                inputField.addEventListener('change', updateTotalTime);
+                this.unsubscribeRepeatInput = () => {
+                    inputField.removeEventListener('input', updateTotalTime);
+                    inputField.removeEventListener('change', updateTotalTime);
+                };
 
                 // Create summary for collapsed view (dynamic based on input)
                 const getSummary = () => {
@@ -30773,6 +30914,8 @@
          * depending on which rendered (Profitability alone is legitimately absent).
          */
         removeDisplay() {
+            this.unsubscribeRepeatInput?.();
+            this.unsubscribeRepeatInput = null;
             removeInlineXpRate(document, 'alchemy');
             this.inlineXpPerHour = 0;
 
@@ -30839,17 +30982,9 @@
                 this.buffsChangeHandler = null;
             }
 
-            if (this.contentObserver) {
-                this.contentObserver.disconnect();
-                this.contentObserver = null;
-            }
-
-            if (this.tabObserver) {
-                this.tabObserver.disconnect();
-                this.tabObserver = null;
-            }
-
-            this.timerRegistry.clearAll();
+            this.disconnectPanel();
+            this.unregisterReady?.();
+            this.unregisterReady = null;
 
             if (this.unregisterObserver) {
                 this.unregisterObserver();
@@ -31965,13 +32100,6 @@
         '/equipment_types/alchemy_tool': '/item_locations/alchemy_tool',
     };
 
-    // Build reverse map: location → [equipment types]
-    const LOCATION_TO_EQUIPMENT_TYPES = {};
-    for (const [eqType, loc] of Object.entries(EQUIPMENT_TYPE_TO_LOCATION)) {
-        if (!LOCATION_TO_EQUIPMENT_TYPES[loc]) LOCATION_TO_EQUIPMENT_TYPES[loc] = [];
-        LOCATION_TO_EQUIPMENT_TYPES[loc].push(eqType);
-    }
-
     // Enhancement breakpoints — same as combat upgrade advisor
     const BREAKPOINTS_DEFAULT = [7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
     const BREAKPOINTS_JEWELRY = [5, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
@@ -32113,18 +32241,6 @@
     }
 
     /**
-     * Whether an item grants Drink Concentration - the specific stat behind the Guzzling Pouch/tea
-     * interaction FAIL B targets (a DC item's value is entirely tea-dependent, so it needs the joint
-     * re-check in runEquipmentSlotRound rather than a plain fixed-tea score).
-     * @param {string} itemHrid
-     * @param {Object} itemDetailMap
-     * @returns {boolean}
-     */
-    function candidateHasDrinkConcentration(itemHrid, itemDetailMap) {
-        return (itemDetailMap[itemHrid]?.equipmentDetail?.noncombatStats?.drinkConcentration ?? 0) > 0;
-    }
-
-    /**
      * FAIL C / OPT-27: a candidate with an unresolved required price (hasMissingPrice) is an
      * incomplete Gold number, not a verified exact one - it must never beat a complete candidate no
      * matter how favorable its raw score looks. Only when every candidate seen so far is incomplete
@@ -32143,24 +32259,29 @@
     }
 
     /**
-     * Get all equipment candidates for a slot that the player can equip.
-     * @param {string} locationHrid
-     * @param {Map<string, number>} playerLevels
-     * @param {Object} itemDetailMap
-     * @returns {Array<{ hrid: string, name: string }>}
+     * Group the eligible candidates once per optimization. Preserve catalog order within each
+     * slot for score ties, including main-hand and two-hand items sharing a slot.
      */
-    function getCandidatesForSlot(locationHrid, playerLevels, itemDetailMap) {
-        const validEqTypes = new Set(LOCATION_TO_EQUIPMENT_TYPES[locationHrid] || []);
-        if (!validEqTypes.size) return [];
+    function buildSlotCandidates(itemDetailMap, playerLevels) {
+        const slots = new Map();
+        for (const [hrid, detail] of Object.entries(itemDetailMap)) {
+            const equipment = detail.equipmentDetail;
+            if (!equipment?.noncombatStats) continue;
+            const location = EQUIPMENT_TYPE_TO_LOCATION[equipment.type];
+            if (!location || !meetsLevelRequirements(detail, playerLevels)) continue;
 
-        return Object.entries(itemDetailMap)
-            .filter(([_hrid, detail]) => {
-                if (!detail.equipmentDetail) return false;
-                if (!validEqTypes.has(detail.equipmentDetail.type)) return false;
-                if (!detail.equipmentDetail.noncombatStats) return false;
-                return meetsLevelRequirements(detail, playerLevels);
-            })
-            .map(([hrid, detail]) => ({ hrid, name: detail.name }));
+            if (!slots.has(location)) slots.set(location, { candidates: [], breakpoints: new Set() });
+            const slot = slots.get(location);
+            slot.candidates.push({
+                hrid,
+                name: detail.name,
+                minimumLevel: hrid.includes('_refined') && location !== '/item_locations/back' ? 10 : 0,
+                jointTeas: equipment.noncombatStats.drinkConcentration > 0 ? new Map() : null,
+            });
+            for (const bp of getBreakpoints(location, hrid)) slot.breakpoints.add(bp);
+        }
+        for (const slot of slots.values()) slot.breakpoints = [...slot.breakpoints].sort((a, b) => a - b);
+        return slots;
     }
 
     /**
@@ -32221,6 +32342,33 @@
         return fields;
     }
 
+    function hasRelevantStats(stats, relevantStats) {
+        if (!stats) return false;
+        for (const field of relevantStats) {
+            if (stats[field] > 0) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Determine which simulator rows to show without building and sorting every slot's picker.
+     * Locked items count too. Availability is still checked from current levels when opened.
+     * @param {string} skillName
+     * @returns {Set<string>}
+     */
+    function getRelevantEquipmentLocations(skillName) {
+        const locations = new Set();
+        const relevantStats = getRelevantStatsForSkill(skillName);
+        for (const detail of Object.values(dataManager.getInitClientData()?.itemDetailMap || {})) {
+            const equipment = detail.equipmentDetail;
+            const location = EQUIPMENT_TYPE_TO_LOCATION[equipment?.type];
+            if (location && !locations.has(location) && hasRelevantStats(equipment.noncombatStats, relevantStats)) {
+                locations.add(location);
+            }
+        }
+        return locations;
+    }
+
     /**
      * Get all equippable items for a slot that have stats relevant to the given skill.
      * Availability is based on the player's actual skill levels.
@@ -32232,9 +32380,6 @@
         const gameData = dataManager.getInitClientData();
         if (!gameData?.itemDetailMap) return [];
 
-        const validEqTypes = new Set(LOCATION_TO_EQUIPMENT_TYPES[locationHrid] || []);
-        if (!validEqTypes.size) return [];
-
         const skills = dataManager.getSkills() || [];
         const playerLevels = new Map(skills.map((s) => [s.skillHrid, s.level]));
         const relevantStats = getRelevantStatsForSkill(skillName);
@@ -32242,11 +32387,8 @@
         const result = [];
         for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
             if (!detail.equipmentDetail) continue;
-            if (!validEqTypes.has(detail.equipmentDetail.type)) continue;
-            const stats = detail.equipmentDetail.noncombatStats;
-            if (!stats) continue;
-            // Only include items with at least one relevant non-zero stat for this skill
-            if (!Object.entries(stats).some(([field, val]) => val > 0 && relevantStats.has(field))) continue;
+            if (EQUIPMENT_TYPE_TO_LOCATION[detail.equipmentDetail.type] !== locationHrid) continue;
+            if (!hasRelevantStats(detail.equipmentDetail.noncombatStats, relevantStats)) continue;
 
             let available = true;
             let maxReq = 1;
@@ -32572,14 +32714,11 @@
         goal,
         playerLevel,
         selectedActionHrids,
-        itemDetailMap,
-        playerLevels,
+        slotCandidates,
         compareEquipment,
         teaHridsForRound,
         baseline,
         baselineHasMissingPrice,
-        xpBaseline,
-        goldBaseline,
         alchemyContext,
         allowJointTeaRecheck
     ) {
@@ -32587,23 +32726,14 @@
         const optimalEquipmentAtMax = new Map();
 
         for (const locationHrid of SKILLING_LOCATIONS) {
-            const candidates = getCandidatesForSlot(locationHrid, playerLevels, itemDetailMap);
-            if (!candidates.length) continue;
-
-            // Collect union of all breakpoints across candidates (refined items differ)
-            const allBreakpoints = new Set();
-            for (const candidate of candidates) {
-                for (const bp of getBreakpoints(locationHrid, candidate.hrid)) {
-                    allBreakpoints.add(bp);
-                }
-            }
-            const sortedBreakpoints = [...allBreakpoints].sort((a, b) => a - b);
-            const currentEquipped = compareEquipment.get(locationHrid) || null;
+            const slot = slotCandidates.get(locationHrid);
+            if (!slot) continue;
+            const { candidates, breakpoints } = slot;
 
             const progression = [];
             let lastWinnerHrid = null;
 
-            for (const bp of sortedBreakpoints) {
+            for (const bp of breakpoints) {
                 let bestItem = null;
                 let bestScore = baseline;
                 let bestHasMissingPrice = baselineHasMissingPrice;
@@ -32619,8 +32749,7 @@
                     // Capes are the deliberate exception: real cape breakpoints below +10 (+3, +5,
                     // +7 per BREAKPOINTS_BACK) are common enough in practice that a refined cape
                     // should still be scored at its real nominal level there, not clamped to +10.
-                    const isBackSlot = locationHrid === '/item_locations/back';
-                    const effectiveLevel = candidate.hrid.includes('_refined') && !isBackSlot ? Math.max(bp, 10) : bp;
+                    const effectiveLevel = Math.max(bp, candidate.minimumLevel);
                     const candidateResult = scoreCandidate(
                         candidate.hrid,
                         locationHrid,
@@ -32652,33 +32781,40 @@
                     // borrow a better tea assumption than the baseline ever gets to use let a strictly
                     // lower enhancement level of the SAME item look like it "beat baseline" purely
                     // from that mismatch, not from any real gain.
-                    if (allowJointTeaRecheck && candidateHasDrinkConcentration(candidate.hrid, itemDetailMap)) {
-                        const jointEquipment = new Map(compareEquipment);
-                        jointEquipment.set(locationHrid, { itemHrid: candidate.hrid, enhancementLevel: effectiveLevel });
-                        const jointTeaResult = findOptimalTeas(
-                            skillName,
-                            goal,
-                            null,
-                            null,
-                            null,
-                            alchemyContext,
-                            jointEquipment,
-                            selectedActionHrids,
-                            playerLevel
-                        );
+                    if (allowJointTeaRecheck && candidate.jointTeas) {
+                        // The joint search has no fixed-tea input. Its result, including a miss, is
+                        // identical for this candidate/level across every round of this solve.
+                        const cache = candidate.jointTeas;
+                        if (!cache.has(effectiveLevel)) {
+                            const equipment = new Map(compareEquipment);
+                            equipment.set(locationHrid, { itemHrid: candidate.hrid, enhancementLevel: effectiveLevel });
+                            const result = findOptimalTeas(
+                                skillName,
+                                goal,
+                                null,
+                                null,
+                                null,
+                                alchemyContext,
+                                equipment,
+                                selectedActionHrids,
+                                playerLevel
+                            );
+                            cache.set(effectiveLevel, result?.optimal);
+                        }
+                        const optimal = cache.get(effectiveLevel);
                         if (
-                            jointTeaResult?.optimal &&
+                            optimal &&
                             isBetterCandidate(
-                                jointTeaResult.optimal.avgScore,
-                                jointTeaResult.optimal.hasMissingPrice,
+                                optimal.avgScore,
+                                optimal.hasMissingPrice,
                                 candidateScore,
                                 candidateHasMissingPrice
                             )
                         ) {
-                            candidateScore = jointTeaResult.optimal.avgScore;
-                            candidateHasMissingPrice = jointTeaResult.optimal.hasMissingPrice;
-                            candidateIsOutlier = jointTeaResult.optimal.hasOutlierPrice || false;
-                            candidateTeaHrids = jointTeaResult.optimal.teas.map((tea) => tea.hrid);
+                            candidateScore = optimal.avgScore;
+                            candidateHasMissingPrice = optimal.hasMissingPrice;
+                            candidateIsOutlier = optimal.hasOutlierPrice || false;
+                            candidateTeaHrids = optimal.teas.map((tea) => tea.hrid);
                         }
                     }
 
@@ -32692,14 +32828,6 @@
                     }
                 }
 
-                const {
-                    cost,
-                    costIsIncomplete,
-                    isOutlier: costIsOutlier,
-                } = bestItem
-                    ? calculateSlotUpgradeCost(bestItem.hrid, bestEffectiveLevel, currentEquipped, itemDetailMap)
-                    : { cost: 0, costIsIncomplete: false, isOutlier: false };
-
                 progression.push({
                     breakpoint: bp,
                     enhancementLevel: bestItem ? bestEffectiveLevel : bp,
@@ -32710,46 +32838,8 @@
                     // required price - an incomplete number, not a verified exact one. Always false
                     // for XP-goal skills (XP never touches market prices).
                     hasMissingPrice: bestHasMissingPrice,
-                    // Whether the winning score's underlying price, or this slot's acquisition cost,
-                    // was substituted by the market-data outlier guard.
-                    isOutlier: bestIsOutlier || costIsOutlier,
-                    // Gold cost to acquire this item (netted against selling whatever currently
-                    // occupies the slot, or the full buy price with no current item) - distinct from
-                    // hasMissingPrice above, which is about the *score*, not the *cost*.
-                    cost,
-                    costIsIncomplete,
-                    xpScore: (() => {
-                        if (!bestItem) return xpBaseline;
-                        if (goal === 'xp') return bestScore;
-                        return scoreCandidate(
-                            bestItem.hrid,
-                            locationHrid,
-                            skillName,
-                            'xp',
-                            bestEffectiveLevel,
-                            playerLevel,
-                            selectedActionHrids,
-                            compareEquipment,
-                            bestItemTeaHrids,
-                            alchemyContext
-                        ).score;
-                    })(),
-                    goldScore: (() => {
-                        if (!bestItem) return goldBaseline;
-                        if (goal === 'gold') return bestScore;
-                        return scoreCandidate(
-                            bestItem.hrid,
-                            locationHrid,
-                            skillName,
-                            'gold',
-                            bestEffectiveLevel,
-                            playerLevel,
-                            selectedActionHrids,
-                            compareEquipment,
-                            bestItemTeaHrids,
-                            alchemyContext
-                        ).score;
-                    })(),
+                    isOutlier: bestIsOutlier,
+                    teaHrids: bestItemTeaHrids,
                     isChange: (bestItem?.hrid ?? null) !== lastWinnerHrid,
                 });
 
@@ -32853,6 +32943,7 @@
         const hasCompareLoadout = compareLoadout != null;
         const MAX_ROUNDS = hasCompareLoadout ? 1 : 3;
         const allowJointTeaRecheck = !hasCompareLoadout;
+        const slotCandidates = buildSlotCandidates(itemDetailMap, playerLevels);
 
         let teaHridsForRound = compareDrinks;
         let slots = {};
@@ -32865,19 +32956,30 @@
                 goal,
                 playerLevel,
                 selectedActionHrids,
-                itemDetailMap,
-                playerLevels,
+                slotCandidates,
                 compareEquipment,
                 teaHridsForRound,
                 baseline,
                 baselineHasMissingPrice,
-                xpBaseline,
-                goldBaseline,
                 alchemyContext,
                 allowJointTeaRecheck
             );
             slots = roundOutcome.slots;
+            const previousEquipment = optimalEquipmentAtMax;
             optimalEquipmentAtMax = roundOutcome.optimalEquipmentAtMax;
+
+            // The previous search supplied this round's teas. Identical winning gear
+            // therefore gives the same tea result, even if lower breakpoints changed.
+            if (
+                round > 0 &&
+                previousEquipment.size === optimalEquipmentAtMax.size &&
+                [...optimalEquipmentAtMax].every(([location, entry]) => {
+                    const previous = previousEquipment.get(location);
+                    return previous?.itemHrid === entry.itemHrid && previous.enhancementLevel === entry.enhancementLevel;
+                })
+            ) {
+                break;
+            }
 
             teaResult = findOptimalTeas(
                 skillName,
@@ -32903,6 +33005,43 @@
         }
 
         const otherGoal = goal === 'xp' ? 'gold' : 'xp';
+        // Neither acquisition costs nor secondary scores affect the next round. Compute them
+        // only for the final progression, using each winner's actual teas (including joint wins).
+        for (const slot of Object.values(slots)) {
+            const currentEquipped = compareEquipment.get(slot.locationHrid) || null;
+            slot.progression = slot.progression.map(({ teaHrids, ...entry }) => {
+                if (!entry.itemHrid) {
+                    return { ...entry, cost: 0, costIsIncomplete: false, xpScore: xpBaseline, goldScore: goldBaseline };
+                }
+                const { cost, costIsIncomplete, isOutlier } = calculateSlotUpgradeCost(
+                    entry.itemHrid,
+                    entry.enhancementLevel,
+                    currentEquipped,
+                    itemDetailMap
+                );
+                const secondary = scoreCandidate(
+                    entry.itemHrid,
+                    slot.locationHrid,
+                    skillName,
+                    otherGoal,
+                    entry.enhancementLevel,
+                    playerLevel,
+                    selectedActionHrids,
+                    compareEquipment,
+                    teaHrids,
+                    alchemyContext
+                );
+                return {
+                    ...entry,
+                    cost,
+                    costIsIncomplete,
+                    isOutlier: entry.isOutlier || isOutlier,
+                    xpScore: goal === 'xp' ? entry.score : secondary.score,
+                    goldScore: goal === 'gold' ? entry.score : secondary.score,
+                };
+            });
+        }
+
         const otherTeaResult = findOptimalTeas(
             skillName,
             otherGoal,
@@ -33684,7 +33823,7 @@
             background: #2a2a2a; border: 1px solid rgba(255,255,255,0.2); border-radius: 4px;
             cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         `;
-            const items = getAlchemyItemOptions();
+            let items;
             const currentItemLabel = () => {
                 if (!this.alchemyItemOverride?.itemHrid) return i18n_js.t('skillingOptimizer.alchemyAutoOption');
                 return this._getItemName(this.alchemyItemOverride.itemHrid) || this.alchemyItemOverride.itemHrid;
@@ -33697,6 +33836,7 @@
                     this._closePicker();
                     return;
                 }
+                items ??= getAlchemyItemOptions();
                 this._openItemPicker(
                     itemBtn,
                     items,
@@ -33847,11 +33987,13 @@
 
                 const getActionLabel = () => {
                     const all = getSkillActionsForDisplay(this.currentSkill, this.currentLevel);
-                    const avail = all.filter((a) => a.available);
-                    if (!this.selectedActionHrids) return i18n_js.t('skillingOptimizer.allActionsCount', { count: avail.length });
+                    if (!this.selectedActionHrids) {
+                        return i18n_js.t('skillingOptimizer.allActionsCount', { count: all.filter((a) => a.available).length });
+                    }
                     // Counts against the full action list (not just avail) so an explicitly selected
                     // locked action - pending a tea unlock - is still reflected in the count.
-                    const n = [...this.selectedActionHrids].filter((h) => all.some((a) => a.hrid === h)).length;
+                    const known = new Set(all.map((a) => a.hrid));
+                    const n = [...this.selectedActionHrids].filter((hrid) => known.has(hrid)).length;
                     return `${n} / ${all.length}`;
                 };
                 actionBtn.textContent = getActionLabel();
@@ -34059,8 +34201,9 @@
             const relevantTool = SKILL_TOOL_LOCATION[this.currentSkill];
             const locations = SKILLING_LOCATIONS.filter((loc) => !loc.endsWith('_tool') || loc === relevantTool);
 
+            const visibleSlots = getRelevantEquipmentLocations(this.currentSkill);
             for (const locationHrid of locations) {
-                if (getItemsForSlot(locationHrid, this.currentSkill).length === 0) continue;
+                if (!visibleSlots.has(locationHrid)) continue;
                 section.appendChild(this._buildSlotRow(locationHrid));
             }
 
@@ -34285,41 +34428,49 @@
             list.style.cssText = 'overflow-y: auto; flex: 1;';
             popup.appendChild(list);
 
-            const render = (filter) => {
-                list.innerHTML = '';
+            const emptyRow = document.createElement('div');
+            emptyRow.textContent = emptyLabel;
+            emptyRow.style.cssText =
+                'padding: 6px 10px; cursor: pointer; font-size: 12px; color: rgba(255,255,255,0.35); ' +
+                'font-style: italic; border-bottom: 1px solid rgba(255,255,255,0.08);';
+            emptyRow.addEventListener('mouseenter', () => (emptyRow.style.background = 'rgba(255,255,255,0.05)'));
+            emptyRow.addEventListener('mouseleave', () => (emptyRow.style.background = ''));
+            emptyRow.addEventListener('click', () => {
+                onSelect(null);
+                this._closePicker();
+            });
+            list.appendChild(emptyRow);
 
-                // Empty option
-                const emptyRow = document.createElement('div');
-                emptyRow.textContent = emptyLabel;
-                emptyRow.style.cssText =
-                    'padding: 6px 10px; cursor: pointer; font-size: 12px; color: rgba(255,255,255,0.35); font-style: italic; border-bottom: 1px solid rgba(255,255,255,0.08);';
-                emptyRow.addEventListener('mouseenter', () => (emptyRow.style.background = 'rgba(255,255,255,0.05)'));
-                emptyRow.addEventListener('mouseleave', () => (emptyRow.style.background = ''));
-                emptyRow.addEventListener('click', () => {
-                    onSelect(null);
-                    this._closePicker();
-                });
-                list.appendChild(emptyRow);
+            // Alchemy can list hundreds of items. Create each row and its listeners once per
+            // picker, then touch only rows whose visibility changes as the user types.
+            const rows = [];
+            const locked = [];
+            for (const item of items) {
+                const row = this._makePickerRow(item, currentHrid, onSelect);
+                rows.push({ row, name: item.name.toLowerCase(), isLocked: item.available === false });
+                if (item.available === false) locked.push(row);
+                else list.appendChild(row);
+            }
+            const separator = document.createElement('div');
+            if (locked.length) {
+                separator.textContent = i18n_js.t('skillingOptimizer.levelLockedSeparator');
+                separator.style.cssText =
+                    'padding: 4px 10px; font-size: 10px; color: rgba(255,255,255,0.3); ' +
+                    'border-top: 1px solid rgba(255,255,255,0.08);';
+                list.append(separator, ...locked);
+            }
 
-                const lc = filter.toLowerCase();
-                const filtered = filter ? items.filter((i) => i.name.toLowerCase().includes(lc)) : items;
-                const avail = filtered.filter((i) => i.available !== false);
-                const locked = filtered.filter((i) => i.available === false);
-
-                for (const item of avail) list.appendChild(this._makePickerRow(item, currentHrid, onSelect));
-
-                if (locked.length) {
-                    const sep = document.createElement('div');
-                    sep.textContent = i18n_js.t('skillingOptimizer.levelLockedSeparator');
-                    sep.style.cssText =
-                        'padding: 4px 10px; font-size: 10px; color: rgba(255,255,255,0.3); border-top: 1px solid rgba(255,255,255,0.08);';
-                    list.appendChild(sep);
-                    for (const item of locked) list.appendChild(this._makePickerRow(item, currentHrid, onSelect));
+            search.addEventListener('input', () => {
+                const query = search.value.toLowerCase();
+                let hasLocked = false;
+                for (const { row, name, isLocked } of rows) {
+                    const visible = name.includes(query);
+                    if (visible && isLocked) hasLocked = true;
+                    const display = visible ? 'flex' : 'none';
+                    if (row.style.display !== display) row.style.display = display;
                 }
-            };
-
-            render('');
-            search.addEventListener('input', () => render(search.value));
+                if (locked.length) separator.style.display = hasLocked ? '' : 'none';
+            });
 
             document.body.appendChild(popup);
             this._picker = popup;
@@ -34330,8 +34481,11 @@
                     document.removeEventListener('click', closeHandler, true);
                 }
             };
-            setTimeout(() => document.addEventListener('click', closeHandler, true), 100);
-            this._pickerCleanup = () => document.removeEventListener('click', closeHandler, true);
+            const timer = setTimeout(() => document.addEventListener('click', closeHandler, true), 100);
+            this._pickerCleanup = () => {
+                clearTimeout(timer);
+                document.removeEventListener('click', closeHandler, true);
+            };
 
             search.focus();
         }
@@ -34465,11 +34619,12 @@
             searchInput.addEventListener('input', () => {
                 const query = searchInput.value.trim().toLowerCase();
                 for (const { row, name } of itemRows) {
-                    const visible = !query || name.toLowerCase().includes(query);
+                    const display = name.includes(query) ? 'flex' : 'none';
+                    if (row.style.display === display) continue;
                     // Plain `row.style.display = ...` silently drops the `!important` priority set in
                     // makeRow's cssText, letting the native page's competing rule win back the moment
                     // you type. setProperty(...,'important') is the only JS API that preserves it.
-                    row.style.setProperty('display', visible ? 'flex' : 'none', 'important');
+                    row.style.setProperty('display', display, 'important');
                 }
             });
             searchWrapper.appendChild(searchInput);
@@ -34510,7 +34665,7 @@
                     }
                     anchorBtn.textContent = getBtnLabel();
                 });
-                itemRows.push({ cb, hrid: action.hrid, row, name: `${action.name} ${localizedActionName}` });
+                itemRows.push({ cb, row, name: `${action.name} ${localizedActionName}`.toLowerCase() });
                 popup.appendChild(row);
             }
 
@@ -34525,8 +34680,11 @@
                     document.removeEventListener('click', closeHandler, true);
                 }
             };
-            setTimeout(() => document.addEventListener('click', closeHandler, true), 100);
-            this._pickerCleanup = () => document.removeEventListener('click', closeHandler, true);
+            const timer = setTimeout(() => document.addEventListener('click', closeHandler, true), 100);
+            this._pickerCleanup = () => {
+                clearTimeout(timer);
+                document.removeEventListener('click', closeHandler, true);
+            };
         }
 
         // -------------------------------------------------------------------------
@@ -34578,11 +34736,9 @@
 
             // Multi-action Results are an equal-weight arithmetic average across the fixed selected
             // cohort - label it as such so it is never mistaken for one real action's exact rate.
-            const allActionsAvailable = getSkillActionsForDisplay(this.currentSkill, this.currentLevel).filter(
-                (a) => a.available
-            );
             const selectedCount =
-                this.selectedActionHrids === null ? allActionsAvailable.length : this.selectedActionHrids.size;
+                this.selectedActionHrids?.size ??
+                getSkillActionsForDisplay(this.currentSkill, this.currentLevel).filter((a) => a.available).length;
             const isMultiAction = selectedCount > 1;
 
             stats.appendChild(
@@ -34702,29 +34858,36 @@
                 if (mode.value === this.optimizerSortMode) opt.selected = true;
                 sortSelect.appendChild(opt);
             }
-            sortSelect.addEventListener('change', () => {
-                this.optimizerSortMode = sortSelect.value;
-                container.innerHTML = '';
-                this._renderOptimizerResults(container, result, achievableStats, loadoutItemMap);
-            });
             sortRow.appendChild(sortLabel);
             sortRow.appendChild(sortSelect);
             container.appendChild(sortRow);
 
-            const orderedEntries =
+            // Always start from the original slot order so stable sort also handles tied
+            // or unranked values. A tbody groups all tiers of a slot for subsequent moves.
+            const orderedEntries = () =>
                 this.optimizerSortMode === 'slot'
                     ? slotEntries
-                    : [...slotEntries].sort((a, b) => {
-                          const diff =
-                              this._sortValueFor(metricsByLocation.get(a[0]), goal, this.optimizerSortMode) -
-                              this._sortValueFor(metricsByLocation.get(b[0]), goal, this.optimizerSortMode);
-                          return diff !== 0 ? diff : slotEntries.indexOf(a) - slotEntries.indexOf(b);
-                      });
+                    : [...slotEntries].sort(
+                          ([a], [b]) =>
+                              this._sortValueFor(metricsByLocation.get(a), goal, this.optimizerSortMode) -
+                              this._sortValueFor(metricsByLocation.get(b), goal, this.optimizerSortMode)
+                      );
 
             container.appendChild(this._makeSectionHeader(i18n_js.t('skillingOptimizer.equipmentProgressionHeader')));
-            container.appendChild(
-                this._renderProgressionTable(orderedEntries, loadoutItemMap, xpBaseline, goldBaseline, houseRoomCandidate)
+            const table = this._renderProgressionTable(
+                orderedEntries(),
+                loadoutItemMap,
+                xpBaseline,
+                goldBaseline,
+                houseRoomCandidate
             );
+            container.appendChild(table);
+            const groups = new Map([...table.tBodies].map((body) => [body.dataset.location, body]));
+            const houseRow = houseRoomCandidate ? table.lastElementChild : null;
+            sortSelect.addEventListener('change', () => {
+                this.optimizerSortMode = sortSelect.value;
+                for (const [location] of orderedEntries()) table.insertBefore(groups.get(location), houseRow);
+            });
 
             const xpResult = achievableStats?.xpResult;
             const goldResult = achievableStats?.goldResult;
@@ -34928,19 +35091,22 @@
         </tr>`;
             table.appendChild(thead);
 
-            const tbody = document.createElement('tbody');
             for (const [locationHrid, slotData] of orderedEntries) {
+                const tbody = document.createElement('tbody');
+                tbody.dataset.location = locationHrid;
                 const loadoutEntry = loadoutItemMap?.get(locationHrid) ?? null;
                 // xpBaseline/goldBaseline already reflect the full Compare loadout + its drinks (or
                 // the empty-slot baseline when no Compare is selected) - optimizeSkill() computed it
                 // once against the same scenario every candidate in slotData.progression was scored
                 // against, so it's reused as-is rather than re-scored per slot.
                 this._appendSlotTableRows(tbody, slotData, loadoutEntry, xpBaseline, goldBaseline, spriteUrl);
+                table.appendChild(tbody);
             }
             if (houseRoomCandidate) {
+                const tbody = document.createElement('tbody');
                 this._appendHouseRoomRow(tbody, houseRoomCandidate, xpBaseline, goldBaseline, spriteUrl);
+                table.appendChild(tbody);
             }
-            table.appendChild(tbody);
 
             return table;
         }
@@ -35490,4 +35656,4 @@
 
     console.log('[Toolasha] Actions library loaded');
 
-})(Toolasha.Core.dataManager, Toolasha.Core.config, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.enhancementConfig, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.profitConstants, Toolasha.Utils.formatters, Toolasha.Utils.marketData, Toolasha.Utils.warningIcon, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.efficiency, Toolasha.Utils.profitHelpers, Toolasha.Market.profitCalculator, Toolasha.Utils.uiComponents, Toolasha.Utils.actionPanelHelper, Toolasha.Core.loadoutState, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Utils.timerRegistry, Toolasha.Core, Toolasha.Utils.teaParser, Toolasha.Core.marketAPI, Toolasha.Core.marketValuesAPI, Toolasha.Core.tooltipObserver, Toolasha.Market.alchemyProfitCalculator, Toolasha.Utils.actionCalculator, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.buffParser, Toolasha.Utils.equipmentParser, Toolasha.Utils.experienceParser, Toolasha.Utils.reactInput, Toolasha.Utils.experienceCalculator, Toolasha.Utils.materialCalculator, Toolasha.Market.expectedValueCalculator, Toolasha.Utils.houseEfficiency);
+})(Toolasha.Core.dataManager, Toolasha.Core.config, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.enhancementConfig, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.profitConstants, Toolasha.Utils.formatters, Toolasha.Utils.marketData, Toolasha.Utils.warningIcon, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.efficiency, Toolasha.Utils.profitHelpers, Toolasha.Market.profitCalculator, Toolasha.Utils.uiComponents, Toolasha.Utils.actionPanelHelper, Toolasha.Core.loadoutState, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Utils.timerRegistry, Toolasha.Core, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Core.marketAPI, Toolasha.Core.marketValuesAPI, Toolasha.Core.tooltipObserver, Toolasha.Market.alchemyProfitCalculator, Toolasha.Utils.actionCalculator, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.buffParser, Toolasha.Utils.equipmentParser, Toolasha.Utils.experienceParser, Toolasha.Utils.reactInput, Toolasha.Utils.experienceCalculator, Toolasha.Utils.materialCalculator, Toolasha.Market.expectedValueCalculator, Toolasha.Utils.houseEfficiency);

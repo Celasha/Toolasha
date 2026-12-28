@@ -1,11 +1,11 @@
 /**
  * Toolasha UI Library
  * UI enhancements, tasks, skills, and misc features
- * Version: 3.42.8
+ * Version: 3.43.0
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (domObserver, config, formatters_js, timerRegistry_js, domObserverHelpers_js, dom, storage, i18n_js, dataManager, marketplaceSession_js, reactInput_js, tokenValuation_js, marketData_js, expectedValueCalculator, actionTimeDisplay, combatStatsDataCollector, loadoutState, teaParser_js, actionCalculator_js, efficiency_js, dungeonTracker, dungeonTrackerStorage, marketAPI, webSocketHook, selectors_js, actionPanelHelper_js, bonusRevenueCalculator_js, warningIcon_js, profitConstants_js, profitHelpers_js, profitCalculator, equipmentParser_js, combatSimRunner_js, combatSimAdapter_js, allZonesRunner_js, settingsSchema_js, settingsStorage, enhancementConfig_js) {
+(function (domObserver, config, formatters_js, dom, storage, i18n, dataManager, marketplaceSession_js, reactInput_js, tokenValuation_js, marketData_js, expectedValueCalculator, actionTimeDisplay, combatStatsDataCollector, loadoutState, teaParser_js, actionCalculator_js, efficiency_js, dungeonTracker, dungeonTrackerStorage, domObserverHelpers_js, marketAPI, timerRegistry_js, webSocketHook, selectors_js, actionPanelHelper_js, bonusRevenueCalculator_js, warningIcon_js, profitConstants_js, profitHelpers_js, profitCalculator, equipmentParser_js, combatSimRunner_js, combatSimAdapter_js, allZonesRunner_js, settingsSchema_js, settingsStorage, enhancementConfig_js) {
     'use strict';
 
     /**
@@ -18,11 +18,9 @@
         constructor() {
             this.isActive = false;
             this.unregisterHandlers = [];
-            this.processedBars = new Set();
+            this.processedBars = new WeakSet();
             this.isInitialized = false;
-            this.updateInterval = null;
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
-            this.progressBarObservers = new Map(); // Track MutationObservers for each progress bar
+            this.progressBarObserver = null;
         }
 
         /**
@@ -58,6 +56,15 @@
             }
 
             this.isActive = true;
+            // A MutationObserver keeps weak references to its targets. No map of bars or
+            // per-bar callback closures should keep old sidebar trees alive after a remount.
+            this.progressBarObserver = new MutationObserver((records) => {
+                const changed = new Set();
+                for (const { target } of records) {
+                    if (target.isConnected) changed.add(target);
+                }
+                for (const bar of changed) this.updateSkillPercentage(bar);
+            });
             this.registerObservers();
 
             // Setup observers for any existing progress bars
@@ -89,28 +96,12 @@
          * @param {HTMLElement} progressBar - The progress bar element
          */
         setupProgressBarObserver(progressBar) {
-            // Skip if we're already observing this progress bar
-            if (this.progressBarObservers.has(progressBar)) {
-                return;
-            }
-
-            // Initial update
+            if (!this.progressBarObserver) return;
+            // A detached sidebar can receive style updates before React puts it back.
             this.updateSkillPercentage(progressBar);
-
-            // Watch for style attribute changes (width percentage updates)
-            const unwatch = domObserverHelpers_js.createMutationWatcher(
-                progressBar,
-                () => {
-                    this.updateSkillPercentage(progressBar);
-                },
-                {
-                    attributes: true,
-                    attributeFilter: ['style'],
-                }
-            );
-
-            // Store the observer so we can clean it up later
-            this.progressBarObservers.set(progressBar, unwatch);
+            if (this.processedBars.has(progressBar)) return;
+            this.processedBars.add(progressBar);
+            this.progressBarObserver.observe(progressBar, { attributes: true, attributeFilter: ['style'] });
         }
 
         /**
@@ -185,14 +176,9 @@
          * Disable the feature
          */
         disable() {
-            this.timerRegistry.clearAll();
-            this.updateInterval = null;
-
-            // Disconnect all progress bar observers
-            this.progressBarObservers.forEach((unwatch) => {
-                unwatch();
-            });
-            this.progressBarObservers.clear();
+            this.progressBarObserver?.disconnect();
+            this.progressBarObserver = null;
+            this.processedBars = new WeakSet();
 
             // Remove all percentage spans
             document.querySelectorAll('.mwi-exp-percentage').forEach((span) => span.remove());
@@ -200,7 +186,6 @@
             this.unregisterHandlers.forEach((unregister) => unregister());
             this.unregisterHandlers = [];
 
-            this.processedBars.clear();
             this.isActive = false;
             this.isInitialized = false;
         }
@@ -266,7 +251,7 @@
             this.offsets = {}; // title → { dx, dy }
             this.unregisterObserver = null;
             this.initialized = false;
-            this.dragListeners = []; // { onMouseMove, onMouseUp } pairs awaiting removal
+            this.cancelDrag = null;
         }
 
         async initialize() {
@@ -326,7 +311,7 @@
             // contentEl is a plain wrapper so prepending places the bar at the top visually.
             const bar = document.createElement('div');
             bar.className = 'mwi-drag-bar';
-            bar.title = i18n_js.t('dragToMoveTooltip');
+            bar.title = i18n.t('dragToMoveTooltip');
             bar.style.cssText = [
                 'width: 100%',
                 'padding: 4px 0',
@@ -346,6 +331,7 @@
             // modal off-screen - fixes a modal type stuck off-screen from a past drag.
             if (this.offsets[title]) {
                 requestAnimationFrame(() => {
+                    if (!bar.isConnected || !this.offsets[title]) return;
                     const naturalRect = modalBox.getBoundingClientRect();
                     const { dx, dy } = this.offsets[title];
                     const clamped = this._clampOffset(naturalRect, dx, dy);
@@ -357,7 +343,6 @@
                 });
             }
 
-            let dragging = false;
             let startMouseX = 0;
             let startMouseY = 0;
             let startDx = 0;
@@ -365,8 +350,8 @@
             let naturalRect = null;
 
             const onMouseDown = (e) => {
-                if (e.button !== 0) return;
-                dragging = true;
+                if (e.button !== 0 || !this.initialized || !bar.isConnected) return;
+                this.cancelDrag?.();
                 startMouseX = e.clientX;
                 startMouseY = e.clientY;
 
@@ -379,10 +364,25 @@
 
                 bar.style.cursor = 'grabbing';
                 e.preventDefault();
+
+                // The bar owns its only permanent listener. Nothing on document needs to track
+                // the lifetime of an idle dialog, even when React replaces it entirely.
+                this.cancelDrag = cancelDrag;
+                document.addEventListener('mousemove', onMouseMove);
+                document.addEventListener('mouseup', onMouseUp);
+                window.addEventListener('blur', cancelDrag);
+            };
+
+            const cancelDrag = () => {
+                this.cancelDrag = null;
+                bar.style.cursor = 'grab';
+                document.removeEventListener('mousemove', onMouseMove);
+                document.removeEventListener('mouseup', onMouseUp);
+                window.removeEventListener('blur', cancelDrag);
             };
 
             const onMouseMove = (e) => {
-                if (!dragging) return;
+                if (!bar.isConnected) return cancelDrag();
                 const rawDx = startDx + (e.clientX - startMouseX);
                 const rawDy = startDy + (e.clientY - startMouseY);
                 const { dx, dy } = this._clampOffset(naturalRect, rawDx, rawDy);
@@ -390,9 +390,8 @@
             };
 
             const onMouseUp = () => {
-                if (!dragging) return;
-                dragging = false;
-                bar.style.cursor = 'grab';
+                cancelDrag();
+                if (!bar.isConnected) return;
 
                 const t = new DOMMatrix(window.getComputedStyle(modalBox).transform);
                 const dx = isNaN(t.m41) ? 0 : t.m41;
@@ -402,24 +401,6 @@
             };
 
             bar.addEventListener('mousedown', onMouseDown);
-            document.addEventListener('mousemove', onMouseMove);
-            document.addEventListener('mouseup', onMouseUp);
-
-            // Track listeners so disable() can remove them if the modal is still open
-            const entry = { onMouseMove, onMouseUp };
-            this.dragListeners.push(entry);
-
-            // Remove document listeners as soon as the modal element is detached
-            const observer = new MutationObserver(() => {
-                if (!document.contains(modalBox)) {
-                    document.removeEventListener('mousemove', onMouseMove);
-                    document.removeEventListener('mouseup', onMouseUp);
-                    const idx = this.dragListeners.indexOf(entry);
-                    if (idx !== -1) this.dragListeners.splice(idx, 1);
-                    observer.disconnect();
-                }
-            });
-            observer.observe(document.body, { childList: true, subtree: true });
         }
 
         disable() {
@@ -427,11 +408,11 @@
                 this.unregisterObserver();
                 this.unregisterObserver = null;
             }
-            for (const { onMouseMove, onMouseUp } of this.dragListeners) {
-                document.removeEventListener('mousemove', onMouseMove);
-                document.removeEventListener('mouseup', onMouseUp);
+            this.cancelDrag?.();
+            for (const modalBox of document.querySelectorAll('[data-mwi-draggable]')) {
+                modalBox.querySelector('.mwi-drag-bar')?.remove();
+                delete modalBox.dataset.mwiDraggable;
             }
-            this.dragListeners = [];
             this.offsets = {};
             this.initialized = false;
         }
@@ -455,6 +436,7 @@
      */
 
     let cachedI18n = null;
+    let missingRoot = null;
 
     /**
      * Walk the React fiber tree from #root to find the i18next instance.
@@ -466,7 +448,7 @@
 
         const root = document.getElementById('root');
         const fiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-        if (!fiber) return null;
+        if (!fiber || fiber === missingRoot) return null;
 
         const stack = [fiber];
         while (stack.length > 0) {
@@ -488,6 +470,13 @@
             if (f.sibling) stack.push(f.sibling);
             if (f.child) stack.push(f.child);
         }
+
+        // A single render can ask for thousands of item names before the game provides
+        // its translator. Retry after this synchronous pass or as soon as the root changes.
+        missingRoot = fiber;
+        queueMicrotask(() => {
+            missingRoot = null;
+        });
         return null;
     }
 
@@ -542,34 +531,48 @@
         return rootContainer?.current || rootContainer?._internalRoot?.current || null;
     }
 
-    function findReactFiberFromRoot(element) {
+    function findReactFiberFromRoot(element, pass) {
         const rootFiber = getReactRootFiber();
         if (!rootFiber || !element) return null;
 
+        // A synchronous board refresh can resolve dozens of buttons on the same tree.
+        // Keep the index local to that pass, keyed by the current root in case React commits.
+        if (pass?.has(rootFiber)) return pass.get(rootFiber)?.get(element) ?? null;
         const stack = [rootFiber];
         const visited = new Set();
-        let matchedFiber = null;
+        const matches = new Map();
 
         while (stack.length > 0) {
             const fiber = stack.pop();
             if (!fiber || visited.has(fiber)) continue;
             visited.add(fiber);
 
-            if (visited.size > MAX_REACT_TREE_FIBERS) return null;
+            if (visited.size > MAX_REACT_TREE_FIBERS) {
+                pass?.set(rootFiber, null);
+                return null;
+            }
 
-            if (fiber.stateNode === element) {
-                if (matchedFiber && matchedFiber !== fiber) return null;
-                matchedFiber = fiber;
+            const node = fiber.stateNode;
+            if (node === element || (pass && node?.nodeType === 1)) {
+                // Multiple owners for one element are ambiguous, even when indexed in bulk.
+                matches.set(node, matches.has(node) ? null : fiber);
             }
 
             if (fiber.sibling) stack.push(fiber.sibling);
             if (fiber.child) stack.push(fiber.child);
         }
 
-        return matchedFiber;
+        pass?.set(rootFiber, matches);
+        return matches.get(element) ?? null;
     }
 
-    function getReactFiberFromElement(element) {
+    /**
+     * Resolve the unique host fiber. A fresh optional Map shares a root scan within one synchronous pass.
+     * @param {Element} element
+     * @param {Map} [pass] Do not retain between renders.
+     * @returns {Object|null}
+     */
+    function getReactFiberFromElement(element, pass) {
         if (!element) return null;
 
         const directFibers = new Set(
@@ -583,7 +586,7 @@
 
         // Current MWI builds no longer expose __reactFiber$ keys on DOM nodes.
         // Resolve the exact host fiber from the public React root instead.
-        return findReactFiberFromRoot(element);
+        return findReactFiberFromRoot(element, pass);
     }
 
     /**
@@ -661,12 +664,13 @@
      * unrelated ancestors - a completed card may legitimately lack that handler, and none of this
      * function's callers depend on reroll-ability, only `actionHrid`/`monsterHrid`.
      * @param {HTMLElement} taskCard - A RandomTask_randomTask card element.
+     * @param {Map} [pass] Fresh per synchronous task list pass, shared across cards.
      * @returns {Object|null} The characterQuest object, or null if not found.
      */
-    function getQuestFromTaskCard(taskCard) {
+    function getQuestFromTaskCard(taskCard, pass) {
         const goBtn = taskCard.querySelector('button.Button_success__6d6kU');
         if (goBtn) {
-            let f = getReactFiberFromElement(goBtn)?.return;
+            let f = getReactFiberFromElement(goBtn, pass)?.return;
             while (f) {
                 if (f.memoizedProps?.characterQuest && f.memoizedProps?.rerollRandomTaskHandler) {
                     return f.memoizedProps.characterQuest;
@@ -679,7 +683,7 @@
         const claimBtn = taskCard.querySelector('button.Button_button__1Fe9z.Button_buy__3s24l');
         if (!claimBtn) return null;
 
-        let f = getReactFiberFromElement(claimBtn)?.return;
+        let f = getReactFiberFromElement(claimBtn, pass)?.return;
         while (f) {
             if (f.memoizedProps?.characterQuest) {
                 return f.memoizedProps.characterQuest;
@@ -1091,7 +1095,7 @@
             const button = document.createElement('button');
             button.type = 'button';
             button.className = BUTTON_CLASS;
-            button.textContent = i18n_js.t('shopMaxBuyButton.buttonLabel');
+            button.textContent = i18n.t('shopMaxBuyButton.buttonLabel');
             button.addEventListener('click', (event) => {
                 event.preventDefault();
                 this.handleMaxClick(container, input, panelConfig);
@@ -1391,12 +1395,13 @@
      * Item HRID of the best-value entry (highest real per-token value) for every currency in the
      * given set. Computed over every entry of the currency, not just the tiles on screen.
      * @param {Set<string>|null} currencyHrids - Currencies to evaluate, or null for all
+     * @param {Array} [entries] - All shop entries for this refresh
      * @returns {Map<string, string>} currencyHrid -> itemHrid of its best entry
      */
-    function getBestEntryByCurrency(currencyHrids = null) {
+    function getBestEntryByCurrency(currencyHrids = null, entries = getAllSpecialCurrencyShopEntries()) {
         const best = new Map();
         const bestValue = new Map();
-        for (const entry of getAllSpecialCurrencyShopEntries()) {
+        for (const entry of entries) {
             if (currencyHrids && !currencyHrids.has(entry.currencyHrid)) {
                 continue;
             }
@@ -1492,15 +1497,23 @@
         }
 
         refreshAll() {
+            // The initial catch-up also fires outside shops. Price only mounted shop types,
+            // but include every entry for each of their currencies when picking the best one.
+            const dungeonTiles = document.querySelectorAll(DUNGEON_TILE_SELECTOR);
+            const labyrinthTiles = document.querySelectorAll(LABYRINTH_TILE_SELECTOR);
+            const taskTiles = document.querySelectorAll(TASK_TILE_SELECTOR);
+            if (!dungeonTiles.length && !labyrinthTiles.length && !taskTiles.length) return;
+
             const entries = getAllSpecialCurrencyShopEntries();
             if (entries.length === 0) {
                 return;
             }
-            const bestByCurrency = getBestEntryByCurrency(
-                new Set([...tokenValuation_js.DUNGEON_TOKEN_HRIDS, LABYRINTH_TOKEN_HRID, TASK_TOKEN_HRID])
-            );
+            const currencies = new Set(dungeonTiles.length ? tokenValuation_js.DUNGEON_TOKEN_HRIDS : []);
+            if (labyrinthTiles.length) currencies.add(LABYRINTH_TOKEN_HRID);
+            if (taskTiles.length) currencies.add(TASK_TOKEN_HRID);
+            const bestByCurrency = getBestEntryByCurrency(currencies, entries);
 
-            document.querySelectorAll(DUNGEON_TILE_SELECTOR).forEach((tile) => {
+            dungeonTiles.forEach((tile) => {
                 const itemHrid = this.extractItemHrid(tile);
                 const cost = this.extractCost(tile);
                 // The cost must match a token entry, so coin-priced tiles (General tab) are ignored
@@ -1510,14 +1523,14 @@
                 this.renderTile(tile, entry, bestByCurrency);
             });
 
-            document.querySelectorAll(LABYRINTH_TILE_SELECTOR).forEach((tile) => {
+            labyrinthTiles.forEach((tile) => {
                 const itemHrid = this.extractItemHrid(tile);
                 const entry = entries.find((e) => e.itemHrid === itemHrid && e.currencyHrid === LABYRINTH_TOKEN_HRID);
                 this.renderTile(tile, entry, bestByCurrency);
             });
 
             // Upgrade tiles share the grid but have no shop entry, so they match nothing and stay bare
-            document.querySelectorAll(TASK_TILE_SELECTOR).forEach((tile) => {
+            taskTiles.forEach((tile) => {
                 const itemHrid = this.extractItemHrid(tile);
                 const entry = entries.find((e) => e.itemHrid === itemHrid && e.currencyHrid === TASK_TOKEN_HRID);
                 this.renderTile(tile, entry, bestByCurrency);
@@ -1546,15 +1559,15 @@
             const isBest = !row.isAssumed && bestByCurrency.get(entry.currencyHrid) === entry.itemHrid;
             const value = row.perToken > 0 ? formatters_js.formatKMB(row.perToken) : '—';
             const suffix = (row.isOutlier ? ' ⚠' : '') + (row.isAssumed ? '*' : '');
-            element.textContent = `${isBest ? '★ ' : ''}${i18n_js.t('shopTokenValue.perToken', { value })}${suffix}`;
+            element.textContent = `${isBest ? '★ ' : ''}${i18n.t('shopTokenValue.perToken', { value })}${suffix}`;
             element.style.color = isBest ? '#4ade80' : '#aaa';
             element.style.fontWeight = isBest ? '600' : '400';
             element.title = row.isAssumed
-                ? i18n_js.t('shopTokenValue.assumedTooltip', { value: formatters_js.formatKMB(row.assumedValue) })
+                ? i18n.t('shopTokenValue.assumedTooltip', { value: formatters_js.formatKMB(row.assumedValue) })
                 : row.isContainer
-                  ? i18n_js.t('shopTokenValue.containerTooltip') + (isBest ? `\n${i18n_js.t('shopTokenValue.bestTooltip')}` : '')
+                  ? i18n.t('shopTokenValue.containerTooltip') + (isBest ? `\n${i18n.t('shopTokenValue.bestTooltip')}` : '')
                   : isBest
-                    ? i18n_js.t('shopTokenValue.bestTooltip')
+                    ? i18n.t('shopTokenValue.bestTooltip')
                     : '';
         }
     }
@@ -1864,6 +1877,12 @@
      * action, matching Action Time Display's own resource-limiter semantics.
      */
     function projectOrdinaryDeterministicInventory(actionDetails, timing, inventoryLookup, actionContext) {
+        return projectInventory(actionDetails, timing, inventoryLookup, actionContext, false);
+    }
+
+    // Only computeLiveProjection can pass its own private working copy. Public callers (including
+    // Item Consumption) must always receive an independent lookup for a supported projection.
+    function projectInventory(actionDetails, timing, inventoryLookup, actionContext, ownsLookup) {
         if (!Number.isFinite(timing?.count) || timing.count < 0) {
             return { supported: false, inventoryLookup };
         }
@@ -1871,7 +1890,7 @@
             return { supported: false, inventoryLookup };
         }
 
-        const next = cloneInventoryLookup(inventoryLookup);
+        const next = ownsLookup ? inventoryLookup : cloneInventoryLookup(inventoryLookup);
         const context = actionContext ?? resolveActionContext(actionDetails.type);
         const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
         const drinkConcentration = teaParser_js.getDrinkConcentration(context.equipment, itemDetailMap);
@@ -2322,6 +2341,17 @@
         const actions = dataManager.getCurrentActions();
         if (!actions || actions.length === 0) return null;
 
+        // Most hovered items aren't ingredients. Artisan changes quantities only, so a zero-bonus
+        // recipe check can rule them out before building inventory or simulating the queue. Leave
+        // alchemy's item hashes to the ordered walk, where unreachable actions are never parsed.
+        const mayUseItem = actions.some((action) => {
+            const details = dataManager.getActionDetails(action.actionHrid);
+            return (
+                details && (details.type === '/action_types/alchemy' || getPerRunUse(details, action, 0, itemHrid, level))
+            );
+        });
+        if (!mayUseItem) return null;
+
         let lookup = actionTimeDisplay.buildInventoryLookup(dataManager.getInventory());
         const held = countHeld(lookup, itemHrid, level);
         if (held <= 0) return null;
@@ -2425,11 +2455,12 @@
         }
         if (actionTypes.size === 0) return [];
 
-        const stock = actionTimeDisplay.buildInventoryLookup(dataManager.getInventory()).byHrid[itemHrid] || 0;
+        let stock;
         const results = [];
         for (const actionTypeHrid of actionTypes) {
             const drink = calculateDrinkRemainingSeconds(actionTypeHrid).find((entry) => entry.itemHrid === itemHrid);
             if (drink && drink.totalSeconds > 0) {
+                stock ??= actionTimeDisplay.buildInventoryLookup(dataManager.getInventory()).byHrid[itemHrid] || 0;
                 results.push({ actionTypeHrid, seconds: drink.totalSeconds, stock });
             }
         }
@@ -2515,14 +2546,14 @@
             if (queue.kind === 'depletes') {
                 lines.push(
                     queue.seconds > 0
-                        ? i18n_js.t('tooltipConsumption.queueRunsOutLine', { approx, time: formatters_js.timeReadableCompact(queue.seconds) })
-                        : i18n_js.t('tooltipConsumption.queueRunsOutNowLine')
+                        ? i18n.t('tooltipConsumption.queueRunsOutLine', { approx, time: formatters_js.timeReadableCompact(queue.seconds) })
+                        : i18n.t('tooltipConsumption.queueRunsOutNowLine')
                 );
             } else if (queue.left === null) {
-                lines.push(i18n_js.t('tooltipConsumption.queueUsesLine', { approx, used: formatters_js.numberFormatter(Math.ceil(queue.used)) }));
+                lines.push(i18n.t('tooltipConsumption.queueUsesLine', { approx, used: formatters_js.numberFormatter(Math.ceil(queue.used)) }));
             } else {
                 lines.push(
-                    i18n_js.t('tooltipConsumption.queueAfterLine', {
+                    i18n.t('tooltipConsumption.queueAfterLine', {
                         approx,
                         used: formatters_js.numberFormatter(Math.ceil(queue.used)),
                         left: formatters_js.numberFormatter(Math.floor(queue.left)),
@@ -2533,7 +2564,7 @@
 
         for (const drink of drinks) {
             lines.push(
-                i18n_js.t('tooltipConsumption.drinkLine', {
+                i18n.t('tooltipConsumption.drinkLine', {
                     skill: getActionTypeName(drink.actionTypeHrid, drink.actionTypeHrid),
                     time: formatters_js.timeReadableCompact(drink.seconds),
                     stock: formatters_js.numberFormatter(drink.stock),
@@ -2542,7 +2573,7 @@
         }
 
         if (combat) {
-            lines.push(i18n_js.t('tooltipConsumption.combatLine', { time: formatters_js.timeReadableCompact(combat.seconds) }));
+            lines.push(i18n.t('tooltipConsumption.combatLine', { time: formatters_js.timeReadableCompact(combat.seconds) }));
         }
 
         return lines;
@@ -2554,7 +2585,7 @@
      * @returns {string}
      */
     function buildKeyLine(keyUse) {
-        return i18n_js.t('tooltipConsumption.keysLine', {
+        return i18n.t('tooltipConsumption.keysLine', {
             time: formatters_js.timeReadableCompact(keyUse.seconds),
             count: keyUse.sampleSize,
         });
@@ -2642,7 +2673,7 @@
 
                 const header = document.createElement('div');
                 header.style.cssText = 'font-weight: bold; margin-bottom: 4px;';
-                header.textContent = i18n_js.t('tooltipConsumption.headerLabel');
+                header.textContent = i18n.t('tooltipConsumption.headerLabel');
                 body.appendChild(header);
 
                 container.appendChild(body);
@@ -2804,6 +2835,8 @@
             this.itemNameToHridCache = null;
             this.itemNameToHridCacheSource = null;
             this.panelObserver = null;
+            this.observedPanel = null;
+            this.pruneScheduled = false;
             this.tileClickHandlers = new Map();
         }
 
@@ -2857,6 +2890,7 @@
             if (this.panelObserver) {
                 this.panelObserver();
                 this.panelObserver = null;
+                this.observedPanel = null;
             }
             for (const [tile, { handler, originalCursor }] of this.tileClickHandlers) {
                 tile.removeEventListener('click', handler);
@@ -2873,9 +2907,9 @@
          * @param {Element} panel
          */
         attachPanelObserver(panel) {
-            if (this.panelObserver) {
-                return; // Already attached
-            }
+            if (this.observedPanel === panel || this.observedPanel?.isConnected) return;
+            this.panelObserver?.();
+            this.observedPanel = panel;
             this.panelObserver = domObserverHelpers_js.createMutationWatcher(
                 panel,
                 () => {
@@ -2890,17 +2924,33 @@
          * @param {Element} panel
          */
         rescanGrayTiles(panel) {
+            this.scheduleTilePrune();
             const tiles = panel.querySelectorAll('[class*="Collection_tierGray"]');
             tiles.forEach((tile) => this.handleCollectionTile(tile));
+        }
+
+        /**
+         * Tile callbacks and panel rescans can report the same grid in one batch. Sweep the map once
+         * after the batch, including when a filter removed every gray tile.
+         */
+        scheduleTilePrune() {
+            if (this.pruneScheduled) return;
+            this.pruneScheduled = true;
+            queueMicrotask(() => {
+                this.pruneScheduled = false;
+                this.pruneDetachedTileHandlers();
+            });
         }
 
         /**
          * Drop strong references to collection tiles that were unmounted.
          */
         pruneDetachedTileHandlers() {
-            for (const [tile, { handler }] of this.tileClickHandlers) {
+            for (const [tile, { handler, originalCursor }] of this.tileClickHandlers) {
                 if (tile.isConnected) continue;
                 tile.removeEventListener('click', handler);
+                delete tile.dataset.mwiCollectionNav;
+                tile.style.cursor = originalCursor;
                 this.tileClickHandlers.delete(tile);
             }
         }
@@ -2919,13 +2969,12 @@
                 }
             }
 
-            this.pruneDetachedTileHandlers();
-
             // Avoid duplicate listeners
             if (this.tileClickHandlers.has(targetTile)) {
                 return;
             }
 
+            this.scheduleTilePrune();
             const originalCursor = targetTile.style.cursor;
             const handler = (event) => {
                 event.stopPropagation();
@@ -3620,25 +3669,25 @@
                 { from: 8000, to: 9999, checked: true },
                 { label: '10k-100k', from: 10000, to: 99999, checked: true },
                 { label: '100k+', from: 100000, to: Infinity, checked: true },
-                { label: i18n_js.t('collectionFilters.notDungeon'), className: 'nod', checked: true, fn: matchNoDungeon },
+                { label: i18n.t('collectionFilters.notDungeon'), className: 'nod', checked: true, fn: matchNoDungeon },
                 { dungeon: 'd1', checked: true },
                 { dungeon: 'd2', checked: true },
                 { dungeon: 'd3', checked: true },
                 { dungeon: 'd4', checked: true },
                 {
-                    label: i18n_js.t('collectionFilters.skillingOutfits'),
+                    label: i18n.t('collectionFilters.skillingOutfits'),
                     className: 'skilling-outfit',
                     checked: true,
                     fn: (itemId) => SKILLING_OUTFITS.has(itemId),
                 },
                 {
-                    label: i18n_js.t('collectionFilters.uncollectedCharms'),
+                    label: i18n.t('collectionFilters.uncollectedCharms'),
                     className: 'charm',
                     checked: false,
                     fn: (itemId, n) => itemId.includes('charm') && n === 0,
                 },
                 {
-                    label: i18n_js.t('collectionFilters.uncollectedCelestials'),
+                    label: i18n.t('collectionFilters.uncollectedCelestials'),
                     className: 'celestial',
                     checked: false,
                     fn: (itemId, n) => itemId.includes('celestial') && n === 0,
@@ -3648,7 +3697,7 @@
 
         if (includeFavorites) {
             flags.push({
-                label: i18n_js.t('collectionFilters.alwaysShowFavorites'),
+                label: i18n.t('collectionFilters.alwaysShowFavorites'),
                 className: 'favorite',
                 checked: true,
                 fn: null,
@@ -3690,6 +3739,14 @@
      */
     function buildCheckboxHtml(f) {
         const hidden = f.showIf && !f.showIf() ? 'display: none;' : '';
+        return (
+            `<div class="AchievementsPanel_checkboxControl__3e6CJ ${f.className} toolasha-cf" style="${hidden}">` +
+            buildCheckboxLabel(f) +
+            '</div>'
+        );
+    }
+
+    function buildCheckboxLabel(f) {
         const checkedClass = f.checked ? 'Mui-checked' : '';
         const checkedSvg = f.checked
             ? `<svg class="MuiSvgIcon-root MuiSvgIcon-fontSizeSmall css-1k33q06" focusable="false" aria-hidden="true" viewBox="0 0 24 24" data-testid="CheckBoxIcon"><path d="M19 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.11 0 2-.9 2-2V5c0-1.1-.89-2-2-2zm-9 14l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"></path></svg>`
@@ -3698,7 +3755,6 @@
             ? `<svg class="MuiSvgIcon-root MuiSvgIcon-fontSizeSmall css-1k33q06" focusable="false" aria-hidden="true" viewBox="0 0 24 24" data-testid="CheckBoxOutlineBlankIcon"><path d="M19 5v14H5V5h14m0-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"></path></svg>`
             : '';
         return (
-            `<div class="AchievementsPanel_checkboxControl__3e6CJ ${f.className} toolasha-cf" style="${hidden}">` +
             `<label class="MuiFormControlLabel-root MuiFormControlLabel-labelPlacementEnd Checkbox_checkbox__dP0DH css-1jaw3da">` +
             `<span class="MuiButtonBase-root MuiCheckbox-root MuiCheckbox-colorPrimary MuiCheckbox-sizeSmall ` +
             `PrivateSwitchBase-root MuiCheckbox-root MuiCheckbox-colorPrimary MuiCheckbox-sizeSmall ${checkedClass} ` +
@@ -3707,7 +3763,7 @@
             uncheckedSvg +
             `</span>` +
             `<span class="MuiTypography-root MuiTypography-body1 MuiFormControlLabel-label css-9l3uo3">${f.label}</span>` +
-            `</label></div>`
+            `</label>`
         );
     }
 
@@ -3818,6 +3874,8 @@ ${starCSS}
         constructor() {
             this.unregisterHandlers = [];
             this.isInitialized = false;
+            this.controlsController = null;
+            this.wiredControls = new WeakSet();
             this.flags = buildFlags();
             this.collections = {};
             this.collectionsLastUpdated = null;
@@ -3862,6 +3920,8 @@ ${starCSS}
             if (!filtersOn && !favoritesOn) return;
 
             this.isInitialized = true;
+            this.controlsController = new AbortController();
+            const { signal } = this.controlsController;
             this._filtersEnabled = filtersOn;
             this._favoritesEnabled = favoritesOn;
 
@@ -3873,6 +3933,7 @@ ${starCSS}
 
             // Load persisted state
             await this._load();
+            if (signal.aborted) return;
 
             // Watch for Collections panel controls bar being added to the DOM
             const unregPanel = domObserver.onClass(
@@ -3903,6 +3964,7 @@ ${starCSS}
             // Reload data on character switch
             this.characterInitializedHandler = async () => {
                 await this._load();
+                if (signal.aborted) return;
                 // Re-apply flags to any currently visible Collections panel
                 const panelEl = document.querySelector(
                     '.TabPanel_tabPanel__tXMJF:not(.TabPanel_hidden__26UM3)' +
@@ -3930,7 +3992,25 @@ ${starCSS}
                 this.catsObserver.disconnect();
                 this.catsObserver = null;
             }
-            // Remove injected UI elements
+            this.controlsController?.abort();
+            this.controlsController = null;
+            this.wiredControls = new WeakSet();
+
+            // The category grid is game-owned. Restore the tiles and strip our marker before
+            // removing the injected controls, stars and badges.
+            for (const grid of document.querySelectorAll('.AchievementsPanel_categories__34hno.toolasha-cf')) {
+                this._restoreFavoriteTiles(grid);
+                grid.classList.remove('toolasha-cf', ...this.flags.map((f) => 'show-' + f.className));
+                const classes = this.flags.filter((f) => f.fn).map((f) => f.className);
+                for (const tile of grid.querySelectorAll('.Collection_collectionContainer__3ZlUO')) {
+                    tile.classList.remove('cf-favorite', ...classes);
+                    tile.style.removeProperty('order');
+                    if (tile.querySelector('.toolasha-cf.time-to-tier')) {
+                        tile.style.removeProperty('margin-bottom');
+                        tile.style.removeProperty('overflow');
+                    }
+                }
+            }
             document.querySelectorAll('.toolasha-cf').forEach((el) => el.remove());
         }
 
@@ -4021,22 +4101,7 @@ ${starCSS}
             const catsEl = panelEl.parentElement?.querySelector('.AchievementsPanel_categories__34hno');
             if (!catsEl) return;
 
-            // Move tiles back from favorites section before scanning
-            const existingSection = catsEl.parentElement?.querySelector('.toolasha-cf-favorites-section');
-            if (existingSection) {
-                const movedTiles = Array.from(existingSection.querySelectorAll('.Collection_collectionContainer__3ZlUO'));
-                for (let i = movedTiles.length - 1; i >= 0; i--) {
-                    const tile = movedTiles[i];
-                    if (tile._favOrigParent && tile._favOrigParent.contains(tile._favOrigNext)) {
-                        tile._favOrigParent.insertBefore(tile, tile._favOrigNext);
-                    } else if (tile._favOrigParent) {
-                        tile._favOrigParent.appendChild(tile);
-                    } else {
-                        catsEl.appendChild(tile);
-                    }
-                }
-                existingSection.remove();
-            }
+            this._restoreFavoriteTiles(catsEl);
 
             // --- Scan all collection tiles ---
             let tileCount = 0;
@@ -4128,12 +4193,12 @@ ${starCSS}
             panelEl.insertAdjacentHTML(
                 'beforeend',
                 `<div class="toolasha-cf cf-sort-row" style="display:flex;align-items:center;gap:6px;margin-top:4px;">` +
-                    `<span style="font-size:12px;color:#aaa;">${i18n_js.t('collectionFilters.sortLabel')}</span>` +
+                    `<span style="font-size:12px;color:#aaa;">${i18n.t('collectionFilters.sortLabel')}</span>` +
                     `<select class="toolasha-cf cf-sort-select" style="font-size:12px;background:#222;color:#eee;border:1px solid #444;border-radius:4px;padding:1px 4px;">` +
-                    `<option value="default"${this.sortMode === 'default' ? ' selected' : ''}>${i18n_js.t('collectionFilters.sortDefault')}</option>` +
-                    `<option value="items-needed"${this.sortMode === 'items-needed' ? ' selected' : ''}>${i18n_js.t('collectionFilters.sortItemsToNextTier')}</option>` +
-                    `<option value="gold-cost"${this.sortMode === 'gold-cost' ? ' selected' : ''}>${i18n_js.t('collectionFilters.sortGoldCostToNextTier')}</option>` +
-                    `<option value="time-to-next-tier"${this.sortMode === 'time-to-next-tier' ? ' selected' : ''}>${i18n_js.t('collectionFilters.sortTimeToNextTier')}</option>` +
+                    `<option value="default"${this.sortMode === 'default' ? ' selected' : ''}>${i18n.t('collectionFilters.sortDefault')}</option>` +
+                    `<option value="items-needed"${this.sortMode === 'items-needed' ? ' selected' : ''}>${i18n.t('collectionFilters.sortItemsToNextTier')}</option>` +
+                    `<option value="gold-cost"${this.sortMode === 'gold-cost' ? ' selected' : ''}>${i18n.t('collectionFilters.sortGoldCostToNextTier')}</option>` +
+                    `<option value="time-to-next-tier"${this.sortMode === 'time-to-next-tier' ? ' selected' : ''}>${i18n.t('collectionFilters.sortTimeToNextTier')}</option>` +
                     `</select></div>`
             );
             panelEl.querySelector('.cf-sort-select').addEventListener('change', (e) => {
@@ -4142,6 +4207,9 @@ ${starCSS}
                 this._applySorting(catsEl);
             });
 
+            // Counts and tile identity can change in place after a delayed server refresh.
+            // Invalidate once, then defer the rescan until the next filter interaction.
+            let gridChanged = false;
             // Wire click handlers on each injected checkbox
             this.flags.forEach((f) => {
                 const checkEl = panelEl.querySelector('.' + f.className + '.toolasha-cf');
@@ -4150,7 +4218,14 @@ ${starCSS}
                     event.stopPropagation();
                     f.checked = !f.checked;
                     this._saveFlags();
-                    this._rerenderPanel(panelEl);
+                    // Tile membership and sorting are independent of the visibility flags.
+                    // Fall back to a scan if React replaced the grid under these controls.
+                    if (!catsEl.isConnected || gridChanged || this.catsObserver?.takeRecords().length) {
+                        this._rerenderPanel(panelEl);
+                        return;
+                    }
+                    catsEl.classList.toggle('show-' + f.className, f.checked);
+                    checkEl.innerHTML = buildCheckboxLabel(f);
                 });
             });
 
@@ -4172,26 +4247,35 @@ ${starCSS}
                 }
             }
 
-            // --- Wire native checkbox change ---
-            if (nativeCheckbox && !nativeCheckbox._toolashaWired) {
-                nativeCheckbox._toolashaWired = true;
-                nativeCheckbox.addEventListener('click', () => {
-                    requestAnimationFrame(() => {
-                        const isChecked =
-                            nativeCheckbox.querySelector('label > span')?.classList.contains('Mui-checked') ?? false;
-                        this._saveShowUncollected(isChecked);
-                        this._rerenderPanel(panelEl);
-                    });
-                });
+            const { signal } = this.controlsController;
+            if (nativeCheckbox && !this.wiredControls.has(nativeCheckbox)) {
+                this.wiredControls.add(nativeCheckbox);
+                nativeCheckbox.addEventListener(
+                    'click',
+                    () => {
+                        requestAnimationFrame(() => {
+                            if (signal.aborted || !panelEl.isConnected) return;
+                            const checked = nativeCheckbox.querySelector('label > span')?.classList.contains('Mui-checked');
+                            this._saveShowUncollected(checked ?? false);
+                            this._rerenderPanel(panelEl);
+                        });
+                    },
+                    { signal }
+                );
             }
 
-            // --- Wire Refresh button ---
             const refreshBtn = panelEl.querySelector('.AchievementsPanel_refreshButton__3RYCh');
-            if (refreshBtn && !refreshBtn._toolashaWired) {
-                refreshBtn._toolashaWired = true;
-                refreshBtn.addEventListener('click', () => {
-                    setTimeout(() => this._rerenderPanel(panelEl), 500);
-                });
+            if (refreshBtn && !this.wiredControls.has(refreshBtn)) {
+                this.wiredControls.add(refreshBtn);
+                refreshBtn.addEventListener(
+                    'click',
+                    () => {
+                        setTimeout(() => {
+                            if (!signal.aborted && panelEl.isConnected) this._rerenderPanel(panelEl);
+                        }, 500);
+                    },
+                    { signal }
+                );
             }
 
             // --- Apply sorting ---
@@ -4205,9 +4289,6 @@ ${starCSS}
                 this.catsObserver.disconnect();
                 this.catsObserver = null;
             }
-            // Only register when catsEl is empty — once tiles are present there is no need to watch
-            // for further mutations, and doing so causes spurious re-renders (e.g. when the game
-            // adds/removes tiles in response to the Show Uncollected toggle).
             // Observe panelEl.parentElement (not just catsEl) so we detect tiles even when the game
             // replaces the catsEl element entirely on first data load (React reconciliation).
             const hasTiles = catsEl.querySelectorAll('.Collection_collectionContainer__3ZlUO').length > 0;
@@ -4229,6 +4310,22 @@ ${starCSS}
                     }
                 });
                 this.catsObserver.observe(observeTarget, { childList: true, subtree: true });
+            } else {
+                const observer = new MutationObserver(() => {
+                    gridChanged = true;
+                    observer.disconnect();
+                });
+                this.catsObserver = observer;
+                const options = {
+                    subtree: true,
+                    childList: true,
+                    characterData: true,
+                    attributes: true,
+                    attributeFilter: ['href', 'xlink:href'],
+                };
+                observer.observe(catsEl, options);
+                const favorites = catsEl.parentElement.querySelector('.toolasha-cf-favorites-section');
+                if (favorites) observer.observe(favorites, options);
             }
         }
 
@@ -4236,7 +4333,7 @@ ${starCSS}
         // Favorites section
         // -------------------------------------------------------------------------
 
-        _renderFavoritesSection(catsEl) {
+        _restoreFavoriteTiles(catsEl) {
             const parent = catsEl.parentElement;
             if (!parent) return;
 
@@ -4254,10 +4351,17 @@ ${starCSS}
                     } else {
                         catsEl.appendChild(tile);
                     }
+                    delete tile._favOrigParent;
+                    delete tile._favOrigNext;
                 }
                 existingSection.remove();
             }
+        }
 
+        _renderFavoritesSection(catsEl) {
+            const parent = catsEl.parentElement;
+            if (!parent) return;
+            this._restoreFavoriteTiles(catsEl);
             if (!config.getSetting('collectionFavoritesSection')) return;
             if (!this._favoritesEnabled || Object.keys(this.favorites).length === 0) return;
 
@@ -4269,17 +4373,13 @@ ${starCSS}
 
             const header = document.createElement('div');
             header.className = 'toolasha-cf-favorites-header';
-            header.textContent = i18n_js.t('collectionFilters.favoritesLabel');
+            header.textContent = i18n.t('collectionFilters.favoritesLabel');
             section.appendChild(header);
 
-            // Record positions: use the next non-favorite sibling as reference
+            // Restore in reverse so an adjacent favorite is already back when its predecessor moves.
             for (const tile of favTiles) {
                 tile._favOrigParent = tile.parentElement;
-                let next = tile.nextSibling;
-                while (next && next.classList?.contains('cf-favorite')) {
-                    next = next.nextSibling;
-                }
-                tile._favOrigNext = next;
+                tile._favOrigNext = tile.nextSibling;
                 section.appendChild(tile);
             }
 
@@ -4475,11 +4575,11 @@ ${starCSS}
          */
         _getBadgeStalenessTooltip(count) {
             if (!this.collectionsLastUpdated) {
-                return i18n_js.t('collectionFilters.collectionDataNotLoaded');
+                return i18n.t('collectionFilters.collectionDataNotLoaded');
             }
             const age = Date.now() - this.collectionsLastUpdated;
             const relativeTime = formatters_js.formatRelativeTime(age);
-            return i18n_js.t('collectionFilters.collectedUpdatedAgo', { count: formatCount(count), relativeTime });
+            return i18n.t('collectionFilters.collectedUpdatedAgo', { count: formatCount(count), relativeTime });
         }
 
         /**
@@ -4746,7 +4846,7 @@ ${starCSS}
                         this.openItemDictionary(itemHrid);
                     } else {
                         // Item not found in game data (best effort normalization was used)
-                        this.showError(i18n_js.t('chatCommands.itemNotFoundMessage', { itemName: command.itemName }));
+                        this.showError(i18n.t('chatCommands.itemNotFoundMessage', { itemName: command.itemName }));
                     }
                     break;
 
@@ -4760,7 +4860,7 @@ ${starCSS}
                         this.openMarketplace(itemHrid, command.enhancementLevel ?? 0);
                     } else {
                         // Item not found in game data (best effort normalization was used)
-                        this.showError(i18n_js.t('chatCommands.itemNotFoundMessage', { itemName: command.itemName }));
+                        this.showError(i18n.t('chatCommands.itemNotFoundMessage', { itemName: command.itemName }));
                     }
                     break;
             }
@@ -4786,7 +4886,13 @@ ${starCSS}
 
             // Try fuzzy match
             const allNames = Object.keys(this.itemData.itemNameToHrid);
-            const matches = allNames.filter((name) => name.includes(lowerName));
+            // Five visible suggestions plus one sentinel for the ellipsis.
+            const matches = [];
+            for (const name of allNames) {
+                if (!name.includes(lowerName)) continue;
+                matches.push(name);
+                if (matches.length === 6) break;
+            }
 
             if (matches.length === 1) {
                 // Single match found
@@ -4844,13 +4950,13 @@ ${starCSS}
 
             // Convert lowercase keys to proper item names (localized for the match-list echo;
             // the English maps above stay untouched since command arguments match English names)
-            const properNames = matches.map((lowerName) => {
+            const properNames = matches.slice(0, 5).map((lowerName) => {
                 const hrid = this.itemData.itemNameToHrid[lowerName];
                 return getItemName(hrid, this.itemData.itemHridToName[hrid]);
             });
 
-            const matchList = properNames.slice(0, 5).join(', ') + (properNames.length > 5 ? '...' : '');
-            messageDiv.textContent = i18n_js.t('chatCommands.multipleMatchesMessage', { matchList });
+            const matchList = properNames.join(', ') + (matches.length > 5 ? '...' : '');
+            messageDiv.textContent = i18n.t('chatCommands.multipleMatchesMessage', { matchList });
 
             chatHistory.appendChild(messageDiv);
             chatHistory.scrollTop = chatHistory.scrollHeight;
@@ -4903,7 +5009,7 @@ ${starCSS}
          */
         openItemDictionary(itemHrid) {
             if (!this.gameCore?.handleOpenItemDictionary) {
-                this.showError(i18n_js.t('chatCommands.featureUnavailableMessage'));
+                this.showError(i18n.t('chatCommands.featureUnavailableMessage'));
                 return;
             }
 
@@ -4911,7 +5017,7 @@ ${starCSS}
                 this.gameCore.handleOpenItemDictionary(itemHrid);
             } catch (error) {
                 console.error('[Chat Commands] Failed to open Item Dictionary:', error);
-                this.showError(i18n_js.t('chatCommands.itemDictionaryOpenFailedMessage'));
+                this.showError(i18n.t('chatCommands.itemDictionaryOpenFailedMessage'));
             }
         }
 
@@ -4922,12 +5028,12 @@ ${starCSS}
          */
         openMarketplace(itemHrid, enhancementLevel = 0) {
             if (!this.gameCore?.handleGoToMarketplace) {
-                this.showError(i18n_js.t('chatCommands.featureUnavailableMessage'));
+                this.showError(i18n.t('chatCommands.featureUnavailableMessage'));
                 return;
             }
 
             if (!canOpenInMarketplace(itemHrid)) {
-                this.showError(i18n_js.t('chatCommands.marketplaceOpenFailedMessage'));
+                this.showError(i18n.t('chatCommands.marketplaceOpenFailedMessage'));
                 return;
             }
 
@@ -4935,7 +5041,7 @@ ${starCSS}
                 this.gameCore.handleGoToMarketplace(itemHrid, enhancementLevel);
             } catch (error) {
                 console.error('[Chat Commands] Failed to open marketplace:', error);
-                this.showError(i18n_js.t('chatCommands.marketplaceOpenFailedMessage'));
+                this.showError(i18n.t('chatCommands.marketplaceOpenFailedMessage'));
             }
         }
 
@@ -5130,7 +5236,7 @@ ${starCSS}
             font-weight: 600;
             color: ${config.COLOR_ACCENT};
         `;
-            title.textContent = i18n_js.t('mentionPopup.titleWithChannel', { channel: channelDisplayName });
+            title.textContent = i18n.t('mentionPopup.titleWithChannel', { channel: channelDisplayName });
 
             const closeBtn = document.createElement('button');
             closeBtn.textContent = '×';
@@ -5177,7 +5283,7 @@ ${starCSS}
          */
         _updateContent(mentions, channelDisplayName) {
             const title = this.container.querySelector('#mwi-mention-popup-title');
-            if (title) title.textContent = i18n_js.t('mentionPopup.titleWithChannel', { channel: channelDisplayName });
+            if (title) title.textContent = i18n.t('mentionPopup.titleWithChannel', { channel: channelDisplayName });
 
             const body = this.container.querySelector('#mwi-mention-popup-body');
             if (body) {
@@ -5200,7 +5306,7 @@ ${starCSS}
                 font-size: 0.85rem;
                 text-align: center;
             `;
-                empty.textContent = i18n_js.t('mentionPopup.noMentionsMessage');
+                empty.textContent = i18n.t('mentionPopup.noMentionsMessage');
                 body.appendChild(empty);
                 return;
             }
@@ -5519,7 +5625,7 @@ ${starCSS}
         }
 
         const templateKey = `notificationFormatter.${key}`;
-        const template = i18n_js.t(templateKey);
+        const template = i18n.t(templateKey);
         if (!template || template === templateKey) {
             // Unrecognized key (e.g. a new game update added one): still show something useful
             // instead of dropping the notification or throwing.
@@ -5726,7 +5832,7 @@ ${starCSS}
             [MENTION_CATEGORY]: 'notificationLog.categoryMentions',
         };
         const key = CATEGORY_LABEL_KEYS[category];
-        return key ? i18n_js.t(key) : category;
+        return key ? i18n.t(key) : category;
     }
 
     /**
@@ -5756,7 +5862,7 @@ ${starCSS}
         if (entry.type === 'mention') {
             const channelName =
                 translateGameName('chatChannelTypeNames', entry.channel, entry.channelName || '') || entry.channel;
-            return i18n_js.t('notificationLog.mentionedByLine', {
+            return i18n.t('notificationLog.mentionedByLine', {
                 sender: entry.sName,
                 channel: channelName,
                 text: entry.text,
@@ -5768,6 +5874,7 @@ ${starCSS}
     class NotificationLog {
         constructor() {
             this.isInitialized = false;
+            this.pendingMentions = null;
             this.entries = [];
             this.activeFilters = new Set(getAllLogCategories());
             this.wsHandler = null;
@@ -5777,8 +5884,10 @@ ${starCSS}
             this.listEl = null;
             this.tabActive = false;
             this.pinnedToBottom = true;
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
             this._ageRefreshInterval = null;
+            this._ageDay = null;
+            this._rowFormat = null;
+            this._gameTabListeners = null;
         }
 
         async initialize() {
@@ -5786,11 +5895,23 @@ ${starCSS}
             if (!config.getSetting('notificationLog')) return;
             this.isInitialized = true;
 
+            // A switch can disable and restart this singleton during either read. The pending
+            // array doubles as the ownership token and keeps early mentions out of the old log.
+            const pending = [];
             const entriesKey = getCharacterScopedKey$2(ENTRIES_KEY_PREFIX);
-            this.entries = await storage.getJSON(entriesKey, 'settings', []);
-
-            const filtersKey = getCharacterScopedKey$2(FILTERS_KEY_PREFIX);
-            const savedFilters = await storage.getJSON(filtersKey, 'settings', null);
+            const maxEntries = this._getMaxEntries();
+            this.pendingMentions = pending;
+            const [entries, savedFilters] = await Promise.all([
+                storage.getJSON(entriesKey, 'settings', []),
+                storage.getJSON(getCharacterScopedKey$2(FILTERS_KEY_PREFIX), 'settings', null),
+            ]);
+            // A switch revokes UI ownership, but already captured mentions still belong
+            // in the original character's log. Never resolve their key after the await.
+            const merged = pending.length ? pending.concat(entries).slice(0, maxEntries) : entries;
+            if (pending.length) this._persistEntries(entriesKey, merged);
+            if (this.pendingMentions !== pending) return;
+            this.pendingMentions = null;
+            this.entries = merged;
             this.activeFilters = new Set(Array.isArray(savedFilters) ? savedFilters : getAllLogCategories());
 
             dom.addStyles(CSS$2, STYLE_ID$2);
@@ -5818,7 +5939,11 @@ ${starCSS}
             this._removeTab();
             dom.removeStyles(STYLE_ID$2);
             this._stopAgeRefresh();
-            this.timerRegistry.clearAll();
+            this._gameTabListeners?.abort();
+            this._gameTabListeners = null;
+            this.pendingMentions = null;
+            this.entries = [];
+            this.pinnedToBottom = true;
             this.isInitialized = false;
         }
 
@@ -5856,7 +5981,14 @@ ${starCSS}
         logMention({ channel, channelName, sName, text, timestamp }) {
             if (!this.isInitialized) return;
 
-            this._addEntry({ timestamp, type: 'mention', channel, channelName, sName, text });
+            const entry = { timestamp, type: 'mention', channel, channelName, sName, text };
+            if (this.pendingMentions) {
+                this.pendingMentions.unshift(entry);
+                const maxEntries = this._getMaxEntries();
+                if (this.pendingMentions.length > maxEntries) this.pendingMentions.length = maxEntries;
+                return;
+            }
+            this._addEntry(entry);
         }
 
         /**
@@ -5868,11 +6000,8 @@ ${starCSS}
             this.entries.unshift(entry);
 
             const maxEntries = this._getMaxEntries();
-            if (this.entries.length > maxEntries) {
-                this.entries.length = maxEntries;
-            }
-
-            this._renderList();
+            const evicted = this.entries.length > maxEntries ? this.entries.splice(maxEntries) : [];
+            this._renderList(entry, evicted);
 
             // storage.setJSON's returned promise only resolves once the debounced write actually
             // flushes (3s by default) - awaiting it here would delay the render above by that long,
@@ -5919,7 +6048,7 @@ ${starCSS}
             const badge = button.querySelector('[class*="MuiBadge-badge"]');
             if (badge) badge.remove();
             const target = button.querySelector('[class*="MuiTab-wrapper"], span, div') || button;
-            target.textContent = i18n_js.t('notificationLog.tabLabel');
+            target.textContent = i18n.t('notificationLog.tabLabel');
 
             button.id = TAB_ID;
             button.style.minWidth = '0';
@@ -5927,7 +6056,7 @@ ${starCSS}
             button.setAttribute('aria-selected', 'false');
             button.setAttribute('tabindex', '-1');
             button.classList.remove('Mui-selected');
-            button.title = i18n_js.t('notificationLog.tabTooltip');
+            button.title = i18n.t('notificationLog.tabTooltip');
             button.addEventListener('click', (event) => {
                 event.stopPropagation();
                 this._activateTab();
@@ -5981,8 +6110,8 @@ ${starCSS}
 
             const clearAllBtn = document.createElement('button');
             clearAllBtn.className = 'mwi-notiflog-clear-all';
-            clearAllBtn.textContent = i18n_js.t('settings.clearAllButton');
-            clearAllBtn.title = i18n_js.t('notificationLog.clearAllTooltip');
+            clearAllBtn.textContent = i18n.t('settings.clearAllButton');
+            clearAllBtn.title = i18n.t('notificationLog.clearAllTooltip');
             clearAllBtn.addEventListener('click', () => this._clearAll());
             filtersEl.appendChild(clearAllBtn);
 
@@ -6006,7 +6135,7 @@ ${starCSS}
          */
         _clearAll() {
             if (this.entries.length === 0) return;
-            const confirmed = confirm(i18n_js.t('notificationLog.clearAllConfirm', { count: this.entries.length }));
+            const confirmed = confirm(i18n.t('notificationLog.clearAllConfirm', { count: this.entries.length }));
             if (!confirmed) return;
 
             this.entries = [];
@@ -6014,17 +6143,18 @@ ${starCSS}
             this._renderList();
         }
 
-        _persistEntries() {
-            storage.setJSON(getCharacterScopedKey$2(ENTRIES_KEY_PREFIX), this.entries, 'settings').catch((error) => {
+        _persistEntries(key = getCharacterScopedKey$2(ENTRIES_KEY_PREFIX), entries = this.entries) {
+            storage.setJSON(key, entries, 'settings').catch((error) => {
                 console.error('[NotificationLog] Failed to persist entries:', error);
             });
         }
 
         _bindGameTabs(flexContainer) {
+            this._gameTabListeners?.abort();
+            this._gameTabListeners = new AbortController();
+            const { signal } = this._gameTabListeners;
             flexContainer.querySelectorAll('button[role="tab"]').forEach((button) => {
-                if (button.id === TAB_ID || button.dataset.mwiNotifLogBound) return;
-                button.dataset.mwiNotifLogBound = '1';
-                button.addEventListener('click', () => this._deactivateTab());
+                if (button.id !== TAB_ID) button.addEventListener('click', () => this._deactivateTab(), { signal });
             });
         }
 
@@ -6044,6 +6174,7 @@ ${starCSS}
                 this.listEl.scrollTop = this.listEl.scrollHeight;
             }
 
+            this._refreshTimestampColors();
             this._startAgeRefresh();
         }
 
@@ -6054,7 +6185,6 @@ ${starCSS}
         _startAgeRefresh() {
             if (this._ageRefreshInterval) return;
             this._ageRefreshInterval = setInterval(() => this._refreshTimestampColors(), 60000);
-            this.timerRegistry.registerInterval(this._ageRefreshInterval);
         }
 
         _stopAgeRefresh() {
@@ -6066,6 +6196,9 @@ ${starCSS}
         _refreshTimestampColors() {
             if (!this.listEl) return;
             const now = Date.now();
+            const day = new Date(now).toDateString();
+            if (day === this._ageDay) return;
+            this._ageDay = day;
             this.listEl.querySelectorAll('.mwi-notiflog-time').forEach((span) => {
                 span.style.color = ageColor(Number(span.dataset.ts), now);
             });
@@ -6095,69 +6228,95 @@ ${starCSS}
 
         /* ------------------------------------------------------------------ rendering */
 
-        _renderList() {
+        _renderList(added = null, evicted = []) {
             if (!this.listEl) return;
 
-            // Chat-log convention: oldest at top, newest at bottom. Keep the view pinned to the
-            // bottom across re-renders if the user was already there, so new entries stay visible
-            // without yanking them away from history they scrolled up to read.
-            // Only measure while the panel is actually visible - while hidden (the tab isn't
-            // active), scrollHeight/scrollTop/clientHeight all read 0 per the CSS box model, which
-            // would misreport "at bottom" and stomp the real pinned state.
+            // Keep the DOM current even while hidden, without rebuilding every historical row for
+            // each incoming notification. Explicit filter/delete requests and format changes rebuild.
+            let language;
+            try {
+                // Toolasha normalizes both Chinese variants, but the game translates names separately.
+                language = window.localStorage.getItem('i18nextLng') || i18n.getLocale();
+            } catch {
+                language = i18n.getLocale();
+            }
+            const format = [
+                language,
+                config.getSettingValue('market_listingDateFormat', 'MM-DD'),
+                config.getSettingValue('market_listingTimeFormat', '24hour'),
+            ].join('|');
+            const incremental = added && format === this._rowFormat;
+            const category = added && getEntryCategory(added);
+            const showAdded = added && this.activeFilters.has(category);
+            const removeCount = evicted.filter((entry) => this.activeFilters.has(getEntryCategory(entry))).length;
+            if (incremental && !showAdded && !removeCount) return;
+
+            // Hidden panels report zero dimensions. Preserve the last real scroll state until activation.
             if (this.tabActive) {
                 this.pinnedToBottom = this.listEl.scrollHeight - this.listEl.scrollTop - this.listEl.clientHeight < 4;
             }
-            this.listEl.textContent = '';
 
-            // this.entries is stored newest-first (see _addEntry); reverse only for display.
-            const visible = this.entries
-                .map((entry) => ({ entry, category: getEntryCategory(entry) }))
-                .filter(({ category }) => this.activeFilters.has(category))
-                .reverse();
+            if (incremental) {
+                this._refreshTimestampColors();
+                // Stored newest-first, rendered oldest-first. Evicted visible rows are always a prefix.
+                for (let i = 0; i < removeCount; i++) this.listEl.firstElementChild?.remove();
+                if (showAdded) {
+                    const first = this.listEl.firstElementChild;
+                    if (first?.classList.contains('mwi-notiflog-empty')) first.remove();
+                    this.listEl.appendChild(this._createRow(added, category));
+                }
+            } else {
+                const fragment = document.createDocumentFragment();
+                for (let i = this.entries.length - 1; i >= 0; i--) {
+                    const entry = this.entries[i];
+                    const entryCategory = getEntryCategory(entry);
+                    if (this.activeFilters.has(entryCategory)) fragment.appendChild(this._createRow(entry, entryCategory));
+                }
+                this.listEl.replaceChildren(fragment);
+                this._rowFormat = format;
+                this._ageDay = new Date().toDateString();
+            }
 
-            if (visible.length === 0) {
+            if (!this.listEl.firstElementChild) {
                 const empty = document.createElement('div');
                 empty.className = 'mwi-notiflog-empty';
-                empty.textContent = i18n_js.t('notificationLog.noEntriesMatchFilters');
+                empty.textContent = i18n.t('notificationLog.noEntriesMatchFilters');
                 this.listEl.appendChild(empty);
-                return;
             }
 
-            for (const { entry, category } of visible) {
-                const row = document.createElement('div');
-                row.className = 'mwi-notiflog-row';
+            if (this.tabActive && this.pinnedToBottom) this.listEl.scrollTop = this.listEl.scrollHeight;
+        }
 
-                const time = document.createElement('span');
-                time.className = 'mwi-notiflog-time';
-                time.textContent = formatTimestamp(entry.timestamp);
-                time.dataset.ts = String(entry.timestamp);
-                time.style.color = ageColor(entry.timestamp);
+        _createRow(entry, category) {
+            const row = document.createElement('div');
+            row.className = 'mwi-notiflog-row';
 
-                const badge = document.createElement('span');
-                badge.className = 'mwi-notiflog-badge';
-                badge.textContent = getCategoryLabel(category);
-                badge.style.color = badgeColor(category);
+            const time = document.createElement('span');
+            time.className = 'mwi-notiflog-time';
+            time.textContent = formatTimestamp(entry.timestamp);
+            time.dataset.ts = String(entry.timestamp);
+            time.style.color = ageColor(entry.timestamp);
 
-                const text = document.createElement('span');
-                text.className = 'mwi-notiflog-row-text';
-                text.textContent = formatEntryText(entry);
+            const badge = document.createElement('span');
+            badge.className = 'mwi-notiflog-badge';
+            badge.textContent = getCategoryLabel(category);
+            badge.style.color = badgeColor(category);
 
-                const deleteBtn = document.createElement('button');
-                deleteBtn.className = 'mwi-notiflog-delete';
-                deleteBtn.textContent = '✕';
-                deleteBtn.title = i18n_js.t('notificationLog.deleteEntryTooltip');
-                deleteBtn.addEventListener('click', () => this._removeEntry(entry));
+            const text = document.createElement('span');
+            text.className = 'mwi-notiflog-row-text';
+            text.textContent = formatEntryText(entry);
 
-                row.appendChild(time);
-                row.appendChild(badge);
-                row.appendChild(text);
-                row.appendChild(deleteBtn);
-                this.listEl.appendChild(row);
-            }
+            const deleteBtn = document.createElement('button');
+            deleteBtn.className = 'mwi-notiflog-delete';
+            deleteBtn.textContent = '✕';
+            deleteBtn.title = i18n.t('notificationLog.deleteEntryTooltip');
+            deleteBtn.addEventListener('click', () => this._removeEntry(entry));
 
-            if (this.pinnedToBottom) {
-                this.listEl.scrollTop = this.listEl.scrollHeight;
-            }
+            row.appendChild(time);
+            row.appendChild(badge);
+            row.appendChild(text);
+            row.appendChild(deleteBtn);
+            return row;
         }
     }
 
@@ -6173,7 +6332,8 @@ ${starCSS}
         constructor() {
             this.initialized = false;
             this.mentionLog = new Map(); // channel -> Array<{ sName, m, t }>
-            this.characterName = null;
+            this.mentionPattern = null;
+            this.onTabClick = (event) => this.clearMentions(event.currentTarget.dataset.mentionChannel);
             this.handlers = {};
             this.unregisterObserver = null;
         }
@@ -6188,13 +6348,10 @@ ${starCSS}
                 return;
             }
 
+            const name = dataManager.getCurrentCharacterName();
+            if (!name) return;
+            this.mentionPattern = new RegExp(`@${this.escapeRegex(name)}\\b`, 'i');
             this.initialized = true;
-
-            // Get character name
-            this.characterName = dataManager.getCurrentCharacterName();
-            if (!this.characterName) {
-                return;
-            }
 
             // Listen for chat messages
             this.handlers.chatMessage = (data) => this.onChatMessage(data);
@@ -6252,12 +6409,8 @@ ${starCSS}
          * @returns {boolean} True if mentioned
          */
         isMentioned(text) {
-            if (!text || !this.characterName) return false;
-
-            // Check for @CharacterName (case insensitive)
-            const escapedName = this.escapeRegex(this.characterName);
-            const mentionPattern = new RegExp(`@${escapedName}\\b`, 'i');
-            return mentionPattern.test(text);
+            if (!this.mentionPattern || typeof text !== 'string' || !text.includes('@')) return false;
+            return this.mentionPattern.test(text);
         }
 
         /**
@@ -6285,11 +6438,11 @@ ${starCSS}
             // Legacy Toolasha labels: cover pre-data-load rendering and the dead
             // '/chat_channel_types/global' hrid left over from older builds.
             const channelMap = {
-                '/chat_channel_types/party': i18n_js.t('mentionTracker.channelParty'),
-                '/chat_channel_types/guild': i18n_js.t('mentionTracker.channelGuild'),
-                '/chat_channel_types/local': i18n_js.t('mentionTracker.channelLocal'),
-                '/chat_channel_types/whisper': i18n_js.t('mentionTracker.channelWhisper'),
-                '/chat_channel_types/global': i18n_js.t('mentionTracker.channelGlobal'),
+                '/chat_channel_types/party': i18n.t('mentionTracker.channelParty'),
+                '/chat_channel_types/guild': i18n.t('mentionTracker.channelGuild'),
+                '/chat_channel_types/local': i18n.t('mentionTracker.channelLocal'),
+                '/chat_channel_types/whisper': i18n.t('mentionTracker.channelWhisper'),
+                '/chat_channel_types/global': i18n.t('mentionTracker.channelGlobal'),
             };
 
             return channelMap[channel] || channel;
@@ -6319,12 +6472,7 @@ ${starCSS}
                 }
 
                 // Clicking the tab itself clears the mention badge for that channel
-                if (!button.dataset.mentionClickBound) {
-                    button.dataset.mentionClickBound = '1';
-                    button.addEventListener('click', () => {
-                        this.clearMentions(channel);
-                    });
-                }
+                button.addEventListener('click', this.onTabClick);
 
                 // Update badge for this channel
                 this.updateBadgeForButton(button, channel);
@@ -6431,7 +6579,8 @@ ${starCSS}
             }
 
             // Update count display
-            badge.textContent = count > 99 ? '99+' : count.toString();
+            const label = count > 99 ? '99+' : count.toString();
+            if (badge.textContent !== label) badge.textContent = label;
         }
 
         /**
@@ -6439,8 +6588,7 @@ ${starCSS}
          * @param {string} channel - Channel HRID
          */
         clearMentions(channel) {
-            if (this.mentionLog.has(channel)) {
-                this.mentionLog.set(channel, []);
+            if (this.mentionLog.delete(channel)) {
                 this.updateBadge(channel);
             }
         }
@@ -6465,7 +6613,10 @@ ${starCSS}
             // Remove all badges
             document.querySelectorAll('.mwi-mention-badge').forEach((el) => el.remove());
 
-            // Clear log
+            document.querySelectorAll('[data-mention-channel]').forEach((button) => {
+                button.removeEventListener('click', this.onTabClick);
+            });
+            this.mentionPattern = null;
             this.mentionLog.clear();
 
             this.initialized = false;
@@ -6621,7 +6772,7 @@ ${starCSS}
             const fallbackSkillName =
                 SKILL_HRID_TO_NAME[meta.skillHrid] || meta.skillHrid.split('/').pop().replace(/_/g, ' ');
             const skillName = getSkillName(meta.skillHrid, fallbackSkillName);
-            return i18n_js.t('popOutChat.levelUpMessage', { name: meta.name, skillName, level: meta.level });
+            return i18n.t('popOutChat.levelUpMessage', { name: meta.name, skillName, level: meta.level });
         }
         return null;
     }
@@ -6639,7 +6790,7 @@ ${starCSS}
             const enhancement = link.itemEnhancementLevel > 0 ? ` +${link.itemEnhancementLevel}` : '';
             const count = link.itemCount > 1 ? ` ×${link.itemCount}` : '';
             const price = formatters_js.formatKMB(link.price);
-            const side = link.isSell ? i18n_js.t('popOutChat.marketLinkSellLabel') : i18n_js.t('popOutChat.marketLinkBuyLabel');
+            const side = link.isSell ? i18n.t('popOutChat.marketLinkSellLabel') : i18n.t('popOutChat.marketLinkBuyLabel');
             return `[${itemName}${enhancement}${count} @ ${price} ${side}]`;
         }
         if (link.linkType === '/chat_link_types/item') {
@@ -6654,31 +6805,31 @@ ${starCSS}
             const abilityDetails = dataManager.getInitClientData()?.abilityDetailMap?.[link.abilityHrid];
             const fallbackName = abilityDetails?.name || link.abilityHrid.split('/').pop().replace(/_/g, ' ');
             const abilityName = getAbilityName(link.abilityHrid, fallbackName);
-            return `[${abilityName} ${i18n_js.t('popOutChat.levelAbbreviation')}${link.abilityLevel}]`;
+            return `[${abilityName} ${i18n.t('popOutChat.levelAbbreviation')}${link.abilityLevel}]`;
         }
         if (link.linkType === '/chat_link_types/skill') {
             const fallbackName = SKILL_HRID_TO_NAME[link.skillHrid] || link.skillHrid.split('/').pop().replace(/_/g, ' ');
             const skillName = getSkillName(link.skillHrid, fallbackName);
-            return `[${skillName} ${i18n_js.t('popOutChat.levelAbbreviation')}${link.skillLevel}]`;
+            return `[${skillName} ${i18n.t('popOutChat.levelAbbreviation')}${link.skillLevel}]`;
         }
         if (link.linkType === '/chat_link_types/party') {
             const actionDetails = dataManager.getActionDetails(link.partyActionHrid);
             const fallbackName = actionDetails?.name || link.partyActionHrid.split('/').pop().replace(/_/g, ' ');
             const zoneName = getActionName(link.partyActionHrid, fallbackName);
             const tier = ` T${link.partyDifficultyTier ?? 0}`;
-            return `[${i18n_js.t('popOutChat.partyLinkLabel')} ${zoneName}${tier}]`;
+            return `[${i18n.t('popOutChat.partyLinkLabel')} ${zoneName}${tier}]`;
         }
         if (link.linkType === '/chat_link_types/collection') {
             const itemDetails = dataManager.getItemDetails(link.itemHrid);
             const fallbackName = itemDetails?.name || link.itemHrid.split('/').pop().replace(/_/g, ' ');
             const itemName = getItemName(link.itemHrid, fallbackName);
-            return `[${i18n_js.t('popOutChat.collectionLinkLabel')} ${itemName} ×${formatters_js.formatKMB(link.itemCount)}]`;
+            return `[${i18n.t('popOutChat.collectionLinkLabel')} ${itemName} ×${formatters_js.formatKMB(link.itemCount)}]`;
         }
         if (link.linkType === '/chat_link_types/bestiary') {
             const monsterDetails = dataManager.getInitClientData()?.combatMonsterDetailMap?.[link.monsterHrid];
             const fallbackName = monsterDetails?.name || link.monsterHrid.split('/').pop().replace(/_/g, ' ');
             const monsterName = getMonsterName(link.monsterHrid, fallbackName);
-            return `[${i18n_js.t('popOutChat.bestiaryLinkLabel')} ${monsterName} ×${link.monsterCount}]`;
+            return `[${i18n.t('popOutChat.bestiaryLinkLabel')} ${monsterName} ×${link.monsterCount}]`;
         }
         // Fallback: humanize the HRID
         return `[${link.linkType.split('/').pop().replace(/_/g, ' ')}]`;
@@ -6734,6 +6885,7 @@ ${starCSS}
             this.wsHandler = null;
             this.initialized = false;
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
+            this.pendingSendTimers = new Set();
             this.unregisterObserver = null;
             this.popoutBtn = null;
         }
@@ -6785,7 +6937,7 @@ ${starCSS}
             const btn = document.createElement('button');
             btn.setAttribute('data-mwi-popout-chat', 'true');
             btn.textContent = '⧉';
-            btn.title = i18n_js.t('popOutChat.popoutButtonTooltip');
+            btn.title = i18n.t('popOutChat.popoutButtonTooltip');
             btn.style.cssText = `
             padding: 2px 6px;
             font-size: 13px;
@@ -6823,15 +6975,12 @@ ${starCSS}
             const message = data?.message;
             if (!message || !message.chan) return;
 
+            // Filtering precedes metadata parsing and localization, including for the history buffer.
+            if (!message.isSystemMessage && chatBlockList.isBlocked(message.sName)) return;
             const resolved = resolveMessage(message);
 
-            // Drop messages from blocked players
-            if (!resolved.isSystem && chatBlockList.isBlocked(resolved.sName)) {
-                return;
-            }
-
             // Track channels seen via messages that aren't in the hardcoded list
-            if (!CHANNELS.some((c) => c.hrid === resolved.channel) && !this.discoveredChannels.has(resolved.channel)) {
+            if (!Object.hasOwn(CHANNEL_NAME_MAP, resolved.channel) && !this.discoveredChannels.has(resolved.channel)) {
                 const name = resolved.channel
                     .split('/')
                     .pop()
@@ -6956,6 +7105,15 @@ ${starCSS}
             }
         }
 
+        // Completed timeout handles must not accumulate over the lifetime of a chat session.
+        _scheduleSend(callback, delay) {
+            const timer = setTimeout(() => {
+                this.pendingSendTimers.delete(timer);
+                callback();
+            }, delay);
+            this.pendingSendTimers.add(timer);
+        }
+
         /**
          * Execute a send request from the pop-out: switch to the right channel tab,
          * set the input value, and dispatch Enter.
@@ -6992,17 +7150,15 @@ ${starCSS}
                 input.dispatchEvent(new Event('input', { bubbles: true }));
 
                 // Yield to let React process the state update, then fire Enter
-                const t = setTimeout(() => {
+                this._scheduleSend(() => {
                     input.focus();
                     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
                 }, 0);
-                this.timerRegistry.registerTimeout(t);
             };
 
             if (tabBtn) {
                 tabBtn.click();
-                const t = setTimeout(doSend, 80);
-                this.timerRegistry.registerTimeout(t);
+                this._scheduleSend(doSend, 80);
             } else {
                 doSend();
             }
@@ -7013,20 +7169,20 @@ ${starCSS}
          * @returns {string}
          */
         _buildPopoutHTML() {
-            const sendButtonLabel = i18n_js.t('popOutChat.sendButtonLabel');
-            const addPaneButtonLabel = i18n_js.t('popOutChat.addPaneButtonLabel');
-            const verticalLabelText = i18n_js.t('popOutChat.verticalLabelText');
-            const disconnectBannerText = i18n_js.t('popOutChat.disconnectBannerText');
-            const dragHandleTooltip = i18n_js.t('popOutChat.dragHandleTooltip');
-            const closePaneTooltip = i18n_js.t('popOutChat.closePaneTooltip');
-            const filterInputPlaceholder = i18n_js.t('popOutChat.filterInputPlaceholder');
-            const messageInputPlaceholder = i18n_js.t('popOutChat.messageInputPlaceholder');
-            const filterNoFilterLabel = i18n_js.t('popOutChat.filterNoFilter');
-            const filterEnhancedBuyLabel = i18n_js.t('popOutChat.filterEnhancedBuy');
-            const filterEnhancedSellLabel = i18n_js.t('popOutChat.filterEnhancedSell');
-            const filterBuyOnlyLabel = i18n_js.t('popOutChat.filterBuyOnly');
-            const filterSellOnlyLabel = i18n_js.t('popOutChat.filterSellOnly');
-            const filterCustomLabel = i18n_js.t('popOutChat.filterCustom');
+            const sendButtonLabel = i18n.t('popOutChat.sendButtonLabel');
+            const addPaneButtonLabel = i18n.t('popOutChat.addPaneButtonLabel');
+            const verticalLabelText = i18n.t('popOutChat.verticalLabelText');
+            const disconnectBannerText = i18n.t('popOutChat.disconnectBannerText');
+            const dragHandleTooltip = i18n.t('popOutChat.dragHandleTooltip');
+            const closePaneTooltip = i18n.t('popOutChat.closePaneTooltip');
+            const filterInputPlaceholder = i18n.t('popOutChat.filterInputPlaceholder');
+            const messageInputPlaceholder = i18n.t('popOutChat.messageInputPlaceholder');
+            const filterNoFilterLabel = i18n.t('popOutChat.filterNoFilter');
+            const filterEnhancedBuyLabel = i18n.t('popOutChat.filterEnhancedBuy');
+            const filterEnhancedSellLabel = i18n.t('popOutChat.filterEnhancedSell');
+            const filterBuyOnlyLabel = i18n.t('popOutChat.filterBuyOnly');
+            const filterSellOnlyLabel = i18n.t('popOutChat.filterSellOnly');
+            const filterCustomLabel = i18n.t('popOutChat.filterCustom');
             return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -7445,6 +7601,7 @@ ${starCSS}
       : initPreset.regex;
 
     filterSelect.addEventListener('change', () => {
+      clearTimeout(paneObj.filterDebounce);
       const preset = FILTER_PRESETS.find(p => p.value === filterSelect.value) || FILTER_PRESETS[0];
       paneObj.filterPreset = preset.value;
       filterInput.style.display = preset.value === 'custom' ? '' : 'none';
@@ -7455,8 +7612,8 @@ ${starCSS}
       saveLayout();
     });
 
-    let filterDebounce;
     filterInput.addEventListener('input', () => {
+      clearTimeout(paneObj.filterDebounce);
       paneObj.filterCustom = filterInput.value;
       filterInput.classList.remove('invalid');
       const regex = buildCustomRegex(filterInput.value);
@@ -7464,8 +7621,7 @@ ${starCSS}
         filterInput.classList.add('invalid');
         return;
       }
-      clearTimeout(filterDebounce);
-      filterDebounce = setTimeout(() => {
+      paneObj.filterDebounce = setTimeout(() => {
         paneObj.filterRegex = regex;
         refilterPane(paneObj);
         saveLayout();
@@ -7474,13 +7630,12 @@ ${starCSS}
 
     select.addEventListener('change', () => {
       paneObj.channelHrid = select.value;
-      messages.innerHTML = '';
-      (messageBuffer[paneObj.channelHrid] || []).forEach(msg => appendMessage(paneObj, msg));
+      refilterPane(paneObj);
       saveLayout();
     });
 
     // Pre-populate with buffered messages
-    (messageBuffer[hrid] || []).forEach(msg => appendMessage(paneObj, msg));
+    if (messageBuffer[hrid]?.length) refilterPane(paneObj);
 
     updateGrid();
     updateAddButton();
@@ -7491,6 +7646,7 @@ ${starCSS}
     if (panes.length <= 1) return; // Keep at least one pane
     const idx = panes.findIndex(p => p.id === id);
     if (idx === -1) return;
+    clearTimeout(panes[idx].filterDebounce);
     panes[idx].pane.remove();
     panes.splice(idx, 1);
     updateGrid();
@@ -7537,13 +7693,15 @@ ${starCSS}
   }
 
   // ── Message rendering ─────────────────────────────────────────
+  const timeFormat = new Intl.DateTimeFormat('en-US', {
+    hour: '2-digit', minute: '2-digit',
+    hour12: ${config.getSettingValue('market_listingTimeFormat', '24hour') === '12hour'}
+  });
+
   function formatTime(isoString) {
     if (!isoString) return '';
     const d = new Date(isoString);
-    const use12Hour = ${config.getSettingValue('market_listingTimeFormat', '24hour') === '12hour'};
-    return d
-        .toLocaleString('en-US', { hour: '2-digit', minute: '2-digit', hour12: use12Hour })
-        .trim();
+    return Number.isNaN(d.getTime()) ? d.toString() : timeFormat.format(d).trim();
   }
 
   function linkifyText(el, text) {
@@ -7570,8 +7728,14 @@ ${starCSS}
   }
 
   function refilterPane(paneObj) {
-    paneObj.messages.innerHTML = '';
-    (messageBuffer[paneObj.channelHrid] || []).forEach(msg => appendMessage(paneObj, msg));
+    // A fresh pane starts pinned. Commit the entire history before measuring it once.
+    const fragment = document.createDocumentFragment();
+    const history = messageBuffer[paneObj.channelHrid] || [];
+    for (const msg of history) {
+      if (matchesFilter(paneObj, msg)) fragment.appendChild(createMessageRow(msg));
+    }
+    paneObj.messages.replaceChildren(fragment);
+    paneObj.messages.scrollTop = paneObj.messages.scrollHeight;
   }
 
   function appendMessage(paneObj, msg) {
@@ -7579,6 +7743,17 @@ ${starCSS}
     const { messages } = paneObj;
     const atBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 40;
 
+    messages.appendChild(createMessageRow(msg));
+
+    // Trim to MAX_PER_CHANNEL rendered rows
+    while (messages.children.length > MAX_PER_CHANNEL) {
+      messages.removeChild(messages.firstChild);
+    }
+
+    if (atBottom) messages.scrollTop = messages.scrollHeight;
+  }
+
+  function createMessageRow(msg) {
     const row = document.createElement('div');
     row.className = msg.isSystem ? 'msg msg-system' : 'msg';
 
@@ -7618,14 +7793,7 @@ ${starCSS}
       }
     }
 
-    messages.appendChild(row);
-
-    // Trim to MAX_PER_CHANNEL rendered rows
-    while (messages.children.length > MAX_PER_CHANNEL) {
-      messages.removeChild(messages.firstChild);
-    }
-
-    if (atBottom) messages.scrollTop = messages.scrollHeight;
+    return row;
   }
 
   // ── Layout persistence ────────────────────────────────────────
@@ -7711,6 +7879,8 @@ ${starCSS}
             this.popoutWindow = null;
 
             this.timerRegistry.clearAll();
+            for (const timer of this.pendingSendTimers) clearTimeout(timer);
+            this.pendingSendTimers.clear();
 
             if (this.unregisterObserver) {
                 this.unregisterObserver();
@@ -7723,6 +7893,7 @@ ${starCSS}
             this.popoutBtn = null;
 
             this.messageBuffer.clear();
+            this.discoveredChannels.clear();
             this.initialized = false;
         }
     }
@@ -7746,6 +7917,18 @@ ${starCSS}
      * Based on the original script by SilkyPanda.
      */
 
+
+    const EVENTS_OF_INTEREST = [
+        'onClick',
+        'onContextMenu',
+        'onDoubleClick',
+        'onMouseEnter',
+        'onMouseLeave',
+        'onMouseOver',
+        'onMouseOut',
+        'onMouseDown',
+        'onMouseUp',
+    ];
 
     const STYLE_ID$1 = 'mwi-chat-history-extender-css';
     const CSS$1 = `
@@ -7779,12 +7962,13 @@ ${starCSS}
     class ChatTabHandler {
         /**
          * @param {Element} containerEl - The ChatHistory_chatHistory element
-         * @param {Map} interactionCache - Shared cache of UID → React handlers
          * @param {() => number} getMaxHistory - Returns current max history setting
          */
-        constructor(containerEl, interactionCache, getMaxHistory) {
+        constructor(containerEl, getMaxHistory) {
             this.container = containerEl;
-            this.interactionCache = interactionCache;
+            // Row-local indices survive cloneNode. Dropping the last live/buffered row releases
+            // its callbacks, including React closures, without walking evicted subtrees.
+            this.interactions = new WeakMap();
             this.getMaxHistory = getMaxHistory;
 
             this.bufferEl = document.createElement('div');
@@ -7803,28 +7987,22 @@ ${starCSS}
          * @param {Element} messageNode
          */
         hydrateMessage(messageNode) {
-            if (messageNode.dataset.mwiHydrated) return;
+            if (this.interactions.has(messageNode)) return;
 
-            const eventsOfInterest = [
-                'onClick',
-                'onContextMenu',
-                'onDoubleClick',
-                'onMouseEnter',
-                'onMouseLeave',
-                'onMouseOver',
-                'onMouseOut',
-                'onMouseDown',
-                'onMouseUp',
-            ];
-
+            const interactions = [];
+            const rehydrating = messageNode.dataset.mwiHydrated;
             [messageNode, ...messageNode.querySelectorAll('*')].forEach((el) => {
+                if (rehydrating && el.hasAttribute('data-mwi-uid')) {
+                    el.removeAttribute('data-mwi-uid');
+                    el.classList.remove('mwi-interactive');
+                }
                 const props = getReactProps(el);
                 if (!props) return;
 
                 const handlers = {};
                 let hasHandler = false;
 
-                eventsOfInterest.forEach((evtName) => {
+                EVENTS_OF_INTEREST.forEach((evtName) => {
                     if (typeof props[evtName] === 'function') {
                         handlers[evtName] = props[evtName];
                         hasHandler = true;
@@ -7837,13 +8015,13 @@ ${starCSS}
                 }
 
                 if (hasHandler) {
-                    const uid = Date.now().toString(36) + Math.random().toString(36).substring(2);
-                    el.setAttribute('data-mwi-uid', uid);
+                    el.dataset.mwiUid = String(interactions.length);
                     el.classList.add('mwi-interactive');
-                    this.interactionCache.set(uid, handlers);
+                    interactions.push(handlers);
                 }
             });
 
+            this.interactions.set(messageNode, interactions);
             messageNode.dataset.mwiHydrated = 'true';
         }
 
@@ -7855,8 +8033,8 @@ ${starCSS}
             const targetEl = e.target.closest('[data-mwi-uid]');
             if (!targetEl) return;
 
-            const uid = targetEl.getAttribute('data-mwi-uid');
-            const handlers = this.interactionCache.get(uid);
+            const row = targetEl.closest('[data-mwi-hydrated]');
+            const handlers = this.interactions.get(row)?.[targetEl.dataset.mwiUid];
             if (!handlers) return;
 
             const eventMap = {
@@ -7912,41 +8090,38 @@ ${starCSS}
          */
         _onMutation(mutations) {
             const isAtBottom = this.container.scrollHeight - this.container.scrollTop - this.container.clientHeight < 50;
-            const maxHistory = this.getMaxHistory();
-
-            mutations.forEach((mut) => {
-                mut.addedNodes.forEach((node) => {
-                    if (node.nodeType === 1 && node.className?.includes('ChatMessage_chatMessage')) {
+            const removed = [];
+            for (const mutation of mutations) {
+                for (const node of mutation.addedNodes) {
+                    if (typeof node.className === 'string' && node.className.includes('ChatMessage_chatMessage')) {
                         this.hydrateMessage(node);
                     }
-                });
-
-                mut.removedNodes.forEach((node) => {
-                    if (
-                        node.nodeType === 1 &&
-                        node.className?.includes('ChatMessage_chatMessage') &&
-                        node !== this.bufferEl
-                    ) {
-                        const clone = node.cloneNode(true);
-                        this.bufferEl.appendChild(clone);
-
-                        while (this.bufferEl.childElementCount > maxHistory) {
-                            const oldNode = this.bufferEl.firstChild;
-                            oldNode.querySelectorAll('[data-mwi-uid]').forEach((u) => {
-                                this.interactionCache.delete(u.getAttribute('data-mwi-uid'));
-                            });
-                            if (oldNode.hasAttribute('data-mwi-uid')) {
-                                this.interactionCache.delete(oldNode.getAttribute('data-mwi-uid'));
-                            }
-                            oldNode.remove();
-                        }
-                    }
-                });
-
-                if (this.container.firstChild !== this.bufferEl) {
-                    this.container.prepend(this.bufferEl);
                 }
-            });
+                for (const node of mutation.removedNodes) {
+                    if (typeof node.className === 'string' && node.className.includes('ChatMessage_chatMessage')) {
+                        removed.push(node);
+                    }
+                }
+            }
+
+            if (removed.length) {
+                // A tab reset can evict the entire live window in one delivery. Only clone rows
+                // that can survive the cap and publish them together.
+                const maxHistory = this.getMaxHistory();
+                const keep = Math.max(0, maxHistory - removed.length);
+                while (this.bufferEl.childElementCount > keep) this.bufferEl.firstElementChild.remove();
+                const fragment = document.createDocumentFragment();
+                for (let i = Math.max(0, removed.length - maxHistory); i < removed.length; i++) {
+                    const node = removed[i];
+                    const clone = node.cloneNode(true);
+                    const interactions = this.interactions.get(node);
+                    if (interactions) this.interactions.set(clone, interactions);
+                    fragment.appendChild(clone);
+                }
+                this.bufferEl.appendChild(fragment);
+            }
+
+            if (this.container.firstChild !== this.bufferEl) this.container.prepend(this.bufferEl);
 
             if (isAtBottom) {
                 this.container.scrollTop = this.container.scrollHeight;
@@ -7958,9 +8133,6 @@ ${starCSS}
          */
         destroy() {
             this.observer.disconnect();
-            this.bufferEl.querySelectorAll('[data-mwi-uid]').forEach((el) => {
-                this.interactionCache.delete(el.getAttribute('data-mwi-uid'));
-            });
             this.bufferEl.remove();
         }
     }
@@ -7970,9 +8142,7 @@ ${starCSS}
             this.isInitialized = false;
             this.unregisterHandlers = [];
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
-            this.interactionCache = new Map();
-            this.tabHandlers = new WeakMap();
-            this.activeHandlers = new Set();
+            this.tabHandlers = new Map();
         }
 
         initialize() {
@@ -7987,11 +8157,18 @@ ${starCSS}
                 return isFinite(raw) && raw > 0 ? raw : 150;
             };
 
+            const pruneDetachedTabs = () => {
+                for (const [container, handler] of this.tabHandlers) {
+                    if (container.isConnected) continue;
+                    handler.destroy();
+                    this.tabHandlers.delete(container);
+                }
+            };
             const attachHandler = (containerEl) => {
-                if (this.tabHandlers.has(containerEl)) return;
-                const handler = new ChatTabHandler(containerEl, this.interactionCache, getMaxHistory);
+                if (!containerEl.isConnected || this.tabHandlers.has(containerEl)) return;
+                pruneDetachedTabs();
+                const handler = new ChatTabHandler(containerEl, getMaxHistory);
                 this.tabHandlers.set(containerEl, handler);
-                this.activeHandlers.add(handler);
                 containerEl.querySelectorAll('[class*="ChatMessage_chatMessage"]').forEach((msg) => {
                     handler.hydrateMessage(msg);
                 });
@@ -8004,25 +8181,18 @@ ${starCSS}
             // Attach to any already-open containers
             document.querySelectorAll('[class*="ChatHistory_chatHistory"]').forEach(attachHandler);
 
-            // Periodic cache cleanup to prevent unbounded memory growth
-            const cleanupInterval = setInterval(() => {
-                if (this.interactionCache.size > 8000) {
-                    this.interactionCache.clear();
-                }
-            }, 600000);
-            this.timerRegistry.registerInterval(cleanupInterval);
+            // Also release tabs closed without a replacement. No document-wide removal observer.
+            this.timerRegistry.registerInterval(setInterval(pruneDetachedTabs, 60000));
         }
 
         disable() {
-            for (const handler of this.activeHandlers) {
+            for (const handler of this.tabHandlers.values()) {
                 handler.destroy();
             }
-            this.activeHandlers.clear();
-            this.tabHandlers = new WeakMap();
+            this.tabHandlers.clear();
             this.unregisterHandlers.forEach((unregister) => unregister());
             this.unregisterHandlers = [];
             this.timerRegistry.clearAll();
-            this.interactionCache.clear();
             dom.removeStyles(STYLE_ID$1);
             this.isInitialized = false;
         }
@@ -8627,7 +8797,7 @@ ${starCSS}
                 tokenValue: null,
                 giftPerTask: null,
                 totalPerToken: null,
-                error: i18n_js.t('taskProfitCalculator.marketDataNotLoadedError'),
+                error: i18n.t('taskProfitCalculator.marketDataNotLoadedError'),
             };
         }
 
@@ -9192,7 +9362,7 @@ ${starCSS}
      */
     function formatPercentileSuffix(percentile) {
         if (percentile === null || percentile === undefined) return '';
-        return i18n_js.t('taskProfitDisplay.zonePercentileSuffix', { percent: Math.round(percentile * 100) });
+        return i18n.t('taskProfitDisplay.zonePercentileSuffix', { percent: Math.round(percentile * 100) });
     }
 
     /**
@@ -9209,7 +9379,7 @@ ${starCSS}
         const hint = document.createElement('span');
         hint.className = 'mwi-zone-estimate-hint';
         hint.textContent = '?';
-        hint.title = i18n_js.t('taskProfitDisplay.zoneMedianHint', {
+        hint.title = i18n.t('taskProfitDisplay.zoneMedianHint', {
             percent: Math.round(estimate.percentile * 100),
             fights: formatters_js.formatKMB(estimate.medianFightsNeeded),
             time: formatters_js.timeReadable(Math.round(estimate.medianHoursNeeded * 3600)),
@@ -9319,14 +9489,14 @@ ${starCSS}
             if (profitData.rewards?.error || profitData.totalProfit === null || profitData.totalProfit === undefined) {
                 return {
                     value: null,
-                    unitLabel: i18n_js.t('taskProfitDisplay.goldPerHourUnit'),
-                    error: profitData.rewards?.error || i18n_js.t('taskProfitDisplay.missingPriceDataError'),
+                    unitLabel: i18n.t('taskProfitDisplay.goldPerHourUnit'),
+                    error: profitData.rewards?.error || i18n.t('taskProfitDisplay.missingPriceDataError'),
                 };
             }
 
             return {
                 value: profitData.totalProfit / hours,
-                unitLabel: i18n_js.t('taskProfitDisplay.goldPerHourUnit'),
+                unitLabel: i18n.t('taskProfitDisplay.goldPerHourUnit'),
                 error: null,
             };
         }
@@ -9334,7 +9504,7 @@ ${starCSS}
         const tokensReceived = profitData.rewards?.breakdown?.tokensReceived ?? 0;
         return {
             value: tokensReceived / hours,
-            unitLabel: i18n_js.t('taskProfitDisplay.tokensPerHourUnit'),
+            unitLabel: i18n.t('taskProfitDisplay.tokensPerHourUnit'),
             error: null,
         };
     }
@@ -9383,7 +9553,7 @@ ${starCSS}
         return { craftable, details };
     }
 
-    function buildMaterialsBadge(profitData) {
+    function buildMaterialsBadge(profitData, bindToggle) {
         if (profitData.type !== 'production') return null;
 
         const materialCosts = profitData.action?.details?.materialCosts;
@@ -9430,17 +9600,7 @@ ${starCSS}
         renderMaterialDetails(detailSection, details);
         container.appendChild(detailSection);
 
-        // Toggle detail on click
-        summary.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const hidden = detailSection.style.display === 'none';
-            detailSection.style.display = hidden ? 'block' : 'none';
-            const prefix = `\u{1F4E6} ${summary.dataset.craftable || craftable}/${remaining}`;
-            summary.textContent = `${prefix} ${hidden ? '\u25BE' : '\u25B8'}`;
-        });
-
-        summary.dataset.craftable = craftable;
-
+        bindToggle('materials', summary, detailSection);
         return container;
     }
 
@@ -9487,7 +9647,6 @@ ${starCSS}
                 const expanded = detailSection && detailSection.style.display !== 'none';
                 summary.style.color = enough ? '#4ade80' : config.COLOR_WARNING;
                 summary.textContent = `\u{1F4E6} ${craftable}/${remaining} ${expanded ? '\u25BE' : '\u25B8'}`;
-                summary.dataset.craftable = craftable;
             }
 
             // Update detail section if visible
@@ -9580,8 +9739,11 @@ ${starCSS}
             this.marketDataRetryHandler = null; // Market data retry handler
             this.pendingTaskNodes = new Set(); // Track task nodes waiting for data
             this.eventListeners = new WeakMap(); // Store listeners for cleanup
+            this.profitRequests = new WeakMap(); // Latest calculation per task node
             this.isInitialized = false;
             this.pendingTimeouts = new Set();
+            this.queuePassTimer = null;
+            this.materialsPassPending = false;
             this.profitPassPending = false; // One update pass covers every task card that appeared in the same burst
             this.marketDataInitPromise = null; // Guard against duplicate market data inits
             this._simQueue = Promise.resolve();
@@ -9611,6 +9773,8 @@ ${starCSS}
                 clearTimeout(timeoutId);
             }
             this.pendingTimeouts.clear();
+            this.queuePassTimer = null;
+            this.materialsPassPending = false;
             this.profitPassPending = false;
         }
 
@@ -9773,7 +9937,12 @@ ${starCSS}
 
             // Refresh materials badges when inventory changes
             const materialsHandler = () => {
-                this._scheduleTimeout(() => refreshMaterialsBadges(), 250);
+                if (this.materialsPassPending) return;
+                this.materialsPassPending = true;
+                this._scheduleTimeout(() => {
+                    this.materialsPassPending = false;
+                    refreshMaterialsBadges();
+                }, 250);
             };
 
             dataManager.on('items_updated', materialsHandler);
@@ -9818,7 +9987,15 @@ ${starCSS}
             // Watch for individual tasks appearing
             const unregisterTask = domObserver.onClass('TaskProfitDisplay-Task', 'RandomTask_randomTask', (taskNode) => {
                 this._setupTaskNode(taskNode);
-                this._scheduleTimeout(() => this.updateQueuedIndicators(), 150);
+                // Allow the last card's native Go button to settle before the board-wide scan.
+                if (this.queuePassTimer !== null) {
+                    clearTimeout(this.queuePassTimer);
+                    this.pendingTimeouts.delete(this.queuePassTimer);
+                }
+                this.queuePassTimer = this._scheduleTimeout(() => {
+                    this.queuePassTimer = null;
+                    this.updateQueuedIndicators();
+                }, 150);
             });
             this.unregisterHandlers.push(unregisterTask);
 
@@ -9918,37 +10095,60 @@ ${starCSS}
             if (!taskListNode) return;
 
             const taskNodes = taskListNode.querySelectorAll(selectors_js.GAME.TASK_INFO);
+            const pass = new Map();
             for (const taskNode of taskNodes) {
                 // Get current task description to detect changes
-                const taskData = this.parseTaskData(taskNode);
+                const taskData = this.parseTaskData(taskNode, pass);
                 if (!taskData) continue;
 
                 const currentTaskKey = `${taskData.description}|${taskData.quantity}`;
 
                 // Check if already processed
                 const existingProfit = taskNode.querySelector(selectors_js.TOOLASHA.TASK_PROFIT);
-                if (existingProfit) {
-                    // Check if task has changed (rerolled)
-                    const savedTaskKey = existingProfit.dataset.taskKey;
-                    if (!forceRefresh && savedTaskKey === currentTaskKey) {
-                        continue; // Same task, skip
+                const pending = this.profitRequests.get(taskNode);
+                if (pending) {
+                    // Repeated board scans can observe the same progress before its calculation settles.
+                    const { previous, taskData: requested } = pending;
+                    if (
+                        !forceRefresh &&
+                        previous === existingProfit &&
+                        requested.description === taskData.description &&
+                        requested.quantity === taskData.quantity &&
+                        requested.questKey === taskData.questKey &&
+                        requested.currentProgress === taskData.currentProgress
+                    ) {
+                        continue;
                     }
+                    this.profitRequests.delete(taskNode);
+                }
 
-                    // Task changed - clean up event listeners before removing
-                    const listeners = this.eventListeners.get(existingProfit);
-                    if (listeners) {
-                        listeners.forEach((listener, element) => {
-                            element.removeEventListener('click', listener);
-                        });
-                        this.eventListeners.delete(existingProfit);
+                if (existingProfit) {
+                    // Only skilling cards track progress here. Combat markers keep their estimates
+                    // mounted so _refreshOpenCombatEstimateResults can reuse the simulation.
+                    const { taskKey, lastProgress, questKey } = existingProfit.dataset;
+                    const rerolled = questKey && taskData.questKey && questKey !== taskData.questKey;
+                    if (!forceRefresh && taskKey === currentTaskKey && !rerolled) {
+                        if (lastProgress !== undefined && Number(lastProgress) !== taskData.currentProgress) {
+                            // Keep the old display interactive while the new calculation runs.
+                            this.addProfitToTask(taskNode, taskData, existingProfit);
+                        }
+                        continue;
                     }
 
                     // Remove ALL old profit displays (visible + hidden markers)
-                    taskNode.querySelectorAll(selectors_js.TOOLASHA.TASK_PROFIT).forEach((el) => el.remove());
+                    taskNode.querySelectorAll(selectors_js.TOOLASHA.TASK_PROFIT).forEach((el) => this._removeProfitDisplay(el));
                 }
 
-                this.addProfitToTask(taskNode);
+                this.addProfitToTask(taskNode, taskData);
             }
+        }
+
+        _removeProfitDisplay(container) {
+            this.eventListeners
+                .get(container)
+                ?.forEach((listener, element) => element.removeEventListener('click', listener));
+            this.eventListeners.delete(container);
+            container.remove();
         }
 
         /**
@@ -10007,8 +10207,12 @@ ${starCSS}
         /**
          * Add profit display to a task card
          * @param {Element} taskNode - Task card DOM element
+         * @param {Object} [parsed] Card data parsed earlier in this same pass.
+         * @param {Element|null} [previous] Same task's display during a progress update.
          */
-        async addProfitToTask(taskNode) {
+        async addProfitToTask(taskNode, parsed, previous = null) {
+            const request = { previous };
+            const isCurrent = () => this.profitRequests.get(taskNode) === request && taskNode.isConnected;
             try {
                 // Check if game data is ready
                 if (!dataManager.getInitClientData()) {
@@ -10017,21 +10221,17 @@ ${starCSS}
                     return;
                 }
 
-                // Double-check we haven't already processed this task
-                // (check again in case another async call beat us to it)
-                if (taskNode.querySelector(selectors_js.TOOLASHA.TASK_PROFIT)) {
-                    return;
-                }
-
-                // Parse task data from DOM
-                const taskData = this.parseTaskData(taskNode);
-                if (!taskData) {
-                    return;
-                }
+                if (taskNode.querySelector(selectors_js.TOOLASHA.TASK_PROFIT) !== previous) return;
+                const taskData = parsed ?? this.parseTaskData(taskNode);
+                if (!taskData) return;
+                request.taskData = taskData;
+                this.profitRequests.set(taskNode, request);
 
                 if (!expectedValueCalculator.isInitialized) {
                     const initialized = await this.ensureMarketDataInitialized();
+                    if (!isCurrent()) return;
                     if (!initialized || !expectedValueCalculator.isInitialized) {
+                        if (previous) this._removeProfitDisplay(previous);
                         this.pendingTaskNodes.add(taskNode);
                         this.displayLoadingState(taskNode, taskData);
                         return;
@@ -10040,6 +10240,16 @@ ${starCSS}
 
                 // Calculate profit
                 const profitData = await calculateTaskProfit(taskData, taskData.questInfo);
+                if (!isCurrent() || taskNode.querySelector(selectors_js.TOOLASHA.TASK_PROFIT) !== previous) return;
+
+                // Read the sections just before replacing the display to include clicks during calculation.
+                const expanded = new Set();
+                if (previous) {
+                    previous.querySelectorAll('[data-task-section]').forEach((section) => {
+                        if (section.style.display !== 'none') expanded.add(section.dataset.taskSection);
+                    });
+                    this._removeProfitDisplay(previous);
+                }
 
                 // Show combat estimate UI for combat tasks
                 if (profitData === null) {
@@ -10077,8 +10287,8 @@ ${starCSS}
 
                 // Handle market data not loaded - add to pending queue
                 if (
-                    profitData.error === i18n_js.t('taskProfitCalculator.marketDataNotLoadedError') ||
-                    (profitData.rewards && profitData.rewards.error === i18n_js.t('taskProfitCalculator.marketDataNotLoadedError'))
+                    profitData.error === i18n.t('taskProfitCalculator.marketDataNotLoadedError') ||
+                    (profitData.rewards && profitData.rewards.error === i18n.t('taskProfitCalculator.marketDataNotLoadedError'))
                 ) {
                     // Add to pending queue
                     this.pendingTaskNodes.add(taskNode);
@@ -10088,30 +10298,29 @@ ${starCSS}
                     return;
                 }
 
-                // Check one more time before adding (another async call might have added it)
-                if (taskNode.querySelector(selectors_js.TOOLASHA.TASK_PROFIT)) {
-                    return;
-                }
-
-                // Display profit
-                this.displayTaskProfit(taskNode, profitData);
+                this.displayTaskProfit(taskNode, profitData, expanded, taskData.questKey);
             } catch (error) {
+                if (!isCurrent()) return;
+                if (previous?.isConnected) this._removeProfitDisplay(previous);
                 console.error('[Task Profit Display] Failed to calculate profit:', error);
 
                 // Display error state in UI
-                this.displayErrorState(taskNode, i18n_js.t('taskProfitDisplay.unableToCalculateProfit'));
+                this.displayErrorState(taskNode, i18n.t('taskProfitDisplay.unableToCalculateProfit'));
 
                 // Remove from pending queue if present
                 this.pendingTaskNodes.delete(taskNode);
+            } finally {
+                if (this.profitRequests.get(taskNode) === request) this.profitRequests.delete(taskNode);
             }
         }
 
         /**
          * Parse task data from DOM
          * @param {Element} taskNode - Task card DOM element
+         * @param {Map} [pass] Fiber lookup shared across this synchronous card pass.
          * @returns {Object|null} {description, coinReward, taskTokenReward, quantity}
          */
-        parseTaskData(taskNode) {
+        parseTaskData(taskNode, pass) {
             // Get task description
             const nameNode = taskNode.querySelector(selectors_js.GAME.TASK_NAME_DIV);
             if (!nameNode) return null;
@@ -10137,6 +10346,8 @@ ${starCSS}
                 const text = div.textContent.trim();
                 if (!text.includes('/') && !text.includes('／')) continue;
                 const match = text.match(REGEX_TASK_PROGRESS);
+                // Exclude the previous materials badge (e.g. 3/80) and its wrapper during a reroll.
+                if (match && (div.closest(selectors_js.TOOLASHA.TASK_PROFIT) || div.querySelector(selectors_js.TOOLASHA.TASK_PROFIT))) continue;
                 if (match && text.length < progressMatchLength) {
                     progressMatch = match;
                     progressMatchLength = text.length;
@@ -10179,7 +10390,7 @@ ${starCSS}
             // React fiber. parseTaskData may receive either the card itself or a descendant
             // task-info node, so normalize to the card element first.
             const cardEl = taskNode.closest(selectors_js.GAME.TASK_CARD) || taskNode;
-            const quest = getQuestFromTaskCard(cardEl);
+            const quest = getQuestFromTaskCard(cardEl, pass);
             const questInfo = quest
                 ? { actionHrid: quest.actionHrid || null, monsterHrid: quest.monsterHrid || null }
                 : null;
@@ -10191,6 +10402,9 @@ ${starCSS}
                 quantity,
                 currentProgress,
                 questInfo,
+                // A reroll can reuse both the card and the same action/quantity.
+                questKey:
+                    quest?.id != null ? `${quest.id}|${quest.coinRerollCount || 0}|${quest.cowbellRerollCount || 0}` : null,
             };
 
             return taskData;
@@ -10220,17 +10434,17 @@ ${starCSS}
             let html = '<div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">';
             html +=
                 '<select class="mwi-combat-est-loadout" style="font-size:11px; background:#1a1a1a; color:#ccc; border:1px solid #444; border-radius:3px; padding:2px 4px;">';
-            html += `<option value=""${!selectedLoadoutName ? ' selected' : ''}>— ${i18n_js.t('combatSimUi.currentGearLabel')} —</option>`;
+            html += `<option value=""${!selectedLoadoutName ? ' selected' : ''}>— ${i18n.t('combatSimUi.currentGearLabel')} —</option>`;
             if (selectedLoadoutName && !usableLoadoutNames.has(selectedLoadoutName)) {
-                html += `<option value="${selectedLoadoutName}" selected>${i18n_js.t('skillingOptimizer.unavailableLabel', { name: selectedLoadoutName })}</option>`;
+                html += `<option value="${selectedLoadoutName}" selected>${i18n.t('skillingOptimizer.unavailableLabel', { name: selectedLoadoutName })}</option>`;
             }
             for (const s of snapshots) {
                 const selected = s.name === selectedLoadoutName ? ' selected' : '';
                 html += `<option value="${s.name}"${selected}>${s.name}</option>`;
             }
             html += '</select>';
-            html += `<button class="mwi-combat-est-mode" data-mode="${selectedMode}" title="${i18n_js.t('taskProfitDisplay.estimateModeTooltip')}" style="font-size:11px; padding:2px 6px; background:#1a1a1a; color:${selectedMode === 'zone' ? '#aaddff' : '#ccc'}; border:1px solid ${selectedMode === 'zone' ? '#4a9eff44' : '#444'}; border-radius:3px; cursor:pointer;">${selectedMode === 'zone' ? i18n_js.t('taskProfitDisplay.zoneModeLabel') : i18n_js.t('taskProfitDisplay.soloModeLabel')}</button>`;
-            html += `<button class="mwi-combat-est-btn" style="font-size:11px; padding:2px 8px; background:#1a3a5c; color:#4a9eff; border:1px solid #4a9eff44; border-radius:3px; cursor:pointer;">⚔ ${i18n_js.t('taskProfitDisplay.estimateButtonLabel')}</button>`;
+            html += `<button class="mwi-combat-est-mode" data-mode="${selectedMode}" title="${i18n.t('taskProfitDisplay.estimateModeTooltip')}" style="font-size:11px; padding:2px 6px; background:#1a1a1a; color:${selectedMode === 'zone' ? '#aaddff' : '#ccc'}; border:1px solid ${selectedMode === 'zone' ? '#4a9eff44' : '#444'}; border-radius:3px; cursor:pointer;">${selectedMode === 'zone' ? i18n.t('taskProfitDisplay.zoneModeLabel') : i18n.t('taskProfitDisplay.soloModeLabel')}</button>`;
+            html += `<button class="mwi-combat-est-btn" style="font-size:11px; padding:2px 8px; background:#1a3a5c; color:#4a9eff; border:1px solid #4a9eff44; border-radius:3px; cursor:pointer;">⚔ ${i18n.t('taskProfitDisplay.estimateButtonLabel')}</button>`;
             html += '</div>';
             container.innerHTML = html;
 
@@ -10239,12 +10453,12 @@ ${starCSS}
                 const current = modeBtn.dataset.mode;
                 if (current === 'solo') {
                     modeBtn.dataset.mode = 'zone';
-                    modeBtn.textContent = i18n_js.t('taskProfitDisplay.zoneModeLabel');
+                    modeBtn.textContent = i18n.t('taskProfitDisplay.zoneModeLabel');
                     modeBtn.style.color = '#aaddff';
                     modeBtn.style.borderColor = '#4a9eff44';
                 } else {
                     modeBtn.dataset.mode = 'solo';
-                    modeBtn.textContent = i18n_js.t('taskProfitDisplay.soloModeLabel');
+                    modeBtn.textContent = i18n.t('taskProfitDisplay.soloModeLabel');
                     modeBtn.style.color = '#ccc';
                     modeBtn.style.borderColor = '#444';
                 }
@@ -10297,7 +10511,7 @@ ${starCSS}
                           )
                         : [],
                 });
-                container.innerHTML = `<span style="color:#f87171; font-size:11px;">${i18n_js.t('taskProfitDisplay.couldNotIdentifyMonster')}</span>`;
+                container.innerHTML = `<span style="color:#f87171; font-size:11px;">${i18n.t('taskProfitDisplay.couldNotIdentifyMonster')}</span>`;
                 return;
             }
 
@@ -10307,11 +10521,11 @@ ${starCSS}
 
             const zoneHrid = dataManager.getCombatZoneForMonster(monsterHrid);
             if (!zoneHrid) {
-                container.innerHTML = `<span style="color:#f87171; font-size:11px;">${i18n_js.t('taskProfitDisplay.noZoneFoundForMonster')}</span>`;
+                container.innerHTML = `<span style="color:#f87171; font-size:11px;">${i18n.t('taskProfitDisplay.noZoneFoundForMonster')}</span>`;
                 return;
             }
 
-            container.innerHTML = `<span style="color:#888; font-size:11px;">⏳ ${i18n_js.t('taskProfitDisplay.simulatingLabel')}</span>`;
+            container.innerHTML = `<span style="color:#888; font-size:11px;">⏳ ${i18n.t('taskProfitDisplay.simulatingLabel')}</span>`;
 
             try {
                 const gameData = combatSimAdapter_js.buildGameDataPayload();
@@ -10326,7 +10540,7 @@ ${starCSS}
                     // Preserve the user's intended configuration and fail closed until they
                     // explicitly choose another loadout or Current Gear.
                     console.warn('[TaskProfit] Selected combat loadout is unavailable:', loadoutName);
-                    container.innerHTML = `<span style="color:#f87171; font-size:11px;">${i18n_js.t('taskProfitDisplay.combatLoadoutUnavailableMessage', { loadoutName })}</span>`;
+                    container.innerHTML = `<span style="color:#f87171; font-size:11px;">${i18n.t('taskProfitDisplay.combatLoadoutUnavailableMessage', { loadoutName })}</span>`;
                     return;
                 }
 
@@ -10422,9 +10636,9 @@ ${starCSS}
                 );
             } catch (e) {
                 console.error('[TaskProfit] Combat estimate failed:', e);
-                container.innerHTML = `<span style="color:#f87171; font-size:11px;">${i18n_js.t('taskProfitDisplay.estimateFailedLabel')} </span>`;
+                container.innerHTML = `<span style="color:#f87171; font-size:11px;">${i18n.t('taskProfitDisplay.estimateFailedLabel')} </span>`;
                 const retry = document.createElement('span');
-                retry.textContent = i18n_js.t('taskProfitDisplay.retryLabel');
+                retry.textContent = i18n.t('taskProfitDisplay.retryLabel');
                 retry.style.cssText = 'color:#4a9eff; cursor:pointer; font-size:11px;';
                 retry.addEventListener('click', () => this._renderCombatEstimateConfig(container, taskData));
                 container.appendChild(retry);
@@ -10513,33 +10727,33 @@ ${starCSS}
             const remaining = Math.max((taskData.quantity ?? 0) - (taskData.currentProgress ?? 0), 0);
             const lines = [];
             lines.push(
-                `<div style="font-weight: bold; margin-bottom: 4px;">${i18n_js.t('taskProfitDisplay.taskProfitBreakdownTitle')}</div>`
+                `<div style="font-weight: bold; margin-bottom: 4px;">${i18n.t('taskProfitDisplay.taskProfitBreakdownTitle')}</div>`
             );
             lines.push('<div style="border-bottom: 1px solid #555; margin-bottom: 4px;"></div>');
             lines.push(
-                `<div style="margin-bottom: 2px; color: #aaa;">${i18n_js.t('taskProfitDisplay.monsterKillsSummary', {
+                `<div style="margin-bottom: 2px; color: #aaa;">${i18n.t('taskProfitDisplay.monsterKillsSummary', {
                 monsterName,
                 count: remaining.toLocaleString(),
                 rate: formatters_js.formatKMB(killsPerHour),
             })}</div>`
             );
             lines.push(
-                `<div style="margin-bottom: 4px; color: #aaa;">${i18n_js.t('taskProfitDisplay.loadoutSummary', {
-                loadoutName: loadoutName || i18n_js.t('combatSimUi.currentGearLabel'),
+                `<div style="margin-bottom: 4px; color: #aaa;">${i18n.t('taskProfitDisplay.loadoutSummary', {
+                loadoutName: loadoutName || i18n.t('combatSimUi.currentGearLabel'),
             })}</div>`
             );
 
             // Task Rewards — matching skilling section exactly
-            lines.push(`<div style="margin-bottom: 4px; color: #aaa;">${i18n_js.t('taskProfitDisplay.taskRewardsLabel')}</div>`);
+            lines.push(`<div style="margin-bottom: 4px; color: #aaa;">${i18n.t('taskProfitDisplay.taskRewardsLabel')}</div>`);
             lines.push(
-                `<div style="margin-left: 10px;">${i18n_js.t('taskProfitDisplay.coinsLine', { value: formatters_js.formatKMB(rewardValue.coins) })}</div>`
+                `<div style="margin-left: 10px;">${i18n.t('taskProfitDisplay.coinsLine', { value: formatters_js.formatKMB(rewardValue.coins) })}</div>`
             );
             if (!rewardValue.error) {
                 lines.push(
-                    `<div style="margin-left: 10px;">${i18n_js.t('taskProfitDisplay.taskTokensLine', { value: formatters_js.formatKMB(rewardValue.taskTokens) })}</div>`
+                    `<div style="margin-left: 10px;">${i18n.t('taskProfitDisplay.taskTokensLine', { value: formatters_js.formatKMB(rewardValue.taskTokens) })}</div>`
                 );
                 lines.push(
-                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n_js.t(
+                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n.t(
                     'taskProfitDisplay.tokensReceivedNote',
                     {
                         count: rewardValue.breakdown.tokensReceived,
@@ -10552,7 +10766,7 @@ ${starCSS}
                     `<div style="margin-left: 10px;">${getItemName('/items/purples_gift', "Purple's Gift")}: ${formatters_js.formatKMB(rewardValue.purpleGift)}</div>`
                 );
                 lines.push(
-                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n_js.t(
+                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n.t(
                     'taskProfitDisplay.giftPerTaskNote',
                     {
                         value: formatters_js.formatKMB(Math.round(rewardValue.breakdown.giftPerTask)),
@@ -10564,7 +10778,7 @@ ${starCSS}
             // Drops — total over task duration
             if (dropEntries.length > 0) {
                 lines.push(
-                    `<div style="margin-top: 6px; margin-bottom: 4px; color: #aaa;">${i18n_js.t('taskProfitDisplay.dropsLabel', { value: formatters_js.formatKMB(Math.round(totalDropValue)) })}</div>`
+                    `<div style="margin-top: 6px; margin-bottom: 4px; color: #aaa;">${i18n.t('taskProfitDisplay.dropsLabel', { value: formatters_js.formatKMB(Math.round(totalDropValue)) })}</div>`
                 );
                 for (const d of dropEntries.slice(0, 8)) {
                     const taskCount = d.countPerHour * completionHours;
@@ -10578,7 +10792,7 @@ ${starCSS}
             // Consumables — total over task duration
             if (consumableEntries.length > 0) {
                 lines.push(
-                    `<div style="margin-top: 6px; margin-bottom: 4px; color: #aaa;">${i18n_js.t('taskProfitDisplay.consumablesLabel', { value: `-${formatters_js.formatKMB(Math.round(totalConsumableCost))}` })}</div>`
+                    `<div style="margin-top: 6px; margin-bottom: 4px; color: #aaa;">${i18n.t('taskProfitDisplay.consumablesLabel', { value: `-${formatters_js.formatKMB(Math.round(totalConsumableCost))}` })}</div>`
                 );
                 for (const c of consumableEntries) {
                     const taskCount = c.countPerHour * completionHours;
@@ -10592,7 +10806,7 @@ ${starCSS}
             breakdown.innerHTML = lines.join('');
 
             const rerunBtn = document.createElement('button');
-            rerunBtn.textContent = i18n_js.t('taskProfitDisplay.rerunButtonLabel');
+            rerunBtn.textContent = i18n.t('taskProfitDisplay.rerunButtonLabel');
             rerunBtn.style.cssText =
                 'margin-top:6px; font-size:11px; padding:2px 8px; background:#1a3a5c; color:#4a9eff; border:1px solid #4a9eff44; border-radius:3px; cursor:pointer;';
             rerunBtn.addEventListener('click', (e) => {
@@ -10623,11 +10837,11 @@ ${starCSS}
 
                 if (ratingMode === RATING_MODE_GOLD) {
                     ratingValue = totalProfitFull / totalHours;
-                    unitLabel = i18n_js.t('taskProfitDisplay.goldPerHourUnit');
+                    unitLabel = i18n.t('taskProfitDisplay.goldPerHourUnit');
                 } else {
                     const tokensReceived = rewardValue.breakdown?.tokensReceived ?? 0;
                     ratingValue = tokensReceived / totalHours;
-                    unitLabel = i18n_js.t('taskProfitDisplay.tokensPerHourUnit');
+                    unitLabel = i18n.t('taskProfitDisplay.tokensPerHourUnit');
                 }
 
                 const ratingLine = document.createElement('div');
@@ -10692,9 +10906,9 @@ ${starCSS}
                     const zoneName = getActionName(
                         zoneHrid,
                         dataManager.getInitClientData()?.actionDetailMap?.[zoneHrid]?.name ||
-                            i18n_js.t('taskProfitDisplay.zoneFallbackLabel')
+                            i18n.t('taskProfitDisplay.zoneFallbackLabel')
                     );
-                    summary.textContent = i18n_js.t('taskProfitDisplay.zoneSummaryLine', {
+                    summary.textContent = i18n.t('taskProfitDisplay.zoneSummaryLine', {
                         zoneName,
                         fights: formatters_js.formatKMB(bottleneck.fightsNeeded),
                         percentSuffix: formatPercentileSuffix(bottleneck.percentile),
@@ -10759,8 +10973,10 @@ ${starCSS}
          * Display profit on task card
          * @param {Element} taskNode - Task card DOM element
          * @param {Object} profitData - Profit calculation result
+         * @param {Set<string>} [expanded] Open sections of the same task.
+         * @param {string|null} [questKey] Quest identity and reroll counters, if available.
          */
-        displayTaskProfit(taskNode, profitData) {
+        displayTaskProfit(taskNode, profitData, expanded = new Set(), questKey = null) {
             const actionNode = taskNode.querySelector(selectors_js.GAME.TASK_ACTION);
             if (!actionNode) return;
 
@@ -10776,13 +10992,15 @@ ${starCSS}
             if (profitData.taskInfo) {
                 const taskKey = `${profitData.taskInfo.description}|${profitData.taskInfo.quantity}`;
                 profitContainer.dataset.taskKey = taskKey;
+                if (questKey) profitContainer.dataset.questKey = questKey;
+                profitContainer.dataset.lastProgress = profitData.taskInfo.currentProgress ?? 0;
             }
 
             // Check for error state
             if (profitData.error) {
                 profitContainer.innerHTML = `
                 <div style="color: ${config.SCRIPT_COLOR_ALERT};">
-                    ${i18n_js.t('taskProfitDisplay.unableToCalculateProfit')}
+                    ${i18n.t('taskProfitDisplay.unableToCalculateProfit')}
                 </div>
             `;
                 actionNode.appendChild(profitContainer);
@@ -10800,6 +11018,22 @@ ${starCSS}
 
             const showProfit = config.getSetting('taskProfitCalculator');
             const listeners = new Map();
+            const bindToggle = (name, header, section) => {
+                section.dataset.taskSection = name;
+                const setOpen = (open) => {
+                    section.style.display = open ? 'block' : 'none';
+                    // Only replace the trailing arrow, preserving the timer icon and updated counts.
+                    const label = header.lastChild;
+                    label.textContent = label.textContent.replace(/[▾▸]$/, open ? '▾' : '▸');
+                };
+                if (expanded.has(name)) setOpen(true);
+                const listener = (event) => {
+                    event.stopPropagation();
+                    setOpen(section.style.display === 'none');
+                };
+                header.addEventListener('click', listener);
+                listeners.set(header, listener);
+            };
 
             if (showProfit) {
                 const profitLine = document.createElement('div');
@@ -10832,35 +11066,12 @@ ${starCSS}
                 breakdownSection.innerHTML = this.buildBreakdownHTML(profitData);
 
                 breakdownSection.querySelectorAll('.mwi-expandable-header').forEach((header) => {
-                    const listener = (e) => {
-                        e.stopPropagation();
-                        const section = header.getAttribute('data-section');
-                        const detailSection = breakdownSection.querySelector(
-                            `.mwi-expandable-section[data-section="${section}"]`
-                        );
-                        if (detailSection) {
-                            const isHidden = detailSection.style.display === 'none';
-                            detailSection.style.display = isHidden ? 'block' : 'none';
-                            const currentText = header.textContent;
-                            header.textContent = currentText.replace(isHidden ? '▸' : '▾', isHidden ? '▾' : '▸');
-                        }
-                    };
-                    header.addEventListener('click', listener);
-                    listeners.set(header, listener);
+                    const name = header.dataset.section;
+                    const section = breakdownSection.querySelector(`.mwi-expandable-section[data-section="${name}"]`);
+                    if (section) bindToggle(name, header, section);
                 });
 
-                const profitLineListener = (e) => {
-                    e.stopPropagation();
-                    const isHidden = breakdownSection.style.display === 'none';
-                    breakdownSection.style.display = isHidden ? 'block' : 'none';
-                    const updatedProfitLabel = profitData.hasMissingPrices
-                        ? '-- ⚠'
-                        : formatters_js.formatKMB(Math.round(profitData.totalProfit));
-                    profitLine.innerHTML = `💰 ${updatedProfitLabel} | <span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate} ${isHidden ? '▾' : '▸'}`;
-                };
-                profitLine.addEventListener('click', profitLineListener);
-                listeners.set(profitLine, profitLineListener);
-
+                bindToggle('profit', profitLine, breakdownSection);
                 profitContainer.appendChild(profitLine);
                 profitContainer.appendChild(breakdownSection);
             } else if (completionSeconds !== null) {
@@ -10885,14 +11096,7 @@ ${starCSS}
                 `;
                     speedSection.innerHTML = speedTimeHTML;
 
-                    const timeLineListener = () => {
-                        const isHidden = speedSection.style.display === 'none';
-                        speedSection.style.display = isHidden ? 'block' : 'none';
-                        timeLine.innerHTML = `<span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate} ${isHidden ? '▾' : '▸'}`;
-                    };
-                    timeLine.addEventListener('click', timeLineListener);
-                    listeners.set(timeLine, timeLineListener);
-
+                    bindToggle('speed', timeLine, speedSection);
                     profitContainer.appendChild(timeLine);
                     profitContainer.appendChild(speedSection);
                 } else {
@@ -10903,7 +11107,7 @@ ${starCSS}
             this.eventListeners.set(profitContainer, listeners);
 
             if (config.getSetting('taskMaterialsIndicator')) {
-                const materialsBadge = buildMaterialsBadge(profitData);
+                const materialsBadge = buildMaterialsBadge(profitData, bindToggle);
                 if (materialsBadge) {
                     profitContainer.appendChild(materialsBadge);
                 }
@@ -11014,29 +11218,29 @@ ${starCSS}
             const formatPerActionValue = (value) => (showTotals ? formatters_js.formatKMB(Math.round(value)) : '-- ⚠');
 
             lines.push(
-                `<div style="font-weight: bold; margin-bottom: 4px;">${i18n_js.t('taskProfitDisplay.taskProfitBreakdownTitle')}</div>`
+                `<div style="font-weight: bold; margin-bottom: 4px;">${i18n.t('taskProfitDisplay.taskProfitBreakdownTitle')}</div>`
             );
             lines.push('<div style="border-bottom: 1px solid #555; margin-bottom: 4px;"></div>');
 
             // Show warning if market data unavailable
             if (profitData.rewards.error) {
                 lines.push(
-                    `<div style="color: ${config.SCRIPT_COLOR_ALERT}; margin-bottom: 6px; font-style: italic;">⚠ ${i18n_js.t('taskProfitDisplay.tokenValuesUnavailableNote', { error: profitData.rewards.error })}</div>`
+                    `<div style="color: ${config.SCRIPT_COLOR_ALERT}; margin-bottom: 6px; font-style: italic;">⚠ ${i18n.t('taskProfitDisplay.tokenValuesUnavailableNote', { error: profitData.rewards.error })}</div>`
                 );
             }
 
             // Task Rewards section
-            lines.push(`<div style="margin-bottom: 4px; color: #aaa;">${i18n_js.t('taskProfitDisplay.taskRewardsLabel')}</div>`);
+            lines.push(`<div style="margin-bottom: 4px; color: #aaa;">${i18n.t('taskProfitDisplay.taskRewardsLabel')}</div>`);
             lines.push(
-                `<div style="margin-left: 10px;">${i18n_js.t('taskProfitDisplay.coinsLine', { value: formatters_js.formatKMB(profitData.rewards.coins) })}</div>`
+                `<div style="margin-left: 10px;">${i18n.t('taskProfitDisplay.coinsLine', { value: formatters_js.formatKMB(profitData.rewards.coins) })}</div>`
             );
 
             if (!profitData.rewards.error) {
                 lines.push(
-                    `<div style="margin-left: 10px;">${i18n_js.t('taskProfitDisplay.taskTokensLine', { value: formatters_js.formatKMB(profitData.rewards.taskTokens) })}</div>`
+                    `<div style="margin-left: 10px;">${i18n.t('taskProfitDisplay.taskTokensLine', { value: formatters_js.formatKMB(profitData.rewards.taskTokens) })}</div>`
                 );
                 lines.push(
-                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n_js.t(
+                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n.t(
                     'taskProfitDisplay.tokensReceivedNote',
                     {
                         count: profitData.rewards.breakdown.tokensReceived,
@@ -11049,7 +11253,7 @@ ${starCSS}
                     `<div style="margin-left: 10px;">${getItemName('/items/purples_gift', "Purple's Gift")}: ${formatters_js.formatKMB(profitData.rewards.purpleGift)}</div>`
                 );
                 lines.push(
-                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n_js.t(
+                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n.t(
                     'taskProfitDisplay.giftPerTaskNote',
                     {
                         value: formatters_js.formatKMB(Math.round(profitData.rewards.breakdown.giftPerTask)),
@@ -11058,21 +11262,21 @@ ${starCSS}
                 );
             } else {
                 lines.push(
-                    `<div style="margin-left: 10px; color: #888; font-style: italic;">${i18n_js.t('taskProfitDisplay.taskTokensLine', { value: i18n_js.t('taskProfitDisplay.loadingEllipsis') })}</div>`
+                    `<div style="margin-left: 10px; color: #888; font-style: italic;">${i18n.t('taskProfitDisplay.taskTokensLine', { value: i18n.t('taskProfitDisplay.loadingEllipsis') })}</div>`
                 );
                 lines.push(
-                    `<div style="margin-left: 10px; color: #888; font-style: italic;">${getItemName('/items/purples_gift', "Purple's Gift")}: ${i18n_js.t('taskProfitDisplay.loadingEllipsis')}</div>`
+                    `<div style="margin-left: 10px; color: #888; font-style: italic;">${getItemName('/items/purples_gift', "Purple's Gift")}: ${i18n.t('taskProfitDisplay.loadingEllipsis')}</div>`
                 );
             }
             // Action profit section
             lines.push(
-                `<div style="margin-top: 6px; margin-bottom: 4px; color: #aaa;">${i18n_js.t('taskProfitDisplay.actionProfitLabel')}</div>`
+                `<div style="margin-top: 6px; margin-bottom: 4px; color: #aaa;">${i18n.t('taskProfitDisplay.actionProfitLabel')}</div>`
             );
 
             if (profitData.type === 'gathering') {
                 // Gathering Value (expandable)
                 lines.push(
-                    `<div class="mwi-expandable-header" data-section="gathering" style="margin-left: 10px; cursor: pointer; user-select: none;">${i18n_js.t('taskProfitDisplay.gatheringValueLabel', { value: formatTotalValue(profitData.action.totalValue) })} ▸</div>`
+                    `<div class="mwi-expandable-header" data-section="gathering" style="margin-left: 10px; cursor: pointer; user-select: none;">${i18n.t('taskProfitDisplay.gatheringValueLabel', { value: formatTotalValue(profitData.action.totalValue) })} ▸</div>`
                 );
                 lines.push(
                     `<div class="mwi-expandable-section" data-section="gathering" style="display: none; margin-left: 20px; font-size: 0.65rem; color: #888; margin-top: 2px;">`
@@ -11093,7 +11297,7 @@ ${starCSS}
                         const processingRevenueTotal = (details.processingRevenueBonusPerAction || 0) * quantity;
                         const primaryOutputTotal = baseRevenueTotal + gourmetRevenueTotal + processingRevenueTotal;
                         lines.push(
-                            `<div style="margin-top: 2px; color: #aaa;">${i18n_js.t('taskProfitDisplay.primaryOutputsLabel', { value: formatTotalValue(Math.round(primaryOutputTotal)) })}</div>`
+                            `<div style="margin-top: 2px; color: #aaa;">${i18n.t('taskProfitDisplay.primaryOutputsLabel', { value: formatTotalValue(Math.round(primaryOutputTotal)) })}</div>`
                         );
                         for (const output of details.baseOutputs) {
                             const itemsPerAction = output.itemsPerAction ?? output.itemsPerHour / actionsPerHour;
@@ -11102,11 +11306,11 @@ ${starCSS}
                             const revenueForTask = revenuePerAction * quantity;
                             const dropRateText =
                                 output.dropRate < 1.0
-                                    ? i18n_js.t('taskProfitDisplay.dropRateSuffix', { pct: formatters_js.formatPercentage(output.dropRate, 1) })
+                                    ? i18n.t('taskProfitDisplay.dropRateSuffix', { pct: formatters_js.formatPercentage(output.dropRate, 1) })
                                     : '';
                             const missingPriceNote = output.missingPrice ? ' ⚠' : '';
                             lines.push(
-                                `<div>• ${i18n_js.t('taskProfitDisplay.baseOutputItemLine', {
+                                `<div>• ${i18n.t('taskProfitDisplay.baseOutputItemLine', {
                                 name: output.name,
                                 items: formatters_js.formatFixed(itemsForTask, 1),
                                 price: formatters_js.formatKMB(Math.round(output.priceEach)),
@@ -11125,7 +11329,7 @@ ${starCSS}
                             const revenueForTask = revenuePerAction * quantity;
                             const missingPriceNote = output.missingPrice ? ' ⚠' : '';
                             lines.push(
-                                `<div>• ${i18n_js.t('taskProfitDisplay.gourmetOutputItemLine', {
+                                `<div>• ${i18n.t('taskProfitDisplay.gourmetOutputItemLine', {
                                 name: output.name,
                                 pct: formatters_js.formatPercentage(details.gourmetBonus || 0, 1),
                                 items: formatters_js.formatFixed(itemsForTask, 1),
@@ -11141,7 +11345,7 @@ ${starCSS}
                         const processingBonusTotal = (details.processingRevenueBonusPerAction || 0) * quantity;
                         const processingLabel = `${processingBonusTotal >= 0 ? '+' : '-'}${formatters_js.formatKMB(Math.abs(Math.round(processingBonusTotal)))}`;
                         lines.push(
-                            `<div>• ${i18n_js.t('taskProfitDisplay.processingNetLine', {
+                            `<div>• ${i18n.t('taskProfitDisplay.processingNetLine', {
                             pct: formatters_js.formatPercentage(details.processingBonus || 0, 1),
                             label: processingLabel,
                         })}</div>`
@@ -11158,7 +11362,7 @@ ${starCSS}
                             const producedRevenue = totalProduced * conversion.processedPriceEach;
                             const missingPriceNote = conversion.missingPrice ? ' ⚠' : '';
                             lines.push(
-                                `<div style="margin-left: 10px;">• ${i18n_js.t('taskProfitDisplay.materialConsumedLine', {
+                                `<div style="margin-left: 10px;">• ${i18n.t('taskProfitDisplay.materialConsumedLine', {
                                 name: conversion.rawItem,
                                 amount: formatters_js.formatFixed(totalConsumed, 1),
                                 price: formatters_js.formatKMB(Math.round(conversion.rawPriceEach)),
@@ -11167,7 +11371,7 @@ ${starCSS}
                             })}</div>`
                             );
                             lines.push(
-                                `<div style="margin-left: 10px;">• ${i18n_js.t('taskProfitDisplay.materialProducedLine', {
+                                `<div style="margin-left: 10px;">• ${i18n.t('taskProfitDisplay.materialProducedLine', {
                                 name: conversion.processedItem,
                                 amount: formatters_js.formatFixed(totalProduced, 1),
                                 price: formatters_js.formatKMB(Math.round(conversion.processedPriceEach)),
@@ -11194,14 +11398,14 @@ ${starCSS}
                                 0
                             );
                             lines.push(
-                                `<div style="margin-top: 4px; color: #aaa;">${i18n_js.t('taskProfitDisplay.essenceDropsLabel', { value: formatTotalValue(Math.round(totalEssenceRevenue)) })}</div>`
+                                `<div style="margin-top: 4px; color: #aaa;">${i18n.t('taskProfitDisplay.essenceDropsLabel', { value: formatTotalValue(Math.round(totalEssenceRevenue)) })}</div>`
                             );
                             for (const drop of essenceDrops) {
                                 const dropsForTask = (drop.dropsPerAction || 0) * quantity;
                                 const revenueForTask = (drop.revenuePerAction || 0) * quantity;
                                 const missingPriceNote = drop.missingPrice ? ' ⚠' : '';
                                 lines.push(
-                                    `<div>• ${i18n_js.t('taskProfitDisplay.dropLine', {
+                                    `<div>• ${i18n.t('taskProfitDisplay.dropLine', {
                                     name: drop.itemName,
                                     drops: formatters_js.formatFixed(dropsForTask, 2),
                                     price: formatters_js.formatKMB(Math.round(drop.priceEach)),
@@ -11218,14 +11422,14 @@ ${starCSS}
                                 0
                             );
                             lines.push(
-                                `<div style="margin-top: 4px; color: #aaa;">${i18n_js.t('taskProfitDisplay.rareFindsLabel', { value: formatTotalValue(Math.round(totalRareRevenue)) })}</div>`
+                                `<div style="margin-top: 4px; color: #aaa;">${i18n.t('taskProfitDisplay.rareFindsLabel', { value: formatTotalValue(Math.round(totalRareRevenue)) })}</div>`
                             );
                             for (const drop of rareFindDrops) {
                                 const dropsForTask = (drop.dropsPerAction || 0) * quantity;
                                 const revenueForTask = (drop.revenuePerAction || 0) * quantity;
                                 const missingPriceNote = drop.missingPrice ? ' ⚠' : '';
                                 lines.push(
-                                    `<div>• ${i18n_js.t('taskProfitDisplay.dropLine', {
+                                    `<div>• ${i18n.t('taskProfitDisplay.dropLine', {
                                     name: drop.itemName,
                                     drops: formatters_js.formatFixed(dropsForTask, 2),
                                     price: formatters_js.formatKMB(Math.round(drop.priceEach)),
@@ -11240,7 +11444,7 @@ ${starCSS}
 
                 lines.push(`</div>`);
                 lines.push(
-                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n_js.t(
+                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n.t(
                     'taskProfitDisplay.perActionNote',
                     {
                         qty: profitData.action.breakdown.quantity,
@@ -11255,7 +11459,7 @@ ${starCSS}
 
                 // Net Production (expandable)
                 lines.push(
-                    `<div class="mwi-expandable-header" data-section="production" style="margin-left: 10px; cursor: pointer; user-select: none;">${i18n_js.t('taskProfitDisplay.netProductionLabel', { value: formatTotalValue(netProductionValue) })} ▸</div>`
+                    `<div class="mwi-expandable-header" data-section="production" style="margin-left: 10px; cursor: pointer; user-select: none;">${i18n.t('taskProfitDisplay.netProductionLabel', { value: formatTotalValue(netProductionValue) })} ▸</div>`
                 );
                 lines.push(
                     `<div class="mwi-expandable-section" data-section="production" style="display: none; margin-left: 20px; font-size: 0.65rem; color: #888; margin-top: 2px;">`
@@ -11272,11 +11476,11 @@ ${starCSS}
                     const primaryOutputTotal = baseRevenueTotal + gourmetRevenueTotal;
 
                     lines.push(
-                        `<div style="margin-top: 2px; color: #aaa;">${i18n_js.t('taskProfitDisplay.primaryOutputsLabel', { value: formatTotalValue(Math.round(primaryOutputTotal)) })}</div>`
+                        `<div style="margin-top: 2px; color: #aaa;">${i18n.t('taskProfitDisplay.primaryOutputsLabel', { value: formatTotalValue(Math.round(primaryOutputTotal)) })}</div>`
                     );
 
                     lines.push(
-                        `<div>• ${i18n_js.t('taskProfitDisplay.baseOutputItemLine', {
+                        `<div>• ${i18n.t('taskProfitDisplay.baseOutputItemLine', {
                         name: details.itemName,
                         items: formatters_js.formatFixed(totalItems, 1),
                         price: formatters_js.formatKMB(details.priceEach),
@@ -11288,7 +11492,7 @@ ${starCSS}
                     if (details.gourmetBonus > 0) {
                         const bonusItems = outputAmount * details.gourmetBonus * profitData.action.breakdown.quantity;
                         lines.push(
-                            `<div>• ${i18n_js.t('taskProfitDisplay.gourmetOutputItemLinePlus', {
+                            `<div>• ${i18n.t('taskProfitDisplay.gourmetOutputItemLinePlus', {
                             name: details.itemName,
                             pct: formatters_js.formatPercentage(details.gourmetBonus, 1),
                             items: formatters_js.formatFixed(bonusItems, 1),
@@ -11310,14 +11514,14 @@ ${starCSS}
                             0
                         );
                         lines.push(
-                            `<div style="margin-top: 4px; color: #aaa;">${i18n_js.t('taskProfitDisplay.essenceDropsLabel', { value: formatTotalValue(Math.round(totalEssenceRevenue)) })}</div>`
+                            `<div style="margin-top: 4px; color: #aaa;">${i18n.t('taskProfitDisplay.essenceDropsLabel', { value: formatTotalValue(Math.round(totalEssenceRevenue)) })}</div>`
                         );
                         for (const drop of essenceDrops) {
                             const dropsForTask = (drop.dropsPerAction || 0) * profitData.action.breakdown.quantity;
                             const revenueForTask = (drop.revenuePerAction || 0) * profitData.action.breakdown.quantity;
                             const missingPriceNote = drop.missingPrice ? ' ⚠' : '';
                             lines.push(
-                                `<div>• ${i18n_js.t('taskProfitDisplay.dropLine', {
+                                `<div>• ${i18n.t('taskProfitDisplay.dropLine', {
                                 name: drop.itemName,
                                 drops: formatters_js.formatFixed(dropsForTask, 2),
                                 price: formatters_js.formatKMB(Math.round(drop.priceEach)),
@@ -11334,14 +11538,14 @@ ${starCSS}
                             0
                         );
                         lines.push(
-                            `<div style="margin-top: 4px; color: #aaa;">${i18n_js.t('taskProfitDisplay.rareFindsLabel', { value: formatTotalValue(Math.round(totalRareRevenue)) })}</div>`
+                            `<div style="margin-top: 4px; color: #aaa;">${i18n.t('taskProfitDisplay.rareFindsLabel', { value: formatTotalValue(Math.round(totalRareRevenue)) })}</div>`
                         );
                         for (const drop of rareFindDrops) {
                             const dropsForTask = (drop.dropsPerAction || 0) * profitData.action.breakdown.quantity;
                             const revenueForTask = (drop.revenuePerAction || 0) * profitData.action.breakdown.quantity;
                             const missingPriceNote = drop.missingPrice ? ' ⚠' : '';
                             lines.push(
-                                `<div>• ${i18n_js.t('taskProfitDisplay.dropLine', {
+                                `<div>• ${i18n.t('taskProfitDisplay.dropLine', {
                                 name: drop.itemName,
                                 drops: formatters_js.formatFixed(dropsForTask, 2),
                                 price: formatters_js.formatKMB(Math.round(drop.priceEach)),
@@ -11361,7 +11565,7 @@ ${starCSS}
                     );
                     const hoursNeeded = effectiveActionsPerHour > 0 ? actionsNeeded / effectiveActionsPerHour : 0;
                     lines.push(
-                        `<div style="margin-top: 4px; color: #aaa;">${i18n_js.t('taskProfitDisplay.materialCostsLabel', { value: formatTotalValue(profitData.action.breakdown.materialCost) })}</div>`
+                        `<div style="margin-top: 4px; color: #aaa;">${i18n.t('taskProfitDisplay.materialCostsLabel', { value: formatTotalValue(profitData.action.breakdown.materialCost) })}</div>`
                     );
 
                     for (const mat of details.materialCosts) {
@@ -11379,7 +11583,7 @@ ${starCSS}
                             const totalCost = tea.totalCost * hoursNeeded;
                             const missingPriceNote = tea.missingPrice ? ' ⚠' : '';
                             lines.push(
-                                `<div>• ${i18n_js.t('taskProfitDisplay.teaDrinksLine', {
+                                `<div>• ${i18n.t('taskProfitDisplay.teaDrinksLine', {
                                 name: tea.itemName,
                                 drinks: formatters_js.formatFixed(drinksNeeded, 1),
                                 price: formatters_js.formatKMB(Math.round(tea.pricePerDrink)),
@@ -11395,7 +11599,7 @@ ${starCSS}
 
                 // Net Production now shown in header
                 lines.push(
-                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n_js.t(
+                    `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${i18n.t(
                     'taskProfitDisplay.perActionNote',
                     {
                         qty: profitData.action.breakdown.quantity,
@@ -11410,7 +11614,7 @@ ${starCSS}
                 const speedTimeHTML = this.buildSpeedTimeHTML(profitData);
                 if (speedTimeHTML) {
                     lines.push(
-                        `<div class="mwi-expandable-header" data-section="speedtime" style="margin-top: 6px; cursor: pointer; user-select: none; color: #aaa;">${i18n_js.t('alchemyProfitDisplay.actionSpeedTimeTitle')} ▸</div>`
+                        `<div class="mwi-expandable-header" data-section="speedtime" style="margin-top: 6px; cursor: pointer; user-select: none; color: #aaa;">${i18n.t('alchemyProfitDisplay.actionSpeedTimeTitle')} ▸</div>`
                     );
                     lines.push(
                         `<div class="mwi-expandable-section" data-section="speedtime" style="display: none; margin-left: 10px; font-size: 0.65rem; color: #888; margin-top: 2px;">`
@@ -11428,7 +11632,7 @@ ${starCSS}
                   ? '#4ade80'
                   : config.COLOR_LOSS;
             lines.push(
-                `<div style="font-weight: bold; color: ${totalProfitColor};">${i18n_js.t('taskProfitDisplay.totalProfitLabel', { value: formatTotalValue(profitData.totalProfit) })}</div>`
+                `<div style="font-weight: bold; color: ${totalProfitColor};">${i18n.t('taskProfitDisplay.totalProfitLabel', { value: formatTotalValue(profitData.totalProfit) })}</div>`
             );
 
             return lines.join('');
@@ -11488,11 +11692,11 @@ ${starCSS}
 
             // Speed
             lines.push(
-                `<div>${i18n_js.t('taskProfitDisplay.baseSpeedLine', { base: formatters_js.formatFixed(baseTime, 2), after: formatters_js.formatFixed(displayTimeAfterEquip, 2) })}</div>`
+                `<div>${i18n.t('taskProfitDisplay.baseSpeedLine', { base: formatters_js.formatFixed(baseTime, 2), after: formatters_js.formatFixed(displayTimeAfterEquip, 2) })}</div>`
             );
             if (speedBonus + personalSpeedBonus > 0) {
                 lines.push(
-                    `<div>${i18n_js.t('taskProfitDisplay.speedBonusLine', {
+                    `<div>${i18n.t('taskProfitDisplay.speedBonusLine', {
                     pct: formatters_js.formatPercentage(speedBonus + personalSpeedBonus, 1),
                     rate: profitHelpers_js.calculateActionsPerHour(timeAfterEquip).toFixed(0),
                 })}</div>`
@@ -11515,14 +11719,14 @@ ${starCSS}
             }
             if (personalSpeedBonus > 0) {
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.scrollOfActionSpeedLine', { pct: formatters_js.formatPercentage(personalSpeedBonus, 1) })}</div>`
+                    `<div style="margin-left: 10px;">- ${i18n.t('taskProfitDisplay.scrollOfActionSpeedLine', { pct: formatters_js.formatPercentage(personalSpeedBonus, 1) })}</div>`
                 );
             }
 
             // Task Speed
             if (isTaskAction && taskSpeedBonus > 0) {
                 lines.push(
-                    `<div style="margin-top: 4px; font-weight: 500; color: #ccc;">${i18n_js.t('taskProfitDisplay.taskSpeedMultiplicativeLine', { pct: formatters_js.formatFixed(taskSpeedBonus, 2) })}</div>`
+                    `<div style="margin-top: 4px; font-weight: 500; color: #ccc;">${i18n.t('taskProfitDisplay.taskSpeedMultiplicativeLine', { pct: formatters_js.formatFixed(taskSpeedBonus, 2) })}</div>`
                 );
                 lines.push(
                     `<div>${formatters_js.formatFixed(displayTimeAfterEquip, 2)}s → ${formatters_js.formatFixed(finalActionTime, 2)}s | ${actionsPerHour.toFixed(0)}/hr</div>`
@@ -11545,14 +11749,14 @@ ${starCSS}
                 const savedSeconds = baseActionsNeeded * (displayTimeAfterEquip - finalActionTime);
                 if (savedSeconds > 0) {
                     lines.push(
-                        `<div>${i18n_js.t('taskProfitDisplay.taskBadgeTimeSavedLine', { time: formatters_js.timeReadable(savedSeconds) })}</div>`
+                        `<div>${i18n.t('taskProfitDisplay.taskBadgeTimeSavedLine', { time: formatters_js.timeReadable(savedSeconds) })}</div>`
                     );
                 }
             }
 
             // Efficiency
             lines.push(
-                `<div style="margin-top: 4px; font-weight: 500; color: #ccc;">${i18n_js.t(
+                `<div style="margin-top: 4px; font-weight: 500; color: #ccc;">${i18n.t(
                 'taskProfitDisplay.efficiencyOutputLine',
                 {
                     pct: formatters_js.formatFixed(totalEfficiency, 2),
@@ -11563,11 +11767,11 @@ ${starCSS}
             );
             if (eb.levelEfficiency > 0 || eb.actionLevelBreakdown?.length > 0) {
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.levelEfficiencyLine', { pct: formatters_js.formatFixed(eb.levelEfficiency, 2) })}</div>`
+                    `<div style="margin-left: 10px;">- ${i18n.t('taskProfitDisplay.levelEfficiencyLine', { pct: formatters_js.formatFixed(eb.levelEfficiency, 2) })}</div>`
                 );
                 const rawLevelDelta = eb.skillLevel - eb.baseRequirement;
                 lines.push(
-                    `<div style="margin-left: 20px;">- ${i18n_js.t('taskProfitDisplay.rawLevelDeltaLine', {
+                    `<div style="margin-left: 20px;">- ${i18n.t('taskProfitDisplay.rawLevelDeltaLine', {
                     pct: formatters_js.formatFixed(rawLevelDelta, 2),
                     skillLevel: eb.skillLevel,
                     baseRequirement: eb.baseRequirement,
@@ -11576,14 +11780,14 @@ ${starCSS}
                 if (eb.actionLevelBreakdown?.length > 0) {
                     for (const tea of eb.actionLevelBreakdown) {
                         lines.push(
-                            `<div style="margin-left: 20px;">- ${i18n_js.t('taskProfitDisplay.levelImpactLine', {
+                            `<div style="margin-left: 20px;">- ${i18n.t('taskProfitDisplay.levelImpactLine', {
                             name: tea.name,
                             pct: formatters_js.formatFixed(-tea.baseActionLevel, 2),
                         })}</div>`
                         );
                         if (tea.dcContribution > 0) {
                             lines.push(
-                                `<div style="margin-left: 30px;">- ${i18n_js.t('taskProfitDisplay.drinkConcentrationLine', { pct: formatters_js.formatFixed(-tea.dcContribution, 2) })}</div>`
+                                `<div style="margin-left: 30px;">- ${i18n.t('taskProfitDisplay.drinkConcentrationLine', { pct: formatters_js.formatFixed(-tea.dcContribution, 2) })}</div>`
                             );
                         }
                     }
@@ -11591,7 +11795,7 @@ ${starCSS}
             }
             if (eb.houseEfficiency > 0) {
                 const roomHrid = HOUSE_ROOM_MAP[actionDetails.type];
-                let roomLabel = i18n_js.t('taskProfitDisplay.unknownRoomLabel');
+                let roomLabel = i18n.t('taskProfitDisplay.unknownRoomLabel');
                 if (roomHrid) {
                     const room = dataManager.getHouseRooms().get(roomHrid);
                     const roomName = roomHrid
@@ -11600,20 +11804,20 @@ ${starCSS}
                         .split('_')
                         .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
                         .join(' ');
-                    roomLabel = i18n_js.t('taskProfitDisplay.roomLevelLabel', { roomName, level: room?.level || 0 });
+                    roomLabel = i18n.t('taskProfitDisplay.roomLevelLabel', { roomName, level: room?.level || 0 });
                 }
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.houseEfficiencyLine', { pct: formatters_js.formatFixed(eb.houseEfficiency, 2), roomLabel })}</div>`
+                    `<div style="margin-left: 10px;">- ${i18n.t('taskProfitDisplay.houseEfficiencyLine', { pct: formatters_js.formatFixed(eb.houseEfficiency, 2), roomLabel })}</div>`
                 );
             }
             if (eb.equipmentEfficiency > 0) {
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.equipmentEfficiencyLine', { pct: formatters_js.formatFixed(eb.equipmentEfficiency, 2) })}</div>`
+                    `<div style="margin-left: 10px;">- ${i18n.t('taskProfitDisplay.equipmentEfficiencyLine', { pct: formatters_js.formatFixed(eb.equipmentEfficiency, 2) })}</div>`
                 );
             }
             if (eb.achievementEfficiency > 0) {
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.achievementEfficiencyLine', { pct: formatters_js.formatFixed(eb.achievementEfficiency, 2) })}</div>`
+                    `<div style="margin-left: 10px;">- ${i18n.t('taskProfitDisplay.achievementEfficiencyLine', { pct: formatters_js.formatFixed(eb.achievementEfficiency, 2) })}</div>`
                 );
             }
             if (eb.teaBreakdown?.length > 0) {
@@ -11623,7 +11827,7 @@ ${starCSS}
                     );
                     if (tea.dcContribution > 0) {
                         lines.push(
-                            `<div style="margin-left: 20px;">- ${i18n_js.t('taskProfitDisplay.drinkConcentrationLine', { pct: `+${formatters_js.formatFixed(tea.dcContribution, 2)}` })}</div>`
+                            `<div style="margin-left: 20px;">- ${i18n.t('taskProfitDisplay.drinkConcentrationLine', { pct: `+${formatters_js.formatFixed(tea.dcContribution, 2)}` })}</div>`
                         );
                     }
                 }
@@ -11631,7 +11835,7 @@ ${starCSS}
             if (eb.communityEfficiency > 0) {
                 const communityBuffLevel = dataManager.getCommunityBuffLevel('/community_buff_types/production_efficiency');
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.communityEfficiencyLine', {
+                    `<div style="margin-left: 10px;">- ${i18n.t('taskProfitDisplay.communityEfficiencyLine', {
                     pct: formatters_js.formatFixed(eb.communityEfficiency, 2),
                     tier: communityBuffLevel,
                 })}</div>`
@@ -11639,13 +11843,13 @@ ${starCSS}
             }
             if (eb.personalEfficiency > 0) {
                 lines.push(
-                    `<div style="margin-left: 10px;">- ${i18n_js.t('taskProfitDisplay.sealEfficiencyLine', { pct: formatters_js.formatFixed(eb.personalEfficiency, 2) })}</div>`
+                    `<div style="margin-left: 10px;">- ${i18n.t('taskProfitDisplay.sealEfficiencyLine', { pct: formatters_js.formatFixed(eb.personalEfficiency, 2) })}</div>`
                 );
             }
 
             // Total time
             lines.push(
-                `<div style="margin-top: 4px; font-weight: 500; color: ${config.COLOR_INFO};">${i18n_js.t('taskProfitDisplay.totalTimeLine', { time: formatters_js.timeReadable(completionSeconds) })}</div>`
+                `<div style="margin-top: 4px; font-weight: 500; color: ${config.COLOR_INFO};">${i18n.t('taskProfitDisplay.totalTimeLine', { time: formatters_js.timeReadable(completionSeconds) })}</div>`
             );
 
             return lines.join('');
@@ -11692,7 +11896,7 @@ ${starCSS}
             color: #888;
             font-style: italic;
         `;
-            loadingContainer.textContent = `⏳ ${i18n_js.t('taskProfitDisplay.loadingMarketDataLabel')}`;
+            loadingContainer.textContent = `⏳ ${i18n.t('taskProfitDisplay.loadingMarketDataLabel')}`;
 
             // Store task key for reroll detection
             const taskKey = `${taskData.description}|${taskData.quantity}`;
@@ -11719,28 +11923,28 @@ ${starCSS}
             const queuedActionHrids = new Set(currentActions.map((a) => a.actionHrid));
             const activeActionHrid = currentActions.length > 0 ? currentActions[0].actionHrid : null;
 
-            // Get React fiber root for quest extraction
-            const rootEl = document.getElementById('root');
-            const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-
+            const pass = new Map();
             const taskCards = taskListNode.querySelectorAll(selectors_js.GAME.TASK_CARD);
             for (const taskCard of taskCards) {
-                this._updateQueuedIndicatorForCard(taskCard, rootFiber, queuedActionHrids, activeActionHrid);
+                this._updateQueuedIndicatorForCard(taskCard, pass, queuedActionHrids, activeActionHrid);
             }
         }
 
         /**
          * Update queued indicator for a single task card
          * @param {HTMLElement} taskCard - Task card DOM element
-         * @param {Object|null} rootFiber - React fiber root
+         * @param {Map} pass - Host lookup for this board
          * @param {Set<string>} queuedActionHrids - Set of action HRIDs in the queue
          * @param {string|null} activeActionHrid - The first (active) action HRID
          */
-        _updateQueuedIndicatorForCard(taskCard, rootFiber, queuedActionHrids, activeActionHrid) {
+        _updateQueuedIndicatorForCard(taskCard, pass, queuedActionHrids, activeActionHrid) {
             const existingIndicator = taskCard.querySelector('.mwi-task-queued-indicator');
 
             // Extract quest data from React fiber tree
-            const quest = this._getQuestFromFiber(taskCard, rootFiber);
+            const quest =
+                queuedActionHrids.size && taskCard.querySelector('button.Button_success__6d6kU')
+                    ? getQuestFromTaskCard(taskCard, pass)
+                    : null;
             if (!quest) {
                 if (existingIndicator) existingIndicator.remove();
                 return;
@@ -11763,8 +11967,8 @@ ${starCSS}
             // Determine if active (first in queue) or queued
             const isActive = matchActionHrid === activeActionHrid;
             const label = isActive
-                ? `▶ ${i18n_js.t('taskProfitDisplay.activeIndicatorLabel')}`
-                : `⏸ ${i18n_js.t('taskProfitDisplay.queuedIndicatorLabel')}`;
+                ? `▶ ${i18n.t('taskProfitDisplay.activeIndicatorLabel')}`
+                : `⏸ ${i18n.t('taskProfitDisplay.queuedIndicatorLabel')}`;
             const color = isActive ? config.COLOR_ACCENT : config.COLOR_TEXT_SECONDARY;
 
             if (existingIndicator) {
@@ -11812,37 +12016,6 @@ ${starCSS}
         }
 
         /**
-         * Extract quest data from a task card's React fiber tree
-         * @param {HTMLElement} taskCard - Task card DOM element
-         * @param {Object|null} rootFiber - React fiber root
-         * @returns {Object|null} Quest object or null
-         */
-        _getQuestFromFiber(taskCard, rootFiber) {
-            if (!rootFiber) return null;
-
-            const goBtn = taskCard.querySelector('button.Button_success__6d6kU');
-            if (!goBtn) return null;
-
-            function walk(fiber, target) {
-                if (!fiber) return null;
-                if (fiber.stateNode === target) return fiber;
-                return walk(fiber.child, target) || walk(fiber.sibling, target);
-            }
-
-            const btnFiber = walk(rootFiber, goBtn);
-            if (!btnFiber) return null;
-
-            let f = btnFiber.return;
-            while (f) {
-                if (f.memoizedProps?.characterQuest && f.memoizedProps?.rerollRandomTaskHandler) {
-                    return f.memoizedProps.characterQuest;
-                }
-                f = f.return;
-            }
-            return null;
-        }
-
-        /**
          * Refresh colors on existing task profit displays
          */
         refresh() {
@@ -11881,17 +12054,8 @@ ${starCSS}
             // Clear pending tasks
             this.pendingTaskNodes.clear();
 
-            // Clean up event listeners before removing profit displays
-            document.querySelectorAll(selectors_js.TOOLASHA.TASK_PROFIT).forEach((el) => {
-                const listeners = this.eventListeners.get(el);
-                if (listeners) {
-                    listeners.forEach((listener, element) => {
-                        element.removeEventListener('click', listener);
-                    });
-                    this.eventListeners.delete(el);
-                }
-                el.remove();
-            });
+            this.profitRequests = new WeakMap();
+            document.querySelectorAll(selectors_js.TOOLASHA.TASK_PROFIT).forEach((el) => this._removeProfitDisplay(el));
 
             // Remove queued indicators
             document.querySelectorAll('.mwi-task-queued-indicator').forEach((el) => el.remove());
@@ -11914,6 +12078,7 @@ ${starCSS}
         constructor() {
             this.taskRerollData = new Map(); // key: taskId, value: { coinRerollCount, cowbellRerollCount }
             this.unregisterHandlers = [];
+            this.cardPassTimer = null;
             this.isInitialized = false;
             this.storeName = 'rerollSpending';
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
@@ -12021,6 +12186,8 @@ ${starCSS}
         cleanup() {
             this.unregisterHandlers.forEach((unregister) => unregister());
             this.unregisterHandlers = [];
+            clearTimeout(this.cardPassTimer);
+            this.cardPassTimer = null;
             this.timerRegistry.clearAll();
             document.getElementById('mwi-task-action-min-height')?.remove();
             this.taskRerollData.clear();
@@ -12185,9 +12352,12 @@ ${starCSS}
 
             // Watch for individual tasks appearing
             const unregisterTask = domObserver.onClass('TaskRerollTracker-Task', 'RandomTask_randomTask', () => {
-                // Small delay to let task data settle
-                const taskTimeout = setTimeout(() => this.updateAllTaskDisplays(), 100);
-                this.timerRegistry.registerTimeout(taskTimeout);
+                // All cards in this burst share one pass, including the claimed-id set.
+                clearTimeout(this.cardPassTimer);
+                this.cardPassTimer = setTimeout(() => {
+                    this.cardPassTimer = null;
+                    this.updateAllTaskDisplays();
+                }, 100);
             });
             this.unregisterHandlers.push(unregisterTask);
         }
@@ -12337,7 +12507,7 @@ ${starCSS}
                 background: rgba(0, 0, 0, 0.3);
                 visibility: hidden;
             `;
-                displayElement.textContent = i18n_js.t('taskRerollTracker.rerollSpentPlaceholder');
+                displayElement.textContent = i18n.t('taskRerollTracker.rerollSpentPlaceholder');
 
                 const taskContent = taskElement.querySelector(selectors_js.GAME.TASK_CONTENT);
                 if (taskContent) {
@@ -12372,7 +12542,7 @@ ${starCSS}
             }
 
             if (parts.length > 0) {
-                displayElement.textContent = i18n_js.t('taskRerollTracker.rerollSpentLabel', { value: parts.join(' + ') });
+                displayElement.textContent = i18n.t('taskRerollTracker.rerollSpentLabel', { value: parts.join(' + ') });
                 displayElement.style.visibility = 'visible';
             } else {
                 displayElement.style.visibility = 'hidden';
@@ -12768,7 +12938,7 @@ ${starCSS}
             // Create battle icon (combat icon is in misc_sprite)
             const battleIcon = this.createFilterIcon(
                 'battle',
-                i18n_js.t('taskIconFilters.battleFilterLabel'),
+                i18n.t('taskIconFilters.battleFilterLabel'),
                 'combat',
                 () => this.getBattleFilterEnabled(),
                 'misc'
@@ -13107,6 +13277,7 @@ ${starCSS}
         constructor() {
             this.initialized = false;
             this.observers = [];
+            this.pendingIconPass = null;
             this.characterSwitchingHandler = null;
 
             // Cache for parsed game data
@@ -13225,17 +13396,20 @@ ${starCSS}
             // Process existing task cards
             this.processAllTaskCards();
 
-            // Watch for task list appearing
-            const unregisterTaskList = domObserver.onClass('TaskIcons-TaskList', 'TasksPanel_taskList', () => {
-                this.processAllTaskCards();
-            });
-            this.observers.push(unregisterTaskList);
-
-            // Watch for individual task cards appearing
-            const unregisterTask = domObserver.onClass('TaskIcons-Task', 'RandomTask_randomTask', () => {
-                this.processAllTaskCards();
-            });
-            this.observers.push(unregisterTask);
+            // A single render adds the list and every card. Finish this mutation delivery
+            // before scanning them once, still before the next paint.
+            const scheduleIcons = () => {
+                if (this.pendingIconPass) return;
+                const run = () => {
+                    if (this.pendingIconPass !== run) return;
+                    this.pendingIconPass = null;
+                    this.processAllTaskCards();
+                };
+                this.pendingIconPass = run;
+                queueMicrotask(run);
+            };
+            this.observers.push(domObserver.onClass('TaskIcons-TaskList', 'TasksPanel_taskList', scheduleIcons));
+            this.observers.push(domObserver.onClass('TaskIcons-Task', 'RandomTask_randomTask', scheduleIcons));
 
             // Fetch all sprite URLs from manifest, then inject monster sprite and re-process
             assetManifest.fetchManifest().then((urls) => {
@@ -13327,8 +13501,8 @@ ${starCSS}
             font-weight: 500;
             margin-top: 4px;
         `;
-            warning.textContent = i18n_js.t('taskIcons.spriteWarning');
-            warning.title = i18n_js.t('taskIcons.spriteWarningTooltip');
+            warning.textContent = i18n.t('taskIcons.spriteWarning');
+            warning.title = i18n.t('taskIcons.spriteWarningTooltip');
 
             titleElement.appendChild(warning);
             this.spriteWarningShown = true;
@@ -13366,6 +13540,7 @@ ${starCSS}
             this.checkAndShowSpriteWarning();
 
             const taskCards = taskList.querySelectorAll(selectors_js.GAME.TASK_CARD);
+            const pass = new Map();
 
             taskCards.forEach((card) => {
                 // Get current task name
@@ -13385,7 +13560,7 @@ ${starCSS}
                     this.removeIcons(card);
 
                     // Add new icons
-                    this.addIconsToTaskCard(card);
+                    this.addIconsToTaskCard(card, pass);
 
                     // Mark the card processed only once it has an icon, so a pass that found nothing to draw
                     // (sprites or game data not ready yet) is retried instead of skipped for good
@@ -13422,18 +13597,19 @@ ${starCSS}
         /**
          * Add icon overlays to a task card
          */
-        addIconsToTaskCard(taskCard) {
+        addIconsToTaskCard(taskCard, pass) {
             // Parse task description to get task type and name
             const taskInfo = this.parseTaskCard(taskCard);
             if (!taskInfo) {
                 return;
             }
 
+            const quest = getQuestFromTaskCard(taskCard, pass);
             // Add appropriate icons based on task type
             if (taskInfo.isCombatTask) {
-                this.addMonsterIcon(taskCard, taskInfo);
+                this.addMonsterIcon(taskCard, taskInfo, quest);
             } else {
-                this.addActionIcon(taskCard, taskInfo);
+                this.addActionIcon(taskCard, taskInfo, quest);
             }
         }
 
@@ -13500,20 +13676,20 @@ ${starCSS}
         /**
          * Find action HRID by display name
          */
-        findActionHrid(actionName, taskCard = null) {
+        findActionHrid(actionName, quest) {
             // Resolve via the card's own quest data first - locale-independent, unlike matching
             // the card's translated task text used as a fallback below.
-            const questActionHrid = taskCard ? getQuestFromTaskCard(taskCard)?.actionHrid : null;
+            const questActionHrid = quest?.actionHrid;
             return questActionHrid || getActionHridFromName(actionName);
         }
 
         /**
          * Find monster HRID by display name
          */
-        findMonsterHrid(monsterName, taskCard = null) {
+        findMonsterHrid(monsterName, quest) {
             // Resolve via the card's own quest data first - locale-independent, unlike matching
             // the card's translated task text used as a fallback below.
-            const questMonsterHrid = taskCard ? getQuestFromTaskCard(taskCard)?.monsterHrid : null;
+            const questMonsterHrid = quest?.monsterHrid;
             if (questMonsterHrid) return questMonsterHrid;
 
             // Strip zone tier suffix (e.g., "Grizzly BearZ8" → "Grizzly Bear")
@@ -13532,8 +13708,8 @@ ${starCSS}
         /**
          * Add action icon to task card
          */
-        addActionIcon(taskCard, taskInfo) {
-            const actionHrid = this.findActionHrid(taskInfo.taskName, taskCard);
+        addActionIcon(taskCard, taskInfo, quest) {
+            const actionHrid = this.findActionHrid(taskInfo.taskName, quest);
             if (!actionHrid) {
                 return;
             }
@@ -13581,8 +13757,8 @@ ${starCSS}
         /**
          * Add monster icon to task card
          */
-        async addMonsterIcon(taskCard, taskInfo) {
-            const monsterHrid = this.findMonsterHrid(taskInfo.taskName, taskCard);
+        async addMonsterIcon(taskCard, taskInfo, quest) {
+            const monsterHrid = this.findMonsterHrid(taskInfo.taskName, quest);
             if (!monsterHrid) {
                 return;
             }
@@ -13933,6 +14109,7 @@ ${starCSS}
         cleanup() {
             this.observers.forEach((unregister) => unregister());
             this.observers = [];
+            this.pendingIconPass = null;
 
             // Remove sprite warning
             this.removeSpriteWarning();
@@ -13975,6 +14152,89 @@ ${starCSS}
     const taskIcons = new TaskIcons();
 
     /**
+     * A board mount adds many cards in one mutation delivery. Give each burst its own
+     * 150 ms settling time and one synchronous pass. Never reuse fibers on a later event.
+     */
+    function watchTaskCards(name, feature) {
+        let batch;
+        let questPending = false;
+        const timers = new Set();
+        const unregister = domObserver.onClass(name, 'RandomTask_randomTask', (card) => {
+            if (!batch) {
+                const cards = new Set();
+                batch = cards;
+                queueMicrotask(() => {
+                    batch = null;
+                });
+                const timer = setTimeout(() => {
+                    timers.delete(timer);
+                    const pass = new Map();
+                    for (const node of cards) if (node.isConnected) feature._processTaskCard(node, pass);
+                }, 150);
+                timers.add(timer);
+            }
+            batch.add(card);
+        });
+        const onQuest = () => {
+            // Only combine events from this turn. A later quest change must not postpone
+            // protection on the previous one, or use its timer before the new UI settles.
+            if (questPending) return;
+            questPending = true;
+            queueMicrotask(() => {
+                questPending = false;
+            });
+            const timer = setTimeout(() => {
+                timers.delete(timer);
+                feature._processAllCards();
+            }, 300);
+            timers.add(timer);
+        };
+        webSocketHook.on('quests_updated', onQuest);
+        return () => {
+            unregister();
+            webSocketHook.off('quests_updated', onQuest);
+            for (const timer of timers) clearTimeout(timer);
+            timers.clear();
+        };
+    }
+
+    /**
+     * Reroll controls accept more anchors than the profit display. Preserve the game's
+     * first depth-first match and anchor precedence for protection. Walk only as far
+     * as the requested element, remembering earlier elements for the rest of this pass.
+     */
+    function getRerollQuest(card, pass = new Map()) {
+        const container = document.getElementById('root')?._reactRootContainer;
+        const root = container?.current || container?._internalRoot?.current;
+        if (!root) return null;
+
+        if (!pass.has(root)) pass.set(root, { stack: [root], visited: new Set(), hosts: new Map() });
+        const { stack, visited, hosts } = pass.get(root);
+        const anchors = [
+            card.querySelector('button.Button_success__6d6kU'),
+            card.querySelector('button'),
+            card.querySelector('[class*="RandomTask_name"]'),
+            card,
+        ];
+        for (const target of anchors) {
+            if (!target) continue;
+            while (!hosts.has(target) && stack.length) {
+                const fiber = stack.pop();
+                if (visited.has(fiber)) continue;
+                visited.add(fiber);
+                const node = fiber.stateNode;
+                if (node?.nodeType === 1 && !hosts.has(node)) hosts.set(node, fiber);
+                if (fiber.sibling) stack.push(fiber.sibling);
+                if (fiber.child) stack.push(fiber.child);
+            }
+            for (let parent = hosts.get(target)?.return; parent; parent = parent.return) {
+                if (parent.memoizedProps?.characterQuest) return parent.memoizedProps.characterQuest;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Task Card Visual State
      * Shared repaint for the reroll-related border/badge on a task card. Task Reroll Protection,
      * Task Auto-Reroll Reminder, and Task Token Threshold each write their own signal to a dataset
@@ -13984,6 +14244,24 @@ ${starCSS}
      * border/badge, even over manual protection's green border.
      */
 
+
+    // React can reuse a red card for a different quest before the deferred repaint.
+    // At click time validate the active signal against the live quest or token reward.
+    const autoRules = new WeakMap();
+    const tokenRules = new WeakMap();
+
+    function setAutoRerollRule(card, feature) {
+        autoRules.set(card, feature);
+    }
+
+    function setTokenRule(card, feature) {
+        tokenRules.set(card, feature);
+    }
+
+    function isRerollRecommended(card, quest) {
+        if (card.dataset.mwiAutoReroll === '1' && (autoRules.get(card)?._isQuestFlagged(quest) ?? true)) return true;
+        return card.dataset.mwiTokenFlag === '1' && (tokenRules.get(card)?.qualifiesNow(card) ?? true);
+    }
 
     const OUTLINE_RED = '2px solid rgba(239, 68, 68, 0.7)';
     const SHADOW_RED = '0 0 8px 2px rgba(239, 68, 68, 0.3)';
@@ -14002,18 +14280,18 @@ ${starCSS}
         const isProtected = taskCard.dataset.mwiProtected === '1';
         const isAtCap = taskCard.dataset.mwiAtCap === '1';
 
-        _clearBadge(taskCard, 'mwi-autoreroll-badge');
-        _clearBadge(taskCard, 'mwi-token-badge');
+        if (!isAutoReroll) _clearBadge(taskCard, 'mwi-autoreroll-badge');
+        if (isAutoReroll || !isTokenFlagged) _clearBadge(taskCard, 'mwi-token-badge');
 
         if (isAutoReroll || isTokenFlagged) {
             _setOutline(taskCard, OUTLINE_RED, SHADOW_RED);
             if (isAutoReroll) {
-                _showBadge(taskCard, 'mwi-autoreroll-badge', i18n_js.t('taskCardVisualState.rerollBadgeText'));
+                _showBadge(taskCard, 'mwi-autoreroll-badge', i18n.t('taskCardVisualState.rerollBadgeText'));
             } else {
                 _showBadge(
                     taskCard,
                     'mwi-token-badge',
-                    taskCard.dataset.mwiTokenFlagText || i18n_js.t('taskTokenThreshold.lowTokensFlag')
+                    taskCard.dataset.mwiTokenFlagText || i18n.t('taskTokenThreshold.lowTokensFlag')
                 );
             }
             return;
@@ -14066,7 +14344,7 @@ ${starCSS}
 
             taskCard.appendChild(badge);
         }
-        badge.textContent = text;
+        if (badge.textContent !== text) badge.textContent = text;
     }
 
     function _clearBadge(taskCard, className) {
@@ -14089,16 +14367,16 @@ ${starCSS}
     // (which Toolasha mirrors) only changes on a full page reload, so the locale
     // active at load time is the locale active for the lifetime of this module.
     const TASK_SKILL_TYPES = {
-        '/action_types/milking': i18n_js.t('labSim.skillMilking'),
-        '/action_types/foraging': i18n_js.t('labSim.skillForaging'),
-        '/action_types/woodcutting': i18n_js.t('labSim.skillWoodcutting'),
-        '/action_types/cheesesmithing': i18n_js.t('labSim.skillCheesesmithing'),
-        '/action_types/crafting': i18n_js.t('labSim.skillCrafting'),
-        '/action_types/tailoring': i18n_js.t('labSim.skillTailoring'),
-        '/action_types/cooking': i18n_js.t('labSim.skillCooking'),
-        '/action_types/brewing': i18n_js.t('labSim.skillBrewing'),
-        '/action_types/alchemy': i18n_js.t('labSim.skillAlchemy'),
-        '/action_types/enhancing': i18n_js.t('labSim.skillEnhancing'),
+        '/action_types/milking': i18n.t('labSim.skillMilking'),
+        '/action_types/foraging': i18n.t('labSim.skillForaging'),
+        '/action_types/woodcutting': i18n.t('labSim.skillWoodcutting'),
+        '/action_types/cheesesmithing': i18n.t('labSim.skillCheesesmithing'),
+        '/action_types/crafting': i18n.t('labSim.skillCrafting'),
+        '/action_types/tailoring': i18n.t('labSim.skillTailoring'),
+        '/action_types/cooking': i18n.t('labSim.skillCooking'),
+        '/action_types/brewing': i18n.t('labSim.skillBrewing'),
+        '/action_types/alchemy': i18n.t('labSim.skillAlchemy'),
+        '/action_types/enhancing': i18n.t('labSim.skillEnhancing'),
     };
 
     // Display label for a task item's type slug (last segment of its action_type HRID,
@@ -14106,18 +14384,18 @@ ${starCSS}
     // Task Auto-Reroll and Task Reroll Protection's popup list rendering, which both
     // derive this same slug from `action.type?.split('/').pop() || 'other'`.
     const TASK_TYPE_LABELS = {
-        milking: i18n_js.t('labSim.skillMilking'),
-        foraging: i18n_js.t('labSim.skillForaging'),
-        woodcutting: i18n_js.t('labSim.skillWoodcutting'),
-        cheesesmithing: i18n_js.t('labSim.skillCheesesmithing'),
-        crafting: i18n_js.t('labSim.skillCrafting'),
-        tailoring: i18n_js.t('labSim.skillTailoring'),
-        cooking: i18n_js.t('labSim.skillCooking'),
-        brewing: i18n_js.t('labSim.skillBrewing'),
-        alchemy: i18n_js.t('labSim.skillAlchemy'),
-        enhancing: i18n_js.t('labSim.skillEnhancing'),
-        combat: i18n_js.t('guildCreditValue.buffLabelCombat'),
-        other: i18n_js.t('taskSkillGroups.otherTypeLabel'),
+        milking: i18n.t('labSim.skillMilking'),
+        foraging: i18n.t('labSim.skillForaging'),
+        woodcutting: i18n.t('labSim.skillWoodcutting'),
+        cheesesmithing: i18n.t('labSim.skillCheesesmithing'),
+        crafting: i18n.t('labSim.skillCrafting'),
+        tailoring: i18n.t('labSim.skillTailoring'),
+        cooking: i18n.t('labSim.skillCooking'),
+        brewing: i18n.t('labSim.skillBrewing'),
+        alchemy: i18n.t('labSim.skillAlchemy'),
+        enhancing: i18n.t('labSim.skillEnhancing'),
+        combat: i18n.t('guildCreditValue.buffLabelCombat'),
+        other: i18n.t('taskSkillGroups.otherTypeLabel'),
     };
 
     /**
@@ -14224,19 +14502,22 @@ ${starCSS}
          * it under the scoped key so this only runs once per character.
          * @private
          */
-        async _loadCapProtection() {
+        async _loadCapProtection(owner = this.owner) {
+            const characterId = dataManager.getCurrentCharacterId();
+            const current = () => this.owner === owner && characterId === dataManager.getCurrentCharacterId();
             const scopedEnabled = await storage.get(getCharacterScopedKey$1(CAP_ENABLED_KEY), 'settings', NO_SCOPED_VALUE);
-
-            if (scopedEnabled === NO_SCOPED_VALUE) {
-                this.capProtectionEnabled = await storage.get(CAP_ENABLED_KEY, 'settings', false);
-                this.coinThreshold = await storage.get(CAP_COIN_KEY, 'settings', 320000);
-                this.cowbellThreshold = await storage.get(CAP_COWBELL_KEY, 'settings', 32);
-                await this._saveCapProtection();
-            } else {
-                this.capProtectionEnabled = scopedEnabled;
-                this.coinThreshold = await storage.get(getCharacterScopedKey$1(CAP_COIN_KEY), 'settings', 320000);
-                this.cowbellThreshold = await storage.get(getCharacterScopedKey$1(CAP_COWBELL_KEY), 'settings', 32);
-            }
+            if (!current()) return;
+            const migrate = scopedEnabled === NO_SCOPED_VALUE;
+            const [enabled, coin, cowbell] = await Promise.all([
+                migrate ? storage.get(CAP_ENABLED_KEY, 'settings', false) : scopedEnabled,
+                storage.get(migrate ? CAP_COIN_KEY : getCharacterScopedKey$1(CAP_COIN_KEY), 'settings', 320000),
+                storage.get(migrate ? CAP_COWBELL_KEY : getCharacterScopedKey$1(CAP_COWBELL_KEY), 'settings', 32),
+            ]);
+            if (!current()) return;
+            this.capProtectionEnabled = enabled;
+            this.coinThreshold = coin;
+            this.cowbellThreshold = cowbell;
+            if (migrate) await this._saveCapProtection(true);
         }
 
         async initialize() {
@@ -14244,30 +14525,20 @@ ${starCSS}
             if (!config.getSetting('taskRerollProtection')) return;
 
             this.isInitialized = true;
-
-            // Load protected list from storage
-            const saved = await storage.getJSON(getStorageKey$2(), 'settings', []);
+            const owner = { characterId: dataManager.getCurrentCharacterId() };
+            this.owner = owner;
+            const [saved, savedSkills] = await Promise.all([
+                storage.getJSON(getStorageKey$2(), 'settings', []),
+                storage.getJSON(getSkillStorageKey$1(), 'settings', []),
+                this._loadCapProtection(owner),
+            ]);
+            if (this.owner !== owner || owner.characterId !== dataManager.getCurrentCharacterId()) return;
             this.protectedHrids = new Set(saved);
-
-            const savedSkills = await storage.getJSON(getSkillStorageKey$1(), 'settings', []);
             this.protectedSkillTypes = new Set(savedSkills);
 
-            await this._loadCapProtection();
-
             // Watch for task cards appearing
-            const unregister = domObserver.onClass('TaskRerollProtection', 'RandomTask_randomTask', (taskNode) => {
-                setTimeout(() => this._processTaskCard(taskNode), 150);
-            });
-            this.unregisterHandlers.push(unregister);
+            this.unregisterHandlers.push(watchTaskCards('TaskRerollProtection', this));
 
-            // Re-process on quest updates (task content may change after reroll)
-            const questHandler = () => {
-                setTimeout(() => this._processAllCards(), 300);
-            };
-            webSocketHook.on('quests_updated', questHandler);
-            this.unregisterHandlers.push(() => webSocketHook.off('quests_updated', questHandler));
-
-            // Inject shield config button into task panel
             const unregisterPanel = domObserver.onClass(
                 'TaskRerollProtection-Panel',
                 'TasksPanel_taskSlotCount',
@@ -14287,8 +14558,9 @@ ${starCSS}
          */
         _processAllCards() {
             const cards = document.querySelectorAll('[class*="RandomTask_randomTask"]');
+            const pass = new Map();
             for (const card of cards) {
-                this._processTaskCard(card);
+                this._processTaskCard(card, pass);
             }
         }
 
@@ -14304,7 +14576,7 @@ ${starCSS}
             const btn = document.createElement('span');
             btn.className = 'mwi-task-protection-btn';
             btn.textContent = '🛡️';
-            btn.title = i18n_js.t('taskRerollProtection.configureTooltip');
+            btn.title = i18n.t('taskRerollProtection.configureTooltip');
             btn.style.cssText = 'cursor:pointer; font-size:16px; margin-left:6px; opacity:0.7; transition:opacity 0.1s;';
             btn.addEventListener('mouseover', () => {
                 btn.style.opacity = '1';
@@ -14339,13 +14611,13 @@ ${starCSS}
          * @param {HTMLElement} taskCard
          * @private
          */
-        _processTaskCard(taskCard) {
+        _processTaskCard(taskCard, pass) {
             // Get quest data via fiber traversal
-            const quest = this._getQuestFromCard(taskCard);
+            const quest = this._getQuestFromCard(taskCard, pass);
             const isProtected = this._isQuestProtected(quest);
 
             // Check if this card is currently at the reroll cap
-            const isAtCap = this.capProtectionEnabled && this._cardIsAtCap(taskCard);
+            const isAtCap = this.capProtectionEnabled && this._questIsAtCap(quest);
 
             // Write this feature's own signal; repaintTaskCard resolves the final border/badge
             // considering Task Auto-Reroll and Task Token Threshold too, so a reroll-worthy signal
@@ -14364,15 +14636,14 @@ ${starCSS}
         }
 
         /**
-         * Returns true if the task card's reroll cost meets or exceeds the configured threshold.
+         * Returns true if the quest's reroll cost meets or exceeds the configured threshold.
          * Coin progression: 10K → 20K → 40K → 80K → 160K → 320K (hard cap)
          * Cowbell progression: 1 → 2 → 4 → 8 → 16 → 32 (hard cap)
-         * @param {HTMLElement} taskCard
+         * @param {Object|null} quest
          * @returns {boolean}
          * @private
          */
-        _cardIsAtCap(taskCard) {
-            const quest = this._getQuestFromCard(taskCard);
+        _questIsAtCap(quest) {
             if (!quest) return false;
             const coinCost = Math.min(10000 * Math.pow(2, quest.coinRerollCount), 320000);
             const cowbellCost = Math.min(Math.pow(2, quest.cowbellRerollCount), 32);
@@ -14386,46 +14657,8 @@ ${starCSS}
          * @returns {Object|null} Quest object with actionHrid/monsterHrid
          * @private
          */
-        _getQuestFromCard(taskCard) {
-            const rootEl = document.getElementById('root');
-            const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-            if (!rootFiber) return null;
-
-            function walk(fiber, target) {
-                if (!fiber) return null;
-                if (fiber.stateNode === target) return fiber;
-                return walk(fiber.child, target) || walk(fiber.sibling, target);
-            }
-
-            function findQuestInFiber(startFiber) {
-                let f = startFiber?.return;
-                while (f) {
-                    if (f.memoizedProps?.characterQuest) {
-                        return f.memoizedProps.characterQuest;
-                    }
-                    f = f.return;
-                }
-                return null;
-            }
-
-            // Try multiple anchor elements: Go button, any button, the card itself
-            const anchors = [
-                taskCard.querySelector('button.Button_success__6d6kU'),
-                taskCard.querySelector('button'),
-                taskCard.querySelector('[class*="RandomTask_name"]'),
-                taskCard,
-            ];
-
-            for (const anchor of anchors) {
-                if (!anchor) continue;
-                const fiber = walk(rootFiber, anchor);
-                if (fiber) {
-                    const quest = findQuestInFiber(fiber);
-                    if (quest) return quest;
-                }
-            }
-
-            return null;
+        _getQuestFromCard(taskCard, pass) {
+            return getRerollQuest(taskCard, pass);
         }
 
         /**
@@ -14472,7 +14705,7 @@ ${starCSS}
                         // otherwise a task shown in red would still block the very reroll it's
                         // recommending. The cost-based cap lockdown below is unaffected.
                         const quest = this._getQuestFromCard(card);
-                        const isRerollWorthy = card.dataset.mwiAutoReroll === '1' || card.dataset.mwiTokenFlag === '1';
+                        const isRerollWorthy = isRerollRecommended(card, quest);
                         const isPerTaskProtected = this._isQuestProtected(quest) && !isRerollWorthy;
 
                         // Check cap protection (320K gold / 32 cowbells)
@@ -14481,8 +14714,8 @@ ${starCSS}
                         if (!isPerTaskProtected && !isCapProtected) return;
 
                         const warningMsg = isPerTaskProtected
-                            ? i18n_js.t('taskRerollProtection.protectedTaskWarning')
-                            : i18n_js.t('taskRerollProtection.rerollAtCapWarning');
+                            ? i18n.t('taskRerollProtection.protectedTaskWarning')
+                            : i18n.t('taskRerollProtection.rerollAtCapWarning');
 
                         // Phase 2: confirmation window is open — allow the reroll through
                         if (card.dataset.mwiRerollConfirmed === '1') {
@@ -14511,7 +14744,7 @@ ${starCSS}
                         const lockdownTimer = setTimeout(() => {
                             card.dataset.mwiRerollLocked = '';
                             card.dataset.mwiRerollConfirmed = '1';
-                            this._showWarning(card, i18n_js.t('taskRerollProtection.confirmRerollMessage'));
+                            this._showWarning(card, i18n.t('taskRerollProtection.confirmRerollMessage'));
 
                             // Auto-clear confirmation after another 3s
                             const confirmTimer = setTimeout(() => {
@@ -14533,7 +14766,7 @@ ${starCSS}
          * @param {string} [message='Protected task! Unlocks in 3s...']
          * @private
          */
-        _showWarning(taskCard, message = i18n_js.t('taskRerollProtection.protectedTaskWarning')) {
+        _showWarning(taskCard, message = i18n.t('taskRerollProtection.protectedTaskWarning')) {
             this._clearWarning(taskCard);
 
             const warning = document.createElement('div');
@@ -14640,8 +14873,8 @@ ${starCSS}
          * @param {HTMLElement} taskCard
          * @returns {boolean}
          */
-        isTaskProtected(taskCard) {
-            const quest = this._getQuestFromCard(taskCard);
+        isTaskProtected(taskCard, pass) {
+            const quest = this._getQuestFromCard(taskCard, pass);
             return this._isQuestProtected(quest);
         }
 
@@ -14681,10 +14914,13 @@ ${starCSS}
          * Persist cap protection toggle and thresholds.
          * @private
          */
-        async _saveCapProtection() {
-            await storage.set(getCharacterScopedKey$1(CAP_ENABLED_KEY), this.capProtectionEnabled, 'settings');
-            await storage.set(getCharacterScopedKey$1(CAP_COIN_KEY), this.coinThreshold, 'settings');
-            await storage.set(getCharacterScopedKey$1(CAP_COWBELL_KEY), this.cowbellThreshold, 'settings');
+        async _saveCapProtection(immediate = false) {
+            // Capture all three keys and values for the same character before awaiting storage.
+            await Promise.all([
+                storage.set(getCharacterScopedKey$1(CAP_ENABLED_KEY), this.capProtectionEnabled, 'settings', immediate),
+                storage.set(getCharacterScopedKey$1(CAP_COIN_KEY), this.coinThreshold, 'settings', immediate),
+                storage.set(getCharacterScopedKey$1(CAP_COWBELL_KEY), this.cowbellThreshold, 'settings', immediate),
+            ]);
         }
 
         /**
@@ -14785,7 +15021,7 @@ ${starCSS}
             flex-shrink: 0;
         `;
             header.innerHTML = `
-            <span style="font-weight:700; font-size:14px; color:#4a9eff;">${i18n_js.t('taskRerollProtection.popupTitle')}</span>
+            <span style="font-weight:700; font-size:14px; color:#4a9eff;">${i18n.t('taskRerollProtection.popupTitle')}</span>
             <button id="mwi-task-protection-close" style="
                 background:none; border:none; color:#aaa; font-size:22px;
                 cursor:pointer; padding:0; line-height:1;">×</button>
@@ -14796,7 +15032,7 @@ ${starCSS}
             searchDiv.style.cssText = 'padding: 8px 14px; flex-shrink: 0;';
             const searchInput = document.createElement('input');
             searchInput.type = 'search';
-            searchInput.placeholder = i18n_js.t('taskRerollProtection.searchPlaceholder');
+            searchInput.placeholder = i18n.t('taskRerollProtection.searchPlaceholder');
             searchInput.style.cssText = `
             width: 100%;
             padding: 6px 10px;
@@ -14857,7 +15093,7 @@ ${starCSS}
 
                 let html = '';
                 if (!query && filtered.length === 0) {
-                    html = `<div style="color:#666; text-align:center; padding:20px 0;">${i18n_js.t('taskRerollProtection.noProtectedTasksMessage')}</div>`;
+                    html = `<div style="color:#666; text-align:center; padding:20px 0;">${i18n.t('taskRerollProtection.noProtectedTasksMessage')}</div>`;
                 }
 
                 for (const item of filtered.slice(0, 50)) {
@@ -14870,7 +15106,7 @@ ${starCSS}
                         checkmark = allProtected ? '✓' : protectedCount > 0 ? '~' : '';
                         checkColor = protectedCount > 0 ? '#4a9eff' : '#444';
                         nameColor = protectedCount > 0 ? '#e0e0e0' : '#aaa';
-                        typeLabel = i18n_js.t('taskRerollProtection.zoneTypeLabel', { count: monsters.length });
+                        typeLabel = i18n.t('taskRerollProtection.zoneTypeLabel', { count: monsters.length });
                     } else {
                         const isProtected = this.protectedHrids.has(item.hrid);
                         const skillType = getActionSkillType(item.hrid, gameData);
@@ -14895,7 +15131,7 @@ ${starCSS}
                 }
 
                 if (filtered.length > 50) {
-                    html += `<div style="color:#666; text-align:center; padding:8px;">${i18n_js.t('taskRerollProtection.moreResultsRefineSearch', { count: filtered.length - 50 })}</div>`;
+                    html += `<div style="color:#666; text-align:center; padding:8px;">${i18n.t('taskRerollProtection.moreResultsRefineSearch', { count: filtered.length - 50 })}</div>`;
                 }
 
                 listContainer.innerHTML = html;
@@ -14964,7 +15200,7 @@ ${starCSS}
                     ).join('');
                     capRow.innerHTML = `
                     <span style="width:18px; text-align:center; color:#f0a830; font-weight:700;">✓</span>
-                    <span style="color:#e0e0e0;">${i18n_js.t('taskRerollProtection.blockRerollsAtLabel')}</span>
+                    <span style="color:#e0e0e0;">${i18n.t('taskRerollProtection.blockRerollsAtLabel')}</span>
                     <select id="mwi-cap-coin" style="${selectCss}">${coinOpts}</select>
                     <select id="mwi-cap-cowbell" style="${selectCss}">${cowbellOpts}</select>
                 `;
@@ -14985,8 +15221,8 @@ ${starCSS}
                 } else {
                     capRow.innerHTML = `
                     <span style="width:18px; text-align:center; color:#444; font-weight:700;"></span>
-                    <span style="flex:1; color:#aaa;">${i18n_js.t('taskRerollProtection.blockRerollsAtCapLabel')}</span>
-                    <span style="color:#888; font-size:11px;">${i18n_js.t('taskRerollProtection.capDisplayDefault')}</span>
+                    <span style="flex:1; color:#aaa;">${i18n.t('taskRerollProtection.blockRerollsAtCapLabel')}</span>
+                    <span style="color:#888; font-size:11px;">${i18n.t('taskRerollProtection.capDisplayDefault')}</span>
                 `;
                 }
             };
@@ -15027,6 +15263,7 @@ ${starCSS}
         }
 
         disable() {
+            this.owner = null;
             for (const unregister of this.unregisterHandlers) {
                 unregister();
             }
@@ -15061,7 +15298,7 @@ ${starCSS}
         openConfigPopup: () => {
             taskRerollProtection.openConfigPopup();
         },
-        isTaskProtected: (taskCard) => taskRerollProtection.isTaskProtected(taskCard),
+        isTaskProtected: (taskCard, pass) => taskRerollProtection.isTaskProtected(taskCard, pass),
     };
 
     /**
@@ -15137,7 +15374,7 @@ ${starCSS}
             if (!config.getSetting('taskSorter_hideButton')) {
                 this.sortButton = document.createElement('button');
                 this.sortButton.className = 'Button_button__1Fe9z Button_small__3fqC7';
-                this.sortButton.textContent = i18n_js.t('taskSorter.sortTasksLabel');
+                this.sortButton.textContent = i18n.t('taskSorter.sortTasksLabel');
                 this.sortButton.style.marginLeft = '8px';
                 this.sortButton.setAttribute('data-mwi-task-sort', 'true');
                 this.sortButton.addEventListener('click', () => this.sortTasks());
@@ -15293,19 +15530,10 @@ ${starCSS}
          * followed by completed tasks at the very bottom.
          * Combat tasks among themselves are sorted by zone (same as skill sort).
          */
-        compareTaskCardsByTime(cardA, cardB) {
-            const orderA = this.getTaskOrder(cardA);
-            const orderB = this.getTaskOrder(cardB);
-
-            // Completed tasks always first
-            if (orderA.isCompleted !== orderB.isCompleted) {
-                return orderA.isCompleted ? -1 : 1;
-            }
-            const profitA = cardA.querySelector(selectors_js.TOOLASHA.TASK_PROFIT);
-            const profitB = cardB.querySelector(selectors_js.TOOLASHA.TASK_PROFIT);
-            const secondsA = profitA?.dataset.completionSeconds ? parseFloat(profitA.dataset.completionSeconds) : null;
-            const secondsB = profitB?.dataset.completionSeconds ? parseFloat(profitB.dataset.completionSeconds) : null;
-
+        compareTaskCardsByTime(orderA, orderB) {
+            if (orderA.isCompleted !== orderB.isCompleted) return orderA.isCompleted ? -1 : 1;
+            const secondsA = orderA.seconds;
+            const secondsB = orderB.seconds;
             const noTimeA = secondsA === null || orderA.isCombat;
             const noTimeB = secondsB === null || orderB.isCombat;
 
@@ -15316,7 +15544,7 @@ ${starCSS}
 
             // Both have no time — fall back to skill/zone sort among themselves
             if (noTimeA && noTimeB) {
-                return this.compareTaskCards(cardA, cardB);
+                return this.compareTaskCards(orderA, orderB);
             }
 
             // Both have time — sort ascending
@@ -15326,10 +15554,7 @@ ${starCSS}
         /**
          * Compare two task cards for sorting
          */
-        compareTaskCards(cardA, cardB) {
-            const orderA = this.getTaskOrder(cardA);
-            const orderB = this.getTaskOrder(cardB);
-
+        compareTaskCards(orderA, orderB) {
             // First: Sort by completion status (completed tasks first, incomplete tasks last)
             if (orderA.isCompleted !== orderB.isCompleted) {
                 return orderA.isCompleted ? -1 : 1;
@@ -15352,20 +15577,6 @@ ${starCSS}
         }
 
         /**
-         * Compare two task cards by protection status (unprotected first), then Skill/Zone.
-         */
-        compareTaskCardsByProtection(cardA, cardB) {
-            const protectedA = taskRerollProtection$1.isTaskProtected(cardA);
-            const protectedB = taskRerollProtection$1.isTaskProtected(cardB);
-
-            if (protectedA !== protectedB) {
-                return protectedA ? 1 : -1;
-            }
-
-            return this.compareTaskCards(cardA, cardB);
-        }
-
-        /**
          * Sort all tasks in the task board
          */
         sortTasks() {
@@ -15380,18 +15591,32 @@ ${starCSS}
                 return;
             }
 
-            // Sort the cards
-            const sortMode = config.getSettingValue('taskSorter_sortMode', 'skill');
-            if (sortMode === 'time') {
-                taskCards.sort((a, b) => this.compareTaskCardsByTime(a, b));
-            } else if (sortMode === 'protection') {
-                taskCards.sort((a, b) => this.compareTaskCardsByProtection(a, b));
-            } else {
-                taskCards.sort((a, b) => this.compareTaskCards(a, b));
-            }
+            // Read DOM and React once per card. Comparisons only use this sort's snapshots.
+            const mode = config.getSettingValue('taskSorter_sortMode', 'skill');
+            const pass = new Map();
+            const ordered = taskCards.map((card) => {
+                const order = this.getTaskOrder(card);
+                if (mode === 'time') {
+                    const seconds = card.querySelector(selectors_js.TOOLASHA.TASK_PROFIT)?.dataset.completionSeconds;
+                    order.seconds = seconds ? parseFloat(seconds) : null;
+                } else if (mode === 'protection') {
+                    order.protected = taskRerollProtection$1.isTaskProtected(card, pass);
+                }
+                return { card, order };
+            });
+            ordered.sort(({ order: a }, { order: b }) => {
+                if (mode === 'time') return this.compareTaskCardsByTime(a, b);
+                if (mode === 'protection' && a.protected !== b.protected) return a.protected ? 1 : -1;
+                return this.compareTaskCards(a, b);
+            });
 
-            // Re-append in sorted order
-            taskCards.forEach((card) => taskList.appendChild(card));
+            // Leave already sorted trailing cards mounted, including any React state.
+            let next = null;
+            for (let i = ordered.length - 1; i >= 0; i--) {
+                const card = ordered[i].card;
+                if (card.nextElementSibling !== next || card.parentElement !== taskList) taskList.insertBefore(card, next);
+                next = card;
+            }
 
             this.watchForNewCards(taskList, taskCards);
 
@@ -15538,7 +15763,7 @@ ${starCSS}
             // Create button
             this.highlightButton = document.createElement('button');
             this.highlightButton.className = 'Button_button__1Fe9z Button_small__3fqC7';
-            this.highlightButton.textContent = i18n_js.t('taskInventoryHighlighter.highlightButtonLabel');
+            this.highlightButton.textContent = i18n.t('taskInventoryHighlighter.highlightButtonLabel');
             this.highlightButton.style.marginLeft = '8px';
             this.highlightButton.setAttribute('data-mwi-task-highlight', 'true');
 
@@ -15577,7 +15802,7 @@ ${starCSS}
 
             // Update button state
             this.isHighlightActive = true;
-            this.highlightButton.textContent = i18n_js.t('taskInventoryHighlighter.clearHighlightButtonLabel');
+            this.highlightButton.textContent = i18n.t('taskInventoryHighlighter.clearHighlightButtonLabel');
             this.highlightButton.style.backgroundColor = '#22c55e';
         }
 
@@ -15597,7 +15822,7 @@ ${starCSS}
             // Update button state
             this.isHighlightActive = false;
             if (this.highlightButton) {
-                this.highlightButton.textContent = i18n_js.t('taskInventoryHighlighter.highlightButtonLabel');
+                this.highlightButton.textContent = i18n.t('taskInventoryHighlighter.highlightButtonLabel');
                 this.highlightButton.style.backgroundColor = '';
             }
         }
@@ -15617,8 +15842,9 @@ ${starCSS}
             // Get all task info nodes
             const taskNodes = taskListNode.querySelectorAll(selectors_js.GAME.TASK_INFO);
 
+            const pass = new Map();
             for (const taskNode of taskNodes) {
-                const taskData = this.parseTaskCard(taskNode);
+                const taskData = this.parseTaskCard(taskNode, pass);
 
                 if (!taskData || taskData.isCombat) {
                     continue; // Skip combat tasks
@@ -15752,7 +15978,7 @@ ${starCSS}
          * @param {HTMLElement} taskNode - Task info node element
          * @returns {Object|null} Task data or null
          */
-        parseTaskCard(taskNode) {
+        parseTaskCard(taskNode, pass) {
             // Get task description
             const nameNode = taskNode.querySelector(selectors_js.GAME.TASK_NAME_DIV);
             if (!nameNode) {
@@ -15764,7 +15990,7 @@ ${starCSS}
             // Resolve locale-independent quest info from the task card's React fiber.
             // taskNode is a descendant task-info node, so normalize to the card element first.
             const cardEl = taskNode.closest(selectors_js.GAME.TASK_CARD) || taskNode;
-            const quest = getQuestFromTaskCard(cardEl);
+            const quest = getQuestFromTaskCard(cardEl, pass);
             const questInfo = quest
                 ? { actionHrid: quest.actionHrid || null, monsterHrid: quest.monsterHrid || null }
                 : null;
@@ -16197,7 +16423,7 @@ ${starCSS}
             // Create button matching MUI tab styling
             const button = document.createElement('div');
             button.className = 'MuiButtonBase-root MuiTab-root MuiTab-textColorPrimary css-1q2h7u5 toolasha-task-stats-btn';
-            button.textContent = i18n_js.t('combatStatsUi.statisticsButtonLabel');
+            button.textContent = i18n.t('combatStatsUi.statisticsButtonLabel');
             button.style.cursor = 'pointer';
             button.onclick = () => this.showPopup();
 
@@ -16288,7 +16514,7 @@ ${starCSS}
         `;
 
             const title = document.createElement('h2');
-            title.textContent = i18n_js.t('taskStatistics.popupTitle');
+            title.textContent = i18n.t('taskStatistics.popupTitle');
             title.style.cssText = `margin: 0; color: ${textColor}; font-size: 24px;`;
 
             const closeButton = document.createElement('button');
@@ -16328,10 +16554,10 @@ ${starCSS}
 
             // Everything else starts as a placeholder and fills in asynchronously
             const placeholderTitles = {
-                rewards: i18n_js.t('taskStatistics.expectedRewardsHeader'),
-                actionProfit: this.notApplicableHeader(i18n_js.t('taskStatistics.actionProfitHeader')),
-                completionTime: this.notApplicableHeader(i18n_js.t('taskStatistics.completionTimeHeader')),
-                zoneProgress: i18n_js.t('taskStatistics.zoneProgressHeader'),
+                rewards: i18n.t('taskStatistics.expectedRewardsHeader'),
+                actionProfit: this.notApplicableHeader(i18n.t('taskStatistics.actionProfitHeader')),
+                completionTime: this.notApplicableHeader(i18n.t('taskStatistics.completionTimeHeader')),
+                zoneProgress: i18n.t('taskStatistics.zoneProgressHeader'),
             };
             for (const key of ['rewards', 'actionProfit', 'completionTime', 'zoneProgress']) {
                 const section = this.createSection(placeholderTitles[key]);
@@ -16365,7 +16591,7 @@ ${starCSS}
          * @returns {string} Title with the "not applicable to combat" suffix
          */
         notApplicableHeader(titleText) {
-            return `${titleText}${i18n_js.t('taskStatistics.combatNotApplicableLabel')}`;
+            return `${titleText}${i18n.t('taskStatistics.combatNotApplicableLabel')}`;
         }
 
         /**
@@ -16373,7 +16599,7 @@ ${starCSS}
          * @returns {HTMLElement} Row element
          */
         createPlaceholderRow() {
-            return this.createRow('', i18n_js.t('taskStatistics.computingPlaceholder'), config.COLOR_TEXT_SECONDARY);
+            return this.createRow('', i18n.t('taskStatistics.computingPlaceholder'), config.COLOR_TEXT_SECONDARY);
         }
 
         /**
@@ -16385,7 +16611,7 @@ ${starCSS}
             const section = this.createSection(titleText);
             section.style.marginBottom = '0';
             section.appendChild(
-                this.createRow(i18n_js.t('marketHistory.columnStatus'), i18n_js.t('taskStatistics.computeFailedMessage'), config.COLOR_LOSS)
+                this.createRow(i18n.t('marketHistory.columnStatus'), i18n.t('taskStatistics.computeFailedMessage'), config.COLOR_LOSS)
             );
             return section;
         }
@@ -16423,14 +16649,14 @@ ${starCSS}
                 console.error('[TaskStatistics] Reward sections failed:', error);
                 if (!this.isGenerationCurrent(generation)) return;
 
-                this.swapSection('rewards', this.createErrorSection(i18n_js.t('taskStatistics.expectedRewardsHeader')));
+                this.swapSection('rewards', this.createErrorSection(i18n.t('taskStatistics.expectedRewardsHeader')));
                 this.swapSection(
                     'actionProfit',
-                    this.createErrorSection(this.notApplicableHeader(i18n_js.t('taskStatistics.actionProfitHeader')))
+                    this.createErrorSection(this.notApplicableHeader(i18n.t('taskStatistics.actionProfitHeader')))
                 );
                 this.swapSection(
                     'completionTime',
-                    this.createErrorSection(this.notApplicableHeader(i18n_js.t('taskStatistics.completionTimeHeader')))
+                    this.createErrorSection(this.notApplicableHeader(i18n.t('taskStatistics.completionTimeHeader')))
                 );
             }
         }
@@ -16453,7 +16679,7 @@ ${starCSS}
             } catch (error) {
                 console.error('[TaskStatistics] Zone progress section failed:', error);
                 if (!this.isGenerationCurrent(generation)) return;
-                this.swapSection('zoneProgress', this.createErrorSection(i18n_js.t('taskStatistics.zoneProgressHeader')));
+                this.swapSection('zoneProgress', this.createErrorSection(i18n.t('taskStatistics.zoneProgressHeader')));
             }
         }
 
@@ -16474,7 +16700,7 @@ ${starCSS}
         calculateOverflowTime() {
             const characterInfo = dataManager.characterData?.characterInfo;
             if (!characterInfo) {
-                return { error: i18n_js.t('taskStatistics.characterInfoNotAvailable') };
+                return { error: i18n.t('taskStatistics.characterInfoNotAvailable') };
             }
 
             const taskSlotCap = characterInfo.taskSlotCap;
@@ -16510,7 +16736,7 @@ ${starCSS}
         calculateSlotStatus() {
             const characterInfo = dataManager.characterData?.characterInfo;
             if (!characterInfo) {
-                return { error: i18n_js.t('taskStatistics.characterInfoNotAvailable') };
+                return { error: i18n.t('taskStatistics.characterInfoNotAvailable') };
             }
 
             const unreadTaskCount = characterInfo.unreadTaskCount || 0;
@@ -16723,27 +16949,27 @@ ${starCSS}
          * @returns {HTMLElement} Section element
          */
         createOverflowSection(overflow, textColor) {
-            const section = this.createSection(i18n_js.t('taskStatistics.taskSlotsHeader'));
+            const section = this.createSection(i18n.t('taskStatistics.taskSlotsHeader'));
 
             if (overflow.error) {
-                section.appendChild(this.createRow(i18n_js.t('marketHistory.columnStatus'), overflow.error, config.COLOR_LOSS));
+                section.appendChild(this.createRow(i18n.t('marketHistory.columnStatus'), overflow.error, config.COLOR_LOSS));
                 return section;
             }
 
             section.appendChild(
                 this.createRow(
-                    i18n_js.t('taskStatistics.slotsUsedLabel'),
+                    i18n.t('taskStatistics.slotsUsedLabel'),
                     `${overflow.usedSlots} / ${overflow.taskSlotCap}`,
                     textColor
                 )
             );
             section.appendChild(
-                this.createRow(i18n_js.t('taskStatistics.availableLabel'), `${overflow.availableSlots}`, textColor)
+                this.createRow(i18n.t('taskStatistics.availableLabel'), `${overflow.availableSlots}`, textColor)
             );
             section.appendChild(
                 this.createRow(
-                    i18n_js.t('labSim.buffCooldown'),
-                    i18n_js.t('taskStatistics.cooldownPerTaskValue', { hours: overflow.taskCooldownHours }),
+                    i18n.t('labSim.buffCooldown'),
+                    i18n.t('taskStatistics.cooldownPerTaskValue', { hours: overflow.taskCooldownHours }),
                     config.COLOR_TEXT_SECONDARY
                 )
             );
@@ -16751,14 +16977,14 @@ ${starCSS}
             // Overflow time
             if (overflow.isOverflowing) {
                 section.appendChild(
-                    this.createRow(i18n_js.t('marketHistory.columnStatus'), i18n_js.t('taskStatistics.tasksFullMessage'), config.COLOR_LOSS)
+                    this.createRow(i18n.t('marketHistory.columnStatus'), i18n.t('taskStatistics.tasksFullMessage'), config.COLOR_LOSS)
                 );
             } else {
                 const overflowTimeStr = formatters_js.timeReadable(overflow.msUntilOverflow / 1000);
                 const overflowDateStr = formatters_js.formatDateTime(overflow.overflowDate);
-                section.appendChild(this.createRow(i18n_js.t('taskStatistics.fullInLabel'), overflowTimeStr, config.COLOR_INFO));
+                section.appendChild(this.createRow(i18n.t('taskStatistics.fullInLabel'), overflowTimeStr, config.COLOR_INFO));
                 section.appendChild(
-                    this.createRow(i18n_js.t('taskStatistics.fullAtLabel'), overflowDateStr, config.COLOR_TEXT_SECONDARY)
+                    this.createRow(i18n.t('taskStatistics.fullAtLabel'), overflowDateStr, config.COLOR_TEXT_SECONDARY)
                 );
             }
 
@@ -16772,32 +16998,32 @@ ${starCSS}
          * @returns {HTMLElement} Section element
          */
         createRewardsSection(rewards, textColor) {
-            const section = this.createSection(i18n_js.t('taskStatistics.expectedRewardsHeader'));
+            const section = this.createSection(i18n.t('taskStatistics.expectedRewardsHeader'));
 
             section.appendChild(
-                this.createRow(i18n_js.t('taskStatistics.totalCoinsLabel'), formatters_js.formatKMB(rewards.totalCoins), config.COLOR_GOLD)
+                this.createRow(i18n.t('taskStatistics.totalCoinsLabel'), formatters_js.formatKMB(rewards.totalCoins), config.COLOR_GOLD)
             );
             section.appendChild(
-                this.createRow(i18n_js.t('taskStatistics.totalTaskTokensLabel'), String(rewards.totalTokens), textColor)
+                this.createRow(i18n.t('taskStatistics.totalTaskTokensLabel'), String(rewards.totalTokens), textColor)
             );
 
             if (!rewards.rewardValue.error) {
-                const tokenValueStr = i18n_js.t('taskStatistics.tokenValueEachSuffix', {
+                const tokenValueStr = i18n.t('taskStatistics.tokenValueEachSuffix', {
                     value: formatters_js.formatKMB(Math.round(rewards.rewardValue.breakdown.tokenValue)),
                 });
                 section.appendChild(
-                    this.createRow(i18n_js.t('taskStatistics.tokenValueLabel'), tokenValueStr, config.COLOR_TEXT_SECONDARY)
+                    this.createRow(i18n.t('taskStatistics.tokenValueLabel'), tokenValueStr, config.COLOR_TEXT_SECONDARY)
                 );
                 section.appendChild(
                     this.createRow(
-                        i18n_js.t('taskStatistics.tokensValueLabel'),
+                        i18n.t('taskStatistics.tokensValueLabel'),
                         formatters_js.formatKMB(Math.round(rewards.rewardValue.taskTokens)),
                         config.COLOR_PROFIT
                     )
                 );
                 section.appendChild(
                     this.createRow(
-                        i18n_js.t('taskStatistics.purpleGiftLabel'),
+                        i18n.t('taskStatistics.purpleGiftLabel'),
                         formatters_js.formatKMB(Math.round(rewards.rewardValue.purpleGift)),
                         config.COLOR_ESSENCE
                     )
@@ -16810,7 +17036,7 @@ ${starCSS}
 
                 section.appendChild(
                     this.createRow(
-                        i18n_js.t('taskStatistics.totalRewardValueLabel'),
+                        i18n.t('taskStatistics.totalRewardValueLabel'),
                         formatters_js.formatKMB(Math.round(rewards.rewardValue.total)),
                         config.COLOR_ACCENT
                     )
@@ -16818,8 +17044,8 @@ ${starCSS}
             } else {
                 section.appendChild(
                     this.createRow(
-                        i18n_js.t('taskStatistics.tokenValueLabel'),
-                        i18n_js.t('taskProfitDisplay.loadingEllipsis'),
+                        i18n.t('taskStatistics.tokenValueLabel'),
+                        i18n.t('taskProfitDisplay.loadingEllipsis'),
                         config.COLOR_TEXT_SECONDARY
                     )
                 );
@@ -16834,7 +17060,7 @@ ${starCSS}
          * @returns {HTMLElement} Section element
          */
         createActionProfitSection(rewards) {
-            const section = this.createSection(this.notApplicableHeader(i18n_js.t('taskStatistics.actionProfitHeader')));
+            const section = this.createSection(this.notApplicableHeader(i18n.t('taskStatistics.actionProfitHeader')));
 
             // Combat tasks cannot produce action profit; they are represented by the
             // header suffix instead of individual N/A rows.
@@ -16844,7 +17070,7 @@ ${starCSS}
                 const profitStr =
                     detail.actionProfit !== null
                         ? formatters_js.formatKMB(Math.round(detail.actionProfit))
-                        : i18n_js.t('combatSimUi.notAvailableLabel');
+                        : i18n.t('combatSimUi.notAvailableLabel');
 
                 const profitColor =
                     detail.actionProfit !== null && detail.actionProfit >= 0
@@ -16866,7 +17092,7 @@ ${starCSS}
             const totalStr =
                 rewards.totalActionProfit !== null
                     ? formatters_js.formatKMB(Math.round(rewards.totalActionProfit))
-                    : i18n_js.t('combatSimUi.notAvailableLabel');
+                    : i18n.t('combatSimUi.notAvailableLabel');
             const totalColor =
                 rewards.totalActionProfit !== null && rewards.totalActionProfit >= 0
                     ? config.COLOR_PROFIT
@@ -16874,7 +17100,7 @@ ${starCSS}
                       ? config.COLOR_LOSS
                       : config.COLOR_TEXT_SECONDARY;
 
-            section.appendChild(this.createRow(i18n_js.t('taskStatistics.totalActionProfitLabel'), totalStr, totalColor));
+            section.appendChild(this.createRow(i18n.t('taskStatistics.totalActionProfitLabel'), totalStr, totalColor));
 
             // Combined total
             const separator2 = document.createElement('div');
@@ -16883,7 +17109,7 @@ ${starCSS}
 
             section.appendChild(
                 this.createRow(
-                    i18n_js.t('taskStatistics.combinedTotalLabel'),
+                    i18n.t('taskStatistics.combinedTotalLabel'),
                     formatters_js.formatKMB(Math.round(rewards.combinedTotal)),
                     config.COLOR_ACCENT
                 )
@@ -16899,7 +17125,7 @@ ${starCSS}
          * @returns {HTMLElement} Section element
          */
         createCompletionTimeSection(rewards, textColor) {
-            const section = this.createSection(this.notApplicableHeader(i18n_js.t('taskStatistics.completionTimeHeader')));
+            const section = this.createSection(this.notApplicableHeader(i18n.t('taskStatistics.completionTimeHeader')));
 
             // Combat tasks cannot produce completion time estimates; they are represented
             // by the header suffix instead of individual N/A rows.
@@ -16909,11 +17135,11 @@ ${starCSS}
                 const timeStr =
                     detail.completionSeconds !== null
                         ? formatters_js.timeReadable(detail.completionSeconds)
-                        : i18n_js.t('combatSimUi.notAvailableLabel');
+                        : i18n.t('combatSimUi.notAvailableLabel');
 
                 const progressStr =
                     detail.currentCount > 0
-                        ? i18n_js.t('taskStatistics.progressSuffix', { current: detail.currentCount, goal: detail.goalCount })
+                        ? i18n.t('taskStatistics.progressSuffix', { current: detail.currentCount, goal: detail.goalCount })
                         : '';
 
                 section.appendChild(this.createRow(detail.name + progressStr, timeStr, textColor));
@@ -16929,9 +17155,9 @@ ${starCSS}
             const totalTimeStr =
                 rewards.totalCompletionSeconds !== null
                     ? formatters_js.timeReadable(rewards.totalCompletionSeconds)
-                    : i18n_js.t('combatSimUi.notAvailableLabel');
+                    : i18n.t('combatSimUi.notAvailableLabel');
 
-            section.appendChild(this.createRow(i18n_js.t('taskStatistics.totalNonCombatLabel'), totalTimeStr, config.COLOR_INFO));
+            section.appendChild(this.createRow(i18n.t('taskStatistics.totalNonCombatLabel'), totalTimeStr, config.COLOR_INFO));
 
             return section;
         }
@@ -16945,7 +17171,7 @@ ${starCSS}
          * @returns {HTMLElement} Section element
          */
         createZoneProgressSection(zoneProgress, textColor) {
-            const section = this.createSection(i18n_js.t('taskStatistics.zoneProgressHeader'));
+            const section = this.createSection(i18n.t('taskStatistics.zoneProgressHeader'));
             // Full-width row in the popup grid: values are long and rows are clickable
             section.style.gridColumn = '1 / -1';
 
@@ -16954,7 +17180,7 @@ ${starCSS}
                     ? formatters_js.timeReadable(Math.round(zone.hoursNeeded * 3600))
                     : '???';
                 const fightsStr = Number.isFinite(zone.fightsNeeded) ? formatters_js.formatKMB(zone.fightsNeeded) : '???';
-                const value = i18n_js.t('taskStatistics.zoneProgressRowValue', {
+                const value = i18n.t('taskStatistics.zoneProgressRowValue', {
                     fights: fightsStr,
                     percentSuffix: formatPercentileSuffix(zone.percentile),
                     time: timeStr,
@@ -17099,8 +17325,8 @@ ${starCSS}
             if (count > 0) {
                 this.proxyButton.textContent =
                     count > 1
-                        ? i18n_js.t('taskClaimCollector.claimRewardWithCount', { count })
-                        : i18n_js.t('taskClaimCollector.claimReward');
+                        ? i18n.t('taskClaimCollector.claimRewardWithCount', { count })
+                        : i18n.t('taskClaimCollector.claimReward');
                 this.proxyButton.style.display = '';
             } else {
                 this.proxyButton.style.display = 'none';
@@ -17196,16 +17422,7 @@ ${starCSS}
             const savedSkills = await storage.getJSON(getSkillStorageKey(), 'settings', []);
             this.autoRerollSkillTypes = new Set(savedSkills);
 
-            const unregister = domObserver.onClass('TaskAutoReroll', 'RandomTask_randomTask', (taskNode) => {
-                setTimeout(() => this._processTaskCard(taskNode), 150);
-            });
-            this.unregisterHandlers.push(unregister);
-
-            const questHandler = () => {
-                setTimeout(() => this._processAllCards(), 300);
-            };
-            webSocketHook.on('quests_updated', questHandler);
-            this.unregisterHandlers.push(() => webSocketHook.off('quests_updated', questHandler));
+            this.unregisterHandlers.push(watchTaskCards('TaskAutoReroll', this));
 
             const unregisterPanel = domObserver.onClass('TaskAutoReroll-Panel', 'TasksPanel_taskSlotCount', (panel) => {
                 this._injectConfigButton(panel);
@@ -17215,8 +17432,9 @@ ${starCSS}
 
         _processAllCards() {
             const cards = document.querySelectorAll('[class*="RandomTask_randomTask"]');
+            const pass = new Map();
             for (const card of cards) {
-                this._processTaskCard(card);
+                this._processTaskCard(card, pass);
             }
         }
 
@@ -17227,7 +17445,7 @@ ${starCSS}
             const btn = document.createElement('span');
             btn.className = 'mwi-task-autoreroll-btn';
             btn.textContent = '\u{1F3AF}';
-            btn.title = i18n_js.t('taskAutoReroll.configTooltip');
+            btn.title = i18n.t('taskAutoReroll.configTooltip');
             btn.style.cssText = 'cursor:pointer; font-size:16px; margin-left:6px; opacity:0.7; transition:opacity 0.1s;';
             btn.addEventListener('mouseover', () => {
                 btn.style.opacity = '1';
@@ -17257,56 +17475,20 @@ ${starCSS}
             return skillType !== null && this.autoRerollSkillTypes.has(skillType);
         }
 
-        _processTaskCard(taskCard) {
-            const quest = this._getQuestFromCard(taskCard);
+        _processTaskCard(taskCard, pass) {
+            const quest = this._getQuestFromCard(taskCard, pass);
             const shouldReroll = this._isQuestFlagged(quest);
 
             // Write this feature's own signal; repaintTaskCard resolves the final border/badge
             // considering Task Reroll Protection and Task Token Threshold too — a manual reroll-list
             // match always wins the red border/badge, even over manual protection's green border.
+            if (shouldReroll) setAutoRerollRule(taskCard, this);
             taskCard.dataset.mwiAutoReroll = shouldReroll ? '1' : '';
             repaintTaskCard(taskCard);
         }
 
-        _getQuestFromCard(taskCard) {
-            const rootEl = document.getElementById('root');
-            const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-            if (!rootFiber) return null;
-
-            function walk(fiber, target) {
-                if (!fiber) return null;
-                if (fiber.stateNode === target) return fiber;
-                return walk(fiber.child, target) || walk(fiber.sibling, target);
-            }
-
-            function findQuestInFiber(startFiber) {
-                let f = startFiber?.return;
-                while (f) {
-                    if (f.memoizedProps?.characterQuest) {
-                        return f.memoizedProps.characterQuest;
-                    }
-                    f = f.return;
-                }
-                return null;
-            }
-
-            const anchors = [
-                taskCard.querySelector('button.Button_success__6d6kU'),
-                taskCard.querySelector('button'),
-                taskCard.querySelector('[class*="RandomTask_name"]'),
-                taskCard,
-            ];
-
-            for (const anchor of anchors) {
-                if (!anchor) continue;
-                const fiber = walk(rootFiber, anchor);
-                if (fiber) {
-                    const quest = findQuestInFiber(fiber);
-                    if (quest) return quest;
-                }
-            }
-
-            return null;
+        _getQuestFromCard(taskCard, pass) {
+            return getRerollQuest(taskCard, pass);
         }
 
         async toggleHrid(hrid) {
@@ -17427,7 +17609,7 @@ ${starCSS}
             flex-shrink: 0;
         `;
             header.innerHTML = `
-            <span style="font-weight:700; font-size:14px; color:#ef4444;">${i18n_js.t('taskAutoReroll.autoRerollListTitle')}</span>
+            <span style="font-weight:700; font-size:14px; color:#ef4444;">${i18n.t('taskAutoReroll.autoRerollListTitle')}</span>
             <button id="mwi-task-autoreroll-close" style="
                 background:none; border:none; color:#aaa; font-size:22px;
                 cursor:pointer; padding:0; line-height:1;">\u00d7</button>
@@ -17437,7 +17619,7 @@ ${starCSS}
             searchDiv.style.cssText = 'padding: 8px 14px; flex-shrink: 0;';
             const searchInput = document.createElement('input');
             searchInput.type = 'search';
-            searchInput.placeholder = i18n_js.t('taskAutoReroll.searchPlaceholder');
+            searchInput.placeholder = i18n.t('taskAutoReroll.searchPlaceholder');
             searchInput.style.cssText = `
             width: 100%;
             padding: 6px 10px;
@@ -17496,7 +17678,7 @@ ${starCSS}
 
                 let html = '';
                 if (!query && filtered.length === 0) {
-                    html = `<div style="color:#666; text-align:center; padding:20px 0;">${i18n_js.t('taskAutoReroll.noAutoRerollTasksMessage')}</div>`;
+                    html = `<div style="color:#666; text-align:center; padding:20px 0;">${i18n.t('taskAutoReroll.noAutoRerollTasksMessage')}</div>`;
                 }
 
                 for (const item of filtered.slice(0, 50)) {
@@ -17509,7 +17691,7 @@ ${starCSS}
                         checkmark = allMarked ? '\u2713' : markedCount > 0 ? '~' : '';
                         checkColor = markedCount > 0 ? '#ef4444' : '#444';
                         nameColor = markedCount > 0 ? '#e0e0e0' : '#aaa';
-                        typeLabel = i18n_js.t('taskAutoReroll.zoneTypeLabel', { count: monsters.length });
+                        typeLabel = i18n.t('taskAutoReroll.zoneTypeLabel', { count: monsters.length });
                     } else {
                         const isMarked = this.autoRerollHrids.has(item.hrid);
                         const skillType = getActionSkillType(item.hrid, gameData);
@@ -17534,7 +17716,7 @@ ${starCSS}
                 }
 
                 if (filtered.length > 50) {
-                    html += `<div style="color:#666; text-align:center; padding:8px;">${i18n_js.t('taskAutoReroll.moreResultsRefineSearch', { count: filtered.length - 50 })}</div>`;
+                    html += `<div style="color:#666; text-align:center; padding:8px;">${i18n.t('taskAutoReroll.moreResultsRefineSearch', { count: filtered.length - 50 })}</div>`;
                 }
 
                 listContainer.innerHTML = html;
@@ -17684,16 +17866,7 @@ ${starCSS}
             );
             this.direction = savedDirection === 'above' ? 'above' : 'below';
 
-            const unregister = domObserver.onClass('TaskTokenThreshold', 'RandomTask_randomTask', (taskNode) => {
-                setTimeout(() => this._processTaskCard(taskNode), 150);
-            });
-            this.unregisterHandlers.push(unregister);
-
-            const questHandler = () => {
-                setTimeout(() => this._processAllCards(), 300);
-            };
-            webSocketHook.on('quests_updated', questHandler);
-            this.unregisterHandlers.push(() => webSocketHook.off('quests_updated', questHandler));
+            this.unregisterHandlers.push(watchTaskCards('TaskTokenThreshold', this));
 
             const unregisterPanel = domObserver.onClass('TaskTokenThreshold-Panel', 'TasksPanel_taskSlotCount', (panel) => {
                 this._injectConfigButton(panel);
@@ -17709,8 +17882,9 @@ ${starCSS}
          */
         _processAllCards() {
             const cards = document.querySelectorAll('[class*="RandomTask_randomTask"]');
+            const pass = new Map();
             for (const card of cards) {
-                this._processTaskCard(card);
+                this._processTaskCard(card, pass);
             }
         }
 
@@ -17725,7 +17899,7 @@ ${starCSS}
 
             const btn = document.createElement('span');
             btn.className = 'mwi-task-token-threshold-btn';
-            btn.title = i18n_js.t('taskTokenThreshold.configureButtonTitle');
+            btn.title = i18n.t('taskTokenThreshold.configureButtonTitle');
             btn.style.cssText =
                 'cursor:pointer; display:inline-flex; align-items:center; margin-left:6px; opacity:0.7; transition:opacity 0.1s;';
 
@@ -17756,30 +17930,40 @@ ${starCSS}
             parent.appendChild(btn);
         }
 
+        qualifiesNow(card) {
+            if (this.threshold === null) return false;
+            const data = taskProfitDisplay.parseTaskData(card);
+            return Boolean(data && this._matchesThreshold(data.taskTokenReward));
+        }
+
+        _matchesThreshold(reward) {
+            return this.direction === 'above' ? reward > this.threshold : reward < this.threshold;
+        }
+
         /**
          * Process a single task card — classify it against the configured token threshold.
          * @param {HTMLElement} taskCard
          * @private
          */
-        _processTaskCard(taskCard) {
+        _processTaskCard(taskCard, pass) {
             if (this.threshold === null) {
                 taskCard.dataset.mwiTokenFlag = '';
                 repaintTaskCard(taskCard);
                 return;
             }
 
-            const data = taskProfitDisplay.parseTaskData(taskCard);
+            const data = taskProfitDisplay.parseTaskData(taskCard, pass);
             if (!data) return;
 
-            const qualifies =
-                this.direction === 'above' ? data.taskTokenReward > this.threshold : data.taskTokenReward < this.threshold;
+            const qualifies = this._matchesThreshold(data.taskTokenReward);
 
             // Write this feature's own signal; repaintTaskCard resolves the final border/badge
             // considering Task Reroll Protection and Task Auto-Reroll Reminder too — qualifying here
             // always wins the red border/badge, even over manual protection's green border.
+            if (qualifies) setTokenRule(taskCard, this);
             taskCard.dataset.mwiTokenFlag = qualifies ? '1' : '';
             taskCard.dataset.mwiTokenFlagText =
-                this.direction === 'above' ? i18n_js.t('taskTokenThreshold.highTokensFlag') : i18n_js.t('taskTokenThreshold.lowTokensFlag');
+                this.direction === 'above' ? i18n.t('taskTokenThreshold.highTokensFlag') : i18n.t('taskTokenThreshold.lowTokensFlag');
             repaintTaskCard(taskCard);
         }
 
@@ -17833,7 +18017,7 @@ ${starCSS}
             border-bottom: 1px solid rgba(239, 68, 68, 0.3);
         `;
             header.innerHTML = `
-            <span style="font-weight:700; font-size:14px; color:#ef4444;">${i18n_js.t('taskTokenThreshold.popupTitle')}</span>
+            <span style="font-weight:700; font-size:14px; color:#ef4444;">${i18n.t('taskTokenThreshold.popupTitle')}</span>
             <button id="mwi-task-token-threshold-close" style="
                 background:none; border:none; color:#aaa; font-size:22px;
                 cursor:pointer; padding:0; line-height:1;">×</button>
@@ -17842,7 +18026,7 @@ ${starCSS}
             const body = document.createElement('div');
             body.style.cssText = 'padding: 12px 14px; display:flex; flex-direction:column; gap:10px;';
             body.innerHTML = `
-            <div style="color:#aaa;">${i18n_js.t('taskTokenThreshold.description')}</div>
+            <div style="color:#aaa;">${i18n.t('taskTokenThreshold.description')}</div>
             <div style="display:flex; align-items:center; gap:8px;">
                 <select id="mwi-token-threshold-direction" style="
                     padding: 4px 6px;
@@ -17854,10 +18038,10 @@ ${starCSS}
                     font-family: inherit;
                     cursor: pointer;
                 ">
-                    <option value="below">${i18n_js.t('taskTokenThreshold.belowOption')}</option>
-                    <option value="above">${i18n_js.t('taskTokenThreshold.aboveOption')}</option>
+                    <option value="below">${i18n.t('taskTokenThreshold.belowOption')}</option>
+                    <option value="above">${i18n.t('taskTokenThreshold.aboveOption')}</option>
                 </select>
-                <input id="mwi-token-threshold-input" type="number" min="0" step="1" placeholder="${i18n_js.t('taskTokenThreshold.thresholdPlaceholder')}" style="
+                <input id="mwi-token-threshold-input" type="number" min="0" step="1" placeholder="${i18n.t('taskTokenThreshold.thresholdPlaceholder')}" style="
                     width: 70px;
                     padding: 4px 6px;
                     background: rgba(255,255,255,0.08);
@@ -17868,17 +18052,17 @@ ${starCSS}
                     font-family: inherit;
                     outline: none;
                 ">
-                <span>${i18n_js.t('taskTokenThreshold.tokensLabel')}</span>
+                <span>${i18n.t('taskTokenThreshold.tokensLabel')}</span>
             </div>
             <div style="display:flex; gap:8px;">
                 <button id="mwi-token-threshold-save" style="
                     flex:1; padding:6px 10px; background:rgba(239,68,68,0.25);
                     border:1px solid rgba(239,68,68,0.5); border-radius:6px;
-                    color:#e0e0e0; cursor:pointer; font-size:13px;">${i18n_js.t('settings.saveButton')}</button>
+                    color:#e0e0e0; cursor:pointer; font-size:13px;">${i18n.t('settings.saveButton')}</button>
                 <button id="mwi-token-threshold-clear" style="
                     flex:1; padding:6px 10px; background:rgba(255,255,255,0.06);
                     border:1px solid rgba(255,255,255,0.15); border-radius:6px;
-                    color:#aaa; cursor:pointer; font-size:13px;">${i18n_js.t('taskTokenThreshold.disableButton')}</button>
+                    color:#aaa; cursor:pointer; font-size:13px;">${i18n.t('taskTokenThreshold.disableButton')}</button>
             </div>
         `;
 
@@ -17952,6 +18136,64 @@ ${starCSS}
     };
 
     /**
+     * The XP-left and XP/hour features share a row but update independently. Keep each
+     * label (and its sibling) mounted as the game updates the progress bar width.
+     */
+
+    const styles = new WeakMap();
+    const BORDER = '-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 3px #000';
+
+    /** Resolve a bar using its own row's skill icon, including nested combat skills. */
+    function getBarSkillHrid(bar) {
+        const nav = bar.closest('[class*="NavigationBar_nav__"], [class*="NavigationBar_navigationLink"]');
+        return getSkillHridFromIconHref(nav?.querySelector('svg use')?.getAttribute('href'));
+    }
+
+    /** Remove only this feature's label, including the row if it is now empty. */
+    function removeXPLabel(label) {
+        if (!label) return;
+        const row = label.parentElement;
+        label.remove();
+        if (row?.classList.contains('mwi-remaining-xp') && !row.hasChildNodes()) row.remove();
+    }
+
+    /** Update one sidebar label without writing to the DOM when the displayed value and style are unchanged. */
+    function updateXPLabel(bar, className, text, color) {
+        const container = bar.parentElement;
+        if (!container) return;
+        let row = container.querySelector('.mwi-remaining-xp');
+        let label = row?.querySelector(`.${className}`);
+        if (!text) {
+            removeXPLabel(label);
+            return;
+        }
+        if (!row) {
+            row = document.createElement('span');
+            row.className = 'mwi-remaining-xp';
+            row.style.cssText = `
+            display: flex; justify-content: center; gap: 6px; font-size: 11px;
+            margin-top: -8px; text-align: center; width: 100%; pointer-events: none;
+        `;
+            container.insertBefore(row, bar.nextSibling);
+        }
+        if (!label) {
+            label = document.createElement('span');
+            label.className = className;
+            if (className === 'mwi-xp-left') row.prepend(label);
+            else row.append(label);
+        }
+
+        const border = config.getSetting('skillRemainingXP_blackBorder', true);
+        const previous = styles.get(label);
+        if (!previous || previous.color !== color || previous.border !== border) {
+            label.style.cssText = `font-weight: 600; color: ${color}; white-space: nowrap;`;
+            if (border) label.style.textShadow = BORDER;
+            styles.set(label, { color, border });
+        }
+        if (label.textContent !== text) label.textContent = text;
+    }
+
+    /**
      * Remaining XP Display
      * Shows remaining XP to next level on skill bars in the left navigation panel
      */
@@ -17960,185 +18202,55 @@ ${starCSS}
     class RemainingXP {
         constructor() {
             this.initialized = false;
-            this.updateInterval = null;
             this.unregisterObservers = [];
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
-            this.progressBarObservers = new Map(); // Track MutationObservers for each progress bar
+            this.progressObserver = null;
         }
 
-        /**
-         * Initialize the remaining XP display
-         */
+        /** Watch current and newly mounted bars, refreshing existing levels on character init. */
         initialize() {
             if (this.initialized) return;
-
-            // Watch for skill buttons appearing
-            this.watchSkillButtons();
-
-            // Setup observers for any existing progress bars
-            const existingProgressBars = document.querySelectorAll('[class*="currentExperience"]');
-            existingProgressBars.forEach((progressBar) => {
-                this.setupProgressBarObserver(progressBar);
-            });
-
             this.initialized = true;
-        }
 
-        /**
-         * Watch for skill buttons in the navigation panel and other skill displays
-         */
-        watchSkillButtons() {
-            // Watch for left navigation bar skills (non-combat skills)
-            const unregisterNav = domObserver.onClass(
-                'RemainingXP-NavSkillBar',
-                'NavigationBar_currentExperience',
-                (progressBar) => {
-                    this.setupProgressBarObserver(progressBar);
+            // A MutationObserver holds its observed targets weakly. Keeping a Map of bars and
+            // callbacks here would retain each removed navigation subtree until feature disable.
+            this.progressObserver = new MutationObserver((records) => {
+                const bars = new Set(records.map((record) => record.target));
+                for (const bar of bars) {
+                    if (bar.isConnected) this.updateSingleSkillBar(bar);
                 }
-            );
-            this.unregisterObservers.push(unregisterNav);
-
-            // Wait for character data to be loaded before setting up observers
-            const initHandler = () => {
-                // Setup observers for all progress bars once character data is ready
-                // No delay needed - character data is available, update immediately
-                const progressBars = document.querySelectorAll('[class*="currentExperience"]');
-                progressBars.forEach((progressBar) => {
-                    this.setupProgressBarObserver(progressBar);
-                    // Force immediate update since bars are already rendered
-                    this.updateSingleSkillBar(progressBar);
-                });
-            };
-
-            dataManager.on('character_initialized', initHandler);
-
-            // Check if character data already loaded (in case we missed the event)
-            if (dataManager.characterData) {
-                initHandler();
-            }
-
-            this.unregisterObservers.push(() => {
-                dataManager.off('character_initialized', initHandler);
             });
-        }
-
-        /**
-         * Setup MutationObserver for a progress bar to watch for style changes
-         * @param {HTMLElement} progressBar - The progress bar element
-         */
-        setupProgressBarObserver(progressBar) {
-            // Skip if we're already observing this progress bar
-            if (this.progressBarObservers.has(progressBar)) {
-                return;
-            }
-
-            // Initial update
-            this.addRemainingXP(progressBar);
-
-            // Watch for style attribute changes (width percentage updates)
-            const unwatch = domObserverHelpers_js.createMutationWatcher(
-                progressBar,
-                () => {
-                    this.updateSingleSkillBar(progressBar);
-                },
-                {
-                    attributes: true,
-                    attributeFilter: ['style'],
-                }
+            this.unregisterObservers.push(
+                domObserver.onClass('RemainingXP-NavSkillBar', 'NavigationBar_currentExperience', (bar) => {
+                    this.setupProgressBarObserver(bar);
+                })
             );
-
-            // Store the observer so we can clean it up later
-            this.progressBarObservers.set(progressBar, unwatch);
+            const owner = this.progressObserver;
+            const refresh = () => {
+                if (this.progressObserver !== owner) return;
+                for (const bar of document.querySelectorAll('[class*="currentExperience"]')) {
+                    this.setupProgressBarObserver(bar);
+                }
+            };
+            dataManager.on('character_initialized', refresh);
+            this.unregisterObservers.push(() => dataManager.off('character_initialized', refresh));
+            refresh();
         }
 
-        /**
-         * Update a single skill bar with remaining XP
-         * @param {HTMLElement} progressBar - The progress bar element
-         */
+        /** Observe style changes once per bar, even across repeated character initialization. */
+        setupProgressBarObserver(progressBar) {
+            this.progressObserver.observe(progressBar, { attributes: true, attributeFilter: ['style'] });
+            this.updateSingleSkillBar(progressBar);
+        }
+
+        /** Refresh remaining XP without disturbing an adjacent XP/hour label. */
         updateSingleSkillBar(progressBar) {
-            // Remove existing XP display for this progress bar
-            const progressContainer = progressBar.parentNode;
-            if (progressContainer) {
-                const existingDisplay = progressContainer.querySelector('.mwi-remaining-xp');
-                if (existingDisplay) {
-                    existingDisplay.remove();
-                }
-            }
-
-            // Add updated XP display
-            this.addRemainingXP(progressBar);
-        }
-
-        /**
-         * Add remaining XP display to a skill bar
-         * @param {HTMLElement} progressBar - The progress bar element
-         */
-        addRemainingXP(progressBar) {
             try {
-                // Try to find the skill's icon sprite href - handle both navigation bar and combat
-                // skill displays. The sprite fragment (last hrid segment) is locale-independent,
-                // unlike the adjacent NavigationBar_label text.
-                let skillHref = null;
-
-                // Check if we're in a sub-skills container (combat skills)
-                const subSkillsContainer = progressBar.closest('[class*="NavigationBar_subSkills"]');
-
-                if (subSkillsContainer) {
-                    // We're in combat sub-skills - look for the icon in immediate parent structure
-                    // The icon should be in a sibling or nearby element, not in the parent navigationLink
-                    const navContainer = progressBar.closest('[class*="NavigationBar_nav"]');
-                    if (navContainer) {
-                        skillHref = navContainer.querySelector('svg use')?.getAttribute('href') || null;
-                    }
-                } else {
-                    // Regular skill (not a sub-skill) - use standard navigation link approach
-                    const navLink = progressBar.closest('[class*="NavigationBar_navigationLink"]');
-                    if (navLink) {
-                        skillHref = navLink.querySelector('svg use')?.getAttribute('href') || null;
-                    }
-                }
-
-                const skillHrid = getSkillHridFromIconHref(skillHref);
-                if (!skillHrid) return;
-
-                // Calculate remaining XP for this skill using progress bar width (like XP percentage does)
-                const remainingXP = this.calculateRemainingXPFromProgressBar(progressBar, skillHrid);
-                if (remainingXP === null) return;
-
-                // Find the progress bar container (parent of the progress bar)
-                const progressContainer = progressBar.parentNode;
-                if (!progressContainer) return;
-
-                // Check if we already added XP display here (prevent duplicates)
-                if (progressContainer.querySelector('.mwi-remaining-xp')) return;
-
-                // Create the remaining XP display
-                const xpDisplay = document.createElement('span');
-                xpDisplay.className = 'mwi-remaining-xp';
-                xpDisplay.textContent = i18n_js.t('remainingXp.xpLeftLabel', { value: formatters_js.formatLargeNumber(remainingXP) });
-
-                // Build style with optional text shadow
-                const useBlackBorder = config.getSetting('skillRemainingXP_blackBorder', true);
-                const textShadow = useBlackBorder
-                    ? 'text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 3px #000;'
-                    : '';
-
-                xpDisplay.style.cssText = `
-                font-size: 11px;
-                color: ${config.COLOR_REMAINING_XP};
-                display: block;
-                margin-top: -8px;
-                text-align: center;
-                width: 100%;
-                font-weight: 600;
-                pointer-events: none;
-                ${textShadow}
-            `;
-
-                // Insert after the progress bar
-                progressContainer.insertBefore(xpDisplay, progressBar.nextSibling);
+                const skillHrid = getBarSkillHrid(progressBar);
+                const xp = skillHrid ? this.calculateRemainingXPFromProgressBar(progressBar, skillHrid) : null;
+                const text = xp === null ? '' : i18n.t('remainingXp.xpLeftLabel', { value: formatters_js.formatLargeNumber(xp) });
+                updateXPLabel(progressBar, 'mwi-xp-left', text, config.COLOR_REMAINING_XP);
             } catch {
-                // Silent fail - don't spam console with errors
+                // Ignore transient incomplete game markup.
             }
         }
 
@@ -18196,25 +18308,11 @@ ${starCSS}
          * Disable the remaining XP display
          */
         disable() {
-            if (this.updateInterval) {
-                clearInterval(this.updateInterval);
-                this.updateInterval = null;
-            }
-
-            this.timerRegistry.clearAll();
-
-            // Disconnect all progress bar observers
-            this.progressBarObservers.forEach((unwatch) => {
-                unwatch();
-            });
-            this.progressBarObservers.clear();
-
-            // Unregister observers
+            this.progressObserver?.disconnect();
+            this.progressObserver = null;
             this.unregisterObservers.forEach((unregister) => unregister());
             this.unregisterObservers = [];
-
-            // Remove all XP displays
-            document.querySelectorAll('.mwi-remaining-xp').forEach((el) => el.remove());
+            document.querySelectorAll('.mwi-xp-left').forEach(removeXPLabel);
 
             this.initialized = false;
         }
@@ -18318,52 +18416,18 @@ ${starCSS}
         }
     }
 
-    /**
-     * Filter history to only entries within the given interval from now.
-     * @param {Array} arr
-     * @param {number} interval - ms
-     * @returns {Array}
-     */
-    function inLastInterval(arr, interval) {
-        const now = Date.now();
-        const result = [];
-        for (let i = arr.length - 1; i >= 0; i--) {
-            if (now - arr[i].t <= interval) {
-                result.unshift(arr[i]);
-            } else {
-                break;
-            }
+    /** Only the endpoints of the ten-minute window are used by the sidebar and tooltip. */
+    function recentRate(history) {
+        if (history.length < 2) return 0;
+        const cutoff = Date.now() - WINDOW_10M;
+        const last = history[history.length - 1];
+        if (last.t < cutoff) return 0;
+        let first = last;
+        for (let i = history.length - 2; i >= 0 && history[i].t >= cutoff; i--) {
+            first = history[i];
         }
-        return result;
-    }
-
-    /**
-     * Calculate XP/hr between two data points.
-     * @param {{t: number, xp: number}} prev
-     * @param {{t: number, xp: number}} cur
-     * @returns {number} XP per hour
-     */
-    function calcXPH(prev, cur) {
-        const xpDelta = cur.xp - prev.xp;
-        const tDeltaMs = cur.t - prev.t;
-        return (xpDelta / tDeltaMs) * 3600000;
-    }
-
-    /**
-     * Compute lastXPH (10-min window) and lastHourXPH (1-hr window) for a skill.
-     * @param {Array} arr - History array for one skill
-     * @returns {{lastXPH: number, lastHourXPH: number}}
-     */
-    function calcStats(arr) {
-        if (arr.length < 2) return { lastXPH: 0, lastHourXPH: 0 };
-
-        const last10m = inLastInterval(arr, WINDOW_10M);
-        const lastXPH = last10m.length >= 2 ? calcXPH(last10m[0], last10m[last10m.length - 1]) : 0;
-
-        const last1h = inLastInterval(arr, WINDOW_1H);
-        const lastHourXPH = last1h.length >= 2 ? calcXPH(last1h[0], last1h[last1h.length - 1]) : 0;
-
-        return { lastXPH, lastHourXPH };
+        const elapsed = last.t - first.t;
+        return elapsed > 0 ? ((last.xp - first.xp) / elapsed) * WINDOW_1H : 0;
     }
 
     /**
@@ -18384,13 +18448,13 @@ ${starCSS}
 
         const parts = [];
 
-        if (w >= 1) parts.push(i18n_js.t('xpTracker.timeWeeks', { n: w }));
-        if (d >= 1) parts.push(i18n_js.t('xpTracker.timeDays', { n: d }));
-        if (ms < w1 && h >= 1) parts.push(i18n_js.t('xpTracker.timeHours', { n: h }));
-        if (ms < 6 * h1 && m >= 1) parts.push(i18n_js.t('xpTracker.timeMinutes', { n: m }));
+        if (w >= 1) parts.push(i18n.t('xpTracker.timeWeeks', { n: w }));
+        if (d >= 1) parts.push(i18n.t('xpTracker.timeDays', { n: d }));
+        if (ms < w1 && h >= 1) parts.push(i18n.t('xpTracker.timeHours', { n: h }));
+        if (ms < 6 * h1 && m >= 1) parts.push(i18n.t('xpTracker.timeMinutes', { n: m }));
 
-        if (parts.length === 0) return i18n_js.t('xpTracker.lessThanOneMinute');
-        return parts.join(i18n_js.t('xpTracker.timePartSeparator'));
+        if (parts.length === 0) return i18n.t('xpTracker.lessThanOneMinute');
+        return parts.join(i18n.t('xpTracker.timePartSeparator'));
     }
 
     class XPTracker {
@@ -18399,21 +18463,25 @@ ${starCSS}
             this.characterId = null;
             this.xpHistory = {}; // skillId → [{t, xp}]
             this.combatSession = {}; // skillId → { startExp, startTime, lastExp }
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
             this.unregisterObservers = [];
-            this.tooltipObserver = null;
+            this.lifecycle = 0;
+            this.historyRequest = 0;
+            this.loadingHistory = false;
         }
 
         async initialize() {
             if (this.initialized) return;
             if (!config.getSetting('xpTracker', true) && !config.getSetting('xpTracker_timeTillLevel', true)) return;
 
+            const lifecycle = ++this.lifecycle;
+            this.initialized = true;
+
             const characterInitHandler = async (data) => {
-                await this._onCharacterInit(data);
+                if (lifecycle === this.lifecycle) await this._onCharacterInit(data);
             };
 
             const actionCompletedHandler = (data) => {
-                this._onActionCompleted(data);
+                if (lifecycle === this.lifecycle) this._onActionCompleted(data);
             };
 
             dataManager.on('character_initialized', characterInitHandler);
@@ -18447,9 +18515,7 @@ ${starCSS}
             }
 
             // Watch for skill tooltip appearing
-            this._watchSkillTooltip();
-
-            this.initialized = true;
+            if (lifecycle === this.lifecycle) this._watchSkillTooltip();
         }
 
         /**
@@ -18459,16 +18525,25 @@ ${starCSS}
             const charId = data?.character?.id;
             if (!charId) return;
 
+            const request = ++this.historyRequest;
             this.characterId = charId;
             this.combatSession = {};
 
-            // Load persisted history for this character
-            const stored = await storage.get(`xpHistory_${charId}`, STORE_NAME$1, {});
-            this.xpHistory = stored;
-
+            // Keep actions arriving during the read isolated from the previous character.
+            const pending = {};
+            this.xpHistory = pending;
+            this.loadingHistory = true;
             const t = data.currentTimestamp ? +new Date(data.currentTimestamp) : Date.now();
+            // DataManager mutates its skill objects as actions finish during the read.
+            const characterSkills = (data.characterSkills || []).map(({ skillHrid, experience }) => ({
+                skillHrid,
+                experience,
+            }));
+            const stored = await storage.get(`xpHistory_${charId}`, STORE_NAME$1, {});
+            if (request !== this.historyRequest) return;
+            this.xpHistory = stored;
+            this.loadingHistory = false;
 
-            const characterSkills = data.characterSkills || [];
             characterSkills.forEach((skillEntry) => {
                 const skillId = SKILL_HRID_TO_ID[skillEntry.skillHrid];
                 if (!skillId) return;
@@ -18479,6 +18554,11 @@ ${starCSS}
 
                 pushXP(this.xpHistory[skillId], { t, xp: skillEntry.experience });
             });
+
+            for (const [skillId, points] of Object.entries(pending)) {
+                const history = (this.xpHistory[skillId] ??= []);
+                for (const point of points) pushXP(history, point);
+            }
 
             // Don't await — write is fire-and-forget, no need to block initialization
             storage.set(`xpHistory_${charId}`, this.xpHistory, STORE_NAME$1);
@@ -18520,6 +18600,7 @@ ${starCSS}
                 }
             });
 
+            if (this.loadingHistory) return;
             storage.set(`xpHistory_${this.characterId}`, this.xpHistory, STORE_NAME$1);
 
             this._updateNavBars();
@@ -18551,79 +18632,21 @@ ${starCSS}
         _updateNavBars() {
             if (!config.getSetting('xpTracker', true)) return;
 
-            const navEls = document.querySelectorAll('[class*="NavigationBar_nav"]');
-            navEls.forEach((navEl) => {
-                // Only process nav entries that have an XP bar
-                if (!navEl.querySelector('[class*="NavigationBar_currentExperience"]')) return;
-
-                // Resolve via the nav icon's sprite href, not the translated label text - the
-                // label is locale-dependent, the sprite fragment (last hrid segment) is not.
-                const useEl = navEl.querySelector('svg use');
-                const skillHrid = getSkillHridFromIconHref(useEl?.getAttribute('href'));
-                const skillId = skillHrid ? SKILL_HRID_TO_ID[skillHrid] : null;
-                if (!skillId) return;
-
+            const bars = document.querySelectorAll('[class*="NavigationBar_currentExperience"]');
+            for (const bar of bars) {
+                const skillId = SKILL_HRID_TO_ID[getBarSkillHrid(bar)];
                 const history = this.xpHistory[skillId];
-                if (!history) return;
-
-                const stats = calcStats(history);
-                const rate = COMBAT_SKILL_IDS.has(skillId) ? this._calcSessionRate(skillId) : stats.lastXPH;
-
-                // Remove existing rate span (may be inline or standalone)
-                navEl.querySelector('.mwi-xp-rate')?.remove();
-
-                if (rate <= 0) return;
-
-                const rateText = `${formatters_js.formatKMB(rate)} xp/h`;
-                // Honor the shared border setting here too; otherwise the rate only gets the shadow by
-                // inheriting it from the Remaining XP element, which doesn't exist when that feature is off.
-                const textShadow = config.getSetting('skillRemainingXP_blackBorder', true)
-                    ? 'text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 3px #000;'
-                    : '';
-                const rateSpan = document.createElement('span');
-                rateSpan.className = 'mwi-xp-rate';
-                rateSpan.textContent = rateText;
-                rateSpan.style.cssText = `
-                font-size: 11px;
-                color: ${config.COLOR_XP_RATE};
-                font-weight: 600;
-                pointer-events: none;
-                white-space: nowrap;
-                ${textShadow}
-            `;
-
-                // Always place inline in a flex row — create the container if XP Left feature is off
-                let remainingXPEl = navEl.querySelector('.mwi-remaining-xp');
-                if (!remainingXPEl) {
-                    const progressContainer = navEl.querySelector('[class*="NavigationBar_currentExperience"]')?.parentNode;
-                    if (!progressContainer) return;
-                    remainingXPEl = document.createElement('span');
-                    remainingXPEl.className = 'mwi-remaining-xp';
-                    remainingXPEl.dataset.xpTrackerOwned = '1';
-                    remainingXPEl.style.cssText = `
-                    font-size: 11px;
-                    display: block;
-                    margin-top: -8px;
-                    text-align: center;
-                    width: 100%;
-                    pointer-events: none;
-                `;
-                    progressContainer.insertBefore(
-                        remainingXPEl,
-                        progressContainer.querySelector('[class*="NavigationBar_currentExperience"]')?.nextSibling ?? null
-                    );
-                }
-                remainingXPEl.style.display = 'flex';
-                remainingXPEl.style.justifyContent = 'center';
-                remainingXPEl.style.gap = '6px';
-                remainingXPEl.appendChild(rateSpan);
-            });
+                if (!history) continue;
+                const rate = COMBAT_SKILL_IDS.has(skillId) ? this._calcSessionRate(skillId) : recentRate(history);
+                updateXPLabel(bar, 'mwi-xp-rate', rate > 0 ? `${formatters_js.formatKMB(rate)} xp/h` : '', config.COLOR_XP_RATE);
+            }
         }
 
         /**
          * Watch for skill tooltip popup and inject time-to-level.
          */
         _watchSkillTooltip() {
+            const lifecycle = this.lifecycle;
             const unregister = domObserver.onClass(
                 'XPTracker-SkillTooltip',
                 'NavigationBar_navigationSkillTooltip',
@@ -18632,7 +18655,7 @@ ${starCSS}
                     // Retry after a frame in case children weren't rendered yet
                     if (tooltipEl.childElementCount < 4) {
                         requestAnimationFrame(() => {
-                            this._addTimeTillLevelUp(tooltipEl);
+                            if (lifecycle === this.lifecycle && tooltipEl.isConnected) this._addTimeTillLevelUp(tooltipEl);
                         });
                     }
                 }
@@ -18674,8 +18697,7 @@ ${starCSS}
                 return;
             }
 
-            const stats = calcStats(history);
-            const rate = COMBAT_SKILL_IDS.has(skillId) ? this._calcSessionRate(skillId) : stats.lastXPH;
+            const rate = COMBAT_SKILL_IDS.has(skillId) ? this._calcSessionRate(skillId) : recentRate(history);
             if (rate <= 0) {
                 return;
             }
@@ -18702,20 +18724,24 @@ ${starCSS}
             const div = document.createElement('div');
             div.className = 'mwi-xp-time-left';
             div.style.cssText = `font-size: 12px; color: ${config.COLOR_HOURS_TO_LEVEL}; margin-top: 4px;`;
-            div.innerHTML = `<span style="font-weight:700">${i18n_js.t('xpTracker.tillNextLevel', { time: timeStr })}</span>`;
+            div.innerHTML = `<span style="font-weight:700">${i18n.t('xpTracker.tillNextLevel', { time: timeStr })}</span>`;
 
             divs[3].insertAdjacentElement('afterend', div);
         }
 
         disable() {
-            this.timerRegistry.clearAll();
+            this.lifecycle++;
+            this.historyRequest++;
+            this.loadingHistory = false;
+            this.characterId = null;
+            this.xpHistory = {};
+            this.combatSession = {};
 
             this.unregisterObservers.forEach((fn) => fn());
             this.unregisterObservers = [];
 
-            document.querySelectorAll('.mwi-xp-rate').forEach((el) => el.remove());
+            document.querySelectorAll('.mwi-xp-rate').forEach(removeXPLabel);
             document.querySelectorAll('.mwi-xp-time-left').forEach((el) => el.remove());
-            document.querySelectorAll('.mwi-remaining-xp[data-xp-tracker-owned]').forEach((el) => el.remove());
 
             this.initialized = false;
         }
@@ -19020,7 +19046,7 @@ ${starCSS}
             const title = document.createElement('span');
             title.style.cssText = `font-size: 0.9rem; font-weight: 600; color: ${config.COLOR_ACCENT};`;
             const contextLabel = this.loadoutName ? this.loadoutName : 'Defaults';
-            title.textContent = i18n_js.t('scrollSimulatorUi.headingWithDash', { contextLabel });
+            title.textContent = i18n.t('scrollSimulatorUi.headingWithDash', { contextLabel });
 
             const closeBtn = document.createElement('button');
             closeBtn.textContent = '×';
@@ -19070,8 +19096,8 @@ ${starCSS}
             line-height: 1.4;
         `;
             note.textContent = this.loadoutName
-                ? i18n_js.t('scrollSimulatorUi.noteForLoadout')
-                : i18n_js.t('scrollSimulatorUi.noteForDefaults');
+                ? i18n.t('scrollSimulatorUi.noteForLoadout')
+                : i18n.t('scrollSimulatorUi.noteForDefaults');
             body.appendChild(note);
 
             // Scroll rows
@@ -19202,7 +19228,7 @@ ${starCSS}
 
         const button = document.createElement('button');
         button.id = BUTTON_ID;
-        button.textContent = i18n_js.t('scrollSimulatorUi.title');
+        button.textContent = i18n.t('scrollSimulatorUi.title');
         button.className = 'Button_button__1Fe9z';
         button.style.cssText = `white-space: nowrap;`;
         button.addEventListener('click', () => popup.open(loadoutName));
@@ -19491,6 +19517,7 @@ ${starCSS}
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
             this.updateIntervalId = null;
             this.isDragging = false;
+            this.stopDrag = null;
             this.isCollapsed = false;
             this.featureSectionCollapsed = false;
             this.domSectionCollapsed = false;
@@ -19505,6 +19532,7 @@ ${starCSS}
                 bringPanelToFront(this.panel);
                 return;
             }
+            if (this.panel) this._removePanel();
             getPerformanceMonitor().enabled = true;
             this._createPanel();
             this._startUpdating();
@@ -19538,6 +19566,7 @@ ${starCSS}
             this.panel.appendChild(this._createHeader());
 
             this.contentEl = document.createElement('div');
+            this.contentEl.style.display = this.isCollapsed ? 'none' : '';
             this.contentEl.style.padding = '10px';
             this.contentEl.style.overflow = 'auto';
             this.contentEl.style.maxHeight = '500px';
@@ -19566,7 +19595,7 @@ ${starCSS}
             this.headerEl = header;
 
             const title = document.createElement('span');
-            title.textContent = i18n_js.t('performancePanel.title');
+            title.textContent = i18n.t('performancePanel.title');
             title.style.fontWeight = 'bold';
             title.style.color = COLORS.accent;
 
@@ -19578,6 +19607,7 @@ ${starCSS}
                 this.isCollapsed = !this.isCollapsed;
                 collapseBtn.textContent = this.isCollapsed ? '▶' : '▼';
                 this.contentEl.style.display = this.isCollapsed ? 'none' : '';
+                if (!this.isCollapsed) this._updateContent();
             });
 
             const closeBtn = this._headerButton('✕', () => this._removePanel());
@@ -19629,6 +19659,7 @@ ${starCSS}
 
             const onMouseUp = () => {
                 this.isDragging = false;
+                this.stopDrag = null;
                 document.removeEventListener('mousemove', onMouseMove);
                 document.removeEventListener('mouseup', onMouseUp);
             };
@@ -19636,6 +19667,7 @@ ${starCSS}
             this.headerEl.addEventListener('mousedown', (e) => {
                 bringPanelToFront(this.panel);
                 this.isDragging = true;
+                this.stopDrag = onMouseUp;
                 const rect = this.panel.getBoundingClientRect();
                 offsetX = e.clientX - rect.left;
                 offsetY = e.clientY - rect.top;
@@ -19652,14 +19684,16 @@ ${starCSS}
 
         _stopUpdating() {
             if (this.updateIntervalId) {
-                clearInterval(this.updateIntervalId);
+                this.timerRegistry.clearAll();
                 this.updateIntervalId = null;
             }
         }
 
         _removePanel() {
             this._stopUpdating();
-            getPerformanceMonitor().enabled = false;
+            this.stopDrag?.();
+            const monitor = getPerformanceMonitor();
+            if (monitor) monitor.enabled = false;
             if (this.panel) {
                 unregisterFloatingPanel(this.panel);
                 this.panel.remove();
@@ -19671,6 +19705,12 @@ ${starCSS}
 
         _updateContent() {
             if (!this.contentEl) return;
+            if (!this.panel?.isConnected) {
+                this._removePanel();
+                return;
+            }
+            // Leave sampling enabled while collapsed, but skip aggregation and table reconstruction.
+            if (this.isCollapsed) return;
             const pm = getPerformanceMonitor();
             if (!pm) return;
             const allStats = pm.getAllStats();
@@ -19750,7 +19790,7 @@ ${starCSS}
 
             if (entries.length === 0) {
                 const empty = document.createElement('div');
-                empty.textContent = i18n_js.t('performancePanel.noData');
+                empty.textContent = i18n.t('performancePanel.noData');
                 empty.style.padding = '4px 6px';
                 empty.style.color = COLORS.textDim;
                 empty.style.fontSize = '11px';
@@ -19941,11 +19981,13 @@ ${starCSS}
     class SettingsUI {
         constructor() {
             this.config = config;
+            this.settingsTabsContainer = null;
+            this.settingsButton = null;
             this.settingsPanel = null;
-            this.settingsObserver = null;
+            this.tabListeners = null;
             this.settingsObserverCleanup = null;
             this.currentSettings = {};
-            this.isInjecting = false; // Guard against concurrent injection
+            this.injection = null; // Ownership token for the pending settings read
             this.characterSwitchHandler = null; // Store listener reference to prevent duplicates
             this.settingsPanelCallbacks = []; // Callbacks to run when settings panel appears
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
@@ -20014,33 +20056,15 @@ ${starCSS}
         cleanupDOM() {
             this.timerRegistry.clearAll();
 
-            // Stop observer
-            if (this.settingsObserver) {
-                this.settingsObserver.disconnect();
-                this.settingsObserver = null;
-            }
-
             if (this.settingsObserverCleanup) {
                 this.settingsObserverCleanup();
                 this.settingsObserverCleanup = null;
             }
 
-            // Remove settings tab
-            const tab = document.querySelector('#toolasha-settings-tab');
-            if (tab) {
-                tab.remove();
-            }
-
-            // Remove settings panel
-            const panel = document.querySelector('#toolasha-settings');
-            if (panel) {
-                panel.remove();
-            }
-
-            // Clear state
-            this.settingsPanel = null;
+            this.removeSettingsTab();
+            this.settingsTabsContainer = null;
             this.currentSettings = {};
-            this.isInjecting = false;
+            this.injection = null;
 
             // Intentionally does NOT call config.clearSettingsCache() here. This method runs from
             // the character_initialized listener (see initialize() below), independently of and
@@ -20058,6 +20082,18 @@ ${starCSS}
         }
 
         /**
+         * Remove only the tab and listeners owned by the previous mount.
+         */
+        removeSettingsTab() {
+            this.tabListeners?.abort();
+            this.tabListeners = null;
+            this.settingsButton?.remove();
+            this.settingsPanel?.remove();
+            this.settingsButton = null;
+            this.settingsPanel = null;
+        }
+
+        /**
          * Inject CSS styles into page
          */
         injectStyles() {
@@ -20068,77 +20104,48 @@ ${starCSS}
         }
 
         /**
-         * Observe for game's settings panel
-         * Uses MutationObserver to detect when settings panel appears
+         * Discover settings through the shared observer. Only changes within the mounted
+         * settings panel can complete a late tab bar or remove an injected button.
          */
         observeSettingsPanel() {
-            // Wait for DOM to be ready before observing
-            const startObserver = () => {
-                if (!document.body) {
-                    const observerDelay = setTimeout(startObserver, 10);
-                    this.timerRegistry.registerTimeout(observerDelay);
-                    return;
+            this.settingsObserverCleanup?.();
+            let stopWatching;
+            const watch = (tabs) => {
+                if (!tabs.isConnected || !tabs.matches(selectors_js.GAME.SETTINGS_TABS_CONTAINER)) return;
+                stopWatching?.();
+                if (tabs !== this.settingsTabsContainer) {
+                    this.removeSettingsTab();
+                    this.settingsTabsContainer = tabs;
                 }
-
-                const onMutation = (_mutations) => {
-                    // Look for the settings tabs container
-                    const tabsContainer = document.querySelector('div[class*="SettingsPanel_tabsComponentContainer"]');
-
-                    if (tabsContainer) {
-                        // Check if our tab already exists before injecting
-                        if (!tabsContainer.querySelector('#toolasha-settings-tab')) {
-                            this.injectSettingsTab();
-                        }
-
-                        // Call registered callbacks for other features
-                        this.settingsPanelCallbacks.forEach((callback) => {
-                            try {
-                                callback();
-                            } catch (error) {
-                                console.error('[Toolasha Settings] Callback error:', error);
-                            }
-                        });
-
-                        // Keep observer running - panel might be removed/re-added if user navigates away and back
+                const ensure = () => {
+                    if (!tabs.isConnected) return;
+                    if (this.settingsPanel && !tabs.contains(this.settingsPanel)) this.removeSettingsTab();
+                    if (!tabs.contains(this.settingsButton) && !tabs.querySelector('#toolasha-settings-tab')) {
+                        this.injectSettingsTab();
                     }
-                };
-
-                // Observe the main game panel for changes
-                const gamePanel = document.querySelector('div[class*="GamePage_gamePanel"]');
-                if (gamePanel) {
-                    this.settingsObserverCleanup = domObserverHelpers_js.createMutationWatcher(gamePanel, onMutation, {
-                        childList: true,
-                        subtree: true,
-                    });
-                } else {
-                    // Fallback: observe entire body if game panel not found (Firefox timing issue)
-                    console.warn('[Toolasha Settings] Could not find game panel, observing body instead');
-                    this.settingsObserverCleanup = domObserverHelpers_js.createMutationWatcher(document.body, onMutation, {
-                        childList: true,
-                        subtree: true,
-                    });
-                }
-
-                // Store observer reference (for compatibility with existing cleanup path)
-                this.settingsObserver = null;
-
-                // Also check immediately in case settings is already open
-                const existingTabsContainer = document.querySelector('div[class*="SettingsPanel_tabsComponentContainer"]');
-                if (existingTabsContainer && !existingTabsContainer.querySelector('#toolasha-settings-tab')) {
-                    this.injectSettingsTab();
-
-                    // Call registered callbacks for other features
-                    this.settingsPanelCallbacks.forEach((callback) => {
+                    for (const callback of this.settingsPanelCallbacks) {
                         try {
                             callback();
                         } catch (error) {
                             console.error('[Toolasha Settings] Callback error:', error);
                         }
-                    });
-                }
+                    }
+                };
+                const panel = tabs.parentElement?.closest('[class*="SettingsPanel_"]') || tabs;
+                stopWatching = domObserverHelpers_js.createMutationWatcher(panel, ensure);
+                ensure();
             };
-
-            startObserver();
+            const unregister = domObserver.onClass('SettingsUI', 'SettingsPanel_tabsComponentContainer', watch);
+            const unregisterReady = domObserver.onReady('SettingsUI', () => {
+                const existing = document.querySelectorAll(selectors_js.GAME.SETTINGS_TABS_CONTAINER);
+                if (existing.length) watch(existing[existing.length - 1]);
+            });
+            this.settingsObserverCleanup = () => {
+                unregister();
+                unregisterReady();
+                stopWatching?.();
+                this.injection = null;
+            };
         }
 
         /**
@@ -20146,53 +20153,32 @@ ${starCSS}
          */
         async injectSettingsTab() {
             // Guard against concurrent injection
-            if (this.isInjecting) {
-                return;
-            }
-            this.isInjecting = true;
+            if (this.injection) return;
+            const request = {};
+            this.injection = request;
 
             try {
-                // Find tabs container (MWIt-E approach)
-                const tabsComponentContainer = document.querySelector('div[class*="SettingsPanel_tabsComponentContainer"]');
+                // A button-only remount keeps the panel, its selection and any edits in progress.
+                // Otherwise share the pending read across remounts and use the latest watched root.
+                const settings = this.settingsPanel ? this.currentSettings : await settingsStorage.loadSettings();
+                if (this.injection !== request || !this.settingsTabsContainer?.isConnected) return;
 
-                if (!tabsComponentContainer) {
-                    console.warn('[Toolasha Settings] Could not find tabsComponentContainer');
-                    return;
-                }
+                const tabsContainer = this.settingsTabsContainer.querySelector(selectors_js.GAME.TABS_FLEX_CONTAINER);
+                const tabPanelsContainer = this.settingsTabsContainer.querySelector(selectors_js.GAME.TAB_PANELS_CONTAINER);
+                if (!tabsContainer || !tabPanelsContainer || tabsContainer.querySelector('#toolasha-settings-tab')) return;
+                this.currentSettings = settings;
 
-                // Find the MUI tabs flexContainer
-                const tabsContainer = tabsComponentContainer.querySelector('[class*="MuiTabs-flexContainer"]');
-                const tabPanelsContainer = tabsComponentContainer.querySelector(
-                    '[class*="TabsComponent_tabPanelsContainer"]'
-                );
-
-                if (!tabsContainer || !tabPanelsContainer) {
-                    console.warn('[Toolasha Settings] Could not find tabs or panels container');
-                    return;
-                }
-
-                // Check if already injected
-                if (tabsContainer.querySelector('#toolasha-settings-tab')) {
-                    return;
-                }
-
-                // Reload current settings from storage to ensure latest values
-                this.currentSettings = await settingsStorage.loadSettings();
-
-                // Get existing tabs for reference
                 const existingTabs = Array.from(tabsContainer.querySelectorAll('button[role="tab"]'));
-
-                // Create new tab button
-                const tabButton = this.createTabButton();
-
-                // Create tab panel
-                const tabPanel = this.createTabPanel();
-
-                // Setup tab switching
+                const tabButton = this.settingsButton ?? this.createTabButton();
+                const tabPanel = this.settingsPanel ?? this.createTabPanel();
                 this.setupTabSwitching(tabButton, tabPanel, existingTabs, tabPanelsContainer);
-
-                // Append to DOM
                 tabsContainer.appendChild(tabButton);
+                if (this.settingsPanel) return;
+
+                // An orphan already present before observation has no live button to restore.
+                tabPanelsContainer.querySelector('#toolasha-settings')?.remove();
+                this.settingsButton = tabButton;
+                this.settingsPanel = tabPanel;
                 tabPanelsContainer.appendChild(tabPanel);
 
                 // Apply disabled state now that elements are in the document
@@ -20202,14 +20188,10 @@ ${starCSS}
                 if (config.getSettingValue('enhanceSim_autoDetect', false)) {
                     this.populateEnhanceSimFromDetection();
                 }
-
-                // Store reference
-                this.settingsPanel = tabPanel;
             } catch (error) {
                 console.error('[Toolasha Settings] Error during tab injection:', error);
             } finally {
-                // Always reset the guard flag
-                this.isInjecting = false;
+                if (this.injection === request) this.injection = null;
             }
         }
 
@@ -20228,7 +20210,7 @@ ${starCSS}
 
             const span = document.createElement('span');
             span.className = 'MuiTab-wrapper';
-            span.textContent = i18n_js.t('settings.tabLabel');
+            span.textContent = i18n.t('settings.tabLabel');
 
             button.appendChild(span);
 
@@ -20312,7 +20294,7 @@ ${starCSS}
                 header.innerHTML = `
                 <span class="collapse-icon">▼</span>
                 <span class="icon">${group.icon}</span>
-                ${i18n_js.t(`settingsSchema.groups.${groupKey}.title`)}
+                ${i18n.t(`settingsSchema.groups.${groupKey}.title`)}
             `;
                 // Bind toggleGroup method to this instance
                 header.addEventListener('click', this.toggleGroup.bind(this, groupContainer));
@@ -20440,13 +20422,13 @@ ${starCSS}
             // Create label
             const label = document.createElement('span');
             label.className = 'toolasha-setting-label';
-            label.textContent = i18n_js.t(`settingsSchema.settings.${settingId}.label`);
+            label.textContent = i18n.t(`settingsSchema.settings.${settingId}.label`);
 
             // Add help text if present
             if (settingDef.help) {
                 const help = document.createElement('span');
                 help.className = 'toolasha-setting-help';
-                help.textContent = i18n_js.t(`settingsSchema.settings.${settingId}.help`);
+                help.textContent = i18n.t(`settingsSchema.settings.${settingId}.help`);
                 label.appendChild(help);
             }
 
@@ -20525,7 +20507,7 @@ ${starCSS}
                                 white-space: nowrap;
                                 flex-shrink: 0;
                             ">
-                            ${i18n_js.t('settings.editTemplateButton')}
+                            ${i18n.t('settings.editTemplateButton')}
                         </button>
                     </div>
                 `;
@@ -20560,7 +20542,7 @@ ${starCSS}
                             white-space: nowrap;
                             transition: all 0.2s;
                         ">
-                        ${i18n_js.t('settings.editTemplateButton')}
+                        ${i18n.t('settings.editTemplateButton')}
                     </button>
                 `;
                 }
@@ -20590,12 +20572,12 @@ ${starCSS}
                             // Toolasha's t() returns the key itself when untranslated, so fall back to
                             // the raw label. '' values resolve via the conventional `_empty` key.
                             const optionKey = `settingsSchema.settings.${settingId}.options.${optValue === '' ? '_empty' : optValue}`;
-                            const translated = i18n_js.t(optionKey);
+                            const translated = i18n.t(optionKey);
                             let translatedLabel = translated === optionKey ? optLabel : translated;
                             if (translatedLabel.endsWith(' (Unavailable)')) {
                                 translatedLabel =
                                     translatedLabel.slice(0, -' (Unavailable)'.length) +
-                                    i18n_js.t('settingsSchema.selectUnavailableSuffix');
+                                    i18n.t('settingsSchema.selectUnavailableSuffix');
                             }
                             const selected = optValue === value ? 'selected' : '';
                             return `<option value="${optValue}" ${selected}>${translatedLabel}</option>`;
@@ -20645,7 +20627,7 @@ ${starCSS}
                         const options = settingDef.tiers
                             .map((tierOpt) => {
                                 const tierKey = `settingsSchema.tierLabels.${tierOpt.value}`;
-                                const tierTranslated = i18n_js.t(tierKey);
+                                const tierTranslated = i18n.t(tierKey);
                                 const tierLabel = tierTranslated === tierKey ? tierOpt.label : tierTranslated;
                                 return `<option value="${tierOpt.value}" ${tierOpt.value === tier ? 'selected' : ''}>${tierLabel}</option>`;
                             })
@@ -20700,14 +20682,14 @@ ${starCSS}
                             white-space: nowrap;
                             transition: all 0.2s;
                         ">
-                        ${i18n_js.t('settings.manageOverridesButton', { count })}
+                        ${i18n.t('settings.manageOverridesButton', { count })}
                     </button>
                 `;
                 }
 
                 case 'checkboxWithButton': {
                     const checkedCwb = currentSetting?.isTrue ?? settingDef.default ?? false;
-                    const btnLabel = settingDef.buttonLabel ?? i18n_js.t('settings.configureButtonDefault');
+                    const btnLabel = settingDef.buttonLabel ?? i18n.t('settings.configureButtonDefault');
                     return `
                     <div style="display:flex; align-items:center; gap:8px;">
                         <button type="button"
@@ -20734,7 +20716,7 @@ ${starCSS}
                 }
 
                 default:
-                    return `<span style="color: red;">${i18n_js.t('settings.unknownSettingType', { type })}</span>`;
+                    return `<span style="color: red;">${i18n.t('settings.unknownSettingType', { type })}</span>`;
             }
         }
 
@@ -20750,18 +20732,18 @@ ${starCSS}
             notice.style.cssText = 'display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px;';
 
             const text = document.createElement('span');
-            text.textContent = i18n_js.t('settings.supportNotice', { name: SUPPORT_CHARACTER_NAME });
+            text.textContent = i18n.t('settings.supportNotice', { name: SUPPORT_CHARACTER_NAME });
             notice.appendChild(text);
 
             if (!isSteamClient()) {
                 const giftBtn = document.createElement('button');
-                giftBtn.textContent = i18n_js.t('settings.supportSendGift');
+                giftBtn.textContent = i18n.t('settings.supportSendGift');
                 giftBtn.className = 'toolasha-utility-button';
                 giftBtn.addEventListener('click', async () => {
                     if (openSupportGift()) return;
                     try {
                         await navigator.clipboard.writeText(SUPPORT_CHARACTER_NAME);
-                        giftBtn.textContent = i18n_js.t('settings.supportNameCopied');
+                        giftBtn.textContent = i18n.t('settings.supportNameCopied');
                     } catch (error) {
                         console.error('[SettingsUI] Failed to copy the character name:', error);
                     }
@@ -20790,7 +20772,7 @@ ${starCSS}
             const searchInput = document.createElement('input');
             searchInput.type = 'text';
             searchInput.className = 'toolasha-search-input';
-            searchInput.placeholder = i18n_js.t('settings.searchPlaceholder');
+            searchInput.placeholder = i18n.t('settings.searchPlaceholder');
             searchInput.style.cssText = `
             flex: 1;
             padding: 8px 12px;
@@ -20803,7 +20785,7 @@ ${starCSS}
 
             // Clear button
             const clearButton = document.createElement('button');
-            clearButton.textContent = i18n_js.t('settings.clearButton');
+            clearButton.textContent = i18n.t('settings.clearButton');
             clearButton.className = 'toolasha-search-clear';
             clearButton.style.cssText = `
             padding: 8px 16px;
@@ -20889,43 +20871,43 @@ ${starCSS}
 
             // Sync button (at top - most important)
             const syncBtn = document.createElement('button');
-            syncBtn.textContent = i18n_js.t('settings.copySettingsToOthersButton');
+            syncBtn.textContent = i18n.t('settings.copySettingsToOthersButton');
             syncBtn.className = 'toolasha-utility-button toolasha-sync-button';
             syncBtn.addEventListener('click', () => this.handleSync());
 
             // Fetch Latest Prices button
             const fetchPricesBtn = document.createElement('button');
-            fetchPricesBtn.textContent = i18n_js.t('settings.fetchPricesButton');
+            fetchPricesBtn.textContent = i18n.t('settings.fetchPricesButton');
             fetchPricesBtn.className = 'toolasha-utility-button toolasha-fetch-prices-button';
             fetchPricesBtn.addEventListener('click', () => this.handleFetchPrices(fetchPricesBtn));
 
             // Reset button
             const resetBtn = document.createElement('button');
-            resetBtn.textContent = i18n_js.t('settings.resetButton');
+            resetBtn.textContent = i18n.t('settings.resetButton');
             resetBtn.className = 'toolasha-utility-button';
             resetBtn.addEventListener('click', () => this.handleReset());
 
             // Export button
             const exportBtn = document.createElement('button');
-            exportBtn.textContent = i18n_js.t('settings.exportButton');
+            exportBtn.textContent = i18n.t('settings.exportButton');
             exportBtn.className = 'toolasha-utility-button';
             exportBtn.addEventListener('click', () => this.handleExport());
 
             // Import button
             const importBtn = document.createElement('button');
-            importBtn.textContent = i18n_js.t('settings.importButton');
+            importBtn.textContent = i18n.t('settings.importButton');
             importBtn.className = 'toolasha-utility-button';
             importBtn.addEventListener('click', () => this.handleImport());
 
             // All Off button
             const allOffBtn = document.createElement('button');
-            allOffBtn.textContent = i18n_js.t('settings.allOffButton');
+            allOffBtn.textContent = i18n.t('settings.allOffButton');
             allOffBtn.className = 'toolasha-utility-button';
             allOffBtn.addEventListener('click', () => this.handleAllOff(restoreBtn));
 
             // Restore button (only shown when an All Off snapshot exists)
             const restoreBtn = document.createElement('button');
-            restoreBtn.textContent = i18n_js.t('settings.restoreButton');
+            restoreBtn.textContent = i18n.t('settings.restoreButton');
             restoreBtn.className = 'toolasha-utility-button';
             restoreBtn.style.display = 'none';
             restoreBtn.addEventListener('click', () => this.handleRestore(restoreBtn));
@@ -20946,7 +20928,7 @@ ${starCSS}
             buttonsDiv.appendChild(importBtn);
 
             const pformanceBtn = document.createElement('button');
-            pformanceBtn.textContent = i18n_js.t('settings.pformanceButton');
+            pformanceBtn.textContent = i18n.t('settings.pformanceButton');
             pformanceBtn.className = 'toolasha-utility-button';
             pformanceBtn.addEventListener('click', () => pformancePanel.show());
             buttonsDiv.appendChild(pformanceBtn);
@@ -20961,7 +20943,7 @@ ${starCSS}
         addRefreshNotice(container) {
             const notice = document.createElement('div');
             notice.className = 'toolasha-refresh-notice';
-            notice.textContent = i18n_js.t('settings.refreshNotice');
+            notice.textContent = i18n.t('settings.refreshNotice');
             container.appendChild(notice);
         }
 
@@ -21002,26 +20984,26 @@ ${starCSS}
                 if (titleEl) {
                     if (targetButton.id === 'toolasha-settings-tab') {
                         const ver = (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window).Toolasha?.version || '';
-                        titleEl.textContent = i18n_js.t('settings.toolashaTabTitle', { version: ver });
+                        titleEl.textContent = i18n.t('settings.toolashaTabTitle', { version: ver });
                     } else {
-                        titleEl.textContent = i18n_js.t('settings.nativeSettingsTabTitle');
+                        titleEl.textContent = i18n.t('settings.nativeSettingsTabTitle');
                     }
                 }
             };
 
-            // Click handler for Toolasha tab
-            tabButton.addEventListener('click', () => {
-                switchToTab(tabButton, tabPanel);
-            });
-
-            // Click handlers for existing tabs
+            // React may replace the tab bar while keeping some or all native buttons.
+            this.tabListeners?.abort();
+            this.tabListeners = new AbortController();
+            const { signal } = this.tabListeners;
+            tabButton.addEventListener('click', () => switchToTab(tabButton, tabPanel), { signal });
             existingTabs.forEach((existingTab, index) => {
-                existingTab.addEventListener('click', () => {
+                const selectTab = () => {
                     const correspondingPanel = tabPanelsContainer.children[index];
                     if (correspondingPanel) {
                         switchToTab(existingTab, correspondingPanel);
                     }
-                });
+                };
+                existingTab.addEventListener('click', selectTab, { signal });
             });
         }
 
@@ -21249,16 +21231,16 @@ ${starCSS}
                 const params = enhancementConfig_js.getEnhancingParams();
                 const fmt = (v) => (typeof v === 'number' ? formatters_js.localizeDecimal(v.toFixed(2).replace(/\.?0+$/, '')) : v);
                 return `
-                <span style="color:#6b9fff; font-weight:bold;">${i18n_js.t('settings.enhanceSimStatsHeader')}</span><br>
-                ${i18n_js.t('settings.enhanceSimEffectiveLevel')} <span style="color:#e0e0e0;">${fmt(params.enhancingLevel)}</span> &nbsp;|&nbsp;
-                ${i18n_js.t('settings.enhanceSimToolSuccess')} <span style="color:#e0e0e0;">${fmt(params.toolBonus)}%</span> &nbsp;|&nbsp;
-                ${i18n_js.t('settings.enhanceSimSpeed')} <span style="color:#e0e0e0;">${fmt(params.speedBonus)}%</span><br>
-                ${i18n_js.t('settings.enhanceSimDrinkConc')} <span style="color:#e0e0e0;">${fmt((params.guzzlingBonus - 1) * 100)}%</span> &nbsp;|&nbsp;
-                ${i18n_js.t('settings.enhanceSimRareFind')} <span style="color:#e0e0e0;">${fmt(params.rareFindBonus)}%</span> &nbsp;|&nbsp;
-                ${i18n_js.t('settings.enhanceSimExperience')} <span style="color:#e0e0e0;">${fmt(params.experienceBonus)}%</span>
+                <span style="color:#6b9fff; font-weight:bold;">${i18n.t('settings.enhanceSimStatsHeader')}</span><br>
+                ${i18n.t('settings.enhanceSimEffectiveLevel')} <span style="color:#e0e0e0;">${fmt(params.enhancingLevel)}</span> &nbsp;|&nbsp;
+                ${i18n.t('settings.enhanceSimToolSuccess')} <span style="color:#e0e0e0;">${fmt(params.toolBonus)}%</span> &nbsp;|&nbsp;
+                ${i18n.t('settings.enhanceSimSpeed')} <span style="color:#e0e0e0;">${fmt(params.speedBonus)}%</span><br>
+                ${i18n.t('settings.enhanceSimDrinkConc')} <span style="color:#e0e0e0;">${fmt((params.guzzlingBonus - 1) * 100)}%</span> &nbsp;|&nbsp;
+                ${i18n.t('settings.enhanceSimRareFind')} <span style="color:#e0e0e0;">${fmt(params.rareFindBonus)}%</span> &nbsp;|&nbsp;
+                ${i18n.t('settings.enhanceSimExperience')} <span style="color:#e0e0e0;">${fmt(params.experienceBonus)}%</span>
             `;
             } catch {
-                return `<span style="color:#666;">${i18n_js.t('settings.enhanceSimStatsUnavailable')}</span>`;
+                return `<span style="color:#666;">${i18n.t('settings.enhanceSimStatsUnavailable')}</span>`;
             }
         }
 
@@ -21281,7 +21263,7 @@ ${starCSS}
             const others = knownCharacters.filter((c) => c.id !== currentId);
 
             if (others.length === 0) {
-                alert(i18n_js.t('settings.onlyOneCharacterAlert'));
+                alert(i18n.t('settings.onlyOneCharacterAlert'));
                 return;
             }
 
@@ -21294,7 +21276,7 @@ ${starCSS}
 
             const title = document.createElement('div');
             title.style.cssText = `font-size:14px;font-weight:700;color:#4a9eff;margin-bottom:12px;`;
-            title.textContent = i18n_js.t('settings.copySettingsToTitle');
+            title.textContent = i18n.t('settings.copySettingsToTitle');
             dialog.appendChild(title);
 
             const checkboxes = others.map((char) => {
@@ -21306,7 +21288,7 @@ ${starCSS}
                 cb.value = char.id;
                 const nameSpan = document.createElement('span');
                 nameSpan.textContent =
-                    char.name !== char.id ? char.name : i18n_js.t('settings.characterFallbackName', { id: char.id });
+                    char.name !== char.id ? char.name : i18n.t('settings.characterFallbackName', { id: char.id });
                 // The end of the ID tells apart characters that share a name
                 const idSpan = document.createElement('span');
                 idSpan.style.cssText = 'color:#777;font-size:11px;';
@@ -21314,7 +21296,7 @@ ${starCSS}
                 const removeBtn = document.createElement('button');
                 removeBtn.type = 'button';
                 removeBtn.textContent = '×';
-                removeBtn.title = i18n_js.t('settings.removeCharacterTooltip');
+                removeBtn.title = i18n.t('settings.removeCharacterTooltip');
                 removeBtn.style.cssText =
                     'margin-left:auto;background:transparent;border:none;color:#888;font-size:16px;line-height:1;cursor:pointer;padding:0 4px;';
                 removeBtn.addEventListener('click', async (e) => {
@@ -21322,7 +21304,7 @@ ${starCSS}
                     e.stopPropagation();
                     if (
                         !confirm(
-                            i18n_js.t('settings.removeCharacterConfirm', { name: nameSpan.textContent, suffix: idSpan.textContent })
+                            i18n.t('settings.removeCharacterConfirm', { name: nameSpan.textContent, suffix: idSpan.textContent })
                         )
                     ) {
                         return;
@@ -21341,11 +21323,11 @@ ${starCSS}
             btnRow.style.cssText = `display:flex;gap:8px;margin-top:16px;justify-content:flex-end;`;
 
             const cancelBtn = document.createElement('button');
-            cancelBtn.textContent = i18n_js.t('settings.cancelButton');
+            cancelBtn.textContent = i18n.t('settings.cancelButton');
             cancelBtn.style.cssText = `padding:6px 14px;border:1px solid #555;background:transparent;color:#aaa;border-radius:4px;cursor:pointer;`;
 
             const copyBtn = document.createElement('button');
-            copyBtn.textContent = i18n_js.t('settings.copySettingsConfirmButton');
+            copyBtn.textContent = i18n.t('settings.copySettingsConfirmButton');
             copyBtn.style.cssText = `padding:6px 14px;background:#4a9eff;border:none;color:#fff;border-radius:4px;cursor:pointer;font-weight:600;`;
 
             btnRow.appendChild(cancelBtn);
@@ -21369,9 +21351,9 @@ ${starCSS}
                 close();
                 const result = await this.config.syncSettingsToAllCharacters(selected);
                 if (result.success) {
-                    alert(i18n_js.t('settings.syncSuccessAlert', { count: result.count }));
+                    alert(i18n.t('settings.syncSuccessAlert', { count: result.count }));
                 } else {
-                    alert(i18n_js.t('settings.syncFailureAlert', { error: result.error || i18n_js.t('settings.unknownErrorFallback') }));
+                    alert(i18n.t('settings.syncFailureAlert', { error: result.error || i18n.t('settings.unknownErrorFallback') }));
                 }
             });
         }
@@ -21384,7 +21366,7 @@ ${starCSS}
             // Disable button and show loading state
             const originalText = button.textContent;
             button.disabled = true;
-            button.textContent = i18n_js.t('settings.fetchingStatus');
+            button.textContent = i18n.t('settings.fetchingStatus');
 
             try {
                 // Clear cache and fetch fresh data
@@ -21397,7 +21379,7 @@ ${starCSS}
                     });
 
                     // Show success state
-                    button.textContent = i18n_js.t('settings.updatedStatus');
+                    button.textContent = i18n.t('settings.updatedStatus');
                     button.style.backgroundColor = '#00ff00';
                     button.style.color = '#000';
 
@@ -21411,7 +21393,7 @@ ${starCSS}
                     this.timerRegistry.registerTimeout(resetSuccessTimeout);
                 } else {
                     // Failed - show error state
-                    button.textContent = i18n_js.t('settings.failedStatus');
+                    button.textContent = i18n.t('settings.failedStatus');
                     button.style.backgroundColor = '#ff0000';
 
                     // Reset button after 3 seconds
@@ -21426,7 +21408,7 @@ ${starCSS}
                 console.error('[SettingsUI] Fetch prices failed:', error);
 
                 // Show error state
-                button.textContent = i18n_js.t('settings.errorStatus');
+                button.textContent = i18n.t('settings.errorStatus');
                 button.style.backgroundColor = '#ff0000';
 
                 // Reset button after 3 seconds
@@ -21443,14 +21425,14 @@ ${starCSS}
          * Handle reset to defaults
          */
         async handleReset() {
-            if (!confirm(i18n_js.t('settings.resetConfirm'))) {
+            if (!confirm(i18n.t('settings.resetConfirm'))) {
                 return;
             }
 
             await settingsStorage.resetToDefaults();
             await this.config.resetToDefaults();
 
-            alert(i18n_js.t('settings.resetDoneAlert'));
+            alert(i18n.t('settings.resetDoneAlert'));
             window.location.reload();
         }
 
@@ -21487,14 +21469,14 @@ ${starCSS}
                     const result = await settingsStorage.importSettings(text);
 
                     if (result) {
-                        alert(i18n_js.t('settings.importSuccessAlert', { imported: result.imported, skipped: result.skipped }));
+                        alert(i18n.t('settings.importSuccessAlert', { imported: result.imported, skipped: result.skipped }));
                         window.location.reload();
                     } else {
-                        alert(i18n_js.t('settings.importFailedFormatAlert'));
+                        alert(i18n.t('settings.importFailedFormatAlert'));
                     }
                 } catch (error) {
                     console.error('[Toolasha Settings] Import error:', error);
-                    alert(i18n_js.t('settings.importFailedAlert'));
+                    alert(i18n.t('settings.importFailedAlert'));
                 }
             });
 
@@ -21628,14 +21610,14 @@ ${starCSS}
             padding-bottom: 10px;
         `;
             header.innerHTML = `
-            <h3 style="margin:0; color:#e0e0e0;">${i18n_js.t('settings.editTemplateButton')}</h3>
+            <h3 style="margin:0; color:#e0e0e0;">${i18n.t('settings.editTemplateButton')}</h3>
             <button style="background:none; border:none; color:#e0e0e0; font-size:32px; cursor:pointer; padding:0; line-height:1;">×</button>
         `;
             header.querySelector('button').onclick = () => overlay.remove();
 
             const textareaLabel = document.createElement('p');
             textareaLabel.style.cssText = 'margin: 0 0 8px; font-size:13px; color:#9ca3af;';
-            textareaLabel.textContent = i18n_js.t('settings.messageTextLabel');
+            textareaLabel.textContent = i18n.t('settings.messageTextLabel');
 
             const textarea = document.createElement('textarea');
             textarea.value = textInput.value;
@@ -21656,7 +21638,7 @@ ${starCSS}
 
             const varsLabel = document.createElement('p');
             varsLabel.style.cssText = 'margin: 0 0 8px; font-size:13px; color:#9ca3af;';
-            varsLabel.textContent = i18n_js.t('settings.clickVariableHint');
+            varsLabel.textContent = i18n.t('settings.clickVariableHint');
 
             const chipsRow = document.createElement('div');
             chipsRow.style.cssText = 'display:flex; flex-wrap:wrap; gap:8px; margin-bottom:20px;';
@@ -21691,7 +21673,7 @@ ${starCSS}
 
             const cancelBtn = document.createElement('button');
             cancelBtn.type = 'button';
-            cancelBtn.textContent = i18n_js.t('settings.cancelButton');
+            cancelBtn.textContent = i18n.t('settings.cancelButton');
             cancelBtn.style.cssText = `
             background: #3a3a3a; border: 1px solid #5a5a5a;
             border-radius: 4px; color: #e0e0e0;
@@ -21701,7 +21683,7 @@ ${starCSS}
 
             const saveBtn = document.createElement('button');
             saveBtn.type = 'button';
-            saveBtn.textContent = i18n_js.t('settings.saveButton');
+            saveBtn.textContent = i18n.t('settings.saveButton');
             saveBtn.style.cssText = `
             background: #4a7c59; border: 1px solid #5a8c69;
             border-radius: 4px; color: #e0e0e0;
@@ -21806,7 +21788,7 @@ ${starCSS}
             padding-bottom: 10px;
         `;
             header.innerHTML = `
-            <h3 style="margin: 0; color: #e0e0e0;">${i18n_js.t('settings.editTemplateButton')}</h3>
+            <h3 style="margin: 0; color: #e0e0e0;">${i18n.t('settings.editTemplateButton')}</h3>
             <button class="toolasha-template-close-btn" style="
                 background: none;
                 border: none;
@@ -21821,7 +21803,7 @@ ${starCSS}
             // Template list section
             const listSection = document.createElement('div');
             listSection.style.cssText = 'margin-bottom: 20px;';
-            listSection.innerHTML = `<h4 style="margin: 0 0 10px 0; color: #e0e0e0;">${i18n_js.t('settings.templateItemsHeader')}</h4>`;
+            listSection.innerHTML = `<h4 style="margin: 0 0 10px 0; color: #e0e0e0;">${i18n.t('settings.templateItemsHeader')}</h4>`;
 
             const listContainer = document.createElement('div');
             listContainer.className = 'toolasha-template-list';
@@ -21849,7 +21831,7 @@ ${starCSS}
             // Available variables section
             const variablesSection = document.createElement('div');
             variablesSection.style.cssText = 'margin-bottom: 20px;';
-            variablesSection.innerHTML = `<h4 style="margin: 0 0 10px 0; color: #e0e0e0;">${i18n_js.t('settings.addVariableHeader')}</h4>`;
+            variablesSection.innerHTML = `<h4 style="margin: 0 0 10px 0; color: #e0e0e0;">${i18n.t('settings.addVariableHeader')}</h4>`;
 
             const variablesContainer = document.createElement('div');
             variablesContainer.style.cssText = `
@@ -21895,7 +21877,7 @@ ${starCSS}
             // Add text button
             const addTextBtn = document.createElement('button');
             addTextBtn.type = 'button';
-            addTextBtn.textContent = i18n_js.t('settings.addTextButton');
+            addTextBtn.textContent = i18n.t('settings.addTextButton');
             addTextBtn.style.cssText = `
             background: #2a2a2a;
             border: 1px solid #4a4a4a;
@@ -21915,7 +21897,7 @@ ${starCSS}
                 addTextBtn.style.borderColor = '#4a4a4a';
             };
             addTextBtn.onclick = () => {
-                const text = prompt(i18n_js.t('settings.enterTextPrompt'));
+                const text = prompt(i18n.t('settings.enterTextPrompt'));
                 if (text !== null && text !== '') {
                     templateItems.push({
                         type: 'text',
@@ -21940,7 +21922,7 @@ ${starCSS}
             // Restore to Default button (left side)
             const restoreBtn = document.createElement('button');
             restoreBtn.type = 'button';
-            restoreBtn.textContent = i18n_js.t('settings.restoreDefaultButton');
+            restoreBtn.textContent = i18n.t('settings.restoreDefaultButton');
             restoreBtn.style.cssText = `
             background: #6b5b3a;
             border: 1px solid #8b7b5a;
@@ -21951,7 +21933,7 @@ ${starCSS}
             font-size: 14px;
         `;
             restoreBtn.onclick = () => {
-                if (confirm(i18n_js.t('settings.resetTemplateConfirm'))) {
+                if (confirm(i18n.t('settings.resetTemplateConfirm'))) {
                     // Reset to default
                     templateItems.length = 0;
                     const defaultTemplate = settingsSchema_js.resolveSettingDefault(setting) || [];
@@ -21966,7 +21948,7 @@ ${starCSS}
 
             const cancelBtn = document.createElement('button');
             cancelBtn.type = 'button';
-            cancelBtn.textContent = i18n_js.t('settings.cancelButton');
+            cancelBtn.textContent = i18n.t('settings.cancelButton');
             cancelBtn.style.cssText = `
             background: #2a2a2a;
             border: 1px solid #4a4a4a;
@@ -21980,7 +21962,7 @@ ${starCSS}
 
             const saveBtn = document.createElement('button');
             saveBtn.type = 'button';
-            saveBtn.textContent = i18n_js.t('settings.saveButton');
+            saveBtn.textContent = i18n.t('settings.saveButton');
             saveBtn.style.cssText = `
             background: #4a7c59;
             border: 1px solid #5a8c69;
@@ -22101,7 +22083,7 @@ ${starCSS}
             padding-bottom: 10px;
         `;
             header.innerHTML = `
-            <h3 style="margin: 0; color: #e0e0e0;">${i18n_js.t('settings.customPriceOverridesTitle')}</h3>
+            <h3 style="margin: 0; color: #e0e0e0;">${i18n.t('settings.customPriceOverridesTitle')}</h3>
             <button class="toolasha-cpo-close-btn" style="
                 background: none;
                 border: none;
@@ -22121,7 +22103,7 @@ ${starCSS}
             margin-bottom: 16px;
             line-height: 1.4;
         `;
-            helpText.textContent = i18n_js.t('settings.customPriceOverridesHelp');
+            helpText.textContent = i18n.t('settings.customPriceOverridesHelp');
 
             // Search section
             const searchSection = document.createElement('div');
@@ -22139,11 +22121,11 @@ ${starCSS}
 
             const searchLabel = document.createElement('div');
             searchLabel.style.cssText = 'font-size: 11px; color: #888; margin-bottom: 4px;';
-            searchLabel.textContent = i18n_js.t('settings.itemLabel');
+            searchLabel.textContent = i18n.t('settings.itemLabel');
 
             const searchInput = document.createElement('input');
             searchInput.type = 'text';
-            searchInput.placeholder = i18n_js.t('settings.itemSearchPlaceholder');
+            searchInput.placeholder = i18n.t('settings.itemSearchPlaceholder');
             searchInput.style.cssText = `
             width: 100%;
             padding: 6px 10px;
@@ -22178,7 +22160,7 @@ ${starCSS}
             const enhWrapper = document.createElement('div');
             const enhLabel = document.createElement('div');
             enhLabel.style.cssText = 'font-size: 11px; color: #888; margin-bottom: 4px;';
-            enhLabel.textContent = i18n_js.t('settings.enhLabel');
+            enhLabel.textContent = i18n.t('settings.enhLabel');
 
             const enhInput = document.createElement('input');
             enhInput.type = 'number';
@@ -22304,7 +22286,7 @@ ${starCSS}
                 if (entries.length === 0) {
                     const empty = document.createElement('div');
                     empty.style.cssText = 'padding: 20px; text-align: center; color: #666; font-size: 13px;';
-                    empty.textContent = i18n_js.t('settings.noOverridesMessage');
+                    empty.textContent = i18n.t('settings.noOverridesMessage');
                     tableContainer.appendChild(empty);
                     return;
                 }
@@ -22322,9 +22304,9 @@ ${starCSS}
                 gap: 8px;
             `;
                 headerRow.innerHTML = `
-                <div style="flex: 1;">${i18n_js.t('settings.itemLabel')}</div>
-                <div style="width: 80px; text-align: center;">${i18n_js.t('settings.buyPriceLabel')}</div>
-                <div style="width: 80px; text-align: center;">${i18n_js.t('settings.sellPriceLabel')}</div>
+                <div style="flex: 1;">${i18n.t('settings.itemLabel')}</div>
+                <div style="width: 80px; text-align: center;">${i18n.t('settings.buyPriceLabel')}</div>
+                <div style="width: 80px; text-align: center;">${i18n.t('settings.sellPriceLabel')}</div>
                 <div style="width: 28px;"></div>
             `;
                 tableContainer.appendChild(headerRow);
@@ -22491,7 +22473,7 @@ ${starCSS}
 
             const clearAllBtn = document.createElement('button');
             clearAllBtn.type = 'button';
-            clearAllBtn.textContent = i18n_js.t('settings.clearAllButton');
+            clearAllBtn.textContent = i18n.t('settings.clearAllButton');
             clearAllBtn.style.cssText = `
             background: #6b3a3a;
             border: 1px solid #8b5a5a;
@@ -22503,7 +22485,7 @@ ${starCSS}
         `;
             clearAllBtn.addEventListener('click', () => {
                 if (Object.keys(workingOverrides).length === 0) return;
-                if (!confirm(i18n_js.t('settings.clearAllOverridesConfirm'))) return;
+                if (!confirm(i18n.t('settings.clearAllOverridesConfirm'))) return;
                 for (const key of Object.keys(workingOverrides)) {
                     delete workingOverrides[key];
                 }
@@ -22515,7 +22497,7 @@ ${starCSS}
 
             const cancelBtn = document.createElement('button');
             cancelBtn.type = 'button';
-            cancelBtn.textContent = i18n_js.t('settings.cancelButton');
+            cancelBtn.textContent = i18n.t('settings.cancelButton');
             cancelBtn.style.cssText = `
             background: #2a2a2a;
             border: 1px solid #4a4a4a;
@@ -22529,7 +22511,7 @@ ${starCSS}
 
             const saveBtn = document.createElement('button');
             saveBtn.type = 'button';
-            saveBtn.textContent = i18n_js.t('settings.saveButton');
+            saveBtn.textContent = i18n.t('settings.saveButton');
             saveBtn.style.cssText = `
             background: #4a7c59;
             border: 1px solid #5a8c69;
@@ -22566,7 +22548,7 @@ ${starCSS}
                 const btn = document.querySelector('.toolasha-custom-price-edit-btn');
                 if (btn) {
                     const count = Object.keys(workingOverrides).length;
-                    btn.textContent = i18n_js.t('settings.manageOverridesButton', { count });
+                    btn.textContent = i18n.t('settings.manageOverridesButton', { count });
                 }
 
                 overlay.remove();
@@ -22662,7 +22644,7 @@ ${starCSS}
             const deleteBtn = document.createElement('button');
             deleteBtn.type = 'button';
             deleteBtn.textContent = '×';
-            deleteBtn.title = i18n_js.t('settings.removeTooltip');
+            deleteBtn.title = i18n.t('settings.removeTooltip');
             deleteBtn.style.cssText = `
             background: #8b0000;
             border: 1px solid #a00000;
@@ -22759,11 +22741,11 @@ ${starCSS}
 
             const title = document.createElement('div');
             title.style.cssText = `font-weight: 700; font-size: 14px; color: ${enabled ? '#d4900a' : '#c0c0c0'};`;
-            title.textContent = i18n_js.t('settings.ironCowTitle');
+            title.textContent = i18n.t('settings.ironCowTitle');
 
             const desc = document.createElement('div');
             desc.style.cssText = 'font-size: 12px; color: #888; margin-top: 2px;';
-            desc.innerHTML = enabled ? i18n_js.t('settings.ironCowDescActive') : i18n_js.t('settings.ironCowDescInactive');
+            desc.innerHTML = enabled ? i18n.t('settings.ironCowDescActive') : i18n.t('settings.ironCowDescInactive');
 
             textBlock.appendChild(title);
             textBlock.appendChild(desc);
@@ -22815,7 +22797,7 @@ ${starCSS}
 
             const desc = wrapper.querySelector('div > div:last-child');
             if (desc) {
-                desc.innerHTML = enabled ? i18n_js.t('settings.ironCowDescActive') : i18n_js.t('settings.ironCowDescInactive');
+                desc.innerHTML = enabled ? i18n.t('settings.ironCowDescActive') : i18n.t('settings.ironCowDescInactive');
             }
         }
 
@@ -23068,7 +23050,10 @@ ${starCSS}
      * @returns {Promise<boolean>}
      */
     async function saveAccountPreferences(prefs, immediate = false) {
-        const current = await loadAccountPreferences();
+        // The collector and settings sync supply the entire mirror. Only partial updates need
+        // an IndexedDB read before writing, especially when several debounced saves finish together.
+        const complete = Object.keys(DEFAULT_ACCOUNT_PREFS).every((key) => Object.hasOwn(prefs, key));
+        const current = complete ? null : await loadAccountPreferences();
         return storage.setJSON(ACCOUNT_PREFS_KEY, { ...current, ...prefs }, STORE_NAME, immediate);
     }
 
@@ -23094,25 +23079,25 @@ ${starCSS}
     // be baked in before i18n is ready and would never update on a locale change.
     function getFutureLabels() {
         return {
-            action: i18n_js.t('characterActivity.futureActionEnds'),
-            queue: i18n_js.t('characterActivity.futureQueueEnds'),
-            materials: i18n_js.t('characterActivity.futureMaterialsRunOut'),
-            coins: i18n_js.t('characterActivity.futureCoinsRunOut'),
-            'upgrade-materials': i18n_js.t('characterActivity.futureUpgradeMaterialsRunOut'),
-            drink: i18n_js.t('characterActivity.futureBuffExpiring'),
-            offline: i18n_js.t('characterActivity.futureOfflineLimit'),
+            action: i18n.t('characterActivity.futureActionEnds'),
+            queue: i18n.t('characterActivity.futureQueueEnds'),
+            materials: i18n.t('characterActivity.futureMaterialsRunOut'),
+            coins: i18n.t('characterActivity.futureCoinsRunOut'),
+            'upgrade-materials': i18n.t('characterActivity.futureUpgradeMaterialsRunOut'),
+            drink: i18n.t('characterActivity.futureBuffExpiring'),
+            offline: i18n.t('characterActivity.futureOfflineLimit'),
         };
     }
 
     function getPastLabels() {
         return {
-            action: i18n_js.t('characterActivity.pastActionEnded'),
-            queue: i18n_js.t('characterActivity.pastQueueEnded'),
-            materials: i18n_js.t('characterActivity.pastMaterialsRanOut'),
-            coins: i18n_js.t('characterActivity.pastCoinsRanOut'),
-            'upgrade-materials': i18n_js.t('characterActivity.pastUpgradeMaterialsRanOut'),
-            drink: i18n_js.t('characterActivity.pastBuffExpired'),
-            offline: i18n_js.t('characterActivity.pastOfflineProgressStopped'),
+            action: i18n.t('characterActivity.pastActionEnded'),
+            queue: i18n.t('characterActivity.pastQueueEnded'),
+            materials: i18n.t('characterActivity.pastMaterialsRanOut'),
+            coins: i18n.t('characterActivity.pastCoinsRanOut'),
+            'upgrade-materials': i18n.t('characterActivity.pastUpgradeMaterialsRanOut'),
+            drink: i18n.t('characterActivity.pastBuffExpired'),
+            offline: i18n.t('characterActivity.pastOfflineProgressStopped'),
         };
     }
 
@@ -23121,11 +23106,11 @@ ${starCSS}
     // at call time, not module load, for the same reason as getFutureLabels()/getPastLabels() above.
     function getUncertainReasonText() {
         return {
-            combat: i18n_js.t('characterActivity.uncertainCombat'),
-            labyrinth: i18n_js.t('characterActivity.uncertainLabyrinth'),
-            enhancing: i18n_js.t('characterActivity.uncertainEnhancing'),
-            special: i18n_js.t('characterActivity.uncertainSpecial'),
-            'loadout-unavailable': i18n_js.t('characterActivity.uncertainLoadoutUnavailable'),
+            combat: i18n.t('characterActivity.uncertainCombat'),
+            labyrinth: i18n.t('characterActivity.uncertainLabyrinth'),
+            enhancing: i18n.t('characterActivity.uncertainEnhancing'),
+            special: i18n.t('characterActivity.uncertainSpecial'),
+            'loadout-unavailable': i18n.t('characterActivity.uncertainLoadoutUnavailable'),
         };
     }
 
@@ -23136,14 +23121,14 @@ ${starCSS}
     function getInfiniteCopy() {
         return {
             'runs-infinite': {
-                known: (time) => i18n_js.t('characterActivity.runsInfiniteKnown', { time }),
-                unavailable: i18n_js.t('characterActivity.runsInfiniteUnavailable'),
-                uncertain: i18n_js.t('characterActivity.runsInfiniteUncertain'),
+                known: (time) => i18n.t('characterActivity.runsInfiniteKnown', { time }),
+                unavailable: i18n.t('characterActivity.runsInfiniteUnavailable'),
+                uncertain: i18n.t('characterActivity.runsInfiniteUncertain'),
             },
             'queue-infinite': {
-                known: (time) => i18n_js.t('characterActivity.queueInfiniteKnown', { time }),
-                unavailable: i18n_js.t('characterActivity.queueInfiniteUnavailable'),
-                uncertain: i18n_js.t('characterActivity.queueInfiniteUncertain'),
+                known: (time) => i18n.t('characterActivity.queueInfiniteKnown', { time }),
+                unavailable: i18n.t('characterActivity.queueInfiniteUnavailable'),
+                uncertain: i18n.t('characterActivity.queueInfiniteUncertain'),
             },
         };
     }
@@ -23187,7 +23172,7 @@ ${starCSS}
     function formatActivityLine(segment, isPaused, queuedCount) {
         let text = segment.displayName || segment.actionName;
         if (isPaused) text += ' ⏸';
-        if (queuedCount > 0) text += ` ${i18n_js.t('characterActivity.queuedSuffix', { count: queuedCount })}`;
+        if (queuedCount > 0) text += ` ${i18n.t('characterActivity.queuedSuffix', { count: queuedCount })}`;
         return text;
     }
 
@@ -23203,9 +23188,9 @@ ${starCSS}
     function computeSlotDisplayState(record, character, prefs, now = Date.now()) {
         if (!record) {
             return {
-                firstLineText: i18n_js.t('characterActivity.noActivityDataYet'),
+                firstLineText: i18n.t('characterActivity.noActivityDataYet'),
                 limiterColor: 'neutral',
-                limiterText: i18n_js.t('characterActivity.openCharacterOnceToEnableStatus'),
+                limiterText: i18n.t('characterActivity.openCharacterOnceToEnableStatus'),
                 activeSegment: null,
             };
         }
@@ -23217,9 +23202,9 @@ ${starCSS}
 
         if (normalizedLastOfflineTime != null && normalizedLastOfflineTime > record.observedAt + STALE_TOLERANCE_MS) {
             return {
-                firstLineText: i18n_js.t('characterActivity.activityStatusOutdated'),
+                firstLineText: i18n.t('characterActivity.activityStatusOutdated'),
                 limiterColor: 'neutral',
-                limiterText: i18n_js.t('characterActivity.openCharacterToRefresh'),
+                limiterText: i18n.t('characterActivity.openCharacterToRefresh'),
                 activeSegment: null,
             };
         }
@@ -23236,9 +23221,9 @@ ${starCSS}
 
         if (terminalCause === 'idle') {
             return {
-                firstLineText: i18n_js.t('characterActivity.noActiveAction'),
+                firstLineText: i18n.t('characterActivity.noActiveAction'),
                 limiterColor: 'red',
-                limiterText: i18n_js.t('characterActivity.characterIsIdle'),
+                limiterText: i18n.t('characterActivity.characterIsIdle'),
                 activeSegment: null,
             };
         }
@@ -23249,9 +23234,9 @@ ${starCSS}
 
             if (!activeSegment) {
                 return {
-                    firstLineText: i18n_js.t('characterActivity.noActiveActionExpected'),
+                    firstLineText: i18n.t('characterActivity.noActiveActionExpected'),
                     limiterColor: 'neutral',
-                    limiterText: i18n_js.t('characterActivity.endTimeUnavailable'),
+                    limiterText: i18n.t('characterActivity.endTimeUnavailable'),
                     activeSegment: null,
                 };
             }
@@ -23273,8 +23258,8 @@ ${starCSS}
             // now, not the future segment that made the total deadline unknowable.
             const limiterText =
                 activeSegment.certainty === 'uncertain'
-                    ? getUncertainReasonText()[activeSegment.stopCause] || i18n_js.t('characterActivity.endTimeUnavailable')
-                    : i18n_js.t('characterActivity.queueUncertain');
+                    ? getUncertainReasonText()[activeSegment.stopCause] || i18n.t('characterActivity.endTimeUnavailable')
+                    : i18n.t('characterActivity.queueUncertain');
 
             return {
                 firstLineText: formatActivityLine(activeSegment, false, activeSegment.remainingQueuedCount ?? 0),
@@ -23302,7 +23287,7 @@ ${starCSS}
                 };
             }
             return {
-                firstLineText: i18n_js.t('characterActivity.noActiveActionExpected'),
+                firstLineText: i18n.t('characterActivity.noActiveActionExpected'),
                 limiterColor: 'red',
                 limiterText: `${pastLabels[terminalCause]} · ${time}`,
                 activeSegment: null,
@@ -23315,7 +23300,7 @@ ${starCSS}
         return {
             firstLineText: found
                 ? formatActivityLine(found.segment, false, found.segment.remainingQueuedCount ?? 0)
-                : i18n_js.t('characterActivity.noActiveActionExpected'),
+                : i18n.t('characterActivity.noActiveActionExpected'),
             limiterColor: color,
             limiterText:
                 terminalCause === 'offline' && attentionMode && offlineLimitState === 'known'
@@ -23422,12 +23407,18 @@ ${starCSS}
             }
 
             this.trackedSlots.clear();
+            if (resolved.length === 0) {
+                this.stopRefreshTimer();
+                return;
+            }
             for (const { slotElement, character } of resolved) {
                 this.trackedSlots.set(character.id, { slotElement, character });
             }
 
-            await this.renderAllTrackedSlots(generation);
+            // Install before awaiting sprites so a slow asset load can't strand detached slots
+            // or restart the interval after stopWatching().
             this.startRefreshTimer();
+            await this.renderAllTrackedSlots(generation);
         }
 
         async renderAllTrackedSlots(generation = this.renderGeneration) {
@@ -23452,6 +23443,7 @@ ${starCSS}
                 if (!slotElement.isConnected) continue;
                 const record = await loadCharacterActivity(character.id);
                 if (generation !== this.renderGeneration) return;
+                if (!slotElement.isConnected) continue;
                 const state = computeSlotDisplayState(record, character, prefs);
                 this.renderSlotBlock(slotElement, state, null);
                 rendered.push({ slotElement, state });
@@ -23494,7 +23486,10 @@ ${starCSS}
         startRefreshTimer() {
             if (this.refreshTimer) return;
             this.refreshTimer = setInterval(() => {
-                if (this.trackedSlots.size === 0 || !this.anySlotStillConnected()) {
+                for (const [id, { slotElement }] of this.trackedSlots) {
+                    if (!slotElement.isConnected) this.trackedSlots.delete(id);
+                }
+                if (!this.trackedSlots.size) {
                     this.stopRefreshTimer();
                     return;
                 }
@@ -23679,4 +23674,4 @@ ${starCSS}
 
     console.log('[Toolasha] UI library loaded');
 
-})(Toolasha.Core.domObserver, Toolasha.Core.config, Toolasha.Utils.formatters, Toolasha.Utils.timerRegistry, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.dom, Toolasha.Core.storage, Toolasha.Core.i18n, Toolasha.Core.dataManager, Toolasha.Core, Toolasha.Utils.reactInput, Toolasha.Utils.tokenValuation, Toolasha.Utils.marketData, Toolasha.Market.expectedValueCalculator, Toolasha.Actions.actionTimeDisplay, Toolasha.Combat.combatStatsDataCollector, Toolasha.Core.loadoutState, Toolasha.Utils.teaParser, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Combat.dungeonTracker, Toolasha.Combat.dungeonTrackerStorage, Toolasha.Core.marketAPI, Toolasha.Core.webSocketHook, Toolasha.Utils.selectors, Toolasha.Utils.actionPanelHelper, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.warningIcon, Toolasha.Utils.profitConstants, Toolasha.Utils.profitHelpers, Toolasha.Market.profitCalculator, Toolasha.Utils.equipmentParser, Toolasha.Sim.combatSimRunner, Toolasha.Sim.combatSimAdapter, Toolasha.Sim.allZonesRunner, Toolasha.Core, Toolasha.Core.settingsStorage, Toolasha.Utils.enhancementConfig);
+})(Toolasha.Core.domObserver, Toolasha.Core.config, Toolasha.Utils.formatters, Toolasha.Utils.dom, Toolasha.Core.storage, Toolasha.Core.i18n, Toolasha.Core.dataManager, Toolasha.Core, Toolasha.Utils.reactInput, Toolasha.Utils.tokenValuation, Toolasha.Utils.marketData, Toolasha.Market.expectedValueCalculator, Toolasha.Actions.actionTimeDisplay, Toolasha.Combat.combatStatsDataCollector, Toolasha.Core.loadoutState, Toolasha.Utils.teaParser, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Combat.dungeonTracker, Toolasha.Combat.dungeonTrackerStorage, Toolasha.Utils.domObserverHelpers, Toolasha.Core.marketAPI, Toolasha.Utils.timerRegistry, Toolasha.Core.webSocketHook, Toolasha.Utils.selectors, Toolasha.Utils.actionPanelHelper, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.warningIcon, Toolasha.Utils.profitConstants, Toolasha.Utils.profitHelpers, Toolasha.Market.profitCalculator, Toolasha.Utils.equipmentParser, Toolasha.Sim.combatSimRunner, Toolasha.Sim.combatSimAdapter, Toolasha.Sim.allZonesRunner, Toolasha.Core, Toolasha.Core.settingsStorage, Toolasha.Utils.enhancementConfig);

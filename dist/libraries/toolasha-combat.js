@@ -1,11 +1,11 @@
 /**
  * Toolasha Combat Library
  * Combat, abilities, and combat stats features
- * Version: 3.42.8
+ * Version: 3.43.0
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (config, dataManager, domObserver, marketplaceSession_js, i18n_js, loadoutState, storage, webSocketHook, timerRegistry_js, combatSimAdapter_js, domObserverHelpers_js, formatters_js, marketAPI, expectedValueCalculator, marketData_js, warningIcon_js, combatSimRunner_js, reactInput_js, dom, allZonesRunner_js, gameData_js, Player, profitHelpers_js, enhancementCalculator_js, enhancementConfig_js, teaParser_js, profitConstants_js, marketValuesAPI, abilityCostCalculator_js, skillingSimHelpers_js, settingsSchema_js, actionCalculator_js, efficiency_js, materialCalculator_js, experienceCalculator_js, tooltipObserver, abilityTimingCalculator_js, houseCostCalculator_js) {
+(function (config, dataManager, domObserver, marketplaceSession_js, i18n, loadoutState, storage, webSocketHook, timerRegistry_js, combatSimAdapter_js, formatters_js, marketAPI, expectedValueCalculator, marketData_js, warningIcon_js, combatSimRunner_js, reactInput_js, dom, allZonesRunner_js, gameData_js, Player, profitHelpers_js, enhancementCalculator_js, enhancementConfig_js, actionOutputIndex_js, teaParser_js, profitConstants_js, marketValuesAPI, abilityCostCalculator_js, skillingSimHelpers_js, settingsSchema_js, actionCalculator_js, efficiency_js, materialCalculator_js, experienceCalculator_js, tooltipObserver, abilityTimingCalculator_js, houseCostCalculator_js) {
     'use strict';
 
     /**
@@ -18,6 +18,7 @@
      */
 
     let cachedI18n = null;
+    let missingRoot = null;
 
     /**
      * Walk the React fiber tree from #root to find the i18next instance.
@@ -29,7 +30,7 @@
 
         const root = document.getElementById('root');
         const fiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-        if (!fiber) return null;
+        if (!fiber || fiber === missingRoot) return null;
 
         const stack = [fiber];
         while (stack.length > 0) {
@@ -51,6 +52,13 @@
             if (f.sibling) stack.push(f.sibling);
             if (f.child) stack.push(f.child);
         }
+
+        // A single render can ask for thousands of item names before the game provides
+        // its translator. Retry after this synchronous pass or as soon as the root changes.
+        missingRoot = fiber;
+        queueMicrotask(() => {
+            missingRoot = null;
+        });
         return null;
     }
 
@@ -129,34 +137,41 @@
         return rootContainer?.current || rootContainer?._internalRoot?.current || null;
     }
 
-    function findReactFiberFromRoot(element) {
+    function findReactFiberFromRoot(element, pass) {
         const rootFiber = getReactRootFiber();
         if (!rootFiber || !element) return null;
-
         const stack = [rootFiber];
         const visited = new Set();
-        let matchedFiber = null;
+        const matches = new Map();
 
         while (stack.length > 0) {
             const fiber = stack.pop();
             if (!fiber || visited.has(fiber)) continue;
             visited.add(fiber);
 
-            if (visited.size > MAX_REACT_TREE_FIBERS) return null;
+            if (visited.size > MAX_REACT_TREE_FIBERS) {
+                return null;
+            }
 
-            if (fiber.stateNode === element) {
-                if (matchedFiber && matchedFiber !== fiber) return null;
-                matchedFiber = fiber;
+            const node = fiber.stateNode;
+            if (node === element || (pass)) {
+                // Multiple owners for one element are ambiguous, even when indexed in bulk.
+                matches.set(node, matches.has(node) ? null : fiber);
             }
 
             if (fiber.sibling) stack.push(fiber.sibling);
             if (fiber.child) stack.push(fiber.child);
         }
-
-        return matchedFiber;
+        return matches.get(element) ?? null;
     }
 
-    function getReactFiberFromElement(element) {
+    /**
+     * Resolve the unique host fiber. A fresh optional Map shares a root scan within one synchronous pass.
+     * @param {Element} element
+     * @param {Map} [pass] Do not retain between renders.
+     * @returns {Object|null}
+     */
+    function getReactFiberFromElement(element, pass) {
         if (!element) return null;
 
         const directFibers = new Set(
@@ -170,7 +185,7 @@
 
         // Current MWI builds no longer expose __reactFiber$ keys on DOM nodes.
         // Resolve the exact host fiber from the public React root instead.
-        return findReactFiberFromRoot(element);
+        return findReactFiberFromRoot(element, pass);
     }
 
     function normalizeMarketplaceState(state) {
@@ -577,12 +592,13 @@
      * unrelated ancestors - a completed card may legitimately lack that handler, and none of this
      * function's callers depend on reroll-ability, only `actionHrid`/`monsterHrid`.
      * @param {HTMLElement} taskCard - A RandomTask_randomTask card element.
+     * @param {Map} [pass] Fresh per synchronous task list pass, shared across cards.
      * @returns {Object|null} The characterQuest object, or null if not found.
      */
-    function getQuestFromTaskCard(taskCard) {
+    function getQuestFromTaskCard(taskCard, pass) {
         const goBtn = taskCard.querySelector('button.Button_success__6d6kU');
         if (goBtn) {
-            let f = getReactFiberFromElement(goBtn)?.return;
+            let f = getReactFiberFromElement(goBtn, pass)?.return;
             while (f) {
                 if (f.memoizedProps?.characterQuest && f.memoizedProps?.rerollRandomTaskHandler) {
                     return f.memoizedProps.characterQuest;
@@ -595,7 +611,7 @@
         const claimBtn = taskCard.querySelector('button.Button_button__1Fe9z.Button_buy__3s24l');
         if (!claimBtn) return null;
 
-        let f = getReactFiberFromElement(claimBtn)?.return;
+        let f = getReactFiberFromElement(claimBtn, pass)?.return;
         while (f) {
             if (f.memoizedProps?.characterQuest) {
                 return f.memoizedProps.characterQuest;
@@ -1098,7 +1114,7 @@
      * @returns {string} Tooltip saying what the game does with the saved level
      */
     function getSavedLevelTitle(entry) {
-        return i18n_js.t(`loadoutSavedLevel.${entry.status}`, { saved: entry.savedLevel, best: entry.highestOwnedLevel });
+        return i18n.t(`loadoutSavedLevel.${entry.status}`, { saved: entry.savedLevel, best: entry.highestOwnedLevel });
     }
 
     /**
@@ -1695,7 +1711,7 @@
             const title = document.createElement('span');
             title.style.cssText = `font-size: 0.9rem; font-weight: 600; color: ${config.COLOR_ACCENT};`;
             const contextLabel = this.loadoutName ? this.loadoutName : 'Defaults';
-            title.textContent = i18n_js.t('scrollSimulatorUi.headingWithDash', { contextLabel });
+            title.textContent = i18n.t('scrollSimulatorUi.headingWithDash', { contextLabel });
 
             const closeBtn = document.createElement('button');
             closeBtn.textContent = '×';
@@ -1745,8 +1761,8 @@
             line-height: 1.4;
         `;
             note.textContent = this.loadoutName
-                ? i18n_js.t('scrollSimulatorUi.noteForLoadout')
-                : i18n_js.t('scrollSimulatorUi.noteForDefaults');
+                ? i18n.t('scrollSimulatorUi.noteForLoadout')
+                : i18n.t('scrollSimulatorUi.noteForDefaults');
             body.appendChild(note);
 
             // Scroll rows
@@ -1877,7 +1893,7 @@
 
         const button = document.createElement('button');
         button.id = BUTTON_ID$1;
-        button.textContent = i18n_js.t('scrollSimulatorUi.title');
+        button.textContent = i18n.t('scrollSimulatorUi.title');
         button.className = 'Button_button__1Fe9z';
         button.style.cssText = `white-space: nowrap;`;
         button.addEventListener('click', () => popup.open(loadoutName));
@@ -1977,6 +1993,8 @@
         constructor() {
             this.unifiedStoreName = 'unifiedRuns'; // Unified storage for all runs
             this._legacyMigrationDone = false;
+            // Invalidate the live panel after a write, including a late failed-run save during a new run.
+            this.historyRevision = 0;
         }
 
         /**
@@ -2007,7 +2025,7 @@
             const scopedKey = this.getRunsKey();
             const existing = await storage.getJSON(scopedKey, this.unifiedStoreName, null);
             if (existing === null) {
-                await storage.setJSON(scopedKey, legacyRuns, this.unifiedStoreName, true);
+                await this._writeRuns(legacyRuns, scopedKey);
             }
             await storage.delete('allRuns', this.unifiedStoreName);
         }
@@ -2024,10 +2042,13 @@
         /**
          * Persist the current character's run history array.
          * @param {Array} runs
+         * @param {string} [scopedKey] - Keep a migration on the character whose existing runs were checked
          * @returns {Promise<boolean>}
          */
-        async _writeRuns(runs) {
-            return storage.setJSON(this.getRunsKey(), runs, this.unifiedStoreName, true);
+        async _writeRuns(runs, scopedKey = this.getRunsKey()) {
+            const saved = await storage.setJSON(scopedKey, runs, this.unifiedStoreName, true);
+            if (saved) this.historyRevision++;
+            return saved;
         }
 
         /**
@@ -3209,7 +3230,7 @@
                                 timestamp: this.firstKeyCountTimestamp,
                                 keyCountsMap: latestKeyCountsMap,
                                 text:
-                                    i18n_js.t('dungeonTrackerUi.keyCounts') +
+                                    i18n.t('dungeonTrackerUi.keyCounts') +
                                     Object.entries(latestKeyCountsMap)
                                         .map(([name, count]) => `[${name} - ${count}]`)
                                         .join(', '),
@@ -3867,7 +3888,7 @@
 
                     // Get dungeon name from HRID
                     const dungeonInfo = dungeonTrackerStorage.getDungeonInfo(completedRunData.dungeonHrid);
-                    const dungeonName = dungeonInfo ? dungeonInfo.name : i18n_js.t('dungeonTrackerUi.unknownDungeonFallback');
+                    const dungeonName = dungeonInfo ? dungeonInfo.name : i18n.t('dungeonTrackerUi.unknownDungeonFallback');
 
                     // Build run object in unified format
                     const runToSave = {
@@ -3978,7 +3999,7 @@
 
             const validated = firstKeyCountTimestamp !== null;
             const dungeonInfo = dungeonTrackerStorage.getDungeonInfo(currentRun.dungeonHrid);
-            const dungeonName = dungeonInfo ? dungeonInfo.name : i18n_js.t('dungeonTrackerUi.unknownDungeonFallback');
+            const dungeonName = dungeonInfo ? dungeonInfo.name : i18n.t('dungeonTrackerUi.unknownDungeonFallback');
             const keyCountsMap = currentRun.keyCountsMap || {};
             const team = Object.keys(keyCountsMap).sort();
             const teamKey = dungeonTrackerStorage.getTeamKey(team);
@@ -4027,7 +4048,7 @@
                 dungeonHrid: this.currentRun.dungeonHrid,
                 dungeonName: this.currentRun.dungeonHrid
                     ? dungeonTrackerStorage.getDungeonInfo(this.currentRun.dungeonHrid)?.name
-                    : i18n_js.t('dungeonTrackerUi.unknownDungeonFallback'),
+                    : i18n.t('dungeonTrackerUi.unknownDungeonFallback'),
                 tier: this.currentRun.tier,
                 currentWave: this.currentRun.currentWave, // Already 1-indexed from new_battle message
                 maxWaves: this.currentRun.maxWaves,
@@ -4277,7 +4298,7 @@
                         const dungeonName =
                             battleEnded?.dungeonName ||
                             battleStart?.dungeonName ||
-                            i18n_js.t('dungeonTrackerUi.unknownDungeonFallback');
+                            i18n.t('dungeonTrackerUi.unknownDungeonFallback');
 
                         // Get team key
                         const teamKey = dungeonTrackerStorage.getTeamKey(event.team);
@@ -6512,44 +6533,25 @@
                 this.observer();
             }
 
-            // Create mutation observer to watch for new messages
-            this.observer = domObserverHelpers_js.createMutationWatcher(
-                document.body,
-                (mutations) => {
-                    let hasNewMessage = false;
-                    for (const mutation of mutations) {
-                        for (const node of mutation.addedNodes) {
-                            if (!(node instanceof HTMLElement)) continue;
-
-                            const msg = node.matches?.('[class^="ChatMessage_chatMessage"]')
-                                ? node
-                                : node.querySelector?.('[class^="ChatMessage_chatMessage"]');
-
-                            if (msg) {
-                                hasNewMessage = true;
-                                break;
-                            }
-                        }
-                        if (hasNewMessage) break;
-                    }
-
-                    if (!hasNewMessage) return;
-
-                    // Debounce: clear any pending call and schedule a single new one
-                    if (this._pendingAnnotateTimeout) {
-                        clearTimeout(this._pendingAnnotateTimeout);
-                    }
+            // Share the game's DOM scan with other features. A chat remount can contain hundreds of
+            // messages, so defer scheduling until the entire mutation batch has been delivered.
+            let queued = false;
+            const unregister = domObserver.onClass('DungeonTrackerChatAnnotations', 'ChatMessage_chatMessage', () => {
+                if (queued) return;
+                queued = true;
+                queueMicrotask(() => {
+                    queued = false;
+                    if (this.observer !== unregister) return;
+                    // cleanup() already owns this one pending timer. Keeping every elapsed timer ID
+                    // in timerRegistry would grow its list for the entire session.
+                    clearTimeout(this._pendingAnnotateTimeout);
                     this._pendingAnnotateTimeout = setTimeout(() => {
                         this._pendingAnnotateTimeout = null;
                         this.annotateAllMessages();
                     }, 100);
-                    this.timerRegistry.registerTimeout(this._pendingAnnotateTimeout);
-                },
-                {
-                    childList: true,
-                    subtree: true,
-                }
-            );
+                });
+            });
+            this.observer = unregister;
         }
 
         /**
@@ -6663,8 +6665,6 @@
             }
 
             // Continue with visual annotations
-            const runDurations = [];
-
             for (let i = 0; i < events.length; i++) {
                 const e = events[i];
                 if (e.type !== 'key') continue;
@@ -6720,29 +6720,22 @@
                     } else {
                         color = '#90ee90'; // No history yet — neutral
                     }
-
-                    // Track run durations for average calculation
-                    runDurations.push({
-                        msg: e.msg,
-                        diff,
-                        dungeonName,
-                    });
                 } else if (next?.type === 'fail') {
-                    label = i18n_js.t('dungeonTrackerChatAnnotations.failedLabel');
+                    label = i18n.t('dungeonTrackerChatAnnotations.failedLabel');
                     color = '#ff4c4c'; // Red
                 } else if (next?.type === 'cancel') {
-                    label = i18n_js.t('dungeonTrackerChatAnnotations.canceledLabel');
+                    label = i18n.t('dungeonTrackerChatAnnotations.canceledLabel');
                     color = '#ffd700'; // Gold
                 } else if (hitBattleStart) {
                     // No key/fail/cancel before the next battle_start — player left the party,
                     // ending the run without a completion key count.
-                    label = i18n_js.t('dungeonTrackerChatAnnotations.canceledLabel');
+                    label = i18n.t('dungeonTrackerChatAnnotations.canceledLabel');
                     color = '#ffd700'; // Gold
                 }
 
                 if (label) {
                     const isSuccessfulRun =
-                        diff && dungeonName && dungeonName !== i18n_js.t('dungeonTrackerUi.unknownDungeonFallback');
+                        diff && dungeonName && dungeonName !== i18n.t('dungeonTrackerUi.unknownDungeonFallback');
 
                     if (isSuccessfulRun) {
                         // Create unique message ID to prevent duplicate annotation on re-runs
@@ -6793,7 +6786,7 @@
                             this.storedRunNumbers[statsKey][msgTs] = runNumber;
                         }
 
-                        label = i18n_js.t('dungeonTrackerChatAnnotations.runNumberedLabel', { number: runNumber, label });
+                        label = i18n.t('dungeonTrackerChatAnnotations.runNumberedLabel', { number: runNumber, label });
                     }
 
                     // Mark as processed BEFORE inserting (matches working DRT script)
@@ -6809,7 +6802,7 @@
                         const cumulativeAvg = Math.floor(dungeonStats.totalTime / dungeonStats.runCount);
 
                         // Show cumulative average
-                        const avgLabel = i18n_js.t('dungeonTrackerChatAnnotations.averageLabel', {
+                        const avgLabel = i18n.t('dungeonTrackerChatAnnotations.averageLabel', {
                             time: this.formatTime(cumulativeAvg),
                         });
                         this.insertAnnotation(avgLabel, '#deb887', e.msg, true); // Tan color
@@ -6899,7 +6892,7 @@
 
                 // Get dungeon name and team key
                 const dungeonName = this.getDungeonNameWithFallback(events, i);
-                if (!dungeonName || dungeonName === i18n_js.t('dungeonTrackerUi.unknownDungeonFallback')) continue;
+                if (!dungeonName || dungeonName === i18n.t('dungeonTrackerUi.unknownDungeonFallback')) continue;
 
                 const teamKey = dungeonTrackerStorage.getTeamKey(event.team);
                 const statsKey = `${teamKey}::${dungeonName}`;
@@ -7094,17 +7087,15 @@
          */
         getDungeonNameWithFallback(events, currentIndex) {
             // 1st priority: Visible "Battle started:" message in chat
-            const battleStart = events
-                .slice(0, currentIndex)
-                .reverse()
-                .find((ev) => ev.type === 'battle_start');
-            if (battleStart?.dungeonName) {
-                return battleStart.dungeonName;
+            for (let i = currentIndex - 1; i >= 0; i--) {
+                if (events[i].type !== 'battle_start') continue;
+                if (events[i].dungeonName) return events[i].dungeonName;
+                break;
             }
 
             // 2nd priority: Currently active dungeon run
             const currentRun = dungeonTracker.getCurrentRun();
-            if (currentRun?.dungeonName && currentRun.dungeonName !== i18n_js.t('dungeonTrackerUi.unknownDungeonFallback')) {
+            if (currentRun?.dungeonName && currentRun.dungeonName !== i18n.t('dungeonTrackerUi.unknownDungeonFallback')) {
                 return currentRun.dungeonName;
             }
 
@@ -7115,7 +7106,7 @@
 
             // Final fallback
             console.warn('[Dungeon Tracker Debug] ALL PRIORITIES FAILED for index', currentIndex, '-> Unknown');
-            return i18n_js.t('dungeonTrackerUi.unknownDungeonFallback');
+            return i18n.t('dungeonTrackerUi.unknownDungeonFallback');
         }
 
         /**
@@ -7490,7 +7481,7 @@
             runs.sort((a, b) => a.timestamp - b.timestamp);
             const largeChart = count > LARGE_CHART_THRESHOLD;
             const placeholder = '{runNumber}';
-            const [prefix, suffix = ''] = i18n_js.t('dungeonTrackerUi.chartRunLabel', { number: placeholder }).split(placeholder);
+            const [prefix, suffix = ''] = i18n.t('dungeonTrackerUi.chartRunLabel', { number: placeholder }).split(placeholder);
             const labels = new Array(count);
             const durations = new Array(count);
             let total = 0;
@@ -7520,7 +7511,7 @@
             });
             const datasets = [
                 {
-                    label: i18n_js.t('dungeonTrackerUi.chartRunTimesLabel'),
+                    label: i18n.t('dungeonTrackerUi.chartRunTimesLabel'),
                     data: durations,
                     borderColor: 'rgb(75, 192, 192)',
                     backgroundColor: 'rgba(75, 192, 192, 0.2)',
@@ -7530,9 +7521,9 @@
                     tension: largeChart ? 0 : 0.1,
                     fill: false,
                 },
-                referenceLine(i18n_js.t('dungeonTrackerUi.chartAverageLabel'), total / count, 'rgb(255, 159, 64)'),
-                referenceLine(i18n_js.t('dungeonTrackerUi.chartFastestLabel'), fastest, 'rgb(75, 192, 75)'),
-                referenceLine(i18n_js.t('dungeonTrackerUi.chartSlowestLabel'), slowest, 'rgb(255, 99, 132)'),
+                referenceLine(i18n.t('dungeonTrackerUi.chartAverageLabel'), total / count, 'rgb(255, 159, 64)'),
+                referenceLine(i18n.t('dungeonTrackerUi.chartFastestLabel'), fastest, 'rgb(75, 192, 75)'),
+                referenceLine(i18n.t('dungeonTrackerUi.chartSlowestLabel'), slowest, 'rgb(255, 99, 132)'),
             ];
 
             const modalFont = isModal ? { font: { size: 14 } } : {};
@@ -7577,7 +7568,7 @@
                         x: {
                             title: {
                                 display: true,
-                                text: i18n_js.t('dungeonTrackerUi.chartRunNumberAxisLabel'),
+                                text: i18n.t('dungeonTrackerUi.chartRunNumberAxisLabel'),
                                 color: '#ccc',
                                 ...modalFont,
                             },
@@ -7592,7 +7583,7 @@
                         y: {
                             title: {
                                 display: true,
-                                text: i18n_js.t('dungeonTrackerUi.chartDurationAxisLabel'),
+                                text: i18n.t('dungeonTrackerUi.chartDurationAxisLabel'),
                                 color: '#ccc',
                                 ...modalFont,
                             },
@@ -7646,7 +7637,7 @@
         `;
 
             const title = document.createElement('h3');
-            title.textContent = i18n_js.t('dungeonTrackerUi.chartTitle');
+            title.textContent = i18n.t('dungeonTrackerUi.chartTitle');
             title.style.cssText = 'color: #ccc; margin: 0; font-size: 18px;';
 
             const closeBtn = document.createElement('button');
@@ -7727,10 +7718,16 @@
      */
 
 
+    // Limit paint invalidation to small blocks without deferring layout to scroll.
+    const RUN_BATCH_SIZE = 25;
+    // Above this size even parsing the hidden rows can cause a long task on expansion.
+    const EAGER_ROW_LIMIT = 500;
+
     class DungeonTrackerUIHistory {
         constructor(state, formatTimeFunc) {
             this.state = state;
             this.formatTime = formatTimeFunc;
+            this.observers = new Set();
         }
 
         /**
@@ -7746,7 +7743,7 @@
                 if (!groups[key]) {
                     groups[key] = {
                         key: key,
-                        label: key === 'Solo' ? i18n_js.t('dungeonTrackerUi.soloRunsLabel') : key,
+                        label: key === 'Solo' ? i18n.t('dungeonTrackerUi.soloRunsLabel') : key,
                         runs: [],
                     };
                 }
@@ -7769,7 +7766,7 @@
             const groups = {};
 
             for (const run of runs) {
-                const key = run.dungeonName || i18n_js.t('dungeonTrackerUi.unknownDungeonFallback');
+                const key = run.dungeonName || i18n.t('dungeonTrackerUi.unknownDungeonFallback');
                 if (!groups[key]) {
                     groups[key] = {
                         key: key,
@@ -7843,12 +7840,13 @@
          * @param {Array} allRuns - Saved history
          */
         update(container, allRuns) {
+            this.cleanup();
             const runList = container.querySelector('#mwi-dt-run-list');
             if (!runList) return;
 
             try {
                 if (allRuns.length === 0) {
-                    runList.innerHTML = `<div style="color: #888; font-style: italic; text-align: center; padding: 8px;">${i18n_js.t('dungeonTrackerUi.noRunsYet')}</div>`;
+                    runList.innerHTML = `<div style="color: #888; font-style: italic; text-align: center; padding: 8px;">${i18n.t('dungeonTrackerUi.noRunsYet')}</div>`;
                     this.updateFilterDropdowns(container, [], []);
                     return;
                 }
@@ -7863,7 +7861,7 @@
                 }
 
                 if (filteredRuns.length === 0) {
-                    runList.innerHTML = `<div style="color: #888; font-style: italic; text-align: center; padding: 8px;">${i18n_js.t('dungeonTrackerUi.noRunsMatchFilters')}</div>`;
+                    runList.innerHTML = `<div style="color: #888; font-style: italic; text-align: center; padding: 8px;">${i18n.t('dungeonTrackerUi.noRunsMatchFilters')}</div>`;
                     return;
                 }
 
@@ -7879,7 +7877,7 @@
                 this.updateFilterDropdowns(container, dungeons, teams);
             } catch (error) {
                 console.error('[Dungeon Tracker UI History] Update error:', error);
-                runList.innerHTML = `<div style="color: #ff6b6b; text-align: center; padding: 8px;">${i18n_js.t('dungeonTrackerUi.errorLoadingRunHistory')}</div>`;
+                runList.innerHTML = `<div style="color: #ff6b6b; text-align: center; padding: 8px;">${i18n.t('dungeonTrackerUi.errorLoadingRunHistory')}</div>`;
             }
         }
 
@@ -7895,7 +7893,7 @@
             if (dungeonFilter) {
                 const currentValue = this.state.filterDungeon;
                 dungeonFilter.innerHTML =
-                    `<option value="all">${i18n_js.t('dungeonTrackerUi.filterDungeonAllOption')}</option>` +
+                    `<option value="all">${i18n.t('dungeonTrackerUi.filterDungeonAllOption')}</option>` +
                     dungeons.map((dungeon) => `<option value="${dungeon}">${dungeon}</option>`).join('');
                 // Restore selection if still valid
                 if (dungeons.includes(currentValue)) {
@@ -7910,7 +7908,7 @@
             if (teamFilter) {
                 const currentValue = this.state.filterTeam;
                 teamFilter.innerHTML =
-                    `<option value="all">${i18n_js.t('dungeonTrackerUi.filterTeamAllOption')}</option>` +
+                    `<option value="all">${i18n.t('dungeonTrackerUi.filterTeamAllOption')}</option>` +
                     teams.map((team) => `<option value="${team}">${team}</option>`).join('');
                 // Restore selection if still valid
                 if (teams.includes(currentValue)) {
@@ -7959,7 +7957,7 @@
                                 ${group.label}
                             </div>
                             <div style="font-size: 10px; color: #aaa;">
-                                ${i18n_js.t('dungeonTrackerUi.groupStatsSummary', {
+                                ${i18n.t('dungeonTrackerUi.groupStatsSummary', {
                                     totalRuns: group.stats.totalRuns,
                                     avgTime,
                                     avgPerAttempt,
@@ -7976,23 +7974,23 @@
                         border-top: 1px solid #444;
                         padding-top: 6px;
                         margin-top: 4px;
-                    ">
-                        ${this.renderRunList(group.runs)}
-                    </div>
+                    "></div>
                 </div>
             `;
             }
 
             runList.innerHTML = html;
 
-            // Attach toggle handlers
-            runList.querySelectorAll('.mwi-dt-group-header').forEach((header) => {
-                header.addEventListener('click', () => {
-                    const groupLabel = header.dataset.groupLabel;
-                    const runsDiv = header.nextElementSibling;
-                    const toggle = header.querySelector('.mwi-dt-group-toggle');
+            runList.querySelectorAll('.mwi-dt-group-header').forEach((header, index) => {
+                const groupLabel = header.dataset.groupLabel;
+                const runsDiv = header.nextElementSibling;
+                const runs = groups[index].runs;
+                if (runsDiv.style.display !== 'none') this.mountGroup(runList, runsDiv, runs);
 
+                header.addEventListener('click', () => {
+                    const toggle = header.querySelector('.mwi-dt-group-toggle');
                     if (runsDiv.style.display === 'none') {
+                        if (!runsDiv.childElementCount) this.mountGroup(runList, runsDiv, runs);
                         runsDiv.style.display = 'block';
                         toggle.textContent = '▲';
                         this.state.expandedGroups.add(groupLabel);
@@ -8002,68 +8000,97 @@
                         this.state.expandedGroups.delete(groupLabel);
                     }
                 });
-            });
 
-            // Attach delete handlers
-            runList.querySelectorAll('.mwi-dt-delete-run').forEach((btn) => {
-                btn.addEventListener('click', async (e) => {
-                    const runTimestamp = e.target.closest('[data-run-timestamp]').dataset.runTimestamp;
-
-                    await dungeonTrackerStorage.deleteRunByTimestamp(runTimestamp);
-
-                    // Trigger refresh via callback
-                    if (this.onDeleteCallback) {
-                        this.onDeleteCallback();
-                    }
+                // One listener covers all rows, including a group opened after the last refresh.
+                runsDiv.addEventListener('click', async (event) => {
+                    const button = event.target.closest('.mwi-dt-delete-run');
+                    if (!button) return;
+                    await dungeonTrackerStorage.deleteRunByTimestamp(
+                        button.closest('[data-run-timestamp]').dataset.runTimestamp
+                    );
+                    this.onDeleteCallback?.();
                 });
             });
         }
 
         /**
+         * Keep the full scrollbar range from the first render. Reserve a block for
+         * each batch so jumping to the oldest run never depends on scrolling past
+         * earlier rows. Small histories keep native find-in-page across the group.
+         */
+        mountGroup(runList, container, runs) {
+            const lazy = runs.length > EAGER_ROW_LIMIT && typeof IntersectionObserver === 'function';
+            // Insert one subtree. The shared page observer sees one addition even
+            // when a user opens hundreds of rows at once.
+            const formatDate = formatters_js.createDateTimeFormatter();
+            let html = '<div>';
+            for (let start = 0; start < runs.length; start += RUN_BATCH_SIZE) {
+                const end = Math.min(start + RUN_BATCH_SIZE, runs.length);
+                if (lazy && start > 0) {
+                    // 17px line, 4px padding above and below, 1px divider.
+                    const height = (end - start) * 26;
+                    html += `<div class="mwi-dt-block" data-start="${start}" style="height: ${height}px"></div>`;
+                } else {
+                    html += `<div class="mwi-dt-block">${this.renderRunList(runs, start, end, formatDate)}</div>`;
+                }
+            }
+            container.innerHTML = html + '</div>';
+            if (!lazy) return;
+
+            const observer = new IntersectionObserver(
+                (entries) => {
+                    if (!this.observers.has(observer)) return;
+                    for (const { target, isIntersecting } of entries) {
+                        if (!isIntersecting || !target.hasAttribute('data-start')) continue;
+                        observer.unobserve(target);
+                        const start = Number(target.dataset.start);
+                        target.removeAttribute('data-start');
+                        target.style.height = '';
+                        target.innerHTML = this.renderRunList(runs, start, Math.min(start + RUN_BATCH_SIZE, runs.length));
+                    }
+                },
+                { root: runList, rootMargin: '200px 0px' }
+            );
+            this.observers.add(observer);
+            for (const block of container.querySelectorAll('[data-start]')) observer.observe(block);
+        }
+
+        cleanup() {
+            for (const observer of this.observers) observer.disconnect();
+            this.observers.clear();
+        }
+
+        /**
          * Render individual run list
          * @param {Array} runs - Array of runs
+         * @param {number} start - First index
+         * @param {number} end - Exclusive end
+         * @param {Function} [formatDate] Shared formatter for blocks mounted together
          * @returns {string} HTML for run list
          */
-        renderRunList(runs) {
+        renderRunList(runs, start, end, formatDate = formatters_js.createDateTimeFormatter()) {
+            const deleteTitle = i18n.t('dungeonTrackerUi.deleteRunButtonTitle');
+            // The fixed-size button floats before the text so even wrapped names can
+            // flow around it, without a separate formatting context for every row.
+            const button = `<button type="button" class="mwi-dt-delete-run" title="${deleteTitle}" aria-label="${deleteTitle}"></button>`;
             let html = '';
-            runs.forEach((run, index) => {
-                const runNumber = runs.length - index;
-                const timeStr = this.formatTime(run.duration);
-                const dateObj = new Date(run.timestamp);
-                const dateTime = formatters_js.formatDateTime(dateObj);
-                const dungeonLabel = run.dungeonName || i18n_js.t('dungeonTrackerUi.unknownDungeonFallback');
-                const isFailed = run.result === 'fail' || run.result === 'cancel';
-                const resultBadge = isFailed
-                    ? `<span style="color: ${run.result === 'fail' ? '#ff6b6b' : '#ffd700'}; font-size: 9px; font-weight: bold; margin-right: 4px;">${run.result === 'fail' ? i18n_js.t('dungeonTrackerUi.resultFailedBadge') : i18n_js.t('dungeonTrackerUi.resultCanceledBadge')}</span>`
-                    : '';
-
-                html += `
-                <div style="
-                    display: flex;
-                    justify-content: space-between;
-                    align-items: center;
-                    padding: 4px 0;
-                    border-bottom: 1px solid #333;
-                    font-size: 10px;
-                " data-run-timestamp="${run.timestamp}">
-                    <span style="color: #aaa; min-width: 25px;">#${runNumber}</span>
-                    <span style="color: ${isFailed ? '#888' : '#fff'}; flex: 1; text-align: center;">
-                        ${resultBadge}${timeStr} <span style="color: #888; font-size: 9px;">(${dateTime})</span>
-                    </span>
-                    <span style="color: #888; margin-right: 6px; font-size: 9px;">${dungeonLabel}</span>
-                    <button class="mwi-dt-delete-run" style="
-                        background: none;
-                        border: 1px solid #ff6b6b;
-                        color: #ff6b6b;
-                        cursor: pointer;
-                        font-size: 9px;
-                        padding: 1px 4px;
-                        border-radius: 2px;
-                        font-weight: bold;
-                    " title="${i18n_js.t('dungeonTrackerUi.deleteRunButtonTitle')}">✕</button>
-                </div>
-            `;
-            });
+            for (let index = start; index < end; index++) {
+                const run = runs[index];
+                const dateTime = formatDate(new Date(run.timestamp));
+                const dungeonLabel = run.dungeonName || i18n.t('dungeonTrackerUi.unknownDungeonFallback');
+                let badge = '';
+                if (run.result === 'fail') {
+                    badge = `<b class="mwi-dt-fail">${i18n.t('dungeonTrackerUi.resultFailedBadge')}</b> `;
+                } else if (run.result === 'cancel') {
+                    badge = `<b class="mwi-dt-cancel">${i18n.t('dungeonTrackerUi.resultCanceledBadge')}</b> `;
+                }
+                const duration = this.formatTime(run.duration);
+                const time = badge ? badge + duration : `<span class="mwi-dt-duration">${duration}</span>`;
+                // Native tab stops separate the fields without a flex layout per row.
+                html +=
+                    `<div class="mwi-dt-row" data-run-timestamp="${run.timestamp}">${button}#${runs.length - index}\t` +
+                    `${time} (${dateTime})\t${dungeonLabel}</div>`;
+            }
             return html;
         }
 
@@ -8340,11 +8367,11 @@
             if (!clearBtn) return;
 
             clearBtn.addEventListener('click', async () => {
-                if (confirm(i18n_js.t('dungeonTrackerUi.clearAllRunsConfirm'))) {
+                if (confirm(i18n.t('dungeonTrackerUi.clearAllRunsConfirm'))) {
                     try {
                         // Clear unified storage completely
                         await dungeonTrackerStorage.clearAllRuns();
-                        alert(i18n_js.t('dungeonTrackerUi.clearAllRunsSuccessAlert'));
+                        alert(i18n.t('dungeonTrackerUi.clearAllRunsSuccessAlert'));
 
                         await this.callbacks.onHistoryChange();
 
@@ -8352,7 +8379,7 @@
                         await dungeonTrackerChatAnnotations.refreshRunCounts();
                     } catch (error) {
                         console.error('[Dungeon Tracker UI Interactions] Clear all history error:', error);
-                        alert(i18n_js.t('dungeonTrackerUi.clearAllRunsFailedAlert'));
+                        alert(i18n.t('dungeonTrackerUi.clearAllRunsFailedAlert'));
                     }
                 }
             });
@@ -8395,7 +8422,7 @@
 
             backfillBtn.addEventListener('click', async () => {
                 // Change button text to show loading
-                backfillBtn.textContent = i18n_js.t('dungeonTrackerUi.backfillProcessingLabel');
+                backfillBtn.textContent = i18n.t('dungeonTrackerUi.backfillProcessingLabel');
                 backfillBtn.disabled = true;
 
                 try {
@@ -8405,13 +8432,13 @@
                     // Show result message
                     if (result.runsAdded > 0) {
                         alert(
-                            i18n_js.t('dungeonTrackerUi.backfillCompleteAlert', {
+                            i18n.t('dungeonTrackerUi.backfillCompleteAlert', {
                                 runsAdded: result.runsAdded,
                                 teamsCount: result.teams.length,
                             })
                         );
                     } else {
-                        alert(i18n_js.t('dungeonTrackerUi.backfillNoRunsAlert'));
+                        alert(i18n.t('dungeonTrackerUi.backfillNoRunsAlert'));
                     }
 
                     await this.callbacks.onHistoryChange();
@@ -8420,10 +8447,10 @@
                     await dungeonTrackerChatAnnotations.refreshRunCounts();
                 } catch (error) {
                     console.error('[Dungeon Tracker UI Interactions] Backfill error:', error);
-                    alert(i18n_js.t('dungeonTrackerUi.backfillFailedAlert'));
+                    alert(i18n.t('dungeonTrackerUi.backfillFailedAlert'));
                 } finally {
                     // Reset button
-                    backfillBtn.textContent = i18n_js.t('dungeonTrackerUi.backfillButtonLabel');
+                    backfillBtn.textContent = i18n.t('dungeonTrackerUi.backfillButtonLabel');
                     backfillBtn.disabled = false;
                 }
             });
@@ -8646,7 +8673,7 @@
             this.state.save();
 
             // Show brief notification
-            this.showNotification(i18n_js.t('dungeonTrackerUi.positionResetNotification'));
+            this.showNotification(i18n.t('dungeonTrackerUi.positionResetNotification'));
         }
 
         /**
@@ -8744,7 +8771,6 @@
      *   out, or null when there are no keys or too few clears to estimate
      */
     function estimateKeyRunway(clears, keys) {
-        if (!(keys > 0)) return null;
 
         const durations = [...clears]
             .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
@@ -8768,6 +8794,7 @@
     class DungeonTrackerUI {
         constructor() {
             this.container = null;
+            this.progress = null;
             this.updateInterval = null;
             this.isInitialized = false; // Guard against multiple initializations
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
@@ -8864,18 +8891,18 @@
                 ">
                     <div style="flex: 1; min-width: 0;">
                         <span id="mwi-dt-dungeon-name" style="font-weight: bold; font-size: 14px; color: #4a9eff; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                            ${i18n_js.t('dungeonTrackerUi.loadingPlaceholder')}
+                            ${i18n.t('dungeonTrackerUi.loadingPlaceholder')}
                         </span>
                     </div>
                     <div style="flex: 0; padding: 0 10px; white-space: nowrap;">
-                        <span id="mwi-dt-time-label" style="font-size: 12px; color: #aaa;" title="${i18n_js.t('dungeonTrackerUi.elapsedTooltip')}">${i18n_js.t('dungeonTrackerUi.elapsedLabel')}</span>
+                        <span id="mwi-dt-time-label" style="font-size: 12px; color: #aaa;" title="${i18n.t('dungeonTrackerUi.elapsedTooltip')}">${i18n.t('dungeonTrackerUi.elapsedLabel')}</span>
                         <span id="mwi-dt-current-time" style="font-size: 13px; color: #fff; font-weight: bold;">
                             00:00
                         </span>
                     </div>
                     <div style="flex: 1; min-width: 0; display: flex; gap: 8px; align-items: center; justify-content: flex-end; overflow: hidden;">
                         <span id="mwi-dt-wave-counter" style="font-size: 13px; color: #aaa; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                            ${i18n_js.t('dungeonTrackerUi.waveCounter', { current: 1, max: 50 })}
+                            ${i18n.t('dungeonTrackerUi.waveCounter', { current: 1, max: 50 })}
                         </span>
                         <button id="mwi-dt-collapse-btn" style="
                             background: none;
@@ -8886,7 +8913,7 @@
                             padding: 0 4px;
                             line-height: 1;
                             flex-shrink: 0;
-                        " title="${i18n_js.t('dungeonTrackerUi.collapseExpandTooltip')}">▼</button>
+                        " title="${i18n.t('dungeonTrackerUi.collapseExpandTooltip')}">▼</button>
                     </div>
                 </div>
 
@@ -8901,10 +8928,10 @@
                     color: #ccc;
                     gap: 12px;
                 ">
-                    <span>${i18n_js.t('dungeonTrackerUi.headerLastRunLabel')}<span id="mwi-dt-header-last" style="color: #fff; font-weight: bold;">--:--</span></span>
-                    <span>| ${i18n_js.t('dungeonTrackerUi.headerAvgClearLabel')}<span id="mwi-dt-header-avg" style="color: #fff; font-weight: bold;">--:--</span></span>
-                    <span>| ${i18n_js.t('dungeonTrackerUi.headerRunsLabel')}<span id="mwi-dt-header-runs" style="color: #fff; font-weight: bold;">0</span></span>
-                    <span>| ${i18n_js.t('dungeonTrackerUi.headerKeysLabel')}<span id="mwi-dt-header-keys" style="color: #fff; font-weight: bold;">0</span><span id="mwi-dt-header-keys-runway" style="color: #aaa;"></span></span>
+                    <span>${i18n.t('dungeonTrackerUi.headerLastRunLabel')}<span id="mwi-dt-header-last" style="color: #fff; font-weight: bold;">--:--</span></span>
+                    <span>| ${i18n.t('dungeonTrackerUi.headerAvgClearLabel')}<span id="mwi-dt-header-avg" style="color: #fff; font-weight: bold;">--:--</span></span>
+                    <span>| ${i18n.t('dungeonTrackerUi.headerRunsLabel')}<span id="mwi-dt-header-runs" style="color: #fff; font-weight: bold;">0</span></span>
+                    <span>| ${i18n.t('dungeonTrackerUi.headerKeysLabel')}<span id="mwi-dt-header-keys" style="color: #fff; font-weight: bold;">0</span><span id="mwi-dt-header-keys-runway" style="color: #aaa;"></span></span>
                 </div>
             </div>
 
@@ -8915,8 +8942,9 @@
                         <div id="mwi-dt-progress-bar" style="
                             background: linear-gradient(90deg, #4a9eff 0%, #6eb5ff 100%);
                             height: 100%;
-                            width: 0%;
-                            transition: width 0.3s ease;
+                            transform: scaleX(0);
+                            transform-origin: left;
+                            transition: transform 0.3s ease;
                         "></div>
                         <div style="
                             position: absolute;
@@ -8937,27 +8965,27 @@
                 <!-- Run-level stats (2x3 grid) -->
                 <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; font-size: 11px; color: #ccc; padding-top: 4px; border-top: 1px solid #444;">
                     <div style="text-align: center;">
-                        <div style="color: #aaa; font-size: 10px;">${i18n_js.t('dungeonTrackerUi.statAvgClear')}</div>
+                        <div style="color: #aaa; font-size: 10px;">${i18n.t('dungeonTrackerUi.statAvgClear')}</div>
                         <div id="mwi-dt-avg-time" style="color: #fff; font-weight: bold;">--:--</div>
                     </div>
                     <div style="text-align: center;">
-                        <div style="color: #aaa; font-size: 10px;">${i18n_js.t('dungeonTrackerUi.statLastRun')}</div>
+                        <div style="color: #aaa; font-size: 10px;">${i18n.t('dungeonTrackerUi.statLastRun')}</div>
                         <div id="mwi-dt-last-time" style="color: #fff; font-weight: bold;">--:--</div>
                     </div>
                     <div style="text-align: center;">
-                        <div style="color: #aaa; font-size: 10px;">${i18n_js.t('dungeonTrackerUi.statFastestRun')}</div>
+                        <div style="color: #aaa; font-size: 10px;">${i18n.t('dungeonTrackerUi.statFastestRun')}</div>
                         <div id="mwi-dt-fastest-time" style="color: #5fda5f; font-weight: bold;">--:--</div>
                     </div>
                     <div style="text-align: center;">
-                        <div style="color: #aaa; font-size: 10px;">${i18n_js.t('dungeonTrackerUi.statSlowestRun')}</div>
+                        <div style="color: #aaa; font-size: 10px;">${i18n.t('dungeonTrackerUi.statSlowestRun')}</div>
                         <div id="mwi-dt-slowest-time" style="color: #ff6b6b; font-weight: bold;">--:--</div>
                     </div>
                     <div style="text-align: center;">
-                        <div style="color: #aaa; font-size: 10px;">${i18n_js.t('dungeonTrackerUi.statAvgPerAttempt')}</div>
+                        <div style="color: #aaa; font-size: 10px;">${i18n.t('dungeonTrackerUi.statAvgPerAttempt')}</div>
                         <div id="mwi-dt-avg-per-attempt" style="color: #fff; font-weight: bold;">--:--</div>
                     </div>
                     <div style="text-align: center;">
-                        <div style="color: #aaa; font-size: 10px;">${i18n_js.t('dungeonTrackerUi.statFailRate')}</div>
+                        <div style="color: #aaa; font-size: 10px;">${i18n.t('dungeonTrackerUi.statFailRate')}</div>
                         <div id="mwi-dt-fail-rate" style="color: #ffb84d; font-weight: bold;">--</div>
                     </div>
                 </div>
@@ -8973,7 +9001,7 @@
                         font-size: 12px;
                         color: #ccc;
                     ">
-                        <span>${i18n_js.t('dungeonTrackerUi.headerKeysLabel')}<span id="mwi-dt-character-name">${i18n_js.t(
+                        <span>${i18n.t('dungeonTrackerUi.headerKeysLabel')}<span id="mwi-dt-character-name">${i18n.t(
                             'dungeonTrackerUi.loadingPlaceholder'
                         )}</span> (<span id="mwi-dt-self-keys">0</span>)</span>
                         <span id="mwi-dt-keys-toggle" style="font-size: 10px;">▼</span>
@@ -8998,7 +9026,7 @@
                         padding: 4px 0;
                         margin-bottom: 8px;
                     ">
-                        <span style="font-size: 12px; font-weight: bold; color: #ccc;">${i18n_js.t(
+                        <span style="font-size: 12px; font-weight: bold; color: #ccc;">${i18n.t(
                             'dungeonTrackerUi.runHistoryLabel'
                         )} <span id="mwi-dt-run-history-toggle" style="font-size: 10px;">▼</span></span>
                         <div style="display: flex; gap: 4px;">
@@ -9011,7 +9039,7 @@
                                 padding: 2px 8px;
                                 border-radius: 3px;
                                 font-weight: bold;
-                            " title="${i18n_js.t('dungeonTrackerUi.backfillButtonTooltip')}">${i18n_js.t(
+                            " title="${i18n.t('dungeonTrackerUi.backfillButtonTooltip')}">${i18n.t(
                                 'dungeonTrackerUi.backfillButtonLabel'
                             )}</button>
                             <button id="mwi-dt-clear-all" style="
@@ -9023,7 +9051,7 @@
                                 padding: 2px 8px;
                                 border-radius: 3px;
                                 font-weight: bold;
-                            " title="${i18n_js.t('dungeonTrackerUi.clearButtonTooltip')}">${i18n_js.t(
+                            " title="${i18n.t('dungeonTrackerUi.clearButtonTooltip')}">${i18n.t(
                                 'dungeonTrackerUi.clearButtonLabel'
                             )}</button>
                         </div>
@@ -9039,7 +9067,7 @@
                         margin-bottom: 8px;
                     ">
                         <div style="margin-bottom: 6px;">
-                            <label style="margin-right: 6px;">${i18n_js.t('dungeonTrackerUi.groupByLabel')}</label>
+                            <label style="margin-right: 6px;">${i18n.t('dungeonTrackerUi.groupByLabel')}</label>
                             <select id="mwi-dt-group-by" style="
                                 background: #333;
                                 color: #fff;
@@ -9048,13 +9076,13 @@
                                 padding: 2px 4px;
                                 font-size: 11px;
                             ">
-                                <option value="team">${i18n_js.t('dungeonTrackerUi.groupByTeamOption')}</option>
-                                <option value="dungeon">${i18n_js.t('dungeonTrackerUi.groupByDungeonOption')}</option>
+                                <option value="team">${i18n.t('dungeonTrackerUi.groupByTeamOption')}</option>
+                                <option value="dungeon">${i18n.t('dungeonTrackerUi.groupByDungeonOption')}</option>
                             </select>
                         </div>
                         <div style="display: flex; gap: 12px;">
                             <div>
-                                <label style="margin-right: 6px;">${i18n_js.t('dungeonTrackerUi.filterDungeonLabel')}</label>
+                                <label style="margin-right: 6px;">${i18n.t('dungeonTrackerUi.filterDungeonLabel')}</label>
                                 <select id="mwi-dt-filter-dungeon" style="
                                     background: #333;
                                     color: #fff;
@@ -9064,11 +9092,11 @@
                                     font-size: 11px;
                                     min-width: 100px;
                                 ">
-                                    <option value="all">${i18n_js.t('dungeonTrackerUi.filterDungeonAllOption')}</option>
+                                    <option value="all">${i18n.t('dungeonTrackerUi.filterDungeonAllOption')}</option>
                                 </select>
                             </div>
                             <div>
-                                <label style="margin-right: 6px;">${i18n_js.t('dungeonTrackerUi.filterTeamLabel')}</label>
+                                <label style="margin-right: 6px;">${i18n.t('dungeonTrackerUi.filterTeamLabel')}</label>
                                 <select id="mwi-dt-filter-team" style="
                                     background: #333;
                                     color: #fff;
@@ -9078,12 +9106,45 @@
                                     font-size: 11px;
                                     min-width: 100px;
                                 ">
-                                    <option value="all">${i18n_js.t('dungeonTrackerUi.filterTeamAllOption')}</option>
+                                    <option value="all">${i18n.t('dungeonTrackerUi.filterTeamAllOption')}</option>
                                 </select>
                             </div>
                         </div>
                     </div>
 
+                    <style>
+                        #mwi-dt-run-list .mwi-dt-block { contain: paint; }
+                        #mwi-dt-run-list .mwi-dt-row {
+                            padding: 4px 0;
+                            border-bottom: 1px solid #333;
+                            font-size: 10px;
+                            color: #aaa;
+                            line-height: 17px;
+                            white-space: pre-wrap;
+                            overflow-wrap: anywhere;
+                            tab-size: 5em;
+                        }
+                        #mwi-dt-run-list .mwi-dt-duration { color: #fff; }
+                        #mwi-dt-run-list .mwi-dt-fail { font-size: 9px; color: #ff6b6b; }
+                        #mwi-dt-run-list .mwi-dt-cancel { font-size: 9px; color: #ffd700; }
+                        #mwi-dt-run-list .mwi-dt-delete-run {
+                            float: right;
+                            margin-left: 6px;
+                            appearance: none;
+                            box-sizing: border-box;
+                            width: 18px;
+                            height: 17px;
+                            padding: 0;
+                            background: center no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Cpath d='M2 2L8 8M8 2L2 8' stroke='%23ff6b6b' stroke-width='1.5'/%3E%3C/svg%3E");
+                            border: 1px solid #ff6b6b;
+                            cursor: pointer;
+                            border-radius: 2px;
+                        }
+                        @media (forced-colors: active) {
+                            #mwi-dt-run-list .mwi-dt-delete-run { background: none; }
+                            #mwi-dt-run-list .mwi-dt-delete-run::after { content: '✕'; }
+                        }
+                    </style>
                     <div id="mwi-dt-run-list" style="
                         display: none;
                         max-height: 200px;
@@ -9092,7 +9153,7 @@
                         color: #ccc;
                     ">
                         <!-- Run list populated dynamically -->
-                        <div style="color: #888; font-style: italic; text-align: center; padding: 8px;">${i18n_js.t(
+                        <div style="color: #888; font-style: italic; text-align: center; padding: 8px;">${i18n.t(
                             'dungeonTrackerUi.noRunsYet'
                         )}</div>
                     </div>
@@ -9108,7 +9169,7 @@
                         padding: 4px 0;
                         margin-bottom: 8px;
                     ">
-                        <span style="font-size: 12px; font-weight: bold; color: #ccc;">${i18n_js.t(
+                        <span style="font-size: 12px; font-weight: bold; color: #ccc;">${i18n.t(
                             'dungeonTrackerUi.runChartLabel'
                         )} <span id="mwi-dt-chart-toggle" style="font-size: 10px;">▼</span></span>
                         <button id="mwi-dt-chart-popout-btn" style="
@@ -9120,7 +9181,7 @@
                             padding: 2px 8px;
                             border-radius: 3px;
                             font-weight: bold;
-                        " title="${i18n_js.t('dungeonTrackerUi.popoutButtonTooltip')}">${i18n_js.t(
+                        " title="${i18n.t('dungeonTrackerUi.popoutButtonTooltip')}">${i18n.t(
                             'dungeonTrackerUi.popoutButtonLabel'
                         )}</button>
                     </div>
@@ -9149,12 +9210,28 @@
                 padding: 2px;
                 box-sizing: border-box;
                 border-radius: 0 0 6px 0;
-            " title="${i18n_js.t('dungeonTrackerUi.resizeHandleTooltip')}">
+            " title="${i18n.t('dungeonTrackerUi.resizeHandleTooltip')}">
                 <svg width="10" height="10" viewBox="0 0 10 10" style="pointer-events: none; opacity: 0.6;">
                     <path d="M9 1 L1 9 M9 5 L5 9" stroke="#4a9eff" stroke-width="1.5" fill="none" stroke-linecap="round"/>
                 </svg>
             </div>
         `;
+
+            // These nodes stay mounted for the panel's lifetime. Looking them up on every tick
+            // scans the same container as the potentially very long run history.
+            this.progress = {
+                dungeonName: this.container.querySelector('#mwi-dt-dungeon-name'),
+                waveCounter: this.container.querySelector('#mwi-dt-wave-counter'),
+                currentTime: this.container.querySelector('#mwi-dt-current-time'),
+                timeLabel: this.container.querySelector('#mwi-dt-time-label'),
+                progressBar: this.container.querySelector('#mwi-dt-progress-bar'),
+                progressText: this.container.querySelector('#mwi-dt-progress-text'),
+                characterName: this.container.querySelector('#mwi-dt-character-name'),
+                headerKeys: this.container.querySelector('#mwi-dt-header-keys'),
+                runway: this.container.querySelector('#mwi-dt-header-keys-runway'),
+                selfKeys: this.container.querySelector('#mwi-dt-self-keys'),
+                keysList: this.container.querySelector('#mwi-dt-keys-list'),
+            };
 
             // Add to page
             document.body.appendChild(this.container);
@@ -9177,7 +9254,7 @@
          */
         async update(run) {
             this.updateProgress(run);
-            await this.updateRunHistory(run);
+            await this.updateRunHistory(run, { skipUnchanged: true });
         }
 
         /**
@@ -9187,62 +9264,43 @@
         updateProgress(run) {
             if (!run || !this.isVisible()) return;
 
-            // Update dungeon name and tier
-            const dungeonName = this.container.querySelector('#mwi-dt-dungeon-name');
-            if (dungeonName) {
-                if (run.dungeonName && run.tier !== null) {
-                    dungeonName.textContent = i18n_js.t('dungeonTrackerUi.dungeonNameWithTier', {
-                        name: getActionName(run.dungeonHrid, run.dungeonName),
-                        tier: run.tier,
-                    });
-                } else {
-                    dungeonName.textContent = i18n_js.t('dungeonTrackerUi.dungeonLoading');
-                }
-            }
+            const { dungeonName, waveCounter, currentTime, timeLabel, progressBar, progressText } = this.progress;
+            const name =
+                run.dungeonName && run.tier !== null
+                    ? i18n.t('dungeonTrackerUi.dungeonNameWithTier', {
+                          name: getActionName(run.dungeonHrid, run.dungeonName),
+                          tier: run.tier,
+                      })
+                    : i18n.t('dungeonTrackerUi.dungeonLoading');
+            if (dungeonName.textContent !== name) dungeonName.textContent = name;
 
-            // Update wave counter
-            const waveCounter = this.container.querySelector('#mwi-dt-wave-counter');
-            if (waveCounter && run.maxWaves) {
-                waveCounter.textContent = i18n_js.t('dungeonTrackerUi.waveCounter', {
-                    current: run.currentWave,
-                    max: run.maxWaves,
-                });
-            }
-
-            // Update current elapsed time
-            const currentTime = this.container.querySelector('#mwi-dt-current-time');
-            if (currentTime && run.totalElapsed !== undefined) {
-                currentTime.textContent = this.formatTime(run.totalElapsed);
-            }
-
-            // Update time label based on hibernation detection
-            const timeLabel = this.container.querySelector('#mwi-dt-time-label');
-            if (timeLabel) {
-                if (run.hibernationDetected ?? dungeonTracker.hibernationDetected) {
-                    timeLabel.textContent = i18n_js.t('dungeonTrackerUi.chatLabel');
-                    timeLabel.title = i18n_js.t('dungeonTrackerUi.chatTooltip');
-                } else {
-                    timeLabel.textContent = i18n_js.t('dungeonTrackerUi.elapsedLabel');
-                    timeLabel.title = i18n_js.t('dungeonTrackerUi.elapsedTooltip');
-                }
-            }
-
-            // Update progress bar
-            const progressBar = this.container.querySelector('#mwi-dt-progress-bar');
-            const progressText = this.container.querySelector('#mwi-dt-progress-text');
-            if (progressBar && progressText && run.maxWaves) {
+            if (run.maxWaves) {
+                const wave = i18n.t('dungeonTrackerUi.waveCounter', { current: run.currentWave, max: run.maxWaves });
+                if (waveCounter.textContent !== wave) waveCounter.textContent = wave;
                 const percent = Math.round((run.currentWave / run.maxWaves) * 100);
-                progressBar.style.width = `${percent}%`;
-                progressText.textContent = `${percent}%`;
+                if (progressText.textContent !== `${percent}%`) {
+                    progressBar.style.transform = `scaleX(${percent / 100})`;
+                    progressText.textContent = `${percent}%`;
+                }
             }
+
+            if (run.totalElapsed !== undefined) {
+                const time = this.formatTime(run.totalElapsed);
+                if (currentTime.textContent !== time) currentTime.textContent = time;
+            }
+
+            const hibernated = run.hibernationDetected ?? dungeonTracker.hibernationDetected;
+            const label = hibernated ? i18n.t('dungeonTrackerUi.chatLabel') : i18n.t('dungeonTrackerUi.elapsedLabel');
+            const title = hibernated ? i18n.t('dungeonTrackerUi.chatTooltip') : i18n.t('dungeonTrackerUi.elapsedTooltip');
+            if (timeLabel.textContent !== label) timeLabel.textContent = label;
+            if (timeLabel.title !== title) timeLabel.title = title;
         }
 
         /**
-         * Update historical stats and key counts after a dungeon event or history change.
-         * @param {Object} run - Current run state
+         * Update the historical totals only when the runs or filters change.
          * @param {Array} allRuns - Saved history
          */
-        updateStats(run, allRuns) {
+        updateStats(allRuns) {
             const { filterDungeon, filterTeam } = this.state;
             let totalRuns = 0;
             let failCount = 0;
@@ -9285,27 +9343,6 @@
                 failRate: failCount / (totalRuns + failCount || 1),
             };
 
-            // Get character name from dataManager
-            let characterName = dataManager.characterData?.character?.name;
-
-            if (!characterName && run.keyCountsMap) {
-                // Fallback: use first player name from key counts
-                const playerNames = Object.keys(run.keyCountsMap);
-                if (playerNames.length > 0) {
-                    characterName = playerNames[0];
-                }
-            }
-
-            if (!characterName) {
-                characterName = i18n_js.t('dungeonTrackerUi.characterNameFallback'); // Final fallback
-            }
-
-            // Update character name in Keys section
-            const characterNameElement = this.container.querySelector('#mwi-dt-character-name');
-            if (characterNameElement) {
-                characterNameElement.textContent = characterName;
-            }
-
             // Update header stats (always visible)
             const headerLast = this.container.querySelector('#mwi-dt-header-last');
             if (headerLast) {
@@ -9320,25 +9357,6 @@
             const headerRuns = this.container.querySelector('#mwi-dt-header-runs');
             if (headerRuns) {
                 headerRuns.textContent = stats.totalRuns.toString();
-            }
-
-            // Update header keys (always visible) - show current key count from current run
-            const headerKeys = this.container.querySelector('#mwi-dt-header-keys');
-            if (headerKeys) {
-                const currentKeys = (run.keyCountsMap && run.keyCountsMap[characterName]) || 0;
-                headerKeys.textContent = currentKeys.toLocaleString();
-
-                // Time until the keys run out at the recent clear pace for this dungeon and team.
-                // Uses its own filter (not the stats filters above) since the key count is for
-                // the current dungeon's key only.
-                const runway = this.container.querySelector('#mwi-dt-header-keys-runway');
-                if (runway) {
-                    const currentTeamKey = dungeonTrackerStorage.getTeamKey(Object.keys(run.keyCountsMap || {}));
-                    const keyClears = selectKeyClears(allRuns, run.dungeonName, currentTeamKey);
-                    const estimate = estimateKeyRunway(keyClears, currentKeys);
-                    runway.textContent = estimate ? ` (~${formatters_js.timeReadableCompact(estimate.seconds)})` : '';
-                    runway.title = estimate ? i18n_js.t('dungeonTrackerUi.keysRunwayTooltip', { count: estimate.sampleSize }) : '';
-                }
             }
 
             // Update run-level stats in content area (2x2 grid)
@@ -9373,31 +9391,55 @@
                 failRate.textContent =
                     stats.totalRuns + stats.failCount > 0 ? `${Math.round(stats.failRate * 100)}%` : '--';
             }
-
-            // Update Keys section with party member key counts
-            this.updateKeysDisplay(run.keyCountsMap || {}, characterName);
         }
 
         /**
-         * Update Keys section display
-         * @param {Object} keyCountsMap - Map of player names to key counts
-         * @param {string} characterName - Current character name
+         * A party or key update doesn't change any saved rows. Reuse the clear pace
+         * until the dungeon, party or history changes, even when keys reach zero.
+         * @param {Object} request - Current history snapshot and latest run
          */
-        updateKeysDisplay(keyCountsMap, characterName) {
-            // Update self key count in header
-            const selfKeyCount = keyCountsMap[characterName] || 0;
-            const selfKeysElement = this.container.querySelector('#mwi-dt-self-keys');
-            if (selfKeysElement) {
-                selfKeysElement.textContent = selfKeyCount.toString();
+        updateRunKeys(request) {
+            const { run, allRuns } = request;
+            const keyCountsMap = run.keyCountsMap || {};
+            const characterName =
+                dataManager.characterData?.character?.name ||
+                Object.keys(keyCountsMap)[0] ||
+                i18n.t('dungeonTrackerUi.characterNameFallback');
+            const team = dungeonTrackerStorage.getTeamKey(Object.keys(keyCountsMap));
+            const partyChanged = request.team !== team || request.characterName !== characterName;
+            if (partyChanged || request.dungeonName !== run.dungeonName) {
+                request.team = team;
+                request.characterName = characterName;
+                request.dungeonName = run.dungeonName;
+                request.pace = estimateKeyRunway(selectKeyClears(allRuns, run.dungeonName, team), 1);
             }
 
-            // Update expanded keys list
-            const keysList = this.container.querySelector('#mwi-dt-keys-list');
-            if (!keysList) return;
+            const { characterName: name, headerKeys, runway, selfKeys, keysList } = this.progress;
+            const currentKeys = keyCountsMap[characterName] || 0;
+            if (name.textContent !== characterName) name.textContent = characterName;
+            const formatted = currentKeys.toLocaleString();
+            if (headerKeys.textContent !== formatted) headerKeys.textContent = formatted;
+            if (selfKeys.textContent !== String(currentKeys)) selfKeys.textContent = String(currentKeys);
 
-            // Clear existing content
-            keysList.innerHTML = '';
+            // Estimate only from the active dungeon and party, independent of the history filters.
+            const { pace } = request;
+            const estimate = pace && currentKeys > 0 ? ` (~${formatters_js.timeReadableCompact(pace.seconds * currentKeys)})` : '';
+            if (runway.textContent !== estimate) {
+                runway.textContent = estimate;
+            }
+            const title = estimate ? i18n.t('dungeonTrackerUi.keysRunwayTooltip', { count: pace.sampleSize }) : '';
+            if (runway.title !== title) runway.title = title;
 
+            if (!partyChanged) {
+                for (const [player, element] of request.keyRows) {
+                    const count = keyCountsMap[player].toLocaleString();
+                    if (element.textContent !== count) element.textContent = count;
+                }
+                return;
+            }
+
+            request.keyRows = new Map();
+            keysList.replaceChildren();
             // Get all players sorted (current character first, then alphabetically)
             const playerNames = Object.keys(keyCountsMap).sort((a, b) => {
                 if (a === characterName) return -1;
@@ -9406,7 +9448,7 @@
             });
 
             if (playerNames.length === 0) {
-                keysList.innerHTML = `<div style="color: #888; font-style: italic; text-align: center; padding: 8px;">${i18n_js.t(
+                keysList.innerHTML = `<div style="color: #888; font-style: italic; text-align: center; padding: 8px;">${i18n.t(
                 'dungeonTrackerUi.noKeyDataYet'
             )}</div>`;
                 return;
@@ -9434,6 +9476,7 @@
                 keyCountSpan.style.color = '#fff';
                 keyCountSpan.style.fontWeight = 'bold';
 
+                request.keyRows.set(playerName, keyCountSpan);
                 row.appendChild(nameSpan);
                 row.appendChild(keyCountSpan);
                 keysList.appendChild(row);
@@ -9443,18 +9486,49 @@
         /**
          * Refresh historical stats and the run list from one storage read.
          * @param {Object} [run] - Current run state, if already available
+         * @param {Object} [options]
+         * @param {boolean} [options.skipUnchanged] - Reuse pending or rendered history on a wave update
          */
-        async updateRunHistory(run = dungeonTracker.getCurrentRun()) {
+        async updateRunHistory(run = dungeonTracker.getCurrentRun(), { skipUnchanged = false } = {}) {
             if (!this.isVisible()) return;
 
-            const request = {};
+            // The list and stats depend on saved data, filters and formatting. Live
+            // party data can change while a read is pending or a player is scrolling.
+            const signature = JSON.stringify([
+                dungeonTrackerStorage.getRunsKey(),
+                dungeonTrackerStorage.historyRevision,
+                Boolean(run),
+                this.state.filterDungeon,
+                this.state.filterTeam,
+                this.state.groupBy,
+                i18n.getLocale(),
+                config.getSettingValue('market_listingDateFormat'),
+                config.getSettingValue('market_listingTimeFormat'),
+            ]);
+            const keys = JSON.stringify([dataManager.characterData?.character?.name, run?.dungeonName, run?.keyCountsMap]);
+            const current = this.historyRefreshRequest;
+            if (skipUnchanged && signature === current?.signature) {
+                if (run && keys !== current.keys) {
+                    current.run = run;
+                    current.keys = keys;
+                    if (current.allRuns) this.updateRunKeys(current);
+                }
+                return;
+            }
+
+            const request = { signature, keys, run };
             this.historyRefreshRequest = request;
             try {
                 const allRuns = await dungeonTrackerStorage.getAllRuns();
                 if (this.historyRefreshRequest !== request || !this.isVisible()) return;
                 this.history.update(this.container, allRuns);
-                if (run) this.updateStats(run, allRuns);
+                request.allRuns = allRuns;
+                if (request.run) {
+                    this.updateStats(allRuns);
+                    this.updateRunKeys(request);
+                }
             } catch (error) {
+                if (this.historyRefreshRequest === request) this.historyRefreshRequest = null;
                 console.error('[Dungeon Tracker UI] History refresh failed:', error);
             }
         }
@@ -9511,7 +9585,7 @@
          */
         show() {
             if (this.container) {
-                this.container.style.display = 'block';
+                if (this.container.style.display !== 'block') this.container.style.display = 'block';
                 this.renderPendingChart();
             }
         }
@@ -9520,6 +9594,7 @@
          * Hide the UI
          */
         hide() {
+            this.historyRefreshRequest = null;
             if (this.container) {
                 this.container.style.display = 'none';
             }
@@ -9565,6 +9640,7 @@
             this.chartRenderRequest = null;
             this.isChartDirty = true;
             this.chart?.cleanup();
+            this.history?.cleanup();
 
             // Force remove ALL dungeon tracker containers (handles duplicates from memory leak)
             const allContainers = document.querySelectorAll('#mwi-dungeon-tracker');
@@ -9585,6 +9661,7 @@
 
             // Clear instance reference
             this.container = null;
+            this.progress = null;
 
             // Clean up module references
             if (this.chart) {
@@ -9851,7 +9928,7 @@
 
                         elem.insertAdjacentHTML(
                             'beforeend',
-                            `<div id="mwi-combat-encounters" style="color: ${textColor};">${i18n_js.t('combatSummary.encountersPerHour', { value: encountersPerHour })}</div>`
+                            `<div id="mwi-combat-encounters" style="color: ${textColor};">${i18n.t('combatSummary.encountersPerHour', { value: encountersPerHour })}</div>`
                         );
                     }
                 }
@@ -9861,7 +9938,7 @@
                     .querySelector('div#mwi-combat-encounters')
                     ?.insertAdjacentHTML(
                         'afterend',
-                        `<div id="mwi-combat-revenue" style="color: ${textColor};">${i18n_js.t('combatSummary.totalRevenue', { ask: formatters_js.formatLargeNumber(Math.round(totalPriceAsk)), bid: formatters_js.formatLargeNumber(Math.round(totalPriceBid)) })}${warningIcon_js.buildOutlierPriceWarningIcon(hasOutlierPrices)}</div>`
+                        `<div id="mwi-combat-revenue" style="color: ${textColor};">${i18n.t('combatSummary.totalRevenue', { ask: formatters_js.formatLargeNumber(Math.round(totalPriceAsk)), bid: formatters_js.formatLargeNumber(Math.round(totalPriceBid)) })}${warningIcon_js.buildOutlierPriceWarningIcon(hasOutlierPrices)}</div>`
                     );
 
                 // Per-hour revenue
@@ -9873,7 +9950,7 @@
                         .querySelector('div#mwi-combat-revenue')
                         ?.insertAdjacentHTML(
                             'afterend',
-                            `<div id="mwi-combat-revenue-hour" style="color: ${textColor};">${i18n_js.t('combatSummary.revenuePerHour', { ask: formatters_js.formatLargeNumber(Math.round(revenuePerHourAsk)), bid: formatters_js.formatLargeNumber(Math.round(revenuePerHourBid)) })}${warningIcon_js.buildOutlierPriceWarningIcon(hasOutlierPrices)}</div>`
+                            `<div id="mwi-combat-revenue-hour" style="color: ${textColor};">${i18n.t('combatSummary.revenuePerHour', { ask: formatters_js.formatLargeNumber(Math.round(revenuePerHourAsk)), bid: formatters_js.formatLargeNumber(Math.round(revenuePerHourBid)) })}${warningIcon_js.buildOutlierPriceWarningIcon(hasOutlierPrices)}</div>`
                         );
 
                     // Per-day revenue
@@ -9881,7 +9958,7 @@
                         .querySelector('div#mwi-combat-revenue-hour')
                         ?.insertAdjacentHTML(
                             'afterend',
-                            `<div id="mwi-combat-revenue-day" style="color: ${textColor};">${i18n_js.t('combatSummary.revenuePerDay', { ask: formatters_js.formatLargeNumber(Math.round(revenuePerHourAsk * 24)), bid: formatters_js.formatLargeNumber(Math.round(revenuePerHourBid * 24)) })}${warningIcon_js.buildOutlierPriceWarningIcon(hasOutlierPrices)}</div>`
+                            `<div id="mwi-combat-revenue-day" style="color: ${textColor};">${i18n.t('combatSummary.revenuePerDay', { ask: formatters_js.formatLargeNumber(Math.round(revenuePerHourAsk * 24)), bid: formatters_js.formatLargeNumber(Math.round(revenuePerHourBid * 24)) })}${warningIcon_js.buildOutlierPriceWarningIcon(hasOutlierPrices)}</div>`
                         );
                 }
 
@@ -9890,7 +9967,7 @@
                     .querySelector('div#mwi-combat-revenue-day')
                     ?.insertAdjacentHTML(
                         'afterend',
-                        `<div id="mwi-combat-total-exp" style="color: ${textColor};">${i18n_js.t('combatSummary.totalExp', { value: formatters_js.formatLargeNumber(Math.round(totalSkillsExp)) })}</div>`
+                        `<div id="mwi-combat-total-exp" style="color: ${textColor};">${i18n.t('combatSummary.totalExp', { value: formatters_js.formatLargeNumber(Math.round(totalSkillsExp)) })}</div>`
                     );
 
                 // Per-hour experience breakdowns
@@ -9902,18 +9979,18 @@
                         .querySelector('div#mwi-combat-total-exp')
                         ?.insertAdjacentHTML(
                             'afterend',
-                            `<div id="mwi-combat-total-exp-hour" style="color: ${textColor};">${i18n_js.t('combatSummary.totalExpPerHour', { value: formatters_js.formatLargeNumber(Math.round(totalExpPerHour)) })}</div>`
+                            `<div id="mwi-combat-total-exp-hour" style="color: ${textColor};">${i18n.t('combatSummary.totalExpPerHour', { value: formatters_js.formatLargeNumber(Math.round(totalExpPerHour)) })}</div>`
                         );
 
                     // Individual skill exp/hour
                     const skills = [
-                        { skillHrid: '/skills/attack', name: i18n_js.t('simEditor.skillAttack') },
-                        { skillHrid: '/skills/magic', name: i18n_js.t('simEditor.skillMagic') },
-                        { skillHrid: '/skills/ranged', name: i18n_js.t('simEditor.skillRanged') },
-                        { skillHrid: '/skills/defense', name: i18n_js.t('simEditor.skillDefense') },
-                        { skillHrid: '/skills/melee', name: i18n_js.t('simEditor.skillMelee') },
-                        { skillHrid: '/skills/intelligence', name: i18n_js.t('simEditor.skillIntelligence') },
-                        { skillHrid: '/skills/stamina', name: i18n_js.t('simEditor.skillStamina') },
+                        { skillHrid: '/skills/attack', name: i18n.t('simEditor.skillAttack') },
+                        { skillHrid: '/skills/magic', name: i18n.t('simEditor.skillMagic') },
+                        { skillHrid: '/skills/ranged', name: i18n.t('simEditor.skillRanged') },
+                        { skillHrid: '/skills/defense', name: i18n.t('simEditor.skillDefense') },
+                        { skillHrid: '/skills/melee', name: i18n.t('simEditor.skillMelee') },
+                        { skillHrid: '/skills/intelligence', name: i18n.t('simEditor.skillIntelligence') },
+                        { skillHrid: '/skills/stamina', name: i18n.t('simEditor.skillStamina') },
                     ];
 
                     let lastElement = document.querySelector('div#mwi-combat-total-exp-hour');
@@ -9926,7 +10003,7 @@
                                 const expPerHour = expGained / (battleDurationSec / 3600);
                                 lastElement.insertAdjacentHTML(
                                     'afterend',
-                                    `<div style="color: ${textColor};">${i18n_js.t('combatSummary.skillExpPerHour', { skillName: skill.name, value: formatters_js.formatLargeNumber(Math.round(expPerHour)) })}</div>`
+                                    `<div style="color: ${textColor};">${i18n.t('combatSummary.skillExpPerHour', { skillName: skill.name, value: formatters_js.formatLargeNumber(Math.round(expPerHour)) })}</div>`
                                 );
                                 // Update lastElement to the newly inserted div
                                 lastElement = lastElement.nextElementSibling;
@@ -10156,14 +10233,14 @@
             }
 
             if (this.isLabyrinth) {
-                el.textContent = i18n_js.t('combatBattleCounter.attemptLabel', { attempt: this.labyrinthAttempt });
+                el.textContent = i18n.t('combatBattleCounter.attemptLabel', { attempt: this.labyrinthAttempt });
             } else if (this.isDungeon) {
-                el.textContent = i18n_js.t('combatBattleCounter.dungeonBattleLabel', {
+                el.textContent = i18n.t('combatBattleCounter.dungeonBattleLabel', {
                     wave: this.currentWave,
                     battle: this.battleId,
                 });
             } else {
-                el.textContent = i18n_js.t('combatBattleCounter.battleLabel', { battle: this.battleId });
+                el.textContent = i18n.t('combatBattleCounter.battleLabel', { battle: this.battleId });
             }
         }
 
@@ -10637,7 +10714,7 @@
          * @param {string|null} roomHrid - Room HRID (e.g. "/skills/milking" or "/monsters/...")
          */
         injectBadge(cell, bestLevel, roomHrid) {
-            let text = i18n_js.t('labyrinthBestLevel.bestLevelBadge', { level: bestLevel });
+            let text = i18n.t('labyrinthBestLevel.bestLevelBadge', { level: bestLevel });
             let tooltip = null;
 
             if (roomHrid && roomHrid.startsWith('/skills/')) {
@@ -10647,14 +10724,14 @@
                     const effectiveLevel = charLevel + EXPERT_TEA_CRATE_BONUS;
                     const offset = bestLevel - effectiveLevel;
                     if (offset > 0) {
-                        text += ` ${i18n_js.t('labyrinthBestLevel.offsetSuffix', { offset })}`;
+                        text += ` ${i18n.t('labyrinthBestLevel.offsetSuffix', { offset })}`;
                         tooltip =
-                            `${i18n_js.t('labyrinthBestLevel.tooltipYourLevel', { level: charLevel })}\n` +
-                            `${i18n_js.t('labyrinthBestLevel.tooltipExpertTeaCrate', { bonus: EXPERT_TEA_CRATE_BONUS })}\n` +
-                            `${i18n_js.t('labyrinthBestLevel.tooltipEffective', { level: effectiveLevel })}\n` +
+                            `${i18n.t('labyrinthBestLevel.tooltipYourLevel', { level: charLevel })}\n` +
+                            `${i18n.t('labyrinthBestLevel.tooltipExpertTeaCrate', { bonus: EXPERT_TEA_CRATE_BONUS })}\n` +
+                            `${i18n.t('labyrinthBestLevel.tooltipEffective', { level: effectiveLevel })}\n` +
                             `\n` +
-                            `${i18n_js.t('labyrinthBestLevel.tooltipBest', { level: bestLevel })}\n` +
-                            `${i18n_js.t('labyrinthBestLevel.tooltipGap', { offset })}`;
+                            `${i18n.t('labyrinthBestLevel.tooltipBest', { level: bestLevel })}\n` +
+                            `${i18n.t('labyrinthBestLevel.tooltipGap', { offset })}`;
                     }
                 }
             }
@@ -10879,7 +10956,7 @@
          */
         setPriceText(span, value, isOutlier) {
             span.textContent = formatters_js.formatKMB(value) + (isOutlier ? ' ⚠' : '');
-            span.title = isOutlier ? i18n_js.t('marketData.outlierPriceWarningTooltip') : '';
+            span.title = isOutlier ? i18n.t('marketData.outlierPriceWarningTooltip') : '';
             span.style.pointerEvents = isOutlier ? 'auto' : '';
         }
 
@@ -11587,7 +11664,7 @@
                 return {
                     clearChance: 0,
                     expectedSeconds: Infinity,
-                    error: i18n_js.t('labyrinthClearRate.errorLoadoutUnavailable'),
+                    error: i18n.t('labyrinthClearRate.errorLoadoutUnavailable'),
                 };
             }
 
@@ -11645,7 +11722,7 @@
                 return {
                     clearChance: 0,
                     expectedSeconds: Infinity,
-                    error: i18n_js.t('labyrinthClearRate.errorLoadoutUnavailable'),
+                    error: i18n.t('labyrinthClearRate.errorLoadoutUnavailable'),
                 };
             }
 
@@ -12064,7 +12141,7 @@
                 return {
                     clearChance: 0,
                     expectedSeconds: Infinity,
-                    error: i18n_js.t('labyrinthClearRate.errorLoadoutUnavailable'),
+                    error: i18n.t('labyrinthClearRate.errorLoadoutUnavailable'),
                 };
             }
 
@@ -12112,7 +12189,7 @@
                     return {
                         clearChance: 0,
                         expectedSeconds: Infinity,
-                        error: i18n_js.t('labyrinthClearRate.errorLoadoutChangedDuringSim'),
+                        error: i18n.t('labyrinthClearRate.errorLoadoutChangedDuringSim'),
                     };
                 }
 
@@ -12136,7 +12213,7 @@
                 );
 
                 const snapshot = loadoutState.getUsableSnapshotById(loadoutId);
-                const loadoutName = snapshot?.name || i18n_js.t('labyrinthClearRate.loadoutFallbackName', { id: loadoutId });
+                const loadoutName = snapshot?.name || i18n.t('labyrinthClearRate.loadoutFallbackName', { id: loadoutId });
 
                 const result = {
                     clearChance: winRate,
@@ -12344,14 +12421,14 @@
                 if (isSkill) {
                     const threshold = this.findRecommendedThreshold(roomHrid, targetRate);
                     if (loadoutRevision !== this.loadoutRevision) {
-                        if (button) button.textContent = i18n_js.t('labyrinthClearRate.recommendButtonLabel');
+                        if (button) button.textContent = i18n.t('labyrinthClearRate.recommendButtonLabel');
                         this.recommendRunning = false;
                         return;
                     }
                     this.recommendations.set(roomHrid, { threshold });
                 } else {
                     if (button)
-                        button.textContent = i18n_js.t('labyrinthClearRate.recommendingProgress', {
+                        button.textContent = i18n.t('labyrinthClearRate.recommendingProgress', {
                             current: completed + 1,
                             total: totalRooms,
                         });
@@ -12360,7 +12437,7 @@
                     // publish a partial fresh/stale mix after an effective loadout change mid-run;
                     // the user can rerun Recommend against one coherent current state.
                     if (loadoutRevision !== this.loadoutRevision) {
-                        if (button) button.textContent = i18n_js.t('labyrinthClearRate.recommendButtonLabel');
+                        if (button) button.textContent = i18n.t('labyrinthClearRate.recommendButtonLabel');
                         this.recommendRunning = false;
                         return;
                     }
@@ -12369,7 +12446,7 @@
                 completed++;
             }
 
-            if (button) button.textContent = i18n_js.t('labyrinthClearRate.recommendButtonLabel');
+            if (button) button.textContent = i18n.t('labyrinthClearRate.recommendButtonLabel');
             this.recommendRunning = false;
             this.injectRecommendationBadges();
             this._updateApplyButtonState();
@@ -12409,8 +12486,8 @@
 
                 const recommended = this.getEffectiveRecommendation(roomHrid);
                 if (recommended === null) {
-                    badge.textContent = i18n_js.t('labyrinthClearRate.recommendedNoneText');
-                    badge.title = i18n_js.t('labyrinthClearRate.recommendedNoneTooltip');
+                    badge.textContent = i18n.t('labyrinthClearRate.recommendedNoneText');
+                    badge.title = i18n.t('labyrinthClearRate.recommendedNoneTooltip');
                     badge.style.color = '#d9534f';
                     cell.appendChild(badge);
                     continue;
@@ -12419,27 +12496,27 @@
                 const isSkill = roomHrid.startsWith('/skills/');
                 const currentThreshold = isSkill ? this.getSkipThreshold(roomHrid) : this.getCombatSkipThreshold(roomHrid);
 
-                badge.textContent = i18n_js.t('labyrinthClearRate.recommendedBadgeText', {
+                badge.textContent = i18n.t('labyrinthClearRate.recommendedBadgeText', {
                     value: `${recommended >= 0 ? '+' : ''}${recommended}`,
                 });
 
                 badge.title =
                     this._recommendMaxSeconds > 0
-                        ? i18n_js.t('labyrinthClearRate.recommendedBadgeTooltipTime', {
+                        ? i18n.t('labyrinthClearRate.recommendedBadgeTooltipTime', {
                               percent: this._recommendTargetPct,
                               time: this.formatTime(this._recommendMaxSeconds),
                           })
-                        : i18n_js.t('labyrinthClearRate.recommendedBadgeTooltip', { percent: this._recommendTargetPct });
+                        : i18n.t('labyrinthClearRate.recommendedBadgeTooltip', { percent: this._recommendTargetPct });
                 const limit = this.recommendLimits.get(roomHrid);
                 if (limit) {
                     const next = rec.threshold + 1;
-                    badge.title += `\n${i18n_js.t(`labyrinthClearRate.recommendedLimitedBy_${limit}`, {
+                    badge.title += `\n${i18n.t(`labyrinthClearRate.recommendedLimitedBy_${limit}`, {
                     value: `${next >= 0 ? '+' : ''}${next}`,
                 })}`;
                 }
                 const offset = this.roomOffsets.get(roomHrid) || 0;
                 if (offset !== 0) {
-                    badge.title += `\n${i18n_js.t('labyrinthClearRate.recommendedBadgeOffsetNote', {
+                    badge.title += `\n${i18n.t('labyrinthClearRate.recommendedBadgeOffsetNote', {
                     base: rec.threshold,
                     offset: `${offset > 0 ? '+' : ''}${offset}`,
                 })}`;
@@ -12707,7 +12784,7 @@
             if (!button) return;
 
             if (this._pendingSelfAppliedKey !== null) {
-                button.textContent = i18n_js.t('labyrinthClearRate.applySkipSaving');
+                button.textContent = i18n.t('labyrinthClearRate.applySkipSaving');
                 button.disabled = true;
                 button.style.opacity = '0.5';
                 button.style.cursor = 'default';
@@ -12715,7 +12792,7 @@
             }
 
             const remaining = this.getRoomsNeedingSkipUpdate().length;
-            button.textContent = i18n_js.t('labyrinthClearRate.applySkipButton', { count: remaining });
+            button.textContent = i18n.t('labyrinthClearRate.applySkipButton', { count: remaining });
             button.disabled = remaining === 0;
             button.style.opacity = remaining === 0 ? '0.5' : '1';
             button.style.cursor = remaining === 0 ? 'default' : 'pointer';
@@ -12768,7 +12845,7 @@
 
             const rateLabel = document.createElement('span');
             rateLabel.style.cssText = labelStyle;
-            rateLabel.textContent = i18n_js.t('labyrinthClearRate.targetWinPercentLabel');
+            rateLabel.textContent = i18n.t('labyrinthClearRate.targetWinPercentLabel');
 
             const rateInput = document.createElement('input');
             rateInput.type = 'number';
@@ -12792,14 +12869,14 @@
 
             const timeLabel = document.createElement('span');
             timeLabel.style.cssText = labelStyle;
-            timeLabel.textContent = i18n_js.t('labyrinthClearRate.maxTimeLabel');
-            timeLabel.title = i18n_js.t('labyrinthClearRate.maxTimeTooltip');
+            timeLabel.textContent = i18n.t('labyrinthClearRate.maxTimeLabel');
+            timeLabel.title = i18n.t('labyrinthClearRate.maxTimeTooltip');
 
             const timeInput = document.createElement('input');
             timeInput.type = 'text';
             timeInput.id = 'mwi-recommend-max-time';
             timeInput.placeholder = 'm:ss';
-            timeInput.title = i18n_js.t('labyrinthClearRate.maxTimeTooltip');
+            timeInput.title = i18n.t('labyrinthClearRate.maxTimeTooltip');
             timeInput.value = formatClearTimeInput(defaultMaxSeconds);
             timeInput.style.cssText = inputStyle;
             timeInput.addEventListener('input', () => {
@@ -12814,7 +12891,7 @@
 
             const attemptsLabel = document.createElement('span');
             attemptsLabel.style.cssText = labelStyle;
-            attemptsLabel.textContent = i18n_js.t('labyrinthClearRate.simAttemptsLabel');
+            attemptsLabel.textContent = i18n.t('labyrinthClearRate.simAttemptsLabel');
 
             const attemptsInput = document.createElement('input');
             attemptsInput.type = 'number';
@@ -12841,14 +12918,14 @@
             });
 
             const button = document.createElement('button');
-            button.textContent = i18n_js.t('labyrinthClearRate.recommendButtonLabel');
+            button.textContent = i18n.t('labyrinthClearRate.recommendButtonLabel');
             button.style.cssText =
                 'padding:2px 10px; cursor:pointer; font-size:0.75rem; border-radius:4px; border:1px solid #555; background:#333; color:#ccc;';
             button.addEventListener('click', () => this.runRecommendations());
 
             const applyButton = document.createElement('button');
             applyButton.id = APPLY_SKIP_BUTTON_ID;
-            applyButton.textContent = i18n_js.t('labyrinthClearRate.applySkipButton', { count: 0 });
+            applyButton.textContent = i18n.t('labyrinthClearRate.applySkipButton', { count: 0 });
             applyButton.disabled = true;
             applyButton.style.cssText =
                 'padding:2px 10px; cursor:default; font-size:0.75rem; border-radius:4px; border:1px solid #555; background:#333; color:#ccc; opacity:0.5;';
@@ -13042,40 +13119,40 @@
 
             const chancePct = formatters_js.formatFixed(estimate.clearChance * 100, 1);
             if (estimate.isEnhancing) {
-                node.textContent = i18n_js.t('labyrinthClearRate.liveClearEnhancing', {
+                node.textContent = i18n.t('labyrinthClearRate.liveClearEnhancing', {
                     pct: chancePct,
                     current: estimate.currentLevel,
                     target: estimate.targetLevel,
                     left: estimate.attemptsLeft,
                 });
             } else {
-                node.textContent = i18n_js.t('labyrinthClearRate.liveClearSkilling', {
+                node.textContent = i18n.t('labyrinthClearRate.liveClearSkilling', {
                     pct: chancePct,
                     left: estimate.attemptsLeft,
                 });
             }
 
             const tooltipLines = [
-                i18n_js.t('labyrinthClearRate.liveClearChanceLine', { pct: chancePct }),
-                i18n_js.t('labyrinthClearRate.successDoubleLine', {
+                i18n.t('labyrinthClearRate.liveClearChanceLine', { pct: chancePct }),
+                i18n.t('labyrinthClearRate.successDoubleLine', {
                     success: formatters_js.formatFixed(estimate.successChance * 100, 1),
                     double: formatters_js.formatFixed(estimate.doubleChance * 100, 1),
                 }),
-                i18n_js.t('labyrinthClearRate.liveActionsLine', {
+                i18n.t('labyrinthClearRate.liveActionsLine', {
                     current: estimate.actionCounter,
                     total: estimate.totalAttempts,
                 }),
             ];
             if (estimate.isEnhancing) {
                 tooltipLines.push(
-                    i18n_js.t('labyrinthClearRate.liveEnhanceLine', {
+                    i18n.t('labyrinthClearRate.liveEnhanceLine', {
                         current: estimate.currentLevel,
                         target: estimate.targetLevel,
                     })
                 );
             } else {
                 tooltipLines.push(
-                    i18n_js.t('labyrinthClearRate.liveProgressLine', {
+                    i18n.t('labyrinthClearRate.liveProgressLine', {
                         current: estimate.currentWorkValue,
                         target: estimate.targetWorkValue,
                     })
@@ -13237,7 +13314,7 @@
                 input.max = String(MAX_SKIP_THRESHOLD);
                 input.step = '1';
                 input.placeholder = '+0';
-                input.title = i18n_js.t('labyrinthClearRate.offsetTooltip');
+                input.title = i18n.t('labyrinthClearRate.offsetTooltip');
                 input.value = offset === 0 ? '' : String(offset);
                 input.style.cssText =
                     'width:3.4em; margin-left:6px; background:#1a1a2e; color:#e0e0e0; border:1px solid #555; border-radius:4px; padding:1px 3px; font-size:0.7rem; text-align:center;';
@@ -13312,7 +13389,7 @@
             const badge = document.createElement('span');
             badge.className = GRID_BADGE_CLASS;
             badge.textContent = '...';
-            badge.title = i18n_js.t('labyrinthClearRate.simulatingCombatTooltip');
+            badge.title = i18n.t('labyrinthClearRate.simulatingCombatTooltip');
             cell.appendChild(badge);
             return badge;
         }
@@ -13323,14 +13400,14 @@
             badge.style.cssText = 'font-size:0.7rem; margin-left:6px; white-space:nowrap;';
             if (result.error) {
                 badge.style.color = '#d9534f';
-                badge.textContent = i18n_js.t('labyrinthClearRate.loadoutUnavailableBadgeText');
+                badge.textContent = i18n.t('labyrinthClearRate.loadoutUnavailableBadgeText');
                 badge.title = result.error;
             } else {
                 badge.style.color = this.getBadgeColor(result.clearChance);
                 const pct = Math.round(result.clearChance * 100);
                 const timeText = this.formatTime(result.expectedSeconds);
                 badge.textContent =
-                    pct >= 100 ? timeText : i18n_js.t('labyrinthClearRate.badgePercentTime', { pct, time: timeText });
+                    pct >= 100 ? timeText : i18n.t('labyrinthClearRate.badgePercentTime', { pct, time: timeText });
                 badge.title = this.formatTooltip(result, roomLevel);
             }
 
@@ -13343,7 +13420,7 @@
             badge.className = BADGE_CLASS;
             badge.style.cssText = 'font-size:0.7rem; margin-left:6px; white-space:nowrap; color:#999;';
             badge.textContent = '...';
-            badge.title = i18n_js.t('labyrinthClearRate.simulatingCombatTooltip');
+            badge.title = i18n.t('labyrinthClearRate.simulatingCombatTooltip');
             cell.appendChild(badge);
             return badge;
         }
@@ -13353,7 +13430,7 @@
             if (result.error) {
                 badge.style.backgroundColor = '';
                 badge.style.color = '#d9534f';
-                badge.textContent = i18n_js.t('labyrinthClearRate.loadoutUnavailableBadgeText');
+                badge.textContent = i18n.t('labyrinthClearRate.loadoutUnavailableBadgeText');
                 badge.title = result.error;
                 return;
             }
@@ -13374,7 +13451,7 @@
             } else if (isGridBadge) {
                 badge.append(`${pct}%`, document.createElement('br'), timeText);
             } else {
-                badge.append(i18n_js.t('labyrinthClearRate.badgePercentTime', { pct, time: timeText }));
+                badge.append(i18n.t('labyrinthClearRate.badgePercentTime', { pct, time: timeText }));
             }
             badge.title = this.formatTooltip(result, roomLevel);
         }
@@ -13426,25 +13503,25 @@
 
             if (result.type === 'skilling') {
                 return [
-                    i18n_js.t('labyrinthClearRate.successDoubleLine', {
+                    i18n.t('labyrinthClearRate.successDoubleLine', {
                         success: pct(result.successChance),
                         double: pct(result.doubleChance),
                     }),
-                    i18n_js.t('labyrinthClearRate.tooltipActionsLine', {
+                    i18n.t('labyrinthClearRate.tooltipActionsLine', {
                         attempts: result.attempts,
                         seconds: formatters_js.formatFixed(result.actionSeconds, 2),
                     }),
-                    i18n_js.t('labyrinthClearRate.tooltipWorkPowerProgress', {
+                    i18n.t('labyrinthClearRate.tooltipWorkPowerProgress', {
                         workPower: Math.floor(result.workPower),
                         progress: result.progressPerSuccess,
                         target: result.targetProgress,
                     }),
-                    i18n_js.t('labyrinthClearRate.tooltipEffectiveLevel', {
+                    i18n.t('labyrinthClearRate.tooltipEffectiveLevel', {
                         level: Math.floor(result.effectiveLevel),
                         baseLevel: result.baseLevel,
                         bonus: Math.floor(result.effectiveLevel - result.baseLevel),
                     }),
-                    i18n_js.t('labyrinthClearRate.tooltipRoomLevelXp', {
+                    i18n.t('labyrinthClearRate.tooltipRoomLevelXp', {
                         roomLevel: result.roomLevel,
                         xp: result.xpPerRoom,
                     }),
@@ -13453,19 +13530,19 @@
 
             if (result.type === 'enhancing') {
                 return [
-                    i18n_js.t('labyrinthClearRate.successDoubleLine', {
+                    i18n.t('labyrinthClearRate.successDoubleLine', {
                         success: pct(result.successChance),
                         double: pct(result.doubleChance),
                     }),
-                    i18n_js.t('labyrinthClearRate.tooltipActionsLine', {
+                    i18n.t('labyrinthClearRate.tooltipActionsLine', {
                         attempts: result.attempts,
                         seconds: formatters_js.formatFixed(result.actionSeconds, 2),
                     }),
-                    i18n_js.t('labyrinthClearRate.tooltipEnhancingTarget', {
+                    i18n.t('labyrinthClearRate.tooltipEnhancingTarget', {
                         targetLevel: result.targetLevel,
                         level: Math.floor(result.effectiveLevel),
                     }),
-                    i18n_js.t('labyrinthClearRate.tooltipRoomLevelXp', {
+                    i18n.t('labyrinthClearRate.tooltipRoomLevelXp', {
                         roomLevel: result.roomLevel,
                         xp: result.xpPerRoom,
                     }),
@@ -13474,22 +13551,22 @@
 
             if (result.type === 'combat') {
                 return [
-                    i18n_js.t('labyrinthClearRate.tooltipCombatWinRate', {
+                    i18n.t('labyrinthClearRate.tooltipCombatWinRate', {
                         winRate: pct(result.winRate),
                         avgFight: Math.round(result.avgFightSeconds),
                     }),
-                    i18n_js.t('labyrinthClearRate.tooltipCombatXp', { xp: Math.round(result.xpPerRoom) }),
-                    i18n_js.t('labyrinthClearRate.tooltipCombatMonsterRoom', {
+                    i18n.t('labyrinthClearRate.tooltipCombatXp', { xp: Math.round(result.xpPerRoom) }),
+                    i18n.t('labyrinthClearRate.tooltipCombatMonsterRoom', {
                         monster: result.monsterName,
                         roomLevel: result.roomLevel,
                     }),
-                    i18n_js.t('labyrinthClearRate.tooltipCombatLoadout', { loadout: result.loadoutName }),
+                    i18n.t('labyrinthClearRate.tooltipCombatLoadout', { loadout: result.loadoutName }),
                 ].join('\n');
             }
 
             const clearPct = Math.round(result.clearChance * 100);
             const timeText = this.formatTime(result.expectedSeconds);
-            return i18n_js.t('labyrinthClearRate.tooltipFallback', { pct: clearPct, time: timeText, roomLevel });
+            return i18n.t('labyrinthClearRate.tooltipFallback', { pct: clearPct, time: timeText, roomLevel });
         }
 
         getBadgeColor(clearChance) {
@@ -13657,7 +13734,7 @@
             if (!Number.isFinite(seconds) || seconds <= 0) return '—';
             if (seconds >= 9999) return '∞';
             const s = Math.round(seconds);
-            if (s < 60) return i18n_js.t('labyrinthClearRate.timeApproxSeconds', { seconds: s });
+            if (s < 60) return i18n.t('labyrinthClearRate.timeApproxSeconds', { seconds: s });
             const m = Math.floor(s / 60);
             const rem = s % 60;
             return `${m}:${rem.toString().padStart(2, '0')}`;
@@ -13665,6 +13742,63 @@
     }
 
     const labyrinthClearRate = new LabyrinthClearRate();
+
+    /**
+     * Track the marketplace roots seen by one observer. Check mutations against the
+     * current roots, including hidden duplicates and visibility changes on ancestors.
+     * Only discovery/removal of a panel needs a new document-wide query.
+     */
+    const PANEL_CLASS$1 = 'MarketplacePanel_marketplacePanel';
+    const MARKETPLACE_PANEL_SELECTOR = `[class*="${PANEL_CLASS$1}"]`;
+
+    function isPanel(node) {
+        return node.getAttribute('class')?.includes(PANEL_CLASS$1) ?? false;
+    }
+
+    /**
+     * Create a filter for a body observer watching child lists and class/visibility
+     * attributes. Deliver every batch to this filter, even during a debounce window.
+     * @returns {(records: MutationRecord[]) => boolean}
+     */
+    function createMarketplaceMutationFilter() {
+        const readPanels = () => Array.from(document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR));
+        let panels = readPanels();
+        const rescan = () => {
+            panels = readPanels();
+            return true;
+        };
+
+        return (records) => {
+            let relevant = false;
+            for (const record of records) {
+                const target = record.target;
+                if (record.type === 'attributes') {
+                    // React can give an existing shell the marketplace class without adding a node.
+                    if (record.attributeName === 'class' && isPanel(target) !== panels.includes(target)) {
+                        return rescan();
+                    }
+                } else {
+                    if (record.removedNodes.length && panels.some((panel) => !panel.isConnected)) return rescan();
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType !== 1) continue;
+                        if (isPanel(node) || (node.childElementCount && node.querySelector(MARKETPLACE_PANEL_SELECTOR))) {
+                            return rescan();
+                        }
+                    }
+                }
+
+                if (!relevant) {
+                    for (const panel of panels) {
+                        if (panel.contains(target) || (record.type === 'attributes' && target.contains(panel))) {
+                            relevant = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            return relevant;
+        };
+    }
 
     /**
      * Marketplace Custom Tabs Utility
@@ -13714,7 +13848,7 @@
     function getMarketplaceTabContainerCandidates() {
         const candidates = new Set();
 
-        for (const panel of document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]')) {
+        for (const panel of document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)) {
             if (!isElementActuallyVisible(panel)) continue;
 
             for (const tabsContainer of panel.querySelectorAll('.MuiTabs-flexContainer[role="tablist"]')) {
@@ -13811,21 +13945,21 @@
 
         if (!material.isTradeable) {
             statusColor = '#888888'; // Gray - not tradeable
-            statusText = i18n_js.t('marketplaceTabs.notTradeable');
+            statusText = i18n.t('marketplaceTabs.notTradeable');
         } else if (material.missing > 0) {
             statusColor = '#ef4444'; // Red - missing materials
             // Show queued amount if any materials are reserved by the action queue
             const queuedText =
                 material.queued > 0
-                    ? i18n_js.t('marketplaceTabs.queuedSuffix', { count: formatters_js.formatWithSeparator(material.queued) })
+                    ? i18n.t('marketplaceTabs.queuedSuffix', { count: formatters_js.formatWithSeparator(material.queued) })
                     : '';
-            statusText = i18n_js.t('marketplaceTabs.missingQty', {
+            statusText = i18n.t('marketplaceTabs.missingQty', {
                 qty: formatters_js.formatWithSeparator(material.missing),
                 queued: queuedText,
             });
         } else {
             statusColor = '#4ade80'; // Green - sufficient materials
-            statusText = i18n_js.t('marketplaceTabs.sufficientQty', { qty: formatters_js.formatWithSeparator(material.required) });
+            statusText = i18n.t('marketplaceTabs.sufficientQty', { qty: formatters_js.formatWithSeparator(material.required) });
         }
 
         // Title case only prettifies the English fallback name; it is a no-op for CJK names.
@@ -13940,7 +14074,6 @@
         }
     }
 
-    const MARKETPLACE_PANEL_SELECTOR = '[class*="MarketplacePanel_marketplacePanel"]';
     const MARKETPLACE_TAB_STRUCTURE_SELECTOR = '.MuiTabs-flexContainer[role="tablist"], [role="tab"], [role="tabpanel"]';
 
     function truncateText(text, max) {
@@ -14339,7 +14472,12 @@
         const markersAtArm = summarizeNativeTabMarkers();
 
         if (document.body && typeof MutationObserver === 'function') {
-            mutationObserver = new MutationObserver(poll);
+            // Legacy callers may track tabs outside the panel. Owner-based workflows
+            // only need to validate when a panel or one of its ancestors changes.
+            const affectsMarketplace = owner ? createMarketplaceMutationFilter() : null;
+            mutationObserver = new MutationObserver((mutations) => {
+                if (!affectsMarketplace || affectsMarketplace(mutations)) poll(mutations);
+            });
             mutationObserver.observe(document.body, {
                 childList: true,
                 subtree: true,
@@ -14533,7 +14671,7 @@
         const button = document.createElement('button');
         button.type = 'button';
         button.className = BUTTON_CLASS$2;
-        button.textContent = i18n_js.t('labyrinthMissingSupplies.buttonLabel');
+        button.textContent = i18n.t('labyrinthMissingSupplies.buttonLabel');
         button.style.cssText = `
         margin: 0;
         padding: 1px 8px;
@@ -14918,13 +15056,13 @@
         control.style.cssText = 'display:flex; align-items:center; gap:4px;';
 
         const label = document.createElement('span');
-        label.textContent = i18n_js.t('labyrinthGridScale.label');
+        label.textContent = i18n.t('labyrinthGridScale.label');
 
-        const smaller = createStepButton('smaller', '−', i18n_js.t('labyrinthGridScale.smaller'), nativeButtonClass);
+        const smaller = createStepButton('smaller', '−', i18n.t('labyrinthGridScale.smaller'), nativeButtonClass);
         const value = document.createElement('span');
         value.dataset.role = 'value';
         value.style.cssText = 'min-width:3em; text-align:center;';
-        const larger = createStepButton('larger', '+', i18n_js.t('labyrinthGridScale.larger'), nativeButtonClass);
+        const larger = createStepButton('larger', '+', i18n.t('labyrinthGridScale.larger'), nativeButtonClass);
 
         smaller.addEventListener('click', () => setScale(getScale() - SCALE_STEP));
         larger.addEventListener('click', () => setScale(getScale() + SCALE_STEP));
@@ -15669,6 +15807,62 @@
     }
 
     /**
+     * Talismans, as a sim player carries them.
+     *
+     * The game sends a character's talismans in init_character_data (characterTalismans, a worn one has a
+     * slotIndex above 0) and a profile's worn ones in profile.slottedTalismans. A sim player keeps the worn
+     * ones as [{ slotIndex, modifiers: [{ hrid, grade }] }], in slot order. Only the Metz kernel reads them.
+     *
+     * Pure: no DOM, no network, no module state.
+     */
+
+    const MODIFIER_HRID = /^\/talisman_modifiers\/[a-z0-9_]+$/;
+
+    /**
+     * @param {Array<Object>} talismans - Talismans as the game sends them
+     * @param {Object} [options]
+     * @param {boolean} [options.wornOnly] - Keep only talismans with a slotIndex above 0
+     * @returns {Array<{slotIndex: number, modifiers: Array<{hrid: string, grade: number}>}>}
+     */
+    function toSimTalismans(talismans, options = {}) {
+        const out = [];
+        for (const talisman of Array.isArray(talismans) ? talismans : []) {
+            if (!talisman || typeof talisman !== 'object') continue;
+            const slotIndex = Math.floor(Number(talisman.slotIndex) || 0);
+            if (options.wornOnly && !(slotIndex > 0)) continue;
+            const modifiers = [];
+            for (const modifier of Array.isArray(talisman.modifiers) ? talisman.modifiers : []) {
+                const hrid = String(modifier?.hrid || modifier?.modifierHrid || '');
+                const grade = Math.floor(Number(modifier?.grade) || 0);
+                if (MODIFIER_HRID.test(hrid) && grade >= 1) modifiers.push({ hrid, grade });
+            }
+            if (modifiers.length > 0) out.push({ slotIndex, modifiers });
+        }
+        return out.sort((a, b) => a.slotIndex - b.slotIndex);
+    }
+
+    /**
+     * The talismans a saved loadout holds. The game keeps them as talismanIdMap (belt slot -> talisman id,
+     * 0 for an empty slot) and the talismans themselves in the character's own list.
+     * @param {Object} talismanIdMap - { [slotIndex]: talismanId }
+     * @param {Array<Object>} characterTalismans - The character's talismans as the game sends them
+     * @returns {Array<{slotIndex: number, modifiers: Array<{hrid: string, grade: number}>}>}
+     */
+    function talismansForIdMap(talismanIdMap, characterTalismans) {
+        if (!talismanIdMap || typeof talismanIdMap !== 'object') return [];
+        const byId = new Map();
+        for (const talisman of Array.isArray(characterTalismans) ? characterTalismans : []) {
+            if (talisman?.id !== undefined && talisman?.id !== null) byId.set(String(talisman.id), talisman);
+        }
+        const slotted = [];
+        for (const [slot, id] of Object.entries(talismanIdMap)) {
+            const talisman = id ? byId.get(String(id)) : null;
+            if (talisman) slotted.push({ ...talisman, slotIndex: Number(slot) });
+        }
+        return toSimTalismans(slotted, { wornOnly: true });
+    }
+
+    /**
      * Saved combat loadouts for the Metz Combat Simulator export
      *
      * Metz's importer reads an optional `loadouts` array on your own character (server/zoneImport.mjs
@@ -15692,6 +15886,7 @@
     let publishTimeout = null;
     let lastPublished = null;
     let updateListener = null;
+    let talismanListener = null;
 
     const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
     const finiteOrNull = (value) => (Number.isFinite(Number(value)) ? Number(value) : null);
@@ -15771,11 +15966,14 @@
      * Build the `loadouts` array Metz's importer accepts from resolved loadout snapshots.
      * Combat loadouts only, ordered by `ordinal`; tool slots and unowned gear are left out; a loadout
      * with no gear and no abilities is left out. `triggerMap` holds exactly the hrids the loadout carries.
+     * A loadout with talismans carries them as `talismans`: a snapshot names them by id (`talismanIdMap`,
+     * looked up in the character's own), or holds them outright (`talismans`, a loadout someone shared).
      * @param {Array<Object>} snapshots - Resolved snapshots from loadoutState
      * @param {Object<string, number>} [abilityLevels] - Learned ability levels by hrid
+     * @param {Array<Object>} [characterTalismans] - The character's talismans as the game sends them
      * @returns {Array<Object>}
      */
-    function buildMetzLoadouts(snapshots, abilityLevels = {}) {
+    function buildMetzLoadouts(snapshots, abilityLevels = {}, characterTalismans = []) {
         const combat = (Array.isArray(snapshots) ? snapshots : [])
             .map((snapshot, index) => ({ snapshot, index }))
             .filter(({ snapshot }) => isObject(snapshot) && snapshot.actionTypeHrid === COMBAT_ACTION_TYPE)
@@ -15798,6 +15996,10 @@
                 ? snapshot.consumableCombatTriggersMap
                 : {};
 
+            const talismans = Array.isArray(snapshot.talismans)
+                ? toSimTalismans(snapshot.talismans, { wornOnly: true })
+                : talismansForIdMap(snapshot.talismanIdMap, characterTalismans);
+
             const triggerMap = {};
             for (const ability of abilities) {
                 triggerMap[ability.abilityHrid] = triggersFor(abilityMap, ability.abilityHrid);
@@ -15814,6 +16016,7 @@
                 food,
                 drinks,
                 triggerMap,
+                ...(talismans.length > 0 && { talismans }),
             });
         }
         return loadouts;
@@ -15835,7 +16038,7 @@
         for (const ability of dataManager.characterData?.characterAbilities || []) {
             if (ability?.abilityHrid) abilityLevels[ability.abilityHrid] = ability.level || 1;
         }
-        return buildMetzLoadouts(snapshots, abilityLevels);
+        return buildMetzLoadouts(snapshots, abilityLevels, dataManager.characterData?.characterTalismans);
     }
 
     function publish() {
@@ -15873,6 +16076,9 @@
         stopMetzLoadoutPublisher();
         updateListener = () => schedulePublish();
         loadoutState.onUpdate(updateListener);
+        // A talisman rerolled or replaced changes what a saved loadout holds without changing the loadout
+        talismanListener = () => schedulePublish();
+        dataManager.on('talismans_updated', talismanListener);
         schedulePublish();
     }
 
@@ -15880,6 +16086,10 @@
         if (updateListener) {
             loadoutState.offUpdate(updateListener);
             updateListener = null;
+        }
+        if (talismanListener) {
+            dataManager.off('talismans_updated', talismanListener);
+            talismanListener = null;
         }
         timerRegistry$1.clearAll();
         publishTimeout = null;
@@ -16052,6 +16262,8 @@
             drinks,
             abilityCombatTriggersMap: loadout?.abilityCombatTriggersMap || {},
             consumableCombatTriggersMap: loadout?.consumableCombatTriggersMap || {},
+            // The talismans in the loadout's belt, which the game sends beside the worn items
+            talismans: Array.isArray(loadout?.slottedTalismans) ? loadout.slottedTalismans : [],
         };
         const [built] = buildMetzLoadouts([snapshot], abilityLevels);
         if (!built) return null;
@@ -16064,7 +16276,7 @@
             hour: 'numeric',
             minute: '2-digit',
         });
-        const name = i18n_js.t('sharedLoadoutsMetz.loadoutName', { when });
+        const name = i18n.t('sharedLoadoutsMetz.loadoutName', { when });
 
         return {
             ...built,
@@ -16358,8 +16570,16 @@
      * happens to carry (enhancing/alchemy level and tool, skillExperience, speedGear from worn gear
      * only) - `owned` needs a full inventory a shared profile never exposes, so that stays self-only.
      *
-     * Also adds `hasMooPass`, `inParty`, and `skillExperience` (total XP per combat skill), none of
-     * which Shykai's own format carries.
+     * Also adds `hasMooPass`, `inParty`, `skillExperience` (total XP per combat skill) and `totalLevel`
+     * (some gear asks for one), none of which Shykai's own format carries.
+     *
+     * Talismans ride in the block Metz's importer reads them from, `testServer` (named when talismans were
+     * on the test server only): your own as `loginTalismans.characterTalismans` (every one you have, a worn
+     * one has a slotIndex above 0), a teammate's worn ones as `profileTalismans.slottedTalismans`. A saved
+     * or viewed loadout carries its own as `talismans` (see combat-sim-loadouts-metz.js).
+     *
+     * `skilling.enhancing` is what Metz's Enhancing tab needs beyond gear: the skilling shrines, the
+     * community buffs, and for yourself the drinks in your Enhancing slots.
      *
      * This module runs both in-page (the profile-box "Metz Sim Export" button) and cross-domain on
      * metzlii.github.io itself (the "Import from Toolasha" button on Metz's Setup screen - see
@@ -16374,7 +16594,25 @@
     const ALCHEMY_TOOL_LOCATION = '/item_locations/alchemy_tool';
     const TOOL_LOCATION_PATTERN = /_tool$/;
     const INVENTORY_LOCATION = '/item_locations/inventory';
-    const SPEED_GEAR_STATS = ['enhancingSpeed', 'skillingSpeed'];
+    // Every stat Metz's Enhancing tab reads off a piece of gear: the speed pieces, the enhancing charms and
+    // tools, the experience necklaces and the pouch (drink concentration)
+    const SPEED_GEAR_STATS = [
+        'enhancingSpeed',
+        'enhancingExperience',
+        'enhancingSuccess',
+        'skillingSpeed',
+        'skillingExperience',
+        'drinkConcentration',
+    ];
+    const ENHANCING_ACTION_TYPE = '/action_types/enhancing';
+    const SKILLING_SHRINE_BUFFS = { tempo: '/guild_buffs/tempo_skilling', scholar: '/guild_buffs/scholar_skilling' };
+    const COMMUNITY_BUFFS = {
+        enhancingSpeed: '/community_buff_types/enhancing_speed',
+        experience: '/community_buff_types/experience',
+    };
+    const TOTAL_LEVEL_SKILL = '/skills/total_level';
+    // A skill list shorter than this is not the whole character, so its levels are not summed
+    const MIN_SKILLS_FOR_TOTAL = 15;
     const COMBAT_SKILL_NAMES = new Set(['attack', 'magic', 'ranged', 'stamina', 'intelligence', 'defense', 'melee']);
 
     /**
@@ -16439,14 +16677,20 @@
      * @param {Object} params
      * @param {Array<Object>} [params.skills] - characterSkills-shaped array
      * @param {Array<Object>} params.equipment - Shykai-shape player.equipment (may include tools)
-     * @param {Array<Object>} [params.speedGear] - Self-only; owned items with enhancing/skilling speed
+     * @param {Array<Object>} [params.speedGear] - Gear with an enhancing stat (self: owned, teammate: worn)
+     * @param {Object|null} [params.enhancing] - Shrines, community buffs and drinks (buildEnhancingBlock)
      * @returns {{ equipment: Array<Object>, skilling: Object|null }}
      */
-    function buildSkillingBlock({ skills, equipment, speedGear }) {
+    function buildSkillingBlock({ skills, equipment, speedGear, enhancing }) {
         const { equipment: strippedEquipment, enhancingTool, alchemyTool } = extractToolsFromEquipment(equipment);
         const { enhancingLevel, alchemyLevel } = extractSkillLevels(skills);
         const hasSkilling =
-            enhancingLevel != null || alchemyLevel != null || enhancingTool || alchemyTool || speedGear?.length > 0;
+            enhancingLevel != null ||
+            alchemyLevel != null ||
+            enhancingTool ||
+            alchemyTool ||
+            speedGear?.length > 0 ||
+            !!enhancing;
 
         return {
             equipment: strippedEquipment,
@@ -16457,14 +16701,94 @@
                       enhancingTool,
                       alchemyTool,
                       speedGear: speedGear || [],
+                      ...(enhancing && { enhancing }),
                   }
                 : null,
         };
     }
 
     /**
+     * The skilling shrine levels the Enhancing tab reads. A level is a number in a profile's
+     * guildBuffLevelMap and an object with a level in your own characterGuildBuffMap.
+     * @param {Object} buffMap
+     * @returns {{tempo: number, scholar: number}|null} null when there is no map at all
+     */
+    function buildSkillingShrines(buffMap) {
+        if (!buffMap || typeof buffMap !== 'object') return null;
+        const shrines = {};
+        for (const [name, buffHrid] of Object.entries(SKILLING_SHRINE_BUFFS)) {
+            const entry = buffMap[buffHrid];
+            shrines[name] = Number(entry && typeof entry === 'object' ? entry.level : entry) || 0;
+        }
+        return shrines;
+    }
+
+    /**
+     * The community buffs the Enhancing tab reads, the same for everyone on the server. An expired buff is 0.
+     * @param {Object} characterObj
+     * @returns {{enhancingSpeed: number, experience: number}|null} null when the game data has no buff list
+     */
+    function buildCommunityBuffs(characterObj) {
+        const buffs = characterObj?.communityBuffs;
+        if (!Array.isArray(buffs)) return null;
+        const levels = {};
+        for (const [name, buffHrid] of Object.entries(COMMUNITY_BUFFS)) {
+            const buff = buffs.find((entry) => entry?.hrid === buffHrid);
+            const expireTime = buff?.expireTime ? normalizeNativeTimestamp(buff.expireTime) : null;
+            const expired = expireTime != null && expireTime < Date.now();
+            levels[name] = buff && !expired ? Number(buff.level) || 0 : 0;
+        }
+        return levels;
+    }
+
+    /**
+     * The `skilling.enhancing` block: what an enhancer's setup needs beyond gear.
+     * @param {Object} params
+     * @param {Object} [params.shrineMap] - characterGuildBuffMap (self) or a profile's guildBuffLevelMap
+     * @param {Object} params.characterObj - Your own character data, for the community buffs
+     * @param {boolean} [params.own] - True for your own character, which also knows its Enhancing drinks
+     * @returns {Object|null}
+     */
+    function buildEnhancingBlock({ shrineMap, characterObj, own = false }) {
+        const block = {};
+        const shrines = buildSkillingShrines(shrineMap);
+        if (shrines) block.shrines = shrines;
+        const communityBuffs = buildCommunityBuffs(characterObj);
+        if (communityBuffs) block.communityBuffs = communityBuffs;
+        const drinkSlots = own ? characterObj?.actionTypeDrinkSlotsMap?.[ENHANCING_ACTION_TYPE] : null;
+        if (Array.isArray(drinkSlots)) {
+            block.drinks = drinkSlots.filter((slot) => slot?.itemHrid).map((slot) => slot.itemHrid);
+        }
+        return Object.keys(block).length > 0 ? block : null;
+    }
+
+    /**
+     * The character's total level: the game's own total_level row, else every skill's level summed.
+     * @param {Array<Object>} skills - characterSkills-shaped array
+     * @returns {number|null} null when the list is not a whole character's
+     */
+    function buildTotalLevel(skills) {
+        const rows = (skills || []).filter((skill) => skill?.skillHrid);
+        const totalRow = rows.find((skill) => skill.skillHrid === TOTAL_LEVEL_SKILL);
+        if (Number(totalRow?.level) > 0) return Math.floor(Number(totalRow.level));
+        if (rows.length < MIN_SKILLS_FOR_TOTAL) return null;
+        return rows.reduce((sum, skill) => sum + (Math.floor(Number(skill.level)) || 0), 0);
+    }
+
+    /**
+     * The block Metz's importer reads talismans from.
+     * @param {string} source - 'loginTalismans' (your own, all of them) or 'profileTalismans' (a profile's worn ones)
+     * @param {string} field - 'characterTalismans' or 'slottedTalismans'
+     * @param {Array<Object>} talismans - Talismans as the game sends them
+     * @returns {Object|null}
+     */
+    function buildTalismanBlock(source, field, talismans) {
+        return Array.isArray(talismans) && talismans.length > 0 ? { [source]: { [field]: talismans } } : null;
+    }
+
+    /**
      * @param {Object} equipmentDetail
-     * @returns {boolean} True if this item carries an enhancing/alchemy speed stat
+     * @returns {boolean} True if this item carries a stat the Enhancing tab reads
      */
     function hasSpeedStat(equipmentDetail) {
         const stats = equipmentDetail?.noncombatStats || {};
@@ -16627,11 +16951,19 @@
      * @param {Array<Object>} [extra.skills] - characterSkills-shaped array, for skilling.enhancing/alchemyLevel
      * @param {Array<Object>} [extra.speedGear] - see buildSpeedGear/buildTeammateSpeedGear
      * @param {Object|null} [extra.owned] - Self-only, see buildOwnedBlock
+     * @param {Object|null} [extra.enhancing] - see buildEnhancingBlock
+     * @param {Object|null} [extra.talismanBlock] - see buildTalismanBlock
      * @returns {Object}
      */
     function toMetzCharacter(name, shykaiPlayer, extra = {}) {
-        const { hasMooPass, inParty, skillExperience, skills, speedGear, owned, ...rest } = extra;
-        const { equipment, skilling } = buildSkillingBlock({ skills, equipment: shykaiPlayer.player.equipment, speedGear });
+        const { hasMooPass, inParty, skillExperience, skills, speedGear, owned, enhancing, talismanBlock, ...rest } = extra;
+        const { equipment, skilling } = buildSkillingBlock({
+            skills,
+            equipment: shykaiPlayer.player.equipment,
+            speedGear,
+            enhancing,
+        });
+        const totalLevel = buildTotalLevel(skills);
 
         const character = {
             name,
@@ -16649,6 +16981,8 @@
         if (skilling) character.skilling = skilling;
         if (owned) character.owned = owned;
         if (skillExperience) character.skillExperience = skillExperience;
+        if (totalLevel) character.totalLevel = totalLevel;
+        if (talismanBlock) character.testServer = talismanBlock;
         if (shykaiPlayer.achievements && Object.keys(shykaiPlayer.achievements).length) {
             character.achievements = shykaiPlayer.achievements;
         }
@@ -16689,6 +17023,12 @@
             skills: characterObj.characterSkills,
             skillExperience: buildSkillExperience(characterObj.characterSkills),
             speedGear: buildSpeedGear(inventoryItems, itemDetailMap),
+            enhancing: buildEnhancingBlock({
+                shrineMap: characterObj.characterGuildBuffMap,
+                characterObj,
+                own: true,
+            }),
+            talismanBlock: buildTalismanBlock('loginTalismans', 'characterTalismans', characterObj.characterTalismans),
             owned: buildOwnedBlock({
                 inventoryItems,
                 itemDetailMap,
@@ -16709,14 +17049,18 @@
     /**
      * Build the toMetzCharacter `extra` object for a teammate, from their shared profile. Everything
      * here is best-effort evidence a shared profile actually exposes (hasMooPass, characterSkills,
-     * worn equipment) - never backfilled from the self character's own values.
+     * worn equipment, skilling shrines, worn talismans) - never backfilled from the self character's
+     * own values. The one thing taken from your own data is the community buffs, which are the server's.
      * @param {Object} profile
      * @param {Object} clientObj
      * @param {boolean} inParty
+     * @param {Object} characterObj - Your own character data
      * @returns {Object}
      */
-    function buildTeammateExtra(profile, clientObj, inParty) {
+    function buildTeammateExtra(profile, clientObj, inParty, characterObj) {
         return {
+            enhancing: buildEnhancingBlock({ shrineMap: profile.profile?.guildBuffLevelMap, characterObj }),
+            talismanBlock: buildTalismanBlock('profileTalismans', 'slottedTalismans', profile.profile?.slottedTalismans),
             hasMooPass: profile.profile?.sharableCharacter?.hasMooPass ?? false,
             inParty,
             skills: profile.profile?.characterSkills,
@@ -16768,7 +17112,11 @@
                 // the live partySlotMap, by construction.
                 team.push(
                     withSharedLoadouts(
-                        toMetzCharacter(profile.characterName, partyPlayer, buildTeammateExtra(profile, clientObj, true)),
+                        toMetzCharacter(
+                            profile.characterName,
+                            partyPlayer,
+                            buildTeammateExtra(profile, clientObj, true, characterObj)
+                        ),
                         profile.characterID
                     )
                 );
@@ -16803,7 +17151,11 @@
             const partyPlayer = constructPartyPlayer(profile, clientObj, battleObj);
             const inParty = isCurrentPartyMember(characterObj, externalProfileId);
             return withSharedLoadouts(
-                toMetzCharacter(profile.characterName, partyPlayer, buildTeammateExtra(profile, clientObj, inParty)),
+                toMetzCharacter(
+                    profile.characterName,
+                    partyPlayer,
+                    buildTeammateExtra(profile, clientObj, inParty, characterObj)
+                ),
                 profile.characterID
             );
         }
@@ -16994,7 +17346,7 @@
 
         const detailsButton = document.createElement('button');
         detailsButton.type = 'button';
-        detailsButton.textContent = i18n_js.t('sharedLoadoutsMetz.detailsButton');
+        detailsButton.textContent = i18n.t('sharedLoadoutsMetz.detailsButton');
         detailsButton.style.cssText =
             'background: transparent; color: inherit; padding: 4px 12px; border: 1px solid currentColor; border-radius: 4px; cursor: pointer; font-size: 0.85em; margin: 0 0 8px 0; display: block; opacity: 0.8;';
 
@@ -17005,7 +17357,7 @@
             event.preventDefault();
             const opening = panel.style.display === 'none';
             panel.style.display = opening ? 'block' : 'none';
-            detailsButton.textContent = i18n_js.t(
+            detailsButton.textContent = i18n.t(
                 opening ? 'sharedLoadoutsMetz.hideDetailsButton' : 'sharedLoadoutsMetz.detailsButton'
             );
             if (opening) await renderDetails(panel);
@@ -17033,21 +17385,21 @@
         try {
             const details = await describeMetzImport();
             if (!details) {
-                addLine(panel, i18n_js.t('combatSimIntegrationMetz.noCharacterDataAlert'));
+                addLine(panel, i18n.t('combatSimIntegrationMetz.noCharacterDataAlert'));
                 return;
             }
 
             const { self, members } = details;
             addLine(
                 panel,
-                `${self.name || i18n_js.t('sharedLoadoutsMetz.yourCharacter')}: ${i18n_js.t('sharedLoadoutsMetz.savedLoadouts', { count: self.loadoutCount })}`,
+                `${self.name || i18n.t('sharedLoadoutsMetz.yourCharacter')}: ${i18n.t('sharedLoadoutsMetz.savedLoadouts', { count: self.loadoutCount })}`,
                 'font-weight: bold;'
             );
             addLine(
                 panel,
                 self.groupLoadoutName
-                    ? i18n_js.t('sharedLoadoutsMetz.ownGroupLoadout', { name: self.groupLoadoutName })
-                    : i18n_js.t('sharedLoadoutsMetz.ownGroupLoadoutUnknown'),
+                    ? i18n.t('sharedLoadoutsMetz.ownGroupLoadout', { name: self.groupLoadoutName })
+                    : i18n.t('sharedLoadoutsMetz.ownGroupLoadoutUnknown'),
                 'opacity: 0.8;'
             );
 
@@ -17056,38 +17408,38 @@
                 block.style.cssText = 'margin-top: 6px;';
                 const header = addLine(
                     block,
-                    member.name || i18n_js.t('combatScore.partyExportUnknownMemberLabel'),
+                    member.name || i18n.t('combatScore.partyExportUnknownMemberLabel'),
                     'font-weight: bold;'
                 );
                 addLine(
                     block,
                     member.hasProfile
-                        ? i18n_js.t('sharedLoadoutsMetz.equippedProfile', {
+                        ? i18n.t('sharedLoadoutsMetz.equippedProfile', {
                               age: formatters_js.formatRelativeTime(Date.now() - (member.profileAt || 0)),
                           })
-                        : i18n_js.t('sharedLoadoutsMetz.noProfile'),
+                        : i18n.t('sharedLoadoutsMetz.noProfile'),
                     'opacity: 0.8;'
                 );
 
                 if (!member.loadouts.length) {
-                    addLine(block, i18n_js.t('sharedLoadoutsMetz.noSharedLoadouts'), 'opacity: 0.6;');
+                    addLine(block, i18n.t('sharedLoadoutsMetz.noSharedLoadouts'), 'opacity: 0.6;');
                 }
                 for (const loadout of member.loadouts) {
                     addLine(
                         block,
-                        `${loadout.isGroup ? `${i18n_js.t('sharedLoadoutsMetz.groupTag')} · ` : ''}${loadout.name} (${i18n_js.t('sharedLoadoutsMetz.viewedAgo', { age: formatters_js.formatRelativeTime(Date.now() - loadout.viewedAt) })})`,
+                        `${loadout.isGroup ? `${i18n.t('sharedLoadoutsMetz.groupTag')} · ` : ''}${loadout.name} (${i18n.t('sharedLoadoutsMetz.viewedAgo', { age: formatters_js.formatRelativeTime(Date.now() - loadout.viewedAt) })})`,
                         `margin-left: 10px;${loadout.isGroup ? ' font-weight: bold;' : ''}`
                     );
                     if (loadout.summary) addLine(block, loadout.summary, 'margin-left: 10px; opacity: 0.7;');
                     if (loadout.changed) {
-                        addLine(block, i18n_js.t('sharedLoadoutsMetz.changedSince'), 'margin-left: 10px; color: #e0a030;');
+                        addLine(block, i18n.t('sharedLoadoutsMetz.changedSince'), 'margin-left: 10px; color: #e0a030;');
                     }
                 }
 
                 if (member.loadouts.length) {
                     const clear = document.createElement('button');
                     clear.type = 'button';
-                    clear.textContent = i18n_js.t('sharedLoadoutsMetz.clear');
+                    clear.textContent = i18n.t('sharedLoadoutsMetz.clear');
                     clear.style.cssText = 'margin-left: 6px; cursor: pointer; font-size: 0.85em;';
                     clear.addEventListener('click', async (event) => {
                         event.preventDefault();
@@ -17099,7 +17451,7 @@
                 panel.appendChild(block);
             }
 
-            addLine(panel, i18n_js.t('sharedLoadoutsMetz.hint'), 'margin-top: 8px; opacity: 0.6;');
+            addLine(panel, i18n.t('sharedLoadoutsMetz.hint'), 'margin-top: 8px; opacity: 0.6;');
         } catch (error) {
             console.error('[Toolasha Metz Sim] Failed to build import details:', error);
         }
@@ -17127,7 +17479,7 @@
             if (!team) {
                 setButtonStatus(button, 'Error: No character data', '#dc3545');
                 console.error('[Toolasha Metz Sim] No export data available');
-                alert(i18n_js.t('combatSimIntegrationMetz.noCharacterDataAlert'));
+                alert(i18n.t('combatSimIntegrationMetz.noCharacterDataAlert'));
                 return;
             }
 
@@ -17902,11 +18254,30 @@
     const _chainTimeCache = new Map();
     const _craftCostCache = new Map();
 
-    marketAPI.on(() => {
+    let cachedActionMap;
+    let cachedCharacterId;
+
+    function clearCostCaches() {
         _costCache.clear();
         _chainTimeCache.clear();
         _craftCostCache.clear();
-    });
+        cachedActionMap = null;
+    }
+
+    marketAPI.on(clearCostCaches);
+
+    // A patch or character switch can invalidate previously computed costs and
+    // chain times before the next price event. Keep lookups local to this bundle.
+    function getCurrentRecipeData() {
+        const gameData = dataManager.getInitClientData();
+        const characterId = dataManager.getCurrentCharacterId?.();
+        if (gameData?.actionDetailMap !== cachedActionMap || characterId !== cachedCharacterId) {
+            clearCostCaches();
+            cachedActionMap = gameData?.actionDetailMap;
+            cachedCharacterId = characterId;
+        }
+        return gameData;
+    }
 
     /**
      * Get realistic base item price with production cost fallback
@@ -17970,40 +18341,25 @@
      * @private
      */
     function getProductionCost(itemHrid, mode = 'ask') {
+        const gameData = getCurrentRecipeData();
         const cacheKey = `${itemHrid}|${mode}|${getCapeBaseValueMode()}`;
         if (_costCache.has(cacheKey)) return _costCache.get(cacheKey);
-        const result = _computeProductionCost(itemHrid, mode);
+        const result = _computeProductionCost(itemHrid, mode, gameData);
         _costCache.set(cacheKey, result);
         return result;
     }
 
-    function _computeProductionCost(itemHrid, mode = 'ask') {
-        const gameData = dataManager.getInitClientData();
-        const itemDetails = gameData.itemDetailMap[itemHrid];
+    function _computeProductionCost(itemHrid, mode, gameData) {
+        const itemDetails = gameData?.itemDetailMap?.[itemHrid];
 
         if (!itemDetails || !itemDetails.name) {
             return 0;
         }
 
-        // Find the action that produces this item
-        let actionHrid = null;
-        let outputCount = 1;
-        for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.outputItems && action.outputItems.length > 0) {
-                const output = action.outputItems[0];
-                if (output.itemHrid === itemHrid) {
-                    actionHrid = hrid;
-                    outputCount = output.count || 1;
-                    break;
-                }
-            }
-        }
-
-        if (!actionHrid) {
-            return 0;
-        }
-
-        const action = gameData.actionDetailMap[actionHrid];
+        const recipe = actionOutputIndex_js.findProductionRecipe(gameData.actionDetailMap, itemHrid, true);
+        if (!recipe) return 0;
+        const { action, output } = recipe;
+        const outputCount = output.count || 1;
         let totalPrice = 0;
 
         // Compute artisan tea reduction dynamically (same approach as material-calculator.js)
@@ -18063,6 +18419,7 @@
      * @private
      */
     function getTooltipCraftCostCached(itemHrid, mode = 'ask') {
+        getCurrentRecipeData();
         const cacheKey = `${itemHrid}|${mode}|${profitHelpers_js.isCraftCostIncludingSubMaterials()}`;
         if (_craftCostCache.has(cacheKey)) return _craftCostCache.get(cacheKey);
 
@@ -19334,7 +19691,7 @@
         let current = 0;
 
         // Run baseline sim
-        onProgress?.({ current: 0, total, description: i18n_js.t('combatSimUi.statusRunningBaseline') });
+        onProgress?.({ current: 0, total, description: i18n.t('combatSimUi.statusRunningBaseline') });
         const baselineResult = await combatSimRunner_js.runSimulation(
             { gameData, playerDTOs, zoneHrid, difficultyTier, hours, communityBuffs },
             null
@@ -19343,7 +19700,7 @@
 
         if (abortSignal?.()) return { baseline: null, results: [] };
 
-        onProgress?.({ current, total, description: i18n_js.t('combatSimUi.statusBaselineComplete') });
+        onProgress?.({ current, total, description: i18n.t('combatSimUi.statusBaselineComplete') });
 
         // Calculate baseline metrics
         const baselineMetrics = computeMetrics(baselineResult, gameData, playerHrid, hours);
@@ -19356,7 +19713,7 @@
             onProgress?.({
                 current,
                 total,
-                description: i18n_js.t('combatSimUi.statusSimulatingUpgrade', { name: candidate.description }),
+                description: i18n.t('combatSimUi.statusSimulatingUpgrade', { name: candidate.description }),
             });
 
             // Clone playerDTOs and apply candidate upgrade
@@ -19714,7 +20071,7 @@
         let current = 0;
 
         // Run baseline labyrinth sim
-        onProgress?.({ current: 0, total, description: i18n_js.t('combatSimUi.statusRunningBaseline') });
+        onProgress?.({ current: 0, total, description: i18n.t('combatSimUi.statusRunningBaseline') });
         const baselineResult = await combatSimRunner_js.runLabyrinthSimulation({
             gameData,
             playerDTOs: [playerDTOs[playerIndex]],
@@ -19737,7 +20094,7 @@
         onProgress?.({
             current,
             total,
-            description: i18n_js.t('combatSimUi.statusBaselineWinRate', { winRate: formatters_js.formatFixed(baselineWinRate * 100, 1) }),
+            description: i18n.t('combatSimUi.statusBaselineWinRate', { winRate: formatters_js.formatFixed(baselineWinRate * 100, 1) }),
         });
 
         const results = [];
@@ -19749,7 +20106,7 @@
             onProgress?.({
                 current,
                 total,
-                description: i18n_js.t('combatSimUi.statusSimulatingUpgrade', { name: candidate.description }),
+                description: i18n.t('combatSimUi.statusSimulatingUpgrade', { name: candidate.description }),
             });
 
             const modifiedDTO = JSON.parse(JSON.stringify(playerDTOs[playerIndex]));
@@ -19794,7 +20151,7 @@
             onProgress?.({
                 current,
                 total,
-                description: i18n_js.t('combatSimUi.statusSimulatingUpgrade', { name: buffCandidate.description }),
+                description: i18n.t('combatSimUi.statusSimulatingUpgrade', { name: buffCandidate.description }),
             });
 
             const modifiedBuffs = buildModifiedCombatBuffs(labyrinthCombatBuffs, buffCandidate);
@@ -20105,7 +20462,7 @@
         const total = buffCandidates.length + equipCandidates.length + 1;
         let current = 0;
 
-        onProgress?.({ current: 0, total, description: i18n_js.t('combatSimUi.statusComputingBaseline') });
+        onProgress?.({ current: 0, total, description: i18n.t('combatSimUi.statusComputingBaseline') });
         const baselineClearRate = computeAverageSkillingClearRateFromEditor(
             roomLevel,
             editorDTO,
@@ -20120,7 +20477,7 @@
         onProgress?.({
             current,
             total,
-            description: i18n_js.t('combatSimUi.statusBaselineClearRate', { clearRate: formatters_js.formatFixed(baselineClearRate * 100, 1) }),
+            description: i18n.t('combatSimUi.statusBaselineClearRate', { clearRate: formatters_js.formatFixed(baselineClearRate * 100, 1) }),
         });
 
         const results = [];
@@ -20131,7 +20488,7 @@
             onProgress?.({
                 current,
                 total,
-                description: i18n_js.t('combatSimUi.statusEvaluating', { name: buffCandidate.description }),
+                description: i18n.t('combatSimUi.statusEvaluating', { name: buffCandidate.description }),
             });
 
             const modifiedDTO = JSON.parse(JSON.stringify(editorDTO));
@@ -20164,7 +20521,7 @@
             onProgress?.({
                 current,
                 total,
-                description: i18n_js.t('combatSimUi.statusEvaluating', { name: candidate.description }),
+                description: i18n.t('combatSimUi.statusEvaluating', { name: candidate.description }),
             });
 
             const modifiedDTO = JSON.parse(JSON.stringify(editorDTO));
@@ -20305,7 +20662,7 @@
             const applied = this._applyLoadoutToDTO(loadoutName);
             if (!applied) {
                 this._unavailableLoadoutName = loadoutName;
-                this._loadoutStatusMessage = i18n_js.t('simEditor.loadoutUnavailableBlocked', { name: loadoutName });
+                this._loadoutStatusMessage = i18n.t('simEditor.loadoutUnavailableBlocked', { name: loadoutName });
                 this.renderEditor();
                 return false;
             }
@@ -20341,7 +20698,7 @@
             if (!this._applyLoadoutToDTO(selectedName)) {
                 // applyLoadoutSnapshotToDTO is transactional. Preserve both the previous DTO
                 // and selected-loadout identity instead of silently switching to Current Gear.
-                this._loadoutStatusMessage = i18n_js.t('simEditor.loadoutUnavailablePreviousKept', { name: selectedName });
+                this._loadoutStatusMessage = i18n.t('simEditor.loadoutUnavailablePreviousKept', { name: selectedName });
                 return false;
             }
 
@@ -20361,7 +20718,7 @@
             try {
                 const { players, playerInfo, selfHrid, missingMembers } = await combatSimAdapter_js.buildAllPlayerDTOs();
                 if (!players.length) {
-                    editorArea.innerHTML = `<div style="color:#555; font-size:12px; text-align:center; padding:20px 0;">${i18n_js.t('labSim.statusNoCharacterData')}</div>`;
+                    editorArea.innerHTML = `<div style="color:#555; font-size:12px; text-align:center; padding:20px 0;">${i18n.t('labSim.statusNoCharacterData')}</div>`;
                     return;
                 }
 
@@ -20382,7 +20739,7 @@
                 this.renderEditor();
             } catch (error) {
                 console.error('[SimEditor] Failed to init editor:', error);
-                editorArea.innerHTML = `<div style="color:#f66; font-size:12px; text-align:center; padding:20px 0;">${i18n_js.t('simEditor.failedToLoadCharacterData')}</div>`;
+                editorArea.innerHTML = `<div style="color:#f66; font-size:12px; text-align:center; padding:20px 0;">${i18n.t('simEditor.failedToLoadCharacterData')}</div>`;
             }
         }
 
@@ -20430,7 +20787,7 @@
                 this._originalDTOs[dto.hrid] = structuredClone(dto);
                 this._editedPlayerInfo.push({
                     hrid: dto.hrid,
-                    name: names[i] || i18n_js.t('combatSimUi.playerFallbackName', { number: nextSlot }),
+                    name: names[i] || i18n.t('combatSimUi.playerFallbackName', { number: nextSlot }),
                 });
                 nextSlot++;
             }
@@ -20476,13 +20833,13 @@
             if (!dto && playerInfo.length === 0) {
                 editorArea.innerHTML = `
                 <div style="text-align:center; padding:20px 0;">
-                    <div style="color:#888; font-size:12px; margin-bottom:10px;">${i18n_js.t('simEditor.noPlayersLoaded')}</div>
+                    <div style="color:#888; font-size:12px; margin-bottom:10px;">${i18n.t('simEditor.noPlayersLoaded')}</div>
                     <button id="mwi-csim-import-btn" style="
                         background:${ACCENT_BTN_BG$2}; border:1px solid ${ACCENT_BTN_BORDER$2}; color:${ACCENT$2};
                         padding:5px 14px; border-radius:5px; font-size:12px; cursor:pointer;
-                        font-family:inherit; font-weight:600;">${i18n_js.t('simEditor.importPlayerButton')}</button>
+                        font-family:inherit; font-weight:600;">${i18n.t('simEditor.importPlayerButton')}</button>
                     <div id="mwi-csim-import-area" style="display:none; margin-top:10px; text-align:left;">
-                        <textarea id="mwi-csim-import-text" placeholder="${i18n_js.t('simEditor.pasteExportPlaceholder')}" style="
+                        <textarea id="mwi-csim-import-text" placeholder="${i18n.t('simEditor.pasteExportPlaceholder')}" style="
                             width:100%; height:60px; background:#1a1a2e; color:#e0e0e0; border:1px solid #444;
                             border-radius:4px; padding:6px; font-size:11px; font-family:monospace; resize:vertical;
                             box-sizing:border-box;"></textarea>
@@ -20490,10 +20847,10 @@
                             <button id="mwi-csim-import-go" style="
                                 background:${ACCENT_BTN_BG$2}; border:1px solid ${ACCENT_BTN_BORDER$2}; color:${ACCENT$2};
                                 padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;
-                                font-weight:600;">${i18n_js.t('openableAnalytics.importButtonLabel')}</button>
+                                font-weight:600;">${i18n.t('openableAnalytics.importButtonLabel')}</button>
                             <button id="mwi-csim-import-cancel" style="
                                 background:rgba(255,255,255,0.04); border:1px solid #333; color:#888;
-                                padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n_js.t('settings.cancelButton')}</button>
+                                padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n.t('settings.cancelButton')}</button>
                             <span id="mwi-csim-import-error" style="color:#f44; font-size:11px; align-self:center;"></span>
                         </div>
                     </div>
@@ -20513,12 +20870,12 @@
                         const text = editorArea.querySelector('#mwi-csim-import-text')?.value?.trim();
                         const errorEl = editorArea.querySelector('#mwi-csim-import-error');
                         if (!text) {
-                            if (errorEl) errorEl.textContent = i18n_js.t('simEditor.pasteExportDataFirst');
+                            if (errorEl) errorEl.textContent = i18n.t('simEditor.pasteExportDataFirst');
                             return;
                         }
                         const result = combatSimAdapter_js.parseShykaiImport(text);
                         if (!result || !result.players.length) {
-                            if (errorEl) errorEl.textContent = i18n_js.t('simEditor.invalidFormatCombatSimExport');
+                            if (errorEl) errorEl.textContent = i18n.t('simEditor.invalidFormatCombatSimExport');
                             return;
                         }
                         this.importPlayers(result.players, result.names);
@@ -20553,7 +20910,7 @@
                     ${tabStyle}
                     padding:3px 8px; border-radius:5px; font-size:12px; cursor:pointer;
                     font-family:inherit; transition:all 0.1s; position:relative;
-                ">${name}<span data-remove-player="${hrid}" style="margin-left:4px; color:#f44; cursor:pointer; font-size:14px;" title="${i18n_js.t('simEditor.removePlayerTooltip')}">\u00d7</span></button>`;
+                ">${name}<span data-remove-player="${hrid}" style="margin-left:4px; color:#f44; cursor:pointer; font-size:14px;" title="${i18n.t('simEditor.removePlayerTooltip')}">\u00d7</span></button>`;
                 }
             } else if (playerInfo.length === 1) {
                 const { hrid, name } = playerInfo[0];
@@ -20561,17 +20918,17 @@
                 background:${ACCENT_BG$2}; border:1px solid ${ACCENT_BORDER$2}; color:${ACCENT$2}; font-weight:700;
                 padding:3px 8px; border-radius:5px; font-size:12px; cursor:pointer;
                 font-family:inherit; transition:all 0.1s; position:relative;
-            ">${name}<span data-remove-player="${hrid}" style="margin-left:4px; color:#f44; cursor:pointer; font-size:14px;" title="${i18n_js.t('simEditor.removePlayerTooltip')}">\u00d7</span></button>`;
+            ">${name}<span data-remove-player="${hrid}" style="margin-left:4px; color:#f44; cursor:pointer; font-size:14px;" title="${i18n.t('simEditor.removePlayerTooltip')}">\u00d7</span></button>`;
             }
             html += `<button id="mwi-csim-import-btn" style="
             background:rgba(255,255,255,0.04); border:1px solid #333; color:#888;
             padding:3px 8px; border-radius:5px; font-size:11px; cursor:pointer;
-            font-family:inherit;" title="${i18n_js.t('simEditor.importFromShykaiTooltip')}">${i18n_js.t('simEditor.importPlusButton')}</button>`;
+            font-family:inherit;" title="${i18n.t('simEditor.importFromShykaiTooltip')}">${i18n.t('simEditor.importPlusButton')}</button>`;
             html += '</div>';
 
             // Import paste area (hidden by default)
             html += `<div id="mwi-csim-import-area" style="display:none; margin-bottom:10px;">
-            <textarea id="mwi-csim-import-text" placeholder="${i18n_js.t('simEditor.pasteShykaiExportPlaceholder')}" style="
+            <textarea id="mwi-csim-import-text" placeholder="${i18n.t('simEditor.pasteShykaiExportPlaceholder')}" style="
                 width:100%; height:60px; background:#1a1a2e; color:#e0e0e0; border:1px solid #444;
                 border-radius:4px; padding:6px; font-size:11px; font-family:monospace; resize:vertical;
                 box-sizing:border-box;"></textarea>
@@ -20579,10 +20936,10 @@
                 <button id="mwi-csim-import-go" style="
                     background:${ACCENT_BTN_BG$2}; border:1px solid ${ACCENT_BTN_BORDER$2}; color:${ACCENT$2};
                     padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;
-                    font-weight:600;">${i18n_js.t('openableAnalytics.importButtonLabel')}</button>
+                    font-weight:600;">${i18n.t('openableAnalytics.importButtonLabel')}</button>
                 <button id="mwi-csim-import-cancel" style="
                     background:rgba(255,255,255,0.04); border:1px solid #333; color:#888;
-                    padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n_js.t('settings.cancelButton')}</button>
+                    padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n.t('settings.cancelButton')}</button>
                 <span id="mwi-csim-import-error" style="color:#f44; font-size:11px; align-self:center;"></span>
             </div>
         </div>`;
@@ -20610,13 +20967,13 @@
 
                 html += `<div style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">`;
                 if (relevantSnapshots.length > 0 || needsSyntheticUnavailableOption) {
-                    html += `<label style="color:#888; font-size:11px; flex-shrink:0;">${i18n_js.t('simEditor.loadoutLabel')}</label>`;
+                    html += `<label style="color:#888; font-size:11px; flex-shrink:0;">${i18n.t('simEditor.loadoutLabel')}</label>`;
                     html += `<select id="mwi-csim-loadout-select" style="
                     flex:1; min-width:0; background:#1a1a2e; color:#e0e0e0; border:1px solid #444;
                     border-radius:4px; padding:2px 6px; font-size:12px; font-family:inherit;">`;
-                    html += `<option value=""${!displayedLoadoutName ? ' selected' : ''}>${i18n_js.t('simEditor.currentGearOption')}</option>`;
+                    html += `<option value=""${!displayedLoadoutName ? ' selected' : ''}>${i18n.t('simEditor.currentGearOption')}</option>`;
                     for (const snap of relevantSnapshots) {
-                        const label = i18n_js.t('simEditor.loadoutOptionLabel', {
+                        const label = i18n.t('simEditor.loadoutOptionLabel', {
                             name: snap.name,
                             allSkills: !snap.actionTypeHrid,
                             unavailable: !snap.isUsableForCalculation,
@@ -20627,7 +20984,7 @@
                     }
                     if (needsSyntheticUnavailableOption) {
                         const unavailableLabel = selectedSnapshot?.name || displayedLoadoutName;
-                        const label = i18n_js.t('simEditor.loadoutOptionLabel', {
+                        const label = i18n.t('simEditor.loadoutOptionLabel', {
                             name: unavailableLabel,
                             allSkills: false,
                             unavailable: true,
@@ -20639,7 +20996,7 @@
                 html += `<button id="mwi-csim-reset" style="
                 margin-left:auto; background:rgba(255,255,255,0.04); border:1px solid #333; color:#aaa;
                 padding:2px 8px; border-radius:4px; font-size:11px; cursor:pointer;
-                font-family:inherit; flex-shrink:0;">${i18n_js.t('simEditor.resetToCurrentButton')}</button>`;
+                font-family:inherit; flex-shrink:0;">${i18n.t('simEditor.resetToCurrentButton')}</button>`;
                 html += '</div>';
                 if (this._loadoutStatusMessage) {
                     html += `<div style="color:#f66; font-size:11px; margin:-4px 0 8px 0;">${this._loadoutStatusMessage}</div>`;
@@ -20689,7 +21046,7 @@
                 '/equipment_types/charm': 'simEditor.slotCharm',
             };
             const key = keys[slotType];
-            return key ? i18n_js.t(key) : slotType.split('/').pop();
+            return key ? i18n.t(key) : slotType.split('/').pop();
         }
 
         /** @private */
@@ -20715,7 +21072,7 @@
             const equippedCount = slotOrder.filter((s) => dto.equipment[s]).length;
             let html = `<div style="margin-bottom:10px;">`;
             html += `<div style="color:${ACCENT$2}; font-weight:700; font-size:12px; margin-bottom:6px; cursor:pointer; user-select:none;" data-toggle="equip-section">`;
-            html += `<span data-arrow="equip-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n_js.t('simEditor.equipmentSectionHeader', { count: equippedCount })}`;
+            html += `<span data-arrow="equip-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n.t('simEditor.equipmentSectionHeader', { count: equippedCount })}`;
             html += '</div>';
             html += `<div id="mwi-csim-equip-section" style="display:none;">`;
 
@@ -20726,8 +21083,8 @@
                 if (!equip) {
                     html += `<div style="display:flex; align-items:center; gap:6px; padding:2px 0; font-size:12px;">`;
                     html += `<span style="color:#888; width:70px; flex-shrink:0;">${label}</span>`;
-                    html += `<span style="color:#555; flex:1; font-style:italic;">${i18n_js.t('skillingOptimizer.emptySlotCapitalized')}</span>`;
-                    html += `<button data-equipment-slot="${slotType}" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n_js.t('simEditor.addButton')}</button>`;
+                    html += `<span style="color:#555; flex:1; font-style:italic;">${i18n.t('skillingOptimizer.emptySlotCapitalized')}</span>`;
+                    html += `<button data-equipment-slot="${slotType}" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n.t('simEditor.addButton')}</button>`;
                     html += '</div>';
                     continue;
                 }
@@ -20743,7 +21100,7 @@
                 data-enhance-slot="${slotType}"
                 style="width:36px; background:#1a1a2e; color:#e0e0e0; border:1px solid #444;
                 border-radius:3px; padding:1px 3px; font-size:12px; text-align:center;">`;
-                html += `<button data-equipment-slot="${slotType}" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n_js.t('simEditor.changeButton')}</button>`;
+                html += `<button data-equipment-slot="${slotType}" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n.t('simEditor.changeButton')}</button>`;
                 html += '</div>';
             }
 
@@ -20758,7 +21115,7 @@
 
             let html = `<div style="margin-bottom:10px;">`;
             html += `<div style="color:${ACCENT$2}; font-weight:700; font-size:12px; margin-bottom:6px; cursor:pointer; user-select:none;" data-toggle="ability-section">`;
-            html += `<span data-arrow="ability-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n_js.t('simEditor.abilitiesSectionHeader', { count: abilityCount })}`;
+            html += `<span data-arrow="ability-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n.t('simEditor.abilitiesSectionHeader', { count: abilityCount })}`;
             html += '</div>';
             html += `<div id="mwi-csim-ability-section" style="display:none;">`;
 
@@ -20768,13 +21125,13 @@
             for (let i = 0; i < slotCount; i++) {
                 const ability = dto.abilities[i];
                 const slotLabel =
-                    i === 0 ? i18n_js.t('simEditor.abilitySpecialSlotLabel') : i18n_js.t('simEditor.abilitySlotLabel', { index: i });
+                    i === 0 ? i18n.t('simEditor.abilitySpecialSlotLabel') : i18n.t('simEditor.abilitySlotLabel', { index: i });
 
                 if (!ability) {
                     html += `<div style="display:flex; align-items:center; gap:6px; padding:2px 0; font-size:12px;">`;
                     html += `<span style="color:#888; width:50px; flex-shrink:0;">${slotLabel}</span>`;
-                    html += `<span style="color:#555; flex:1; font-style:italic;">${i18n_js.t('skillingOptimizer.emptySlotCapitalized')}</span>`;
-                    html += `<button data-ability-slot="${i}" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n_js.t('simEditor.addButton')}</button>`;
+                    html += `<span style="color:#555; flex:1; font-style:italic;">${i18n.t('skillingOptimizer.emptySlotCapitalized')}</span>`;
+                    html += `<button data-ability-slot="${i}" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n.t('simEditor.addButton')}</button>`;
                     html += '</div>';
                     continue;
                 }
@@ -20785,12 +21142,12 @@
                 html += `<div style="display:flex; align-items:center; gap:6px; padding:2px 0; font-size:12px;">`;
                 html += `<span style="color:#888; width:50px; flex-shrink:0;">${slotLabel}</span>`;
                 html += `<span style="color:#e0e0e0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${name}</span>`;
-                html += `<span style="color:#666; font-size:11px;">${i18n_js.t('simEditor.levelAbbreviation')}</span>`;
+                html += `<span style="color:#666; font-size:11px;">${i18n.t('simEditor.levelAbbreviation')}</span>`;
                 html += `<input type="number" min="1" max="200" value="${ability.level}"
                 data-ability-idx="${i}"
                 style="width:42px; background:#1a1a2e; color:#e0e0e0; border:1px solid #444;
                 border-radius:3px; padding:1px 3px; font-size:12px; text-align:center;">`;
-                html += `<button data-ability-slot="${i}" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n_js.t('simEditor.changeButton')}</button>`;
+                html += `<button data-ability-slot="${i}" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">${i18n.t('simEditor.changeButton')}</button>`;
                 html += '</div>';
             }
 
@@ -20811,16 +21168,16 @@
                 '; font-weight:700; font-size:12px; margin-bottom:6px; cursor:pointer; user-select:none;" data-toggle="consumable-section">';
             html +=
                 '<span data-arrow="consumable-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ' +
-                i18n_js.t('simEditor.consumablesSectionHeader', { food: foodCount, drinks: drinkCount });
+                i18n.t('simEditor.consumablesSectionHeader', { food: foodCount, drinks: drinkCount });
             html += '</div>';
             html += '<div id="mwi-csim-consumable-section" style="display:none;">';
 
-            html += '<div style="color:#888; font-size:11px; margin-bottom:3px;">' + i18n_js.t('labSim.foodLabel') + '</div>';
+            html += '<div style="color:#888; font-size:11px; margin-bottom:3px;">' + i18n.t('labSim.foodLabel') + '</div>';
             for (let i = 0; i < 3; i++) {
                 const item = dto.food[i];
                 const name = item
                     ? getItemName(item.hrid, itemDetailMap[item.hrid]?.name || item.hrid.split('/').pop())
-                    : i18n_js.t('skillingOptimizer.emptySlotCapitalized');
+                    : i18n.t('skillingOptimizer.emptySlotCapitalized');
                 const nameColor = item ? '#e0e0e0' : '#555';
                 html += '<div style="display:flex; align-items:center; gap:6px; padding:2px 0; font-size:12px;">';
                 html += '<span style="color:#666; width:16px; flex-shrink:0;">' + (i + 1) + '</span>';
@@ -20834,20 +21191,20 @@
                     '<button data-consumable-slot="food-' +
                     i +
                     '" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">' +
-                    i18n_js.t('simEditor.changeButton') +
+                    i18n.t('simEditor.changeButton') +
                     '</button>';
                 html += '</div>';
             }
 
             html +=
                 '<div style="color:#888; font-size:11px; margin-bottom:3px; margin-top:6px;">' +
-                i18n_js.t('simEditor.drinksHeader') +
+                i18n.t('simEditor.drinksHeader') +
                 '</div>';
             for (let i = 0; i < 3; i++) {
                 const item = dto.drinks[i];
                 const name = item
                     ? getItemName(item.hrid, itemDetailMap[item.hrid]?.name || item.hrid.split('/').pop())
-                    : i18n_js.t('skillingOptimizer.emptySlotCapitalized');
+                    : i18n.t('skillingOptimizer.emptySlotCapitalized');
                 const nameColor = item ? '#e0e0e0' : '#555';
                 html += '<div style="display:flex; align-items:center; gap:6px; padding:2px 0; font-size:12px;">';
                 html += '<span style="color:#666; width:16px; flex-shrink:0;">' + (i + 1) + '</span>';
@@ -20861,7 +21218,7 @@
                     '<button data-consumable-slot="drinks-' +
                     i +
                     '" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">' +
-                    i18n_js.t('simEditor.changeButton') +
+                    i18n.t('simEditor.changeButton') +
                     '</button>';
                 html += '</div>';
             }
@@ -20920,17 +21277,17 @@
                         const hp = item.consumableDetail.hitpointRestore || 0;
                         const mp = item.consumableDetail.manapointRestore || 0;
                         const dur = item.consumableDetail.recoveryDuration || 0;
-                        if (hp > 0 && dur > 0) categoryLabel = i18n_js.t('simEditor.categoryHpOverTime');
-                        else if (hp > 0) categoryLabel = i18n_js.t('simEditor.categoryHpInstant');
-                        else if (mp > 0 && dur > 0) categoryLabel = i18n_js.t('simEditor.categoryMpOverTime');
-                        else if (mp > 0) categoryLabel = i18n_js.t('simEditor.categoryMpInstant');
-                        else categoryLabel = i18n_js.t('simEditor.categoryOther');
+                        if (hp > 0 && dur > 0) categoryLabel = i18n.t('simEditor.categoryHpOverTime');
+                        else if (hp > 0) categoryLabel = i18n.t('simEditor.categoryHpInstant');
+                        else if (mp > 0 && dur > 0) categoryLabel = i18n.t('simEditor.categoryMpOverTime');
+                        else if (mp > 0) categoryLabel = i18n.t('simEditor.categoryMpInstant');
+                        else categoryLabel = i18n.t('simEditor.categoryOther');
                     } else {
                         const buffs = item.consumableDetail.buffs || [];
                         if (buffs.length > 0) {
                             const buffName = buffs[0].uniqueHrid?.split('/').pop()?.replace(/_/g, ' ') || 'buff';
                             categoryLabel = buffName.charAt(0).toUpperCase() + buffName.slice(1);
-                        } else categoryLabel = i18n_js.t('simEditor.categoryOther');
+                        } else categoryLabel = i18n.t('simEditor.categoryOther');
                     }
 
                     items.push({ hrid, name: item.name || hrid.split('/').pop(), conflict, itemLevel, categoryLabel });
@@ -20955,7 +21312,7 @@
             header.style.cssText =
                 'display:flex; justify-content:space-between; align-items:center; padding:8px 14px; border-bottom:1px solid rgba(74,158,255,0.3); flex-shrink:0;';
             header.innerHTML =
-                `<span style="font-weight:700; font-size:13px; color:#4a9eff;">${isFood ? i18n_js.t('simEditor.selectFoodHeader') : i18n_js.t('simEditor.selectDrinkHeader')}</span>` +
+                `<span style="font-weight:700; font-size:13px; color:#4a9eff;">${isFood ? i18n.t('simEditor.selectFoodHeader') : i18n.t('simEditor.selectDrinkHeader')}</span>` +
                 '<button id="mwi-csim-picker-close" style="background:none; border:none; color:#aaa; font-size:20px; cursor:pointer; padding:0; line-height:1;">\u00d7</button>';
             popup.appendChild(header);
 
@@ -20963,7 +21320,7 @@
             searchDiv.style.cssText = 'padding:6px 14px; flex-shrink:0;';
             const searchInput = document.createElement('input');
             searchInput.type = 'search';
-            searchInput.placeholder = i18n_js.t('simEditor.searchPlaceholder');
+            searchInput.placeholder = i18n.t('simEditor.searchPlaceholder');
             searchInput.style.cssText =
                 'width:100%; padding:5px 8px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15);' +
                 'border-radius:6px; color:#e0e0e0; font-size:12px; font-family:inherit; outline:none;';
@@ -20990,7 +21347,7 @@
                 let html =
                     '<div data-pick-hrid="" style="display:flex; align-items:center; gap:8px; padding:4px; cursor:pointer; border-bottom:1px solid #1a1a2e; color:#888; font-style:italic;"' +
                     ' onmouseover="this.style.background=\'rgba(255,255,255,0.04)\'" onmouseout="this.style.background=\'\'">' +
-                    i18n_js.t('simEditor.emptyClearSlotOption') +
+                    i18n.t('simEditor.emptyClearSlotOption') +
                     '</div>';
 
                 let lastCategory = '';
@@ -21008,14 +21365,14 @@
                     const isCurrent = item.hrid === currentHrid;
                     const lvlTag =
                         '<span style="color:#666; font-size:10px; margin-left:auto; flex-shrink:0;">' +
-                        i18n_js.t('simEditor.levelTag', { level: item.itemLevel }) +
+                        i18n.t('simEditor.levelTag', { level: item.itemLevel }) +
                         '</span>';
                     if (item.conflict) {
                         html +=
                             '<div style="display:flex; align-items:center; gap:8px; padding:3px 4px; border-bottom:1px solid #1a1a2e; color:#555; cursor:default;">' +
                             getItemName(item.hrid, item.name) +
                             ' <span style="font-size:10px; color:#664;">' +
-                            i18n_js.t('simEditor.inUseLabel') +
+                            i18n.t('simEditor.inUseLabel') +
                             '</span>' +
                             lvlTag +
                             '</div>';
@@ -21038,7 +21395,7 @@
                 if (filtered.length > 80) {
                     html +=
                         '<div style="color:#666; text-align:center; padding:6px;">' +
-                        i18n_js.t('simEditor.moreItemsSuffix', { count: filtered.length - 80 }) +
+                        i18n.t('simEditor.moreItemsSuffix', { count: filtered.length - 80 }) +
                         '</div>';
                 }
                 listEl.innerHTML = html;
@@ -21098,11 +21455,11 @@
                 const reqSkill = primaryReq?.skillHrid?.split('/').pop() || '';
 
                 let categoryLabel;
-                if (reqSkill === 'attack') categoryLabel = i18n_js.t('simEditor.categoryAttack');
-                else if (reqSkill === 'defense') categoryLabel = i18n_js.t('simEditor.categoryDefense');
-                else if (reqSkill === 'ranged') categoryLabel = i18n_js.t('simEditor.categoryRanged');
-                else if (reqSkill === 'magic') categoryLabel = i18n_js.t('simEditor.categoryMagic');
-                else categoryLabel = i18n_js.t('simEditor.categoryGeneral');
+                if (reqSkill === 'attack') categoryLabel = i18n.t('simEditor.categoryAttack');
+                else if (reqSkill === 'defense') categoryLabel = i18n.t('simEditor.categoryDefense');
+                else if (reqSkill === 'ranged') categoryLabel = i18n.t('simEditor.categoryRanged');
+                else if (reqSkill === 'magic') categoryLabel = i18n.t('simEditor.categoryMagic');
+                else categoryLabel = i18n.t('simEditor.categoryGeneral');
 
                 items.push({
                     hrid,
@@ -21131,7 +21488,7 @@
             header.style.cssText =
                 'display:flex; justify-content:space-between; align-items:center; padding:8px 14px; border-bottom:1px solid rgba(74,158,255,0.3); flex-shrink:0;';
             header.innerHTML =
-                `<span style="font-weight:700; font-size:13px; color:${ACCENT$2};">${i18n_js.t('simEditor.selectEquipmentSlotHeader', { slot: slotName })}</span>` +
+                `<span style="font-weight:700; font-size:13px; color:${ACCENT$2};">${i18n.t('simEditor.selectEquipmentSlotHeader', { slot: slotName })}</span>` +
                 '<button id="mwi-csim-equip-picker-close" style="background:none; border:none; color:#aaa; font-size:20px; cursor:pointer; padding:0; line-height:1;">\u00d7</button>';
             popup.appendChild(header);
 
@@ -21139,7 +21496,7 @@
             searchDiv.style.cssText = 'padding:6px 14px; flex-shrink:0;';
             const searchInput = document.createElement('input');
             searchInput.type = 'search';
-            searchInput.placeholder = i18n_js.t('simEditor.searchPlaceholder');
+            searchInput.placeholder = i18n.t('simEditor.searchPlaceholder');
             searchInput.style.cssText =
                 'width:100%; padding:5px 8px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15);' +
                 'border-radius:6px; color:#e0e0e0; font-size:12px; font-family:inherit; outline:none;';
@@ -21165,7 +21522,7 @@
                 let html =
                     '<div data-pick-hrid="" style="display:flex; align-items:center; gap:8px; padding:4px; cursor:pointer; border-bottom:1px solid #1a1a2e; color:#888; font-style:italic;"' +
                     ' onmouseover="this.style.background=\'rgba(255,255,255,0.04)\'" onmouseout="this.style.background=\'\'">' +
-                    i18n_js.t('simEditor.emptyRemoveSlotOption') +
+                    i18n.t('simEditor.emptyRemoveSlotOption') +
                     '</div>';
 
                 let lastCategory = '';
@@ -21178,7 +21535,7 @@
                     const isCurrent = item.hrid === currentHrid;
                     const color = isCurrent ? ACCENT$2 : '#ccc';
                     const indicator = isCurrent ? ` <span style="color:${ACCENT$2};">\u25cf</span>` : '';
-                    const lvlTag = `<span style="color:#666; font-size:10px; margin-left:auto; flex-shrink:0;">${i18n_js.t('simEditor.levelTag', { level: item.reqLevel })}</span>`;
+                    const lvlTag = `<span style="color:#666; font-size:10px; margin-left:auto; flex-shrink:0;">${i18n.t('simEditor.levelTag', { level: item.reqLevel })}</span>`;
 
                     html +=
                         `<div data-pick-hrid="${item.hrid}" style="display:flex; align-items:center; gap:8px; padding:3px 4px; cursor:pointer; border-bottom:1px solid #1a1a2e; color:${color};"` +
@@ -21189,7 +21546,7 @@
                         '</div>';
                 }
                 if (filtered.length > 100) {
-                    html += `<div style="color:#666; text-align:center; padding:6px;">${i18n_js.t('simEditor.moreItemsSuffix', { count: filtered.length - 100 })}</div>`;
+                    html += `<div style="color:#666; text-align:center; padding:6px;">${i18n.t('simEditor.moreItemsSuffix', { count: filtered.length - 100 })}</div>`;
                 }
                 listEl.innerHTML = html;
 
@@ -21254,10 +21611,10 @@
                 const combatStyle = effects[0]?.combatStyleHrid?.split('/').pop() || '';
                 let categoryLabel;
                 if (combatStyle === 'stab' || combatStyle === 'slash' || combatStyle === 'smash')
-                    categoryLabel = i18n_js.t('simEditor.categoryMelee');
-                else if (combatStyle === 'ranged') categoryLabel = i18n_js.t('simEditor.categoryRanged');
-                else if (combatStyle === 'magic') categoryLabel = i18n_js.t('simEditor.categoryMagic');
-                else categoryLabel = i18n_js.t('simEditor.categoryOther');
+                    categoryLabel = i18n.t('simEditor.categoryMelee');
+                else if (combatStyle === 'ranged') categoryLabel = i18n.t('simEditor.categoryRanged');
+                else if (combatStyle === 'magic') categoryLabel = i18n.t('simEditor.categoryMagic');
+                else categoryLabel = i18n.t('simEditor.categoryOther');
 
                 items.push({
                     hrid,
@@ -21282,13 +21639,13 @@
                 "font-family:'Segoe UI',sans-serif; color:#e0e0e0; font-size:13px; box-shadow:0 8px 24px rgba(0,0,0,0.6);";
 
             const slotLabel = isSpecialSlot
-                ? i18n_js.t('simEditor.specialAbilityLabel')
-                : i18n_js.t('simEditor.abilitySlotNumberLabel', { index: slotIndex });
+                ? i18n.t('simEditor.specialAbilityLabel')
+                : i18n.t('simEditor.abilitySlotNumberLabel', { index: slotIndex });
             const header = document.createElement('div');
             header.style.cssText =
                 'display:flex; justify-content:space-between; align-items:center; padding:8px 14px; border-bottom:1px solid rgba(74,158,255,0.3); flex-shrink:0;';
             header.innerHTML =
-                `<span style="font-weight:700; font-size:13px; color:${ACCENT$2};">${i18n_js.t('simEditor.selectAbilityHeader', { slotLabel })}</span>` +
+                `<span style="font-weight:700; font-size:13px; color:${ACCENT$2};">${i18n.t('simEditor.selectAbilityHeader', { slotLabel })}</span>` +
                 '<button id="mwi-csim-ability-picker-close" style="background:none; border:none; color:#aaa; font-size:20px; cursor:pointer; padding:0; line-height:1;">\u00d7</button>';
             popup.appendChild(header);
 
@@ -21296,7 +21653,7 @@
             searchDiv.style.cssText = 'padding:6px 14px; flex-shrink:0;';
             const searchInput = document.createElement('input');
             searchInput.type = 'search';
-            searchInput.placeholder = i18n_js.t('simEditor.searchPlaceholder');
+            searchInput.placeholder = i18n.t('simEditor.searchPlaceholder');
             searchInput.style.cssText =
                 'width:100%; padding:5px 8px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15);' +
                 'border-radius:6px; color:#e0e0e0; font-size:12px; font-family:inherit; outline:none;';
@@ -21322,7 +21679,7 @@
                 let html =
                     '<div data-pick-hrid="" style="display:flex; align-items:center; gap:8px; padding:4px; cursor:pointer; border-bottom:1px solid #1a1a2e; color:#888; font-style:italic;"' +
                     ' onmouseover="this.style.background=\'rgba(255,255,255,0.04)\'" onmouseout="this.style.background=\'\'">' +
-                    i18n_js.t('simEditor.emptyClearSlotOption') +
+                    i18n.t('simEditor.emptyClearSlotOption') +
                     '</div>';
 
                 let lastCategory = '';
@@ -21337,7 +21694,7 @@
                             '<div style="display:flex; align-items:center; gap:8px; padding:3px 4px; border-bottom:1px solid #1a1a2e; color:#555; cursor:default;">' +
                             getAbilityName(item.hrid, item.name) +
                             ' <span style="font-size:10px; color:#664;">' +
-                            i18n_js.t('simEditor.inUseLabel') +
+                            i18n.t('simEditor.inUseLabel') +
                             '</span></div>';
                     } else {
                         const isCurrent = item.hrid === currentHrid;
@@ -21396,33 +21753,33 @@
         /** @private */
         _renderSkillLevelsSection(dto) {
             const combatSkills = [
-                { key: 'staminaLevel', label: i18n_js.t('simEditor.skillStamina'), shortLabel: i18n_js.t('combatSimUi.colStamina') },
+                { key: 'staminaLevel', label: i18n.t('simEditor.skillStamina'), shortLabel: i18n.t('combatSimUi.colStamina') },
                 {
                     key: 'intelligenceLevel',
-                    label: i18n_js.t('simEditor.skillIntelligence'),
-                    shortLabel: i18n_js.t('combatSimUi.colIntelligence'),
+                    label: i18n.t('simEditor.skillIntelligence'),
+                    shortLabel: i18n.t('combatSimUi.colIntelligence'),
                 },
-                { key: 'attackLevel', label: i18n_js.t('simEditor.skillAttack'), shortLabel: i18n_js.t('combatSimUi.colAttack') },
-                { key: 'meleeLevel', label: i18n_js.t('simEditor.skillMelee'), shortLabel: i18n_js.t('combatSimUi.colMelee') },
-                { key: 'defenseLevel', label: i18n_js.t('simEditor.skillDefense'), shortLabel: i18n_js.t('combatSimUi.colDefense') },
-                { key: 'rangedLevel', label: i18n_js.t('simEditor.skillRanged'), shortLabel: i18n_js.t('combatSimUi.colRanged') },
-                { key: 'magicLevel', label: i18n_js.t('simEditor.skillMagic'), shortLabel: i18n_js.t('combatSimUi.colMagic') },
+                { key: 'attackLevel', label: i18n.t('simEditor.skillAttack'), shortLabel: i18n.t('combatSimUi.colAttack') },
+                { key: 'meleeLevel', label: i18n.t('simEditor.skillMelee'), shortLabel: i18n.t('combatSimUi.colMelee') },
+                { key: 'defenseLevel', label: i18n.t('simEditor.skillDefense'), shortLabel: i18n.t('combatSimUi.colDefense') },
+                { key: 'rangedLevel', label: i18n.t('simEditor.skillRanged'), shortLabel: i18n.t('combatSimUi.colRanged') },
+                { key: 'magicLevel', label: i18n.t('simEditor.skillMagic'), shortLabel: i18n.t('combatSimUi.colMagic') },
             ];
             const skillingSkills = [
-                { key: 'woodcuttingLevel', label: i18n_js.t('labSim.skillWoodcutting'), shortLabel: i18n_js.t('labSim.skillWoodcutting') },
-                { key: 'foragingLevel', label: i18n_js.t('labSim.skillForaging'), shortLabel: i18n_js.t('labSim.skillForaging') },
-                { key: 'milkingLevel', label: i18n_js.t('labSim.skillMilking'), shortLabel: i18n_js.t('labSim.skillMilking') },
-                { key: 'cookingLevel', label: i18n_js.t('labSim.skillCooking'), shortLabel: i18n_js.t('labSim.skillCooking') },
-                { key: 'brewingLevel', label: i18n_js.t('labSim.skillBrewing'), shortLabel: i18n_js.t('labSim.skillBrewing') },
+                { key: 'woodcuttingLevel', label: i18n.t('labSim.skillWoodcutting'), shortLabel: i18n.t('labSim.skillWoodcutting') },
+                { key: 'foragingLevel', label: i18n.t('labSim.skillForaging'), shortLabel: i18n.t('labSim.skillForaging') },
+                { key: 'milkingLevel', label: i18n.t('labSim.skillMilking'), shortLabel: i18n.t('labSim.skillMilking') },
+                { key: 'cookingLevel', label: i18n.t('labSim.skillCooking'), shortLabel: i18n.t('labSim.skillCooking') },
+                { key: 'brewingLevel', label: i18n.t('labSim.skillBrewing'), shortLabel: i18n.t('labSim.skillBrewing') },
                 {
                     key: 'cheesesmithingLevel',
-                    label: i18n_js.t('labSim.skillCheesesmithing'),
-                    shortLabel: i18n_js.t('labSim.skillCheesesmithing'),
+                    label: i18n.t('labSim.skillCheesesmithing'),
+                    shortLabel: i18n.t('labSim.skillCheesesmithing'),
                 },
-                { key: 'craftingLevel', label: i18n_js.t('labSim.skillCrafting'), shortLabel: i18n_js.t('labSim.skillCrafting') },
-                { key: 'tailoringLevel', label: i18n_js.t('labSim.skillTailoring'), shortLabel: i18n_js.t('labSim.skillTailoring') },
-                { key: 'alchemyLevel', label: i18n_js.t('labSim.skillAlchemy'), shortLabel: i18n_js.t('labSim.skillAlchemy') },
-                { key: 'enhancingLevel', label: i18n_js.t('labSim.skillEnhancing'), shortLabel: i18n_js.t('labSim.skillEnhancing') },
+                { key: 'craftingLevel', label: i18n.t('labSim.skillCrafting'), shortLabel: i18n.t('labSim.skillCrafting') },
+                { key: 'tailoringLevel', label: i18n.t('labSim.skillTailoring'), shortLabel: i18n.t('labSim.skillTailoring') },
+                { key: 'alchemyLevel', label: i18n.t('labSim.skillAlchemy'), shortLabel: i18n.t('labSim.skillAlchemy') },
+                { key: 'enhancingLevel', label: i18n.t('labSim.skillEnhancing'), shortLabel: i18n.t('labSim.skillEnhancing') },
             ];
             const skills = this.skillingMode ? skillingSkills : combatSkills;
 
@@ -21430,7 +21787,7 @@
 
             let html = `<div style="margin-bottom:10px;">`;
             html += `<div style="color:${ACCENT$2}; font-weight:700; font-size:12px; margin-bottom:6px; cursor:pointer; user-select:none;" data-toggle="skill-section">`;
-            html += `<span data-arrow="skill-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n_js.t('simEditor.skillLevelsSectionHeader')}`;
+            html += `<span data-arrow="skill-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n.t('simEditor.skillLevelsSectionHeader')}`;
             html += `<span style="color:#888; font-weight:400; font-size:11px; margin-left:6px;">${summary}</span>`;
             html += '</div>';
             html += `<div id="mwi-csim-skill-section" style="display:none;">`;
@@ -21458,8 +21815,8 @@
 
             let html = `<div style="margin-bottom:10px;">`;
             html += `<div style="color:${ACCENT$2}; font-weight:700; font-size:12px; margin-bottom:6px; cursor:pointer; user-select:none;" data-toggle="house-section">`;
-            html += `<span data-arrow="house-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n_js.t('simEditor.houseRoomsSectionHeader')}`;
-            html += `<span style="color:#888; font-weight:400; font-size:11px; margin-left:6px;">${i18n_js.t('simEditor.activeCountLabel', { count: activeCount })}</span>`;
+            html += `<span data-arrow="house-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n.t('simEditor.houseRoomsSectionHeader')}`;
+            html += `<span style="color:#888; font-weight:400; font-size:11px; margin-left:6px;">${i18n.t('simEditor.activeCountLabel', { count: activeCount })}</span>`;
             html += '</div>';
             html += `<div id="mwi-csim-house-section" style="display:none;">`;
             html += `<div style="display:grid; grid-template-columns:1fr 1fr; gap:4px 12px;">`;
@@ -21489,8 +21846,8 @@
 
             let html = `<div style="margin-bottom:10px;">`;
             html += `<div style="color:${ACCENT$2}; font-weight:700; font-size:12px; margin-bottom:6px; cursor:pointer; user-select:none;" data-toggle="shrine-section">`;
-            html += `<span data-arrow="shrine-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n_js.t('simEditor.shrinesSectionHeader')}`;
-            html += `<span style="color:#888; font-weight:400; font-size:11px; margin-left:6px;">${i18n_js.t('simEditor.activeCountLabel', { count: activeCount })}</span>`;
+            html += `<span data-arrow="shrine-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n.t('simEditor.shrinesSectionHeader')}`;
+            html += `<span style="color:#888; font-weight:400; font-size:11px; margin-left:6px;">${i18n.t('simEditor.activeCountLabel', { count: activeCount })}</span>`;
             html += '</div>';
             html += `<div id="mwi-csim-shrine-section" style="display:none;">`;
             html += `<div style="display:grid; grid-template-columns:1fr 1fr; gap:4px 12px;">`;
@@ -21527,12 +21884,12 @@
 
             let html = `<div style="margin-bottom:10px;">`;
             html += `<div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">`;
-            html += `<span style="color:${ACCENT$2}; font-weight:700; font-size:12px;">${i18n_js.t('simEditor.achievementsSectionHeader')}</span>`;
+            html += `<span style="color:${ACCENT$2}; font-weight:700; font-size:12px;">${i18n.t('simEditor.achievementsSectionHeader')}</span>`;
             html += `<div style="display:flex; gap:4px;">`;
             for (const [value, label] of [
-                ['current', i18n_js.t('simEditor.achievementModeCurrent')],
-                ['none', i18n_js.t('simEditor.achievementModeNone')],
-                ['custom', i18n_js.t('simEditor.achievementModeCustom')],
+                ['current', i18n.t('simEditor.achievementModeCurrent')],
+                ['none', i18n.t('simEditor.achievementModeNone')],
+                ['custom', i18n.t('simEditor.achievementModeCustom')],
             ]) {
                 const isActive = mode === value;
                 const btnStyle = isActive
@@ -21544,18 +21901,18 @@
 
             if (mode === 'custom') {
                 if (tiers.length === 0) {
-                    html += `<div style="color:#666; font-size:11px; font-style:italic;">${i18n_js.t('simEditor.noCombatRelevantAchievementTiers')}</div>`;
+                    html += `<div style="color:#666; font-size:11px; font-style:italic;">${i18n.t('simEditor.noCombatRelevantAchievementTiers')}</div>`;
                 } else {
                     const scenario = this._getAchievementScenario(playerHrid);
                     const completedHrids = scenario.customCompletedHrids || new Set();
 
-                    html += `<div style="color:#666; font-size:10px; font-style:italic; margin-bottom:6px;">${i18n_js.t('simEditor.achievementSimulationOnlyNote')}</div>`;
+                    html += `<div style="color:#666; font-size:10px; font-style:italic; margin-bottom:6px;">${i18n.t('simEditor.achievementSimulationOnlyNote')}</div>`;
 
                     for (const tier of tiers) {
                         const tierId = 'achv-' + tier.tierHrid.replace(/[^a-zA-Z0-9]/g, '_');
                         const completedCount = tier.members.filter((m) => completedHrids.has(m.hrid)).length;
                         const buffText = this._formatTierBuffDescription(tier.buff);
-                        const summary = i18n_js.t('simEditor.achievementTierSummary', {
+                        const summary = i18n.t('simEditor.achievementTierSummary', {
                             completed: completedCount,
                             total: tier.members.length,
                             buffText,
@@ -21585,18 +21942,18 @@
         /** @private */
         _renderTokenUpgradesSection(dto) {
             const upgrades = [
-                { key: 'speed', label: i18n_js.t('labSim.buffSpeed') },
-                { key: 'efficiency', label: i18n_js.t('profitDisplay.efficiencyLabel') },
-                { key: 'success', label: i18n_js.t('simEditor.tokenSuccessRateLabel') },
-                { key: 'doubleProgress', label: i18n_js.t('simEditor.tokenDoubleProgressLabel') },
+                { key: 'speed', label: i18n.t('labSim.buffSpeed') },
+                { key: 'efficiency', label: i18n.t('profitDisplay.efficiencyLabel') },
+                { key: 'success', label: i18n.t('simEditor.tokenSuccessRateLabel') },
+                { key: 'doubleProgress', label: i18n.t('simEditor.tokenDoubleProgressLabel') },
             ];
             const tokens = dto.tokenUpgrades || {};
             const activeCount = upgrades.filter((u) => (tokens[u.key] || 0) > 0).length;
 
             let html = `<div style="margin-bottom:10px;">`;
             html += `<div style="color:${ACCENT$2}; font-weight:700; font-size:12px; margin-bottom:6px; cursor:pointer; user-select:none;" data-toggle="token-section">`;
-            html += `<span data-arrow="token-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n_js.t('simEditor.tokenUpgradesSectionHeader')}`;
-            html += `<span style="color:#888; font-weight:400; font-size:11px; margin-left:6px;">${i18n_js.t('simEditor.activeCountLabel', { count: activeCount })}</span>`;
+            html += `<span data-arrow="token-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n.t('simEditor.tokenUpgradesSectionHeader')}`;
+            html += `<span style="color:#888; font-weight:400; font-size:11px; margin-left:6px;">${i18n.t('simEditor.activeCountLabel', { count: activeCount })}</span>`;
             html += '</div>';
             html += `<div id="mwi-csim-token-section" style="display:none;">`;
             html += `<div style="display:grid; grid-template-columns:1fr 1fr; gap:4px 12px;">`;
@@ -21619,18 +21976,18 @@
         /** @private */
         _renderCommunityBuffsSection(dto) {
             const buffs = [
-                { key: 'productionEfficiency', label: i18n_js.t('simEditor.communityProdEfficiencyLabel') },
-                { key: 'enhancingSpeed', label: i18n_js.t('simEditor.communityEnhancingSpeedLabel') },
-                { key: 'gatheringQuantity', label: i18n_js.t('simEditor.communityGatheringQtyLabel') },
-                { key: 'experience', label: i18n_js.t('labSim.buffExperience') },
+                { key: 'productionEfficiency', label: i18n.t('simEditor.communityProdEfficiencyLabel') },
+                { key: 'enhancingSpeed', label: i18n.t('simEditor.communityEnhancingSpeedLabel') },
+                { key: 'gatheringQuantity', label: i18n.t('simEditor.communityGatheringQtyLabel') },
+                { key: 'experience', label: i18n.t('labSim.buffExperience') },
             ];
             const levels = dto.communityBuffLevels || {};
             const activeCount = buffs.filter((b) => (levels[b.key] || 0) > 0).length;
 
             let html = `<div style="margin-bottom:10px;">`;
             html += `<div style="color:${ACCENT$2}; font-weight:700; font-size:12px; margin-bottom:6px; cursor:pointer; user-select:none;" data-toggle="community-section">`;
-            html += `<span data-arrow="community-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n_js.t('simEditor.communityBuffsSectionHeader')}`;
-            html += `<span style="color:#888; font-weight:400; font-size:11px; margin-left:6px;">${i18n_js.t('simEditor.activeCountLabel', { count: activeCount })}</span>`;
+            html += `<span data-arrow="community-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${i18n.t('simEditor.communityBuffsSectionHeader')}`;
+            html += `<span style="color:#888; font-weight:400; font-size:11px; margin-left:6px;">${i18n.t('simEditor.activeCountLabel', { count: activeCount })}</span>`;
             html += '</div>';
             html += `<div id="mwi-csim-community-section" style="display:none;">`;
             html += `<div style="display:grid; grid-template-columns:1fr 1fr; gap:4px 12px;">`;
@@ -21860,12 +22217,12 @@
                     const text = editorArea.querySelector('#mwi-csim-import-text')?.value?.trim();
                     const errorEl = editorArea.querySelector('#mwi-csim-import-error');
                     if (!text) {
-                        if (errorEl) errorEl.textContent = i18n_js.t('simEditor.pasteExportDataFirst');
+                        if (errorEl) errorEl.textContent = i18n.t('simEditor.pasteExportDataFirst');
                         return;
                     }
                     const result = combatSimAdapter_js.parseShykaiImport(text);
                     if (!result || !result.players.length) {
-                        if (errorEl) errorEl.textContent = i18n_js.t('simEditor.invalidFormatShykaiExport');
+                        if (errorEl) errorEl.textContent = i18n.t('simEditor.invalidFormatShykaiExport');
                         return;
                     }
                     this.importPlayers(result.players, result.names);
@@ -21900,7 +22257,7 @@
             const selfHrid = this._selfHrid || this._activeEditPlayer;
             const original = this._originalDTOs?.[selfHrid];
             const edited = this._editedDTOs?.[selfHrid];
-            if (!original || !edited) return this._selectedLoadoutName || i18n_js.t('combatSimUi.currentGearLabel');
+            if (!original || !edited) return this._selectedLoadoutName || i18n.t('combatSimUi.currentGearLabel');
 
             const gameData = combatSimAdapter_js.buildGameDataPayload();
             const itemDetailMap = gameData?.itemDetailMap || {};
@@ -21935,19 +22292,19 @@
                         origEquip?.hrid,
                         itemDetailMap[origEquip?.hrid]?.name ||
                             origEquip?.hrid?.split('/').pop() ||
-                            i18n_js.t('skillingOptimizer.emptySlotCapitalized')
+                            i18n.t('skillingOptimizer.emptySlotCapitalized')
                     );
                     const editName = getItemName(
                         editEquip?.hrid,
                         itemDetailMap[editEquip?.hrid]?.name ||
                             editEquip?.hrid?.split('/').pop() ||
-                            i18n_js.t('skillingOptimizer.emptySlotCapitalized')
+                            i18n.t('skillingOptimizer.emptySlotCapitalized')
                     );
-                    changes.push(i18n_js.t('simEditor.itemSwapLabel', { from: origName, to: editName }));
+                    changes.push(i18n.t('simEditor.itemSwapLabel', { from: origName, to: editName }));
                 } else if (origEquip?.enhancementLevel !== editEquip?.enhancementLevel) {
                     const label = this._equipmentSlotLabel(slot);
                     changes.push(
-                        i18n_js.t('simEditor.enhancementChangeLabel', {
+                        i18n.t('simEditor.enhancementChangeLabel', {
                             slot: label,
                             from: origEquip.enhancementLevel,
                             to: editEquip.enhancementLevel,
@@ -21964,48 +22321,48 @@
                 if (origAb?.hrid !== editAb?.hrid) {
                     const origName = getAbilityName(
                         origAb?.hrid,
-                        abilityDetailMap[origAb?.hrid]?.name || origAb?.hrid?.split('/').pop() || i18n_js.t('simEditor.noneLabel')
+                        abilityDetailMap[origAb?.hrid]?.name || origAb?.hrid?.split('/').pop() || i18n.t('simEditor.noneLabel')
                     );
                     const editName = getAbilityName(
                         editAb?.hrid,
-                        abilityDetailMap[editAb?.hrid]?.name || editAb?.hrid?.split('/').pop() || i18n_js.t('simEditor.noneLabel')
+                        abilityDetailMap[editAb?.hrid]?.name || editAb?.hrid?.split('/').pop() || i18n.t('simEditor.noneLabel')
                     );
-                    changes.push(i18n_js.t('simEditor.itemSwapLabel', { from: origName, to: editName }));
+                    changes.push(i18n.t('simEditor.itemSwapLabel', { from: origName, to: editName }));
                 } else if (origAb && editAb && origAb.level !== editAb.level) {
                     const name = getAbilityName(
                         editAb.hrid,
                         abilityDetailMap[editAb.hrid]?.name || editAb.hrid.split('/').pop()
                     );
-                    changes.push(i18n_js.t('simEditor.abilityLevelChangeLabel', { name, from: origAb.level, to: editAb.level }));
+                    changes.push(i18n.t('simEditor.abilityLevelChangeLabel', { name, from: origAb.level, to: editAb.level }));
                 }
             }
 
             const skillKeys = [
-                ['staminaLevel', i18n_js.t('simEditor.skillStamina')],
-                ['intelligenceLevel', i18n_js.t('simEditor.skillIntelligence')],
-                ['attackLevel', i18n_js.t('simEditor.skillAttack')],
-                ['meleeLevel', i18n_js.t('simEditor.skillMelee')],
-                ['defenseLevel', i18n_js.t('simEditor.skillDefense')],
-                ['rangedLevel', i18n_js.t('simEditor.skillRanged')],
-                ['magicLevel', i18n_js.t('simEditor.skillMagic')],
-                ['woodcuttingLevel', i18n_js.t('labSim.skillWoodcutting')],
-                ['foragingLevel', i18n_js.t('labSim.skillForaging')],
-                ['milkingLevel', i18n_js.t('labSim.skillMilking')],
-                ['cookingLevel', i18n_js.t('labSim.skillCooking')],
-                ['brewingLevel', i18n_js.t('labSim.skillBrewing')],
-                ['cheesesmithingLevel', i18n_js.t('labSim.skillCheesesmithing')],
-                ['craftingLevel', i18n_js.t('labSim.skillCrafting')],
-                ['tailoringLevel', i18n_js.t('labSim.skillTailoring')],
-                ['alchemyLevel', i18n_js.t('labSim.skillAlchemy')],
-                ['enhancingLevel', i18n_js.t('labSim.skillEnhancing')],
+                ['staminaLevel', i18n.t('simEditor.skillStamina')],
+                ['intelligenceLevel', i18n.t('simEditor.skillIntelligence')],
+                ['attackLevel', i18n.t('simEditor.skillAttack')],
+                ['meleeLevel', i18n.t('simEditor.skillMelee')],
+                ['defenseLevel', i18n.t('simEditor.skillDefense')],
+                ['rangedLevel', i18n.t('simEditor.skillRanged')],
+                ['magicLevel', i18n.t('simEditor.skillMagic')],
+                ['woodcuttingLevel', i18n.t('labSim.skillWoodcutting')],
+                ['foragingLevel', i18n.t('labSim.skillForaging')],
+                ['milkingLevel', i18n.t('labSim.skillMilking')],
+                ['cookingLevel', i18n.t('labSim.skillCooking')],
+                ['brewingLevel', i18n.t('labSim.skillBrewing')],
+                ['cheesesmithingLevel', i18n.t('labSim.skillCheesesmithing')],
+                ['craftingLevel', i18n.t('labSim.skillCrafting')],
+                ['tailoringLevel', i18n.t('labSim.skillTailoring')],
+                ['alchemyLevel', i18n.t('labSim.skillAlchemy')],
+                ['enhancingLevel', i18n.t('labSim.skillEnhancing')],
             ];
             for (const [key, label] of skillKeys) {
                 if (original[key] !== edited[key]) {
-                    changes.push(i18n_js.t('simEditor.skillLevelChangeLabel', { label, from: original[key], to: edited[key] }));
+                    changes.push(i18n.t('simEditor.skillLevelChangeLabel', { label, from: original[key], to: edited[key] }));
                 }
             }
 
-            const slotTypeLabels = { food: i18n_js.t('labSim.foodLabel'), drinks: i18n_js.t('simEditor.drinkLabelSingular') };
+            const slotTypeLabels = { food: i18n.t('labSim.foodLabel'), drinks: i18n.t('simEditor.drinkLabelSingular') };
             for (const [slotType, prefix] of Object.entries(slotTypeLabels)) {
                 for (let i = 0; i < 3; i++) {
                     const origHrid = original[slotType]?.[i]?.hrid;
@@ -22015,54 +22372,54 @@
                             origHrid,
                             itemDetailMap[origHrid]?.name ||
                                 origHrid?.split('/').pop() ||
-                                i18n_js.t('skillingOptimizer.emptySlotCapitalized')
+                                i18n.t('skillingOptimizer.emptySlotCapitalized')
                         );
                         const editName = getItemName(
                             editHrid,
                             itemDetailMap[editHrid]?.name ||
                                 editHrid?.split('/').pop() ||
-                                i18n_js.t('skillingOptimizer.emptySlotCapitalized')
+                                i18n.t('skillingOptimizer.emptySlotCapitalized')
                         );
                         changes.push(
-                            i18n_js.t('simEditor.consumableChangeLabel', { prefix, index: i + 1, from: origName, to: editName })
+                            i18n.t('simEditor.consumableChangeLabel', { prefix, index: i + 1, from: origName, to: editName })
                         );
                     }
                 }
             }
 
             const tokenLabels = {
-                speed: i18n_js.t('labSim.buffSpeed'),
-                efficiency: i18n_js.t('profitDisplay.efficiencyLabel'),
-                success: i18n_js.t('labSim.buffSuccess'),
-                doubleProgress: i18n_js.t('simEditor.tokenDoubleProgressShort'),
+                speed: i18n.t('labSim.buffSpeed'),
+                efficiency: i18n.t('profitDisplay.efficiencyLabel'),
+                success: i18n.t('labSim.buffSuccess'),
+                doubleProgress: i18n.t('simEditor.tokenDoubleProgressShort'),
             };
             for (const [key, label] of Object.entries(tokenLabels)) {
                 const origVal = original.tokenUpgrades?.[key] || 0;
                 const editVal = edited.tokenUpgrades?.[key] || 0;
                 if (origVal !== editVal) {
-                    changes.push(i18n_js.t('simEditor.tokenChangeLabel', { label, from: origVal, to: editVal }));
+                    changes.push(i18n.t('simEditor.tokenChangeLabel', { label, from: origVal, to: editVal }));
                 }
             }
 
             const cbLabels = {
-                productionEfficiency: i18n_js.t('simEditor.communityProdEffShort'),
-                enhancingSpeed: i18n_js.t('simEditor.communityEnhSpdShort'),
-                gatheringQuantity: i18n_js.t('simEditor.communityGathQtyShort'),
-                experience: i18n_js.t('simEditor.communityExpShort'),
+                productionEfficiency: i18n.t('simEditor.communityProdEffShort'),
+                enhancingSpeed: i18n.t('simEditor.communityEnhSpdShort'),
+                gatheringQuantity: i18n.t('simEditor.communityGathQtyShort'),
+                experience: i18n.t('simEditor.communityExpShort'),
             };
             for (const [key, label] of Object.entries(cbLabels)) {
                 const origVal = original.communityBuffLevels?.[key] || 0;
                 const editVal = edited.communityBuffLevels?.[key] || 0;
                 if (origVal !== editVal) {
-                    changes.push(i18n_js.t('simEditor.communityBuffChangeLabel', { label, from: origVal, to: editVal }));
+                    changes.push(i18n.t('simEditor.communityBuffChangeLabel', { label, from: origVal, to: editVal }));
                 }
             }
 
             const loadoutPrefix = this._selectedLoadoutName || '';
-            if (changes.length === 0) return loadoutPrefix || i18n_js.t('combatSimUi.currentGearLabel');
+            if (changes.length === 0) return loadoutPrefix || i18n.t('combatSimUi.currentGearLabel');
             const changesStr = changes.join(', ');
             return loadoutPrefix
-                ? i18n_js.t('simEditor.loadoutChangesSummary', { prefix: loadoutPrefix, changes: changesStr })
+                ? i18n.t('simEditor.loadoutChangesSummary', { prefix: loadoutPrefix, changes: changesStr })
                 : changesStr;
         }
 
@@ -22459,12 +22816,12 @@
         });
         const consumables = numberInput('consumables', { min: 0, step: 1000 });
         controls.append(
-            field(i18n_js.t('combatSimUi.dungeonLabel'), dungeonSelect),
-            field(i18n_js.t('combatSimUi.tierLabel'), tierSelect),
-            field(i18n_js.t('combatSimUi.dungeonPlayers'), players),
-            field(i18n_js.t('combatSimUi.dungeonMinutes'), minutes),
-            field(i18n_js.t('combatSimUi.dungeonDropQuantity'), dropQuantity),
-            field(i18n_js.t('combatSimUi.dungeonConsumables'), consumables)
+            field(i18n.t('combatSimUi.dungeonLabel'), dungeonSelect),
+            field(i18n.t('combatSimUi.tierLabel'), tierSelect),
+            field(i18n.t('combatSimUi.dungeonPlayers'), players),
+            field(i18n.t('combatSimUi.dungeonMinutes'), minutes),
+            field(i18n.t('combatSimUi.dungeonDropQuantity'), dropQuantity),
+            field(i18n.t('combatSimUi.dungeonConsumables'), consumables)
         );
 
         const row = (label, value, { color = '#e0e0e0', bold = false, indent = false } = {}) => {
@@ -22500,7 +22857,7 @@
         function render() {
             const dungeons = getZones().filter((zone) => zone.isDungeon);
             if (!dungeons.length) {
-                results.replaceChildren(row(i18n_js.t('combatSimUi.dungeonNoData'), ''));
+                results.replaceChildren(row(i18n.t('combatSimUi.dungeonNoData'), ''));
                 return;
             }
             if (!state.dungeon || !dungeons.some((zone) => zone.hrid === state.dungeon)) state.dungeon = dungeons[0].hrid;
@@ -22521,16 +22878,16 @@
                 consumablesPerDay: state.consumables,
             });
             if (!plan) {
-                results.replaceChildren(row(i18n_js.t('combatSimUi.dungeonBadMinutes'), ''));
+                results.replaceChildren(row(i18n.t('combatSimUi.dungeonBadMinutes'), ''));
                 return;
             }
 
             const money = (value) => formatters_js.formatKMB(Math.round(value));
             const nodes = [
-                row(i18n_js.t('combatSimUi.dungeonRunsPerDay'), formatters_js.formatWithSeparator(plan.runsPerDay, 1)),
-                row(i18n_js.t('combatSimUi.dungeonKeysPerDay'), formatters_js.formatWithSeparator(Math.round(plan.keysPerDay))),
-                heading(i18n_js.t('combatSimUi.dungeonValueHeading')),
-                row(i18n_js.t('combatSimUi.dungeonChestValue'), money(plan.chestValuePerDay), { color: '#e8a87c', bold: true }),
+                row(i18n.t('combatSimUi.dungeonRunsPerDay'), formatters_js.formatWithSeparator(plan.runsPerDay, 1)),
+                row(i18n.t('combatSimUi.dungeonKeysPerDay'), formatters_js.formatWithSeparator(Math.round(plan.keysPerDay))),
+                heading(i18n.t('combatSimUi.dungeonValueHeading')),
+                row(i18n.t('combatSimUi.dungeonChestValue'), money(plan.chestValuePerDay), { color: '#e8a87c', bold: true }),
             ];
             for (const drop of plan.drops.slice(0, 6)) {
                 nodes.push(
@@ -22540,8 +22897,8 @@
                 );
             }
             nodes.push(
-                heading(i18n_js.t('combatSimUi.dungeonCostHeading')),
-                row(i18n_js.t('combatSimUi.dungeonKeyCost'), `-${money(plan.keyCostPerDay)}`, { color: BAD, bold: true })
+                heading(i18n.t('combatSimUi.dungeonCostHeading')),
+                row(i18n.t('combatSimUi.dungeonKeyCost'), `-${money(plan.keyCostPerDay)}`, { color: BAD, bold: true })
             );
             for (const key of plan.keys) {
                 nodes.push(
@@ -22554,12 +22911,12 @@
             }
             if (plan.consumablesPerDay > 0) {
                 nodes.push(
-                    row(i18n_js.t('combatSimUi.dungeonConsumablesCost'), `-${money(plan.consumablesPerDay)}`, { color: BAD })
+                    row(i18n.t('combatSimUi.dungeonConsumablesCost'), `-${money(plan.consumablesPerDay)}`, { color: BAD })
                 );
             }
             nodes.push(
-                heading(i18n_js.t('combatSimUi.dungeonNetHeading')),
-                row(i18n_js.t('combatSimUi.dungeonNet'), money(plan.netPerDay), {
+                heading(i18n.t('combatSimUi.dungeonNetHeading')),
+                row(i18n.t('combatSimUi.dungeonNet'), money(plan.netPerDay), {
                     color: plan.netPerDay >= 0 ? GOOD : BAD,
                     bold: true,
                 })
@@ -22567,8 +22924,8 @@
             const note = document.createElement('div');
             note.style.cssText = 'margin-top:10px; color:#777; font-size:11px;';
             note.textContent = plan.hasMissingPrices
-                ? `${i18n_js.t('combatSimUi.dungeonMissingPrices')} ${i18n_js.t('combatSimUi.dungeonAssumptions')}`
-                : i18n_js.t('combatSimUi.dungeonAssumptions');
+                ? `${i18n.t('combatSimUi.dungeonMissingPrices')} ${i18n.t('combatSimUi.dungeonAssumptions')}`
+                : i18n.t('combatSimUi.dungeonAssumptions');
             nodes.push(note);
             results.replaceChildren(...nodes);
         }
@@ -22622,13 +22979,13 @@
     function reasonText(engine) {
         switch (engine.reason) {
             case KERNEL_SKIP.UNAVAILABLE:
-                return i18n_js.t('combatSimUi.simEngineReasonUnavailable');
+                return i18n.t('combatSimUi.simEngineReasonUnavailable');
             case KERNEL_SKIP.GAME_DATA:
-                return i18n_js.t('combatSimUi.simEngineReasonGameData', { detail: engine.detail });
+                return i18n.t('combatSimUi.simEngineReasonGameData', { detail: engine.detail });
             case KERNEL_SKIP.SETUP:
-                return i18n_js.t('combatSimUi.simEngineReasonSetup');
+                return i18n.t('combatSimUi.simEngineReasonSetup');
             default:
-                return i18n_js.t('combatSimUi.simEngineReasonFailed');
+                return i18n.t('combatSimUi.simEngineReasonFailed');
         }
     }
 
@@ -22641,11 +22998,11 @@
         if (engines.length === 0) return '';
 
         const builtin = engines.filter((engine) => engine.name !== SIM_ENGINE_KERNEL);
-        if (builtin.length === 0) return i18n_js.t('combatSimUi.simEngineKernel');
+        if (builtin.length === 0) return i18n.t('combatSimUi.simEngineKernel');
 
         const reason = reasonText(builtin[0]);
-        if (builtin.length === engines.length) return i18n_js.t('combatSimUi.simEngineBuiltin', { reason });
-        return i18n_js.t('combatSimUi.simEngineMixed', {
+        if (builtin.length === engines.length) return i18n.t('combatSimUi.simEngineBuiltin', { reason });
+        return i18n.t('combatSimUi.simEngineMixed', {
             kernel: engines.length - builtin.length,
             total: engines.length,
             reason,
@@ -22671,10 +23028,10 @@
      * @returns {string}
      */
     function formatElapsed$1(seconds) {
-        if (seconds < 60) return i18n_js.t('combatSimUi.durationSeconds', { seconds: formatters_js.formatFixed(seconds, 1) });
+        if (seconds < 60) return i18n.t('combatSimUi.durationSeconds', { seconds: formatters_js.formatFixed(seconds, 1) });
         const m = Math.floor(seconds / 60);
         const s = (seconds % 60).toFixed(0);
-        return i18n_js.t('combatSimUi.durationMinutesSeconds', { minutes: m, seconds: s });
+        return i18n.t('combatSimUi.durationMinutesSeconds', { minutes: m, seconds: s });
     }
 
     class CombatSimUI {
@@ -22756,7 +23113,7 @@
             flex-shrink: 0;
         `;
             header.innerHTML = `
-            <span style="font-weight:700; font-size:14px; color:${ACCENT$1};">${i18n_js.t('combatSimUi.panelTitle')}</span>
+            <span style="font-weight:700; font-size:14px; color:${ACCENT$1};">${i18n.t('combatSimUi.panelTitle')}</span>
             <button id="mwi-csim-close" style="
                 background:none; border:none; color:#aaa; font-size:22px;
                 cursor:pointer; padding:0; line-height:1;">×</button>
@@ -22788,11 +23145,11 @@
             border-bottom: 2px solid ${active ? ACCENT$1 : 'transparent'};
         `;
             tabBar.innerHTML = `
-            <button id="mwi-csim-tab-configure" style="${tabStyle(true)}">${i18n_js.t('combatSimUi.tabConfigure')}</button>
-            <button id="mwi-csim-tab-results" style="${tabStyle(false)}">${i18n_js.t('combatSimUi.tabResults')}</button>
-            <button id="mwi-csim-tab-seek" style="${tabStyle(false)}">${i18n_js.t('combatSimUi.tabSeek')}</button>
-            <button id="mwi-csim-tab-upgrade" style="${tabStyle(false)}">${i18n_js.t('combatSimUi.tabUpgrade')}</button>
-            <button id="mwi-csim-tab-dungeon" style="${tabStyle(false)}">${i18n_js.t('combatSimUi.tabDungeon')}</button>
+            <button id="mwi-csim-tab-configure" style="${tabStyle(true)}">${i18n.t('combatSimUi.tabConfigure')}</button>
+            <button id="mwi-csim-tab-results" style="${tabStyle(false)}">${i18n.t('combatSimUi.tabResults')}</button>
+            <button id="mwi-csim-tab-seek" style="${tabStyle(false)}">${i18n.t('combatSimUi.tabSeek')}</button>
+            <button id="mwi-csim-tab-upgrade" style="${tabStyle(false)}">${i18n.t('combatSimUi.tabUpgrade')}</button>
+            <button id="mwi-csim-tab-dungeon" style="${tabStyle(false)}">${i18n.t('combatSimUi.tabDungeon')}</button>
         `;
 
             // Configure tab content
@@ -22818,12 +23175,12 @@
                 'width:60px; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:3px 6px; font-size:12px; text-align:center;';
 
             controls.innerHTML = `
-            <label style="color:#888; font-size:12px;">${i18n_js.t('combatSimUi.zoneLabel')}</label>
+            <label style="color:#888; font-size:12px;">${i18n.t('combatSimUi.zoneLabel')}</label>
             <select id="mwi-csim-zone" style="${selectStyle}"></select>
-            <label style="color:#888; font-size:12px;">${i18n_js.t('combatSimUi.tierLabel')}</label>
+            <label style="color:#888; font-size:12px;">${i18n.t('combatSimUi.tierLabel')}</label>
             <select id="mwi-csim-tier" style="${selectStyle} flex:0; width:64px; min-width:64px;">
             </select>
-            <label style="color:#888; font-size:12px;">${i18n_js.t('combatSimUi.hoursLabel')}</label>
+            <label style="color:#888; font-size:12px;">${i18n.t('combatSimUi.hoursLabel')}</label>
             <input id="mwi-csim-hours" type="number" min="1" max="10000" value="${config.getSettingValue('combatSim_defaultHours', 100)}" style="${inputStyle}">
             <button id="mwi-csim-run" style="
                 margin-left: auto;
@@ -22834,7 +23191,7 @@
                 padding: 5px 14px;
                 font-size: 12px;
                 font-weight: 600;
-                cursor: pointer;">${i18n_js.t('combatSimUi.simulateButton')}</button>
+                cursor: pointer;">${i18n.t('combatSimUi.simulateButton')}</button>
         `;
 
             // All Zones controls row
@@ -22854,17 +23211,17 @@
             allZonesRow.innerHTML = `
             <label style="${labelStyle}">
                 <input type="checkbox" id="mwi-csim-allzones-group" style="${checkboxStyle}">
-                ${i18n_js.t('combatSimUi.simAllZonesLabel')}
+                ${i18n.t('combatSimUi.simAllZonesLabel')}
             </label>
             <label style="${labelStyle}">
                 <input type="checkbox" id="mwi-csim-allzones-solo" style="${checkboxStyle}">
-                ${i18n_js.t('combatSimUi.simAllSoloLabel')}
+                ${i18n.t('combatSimUi.simAllSoloLabel')}
             </label>
-            <label id="mwi-csim-allzones-hours-label" style="color:#888; font-size:12px; display:none;">${i18n_js.t('combatSimUi.hoursLabel')}</label>
+            <label id="mwi-csim-allzones-hours-label" style="color:#888; font-size:12px; display:none;">${i18n.t('combatSimUi.hoursLabel')}</label>
             <input id="mwi-csim-allzones-hours" type="number" min="1" max="10000" value="${config.getSettingValue('combatSim_allZonesDefaultHours', 10)}" style="display:none; width:60px; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:3px 6px; font-size:12px; text-align:center;">
-            <label id="mwi-csim-earlyexit-label" style="${labelStyle} display:none;" title="${i18n_js.t('combatSimUi.skipWorseTiersTooltip')}">
+            <label id="mwi-csim-earlyexit-label" style="${labelStyle} display:none;" title="${i18n.t('combatSimUi.skipWorseTiersTooltip')}">
                 <input type="checkbox" id="mwi-csim-earlyexit" style="${checkboxStyle}" checked>
-                ${i18n_js.t('combatSimUi.skipWorseTiersLabel')}
+                ${i18n.t('combatSimUi.skipWorseTiersLabel')}
             </label>
         `;
 
@@ -22884,7 +23241,7 @@
             const editorArea = document.createElement('div');
             editorArea.id = 'mwi-csim-editor';
             editorArea.style.cssText = 'flex:1; overflow-y:auto; padding:10px 14px;';
-            editorArea.innerHTML = `<div style="color:#555; font-size:12px; text-align:center; padding:20px 0;">${i18n_js.t('combatSimUi.loadingLoadout')}</div>`;
+            editorArea.innerHTML = `<div style="color:#555; font-size:12px; text-align:center; padding:20px 0;">${i18n.t('combatSimUi.loadingLoadout')}</div>`;
 
             this._editor = new SimEditor({ editorEl: editorArea, labMode: false });
 
@@ -22937,7 +23294,7 @@
                     font-weight:600;
                     cursor:pointer;
                     font-family:inherit;
-                    flex-shrink:0;">${i18n_js.t('combatSimUi.stopButton')}</button>
+                    flex-shrink:0;">${i18n.t('combatSimUi.stopButton')}</button>
             </div>
         `;
 
@@ -22965,13 +23322,13 @@
             flex-shrink: 0;
         `;
             seekControls.innerHTML = `
-            <label style="color:#888; font-size:12px;">${i18n_js.t('settings.itemLabel')}</label>
-            <input id="mwi-csim-seek-input" type="text" placeholder="${i18n_js.t('combatSimUi.searchItemPlaceholder')}" style="
+            <label style="color:#888; font-size:12px;">${i18n.t('settings.itemLabel')}</label>
+            <input id="mwi-csim-seek-input" type="text" placeholder="${i18n.t('combatSimUi.searchItemPlaceholder')}" style="
                 flex:1; min-width:0;
                 background:#1a1a2e; color:#e0e0e0;
                 border:1px solid #444; border-radius:4px;
                 padding:3px 6px; font-size:12px; font-family:inherit;">
-            <label style="color:#888; font-size:12px;">${i18n_js.t('combatSimUi.hoursLabel')}</label>
+            <label style="color:#888; font-size:12px;">${i18n.t('combatSimUi.hoursLabel')}</label>
             <input id="mwi-csim-seek-hours" type="number" min="1" max="10000" value="${config.getSettingValue('combatSim_seekDefaultHours', 10)}" style="
                 width:60px; background:#1a1a2e; color:#e0e0e0;
                 border:1px solid #444; border-radius:4px;
@@ -22985,7 +23342,7 @@
                 font-size: 12px;
                 font-weight: 600;
                 cursor: pointer;
-                font-family: inherit;">${i18n_js.t('combatSimUi.tabSeek')}</button>
+                font-family: inherit;">${i18n.t('combatSimUi.tabSeek')}</button>
             <button id="mwi-csim-seek-stop" style="
                 display:none;
                 background:rgba(244, 67, 54, 0.2);
@@ -22996,7 +23353,7 @@
                 font-size:12px;
                 font-weight:600;
                 cursor:pointer;
-                font-family:inherit;">${i18n_js.t('combatSimUi.stopButton')}</button>
+                font-family:inherit;">${i18n.t('combatSimUi.stopButton')}</button>
         `;
 
             const seekSuggestions = document.createElement('div');
@@ -23047,30 +23404,30 @@
             flex-shrink: 0;
         `;
             upgradeControls.innerHTML = `
-            <label style="color:#888; font-size:12px;">${i18n_js.t('combatSimUi.playerLabel')}</label>
+            <label style="color:#888; font-size:12px;">${i18n.t('combatSimUi.playerLabel')}</label>
             <select id="mwi-csim-upgrade-player" style="${selectStyle}"></select>
-            <label style="color:#888; font-size:12px;">${i18n_js.t('combatSimUi.modeLabel')}</label>
+            <label style="color:#888; font-size:12px;">${i18n.t('combatSimUi.modeLabel')}</label>
             <select id="mwi-csim-upgrade-mode" style="${selectStyle}">
-                <option value="equipment">${i18n_js.t('combatSimUi.equipmentOption')}</option>
-                <option value="ability_level">${i18n_js.t('combatSimUi.abilityLevelsOption')}</option>
-                <option value="ability_swap">${i18n_js.t('combatSimUi.abilitySwapsOption')}</option>
-                <option value="house">${i18n_js.t('combatSimUi.houseRoomsOption')}</option>
+                <option value="equipment">${i18n.t('combatSimUi.equipmentOption')}</option>
+                <option value="ability_level">${i18n.t('combatSimUi.abilityLevelsOption')}</option>
+                <option value="ability_swap">${i18n.t('combatSimUi.abilitySwapsOption')}</option>
+                <option value="house">${i18n.t('combatSimUi.houseRoomsOption')}</option>
             </select>
             <span id="mwi-csim-upgrade-level-group" style="display:none; align-items:center; gap:4px;">
                 <select id="mwi-csim-upgrade-level-type" style="
                     background:#1a1a2e; color:#e0e0e0; border:1px solid #444;
                     border-radius:3px; padding:3px 5px; font-size:12px;">
-                    <option value="increment">${i18n_js.t('combatSimUi.incrementLevelsOption')}</option>
-                    <option value="target">${i18n_js.t('combatSimUi.targetLevelOption')}</option>
+                    <option value="increment">${i18n.t('combatSimUi.incrementLevelsOption')}</option>
+                    <option value="target">${i18n.t('combatSimUi.targetLevelOption')}</option>
                 </select>
                 <input id="mwi-csim-upgrade-target-level" type="number" min="1" max="200" value="5" placeholder="+5" style="
                     width:55px; background:#1a1a2e; color:#e0e0e0; border:1px solid #444;
                     border-radius:3px; padding:3px 5px; font-size:12px; text-align:center;"
-                    title="${i18n_js.t('combatSimUi.levelsToAddTitle')}">
+                    title="${i18n.t('combatSimUi.levelsToAddTitle')}">
             </span>
             <label style="display:flex; align-items:center; gap:4px; color:#888; font-size:12px; cursor:pointer;">
                 <input type="checkbox" id="mwi-csim-upgrade-skip-back" style="margin:0; cursor:pointer;">
-                ${i18n_js.t('combatSimUi.skipBackLabel')}
+                ${i18n.t('combatSimUi.skipBackLabel')}
             </label>
             <button id="mwi-csim-upgrade-run" style="
                 background: ${ACCENT_BTN_BG$1};
@@ -23081,7 +23438,7 @@
                 font-size: 12px;
                 font-weight: 600;
                 cursor: pointer;
-                font-family: inherit;">${i18n_js.t('combatSimUi.analyzeButton')}</button>
+                font-family: inherit;">${i18n.t('combatSimUi.analyzeButton')}</button>
             <button id="mwi-csim-upgrade-stop" style="
                 display:none;
                 background:rgba(244, 67, 54, 0.2);
@@ -23092,7 +23449,7 @@
                 font-size:12px;
                 font-weight:600;
                 cursor:pointer;
-                font-family:inherit;">${i18n_js.t('combatSimUi.stopButton')}</button>
+                font-family:inherit;">${i18n.t('combatSimUi.stopButton')}</button>
         `;
 
             const upgradeProgress = document.createElement('div');
@@ -23120,7 +23477,7 @@
             status.id = 'mwi-csim-status';
             status.style.cssText =
                 'padding:6px 14px; color:#555; font-size:11px; border-top:1px solid #1a1a1a; flex-shrink:0; text-align:center;';
-            status.textContent = i18n_js.t('combatSimUi.statusSelectZoneSimulate');
+            status.textContent = i18n.t('combatSimUi.statusSelectZoneSimulate');
 
             this.panel.appendChild(header);
             this.panel.appendChild(tabBar);
@@ -23199,11 +23556,11 @@
                 if (e.target.value === 'increment') {
                     input.value = '5';
                     input.placeholder = '+5';
-                    input.title = i18n_js.t('combatSimUi.levelsToAddTitle');
+                    input.title = i18n.t('combatSimUi.levelsToAddTitle');
                 } else {
                     input.value = '';
-                    input.placeholder = i18n_js.t('combatSimUi.exampleLevelPlaceholder');
-                    input.title = i18n_js.t('combatSimUi.absoluteTargetLevelTitle');
+                    input.placeholder = i18n.t('combatSimUi.exampleLevelPlaceholder');
+                    input.title = i18n.t('combatSimUi.absoluteTargetLevelTitle');
                 }
             });
             this.panel.querySelector('#mwi-csim-upgrade-target-level').addEventListener('change', (e) => {
@@ -23277,7 +23634,7 @@
                 option.value = zone.hrid;
                 const localizedZoneName = getActionName(zone.hrid, zone.name);
                 option.textContent = zone.isDungeon
-                    ? i18n_js.t('combatSimUi.dungeonZonePrefix', { name: localizedZoneName })
+                    ? i18n.t('combatSimUi.dungeonZonePrefix', { name: localizedZoneName })
                     : localizedZoneName;
                 zoneSelect.appendChild(option);
             }
@@ -23391,7 +23748,7 @@
             checklist.innerHTML = `
             <label style="display:flex; align-items:center; gap:4px; color:${ACCENT$1}; font-size:11px; font-weight:600; margin-bottom:4px; cursor:pointer;">
                 <input type="checkbox" id="${checkAllId}" checked style="margin:0; cursor:pointer;">
-                ${i18n_js.t('combatSimUi.checkAllLabel')}
+                ${i18n.t('combatSimUi.checkAllLabel')}
             </label>
         `;
 
@@ -23451,27 +23808,27 @@
             container.style.display = 'block';
 
             const skillCols = [
-                { key: 'totalXP', label: i18n_js.t('combatSimUi.colTotalXpPerHr') },
-                { key: 'profitDay', label: i18n_js.t('combatSimUi.colProfitPerDay') },
-                { key: 'stamina', label: i18n_js.t('combatSimUi.colStamina') },
-                { key: 'intelligence', label: i18n_js.t('combatSimUi.colIntelligence') },
-                { key: 'attack', label: i18n_js.t('combatSimUi.colAttack') },
-                { key: 'melee', label: i18n_js.t('combatSimUi.colMelee') },
-                { key: 'defense', label: i18n_js.t('combatSimUi.colDefense') },
-                { key: 'ranged', label: i18n_js.t('combatSimUi.colRanged') },
-                { key: 'magic', label: i18n_js.t('combatSimUi.colMagic') },
+                { key: 'totalXP', label: i18n.t('combatSimUi.colTotalXpPerHr') },
+                { key: 'profitDay', label: i18n.t('combatSimUi.colProfitPerDay') },
+                { key: 'stamina', label: i18n.t('combatSimUi.colStamina') },
+                { key: 'intelligence', label: i18n.t('combatSimUi.colIntelligence') },
+                { key: 'attack', label: i18n.t('combatSimUi.colAttack') },
+                { key: 'melee', label: i18n.t('combatSimUi.colMelee') },
+                { key: 'defense', label: i18n.t('combatSimUi.colDefense') },
+                { key: 'ranged', label: i18n.t('combatSimUi.colRanged') },
+                { key: 'magic', label: i18n.t('combatSimUi.colMagic') },
             ];
 
             const cols = [
-                { key: 'zone', label: i18n_js.t('combatSimUi.colZone') },
-                { key: 'tier', label: i18n_js.t('combatSimUi.colTier') },
-                { key: 'encounters', label: i18n_js.t('combatSimUi.colEncPerHr') },
-                { key: 'deaths', label: i18n_js.t('combatSimUi.colDeathsPerHr') },
-                { key: 'oom', label: i18n_js.t('combatSimUi.colOom') },
+                { key: 'zone', label: i18n.t('combatSimUi.colZone') },
+                { key: 'tier', label: i18n.t('combatSimUi.colTier') },
+                { key: 'encounters', label: i18n.t('combatSimUi.colEncPerHr') },
+                { key: 'deaths', label: i18n.t('combatSimUi.colDeathsPerHr') },
+                { key: 'oom', label: i18n.t('combatSimUi.colOom') },
                 ...skillCols,
-                { key: 'revenue', label: i18n_js.t('combatSimUi.colRevPerHr') },
-                { key: 'expenses', label: i18n_js.t('combatSimUi.colCostPerHr') },
-                { key: 'profit', label: i18n_js.t('combatSimUi.colProfitPerHr') },
+                { key: 'revenue', label: i18n.t('combatSimUi.colRevPerHr') },
+                { key: 'expenses', label: i18n.t('combatSimUi.colCostPerHr') },
+                { key: 'profit', label: i18n.t('combatSimUi.colProfitPerHr') },
             ];
 
             // Build row data
@@ -23734,7 +24091,7 @@
                 if (match) {
                     this._seekSelectedItem = match;
                 } else {
-                    this._setStatus(i18n_js.t('combatSimUi.statusNoItemSelected'));
+                    this._setStatus(i18n.t('combatSimUi.statusNoItemSelected'));
                     return;
                 }
             }
@@ -23744,7 +24101,7 @@
 
             const gameData = combatSimAdapter_js.buildGameDataPayload();
             if (!gameData) {
-                this._setStatus(i18n_js.t('combatSimUi.statusNoGameData'));
+                this._setStatus(i18n.t('combatSimUi.statusNoGameData'));
                 return;
             }
 
@@ -23752,7 +24109,7 @@
             if (!zones.length) {
                 const resultsEl = this.panel?.querySelector('#mwi-csim-seek-results');
                 if (resultsEl)
-                    resultsEl.innerHTML = `<div style="color:#888; font-size:12px; padding:20px 0; text-align:center;">${i18n_js.t('combatSimUi.noZonesDropItem')}</div>`;
+                    resultsEl.innerHTML = `<div style="color:#888; font-size:12px; padding:20px 0; text-align:center;">${i18n.t('combatSimUi.noZonesDropItem')}</div>`;
                 return;
             }
 
@@ -23774,7 +24131,7 @@
             }
 
             if (!playerDTOs.length) {
-                this._setStatus(i18n_js.t('combatSimUi.statusNoCharacterData'));
+                this._setStatus(i18n.t('combatSimUi.statusNoCharacterData'));
                 return;
             }
 
@@ -23802,7 +24159,7 @@
             const zoneCount = zones.length;
             this.elapsedTimer = setInterval(() => {
                 const elapsed = (Date.now() - simStartTime) / 1000;
-                this._setStatus(i18n_js.t('combatSimUi.statusSeeking', { itemName, zoneCount, elapsed: formatElapsed$1(elapsed) }));
+                this._setStatus(i18n.t('combatSimUi.statusSeeking', { itemName, zoneCount, elapsed: formatElapsed$1(elapsed) }));
             }, 100);
 
             try {
@@ -23854,17 +24211,17 @@
                 this._seekSortAsc = false;
                 this._displaySeekResults(seekRows, itemName);
                 this._setStatus(
-                    i18n_js.t('combatSimUi.statusSeekComplete', { elapsed: totalElapsed, count: seekRows.length, itemName })
+                    i18n.t('combatSimUi.statusSeekComplete', { elapsed: totalElapsed, count: seekRows.length, itemName })
                 );
             } catch (error) {
                 clearInterval(this.elapsedTimer);
                 this.elapsedTimer = null;
                 if (error.message === 'Cancelled') {
-                    this._setStatus(i18n_js.t('combatSimUi.statusSeekCancelled'));
+                    this._setStatus(i18n.t('combatSimUi.statusSeekCancelled'));
                 } else {
                     console.error('[CombatSimUI] Seek simulation failed:', error);
                     this._setStatus(
-                        i18n_js.t('combatSimUi.statusSeekError', { message: error.message || i18n_js.t('settings.unknownErrorFallback') })
+                        i18n.t('combatSimUi.statusSeekError', { message: error.message || i18n.t('settings.unknownErrorFallback') })
                     );
                 }
             } finally {
@@ -23888,17 +24245,17 @@
             if (!container) return;
 
             if (!rows.length) {
-                container.innerHTML = `<div style="color:#888; font-size:12px; padding:20px 0; text-align:center;">${i18n_js.t('combatSimUi.noZonesDropItemNamed', { itemName })}</div>`;
+                container.innerHTML = `<div style="color:#888; font-size:12px; padding:20px 0; text-align:center;">${i18n.t('combatSimUi.noZonesDropItemNamed', { itemName })}</div>`;
                 return;
             }
 
             const cols = [
-                { key: 'zone', label: i18n_js.t('combatSimUi.colZone') },
-                { key: 'tier', label: i18n_js.t('combatSimUi.colTier') },
-                { key: 'itemsPerHour', label: i18n_js.t('combatSimUi.colItemsPerHr') },
-                { key: 'profitPerHour', label: i18n_js.t('combatSimUi.colProfitPerHr') },
-                { key: 'costPerHour', label: i18n_js.t('combatSimUi.colCostPerHr') },
-                { key: 'costPerDrop', label: i18n_js.t('combatSimUi.colCostPerDrop') },
+                { key: 'zone', label: i18n.t('combatSimUi.colZone') },
+                { key: 'tier', label: i18n.t('combatSimUi.colTier') },
+                { key: 'itemsPerHour', label: i18n.t('combatSimUi.colItemsPerHr') },
+                { key: 'profitPerHour', label: i18n.t('combatSimUi.colProfitPerHr') },
+                { key: 'costPerHour', label: i18n.t('combatSimUi.colCostPerHr') },
+                { key: 'costPerDrop', label: i18n.t('combatSimUi.colCostPerDrop') },
             ];
 
             // Sort
@@ -23969,7 +24326,7 @@
                 .join('');
 
             container.innerHTML = `
-            <div style="font-size:11px; color:#888; margin-bottom:8px;">${i18n_js.t('combatSimUi.bestSourcesFor', { itemName: `<strong style="color:${ACCENT$1};">${itemName}</strong>` })}</div>
+            <div style="font-size:11px; color:#888; margin-bottom:8px;">${i18n.t('combatSimUi.bestSourcesFor', { itemName: `<strong style="color:${ACCENT$1};">${itemName}</strong>` })}</div>
             <div style="overflow-x:auto;">
                 <table style="width:100%; border-collapse:collapse; min-width:400px;">
                     <thead><tr>${headerCells}</tr></thead>
@@ -24039,27 +24396,27 @@
             if (tab === 'configure') {
                 configureContent.style.display = 'flex';
                 tabConfigure.style.cssText = activeStyle;
-                this._setStatus(i18n_js.t('combatSimUi.statusSelectZoneSimulate'));
+                this._setStatus(i18n.t('combatSimUi.statusSelectZoneSimulate'));
             } else if (tab === 'seek') {
                 if (seekContent) seekContent.style.display = 'flex';
                 if (tabSeek) tabSeek.style.cssText = activeStyle;
                 this._populateSeekItems();
-                this._setStatus(i18n_js.t('combatSimUi.statusSearchSeek'));
+                this._setStatus(i18n.t('combatSimUi.statusSearchSeek'));
             } else if (tab === 'dungeon') {
                 if (dungeonContent) dungeonContent.style.display = 'flex';
                 if (tabDungeon) tabDungeon.style.cssText = activeStyle;
                 this._dungeonTab?.refresh();
-                this._setStatus(i18n_js.t('combatSimUi.statusDungeonPlanner'));
+                this._setStatus(i18n.t('combatSimUi.statusDungeonPlanner'));
             } else if (tab === 'upgrade') {
                 if (upgradeContent) upgradeContent.style.display = 'flex';
                 if (tabUpgrade) tabUpgrade.style.cssText = activeStyle;
                 this._populateUpgradePlayerSelector();
-                this._setStatus(i18n_js.t('combatSimUi.statusSelectPlayerAnalyze'));
+                this._setStatus(i18n.t('combatSimUi.statusSelectPlayerAnalyze'));
             } else {
                 resultsContent.style.display = 'flex';
                 tabResults.style.cssText = activeStyle;
                 if (!this.isRunning && !this._lastSimResult && !this._allZonesResults) {
-                    this._setStatus(i18n_js.t('combatSimUi.statusNoResultsYet'));
+                    this._setStatus(i18n.t('combatSimUi.statusNoResultsYet'));
                 }
             }
         }
@@ -24073,7 +24430,7 @@
                 // Stop the running simulation
                 combatSimRunner_js.cancelSimulation();
                 allZonesRunner_js.cancelAllZonesSimulation();
-                this._setStatus(i18n_js.t('combatSimUi.statusSimulationCancelled'));
+                this._setStatus(i18n.t('combatSimUi.statusSimulationCancelled'));
                 this._switchTab('configure');
                 return;
             }
@@ -24095,13 +24452,13 @@
             );
 
             if (!zoneHrid) {
-                this._setStatus(i18n_js.t('combatSimUi.statusNoZoneSelected'));
+                this._setStatus(i18n.t('combatSimUi.statusNoZoneSelected'));
                 return;
             }
 
             const gameData = combatSimAdapter_js.buildGameDataPayload();
             if (!gameData) {
-                this._setStatus(i18n_js.t('combatSimUi.statusNoGameData'));
+                this._setStatus(i18n.t('combatSimUi.statusNoGameData'));
                 return;
             }
 
@@ -24126,7 +24483,7 @@
             }
 
             if (!playerDTOs.length) {
-                this._setStatus(i18n_js.t('combatSimUi.statusNoCharacterData'));
+                this._setStatus(i18n.t('combatSimUi.statusNoCharacterData'));
                 return;
             }
 
@@ -24134,7 +24491,7 @@
             const zones = combatSimAdapter_js.getCombatZones();
             const selectedZone = zones.find((z) => z.hrid === zoneHrid);
             if (selectedZone && !selectedZone.isDungeon && playerDTOs.length > 3) {
-                this._showWarning(i18n_js.t('combatSimUi.warningMaxPlayers', { count: playerDTOs.length }));
+                this._showWarning(i18n.t('combatSimUi.warningMaxPlayers', { count: playerDTOs.length }));
                 return;
             }
 
@@ -24146,8 +24503,8 @@
             // Show party info
             const partyInfo =
                 playerDTOs.length > 1
-                    ? i18n_js.t('combatSimUi.partyInfoLabel', { loaded: playerDTOs.length, missing: missingMembers.length })
-                    : i18n_js.t('combatSimUi.soloLabel');
+                    ? i18n.t('combatSimUi.partyInfoLabel', { loaded: playerDTOs.length, missing: missingMembers.length })
+                    : i18n.t('combatSimUi.soloLabel');
 
             // Disable Simulate button during run
             this.isRunning = true;
@@ -24172,7 +24529,7 @@
             const simStartTime = Date.now();
             this.elapsedTimer = setInterval(() => {
                 const elapsed = (Date.now() - simStartTime) / 1000;
-                this._setStatus(i18n_js.t('combatSimUi.statusSimulating', { partyInfo, elapsed: formatElapsed$1(elapsed) }));
+                this._setStatus(i18n.t('combatSimUi.statusSimulating', { partyInfo, elapsed: formatElapsed$1(elapsed) }));
             }, 100);
 
             try {
@@ -24193,7 +24550,7 @@
                 this._lastGameData = gameData;
 
                 // Generate label before displaying (display may re-render)
-                const historyLabel = this._editor?.generateSimLabel() || i18n_js.t('combatSimUi.currentGearLabel');
+                const historyLabel = this._editor?.generateSimLabel() || i18n.t('combatSimUi.currentGearLabel');
 
                 // Add history entry (metrics filled after _displayResults computes them)
                 const historyEntry = {
@@ -24234,18 +24591,18 @@
                 this._displayResults(simResult, hours, gameData);
                 this._switchTab('results');
                 const modeLabels = {
-                    conservative: i18n_js.t('combatSimUi.pricingModeConservative'),
-                    hybrid: i18n_js.t('combatSimUi.pricingModeHybrid'),
-                    optimistic: i18n_js.t('combatSimUi.pricingModeOptimistic'),
-                    patientBuy: i18n_js.t('combatSimUi.pricingModePatientBuy'),
+                    conservative: i18n.t('combatSimUi.pricingModeConservative'),
+                    hybrid: i18n.t('combatSimUi.pricingModeHybrid'),
+                    optimistic: i18n.t('combatSimUi.pricingModeOptimistic'),
+                    patientBuy: i18n.t('combatSimUi.pricingModePatientBuy'),
                 };
                 const mode = config.getSettingValue('profitCalc_pricingMode', 'hybrid');
                 const modeLabel = modeLabels[mode] || mode;
                 const missingNote = missingMembers.length
-                    ? i18n_js.t('combatSimUi.missingMembersNote', { names: missingMembers.join(', ') })
+                    ? i18n.t('combatSimUi.missingMembersNote', { names: missingMembers.join(', ') })
                     : '';
                 this._setStatus(
-                    i18n_js.t('combatSimUi.statusSimulationComplete', {
+                    i18n.t('combatSimUi.statusSimulationComplete', {
                         elapsed: totalElapsed,
                         hours: formatters_js.formatWithSeparator(hours),
                         partyInfo,
@@ -24257,12 +24614,12 @@
                 clearInterval(this.elapsedTimer);
                 this.elapsedTimer = null;
                 if (error.message === 'Cancelled') {
-                    this._setStatus(i18n_js.t('combatSimUi.statusSimulationCancelled'));
+                    this._setStatus(i18n.t('combatSimUi.statusSimulationCancelled'));
                 } else {
                     console.error('[CombatSimUI] Simulation failed:', error);
                     this._setStatus(
-                        i18n_js.t('combatSimUi.statusSimulationError', {
-                            message: error.message || i18n_js.t('settings.unknownErrorFallback'),
+                        i18n.t('combatSimUi.statusSimulationError', {
+                            message: error.message || i18n.t('settings.unknownErrorFallback'),
                         })
                     );
                 }
@@ -24280,7 +24637,7 @@
         async _onSimulateAllZones() {
             const selectedZones = this._getSelectedAllZones();
             if (!selectedZones.length) {
-                this._setStatus(i18n_js.t('combatSimUi.statusNoZonesSelected'));
+                this._setStatus(i18n.t('combatSimUi.statusNoZonesSelected'));
                 return;
             }
 
@@ -24295,7 +24652,7 @@
 
             const gameData = combatSimAdapter_js.buildGameDataPayload();
             if (!gameData) {
-                this._setStatus(i18n_js.t('combatSimUi.statusNoGameData'));
+                this._setStatus(i18n.t('combatSimUi.statusNoGameData'));
                 return;
             }
 
@@ -24312,13 +24669,13 @@
             }
 
             if (!playerDTOs.length) {
-                this._setStatus(i18n_js.t('combatSimUi.statusNoCharacterData'));
+                this._setStatus(i18n.t('combatSimUi.statusNoCharacterData'));
                 return;
             }
 
             // All-zones is always non-dungeon — enforce 3-player max
             if (playerDTOs.length > 3) {
-                this._showWarning(i18n_js.t('combatSimUi.warningMaxPlayers', { count: playerDTOs.length }));
+                this._showWarning(i18n.t('combatSimUi.warningMaxPlayers', { count: playerDTOs.length }));
                 return;
             }
 
@@ -24348,7 +24705,7 @@
             this.elapsedTimer = setInterval(() => {
                 const elapsed = (Date.now() - simStartTime) / 1000;
                 this._setStatus(
-                    i18n_js.t('combatSimUi.statusSimulatingZones', { count: zoneCount, elapsed: formatElapsed$1(elapsed) })
+                    i18n.t('combatSimUi.statusSimulatingZones', { count: zoneCount, elapsed: formatElapsed$1(elapsed) })
                 );
             }, 100);
 
@@ -24393,7 +24750,7 @@
                 this._displayAllZonesResults(zoneResults, hours, gameData);
                 this._switchTab('results');
                 this._setStatus(
-                    i18n_js.t('combatSimUi.statusAllZonesComplete', {
+                    i18n.t('combatSimUi.statusAllZonesComplete', {
                         elapsed: totalElapsed,
                         count: zoneCount,
                         hours: formatters_js.formatWithSeparator(hours),
@@ -24403,12 +24760,12 @@
                 clearInterval(this.elapsedTimer);
                 this.elapsedTimer = null;
                 if (error.message === 'Cancelled') {
-                    this._setStatus(i18n_js.t('combatSimUi.statusSimulationCancelled'));
+                    this._setStatus(i18n.t('combatSimUi.statusSimulationCancelled'));
                 } else {
                     console.error('[CombatSimUI] All zones simulation failed:', error);
                     this._setStatus(
-                        i18n_js.t('combatSimUi.statusSimulationError', {
-                            message: error.message || i18n_js.t('settings.unknownErrorFallback'),
+                        i18n.t('combatSimUi.statusSimulationError', {
+                            message: error.message || i18n.t('settings.unknownErrorFallback'),
                         })
                     );
                 }
@@ -24492,13 +24849,13 @@
             const deathsPerHr = playerDeaths / hours;
 
             html += `<div style="${sectionStyle}">`;
-            html += `<div style="${headingStyle}">${i18n_js.t('combatSimUi.overviewHeading')}</div>`;
+            html += `<div style="${headingStyle}">${i18n.t('combatSimUi.overviewHeading')}</div>`;
             html += `<div style="${rowStyle}">`;
-            html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.colEncPerHr')}</span>`;
+            html += `<span style="${labelStyle}">${i18n.t('combatSimUi.colEncPerHr')}</span>`;
             html += `<span style="${valueStyle}">${formatters_js.formatWithSeparator(Math.round(encountersPerHr))}${this._formatDelta(encountersPerHr, prevEncPerHr)}</span>`;
             html += '</div>';
             html += `<div style="${rowStyle}">`;
-            html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.colDeathsPerHr')}</span>`;
+            html += `<span style="${labelStyle}">${i18n.t('combatSimUi.colDeathsPerHr')}</span>`;
             html += `<span style="${valueStyle}">${this._formatDeaths(deathsPerHr)}${this._formatDelta(deathsPerHr, prevDeathsPerHr, false)}</span>`;
             html += '</div>';
 
@@ -24506,13 +24863,13 @@
             const ranOutOfMana = simResult.playerRanOutOfMana?.[activeTab] ?? false;
             const oomColor = ranOutOfMana ? '#ff6b6b' : '#4ade80';
             html += `<div style="${rowStyle}">`;
-            html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.manaRunOutLabel')}</span>`;
-            html += `<span style="color:${oomColor}; font-weight:600;">${ranOutOfMana ? i18n_js.t('combatSimUi.yesLabel') : i18n_js.t('combatSimUi.noLabel')}</span>`;
+            html += `<span style="${labelStyle}">${i18n.t('combatSimUi.manaRunOutLabel')}</span>`;
+            html += `<span style="color:${oomColor}; font-weight:600;">${ranOutOfMana ? i18n.t('combatSimUi.yesLabel') : i18n.t('combatSimUi.noLabel')}</span>`;
             html += '</div>';
             if (ranOutOfMana && simResult.playerRanOutOfManaTime?.[activeTab] && simResult.simulatedTime) {
                 const oomPercent = combatSimAdapter_js.computeOomPercent(simResult, activeTab);
                 html += `<div style="${rowStyle}">`;
-                html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.runOutRatioLabel')}</span>`;
+                html += `<span style="${labelStyle}">${i18n.t('combatSimUi.runOutRatioLabel')}</span>`;
                 html += `<span style="color:#ff6b6b; font-weight:600;">${formatters_js.formatFixed(oomPercent, 2)}%</span>`;
                 html += '</div>';
             }
@@ -24521,7 +24878,7 @@
             const debuff = simResult.debuffOnLevelGap?.[activeTab] ?? 0;
             if (debuff !== 0) {
                 html += `<div style="${rowStyle}">`;
-                html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.debuffOnLevelGapLabel')}</span>`;
+                html += `<span style="${labelStyle}">${i18n.t('combatSimUi.debuffOnLevelGapLabel')}</span>`;
                 html += `<span style="color:#ff6b6b; font-weight:600;">${Math.round(Math.abs(debuff) * 100)}%</span>`;
                 html += '</div>';
             }
@@ -24546,7 +24903,7 @@
                     prevPartyDps = prevDamage / compSimSeconds;
                 }
 
-                const dpsLabel = numberOfPlayers > 1 ? i18n_js.t('combatSimUi.partyDpsLabel') : i18n_js.t('combatSimUi.colDps');
+                const dpsLabel = numberOfPlayers > 1 ? i18n.t('combatSimUi.partyDpsLabel') : i18n.t('combatSimUi.colDps');
                 html += `<div style="${rowStyle}">`;
                 html += `<span style="${labelStyle}">${dpsLabel}</span>`;
                 html += `<span style="${valueStyle}">${formatters_js.formatWithSeparator(partyDps, 3)}${this._formatDelta(partyDps, prevPartyDps, true, false, 3)}</span>`;
@@ -24573,19 +24930,19 @@
                 const failedPerHr = simResult.dungeonsFailed / hours;
 
                 html += `<div style="${rowStyle}">`;
-                html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.dungeonsCompletedPerHrLabel')}</span>`;
+                html += `<span style="${labelStyle}">${i18n.t('combatSimUi.dungeonsCompletedPerHrLabel')}</span>`;
                 html += `<span style="${valueStyle}">${this._formatRate(completedPerHr)}</span>`;
                 html += '</div>';
                 html += `<div style="${rowStyle}">`;
-                html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.dungeonsCompletedPerDayLabel')}</span>`;
+                html += `<span style="${labelStyle}">${i18n.t('combatSimUi.dungeonsCompletedPerDayLabel')}</span>`;
                 html += `<span style="${valueStyle}">${this._formatRate(completedPerHr * 24)}</span>`;
                 html += '</div>';
                 html += `<div style="${rowStyle}">`;
-                html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.dungeonsFailedPerHrLabel')}</span>`;
+                html += `<span style="${labelStyle}">${i18n.t('combatSimUi.dungeonsFailedPerHrLabel')}</span>`;
                 html += `<span style="${valueStyle}">${this._formatRate(failedPerHr)}</span>`;
                 html += '</div>';
                 html += `<div style="${rowStyle}">`;
-                html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.totalCompletedFailedLabel')}</span>`;
+                html += `<span style="${labelStyle}">${i18n.t('combatSimUi.totalCompletedFailedLabel')}</span>`;
                 html += `<span style="${valueStyle}">${formatters_js.formatWithSeparator(simResult.dungeonsCompleted)} / ${formatters_js.formatWithSeparator(simResult.dungeonsFailed)}</span>`;
                 html += '</div>';
                 if (simResult.dungeonsCompleted > 0) {
@@ -24595,19 +24952,19 @@
                     const avgTimeSec = avgTimeNs / 1e9;
                     let avgTimeStr;
                     if (config.getSettingValue('combatSim_decimalMinutes', false)) {
-                        avgTimeStr = i18n_js.t('combatSimUi.durationDecimalMinutes', { value: formatters_js.formatFixed(avgTimeSec / 60, 2) });
+                        avgTimeStr = i18n.t('combatSimUi.durationDecimalMinutes', { value: formatters_js.formatFixed(avgTimeSec / 60, 2) });
                     } else {
                         const avgMin = Math.floor(avgTimeSec / 60);
                         const avgSec = Math.round(avgTimeSec % 60);
-                        avgTimeStr = i18n_js.t('combatSimUi.durationMinutesSeconds', { minutes: avgMin, seconds: avgSec });
+                        avgTimeStr = i18n.t('combatSimUi.durationMinutesSeconds', { minutes: avgMin, seconds: avgSec });
                     }
                     html += `<div style="${rowStyle}">`;
-                    html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.avgCompletionTimeLabel')}</span>`;
+                    html += `<span style="${labelStyle}">${i18n.t('combatSimUi.avgCompletionTimeLabel')}</span>`;
                     html += `<span style="${valueStyle}">${avgTimeStr}</span>`;
                     html += '</div>';
                 }
                 html += `<div style="${rowStyle}">`;
-                html += `<span style="${labelStyle}">${i18n_js.t('combatSimUi.maxWaveReachedLabel')}</span>`;
+                html += `<span style="${labelStyle}">${i18n.t('combatSimUi.maxWaveReachedLabel')}</span>`;
                 html += `<span style="${valueStyle}">${simResult.maxWaveReached}</span>`;
                 html += '</div>';
             }
@@ -24632,7 +24989,7 @@
             const xpEntries = Object.entries(xpTotals).filter(([, total]) => total > 0);
             if (xpEntries.length > 0) {
                 html += `<div style="${sectionStyle}">`;
-                html += `<div style="${headingStyle}">${i18n_js.t('combatSimUi.xpPerHrHeading')}</div>`;
+                html += `<div style="${headingStyle}">${i18n.t('combatSimUi.xpPerHrHeading')}</div>`;
                 for (const [skill, total] of xpEntries) {
                     const perHr = Math.round(total / hours);
                     const prevVal = hasPrev ? prevXpPerHr[skill] || null : null;
@@ -24646,7 +25003,7 @@
                 const totalXpPerHr = xpEntries.reduce((sum, [, total]) => sum + Math.round(total / hours), 0);
                 const prevTotalXpPerHr = hasPrev ? Object.values(prevXpPerHr).reduce((sum, v) => sum + v, 0) : null;
                 html += `<div style="display:flex; justify-content:space-between; padding:4px 0 0; font-size:12px; border-top:1px solid #333; margin-top:4px;">`;
-                html += `<span style="color:#aaa; font-weight:700;">${i18n_js.t('combatSimUi.totalLabel')}</span>`;
+                html += `<span style="color:#aaa; font-weight:700;">${i18n.t('combatSimUi.totalLabel')}</span>`;
                 html += `<span style="${valueStyle}">${formatters_js.formatWithSeparator(totalXpPerHr)}${this._formatDelta(totalXpPerHr, prevTotalXpPerHr)}</span>`;
                 html += '</div>';
                 html += '</div>';
@@ -24704,16 +25061,16 @@
                     const colGold = 'flex:0; white-space:nowrap; min-width:76px; text-align:right; white-space:normal;';
 
                     html += `<div style="${sectionStyle}">`;
-                    html += `<div style="${headingStyle}">${i18n_js.t('combatSimUi.dropsHeading')}</div>`;
+                    html += `<div style="${headingStyle}">${i18n.t('combatSimUi.dropsHeading')}</div>`;
                     // Column headers
                     html += `<div style="display:flex; align-items:center; padding:0 0 4px; font-size:10px; gap:6px; color:#666;">`;
-                    html += `<span style="flex:1;">${i18n_js.t('settings.itemLabel')}</span>`;
-                    html += `<span style="${colNum}">${i18n_js.t('combatSimUi.perHrHeader')}</span>`;
-                    html += `<span style="${colNum}">${i18n_js.t('combatSimUi.perDayHeader')}</span>`;
-                    html += `<span style="${colGold}">${i18n_js.t('combatSimUi.goldPerHrHeader')}</span>`;
-                    html += `<span style="${colGold}">${i18n_js.t('combatSimUi.goldPerDayHeader')}</span>`;
-                    html += `<span style="${colNum}">${i18n_js.t('combatSimUi.totalLabel')}</span>`;
-                    html += `<span style="${colGold}">${i18n_js.t('combatSimUi.totalGoldHeader')}</span>`;
+                    html += `<span style="flex:1;">${i18n.t('settings.itemLabel')}</span>`;
+                    html += `<span style="${colNum}">${i18n.t('combatSimUi.perHrHeader')}</span>`;
+                    html += `<span style="${colNum}">${i18n.t('combatSimUi.perDayHeader')}</span>`;
+                    html += `<span style="${colGold}">${i18n.t('combatSimUi.goldPerHrHeader')}</span>`;
+                    html += `<span style="${colGold}">${i18n.t('combatSimUi.goldPerDayHeader')}</span>`;
+                    html += `<span style="${colNum}">${i18n.t('combatSimUi.totalLabel')}</span>`;
+                    html += `<span style="${colGold}">${i18n.t('combatSimUi.totalGoldHeader')}</span>`;
                     html += '</div>';
 
                     for (const drop of dropData) {
@@ -24756,7 +25113,7 @@
                             ? this._formatDelta(dropGoldPerHr, prevRevPerHr, true, true)
                             : '';
                     html += `<div style="display:flex; align-items:center; padding:4px 0 0; font-size:12px; border-top:1px solid #333; margin-top:4px; gap:6px;">`;
-                    html += `<span style="color:#aaa; font-weight:700; flex:1;">${i18n_js.t('combatSimUi.totalRevenueLabel')}</span>`;
+                    html += `<span style="color:#aaa; font-weight:700; flex:1;">${i18n.t('combatSimUi.totalRevenueLabel')}</span>`;
                     const revDayDelta =
                         prevRevPerHr !== null && prevRevPerHr !== undefined
                             ? this._formatDelta(dropGoldPerHr * 24, prevRevPerHr * 24, true, true)
@@ -24797,16 +25154,16 @@
                 const costColor = '#ff6b6b';
 
                 html += `<div style="${sectionStyle}">`;
-                html += `<div style="${headingStyle}">${i18n_js.t('combatSimUi.consumableCostsHeading')}</div>`;
+                html += `<div style="${headingStyle}">${i18n.t('combatSimUi.consumableCostsHeading')}</div>`;
                 // Column headers
                 html += `<div style="display:flex; align-items:center; padding:0 0 4px; font-size:10px; gap:6px; color:#666;">`;
-                html += `<span style="flex:1;">${i18n_js.t('settings.itemLabel')}</span>`;
-                html += `<span style="${colNum}">${i18n_js.t('combatSimUi.perHrHeader')}</span>`;
-                html += `<span style="${colNum}">${i18n_js.t('combatSimUi.perDayHeader')}</span>`;
-                html += `<span style="${colGold}">${i18n_js.t('combatSimUi.colCostPerHr')}</span>`;
-                html += `<span style="${colGold}">${i18n_js.t('combatSimUi.costPerDayHeader')}</span>`;
-                html += `<span style="${colNum}">${i18n_js.t('combatSimUi.totalLabel')}</span>`;
-                html += `<span style="${colGold}">${i18n_js.t('combatSimUi.totalCostHeader')}</span>`;
+                html += `<span style="flex:1;">${i18n.t('settings.itemLabel')}</span>`;
+                html += `<span style="${colNum}">${i18n.t('combatSimUi.perHrHeader')}</span>`;
+                html += `<span style="${colNum}">${i18n.t('combatSimUi.perDayHeader')}</span>`;
+                html += `<span style="${colGold}">${i18n.t('combatSimUi.colCostPerHr')}</span>`;
+                html += `<span style="${colGold}">${i18n.t('combatSimUi.costPerDayHeader')}</span>`;
+                html += `<span style="${colNum}">${i18n.t('combatSimUi.totalLabel')}</span>`;
+                html += `<span style="${colGold}">${i18n.t('combatSimUi.totalCostHeader')}</span>`;
                 html += '</div>';
 
                 for (const cons of consumableEntries) {
@@ -24851,7 +25208,7 @@
                         ? this._formatDelta(consumableGoldPerHr * 24, prevConsumableCostPerHr * 24, false, true)
                         : '';
                 html += `<div style="display:flex; align-items:center; padding:4px 0 0; font-size:12px; border-top:1px solid #333; margin-top:4px; gap:6px;">`;
-                html += `<span style="color:#aaa; font-weight:700; flex:1;">${i18n_js.t('combatSimUi.totalExpensesLabel')}</span>`;
+                html += `<span style="color:#aaa; font-weight:700; flex:1;">${i18n.t('combatSimUi.totalExpensesLabel')}</span>`;
                 html += `<span style="${colNum}"></span>`;
                 html += `<span style="${colNum}"></span>`;
                 html += `<span style="color:${costColor}; font-weight:700; ${colGold}">${formatters_js.formatKMB(Math.round(consumableGoldPerHr))}<br>${expDelta}</span>`;
@@ -24870,15 +25227,15 @@
                 const costColor = '#ff6b6b';
 
                 html += `<div style="${sectionStyle}">`;
-                html += `<div style="${headingStyle}">${i18n_js.t('combatSimUi.keyCostsHeading')}</div>`;
+                html += `<div style="${headingStyle}">${i18n.t('combatSimUi.keyCostsHeading')}</div>`;
                 html += `<div style="display:flex; align-items:center; padding:0 0 4px; font-size:10px; gap:6px; color:#666;">`;
-                html += `<span style="flex:1;">${i18n_js.t('settings.itemLabel')}</span>`;
-                html += `<span style="${colNum}">${i18n_js.t('combatSimUi.perHrHeader')}</span>`;
-                html += `<span style="${colNum}">${i18n_js.t('combatSimUi.perDayHeader')}</span>`;
-                html += `<span style="${colGold}">${i18n_js.t('combatSimUi.colCostPerHr')}</span>`;
-                html += `<span style="${colGold}">${i18n_js.t('combatSimUi.costPerDayHeader')}</span>`;
-                html += `<span style="${colNum}">${i18n_js.t('combatSimUi.totalLabel')}</span>`;
-                html += `<span style="${colGold}">${i18n_js.t('combatSimUi.totalCostHeader')}</span>`;
+                html += `<span style="flex:1;">${i18n.t('settings.itemLabel')}</span>`;
+                html += `<span style="${colNum}">${i18n.t('combatSimUi.perHrHeader')}</span>`;
+                html += `<span style="${colNum}">${i18n.t('combatSimUi.perDayHeader')}</span>`;
+                html += `<span style="${colGold}">${i18n.t('combatSimUi.colCostPerHr')}</span>`;
+                html += `<span style="${colGold}">${i18n.t('combatSimUi.costPerDayHeader')}</span>`;
+                html += `<span style="${colNum}">${i18n.t('combatSimUi.totalLabel')}</span>`;
+                html += `<span style="${colGold}">${i18n.t('combatSimUi.totalCostHeader')}</span>`;
                 html += '</div>';
 
                 for (const key of dungeonKeyCosts) {
@@ -24910,7 +25267,7 @@
 
                 // Totals row
                 html += `<div style="display:flex; align-items:center; padding:4px 0 0; font-size:12px; border-top:1px solid #333; margin-top:4px; gap:6px;">`;
-                html += `<span style="color:#aaa; font-weight:700; flex:1;">${i18n_js.t('combatSimUi.totalKeyCostsLabel')}</span>`;
+                html += `<span style="color:#aaa; font-weight:700; flex:1;">${i18n.t('combatSimUi.totalKeyCostsLabel')}</span>`;
                 html += `<span style="${colNum}"></span>`;
                 html += `<span style="${colNum}"></span>`;
                 html += `<span style="color:${costColor}; font-weight:700; ${colGold}">${formatters_js.formatKMB(Math.round(keyCostPerHr))}</span>`;
@@ -24943,7 +25300,7 @@
             const profitDaySign = netProfitPerDay >= 0 ? '' : '-';
 
             html += `<div style="${sectionStyle}">`;
-            html += `<div style="${headingStyle}">${i18n_js.t('combatSimUi.netProfitHeading')}</div>`;
+            html += `<div style="${headingStyle}">${i18n.t('combatSimUi.netProfitHeading')}</div>`;
             const netColGold = 'flex:0; white-space:nowrap; min-width:76px; text-align:right; white-space:normal;';
             const netColNum = 'flex:0; white-space:nowrap; min-width:56px; text-align:right;';
             // Column headers
@@ -24951,13 +25308,13 @@
             html += `<span style="flex:1;"></span>`;
             html += `<span style="${netColNum}"></span>`;
             html += `<span style="${netColNum}"></span>`;
-            html += `<span style="${netColGold}">${i18n_js.t('combatSimUi.perHrHeader')}</span>`;
-            html += `<span style="${netColGold}">${i18n_js.t('combatSimUi.perDayHeader')}</span>`;
+            html += `<span style="${netColGold}">${i18n.t('combatSimUi.perHrHeader')}</span>`;
+            html += `<span style="${netColGold}">${i18n.t('combatSimUi.perDayHeader')}</span>`;
             html += `<span style="${netColNum}"></span>`;
-            html += `<span style="${netColGold}">${i18n_js.t('combatSimUi.totalLabel')}</span>`;
+            html += `<span style="${netColGold}">${i18n.t('combatSimUi.totalLabel')}</span>`;
             html += '</div>';
             html += `<div style="display:flex; align-items:center; padding:2px 0; font-size:13px; gap:6px;">`;
-            html += `<span style="color:#aaa; font-weight:700; flex:1;">${i18n_js.t('combatSimUi.profitLabel')}</span>`;
+            html += `<span style="color:#aaa; font-weight:700; flex:1;">${i18n.t('combatSimUi.profitLabel')}</span>`;
             html += `<span style="${netColNum}"></span>`;
             html += `<span style="${netColNum}"></span>`;
             const profitDayDelta =
@@ -24975,7 +25332,7 @@
             const wipeEvents = simResult.wipeEvents;
             if (wipeEvents && wipeEvents.length > 0) {
                 html += `<div style="${sectionStyle}">`;
-                html += `<div style="${headingStyle}">${i18n_js.t('combatSimUi.wipeEventsHeading', { count: wipeEvents.length })}</div>`;
+                html += `<div style="${headingStyle}">${i18n.t('combatSimUi.wipeEventsHeading', { count: wipeEvents.length })}</div>`;
                 for (let wi = 0; wi < wipeEvents.length; wi++) {
                     const event = wipeEvents[wi];
                     const wave = event.wave ?? '?';
@@ -24986,7 +25343,7 @@
                     display:flex; justify-content:space-between; align-items:center;
                     padding:4px 8px; background:#1a1a1a; cursor:pointer; font-size:12px;
                 ">`;
-                    html += `<span style="color:#aaa;">${i18n_js.t('combatSimUi.wipeEventLabel', { number: wi + 1, wave, time: timeSec })}</span>`;
+                    html += `<span style="color:#aaa;">${i18n.t('combatSimUi.wipeEventLabel', { number: wi + 1, wave, time: timeSec })}</span>`;
                     html += `<span style="color:#666; font-size:10px;">▶</span>`;
                     html += `</div>`;
                     html += `<div id="${eventId}-body" style="display:none; padding:6px 8px; font-size:11px; font-family:monospace; background:#111; max-height:300px; overflow-y:auto;">`;
@@ -25012,15 +25369,15 @@
                         for (const log of group.logs) {
                             const abilityLabel =
                                 log.ability === 'autoAttack'
-                                    ? i18n_js.t('combatSimUi.abilityAutoAttack')
+                                    ? i18n.t('combatSimUi.abilityAutoAttack')
                                     : log.ability === 'damageOverTime'
-                                      ? i18n_js.t('combatSimUi.abilityDot')
+                                      ? i18n.t('combatSimUi.abilityDot')
                                       : log.ability === 'physicalThorns'
-                                        ? i18n_js.t('combatSimUi.abilityPhysicalThorns')
+                                        ? i18n.t('combatSimUi.abilityPhysicalThorns')
                                         : log.ability === 'elementalThorns'
-                                          ? i18n_js.t('combatSimUi.abilityElementalThorns')
+                                          ? i18n.t('combatSimUi.abilityElementalThorns')
                                           : log.ability === 'retaliation'
-                                            ? i18n_js.t('combatSimUi.abilityRetaliation')
+                                            ? i18n.t('combatSimUi.abilityRetaliation')
                                             : log.ability;
                             const critMark = log.isCrit ? '!!!' : '';
                             const sourceHtml = `<span style="color:#9ca3af;">${log.source}</span>`;
@@ -25028,7 +25385,7 @@
                             const targetHtml = `<span style="color:#93c5fd;">${log.target}</span>`;
                             const damageHtml = `<span style="color:#ff6b6b;">${log.damage}${critMark}</span>`;
                             const hpChangeHtml = `<span style="color:#666;">${log.beforeHp}→${log.afterHp}</span>`;
-                            html += `<div style="padding:1px 0; color:#ccc;">${i18n_js.t('combatSimUi.combatLogLine', {
+                            html += `<div style="padding:1px 0; color:#ccc;">${i18n.t('combatSimUi.combatLogLine', {
                             source: sourceHtml,
                             ability: abilityHtml,
                             target: targetHtml,
@@ -25043,7 +25400,7 @@
                                 const color = p.current <= 0 ? '#ff6b6b' : damagedPlayers.has(p.hrid) ? '#93c5fd' : '#666';
                                 return `<span style="color:${color};">${p.hrid}: ${p.current}/${p.max}</span>`;
                             });
-                            html += `<div style="padding:2px 0; font-size:10px;">${i18n_js.t('combatSimUi.playersHpLabel', { list: hpParts.join(' | ') })}</div>`;
+                            html += `<div style="padding:2px 0; font-size:10px;">${i18n.t('combatSimUi.playersHpLabel', { list: hpParts.join(' | ') })}</div>`;
                         }
                     }
 
@@ -25340,13 +25697,13 @@
                 '; font-weight:700; font-size:12px; margin-bottom:6px; cursor:pointer; user-select:none;" data-toggle="history-section">';
             html +=
                 '<span data-arrow="history-section" style="display:inline-block; width:14px; font-size:10px;">&#9660;</span> ' +
-                i18n_js.t('combatSimUi.comparisonHeading', { count: history.length });
+                i18n.t('combatSimUi.comparisonHeading', { count: history.length });
             html += '</div>';
             html += '<div id="mwi-csim-history-section" style="display:block;">';
 
             // Baseline selector
             html += '<div style="display:flex; align-items:center; gap:6px; margin-bottom:6px; font-size:11px;">';
-            html += '<span style="color:#888;">' + i18n_js.t('combatSimUi.baselineLabel') + '</span>';
+            html += '<span style="color:#888;">' + i18n.t('combatSimUi.baselineLabel') + '</span>';
             html +=
                 '<select id="mwi-csim-baseline-select" style="flex:1; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:1px 4px; font-size:11px; font-family:inherit;">';
             for (let i = 0; i < history.length; i++) {
@@ -25358,13 +25715,13 @@
             // Table
             html += '<table style="width:100%; font-size:11px; border-collapse:collapse;">';
             html += '<tr style="border-bottom:1px solid #333; color:#666;">';
-            html += '<th style="text-align:left; padding:2px 4px;">' + i18n_js.t('combatSimUi.colScenario') + '</th>';
-            html += '<th style="text-align:right; padding:2px 4px;">' + i18n_js.t('combatSimUi.colEph') + '</th>';
-            html += '<th style="text-align:right; padding:2px 4px;">' + i18n_js.t('combatSimUi.colDps') + '</th>';
-            html += '<th style="text-align:right; padding:2px 4px;">' + i18n_js.t('combatSimUi.colProfitPerHr') + '</th>';
-            html += '<th style="text-align:right; padding:2px 4px;">' + i18n_js.t('combatSimUi.xpPerHrHeading') + '</th>';
+            html += '<th style="text-align:left; padding:2px 4px;">' + i18n.t('combatSimUi.colScenario') + '</th>';
+            html += '<th style="text-align:right; padding:2px 4px;">' + i18n.t('combatSimUi.colEph') + '</th>';
+            html += '<th style="text-align:right; padding:2px 4px;">' + i18n.t('combatSimUi.colDps') + '</th>';
+            html += '<th style="text-align:right; padding:2px 4px;">' + i18n.t('combatSimUi.colProfitPerHr') + '</th>';
+            html += '<th style="text-align:right; padding:2px 4px;">' + i18n.t('combatSimUi.xpPerHrHeading') + '</th>';
             if (hasDungeon)
-                html += '<th style="text-align:right; padding:2px 4px;">' + i18n_js.t('combatSimUi.colSuccess') + '</th>';
+                html += '<th style="text-align:right; padding:2px 4px;">' + i18n.t('combatSimUi.colSuccess') + '</th>';
             html += '<th style="width:20px;"></th>';
             html += '<th style="width:20px;"></th>';
             html += '</tr>';
@@ -25407,7 +25764,7 @@
                 '<td style="text-align:center; padding:2px; cursor:pointer; color:#555;" data-delete-history="' +
                 baseIdx +
                 '" title="' +
-                i18n_js.t('combatSimUi.deleteResultTooltip') +
+                i18n.t('combatSimUi.deleteResultTooltip') +
                 '">✕</td>';
             html += '</tr>';
             for (const idx of this._comparisonSlots) {
@@ -25465,13 +25822,13 @@
                     '<td style="text-align:center; padding:2px; cursor:pointer; color:#666;" data-remove-comparison="' +
                     idx +
                     '" title="' +
-                    i18n_js.t('combatSimUi.removeFromComparisonTooltip') +
+                    i18n.t('combatSimUi.removeFromComparisonTooltip') +
                     '">×</td>';
                 html +=
                     '<td style="text-align:center; padding:2px; cursor:pointer; color:#555;" data-delete-history="' +
                     idx +
                     '" title="' +
-                    i18n_js.t('combatSimUi.deleteResultTooltip') +
+                    i18n.t('combatSimUi.deleteResultTooltip') +
                     '">✕</td>';
                 html += '</tr>';
             }
@@ -25488,7 +25845,7 @@
                 html += '<div style="margin-top:6px;">';
                 html +=
                     '<select id="mwi-csim-add-comparison" style="width:100%; background:#1a1a2e; color:#aaa; border:1px solid #444; border-radius:4px; padding:2px 4px; font-size:11px; font-family:inherit;">';
-                html += '<option value="">' + i18n_js.t('combatSimUi.addSimToComparisonOption') + '</option>';
+                html += '<option value="">' + i18n.t('combatSimUi.addSimToComparisonOption') + '</option>';
                 for (const i of available) {
                     html += '<option value="' + i + '">' + history[i].label + '</option>';
                 }
@@ -25732,8 +26089,8 @@
             const NEUTRAL = '#888';
             const WARNING = '#f44336';
             if (oomPercent == null) return { text: '—', color: NEUTRAL };
-            if (oomPercent === 0) return { text: i18n_js.t('combatSimUi.noLabel'), color: NEUTRAL };
-            if (oomPercent < 0.1) return { text: i18n_js.t('combatSimUi.lessThanTenthPercent'), color: NEUTRAL };
+            if (oomPercent === 0) return { text: i18n.t('combatSimUi.noLabel'), color: NEUTRAL };
+            if (oomPercent < 0.1) return { text: i18n.t('combatSimUi.lessThanTenthPercent'), color: NEUTRAL };
             return { text: formatters_js.formatFixed(oomPercent, 1) + '%', color: WARNING };
         }
 
@@ -25750,14 +26107,14 @@
             playerInfo.forEach((p, i) => {
                 const option = document.createElement('option');
                 option.value = i;
-                option.textContent = p.name || i18n_js.t('combatSimUi.playerFallbackName', { number: i + 1 });
+                option.textContent = p.name || i18n.t('combatSimUi.playerFallbackName', { number: i + 1 });
                 select.appendChild(option);
             });
 
             if (playerInfo.length === 0) {
                 const option = document.createElement('option');
                 option.value = 0;
-                option.textContent = i18n_js.t('combatSimUi.playerFallbackName', { number: 1 });
+                option.textContent = i18n.t('combatSimUi.playerFallbackName', { number: 1 });
                 select.appendChild(option);
             }
         }
@@ -25773,7 +26130,7 @@
             if (typeSelect) typeSelect.value = 'increment';
             input.value = '5';
             input.placeholder = '+5';
-            input.title = i18n_js.t('combatSimUi.levelsToAddTitle');
+            input.title = i18n.t('combatSimUi.levelsToAddTitle');
         }
 
         /**
@@ -25800,13 +26157,13 @@
             );
 
             if (!zoneHrid) {
-                this._setStatus(i18n_js.t('combatSimUi.statusSelectZoneConfigureFirst'));
+                this._setStatus(i18n.t('combatSimUi.statusSelectZoneConfigureFirst'));
                 return;
             }
 
             const gameData = combatSimAdapter_js.buildGameDataPayload();
             if (!gameData) {
-                this._setStatus(i18n_js.t('combatSimUi.statusNoGameData'));
+                this._setStatus(i18n.t('combatSimUi.statusNoGameData'));
                 return;
             }
 
@@ -25821,7 +26178,7 @@
             }
 
             if (!playerDTOs?.length || !playerDTOs[playerIndex]) {
-                this._setStatus(i18n_js.t('combatSimUi.statusNoPlayerData'));
+                this._setStatus(i18n.t('combatSimUi.statusNoPlayerData'));
                 return;
             }
 
@@ -25866,14 +26223,14 @@
                 );
 
                 if (this._upgradeAborted) {
-                    this._setStatus(i18n_js.t('combatSimUi.statusAnalysisCancelled'));
+                    this._setStatus(i18n.t('combatSimUi.statusAnalysisCancelled'));
                 } else {
                     this._renderUpgradeResults(results);
-                    this._setStatus(i18n_js.t('combatSimUi.statusAnalysisComplete', { count: results.results.length }));
+                    this._setStatus(i18n.t('combatSimUi.statusAnalysisComplete', { count: results.results.length }));
                 }
             } catch (error) {
                 console.error('[CombatSimUI] Upgrade analysis failed:', error);
-                this._setStatus(i18n_js.t('combatSimUi.statusAnalysisFailed', { message: error.message }));
+                this._setStatus(i18n.t('combatSimUi.statusAnalysisFailed', { message: error.message }));
             } finally {
                 progressEl.style.display = 'none';
                 runBtn.style.display = 'inline-block';
@@ -25891,7 +26248,7 @@
             if (!container) return;
 
             if (!results.results.length) {
-                container.innerHTML = `<div style="color:#888; text-align:center; padding:20px;">${i18n_js.t('combatSimUi.noUpgradeCandidates')}</div>`;
+                container.innerHTML = `<div style="color:#888; text-align:center; padding:20px;">${i18n.t('combatSimUi.noUpgradeCandidates')}</div>`;
                 return;
             }
 
@@ -25901,11 +26258,11 @@
 
             let html = `<table style="${tableStyle}">
             <thead><tr>
-                <th style="${thStyle}">${i18n_js.t('combatSimUi.colUpgrade')}</th>
-                <th style="${thStyle}">${i18n_js.t('combatSimUi.colCost')}</th>
-                <th style="${thStyle}">${i18n_js.t('combatSimUi.colGoldPerDps')}</th>
-                <th style="${thStyle}">${i18n_js.t('combatSimUi.colGoldPerExp')}</th>
-                <th style="${thStyle}">${i18n_js.t('combatSimUi.colGoldPerProfit')}</th>
+                <th style="${thStyle}">${i18n.t('combatSimUi.colUpgrade')}</th>
+                <th style="${thStyle}">${i18n.t('combatSimUi.colCost')}</th>
+                <th style="${thStyle}">${i18n.t('combatSimUi.colGoldPerDps')}</th>
+                <th style="${thStyle}">${i18n.t('combatSimUi.colGoldPerExp')}</th>
+                <th style="${thStyle}">${i18n.t('combatSimUi.colGoldPerProfit')}</th>
             </tr></thead><tbody>`;
 
             // Find best (lowest non-Infinity) value in each gold/0.1% column
@@ -25981,51 +26338,51 @@
                 // not a real effect, so those three show N/A instead of a misleading value.
                 const naCombatMetrics = r.candidate.isCombatRelevant === false;
                 const naBlock = (label) =>
-                    `<div><div style="color:#888;">${label}</div><div style="color:#666;">${i18n_js.t('combatSimUi.notAvailableLabel')}</div><div style="color:#666;">${i18n_js.t('combatSimUi.notCombatRelevantLabel')}</div></div>`;
+                    `<div><div style="color:#888;">${label}</div><div style="color:#666;">${i18n.t('combatSimUi.notAvailableLabel')}</div><div style="color:#666;">${i18n.t('combatSimUi.notCombatRelevantLabel')}</div></div>`;
 
                 html += `<tr data-upgrade-detail="${i}" style="display:none;">
                 <td colspan="5" style="padding:6px 12px; background:#0d0d1a; border-bottom:1px solid #222;">
                     <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr 1fr; gap:8px; font-size:11px;">
                         ${
                             naCombatMetrics
-                                ? naBlock(i18n_js.t('combatSimUi.colDps'))
+                                ? naBlock(i18n.t('combatSimUi.colDps'))
                                 : `<div>
-                            <div style="color:#888;">${i18n_js.t('combatSimUi.colDps')}</div>
+                            <div style="color:#888;">${i18n.t('combatSimUi.colDps')}</div>
                             <div style="color:#e0e0e0;">${formatters_js.formatWithSeparator(r.metrics.dps, 3)}</div>
                             <div style="color:${deltaColor(dpsValueDelta)};">${fmtDpsDelta(dpsValueDelta)} (${r.deltas.dps >= 0 ? '+' : ''}${formatters_js.formatFixed(r.deltas.dps, 2)}%)</div>
                         </div>`
                         }
                         <div>
-                            <div style="color:#888;">${i18n_js.t('combatSimUi.colExpPerHr')}</div>
+                            <div style="color:#888;">${i18n.t('combatSimUi.colExpPerHr')}</div>
                             <div style="color:#e0e0e0;">${formatters_js.formatKMB(r.metrics.xpPerHour)}</div>
                             <div style="color:${deltaColor(xpValueDelta)};">${fmtDelta(xpValueDelta)} (${r.deltas.xp >= 0 ? '+' : ''}${formatters_js.formatFixed(r.deltas.xp, 2)}%)</div>
                         </div>
                         <div>
-                            <div style="color:#888;">${i18n_js.t('combatSimUi.colProfitPerHr')}</div>
+                            <div style="color:#888;">${i18n.t('combatSimUi.colProfitPerHr')}</div>
                             <div style="color:#e0e0e0;">${formatters_js.formatKMB(r.metrics.profitPerHour)}</div>
                             <div style="color:${deltaColor(profitValueDelta)};">${fmtDelta(profitValueDelta)} (${r.deltas.profit >= 0 ? '+' : ''}${formatters_js.formatFixed(r.deltas.profit, 2)}%)</div>
                         </div>
                         ${
                             naCombatMetrics
-                                ? naBlock(i18n_js.t('combatSimUi.colEph'))
+                                ? naBlock(i18n.t('combatSimUi.colEph'))
                                 : `<div>
-                            <div style="color:#888;">${i18n_js.t('combatSimUi.colEph')}</div>
+                            <div style="color:#888;">${i18n.t('combatSimUi.colEph')}</div>
                             <div style="color:#e0e0e0;">${formatters_js.formatFixed(r.metrics.encountersPerHour, 1)}</div>
                             <div style="color:${deltaColor(ephDelta)};">${fmtDeltaSmall(ephDelta)} (${r.deltas.encounters >= 0 ? '+' : ''}${formatters_js.formatFixed(r.deltas.encounters, 2)}%)</div>
                         </div>`
                         }
                         ${
                             naCombatMetrics
-                                ? naBlock(i18n_js.t('combatSimUi.colDph'))
+                                ? naBlock(i18n.t('combatSimUi.colDph'))
                                 : `<div>
-                            <div style="color:#888;">${i18n_js.t('combatSimUi.colDph')}</div>
+                            <div style="color:#888;">${i18n.t('combatSimUi.colDph')}</div>
                             <div style="color:#e0e0e0;">${formatters_js.formatFixed(r.metrics.deathsPerHour, 1)}</div>
                             <div style="color:${deathDeltaColor(dphDelta)};">${fmtDeltaSmall(dphDelta)} (${r.deltas.deaths >= 0 ? '+' : ''}${formatters_js.formatFixed(r.deltas.deaths, 2)}%)</div>
                         </div>`
                         }
                     </div>
                     <div style="margin-top:6px; color:#666; font-size:10px;">
-                        ${i18n_js.t('combatSimUi.baselineSummaryLine', {
+                        ${i18n.t('combatSimUi.baselineSummaryLine', {
                             dps: formatters_js.formatWithSeparator(results.baseline.dps, 3),
                             exp: formatters_js.formatKMB(results.baseline.xpPerHour),
                             profit: formatters_js.formatKMB(results.baseline.profitPerHour),
@@ -26116,7 +26473,7 @@
 
             const button = document.createElement('div');
             button.className = 'MuiButtonBase-root MuiTab-root MuiTab-textColorPrimary css-1q2h7u5 ' + BUTTON_CLASS$1;
-            button.textContent = i18n_js.t('combatSimUi.tabButtonLabel');
+            button.textContent = i18n.t('combatSimUi.tabButtonLabel');
             button.style.cssText =
                 'cursor: pointer; background: linear-gradient(135deg, #3a7bd5, #5f3dc4); color: #fff; border-radius: 4px; padding: 4px 10px; font-size: 12px; white-space: nowrap;';
 
@@ -26429,7 +26786,7 @@
             flex-shrink: 0;
         `;
             header.innerHTML = `
-            <span style="font-weight:700; font-size:14px; color:${ACCENT};">${i18n_js.t('labSim.panelTitle')}</span>
+            <span style="font-weight:700; font-size:14px; color:${ACCENT};">${i18n.t('labSim.panelTitle')}</span>
             <button id="mwi-labsim-close" style="
                 background:none; border:none; color:#aaa; font-size:22px;
                 cursor:pointer; padding:0; line-height:1;">\u00d7</button>
@@ -26455,10 +26812,10 @@
             border-bottom: 2px solid ${active ? ACCENT : 'transparent'};
         `;
             tabBar.innerHTML = `
-            <button id="mwi-labsim-tab-configure" style="${tabStyle(true)}">${i18n_js.t('labSim.tabConfigure')}</button>
-            <button id="mwi-labsim-tab-maxlevel" style="${tabStyle(false)}">${i18n_js.t('labSim.tabMaxLevel')}</button>
-            <button id="mwi-labsim-tab-upgrade" style="${tabStyle(false)}">${i18n_js.t('labSim.tabUpgrade')}</button>
-            <button id="mwi-labsim-tab-skilling" style="${tabStyle(false)}">${i18n_js.t('labSim.tabSkilling')}</button>
+            <button id="mwi-labsim-tab-configure" style="${tabStyle(true)}">${i18n.t('labSim.tabConfigure')}</button>
+            <button id="mwi-labsim-tab-maxlevel" style="${tabStyle(false)}">${i18n.t('labSim.tabMaxLevel')}</button>
+            <button id="mwi-labsim-tab-upgrade" style="${tabStyle(false)}">${i18n.t('labSim.tabUpgrade')}</button>
+            <button id="mwi-labsim-tab-skilling" style="${tabStyle(false)}">${i18n.t('labSim.tabSkilling')}</button>
         `;
 
             const selectStyle =
@@ -26477,11 +26834,11 @@
             padding: 10px 14px; border-bottom: 1px solid #222; flex-shrink: 0;
         `;
             configureControls.innerHTML = `
-            <label style="color:#888; font-size:12px;">${i18n_js.t('labSim.monsterLabel')}</label>
+            <label style="color:#888; font-size:12px;">${i18n.t('labSim.monsterLabel')}</label>
             <select id="mwi-labsim-monster" style="${selectStyle}"></select>
-            <label style="color:#888; font-size:12px;">${i18n_js.t('labSim.levelLabel')}</label>
+            <label style="color:#888; font-size:12px;">${i18n.t('labSim.levelLabel')}</label>
             <input id="mwi-labsim-level" type="number" min="20" max="300" value="100" style="${inputStyle}">
-            <label style="color:#888; font-size:12px;">${i18n_js.t('labSim.hoursLabel')}</label>
+            <label style="color:#888; font-size:12px;">${i18n.t('labSim.hoursLabel')}</label>
             <input id="mwi-labsim-hours" type="number" min="1" max="10000" value="10" style="${inputStyle}">
         `;
 
@@ -26498,33 +26855,33 @@
             const crateSelectStyle =
                 'background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:3px 6px; font-size:12px;';
             crateRow.innerHTML = `
-            <label style="color:#888;">${i18n_js.t('labSim.teaLabel')}</label>
+            <label style="color:#888;">${i18n.t('labSim.teaLabel')}</label>
             <select id="mwi-labsim-tea" style="${crateSelectStyle}">
-                <option value="">${i18n_js.t('labSim.crateNone')}</option>
-                <option value="/items/basic_tea_crate">${i18n_js.t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_tea_crate">${i18n_js.t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_tea_crate" selected>${i18n_js.t('labSim.crateExpert')}</option>
+                <option value="">${i18n.t('labSim.crateNone')}</option>
+                <option value="/items/basic_tea_crate">${i18n.t('labSim.crateBasic')}</option>
+                <option value="/items/advanced_tea_crate">${i18n.t('labSim.crateAdvanced')}</option>
+                <option value="/items/expert_tea_crate" selected>${i18n.t('labSim.crateExpert')}</option>
             </select>
-            <label style="color:#888;">${i18n_js.t('labSim.coffeeLabel')}</label>
+            <label style="color:#888;">${i18n.t('labSim.coffeeLabel')}</label>
             <select id="mwi-labsim-coffee" style="${crateSelectStyle}">
-                <option value="">${i18n_js.t('labSim.crateNone')}</option>
-                <option value="/items/basic_coffee_crate">${i18n_js.t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_coffee_crate">${i18n_js.t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_coffee_crate" selected>${i18n_js.t('labSim.crateExpert')}</option>
+                <option value="">${i18n.t('labSim.crateNone')}</option>
+                <option value="/items/basic_coffee_crate">${i18n.t('labSim.crateBasic')}</option>
+                <option value="/items/advanced_coffee_crate">${i18n.t('labSim.crateAdvanced')}</option>
+                <option value="/items/expert_coffee_crate" selected>${i18n.t('labSim.crateExpert')}</option>
             </select>
-            <label style="color:#888;">${i18n_js.t('labSim.foodLabel')}</label>
+            <label style="color:#888;">${i18n.t('labSim.foodLabel')}</label>
             <select id="mwi-labsim-food" style="${crateSelectStyle}">
-                <option value="">${i18n_js.t('labSim.crateNone')}</option>
-                <option value="/items/basic_food_crate">${i18n_js.t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_food_crate">${i18n_js.t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_food_crate" selected>${i18n_js.t('labSim.crateExpert')}</option>
+                <option value="">${i18n.t('labSim.crateNone')}</option>
+                <option value="/items/basic_food_crate">${i18n.t('labSim.crateBasic')}</option>
+                <option value="/items/advanced_food_crate">${i18n.t('labSim.crateAdvanced')}</option>
+                <option value="/items/expert_food_crate" selected>${i18n.t('labSim.crateExpert')}</option>
             </select>
         `;
 
             const editorArea = document.createElement('div');
             editorArea.id = 'mwi-labsim-editor';
             editorArea.style.cssText = 'flex:1; overflow-y:auto; padding:10px 14px;';
-            editorArea.innerHTML = `<div style="color:#555; font-size:12px; text-align:center; padding:20px 0;">${i18n_js.t('labSim.loadingLoadout')}</div>`;
+            editorArea.innerHTML = `<div style="color:#555; font-size:12px; text-align:center; padding:20px 0;">${i18n.t('labSim.loadingLoadout')}</div>`;
 
             this._editor = new SimEditor({ editorEl: editorArea, labMode: true });
 
@@ -26539,7 +26896,7 @@
             buffsHeader.style.cssText =
                 'display:flex; align-items:center; justify-content:space-between; padding:6px 14px; cursor:pointer; color:#888; font-size:12px;';
             buffsHeader.innerHTML = `
-            <span>${i18n_js.t('labSim.labyrinthBuffsHeader')}</span>
+            <span>${i18n.t('labSim.labyrinthBuffsHeader')}</span>
             <span id="mwi-labsim-buffs-toggle" style="font-size:10px;">\u25B6</span>
         `;
 
@@ -26579,10 +26936,10 @@
                 padding: 5px 14px;
                 font-size: 12px;
                 font-weight: 600;
-                cursor: pointer;">${i18n_js.t('labSim.simulateButton')}</button>
-            <label style="display:flex; align-items:center; gap:4px; color:#888; cursor:pointer;" title="${i18n_js.t('labSim.findMaxTooltip')}">
+                cursor: pointer;">${i18n.t('labSim.simulateButton')}</button>
+            <label style="display:flex; align-items:center; gap:4px; color:#888; cursor:pointer;" title="${i18n.t('labSim.findMaxTooltip')}">
                 <input type="checkbox" id="mwi-labsim-findmax" style="margin:0; cursor:pointer;">
-                ${i18n_js.t('labSim.findMaxLabel')} \u2265
+                ${i18n.t('labSim.findMaxLabel')} \u2265
             </label>
             <input id="mwi-labsim-threshold" type="number" min="1" max="100" value="${config.getSettingValue('labyrinthRecommendTargetRate', 95)}" style="width:44px; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:3px 4px; font-size:12px; text-align:center;">
             <span style="color:#888; font-size:12px;">%</span>
@@ -26599,7 +26956,7 @@
                 </div>
                 <button id="mwi-labsim-stop" style="
                     background:rgba(255,80,80,0.2); color:#f44; border:1px solid rgba(255,80,80,0.4);
-                    border-radius:4px; padding:2px 10px; font-size:11px; cursor:pointer; font-weight:600;">${i18n_js.t('labSim.stopButton')}</button>
+                    border-radius:4px; padding:2px 10px; font-size:11px; cursor:pointer; font-weight:600;">${i18n.t('labSim.stopButton')}</button>
             </div>
         `;
 
@@ -26622,7 +26979,7 @@
             padding: 10px 14px; border-bottom: 1px solid #222; flex-shrink: 0;
         `;
             upgradeControls.innerHTML = `
-            <label style="color:#888; font-size:12px;">${i18n_js.t('labSim.playerLabel')}</label>
+            <label style="color:#888; font-size:12px;">${i18n.t('labSim.playerLabel')}</label>
             <select id="mwi-labsim-upgrade-player" style="${selectStyle}"></select>
             <button id="mwi-labsim-upgrade-run" style="
                 margin-left: auto;
@@ -26634,7 +26991,7 @@
                 font-size: 12px;
                 font-weight: 600;
                 cursor: pointer;
-                font-family: inherit;">${i18n_js.t('labSim.analyzeButton')}</button>
+                font-family: inherit;">${i18n.t('labSim.analyzeButton')}</button>
             <button id="mwi-labsim-upgrade-stop" style="
                 display:none;
                 background:rgba(244, 67, 54, 0.2);
@@ -26645,7 +27002,7 @@
                 font-size:12px;
                 font-weight:600;
                 cursor:pointer;
-                font-family:inherit;">${i18n_js.t('labSim.stopButton')}</button>
+                font-family:inherit;">${i18n.t('labSim.stopButton')}</button>
         `;
 
             const upgradeProgress = document.createElement('div');
@@ -26679,7 +27036,7 @@
             padding: 10px 14px; border-bottom: 1px solid #222; flex-shrink: 0;
         `;
             skillingControls.innerHTML = `
-            <label style="color:#888; font-size:12px;">${i18n_js.t('labSim.roomLevelLabel')}</label>
+            <label style="color:#888; font-size:12px;">${i18n.t('labSim.roomLevelLabel')}</label>
             <input id="mwi-labsim-skilling-level" type="number" min="1" max="300" value="100" style="${inputStyle}">
             <button id="mwi-labsim-skilling-calc" style="
                 background: ${ACCENT_BTN_BG};
@@ -26690,7 +27047,7 @@
                 font-size: 12px;
                 font-weight: 600;
                 cursor: pointer;
-                font-family: inherit;">${i18n_js.t('labSim.calculateButton')}</button>
+                font-family: inherit;">${i18n.t('labSim.calculateButton')}</button>
             <button id="mwi-labsim-skilling-upgrade" style="
                 background: rgba(255,255,255,0.04);
                 border: 1px solid #333;
@@ -26699,7 +27056,7 @@
                 padding: 5px 10px;
                 font-size: 12px;
                 cursor: pointer;
-                font-family: inherit;">${i18n_js.t('labSim.analyzeUpgradesButton')}</button>
+                font-family: inherit;">${i18n.t('labSim.analyzeUpgradesButton')}</button>
             <button id="mwi-labsim-skilling-stop" style="
                 display:none;
                 background:rgba(244, 67, 54, 0.2);
@@ -26710,7 +27067,7 @@
                 font-size:12px;
                 font-weight:600;
                 cursor:pointer;
-                font-family:inherit;">${i18n_js.t('labSim.stopButton')}</button>
+                font-family:inherit;">${i18n.t('labSim.stopButton')}</button>
             <select id="mwi-labsim-skilling-filter" style="
                 background:#1a1a2e;
                 color:#e0e0e0;
@@ -26720,17 +27077,17 @@
                 font-size:11px;
                 font-family:inherit;
                 margin-left:auto;">
-                <option value="">${i18n_js.t('labSim.allSkillsOption')}</option>
-                <option value="/skills/woodcutting">${i18n_js.t('labSim.skillWoodcutting')}</option>
-                <option value="/skills/foraging">${i18n_js.t('labSim.skillForaging')}</option>
-                <option value="/skills/milking">${i18n_js.t('labSim.skillMilking')}</option>
-                <option value="/skills/cooking">${i18n_js.t('labSim.skillCooking')}</option>
-                <option value="/skills/brewing">${i18n_js.t('labSim.skillBrewing')}</option>
-                <option value="/skills/cheesesmithing">${i18n_js.t('labSim.skillCheesesmithing')}</option>
-                <option value="/skills/crafting">${i18n_js.t('labSim.skillCrafting')}</option>
-                <option value="/skills/tailoring">${i18n_js.t('labSim.skillTailoring')}</option>
-                <option value="/skills/alchemy">${i18n_js.t('labSim.skillAlchemy')}</option>
-                <option value="/skills/enhancing">${i18n_js.t('labSim.skillEnhancing')}</option>
+                <option value="">${i18n.t('labSim.allSkillsOption')}</option>
+                <option value="/skills/woodcutting">${i18n.t('labSim.skillWoodcutting')}</option>
+                <option value="/skills/foraging">${i18n.t('labSim.skillForaging')}</option>
+                <option value="/skills/milking">${i18n.t('labSim.skillMilking')}</option>
+                <option value="/skills/cooking">${i18n.t('labSim.skillCooking')}</option>
+                <option value="/skills/brewing">${i18n.t('labSim.skillBrewing')}</option>
+                <option value="/skills/cheesesmithing">${i18n.t('labSim.skillCheesesmithing')}</option>
+                <option value="/skills/crafting">${i18n.t('labSim.skillCrafting')}</option>
+                <option value="/skills/tailoring">${i18n.t('labSim.skillTailoring')}</option>
+                <option value="/skills/alchemy">${i18n.t('labSim.skillAlchemy')}</option>
+                <option value="/skills/enhancing">${i18n.t('labSim.skillEnhancing')}</option>
             </select>
         `;
 
@@ -26740,26 +27097,26 @@
             padding: 6px 14px; border-bottom: 1px solid #222; flex-shrink: 0; font-size: 12px;
         `;
             skillingCrateRow.innerHTML = `
-            <label style="color:#888;">${i18n_js.t('labSim.teaLabel')}</label>
+            <label style="color:#888;">${i18n.t('labSim.teaLabel')}</label>
             <select id="mwi-labsim-skilling-tea" style="${crateSelectStyle}">
-                <option value="">${i18n_js.t('labSim.crateNone')}</option>
-                <option value="/items/basic_tea_crate">${i18n_js.t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_tea_crate">${i18n_js.t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_tea_crate" selected>${i18n_js.t('labSim.crateExpert')}</option>
+                <option value="">${i18n.t('labSim.crateNone')}</option>
+                <option value="/items/basic_tea_crate">${i18n.t('labSim.crateBasic')}</option>
+                <option value="/items/advanced_tea_crate">${i18n.t('labSim.crateAdvanced')}</option>
+                <option value="/items/expert_tea_crate" selected>${i18n.t('labSim.crateExpert')}</option>
             </select>
-            <label style="color:#888;">${i18n_js.t('labSim.coffeeLabel')}</label>
+            <label style="color:#888;">${i18n.t('labSim.coffeeLabel')}</label>
             <select id="mwi-labsim-skilling-coffee" style="${crateSelectStyle}">
-                <option value="">${i18n_js.t('labSim.crateNone')}</option>
-                <option value="/items/basic_coffee_crate">${i18n_js.t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_coffee_crate">${i18n_js.t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_coffee_crate" selected>${i18n_js.t('labSim.crateExpert')}</option>
+                <option value="">${i18n.t('labSim.crateNone')}</option>
+                <option value="/items/basic_coffee_crate">${i18n.t('labSim.crateBasic')}</option>
+                <option value="/items/advanced_coffee_crate">${i18n.t('labSim.crateAdvanced')}</option>
+                <option value="/items/expert_coffee_crate" selected>${i18n.t('labSim.crateExpert')}</option>
             </select>
-            <label style="color:#888;">${i18n_js.t('labSim.foodLabel')}</label>
+            <label style="color:#888;">${i18n.t('labSim.foodLabel')}</label>
             <select id="mwi-labsim-skilling-food" style="${crateSelectStyle}">
-                <option value="">${i18n_js.t('labSim.crateNone')}</option>
-                <option value="/items/basic_food_crate">${i18n_js.t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_food_crate">${i18n_js.t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_food_crate" selected>${i18n_js.t('labSim.crateExpert')}</option>
+                <option value="">${i18n.t('labSim.crateNone')}</option>
+                <option value="/items/basic_food_crate">${i18n.t('labSim.crateBasic')}</option>
+                <option value="/items/advanced_food_crate">${i18n.t('labSim.crateAdvanced')}</option>
+                <option value="/items/expert_food_crate" selected>${i18n.t('labSim.crateExpert')}</option>
             </select>
         `;
 
@@ -26771,7 +27128,7 @@
             const skillingEditorArea = document.createElement('div');
             skillingEditorArea.id = 'mwi-labsim-skilling-editor';
             skillingEditorArea.style.cssText = 'overflow-y:auto; padding:10px 14px; max-height:200px; flex-shrink:0;';
-            skillingEditorArea.innerHTML = `<div style="color:#555; font-size:12px; text-align:center; padding:20px 0;">${i18n_js.t('labSim.loadingLoadout')}</div>`;
+            skillingEditorArea.innerHTML = `<div style="color:#555; font-size:12px; text-align:center; padding:20px 0;">${i18n.t('labSim.loadingLoadout')}</div>`;
 
             this._skillingEditor = new SimEditor({ editorEl: skillingEditorArea, labMode: true, skillingMode: true });
 
@@ -26803,7 +27160,7 @@
             status.id = 'mwi-labsim-status';
             status.style.cssText =
                 'padding:6px 14px; color:#555; font-size:11px; border-top:1px solid #1a1a1a; flex-shrink:0; text-align:center;';
-            status.textContent = i18n_js.t('labSim.statusDefault');
+            status.textContent = i18n.t('labSim.statusDefault');
 
             // Assemble
             this.panel.appendChild(header);
@@ -26860,7 +27217,7 @@
             this.panel.querySelector('#mwi-labsim-stop').addEventListener('click', () => {
                 combatSimRunner_js.cancelSimulation();
                 this.isRunning = false;
-                this._setStatus(i18n_js.t('labSim.statusSimCancelled'));
+                this._setStatus(i18n.t('labSim.statusSimCancelled'));
                 this.panel.querySelector('#mwi-labsim-progress').style.display = 'none';
             });
             this.panel.querySelector('#mwi-labsim-findmax').addEventListener('change', (e) => {
@@ -26947,14 +27304,14 @@
             playerInfo.forEach((p, i) => {
                 const option = document.createElement('option');
                 option.value = i;
-                option.textContent = p.name || i18n_js.t('labSim.playerFallbackName', { index: i + 1 });
+                option.textContent = p.name || i18n.t('labSim.playerFallbackName', { index: i + 1 });
                 select.appendChild(option);
             });
 
             if (playerInfo.length === 0) {
                 const option = document.createElement('option');
                 option.value = 0;
-                option.textContent = i18n_js.t('labSim.playerFallbackName', { index: 1 });
+                option.textContent = i18n.t('labSim.playerFallbackName', { index: 1 });
                 select.appendChild(option);
             }
         }
@@ -26966,38 +27323,38 @@
 
             const info = dataManager.characterData?.characterInfo;
             if (!info) {
-                container.innerHTML = `<div style="color:#555;">${i18n_js.t('labSim.buffsUnavailable')}</div>`;
+                container.innerHTML = `<div style="color:#555;">${i18n.t('labSim.buffsUnavailable')}</div>`;
                 return;
             }
 
             const groups = [
                 {
-                    label: i18n_js.t('labSim.buffGroupCombat'),
+                    label: i18n.t('labSim.buffGroupCombat'),
                     buffs: [
-                        { key: 'labyrinthCombatDamageLevel', name: i18n_js.t('labSim.buffDamage') },
-                        { key: 'labyrinthAttackSpeedLevel', name: i18n_js.t('labSim.buffAtkSpeed') },
-                        { key: 'labyrinthCastSpeedLevel', name: i18n_js.t('labSim.buffCastSpeed') },
-                        { key: 'labyrinthCriticalRateLevel', name: i18n_js.t('labSim.buffCritRate') },
+                        { key: 'labyrinthCombatDamageLevel', name: i18n.t('labSim.buffDamage') },
+                        { key: 'labyrinthAttackSpeedLevel', name: i18n.t('labSim.buffAtkSpeed') },
+                        { key: 'labyrinthCastSpeedLevel', name: i18n.t('labSim.buffCastSpeed') },
+                        { key: 'labyrinthCriticalRateLevel', name: i18n.t('labSim.buffCritRate') },
                     ],
                 },
                 {
-                    label: i18n_js.t('labSim.buffGroupSkilling'),
+                    label: i18n.t('labSim.buffGroupSkilling'),
                     buffs: [
-                        { key: 'labyrinthSkillActionSpeedLevel', name: i18n_js.t('labSim.buffSpeed') },
-                        { key: 'labyrinthSkillingEfficiencyLevel', name: i18n_js.t('labSim.buffEfficiency') },
-                        { key: 'labyrinthSkillingSuccessLevel', name: i18n_js.t('labSim.buffSuccess') },
-                        { key: 'labyrinthSkillingDoubleProgressLevel', name: i18n_js.t('labSim.buffDouble') },
+                        { key: 'labyrinthSkillActionSpeedLevel', name: i18n.t('labSim.buffSpeed') },
+                        { key: 'labyrinthSkillingEfficiencyLevel', name: i18n.t('labSim.buffEfficiency') },
+                        { key: 'labyrinthSkillingSuccessLevel', name: i18n.t('labSim.buffSuccess') },
+                        { key: 'labyrinthSkillingDoubleProgressLevel', name: i18n.t('labSim.buffDouble') },
                     ],
                 },
                 {
-                    label: i18n_js.t('labSim.buffGroupOther'),
+                    label: i18n.t('labSim.buffGroupOther'),
                     buffs: [
-                        { key: 'labyrinthExperienceLevel', name: i18n_js.t('labSim.buffExperience') },
-                        { key: 'labyrinthCooldownLevel', name: i18n_js.t('labSim.buffCooldown') },
-                        { key: 'labyrinthTorchLevel', name: i18n_js.t('labSim.buffTorch') },
-                        { key: 'labyrinthShroudLevel', name: i18n_js.t('labSim.buffShroud') },
-                        { key: 'labyrinthBeaconLevel', name: i18n_js.t('labSim.buffBeacon') },
-                        { key: 'labyrinthAutomationLevel', name: i18n_js.t('labSim.buffAutomation') },
+                        { key: 'labyrinthExperienceLevel', name: i18n.t('labSim.buffExperience') },
+                        { key: 'labyrinthCooldownLevel', name: i18n.t('labSim.buffCooldown') },
+                        { key: 'labyrinthTorchLevel', name: i18n.t('labSim.buffTorch') },
+                        { key: 'labyrinthShroudLevel', name: i18n.t('labSim.buffShroud') },
+                        { key: 'labyrinthBeaconLevel', name: i18n.t('labSim.buffBeacon') },
+                        { key: 'labyrinthAutomationLevel', name: i18n.t('labSim.buffAutomation') },
                     ],
                 },
             ];
@@ -27096,13 +27453,13 @@
         async _onSimulate() {
             if (this.isRunning) {
                 combatSimRunner_js.cancelSimulation();
-                this._setStatus(i18n_js.t('labSim.statusSimCancelled'));
+                this._setStatus(i18n.t('labSim.statusSimCancelled'));
                 return;
             }
 
             const blockedLoadoutName = this._getBlockedCombatLoadoutName();
             if (blockedLoadoutName) {
-                this._setStatus(i18n_js.t('labSim.statusLoadoutUnavailable', { name: blockedLoadoutName }));
+                this._setStatus(i18n.t('labSim.statusLoadoutUnavailable', { name: blockedLoadoutName }));
                 return;
             }
 
@@ -27114,13 +27471,13 @@
             );
 
             if (!monsterHrid) {
-                this._setStatus(i18n_js.t('labSim.statusSelectMonsterFirst'));
+                this._setStatus(i18n.t('labSim.statusSelectMonsterFirst'));
                 return;
             }
 
             const gameData = combatSimAdapter_js.buildGameDataPayload();
             if (!gameData) {
-                this._setStatus(i18n_js.t('labSim.statusNoGameData'));
+                this._setStatus(i18n.t('labSim.statusNoGameData'));
                 return;
             }
 
@@ -27137,7 +27494,7 @@
             }
 
             if (!playerDTOs.length) {
-                this._setStatus(i18n_js.t('labSim.statusNoCharacterData'));
+                this._setStatus(i18n.t('labSim.statusNoCharacterData'));
                 return;
             }
 
@@ -27184,7 +27541,7 @@
                         (progress) => {
                             const percent = Math.round((progress.step / progress.totalSteps) * 100);
                             progressFill.style.width = `${percent}%`;
-                            progressText.textContent = i18n_js.t('labSim.progressLevelStep', {
+                            progressText.textContent = i18n.t('labSim.progressLevelStep', {
                                 level: progress.level,
                                 winRate: (progress.winRate * 100).toFixed(0),
                                 step: progress.step,
@@ -27222,7 +27579,7 @@
             } catch (error) {
                 if (error.message !== 'Cancelled') {
                     console.error('[LabSimUI] Simulation failed:', error);
-                    this._setStatus(i18n_js.t('labSim.statusSimFailed', { error: error.message }));
+                    this._setStatus(i18n.t('labSim.statusSimFailed', { error: error.message }));
                 }
             } finally {
                 this.isRunning = false;
@@ -27267,19 +27624,19 @@
             container.innerHTML = `
             <div style="margin-bottom:12px;">
                 <div style="color:${ACCENT}; font-weight:700; font-size:13px; margin-bottom:6px;">
-                    ${i18n_js.t('labSim.resultMonsterLevel', { monster: monsterName, level: roomLevel })}
+                    ${i18n.t('labSim.resultMonsterLevel', { monster: monsterName, level: roomLevel })}
                 </div>
                 <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px 20px; font-size:12px;">
-                    <div><span style="color:#888;">${i18n_js.t('labSim.winRateLabel')}</span> <span style="color:${parseFloat(winRate) >= 95 ? '#4caf50' : parseFloat(winRate) >= 50 ? '#ff9800' : '#f44336'}; font-weight:600;">${formatters_js.localizeDecimal(winRate)}%</span></div>
-                    <div><span style="color:#888;">${i18n_js.t('labSim.encountersLabel')}</span> ${formatters_js.formatWithSeparator(attempts)}</div>
-                    <div><span style="color:#888;">${i18n_js.t('labSim.deathsLabel')}</span> <span style="color:${deaths > 0 ? '#f44336' : '#4caf50'};">${formatters_js.formatWithSeparator(deaths)}</span></div>
-                    <div><span style="color:#888;">${i18n_js.t('labSim.simTimeLabel')}</span> ${formatters_js.formatFixed(simHours, 1)}h</div>
+                    <div><span style="color:#888;">${i18n.t('labSim.winRateLabel')}</span> <span style="color:${parseFloat(winRate) >= 95 ? '#4caf50' : parseFloat(winRate) >= 50 ? '#ff9800' : '#f44336'}; font-weight:600;">${formatters_js.localizeDecimal(winRate)}%</span></div>
+                    <div><span style="color:#888;">${i18n.t('labSim.encountersLabel')}</span> ${formatters_js.formatWithSeparator(attempts)}</div>
+                    <div><span style="color:#888;">${i18n.t('labSim.deathsLabel')}</span> <span style="color:${deaths > 0 ? '#f44336' : '#4caf50'};">${formatters_js.formatWithSeparator(deaths)}</span></div>
+                    <div><span style="color:#888;">${i18n.t('labSim.simTimeLabel')}</span> ${formatters_js.formatFixed(simHours, 1)}h</div>
                 </div>
-                <div style="color:#555; font-size:10px; margin-top:6px;">${i18n_js.t('labSim.completedIn', { time: totalElapsed })}${simEngineNote(simResult)}</div>
+                <div style="color:#555; font-size:10px; margin-top:6px;">${i18n.t('labSim.completedIn', { time: totalElapsed })}${simEngineNote(simResult)}</div>
             </div>
         `;
 
-            this._setStatus(i18n_js.t('labSim.statusSimComplete', { winRate, level: roomLevel }));
+            this._setStatus(i18n.t('labSim.statusSimComplete', { winRate, level: roomLevel }));
         }
 
         /** @private */
@@ -27295,24 +27652,24 @@
             container.innerHTML = `
             <div style="margin-bottom:12px;">
                 <div style="color:${ACCENT}; font-weight:700; font-size:13px; margin-bottom:6px;">
-                    ${i18n_js.t('labSim.resultFindMaxTitle', { monster: monsterName })}
+                    ${i18n.t('labSim.resultFindMaxTitle', { monster: monsterName })}
                 </div>
                 <div style="font-size:24px; font-weight:700; color:#4caf50; margin-bottom:6px;">
-                    ${i18n_js.t('labSim.levelValue', { level: maxResult.maxLevel })}
+                    ${i18n.t('labSim.levelValue', { level: maxResult.maxLevel })}
                 </div>
                 <div style="font-size:12px; color:#888;">
-                    ${i18n_js.t('labSim.winRateLabel')} <span style="color:#e0e0e0; font-weight:600;">${formatters_js.formatFixed(maxResult.winRate * 100, 1)}%</span>
-                    ${i18n_js.t('labSim.atLevelSuffix', { level: maxResult.maxLevel })}
+                    ${i18n.t('labSim.winRateLabel')} <span style="color:#e0e0e0; font-weight:600;">${formatters_js.formatFixed(maxResult.winRate * 100, 1)}%</span>
+                    ${i18n.t('labSim.atLevelSuffix', { level: maxResult.maxLevel })}
                 </div>
                 <div style="font-size:12px; color:#888; margin-top:4px;">
-                    ${i18n_js.t('labSim.recommendedSkipLabel')} <span style="color:#e0e0e0; font-weight:600;">${recommendedSkip}</span>
+                    ${i18n.t('labSim.recommendedSkipLabel')} <span style="color:#e0e0e0; font-weight:600;">${recommendedSkip}</span>
                 </div>
-                <div style="color:#555; font-size:10px; margin-top:6px;">${i18n_js.t('labSim.completedInSteps', { time: totalElapsed, steps: maxResult.steps })}</div>
+                <div style="color:#555; font-size:10px; margin-top:6px;">${i18n.t('labSim.completedInSteps', { time: totalElapsed, steps: maxResult.steps })}</div>
             </div>
         `;
 
             this._setStatus(
-                i18n_js.t('labSim.statusMaxBeatableLevel', {
+                i18n.t('labSim.statusMaxBeatableLevel', {
                     level: maxResult.maxLevel,
                     winRate: formatters_js.formatFixed(maxResult.winRate * 100, 1),
                 })
@@ -27323,7 +27680,7 @@
         async _onUpgradeAnalyze() {
             const blockedLoadoutName = this._getBlockedCombatLoadoutName();
             if (blockedLoadoutName) {
-                this._setStatus(i18n_js.t('labSim.statusLoadoutUnavailable', { name: blockedLoadoutName }));
+                this._setStatus(i18n.t('labSim.statusLoadoutUnavailable', { name: blockedLoadoutName }));
                 return;
             }
 
@@ -27336,7 +27693,7 @@
             );
 
             if (!monsterHrid) {
-                this._setStatus(i18n_js.t('labSim.statusSelectMonsterConfigureTab'));
+                this._setStatus(i18n.t('labSim.statusSelectMonsterConfigureTab'));
                 return;
             }
 
@@ -27344,7 +27701,7 @@
 
             const gameData = combatSimAdapter_js.buildGameDataPayload();
             if (!gameData) {
-                this._setStatus(i18n_js.t('labSim.statusNoGameData'));
+                this._setStatus(i18n.t('labSim.statusNoGameData'));
                 return;
             }
 
@@ -27358,7 +27715,7 @@
             }
 
             if (!playerDTOs?.length || !playerDTOs[playerIndex]) {
-                this._setStatus(i18n_js.t('labSim.statusNoPlayerData'));
+                this._setStatus(i18n.t('labSim.statusNoPlayerData'));
                 return;
             }
 
@@ -27393,7 +27750,7 @@
                         const fill = this.panel.querySelector('#mwi-labsim-upgrade-progress-fill');
                         const text = this.panel.querySelector('#mwi-labsim-upgrade-progress-text');
                         if (fill) fill.style.width = `${Math.round((current / total) * 100)}%`;
-                        if (text) text.textContent = i18n_js.t('labSim.progressCurrentTotalDesc', { current, total, description });
+                        if (text) text.textContent = i18n.t('labSim.progressCurrentTotalDesc', { current, total, description });
                     },
                     { abortSignal: () => this._upgradeAborted }
                 );
@@ -27402,7 +27759,7 @@
             } catch (error) {
                 if (error.message !== 'Cancelled' && error.message !== 'Aborted') {
                     console.error('[LabSimUI] Upgrade analysis failed:', error);
-                    this._setStatus(i18n_js.t('labSim.statusUpgradeAnalysisFailed', { error: error.message }));
+                    this._setStatus(i18n.t('labSim.statusUpgradeAnalysisFailed', { error: error.message }));
                 }
             } finally {
                 progressEl.style.display = 'none';
@@ -27415,8 +27772,8 @@
         _renderUpgradeResults(analysisResult, container) {
             const results = analysisResult?.results;
             if (!results || !results.length) {
-                container.innerHTML = `<div style="color:#888; font-size:12px; padding:20px 0; text-align:center;">${i18n_js.t('labSim.noUpgradeCandidates')}</div>`;
-                this._setStatus(i18n_js.t('labSim.noUpgradeCandidates'));
+                container.innerHTML = `<div style="color:#888; font-size:12px; padding:20px 0; text-align:center;">${i18n.t('labSim.noUpgradeCandidates')}</div>`;
+                this._setStatus(i18n.t('labSim.noUpgradeCandidates'));
                 return;
             }
 
@@ -27439,7 +27796,7 @@
                 } else if (r.metricType === 'experience') {
                     rateVal = 0;
                     deltaVal = r.xpDeltaPct || 0;
-                    rateStr = i18n_js.t('labSim.xpAbbreviation');
+                    rateStr = i18n.t('labSim.xpAbbreviation');
                 } else {
                     rateVal = (r.winRate || 0) * 100;
                     deltaVal = (r.winRateDelta || 0) * 100;
@@ -27510,14 +27867,14 @@
                     return `<th data-sort-key="${key}" data-table="token" style="${style}">${label}${ind}</th>`;
                 };
 
-                let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${i18n_js.t('labSim.tokenUpgradesHeader')}</div>`;
+                let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${i18n.t('labSim.tokenUpgradesHeader')}</div>`;
                 html += '<table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:12px;">';
                 html += `<thead><tr>
-                ${th(i18n_js.t('labSim.colUpgrade'), 'desc', 'left')}
-                ${th(i18n_js.t('labSim.colTokens'), 'tokenCost', 'right')}
-                ${th(i18n_js.t('labSim.colRate'), 'rateVal', 'right')}
-                ${th(i18n_js.t('labSim.colDelta'), 'deltaVal', 'right')}
-                ${th(i18n_js.t('labSim.colTokensPerPct'), 'tokensPerPct', 'right')}
+                ${th(i18n.t('labSim.colUpgrade'), 'desc', 'left')}
+                ${th(i18n.t('labSim.colTokens'), 'tokenCost', 'right')}
+                ${th(i18n.t('labSim.colRate'), 'rateVal', 'right')}
+                ${th(i18n.t('labSim.colDelta'), 'deltaVal', 'right')}
+                ${th(i18n.t('labSim.colTokensPerPct'), 'tokensPerPct', 'right')}
             </tr></thead><tbody>`;
 
                 for (const row of tokenRows) {
@@ -27541,14 +27898,14 @@
                     return `<th data-sort-key="${key}" data-table="gold" style="${style}">${label}${ind}</th>`;
                 };
 
-                let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${i18n_js.t('labSim.goldUpgradesHeader')}</div>`;
+                let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${i18n.t('labSim.goldUpgradesHeader')}</div>`;
                 html += '<table style="width:100%; border-collapse:collapse; font-size:11px;">';
                 html += `<thead><tr>
-                ${th(i18n_js.t('labSim.colUpgrade'), 'desc', 'left')}
-                ${th(i18n_js.t('labSim.colCost'), 'cost', 'right')}
-                ${th(i18n_js.t('labSim.colWinRate'), 'winRate', 'right')}
-                ${th(i18n_js.t('labSim.colDelta'), 'deltaVal', 'right')}
-                ${th(i18n_js.t('labSim.colGoldPerPct'), 'goldPerPct', 'right')}
+                ${th(i18n.t('labSim.colUpgrade'), 'desc', 'left')}
+                ${th(i18n.t('labSim.colCost'), 'cost', 'right')}
+                ${th(i18n.t('labSim.colWinRate'), 'winRate', 'right')}
+                ${th(i18n.t('labSim.colDelta'), 'deltaVal', 'right')}
+                ${th(i18n.t('labSim.colGoldPerPct'), 'goldPerPct', 'right')}
             </tr></thead><tbody>`;
 
                 for (const row of goldRows) {
@@ -27590,7 +27947,7 @@
                 renderAll();
             });
 
-            this._setStatus(i18n_js.t('labSim.statusUpgradeCandidatesAnalyzed', { count: results.length }));
+            this._setStatus(i18n.t('labSim.statusUpgradeCandidatesAnalyzed', { count: results.length }));
         }
 
         /** @private */
@@ -27620,22 +27977,22 @@
             const skills = [
                 {
                     hrid: '/skills/woodcutting',
-                    label: i18n_js.t('labSim.skillWoodcutting'),
+                    label: i18n.t('labSim.skillWoodcutting'),
                     actionType: '/action_types/woodcutting',
                 },
-                { hrid: '/skills/foraging', label: i18n_js.t('labSim.skillForaging'), actionType: '/action_types/foraging' },
-                { hrid: '/skills/milking', label: i18n_js.t('labSim.skillMilking'), actionType: '/action_types/milking' },
-                { hrid: '/skills/cooking', label: i18n_js.t('labSim.skillCooking'), actionType: '/action_types/cooking' },
-                { hrid: '/skills/brewing', label: i18n_js.t('labSim.skillBrewing'), actionType: '/action_types/brewing' },
+                { hrid: '/skills/foraging', label: i18n.t('labSim.skillForaging'), actionType: '/action_types/foraging' },
+                { hrid: '/skills/milking', label: i18n.t('labSim.skillMilking'), actionType: '/action_types/milking' },
+                { hrid: '/skills/cooking', label: i18n.t('labSim.skillCooking'), actionType: '/action_types/cooking' },
+                { hrid: '/skills/brewing', label: i18n.t('labSim.skillBrewing'), actionType: '/action_types/brewing' },
                 {
                     hrid: '/skills/cheesesmithing',
-                    label: i18n_js.t('labSim.skillCheesesmithing'),
+                    label: i18n.t('labSim.skillCheesesmithing'),
                     actionType: '/action_types/cheesesmithing',
                 },
-                { hrid: '/skills/crafting', label: i18n_js.t('labSim.skillCrafting'), actionType: '/action_types/crafting' },
-                { hrid: '/skills/tailoring', label: i18n_js.t('labSim.skillTailoring'), actionType: '/action_types/tailoring' },
-                { hrid: '/skills/alchemy', label: i18n_js.t('labSim.skillAlchemy'), actionType: '/action_types/alchemy' },
-                { hrid: '/skills/enhancing', label: i18n_js.t('labSim.skillEnhancing'), actionType: '/action_types/enhancing' },
+                { hrid: '/skills/crafting', label: i18n.t('labSim.skillCrafting'), actionType: '/action_types/crafting' },
+                { hrid: '/skills/tailoring', label: i18n.t('labSim.skillTailoring'), actionType: '/action_types/tailoring' },
+                { hrid: '/skills/alchemy', label: i18n.t('labSim.skillAlchemy'), actionType: '/action_types/alchemy' },
+                { hrid: '/skills/enhancing', label: i18n.t('labSim.skillEnhancing'), actionType: '/action_types/enhancing' },
             ];
 
             // Load persisted overrides once
@@ -27696,7 +28053,7 @@
 
             const arrow = collapsed ? '&#9654;' : '&#9660;';
             let html = `<div id="mwi-labsim-loadout-toggle" style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px; cursor:pointer; user-select:none;">
-            <span style="display:inline-block; width:14px; font-size:10px;">${arrow}</span> ${i18n_js.t('labSim.skillLoadoutsHeader')}
+            <span style="display:inline-block; width:14px; font-size:10px;">${arrow}</span> ${i18n.t('labSim.skillLoadoutsHeader')}
         </div>`;
             html += `<div id="mwi-labsim-loadout-grid" style="display:${collapsed ? 'none' : 'grid'}; grid-template-columns:1fr 1fr; gap:3px 10px;">`;
 
@@ -27705,12 +28062,12 @@
                 html += `<div style="display:flex; align-items:center; gap:4px; font-size:11px;">`;
                 html += `<span style="color:#888; width:85px; flex-shrink:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${skill.label}">${skill.label}</span>`;
                 html += `<select data-skill-loadout="${skill.hrid}" style="${selectStyle}">`;
-                html += `<option value=""${!current ? ' selected' : ''}>${i18n_js.t('labSim.currentGearOption')}</option>`;
+                html += `<option value=""${!current ? ' selected' : ''}>${i18n.t('labSim.currentGearOption')}</option>`;
                 if (current && !usableSnapshotNames.has(current)) {
-                    html += `<option value="${current}" selected>${i18n_js.t('labSim.unavailableSuffix', { name: current })}</option>`;
+                    html += `<option value="${current}" selected>${i18n.t('labSim.unavailableSuffix', { name: current })}</option>`;
                 }
                 for (const snap of [...nonCombatSnapshots, ...allSkillsSnapshots]) {
-                    const label = snap.actionTypeHrid ? snap.name : i18n_js.t('labSim.allSuffix', { name: snap.name });
+                    const label = snap.actionTypeHrid ? snap.name : i18n.t('labSim.allSuffix', { name: snap.name });
                     const selected = current === snap.name ? ' selected' : '';
                     html += `<option value="${snap.name}"${selected}>${label}</option>`;
                 }
@@ -27750,20 +28107,20 @@
             const roomLevel = parseInt(this.panel.querySelector('#mwi-labsim-skilling-level')?.value) || 100;
             const gameData = combatSimAdapter_js.buildGameDataPayload();
             if (!gameData) {
-                this._setStatus(i18n_js.t('labSim.statusNoGameData'));
+                this._setStatus(i18n.t('labSim.statusNoGameData'));
                 return;
             }
 
             const editedDTOs = this._skillingEditor?.getEditedDTOs();
             if (!editedDTOs) {
-                this._setStatus(i18n_js.t('labSim.statusNoCharacterDataWaitEditor'));
+                this._setStatus(i18n.t('labSim.statusNoCharacterDataWaitEditor'));
                 return;
             }
 
             const selfHrid = this._skillingEditor.getSelfHrid();
             const dto = editedDTOs[selfHrid] || Object.values(editedDTOs)[0];
             if (!dto) {
-                this._setStatus(i18n_js.t('labSim.statusNoPlayerData'));
+                this._setStatus(i18n.t('labSim.statusNoPlayerData'));
                 return;
             }
 
@@ -27771,7 +28128,7 @@
             const { equipmentMap: skillEquipmentMap, unavailableSelections } = this._buildSkillEquipmentMap(gameData);
             if (unavailableSelections.length > 0) {
                 const names = [...new Set(unavailableSelections.map((entry) => entry.loadoutName))].join(', ');
-                this._setStatus(i18n_js.t('labSim.statusSkillingLoadoutUnavailable', { names }));
+                this._setStatus(i18n.t('labSim.statusSkillingLoadoutUnavailable', { names }));
                 this._renderSkillLoadoutTable();
                 return;
             }
@@ -27791,20 +28148,20 @@
             const tdStyle = 'padding:3px 4px; text-align:right; font-size:11px;';
 
             let html = `<div style="color:${ACCENT}; font-weight:700; font-size:13px; margin-bottom:6px;">
-            ${i18n_js.t('labSim.skillingRoomLevelTitle', { level: roomLevel })}
+            ${i18n.t('labSim.skillingRoomLevelTitle', { level: roomLevel })}
             <span style="color:#888; font-weight:400; font-size:11px; margin-left:8px;">
-                ${i18n_js.t('labSim.avgClearLabel')} <span style="color:${avgClearRate >= 0.95 ? '#4caf50' : avgClearRate >= 0.5 ? '#ff9800' : '#f44336'}; font-weight:600;">${formatters_js.formatFixed(avgClearRate * 100, 1)}%</span>
+                ${i18n.t('labSim.avgClearLabel')} <span style="color:${avgClearRate >= 0.95 ? '#4caf50' : avgClearRate >= 0.5 ? '#ff9800' : '#f44336'}; font-weight:600;">${formatters_js.formatFixed(avgClearRate * 100, 1)}%</span>
             </span>
         </div>`;
 
             html += '<table style="width:100%; border-collapse:collapse; font-size:11px;">';
             html += `<thead><tr>
-            <th style="${thLeftStyle}">${i18n_js.t('labSim.colSkill')}</th>
-            <th style="${thStyle}">${i18n_js.t('labSim.colLevel')}</th>
-            <th style="${thStyle}">${i18n_js.t('labSim.colEffLevel')}</th>
-            <th style="${thStyle}">${i18n_js.t('labSim.colSuccess')}</th>
-            <th style="${thStyle}">${i18n_js.t('labSim.colClear')}</th>
-            <th style="${thStyle}">${i18n_js.t('labSim.colActions')}</th>
+            <th style="${thLeftStyle}">${i18n.t('labSim.colSkill')}</th>
+            <th style="${thStyle}">${i18n.t('labSim.colLevel')}</th>
+            <th style="${thStyle}">${i18n.t('labSim.colEffLevel')}</th>
+            <th style="${thStyle}">${i18n.t('labSim.colSuccess')}</th>
+            <th style="${thStyle}">${i18n.t('labSim.colClear')}</th>
+            <th style="${thStyle}">${i18n.t('labSim.colActions')}</th>
         </tr></thead><tbody>`;
 
             for (const r of results) {
@@ -27824,7 +28181,7 @@
 
             html += '</tbody></table>';
             container.innerHTML = html;
-            this._setStatus(i18n_js.t('labSim.statusSkillingClearRatesCalculated', { level: roomLevel }));
+            this._setStatus(i18n.t('labSim.statusSkillingClearRatesCalculated', { level: roomLevel }));
         }
 
         /** @private */
@@ -27832,20 +28189,20 @@
             const roomLevel = parseInt(this.panel.querySelector('#mwi-labsim-skilling-level')?.value) || 100;
             const gameData = combatSimAdapter_js.buildGameDataPayload();
             if (!gameData) {
-                this._setStatus(i18n_js.t('labSim.statusNoGameData'));
+                this._setStatus(i18n.t('labSim.statusNoGameData'));
                 return;
             }
 
             const editedDTOs = this._skillingEditor?.getEditedDTOs();
             if (!editedDTOs) {
-                this._setStatus(i18n_js.t('labSim.statusNoCharacterDataWaitEditor'));
+                this._setStatus(i18n.t('labSim.statusNoCharacterDataWaitEditor'));
                 return;
             }
 
             const selfHrid = this._skillingEditor.getSelfHrid();
             const dto = editedDTOs[selfHrid] || Object.values(editedDTOs)[0];
             if (!dto) {
-                this._setStatus(i18n_js.t('labSim.statusNoPlayerData'));
+                this._setStatus(i18n.t('labSim.statusNoPlayerData'));
                 return;
             }
 
@@ -27853,7 +28210,7 @@
             const { equipmentMap: skillEquipmentMap, unavailableSelections } = this._buildSkillEquipmentMap(gameData);
             if (unavailableSelections.length > 0) {
                 const names = [...new Set(unavailableSelections.map((entry) => entry.loadoutName))].join(', ');
-                this._setStatus(i18n_js.t('labSim.statusSkillingLoadoutUnavailable', { names }));
+                this._setStatus(i18n.t('labSim.statusSkillingLoadoutUnavailable', { names }));
                 this._renderSkillLoadoutTable();
                 return;
             }
@@ -27879,7 +28236,7 @@
                         const fill = this.panel.querySelector('#mwi-labsim-skilling-progress-fill');
                         const text = this.panel.querySelector('#mwi-labsim-skilling-progress-text');
                         if (fill) fill.style.width = `${Math.round((current / total) * 100)}%`;
-                        if (text) text.textContent = i18n_js.t('labSim.progressCurrentTotalDesc', { current, total, description });
+                        if (text) text.textContent = i18n.t('labSim.progressCurrentTotalDesc', { current, total, description });
                     },
                     { abortSignal: () => this._skillingAborted }
                 );
@@ -27887,7 +28244,7 @@
                 this._renderSkillingUpgradeResults(analysisResult, resultsEl);
             } catch (error) {
                 console.error('[LabSimUI] Skilling upgrade analysis failed:', error);
-                this._setStatus(i18n_js.t('labSim.statusSkillingUpgradeAnalysisFailed', { error: error.message }));
+                this._setStatus(i18n.t('labSim.statusSkillingUpgradeAnalysisFailed', { error: error.message }));
             } finally {
                 progressEl.style.display = 'none';
                 calcBtn.style.display = '';
@@ -27900,8 +28257,8 @@
         _renderSkillingUpgradeResults(analysisResult, container) {
             const results = analysisResult?.results;
             if (!results || !results.length) {
-                container.innerHTML = `<div style="color:#888; font-size:12px; padding:20px 0; text-align:center;">${i18n_js.t('labSim.noUpgradeCandidates')}</div>`;
-                this._setStatus(i18n_js.t('labSim.statusNoSkillingUpgradeCandidates'));
+                container.innerHTML = `<div style="color:#888; font-size:12px; padding:20px 0; text-align:center;">${i18n.t('labSim.noUpgradeCandidates')}</div>`;
+                this._setStatus(i18n.t('labSim.statusNoSkillingUpgradeCandidates'));
                 return;
             }
 
@@ -27977,14 +28334,14 @@
                     return `<th data-sort-key="${key}" data-table="token" style="${style}">${label}${ind}</th>`;
                 };
 
-                let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${i18n_js.t('labSim.tokenUpgradesHeader')}</div>`;
+                let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${i18n.t('labSim.tokenUpgradesHeader')}</div>`;
                 html += '<table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:12px;">';
                 html += `<thead><tr>
-                ${th(i18n_js.t('labSim.colUpgrade'), 'desc', 'left')}
-                ${th(i18n_js.t('labSim.colTokens'), 'tokenCost', 'right')}
-                ${th(i18n_js.t('labSim.colClearRate'), 'clearRate', 'right')}
-                ${th(i18n_js.t('labSim.colDelta'), 'deltaVal', 'right')}
-                ${th(i18n_js.t('labSim.colTokensPerPct'), 'tokensPerPct', 'right')}
+                ${th(i18n.t('labSim.colUpgrade'), 'desc', 'left')}
+                ${th(i18n.t('labSim.colTokens'), 'tokenCost', 'right')}
+                ${th(i18n.t('labSim.colClearRate'), 'clearRate', 'right')}
+                ${th(i18n.t('labSim.colDelta'), 'deltaVal', 'right')}
+                ${th(i18n.t('labSim.colTokensPerPct'), 'tokensPerPct', 'right')}
             </tr></thead><tbody>`;
 
                 for (const row of tokenRows) {
@@ -28008,14 +28365,14 @@
                     return `<th data-sort-key="${key}" data-table="gold" style="${style}">${label}${ind}</th>`;
                 };
 
-                let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${i18n_js.t('labSim.equipmentUpgradesHeader')}</div>`;
+                let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${i18n.t('labSim.equipmentUpgradesHeader')}</div>`;
                 html += '<table style="width:100%; border-collapse:collapse; font-size:11px;">';
                 html += `<thead><tr>
-                ${th(i18n_js.t('labSim.colUpgrade'), 'desc', 'left')}
-                ${th(i18n_js.t('labSim.colCost'), 'cost', 'right')}
-                ${th(i18n_js.t('labSim.colClearRate'), 'clearRate', 'right')}
-                ${th(i18n_js.t('labSim.colDelta'), 'deltaVal', 'right')}
-                ${th(i18n_js.t('labSim.colGoldPerPct'), 'goldPerPct', 'right')}
+                ${th(i18n.t('labSim.colUpgrade'), 'desc', 'left')}
+                ${th(i18n.t('labSim.colCost'), 'cost', 'right')}
+                ${th(i18n.t('labSim.colClearRate'), 'clearRate', 'right')}
+                ${th(i18n.t('labSim.colDelta'), 'deltaVal', 'right')}
+                ${th(i18n.t('labSim.colGoldPerPct'), 'goldPerPct', 'right')}
             </tr></thead><tbody>`;
 
                 for (const row of goldRows) {
@@ -28035,7 +28392,7 @@
                 sortRows(tokenRows, sortState.token.key, sortState.token.dir);
                 sortRows(goldRows, sortState.gold.key, sortState.gold.dir);
                 let html = `<div style="color:#888; font-size:11px; margin-bottom:8px;">
-                ${i18n_js.t('labSim.baselineAvgClear')} <span style="color:#e0e0e0; font-weight:600;">${formatters_js.formatFixed((baseline?.clearRate || 0) * 100, 1)}%</span>
+                ${i18n.t('labSim.baselineAvgClear')} <span style="color:#e0e0e0; font-weight:600;">${formatters_js.formatFixed((baseline?.clearRate || 0) * 100, 1)}%</span>
             </div>`;
                 if (tokenRows.length > 0) html += renderTokenTable();
                 if (goldRows.length > 0) html += renderGoldTable();
@@ -28059,7 +28416,7 @@
                 renderAll();
             });
 
-            this._setStatus(i18n_js.t('labSim.statusSkillingUpgradeCandidatesAnalyzed', { count: results.length }));
+            this._setStatus(i18n.t('labSim.statusSkillingUpgradeCandidatesAnalyzed', { count: results.length }));
         }
 
         toggle() {
@@ -28196,7 +28553,7 @@
 
             const button = document.createElement('div');
             button.className = 'MuiButtonBase-root MuiTab-root MuiTab-textColorPrimary css-1q2h7u5 ' + BUTTON_CLASS;
-            button.textContent = i18n_js.t('labSim.tabButtonLabel');
+            button.textContent = i18n.t('labSim.tabButtonLabel');
             button.style.cssText =
                 'cursor: pointer; background: linear-gradient(135deg, #3a7bd5, #5f3dc4); color: #fff; border-radius: 4px; padding: 4px 10px; font-size: 12px; white-space: nowrap;';
 
@@ -28234,23 +28591,20 @@
     const MAX_DEPTH = 15;
 
     /**
-     * Find the production action that creates a given item.
-     * @param {string} itemHrid
-     * @returns {{ actionHrid: string, action: Object, outputCount: number } | null}
+     * Index all outputs once per calculation. Keep the first matching action and count,
+     * including secondary outputs, in the same order as the catalog scan.
      */
-    function findProductionAction(itemHrid) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.actionDetailMap) return null;
-
-        for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (!action.outputItems) continue;
-            for (const output of action.outputItems) {
-                if (output.itemHrid === itemHrid) {
-                    return { actionHrid, action, outputCount: output.count || 1 };
+    function indexProductionActions() {
+        const byItem = new Map();
+        const actions = dataManager.getInitClientData()?.actionDetailMap;
+        for (const [actionHrid, action] of Object.entries(actions || {})) {
+            for (const output of action.outputItems || []) {
+                if (!byItem.has(output.itemHrid)) {
+                    byItem.set(output.itemHrid, { actionHrid, action, outputCount: output.count || 1 });
                 }
             }
         }
-        return null;
+        return byItem;
     }
 
     /**
@@ -28286,7 +28640,9 @@
      * @param {boolean} [forceRootCraft=false] - When true, forces the root item (depth 0) to be crafted
      * @param {number} [timeCostPerHour=0] - Gold value per hour of player time (0 = disabled)
      * @param {boolean} [skipProcessing=false] - When true, forces buy for processing actions (single input, no upgrade)
-     * @returns {CraftingPlanNode}
+     * @param {Object} [run] - Scratch state shared only within a synchronous plan or fulfillment pass
+     * @param {boolean} [run.strategyOnly] - Fulfillment probes may return the cached decision without a display tree
+     * @returns {CraftingPlanNode|{strategy: string, actionHrid: string|null, unitCost: number}}
      */
     function computeBestCraftingPlan(
         itemHrid,
@@ -28299,8 +28655,13 @@
         buyRawOnly = false,
         forceRootCraft = false,
         timeCostPerHour = 0,
-        skipProcessing = false
+        skipProcessing = false,
+        run = {}
     ) {
+        // Fulfillment only needs the unit decision. A cutoff can leave part of a memoized
+        // recipe unresolved until a shallower visit, so keep normal expansion in that case.
+        if (run.strategyOnly && !run.hitGuard && memo.has(itemHrid)) return memo.get(itemHrid);
+
         const itemDetails = dataManager.getItemDetails(itemHrid);
         const itemName = itemDetails?.name || itemHrid.split('/').pop();
         const isTradable = itemDetails?.isTradable ?? false;
@@ -28326,7 +28687,7 @@
         if (itemHrid === '/items/coin') {
             return {
                 itemHrid,
-                itemName: i18n_js.t('craftingPlanCalculator.coinItemName'),
+                itemName: i18n.t('craftingPlanCalculator.coinItemName'),
                 quantity,
                 strategy: 'buy',
                 unitCost: 1,
@@ -28339,6 +28700,32 @@
                 children: [],
             };
         }
+
+        const planChild = (hrid, count) =>
+            computeBestCraftingPlan(
+                hrid,
+                count,
+                mode,
+                visited,
+                memo,
+                depth + 1,
+                maxDepth,
+                buyRawOnly,
+                forceRootCraft,
+                timeCostPerHour,
+                skipProcessing,
+                run
+            );
+
+        const expandChildren = (decision, actions) =>
+            decision.childrenTemplate.map((child) =>
+                planChild(
+                    child.itemHrid,
+                    child.isUpgrade
+                        ? actions
+                        : materialCalculator_js.calculateTotalRequired(child.basePerAction, decision.artisanBonus, actions, artisanMode)
+                )
+            );
 
         // Check memo for previously computed unit cost
         if (memo.has(itemHrid)) {
@@ -28357,36 +28744,13 @@
                 craftCost: cachedUnitCost.craftCost,
                 actionHrid: cachedUnitCost.actionHrid,
                 actionsNeeded,
-                children:
-                    cachedUnitCost.strategy === 'craft'
-                        ? cachedUnitCost.childrenTemplate.map((c) =>
-                              computeBestCraftingPlan(
-                                  c.itemHrid,
-                                  c.isUpgrade
-                                      ? actionsNeeded
-                                      : materialCalculator_js.calculateTotalRequired(
-                                            c.basePerAction,
-                                            cachedUnitCost.artisanBonus,
-                                            actionsNeeded,
-                                            artisanMode
-                                        ),
-                                  mode,
-                                  visited,
-                                  memo,
-                                  depth + 1,
-                                  maxDepth,
-                                  buyRawOnly,
-                                  forceRootCraft,
-                                  timeCostPerHour,
-                                  skipProcessing
-                              )
-                          )
-                        : [],
+                children: cachedUnitCost.strategy === 'craft' ? expandChildren(cachedUnitCost, actionsNeeded) : [],
             };
         }
 
         // Circular dependency or depth limit — must buy
         if (visited.has(itemHrid) || depth >= maxDepth) {
+            run.hitGuard = true;
             return {
                 itemHrid,
                 itemName,
@@ -28404,7 +28768,8 @@
         }
 
         // Find production action
-        const production = findProductionAction(itemHrid);
+        run.productionByItem ??= indexProductionActions();
+        const production = run.productionByItem.get(itemHrid);
         if (!production) {
             // No recipe — must buy
             const unitCost = buyPrice ?? 0;
@@ -28471,6 +28836,7 @@
         const actionsNeeded = Math.ceil(quantity / outputCount);
 
         let craftCostPerUnit = 0;
+        const childPlans = [];
         const childrenTemplate = []; // { itemHrid, basePerAction, isUpgrade } for memo reconstruction
 
         // Input items (affected by artisan bonus)
@@ -28480,20 +28846,8 @@
                 const qtyPerUnit = inputCountPerAction * (1 - artisanBonus) * actionsForOne;
 
                 const inputQty = materialCalculator_js.calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-                const childPlan = computeBestCraftingPlan(
-                    input.itemHrid,
-                    inputQty,
-                    mode,
-                    visited,
-                    memo,
-                    depth + 1,
-                    maxDepth,
-                    buyRawOnly,
-                    forceRootCraft,
-                    timeCostPerHour,
-                    skipProcessing
-                );
-
+                const childPlan = planChild(input.itemHrid, inputQty);
+                childPlans.push(childPlan);
                 craftCostPerUnit += childPlan.unitCost * qtyPerUnit;
                 childrenTemplate.push({ itemHrid: input.itemHrid, basePerAction: inputCountPerAction, isUpgrade: false });
             }
@@ -28502,20 +28856,8 @@
         // Upgrade item (NOT affected by artisan bonus)
         if (action.upgradeItemHrid) {
             const qtyPerUnit = actionsForOne; // 1 upgrade per action
-            const upgradePlan = computeBestCraftingPlan(
-                action.upgradeItemHrid,
-                actionsNeeded,
-                mode,
-                visited,
-                memo,
-                depth + 1,
-                maxDepth,
-                buyRawOnly,
-                forceRootCraft,
-                timeCostPerHour,
-                skipProcessing
-            );
-
+            const upgradePlan = planChild(action.upgradeItemHrid, actionsNeeded);
+            childPlans.push(upgradePlan);
             craftCostPerUnit += upgradePlan.unitCost * qtyPerUnit;
             childrenTemplate.push({ itemHrid: action.upgradeItemHrid, basePerAction: 1, isUpgrade: true });
         }
@@ -28547,7 +28889,7 @@
         const unitCost = shouldBuy ? buyPrice : craftCostPerUnit;
 
         // Cache the decision
-        memo.set(itemHrid, {
+        const decision = {
             strategy,
             unitCost,
             craftCost: craftCostPerUnit,
@@ -28555,51 +28897,13 @@
             outputCount,
             artisanBonus,
             childrenTemplate: strategy === 'craft' ? childrenTemplate : [],
-        });
+        };
+        memo.set(itemHrid, decision);
 
-        // Build children for the actual quantities
-        let children = [];
-        if (!shouldBuy) {
-            children = [];
-            if (action.inputItems) {
-                for (const input of action.inputItems) {
-                    const inputCountPerAction = input.count || 1;
-                    const inputQty = materialCalculator_js.calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-                    children.push(
-                        computeBestCraftingPlan(
-                            input.itemHrid,
-                            inputQty,
-                            mode,
-                            visited,
-                            memo,
-                            depth + 1,
-                            maxDepth,
-                            buyRawOnly,
-                            forceRootCraft,
-                            timeCostPerHour,
-                            skipProcessing
-                        )
-                    );
-                }
-            }
-            if (action.upgradeItemHrid) {
-                children.push(
-                    computeBestCraftingPlan(
-                        action.upgradeItemHrid,
-                        actionsNeeded,
-                        mode,
-                        visited,
-                        memo,
-                        depth + 1,
-                        maxDepth,
-                        buyRawOnly,
-                        forceRootCraft,
-                        timeCostPerHour,
-                        skipProcessing
-                    )
-                );
-            }
-        }
+        // Pricing already used the actual quantities for this branch, including upgrades.
+        // Only a guard can leave a node unresolved that a later sibling may have since
+        // filled in. Preserve the original memo reconstruction in that uncommon case.
+        const children = shouldBuy ? [] : run.hitGuard ? expandChildren(decision, actionsNeeded) : childPlans;
 
         return {
             itemHrid,
@@ -29320,7 +29624,7 @@
             items.push({
                 count: loot.count,
                 itemHrid: loot.itemHrid,
-                itemName: itemDetails?.name || i18n_js.t('combatStatsCalculator.unknownItemFallback'),
+                itemName: itemDetails?.name || i18n.t('combatStatsCalculator.unknownItemFallback'),
                 rarity: itemDetails?.rarity || 0,
                 totalValue,
                 valueEach: getLootValueEach(loot.itemHrid, itemDetails),
@@ -29738,28 +30042,37 @@
         const equipment = dataManager.getEquipment();
         let totalCraftSeconds = 0;
         let totalXP = 0;
+        const rates = new Map();
 
         const steps = craftSteps.map((step) => {
             let totalSeconds = 0;
             let expPerHour = 0;
 
             if (step.actionHrid) {
-                const actionDetails = gameData?.actionDetailMap?.[step.actionHrid];
-                if (actionDetails) {
-                    const stats = actionCalculator_js.calculateActionStats(actionDetails, {
-                        skills,
-                        equipment,
-                        itemDetailMap: gameData.itemDetailMap,
+                // The same craft can occur in several branches. Share rates, retaining
+                // each step's independently rounded action count and original sum order.
+                if (!rates.has(step.actionHrid)) {
+                    const action = gameData?.actionDetailMap?.[step.actionHrid];
+                    const stats =
+                        action &&
+                        actionCalculator_js.calculateActionStats(action, {
+                            skills,
+                            equipment,
+                            itemDetailMap: gameData.itemDetailMap,
+                        });
+                    rates.set(step.actionHrid, {
+                        actionTime: stats?.actionTime,
+                        efficiencyMultiplier: stats && efficiency_js.calculateEfficiencyMultiplier(stats.totalEfficiency),
+                        expData: experienceCalculator_js.calculateExpPerHour(step.actionHrid),
                     });
-                    const efficiencyMultiplier = efficiency_js.calculateEfficiencyMultiplier(stats.totalEfficiency);
-                    const calculatedSeconds = (stats.actionTime * step.actionsNeeded) / efficiencyMultiplier;
-                    if (Number.isFinite(calculatedSeconds) && calculatedSeconds > 0) {
-                        totalSeconds = calculatedSeconds;
-                        totalCraftSeconds += calculatedSeconds;
-                    }
+                }
+                const { actionTime, efficiencyMultiplier, expData } = rates.get(step.actionHrid);
+                const calculatedSeconds = (actionTime * step.actionsNeeded) / efficiencyMultiplier;
+                if (Number.isFinite(calculatedSeconds) && calculatedSeconds > 0) {
+                    totalSeconds = calculatedSeconds;
+                    totalCraftSeconds += calculatedSeconds;
                 }
 
-                const expData = experienceCalculator_js.calculateExpPerHour(step.actionHrid);
                 if (expData?.expPerHour > 0 && expData.actionsPerHour > 0) {
                     const xpPerAction = expData.expPerHour / expData.actionsPerHour;
                     totalXP += xpPerAction * step.actionsNeeded;
@@ -29785,7 +30098,7 @@
         const qty = Math.ceil(item.quantity);
         const outlierSuffix = item.isOutlier ? ' ⚠' : '';
         const name = getItemName(item.itemHrid, item.itemName);
-        const titles = item.isOutlier ? [i18n_js.t('marketData.outlierPriceWarningTooltip')] : [];
+        const titles = item.isOutlier ? [i18n.t('marketData.outlierPriceWarningTooltip')] : [];
 
         let amount = `x${formatters_js.formatWithSeparator(qty)}`;
         let color = '';
@@ -29797,13 +30110,15 @@
                 color = '#f87171';
             } else {
                 color = 'var(--text-color-secondary, #888)';
-                titles.push(i18n_js.t('craftingPlanTreeRenderer.coveredByOwnedTooltip'));
+                titles.push(i18n.t('craftingPlanTreeRenderer.coveredByOwnedTooltip'));
             }
         }
 
-        row.firstChild.textContent = `${name} ${amount}${outlierSuffix}`;
+        const label = `${name} ${amount}${outlierSuffix}`;
+        if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
         row.firstChild.style.color = color;
-        row.title = titles.join('\n');
+        const title = titles.join('\n');
+        if (row.title !== title) row.title = title;
     }
 
     /**
@@ -29849,16 +30164,17 @@
 
             const marker = done ? '✓ ' : isNext ? '▶ ' : '';
             const name = getItemName(step.itemHrid, step.itemName);
-            row.firstChild.textContent = `${marker}${index + 1}. ${name}`;
+            const label = `${marker}${index + 1}. ${name}`;
+            if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
 
             let amount = `x${formatters_js.formatWithSeparator(step.quantity)}${suffix}`;
             if (done) {
-                amount = i18n_js.t('craftingPlanTreeRenderer.stepDoneLabel');
+                amount = i18n.t('craftingPlanTreeRenderer.stepDoneLabel');
             } else if (remaining !== null) {
                 const count = formatters_js.formatWithSeparator(remaining);
-                amount = `${i18n_js.t('craftingPlanTreeRenderer.stepRemainingLabel', { count })}${suffix}`;
+                amount = `${i18n.t('craftingPlanTreeRenderer.stepRemainingLabel', { count })}${suffix}`;
             }
-            row.lastChild.textContent = amount;
+            if (row.lastChild.textContent !== amount) row.lastChild.textContent = amount;
 
             row.style.color = done ? 'var(--text-color-secondary, #888)' : isNext ? '#fbbf24' : '';
         });
@@ -29911,7 +30227,7 @@
             color: var(--text-color-primary, #fff);
             margin-bottom: 4px;
         `;
-            shoppingHeader.textContent = i18n_js.t('craftingPlanTreeRenderer.shoppingListHeader');
+            shoppingHeader.textContent = i18n.t('craftingPlanTreeRenderer.shoppingListHeader');
             shoppingListContainer.appendChild(shoppingHeader);
 
             // Sort by total cost descending
@@ -29929,7 +30245,7 @@
             // Total buy cost
             const totalBuyCost = sortedItems.reduce((sum, item) => sum + item.totalCost, 0);
             const totalRow = createRow(
-                i18n_js.t('craftingPlanTreeRenderer.totalMaterialCostLabel'),
+                i18n.t('craftingPlanTreeRenderer.totalMaterialCostLabel'),
                 formatters_js.formatWithSeparator(Math.round(totalBuyCost)),
                 {
                     leftColor: 'var(--text-color-primary, #fff)',
@@ -29961,7 +30277,7 @@
             color: var(--text-color-primary, #fff);
             margin-bottom: 4px;
         `;
-            stepsHeader.textContent = i18n_js.t('craftingPlanTreeRenderer.craftingStepsHeader');
+            stepsHeader.textContent = i18n.t('craftingPlanTreeRenderer.craftingStepsHeader');
             container.appendChild(stepsHeader);
 
             const steps = progress ? mergeCraftSteps(craftMetrics.steps) : craftMetrics.steps;
@@ -29974,7 +30290,7 @@
 
             if (craftMetrics.totalCraftSeconds > 0) {
                 const totalTimeRow = createRow(
-                    i18n_js.t('craftingPlanTreeRenderer.totalCraftTimeLabel'),
+                    i18n.t('craftingPlanTreeRenderer.totalCraftTimeLabel'),
                     formatters_js.timeReadable(craftMetrics.totalCraftSeconds),
                     {
                         leftColor: 'var(--text-color-primary, #fff)',
@@ -29988,7 +30304,7 @@
 
             if (craftMetrics.totalXP > 0) {
                 container.appendChild(
-                    createRow(i18n_js.t('craftingPlanTreeRenderer.totalXpLabel'), formatters_js.formatKMB(Math.round(craftMetrics.totalXP)), {
+                    createRow(i18n.t('craftingPlanTreeRenderer.totalXpLabel'), formatters_js.formatKMB(Math.round(craftMetrics.totalXP)), {
                         leftColor: 'var(--text-color-primary, #fff)',
                     })
                 );
@@ -30057,34 +30373,34 @@
      */
     function formatRunway(seconds) {
         if (!Number.isFinite(seconds)) {
-            return i18n_js.t('combatStatsUi.runwayNoUsage');
+            return i18n.t('combatStatsUi.runwayNoUsage');
         }
         if (seconds <= 0) {
-            return i18n_js.t('combatStatsUi.runwayOutNow');
+            return i18n.t('combatStatsUi.runwayOutNow');
         }
         if (seconds >= YEAR_SECONDS) {
-            return i18n_js.t('combatStatsUi.runwayOverOneYear');
+            return i18n.t('combatStatsUi.runwayOverOneYear');
         }
         if (seconds < 3600) {
-            return i18n_js.t('combatStatsUi.runwayMinutes', { minutes: Math.ceil(seconds / 60) });
+            return i18n.t('combatStatsUi.runwayMinutes', { minutes: Math.ceil(seconds / 60) });
         }
         if (seconds < 86400) {
             const h = Math.floor(seconds / 3600);
             const m = Math.floor((seconds % 3600) / 60);
             return m > 0
-                ? i18n_js.t('combatStatsUi.runwayHoursMinutes', { hours: h, minutes: m })
-                : i18n_js.t('combatStatsUi.runwayHours', { hours: h });
+                ? i18n.t('combatStatsUi.runwayHoursMinutes', { hours: h, minutes: m })
+                : i18n.t('combatStatsUi.runwayHours', { hours: h });
         }
         const d = Math.floor(seconds / 86400);
         // 3+ digit day counts push "XXXd Yh" onto two lines in the narrow Combat Consumables tiles -
         // drop the hours once days alone is already the meaningful precision.
         if (d >= 100) {
-            return i18n_js.t('combatStatsUi.runwayDays', { days: d });
+            return i18n.t('combatStatsUi.runwayDays', { days: d });
         }
         const h = Math.floor((seconds % 86400) / 3600);
         return h > 0
-            ? i18n_js.t('combatStatsUi.runwayDaysHours', { days: d, hours: h })
-            : i18n_js.t('combatStatsUi.runwayDays', { days: d });
+            ? i18n.t('combatStatsUi.runwayDaysHours', { days: d, hours: h })
+            : i18n.t('combatStatsUi.runwayDays', { days: d });
     }
 
     /**
@@ -30102,8 +30418,8 @@
             return formatRunway(seconds);
         }
         return h > 0
-            ? i18n_js.t('combatStatsUi.runwayDaysHours', { days: d, hours: h })
-            : i18n_js.t('combatStatsUi.runwayDays', { days: d });
+            ? i18n.t('combatStatsUi.runwayDaysHours', { days: d, hours: h })
+            : i18n.t('combatStatsUi.runwayDays', { days: d });
     }
 
     /**
@@ -30172,7 +30488,7 @@
     function formatLuckModifiers(modifiers) {
         const percent = (value) =>
             `${value >= 0 ? '+' : ''}${formatters_js.localizeDecimal((value * 100).toFixed(1).replace(/\.0$/, ''))}%`;
-        return i18n_js.t('combatStatsUi.lootLuckModifiersValue', {
+        return i18n.t('combatStatsUi.lootLuckModifiersValue', {
             dropRate: percent((modifiers.dropRateMultiplier || 1) - 1),
             rareFind: percent((modifiers.rareFindMultiplier || 1) - 1),
             dropQuantity: percent(modifiers.combatDropQuantity || 0),
@@ -30290,7 +30606,7 @@
             const button = document.createElement('div');
             button.className =
                 'MuiButtonBase-root MuiTab-root MuiTab-textColorPrimary css-1q2h7u5 toolasha-combat-stats-btn';
-            button.textContent = i18n_js.t('combatStatsUi.statisticsButtonLabel');
+            button.textContent = i18n.t('combatStatsUi.statisticsButtonLabel');
             button.style.cursor = 'pointer';
 
             button.onclick = () => this.showPopup();
@@ -30350,7 +30666,7 @@
                                 case '{encountersPerHour}':
                                     return formatNum(stats.encountersPerHour);
                                 case '{duration}':
-                                    return stats.durationFormatted || i18n_js.t('combatStatsUi.durationFallback');
+                                    return stats.durationFormatted || i18n.t('combatStatsUi.durationFallback');
                                 default:
                                     return item.key;
                             }
@@ -30365,7 +30681,7 @@
                 const useKMB = formatters_js.isAbbreviationEnabled();
                 const formatNum = (num) => (useKMB ? formatters_js.coinFormatter(Math.round(num)) : formatters_js.formatWithSeparator(Math.round(num)));
 
-                message = (messageTemplate || i18n_js.t('combatStatsUi.defaultChatMessageTemplate'))
+                message = (messageTemplate || i18n.t('combatStatsUi.defaultChatMessageTemplate'))
                     .replace('{income}', formatNum(stats.income[priceKey]))
                     .replace('{dailyIncome}', formatNum(stats.dailyIncome[priceKey]))
                     .replace('{dailyProfit}', formatNum(stats.dailyProfit[priceKey]))
@@ -30422,7 +30738,7 @@
                 const marketData = await marketAPI.fetch();
                 if (!marketData) {
                     console.error('[Combat Stats] Market data not available');
-                    alert(i18n_js.t('combatStatsUi.marketDataUnavailableAlert'));
+                    alert(i18n.t('combatStatsUi.marketDataUnavailableAlert'));
                     return;
                 }
             }
@@ -30437,7 +30753,7 @@
             }
 
             if (!combatData || !combatData.players || combatData.players.length === 0) {
-                alert(i18n_js.t('combatStatsUi.noCombatDataAlert'));
+                alert(i18n.t('combatStatsUi.noCombatDataAlert'));
                 return;
             }
 
@@ -30515,7 +30831,7 @@
          * expanded or a chest tooltip open, so a redraw never collapses what they are reading.
          */
         refreshPopup() {
-            if (!this.popup || !this.cardsContainer) return;
+            if (!this.popup || !this.cardsContainer || document.hidden) return;
             if (this.chestTooltip) return;
             if (this.cardsContainer.querySelector('.toolasha-combat-stats-breakdown')) return;
 
@@ -30574,14 +30890,14 @@
             if (names.length === 0) return;
 
             const label = document.createElement('span');
-            label.textContent = i18n_js.t('combatStatsUi.hiddenPlayersLabel');
+            label.textContent = i18n.t('combatStatsUi.hiddenPlayersLabel');
             label.style.color = '#888';
             this.hiddenBar.appendChild(label);
 
             for (const name of names) {
                 const chip = document.createElement('button');
                 chip.textContent = `${name} 👁`;
-                chip.title = i18n_js.t('combatStatsUi.showPlayerTooltip', { name });
+                chip.title = i18n.t('combatStatsUi.showPlayerTooltip', { name });
                 chip.style.cssText = `
                 background: #2a2a2a;
                 border: 1px solid #4a4a4a;
@@ -30737,7 +31053,7 @@
             };
 
             handle.style.cursor = 'grab';
-            handle.title = i18n_js.t('dragToMoveTooltip');
+            handle.title = i18n.t('dragToMoveTooltip');
             handle.addEventListener('mousedown', onMouseDown);
 
             this.dragCleanup = () => {
@@ -30796,7 +31112,7 @@
         `;
 
             const title = document.createElement('h2');
-            title.textContent = i18n_js.t('combatStatsUi.popupTitle');
+            title.textContent = i18n.t('combatStatsUi.popupTitle');
             title.style.cssText = `
             margin: 0;
             color: ${textColor};
@@ -30812,7 +31128,7 @@
         `;
 
             const resetButton = document.createElement('button');
-            resetButton.textContent = i18n_js.t('combatStatsUi.resetConsumableTrackingButton');
+            resetButton.textContent = i18n.t('combatStatsUi.resetConsumableTrackingButton');
             resetButton.style.cssText = `
             background: #4a4a4a;
             border: 1px solid #5a5a5a;
@@ -30829,7 +31145,7 @@
                 resetButton.style.background = '#4a4a4a';
             };
             resetButton.onclick = async () => {
-                if (confirm(i18n_js.t('combatStatsUi.resetConsumableTrackingConfirm'))) {
+                if (confirm(i18n.t('combatStatsUi.resetConsumableTrackingConfirm'))) {
                     await combatStatsDataCollector.resetConsumableTracking();
 
                     // Clear stale consumable data from the in-memory snapshot so the
@@ -30896,7 +31212,7 @@
             // Assemble popup
             popup.appendChild(header);
             const banner = document.createElement('div');
-            banner.textContent = i18n_js.t('combatStatsUi.connectionInterruptedBanner');
+            banner.textContent = i18n.t('combatStatsUi.connectionInterruptedBanner');
             banner.style.cssText = `
             background: #4a3a1a;
             border: 1px solid #8a6a2a;
@@ -31014,7 +31330,7 @@
 
             const hideButton = document.createElement('button');
             hideButton.textContent = '🙈';
-            hideButton.title = i18n_js.t('combatStatsUi.hidePlayerTooltip');
+            hideButton.title = i18n.t('combatStatsUi.hidePlayerTooltip');
             hideButton.style.cssText = `
             position: absolute;
             right: 0;
@@ -31048,15 +31364,15 @@
 
             const statsRows = [
                 {
-                    label: i18n_js.t('combatStatsUi.durationLabel'),
-                    value: stats.durationFormatted || i18n_js.t('combatStatsUi.durationFallback'),
+                    label: i18n.t('combatStatsUi.durationLabel'),
+                    value: stats.durationFormatted || i18n.t('combatStatsUi.durationFallback'),
                 },
                 {
-                    label: i18n_js.t('combatStatsUi.encountersPerHourLabel'),
+                    label: i18n.t('combatStatsUi.encountersPerHourLabel'),
                     value: formatters_js.formatFixed(stats.encountersPerHour || 0, 2),
                 },
                 {
-                    label: i18n_js.t('combatStatsUi.incomeLabel'),
+                    label: i18n.t('combatStatsUi.incomeLabel'),
                     value: formatNum(stats.income[priceKey]),
                     isOutlier: stats.income.isOutlier,
                     ...(stats.isDungeonRun && stats.incomeBreakdown?.length > 0
@@ -31064,12 +31380,12 @@
                         : {}),
                 },
                 {
-                    label: i18n_js.t('combatStatsUi.dailyIncomeLabel'),
-                    value: i18n_js.t('combatStatsUi.perDaySuffix', { value: formatNum(stats.dailyIncome[priceKey]) }),
+                    label: i18n.t('combatStatsUi.dailyIncomeLabel'),
+                    value: i18n.t('combatStatsUi.perDaySuffix', { value: formatNum(stats.dailyIncome[priceKey]) }),
                     isOutlier: stats.income.isOutlier,
                 },
                 {
-                    label: i18n_js.t('combatStatsUi.consumableCostsLabel'),
+                    label: i18n.t('combatStatsUi.consumableCostsLabel'),
                     value: formatNumDecimals(stats.consumableCosts),
                     color: '#ff6b6b',
                     expandable: true,
@@ -31077,8 +31393,8 @@
                     isOutlier: stats.consumableBreakdown.some((item) => item.isOutlier),
                 },
                 {
-                    label: i18n_js.t('combatStatsUi.dailyConsumableCostsLabel'),
-                    value: i18n_js.t('combatStatsUi.perDaySuffix', { value: formatNumDecimals(stats.dailyConsumableCosts) }),
+                    label: i18n.t('combatStatsUi.dailyConsumableCostsLabel'),
+                    value: i18n.t('combatStatsUi.perDaySuffix', { value: formatNumDecimals(stats.dailyConsumableCosts) }),
                     color: '#ff6b6b',
                     expandable: true,
                     breakdown: stats.consumableBreakdown,
@@ -31086,17 +31402,17 @@
                     isOutlier: stats.consumableBreakdown.some((item) => item.isOutlier),
                 },
                 {
-                    label: i18n_js.t('combatStatsUi.lowestRunwayLabel'),
+                    label: i18n.t('combatStatsUi.lowestRunwayLabel'),
                     value: stats.firstToRunOut
                         ? `${getItemName(stats.firstToRunOut.itemHrid, stats.firstToRunOut.itemName)} · ${formatRunway(stats.firstToRunOut.timeToZeroSeconds)}`
-                        : i18n_js.t('combatStatsUi.runwayNoUsage'),
+                        : i18n.t('combatStatsUi.runwayNoUsage'),
                     color: stats.firstToRunOut ? getRunwayColor(stats.firstToRunOut.timeToZeroSeconds) : undefined,
                     title: stats.firstToRunOut ? formatRunwayExact(stats.firstToRunOut.timeToZeroSeconds) : undefined,
                 },
                 ...(stats.keyBreakdown && stats.keyBreakdown.length > 0
                     ? [
                           {
-                              label: i18n_js.t('combatStatsUi.keyCostsLabel'),
+                              label: i18n.t('combatStatsUi.keyCostsLabel'),
                               value: formatNum(stats.keyCosts[priceKey]),
                               color: '#ff6b6b',
                               expandable: true,
@@ -31106,8 +31422,8 @@
                               isOutlier: stats.keyBreakdown.some((item) => item.isOutlier),
                           },
                           {
-                              label: i18n_js.t('combatStatsUi.dailyKeyCostsLabel'),
-                              value: i18n_js.t('combatStatsUi.perDaySuffix', { value: formatNum(stats.dailyKeyCosts) }),
+                              label: i18n.t('combatStatsUi.dailyKeyCostsLabel'),
+                              value: i18n.t('combatStatsUi.perDaySuffix', { value: formatNum(stats.dailyKeyCosts) }),
                               color: '#ff6b6b',
                               expandable: true,
                               breakdown: stats.keyBreakdown,
@@ -31121,15 +31437,15 @@
                 ...(stats.dailyMarketTax[priceKey] > 0
                     ? [
                           {
-                              label: i18n_js.t('combatStatsUi.dailyMarketTaxLabel'),
-                              value: i18n_js.t('combatStatsUi.perDaySuffix', { value: formatNum(stats.dailyMarketTax[priceKey]) }),
+                              label: i18n.t('combatStatsUi.dailyMarketTaxLabel'),
+                              value: i18n.t('combatStatsUi.perDaySuffix', { value: formatNum(stats.dailyMarketTax[priceKey]) }),
                               color: '#ff6b6b',
                           },
                       ]
                     : []),
                 {
-                    label: i18n_js.t('combatStatsUi.dailyProfitLabel'),
-                    value: i18n_js.t('combatStatsUi.perDaySuffix', { value: formatNum(stats.dailyProfit[priceKey]) }),
+                    label: i18n.t('combatStatsUi.dailyProfitLabel'),
+                    value: i18n.t('combatStatsUi.perDaySuffix', { value: formatNum(stats.dailyProfit[priceKey]) }),
                     color: stats.dailyProfit[priceKey] >= 0 ? '#51cf66' : '#ff6b6b',
                     isOutlier:
                         stats.income.isOutlier ||
@@ -31138,28 +31454,28 @@
                 },
                 ...(stats.actualVsExpected && config.getSettingValue('combatStats_showLootLuck', true)
                     ? (() => {
-                          const sampleHeading = i18n_js.t('combatStatsUi.lootLuckSampleHeading', {
+                          const sampleHeading = i18n.t('combatStatsUi.lootLuckSampleHeading', {
                               count: formatNum(stats.actualVsExpected.sampleSize),
                               elapsed: formatRunway(stats.actualVsExpected.elapsedSeconds),
                           });
                           return [
                               {
-                                  label: i18n_js.t('combatStatsUi.actualRateLabel'),
-                                  value: i18n_js.t('combatStatsUi.perDaySuffix', {
+                                  label: i18n.t('combatStatsUi.actualRateLabel'),
+                                  value: i18n.t('combatStatsUi.perDaySuffix', {
                                       value: formatNum(stats.actualVsExpected.actualRevenuePerDay),
                                   }),
                                   group: 'actualVsExpected',
                                   groupLabel: sampleHeading,
                               },
                               {
-                                  label: i18n_js.t('combatStatsUi.expectedRateLabel'),
-                                  value: i18n_js.t('combatStatsUi.perDaySuffix', {
+                                  label: i18n.t('combatStatsUi.expectedRateLabel'),
+                                  value: i18n.t('combatStatsUi.perDaySuffix', {
                                       value: formatNum(stats.actualVsExpected.expectedRevenuePerDay),
                                   }),
                                   group: 'actualVsExpected',
                               },
                               {
-                                  label: i18n_js.t('combatStatsUi.lootLuckLabel'),
+                                  label: i18n.t('combatStatsUi.lootLuckLabel'),
                                   value: `${formatNum(stats.actualVsExpected.rngDeltaValue)} (${stats.actualVsExpected.rngDeltaPercent >= 0 ? '+' : ''}${formatters_js.formatFixed(stats.actualVsExpected.rngDeltaPercent, 1)}%)${stats.actualVsExpected.isPartial ? ' *' : ''}`,
                                   color: stats.actualVsExpected.rngDeltaValue >= 0 ? '#51cf66' : '#ff6b6b',
                                   expandable: true,
@@ -31170,15 +31486,15 @@
                               ...(stats.actualVsExpected.luckRating
                                   ? [
                                         {
-                                            label: i18n_js.t('combatStatsUi.lootLuckRatingLabel'),
-                                            value: i18n_js.t('combatStatsUi.lootLuckRatingValue', {
+                                            label: i18n.t('combatStatsUi.lootLuckRatingLabel'),
+                                            value: i18n.t('combatStatsUi.lootLuckRatingValue', {
                                                 z: `${stats.actualVsExpected.luckZScore >= 0 ? '+' : ''}${formatters_js.formatFixed(stats.actualVsExpected.luckZScore, 1)}`,
-                                                rating: i18n_js.t(
+                                                rating: i18n.t(
                                                     `combatStatsUi.lootLuckRating_${stats.actualVsExpected.luckRating}`
                                                 ),
                                             }),
                                             color: LUCK_RATING_COLORS[stats.actualVsExpected.luckRating],
-                                            help: i18n_js.t('combatStatsUi.lootLuckRatingHelp'),
+                                            help: i18n.t('combatStatsUi.lootLuckRatingHelp'),
                                             group: 'actualVsExpected',
                                         },
                                     ]
@@ -31186,15 +31502,15 @@
                               ...(stats.actualVsExpected.modifiers
                                   ? [
                                         {
-                                            label: i18n_js.t('combatStatsUi.lootLuckModifiersLabel'),
+                                            label: i18n.t('combatStatsUi.lootLuckModifiersLabel'),
                                             value: formatLuckModifiers(stats.actualVsExpected.modifiers),
                                             group: 'actualVsExpected',
                                         },
                                     ]
                                   : []),
                               {
-                                  label: i18n_js.t('combatStatsUi.expectedProfitPerDayLabel'),
-                                  value: i18n_js.t('combatStatsUi.perDaySuffix', {
+                                  label: i18n.t('combatStatsUi.expectedProfitPerDayLabel'),
+                                  value: i18n.t('combatStatsUi.perDaySuffix', {
                                       value: formatNum(stats.actualVsExpected.expectedProfitPerDay),
                                   }),
                                   color: stats.actualVsExpected.expectedProfitPerDay >= 0 ? '#51cf66' : '#ff6b6b',
@@ -31203,16 +31519,16 @@
                           ];
                       })()
                     : []),
-                { label: i18n_js.t('combatStatsUi.totalExpLabel'), value: formatNum(stats.totalExp) },
+                { label: i18n.t('combatStatsUi.totalExpLabel'), value: formatNum(stats.totalExp) },
                 {
-                    label: i18n_js.t('combatStatsUi.expPerHourLabel'),
-                    value: i18n_js.t('combatStatsUi.perHourSuffix', { value: formatNum(stats.expPerHour) }),
+                    label: i18n.t('combatStatsUi.expPerHourLabel'),
+                    value: i18n.t('combatStatsUi.perHourSuffix', { value: formatNum(stats.expPerHour) }),
                     ...(stats.expBreakdown?.length > 0 ? { expandable: true, expBreakdown: stats.expBreakdown } : {}),
                 },
-                { label: i18n_js.t('combatStatsUi.deathCountLabel'), value: `${stats.deathCount}` },
+                { label: i18n.t('combatStatsUi.deathCountLabel'), value: `${stats.deathCount}` },
                 {
-                    label: i18n_js.t('combatStatsUi.deathsPerHrLabel'),
-                    value: i18n_js.t('combatStatsUi.perHourSuffix', { value: formatters_js.formatFixed(stats.deathsPerHour, 2) }),
+                    label: i18n.t('combatStatsUi.deathsPerHrLabel'),
+                    value: i18n.t('combatStatsUi.perHourSuffix', { value: formatters_js.formatFixed(stats.deathsPerHour, 2) }),
                 },
             ];
 
@@ -31235,7 +31551,7 @@
                         background: rgba(255, 255, 255, 0.03);
                     `;
                         const groupHeading = document.createElement('div');
-                        groupHeading.textContent = row.groupLabel || i18n_js.t('combatStatsUi.recentSampleLabel');
+                        groupHeading.textContent = row.groupLabel || i18n.t('combatStatsUi.recentSampleLabel');
                         groupHeading.style.cssText = `
                         font-size: 11px;
                         color: #888;
@@ -31271,8 +31587,8 @@
                 value.style.color = row.color || textColor;
                 if (row.isOutlier) {
                     value.title = row.title
-                        ? `${row.title} ${i18n_js.t('marketData.outlierPriceWarningTooltip')}`
-                        : i18n_js.t('marketData.outlierPriceWarningTooltip');
+                        ? `${row.title} ${i18n.t('marketData.outlierPriceWarningTooltip')}`
+                        : i18n.t('marketData.outlierPriceWarningTooltip');
                 } else if (row.title) {
                     value.title = row.title;
                 }
@@ -31321,17 +31637,17 @@
                                 color: ${textColor};
                             `;
                                 header.innerHTML = `
-                                <span>${i18n_js.t('settings.itemLabel')}</span>
-                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.actualPerDayColumn')}</span>
-                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.expectedPerDayColumn')}</span>
-                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.valueDeltaColumn')}</span>
+                                <span>${i18n.t('settings.itemLabel')}</span>
+                                <span style="text-align: right;">${i18n.t('combatStatsUi.actualPerDayColumn')}</span>
+                                <span style="text-align: right;">${i18n.t('combatStatsUi.expectedPerDayColumn')}</span>
+                                <span style="text-align: right;">${i18n.t('combatStatsUi.valueDeltaColumn')}</span>
                             `;
                                 breakdownDiv.appendChild(header);
 
                                 if (row.itemDeltas.length === 0) {
                                     const emptyNote = document.createElement('div');
                                     emptyNote.style.color = '#888';
-                                    emptyNote.textContent = i18n_js.t('combatStatsUi.noValuedItemsYetMessage');
+                                    emptyNote.textContent = i18n.t('combatStatsUi.noValuedItemsYetMessage');
                                     breakdownDiv.appendChild(emptyNote);
                                 }
 
@@ -31363,7 +31679,7 @@
                                     font-size: 11px;
                                     color: #f0a830;
                                 `;
-                                    partialNote.textContent = i18n_js.t('combatStatsUi.partialCouldNotValueNote', {
+                                    partialNote.textContent = i18n.t('combatStatsUi.partialCouldNotValueNote', {
                                         count: row.unvaluedItemHrids.length,
                                     });
                                     breakdownDiv.appendChild(partialNote);
@@ -31383,9 +31699,9 @@
                                 border-bottom: 1px solid #4a4a4a;
                             `;
                                 expHeader.innerHTML = `
-                                <span>${i18n_js.t('combatStatsUi.skillColumnHeader')}</span>
-                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.expColumnHeader')}</span>
-                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.expPerHourColumnHeader')}</span>
+                                <span>${i18n.t('combatStatsUi.skillColumnHeader')}</span>
+                                <span style="text-align: right;">${i18n.t('combatStatsUi.expColumnHeader')}</span>
+                                <span style="text-align: right;">${i18n.t('combatStatsUi.expPerHourColumnHeader')}</span>
                             `;
                                 breakdownDiv.appendChild(expHeader);
 
@@ -31418,7 +31734,7 @@
                                 font-size: 12px;
                                 color: #aaa;
                             `;
-                                pricingNote.textContent = i18n_js.t('combatStatsUi.pricingNoteLabel', {
+                                pricingNote.textContent = i18n.t('combatStatsUi.pricingNoteLabel', {
                                     label: config.getPricingModeLabel(pricingMode),
                                 });
                                 breakdownDiv.appendChild(pricingNote);
@@ -31436,10 +31752,10 @@
                                 color: ${textColor};
                             `;
                                 incomeHeader.innerHTML = `
-                                <span>${i18n_js.t('combatStatsUi.chestColumnHeader')}</span>
-                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.receivedColumnHeader')}</span>
-                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.evEachColumnHeader')}</span>
-                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.totalEvColumnHeader')}</span>
+                                <span>${i18n.t('combatStatsUi.chestColumnHeader')}</span>
+                                <span style="text-align: right;">${i18n.t('combatStatsUi.receivedColumnHeader')}</span>
+                                <span style="text-align: right;">${i18n.t('combatStatsUi.evEachColumnHeader')}</span>
+                                <span style="text-align: right;">${i18n.t('combatStatsUi.totalEvColumnHeader')}</span>
                             `;
                                 breakdownDiv.appendChild(incomeHeader);
 
@@ -31502,11 +31818,11 @@
                                             border-bottom: 1px solid #3a3a3a;
                                         `;
                                             subHeader.innerHTML = `
-                                            <span>${i18n_js.t('settings.itemLabel')}</span>
-                                            <span style="text-align: right;">${i18n_js.t('guildCreditValue.columnRate')}</span>
-                                            <span style="text-align: right;">${i18n_js.t('combatStatsUi.avgQtyColumnHeader')}</span>
+                                            <span>${i18n.t('settings.itemLabel')}</span>
+                                            <span style="text-align: right;">${i18n.t('guildCreditValue.columnRate')}</span>
+                                            <span style="text-align: right;">${i18n.t('combatStatsUi.avgQtyColumnHeader')}</span>
                                             <span style="text-align: right;">@</span>
-                                            <span style="text-align: right;">${i18n_js.t('combatStatsUi.evColumnHeader')}</span>
+                                            <span style="text-align: right;">${i18n.t('combatStatsUi.evColumnHeader')}</span>
                                         `;
                                             chestBreakdownDiv.appendChild(subHeader);
                                             for (const drop of chest.drops) {
@@ -31537,7 +31853,7 @@
                                             gap: 8px;
                                         `;
                                             evTotalRow.innerHTML = `
-                                            <span>${i18n_js.t('guildCreditValue.totalRowLabel')}</span>
+                                            <span>${i18n.t('guildCreditValue.totalRowLabel')}</span>
                                             <span></span>
                                             <span></span>
                                             <span></span>
@@ -31567,7 +31883,7 @@
                                 color: ${textColor};
                             `;
                                 incomeTotalRow.innerHTML = `
-                                <span>${i18n_js.t('guildCreditValue.totalRowLabel')}</span>
+                                <span>${i18n.t('guildCreditValue.totalRowLabel')}</span>
                                 <span></span>
                                 <span></span>
                                 <span style="text-align: right;">${row.value}</span>
@@ -31585,11 +31901,11 @@
                                 `;
                                     const keyPricingLabel =
                                         keyPricing === 'bid'
-                                            ? i18n_js.t('combatStatsUi.keyPricingLabelBid')
+                                            ? i18n.t('combatStatsUi.keyPricingLabelBid')
                                             : keyPricing === KEY_PRICING_MODE_CHEAPEST
-                                              ? i18n_js.t('combatStatsUi.keyPricingLabelCheapest')
-                                              : i18n_js.t('combatStatsUi.keyPricingLabelAsk');
-                                    keyPricingNote.textContent = i18n_js.t('combatStatsUi.pricingNoteLabel', {
+                                              ? i18n.t('combatStatsUi.keyPricingLabelCheapest')
+                                              : i18n.t('combatStatsUi.keyPricingLabelAsk');
+                                    keyPricingNote.textContent = i18n.t('combatStatsUi.pricingNoteLabel', {
                                         label: keyPricingLabel,
                                     });
                                     breakdownDiv.appendChild(keyPricingNote);
@@ -31608,10 +31924,10 @@
                                 color: ${textColor};
                             `;
                                 header.innerHTML = `
-                                <span>${i18n_js.t('settings.itemLabel')}</span>
-                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.consumedColumnHeader')}</span>
-                                <span style="text-align: right;">${i18n_js.t('combatStatsUi.priceColumnHeader')}</span>
-                                <span style="text-align: right;">${i18n_js.t('labSim.colCost')}</span>
+                                <span>${i18n.t('settings.itemLabel')}</span>
+                                <span style="text-align: right;">${i18n.t('combatStatsUi.consumedColumnHeader')}</span>
+                                <span style="text-align: right;">${i18n.t('combatStatsUi.priceColumnHeader')}</span>
+                                <span style="text-align: right;">${i18n.t('labSim.colCost')}</span>
                             `;
                                 breakdownDiv.appendChild(header);
 
@@ -31667,7 +31983,7 @@
                                         margin-top: -2px;
                                         margin-bottom: 3px;
                                     `;
-                                        remainingRow.textContent = i18n_js.t('combatStatsUi.remainingLabel', {
+                                        remainingRow.textContent = i18n.t('combatStatsUi.remainingLabel', {
                                             runway: formatRunway(item.timeToZeroSeconds),
                                         });
                                         remainingRow.title = formatRunwayExact(item.timeToZeroSeconds);
@@ -31688,7 +32004,7 @@
                                 color: ${textColor};
                             `;
                                 totalRow.innerHTML = `
-                                <span>${i18n_js.t('guildCreditValue.totalRowLabel')}</span>
+                                <span>${i18n.t('guildCreditValue.totalRowLabel')}</span>
                                 <span></span>
                                 <span></span>
                                 <span style="text-align: right; color: #ff6b6b;">${row.value}</span>
@@ -31709,9 +32025,9 @@
 
                                     // Format tracking duration
                                     const formatTrackingDuration = (seconds) => {
-                                        if (seconds < 60) return i18n_js.t('combatStatsUi.trackingSeconds', { seconds });
+                                        if (seconds < 60) return i18n.t('combatStatsUi.trackingSeconds', { seconds });
                                         if (seconds < 3600) {
-                                            return i18n_js.t('combatStatsUi.trackingMinutes', {
+                                            return i18n.t('combatStatsUi.trackingMinutes', {
                                                 minutes: Math.floor(seconds / 60),
                                             });
                                         }
@@ -31719,8 +32035,8 @@
                                             const h = Math.floor(seconds / 3600);
                                             const m = Math.floor((seconds % 3600) / 60);
                                             return m > 0
-                                                ? i18n_js.t('combatStatsUi.trackingHoursMinutes', { hours: h, minutes: m })
-                                                : i18n_js.t('combatStatsUi.trackingHours', { hours: h });
+                                                ? i18n.t('combatStatsUi.trackingHoursMinutes', { hours: h, minutes: m })
+                                                : i18n.t('combatStatsUi.trackingHours', { hours: h });
                                         }
                                         // Days
                                         const d = Math.floor(seconds / 86400);
@@ -31729,12 +32045,12 @@
                                             const months = Math.floor(d / 30);
                                             const days = d % 30;
                                             return days > 0
-                                                ? i18n_js.t('combatStatsUi.trackingMonthsDays', { months, days })
-                                                : i18n_js.t('combatStatsUi.trackingMonths', { months });
+                                                ? i18n.t('combatStatsUi.trackingMonthsDays', { months, days })
+                                                : i18n.t('combatStatsUi.trackingMonths', { months });
                                         }
                                         return h > 0
-                                            ? i18n_js.t('combatStatsUi.trackingDaysHours', { days: d, hours: h })
-                                            : i18n_js.t('combatStatsUi.trackingDays', { days: d });
+                                            ? i18n.t('combatStatsUi.trackingDaysHours', { days: d, hours: h })
+                                            : i18n.t('combatStatsUi.trackingDays', { days: d });
                                     };
 
                                     // Display tracking info with MCS-style calculation note
@@ -31743,11 +32059,11 @@
                                     const hasActualData = firstItem.actualConsumed > 0;
 
                                     if (!hasActualData) {
-                                        trackingNote.textContent = i18n_js.t('combatStatsUi.noConsumptionYetNote', {
+                                        trackingNote.textContent = i18n.t('combatStatsUi.noConsumptionYetNote', {
                                             duration: formatTrackingDuration(trackingDuration),
                                         });
                                     } else {
-                                        trackingNote.textContent = i18n_js.t('combatStatsUi.blendNote', {
+                                        trackingNote.textContent = i18n.t('combatStatsUi.blendNote', {
                                             duration: formatTrackingDuration(trackingDuration),
                                         });
                                     }
@@ -31755,7 +32071,7 @@
                                     breakdownDiv.appendChild(trackingNote);
                                 }
                             } else if (breakdownDiv) {
-                                breakdownDiv.textContent = i18n_js.t('combatStatsUi.noConsumablesUsedMessage');
+                                breakdownDiv.textContent = i18n.t('combatStatsUi.noConsumablesUsedMessage');
                                 breakdownDiv.style.color = '#888';
                             }
 
@@ -31777,7 +32093,7 @@
             if (stats.lootList && stats.lootList.length > 0) {
                 const dropHeader = document.createElement('div');
                 const dropsCollapsed = this.collapsedDrops?.has(stats.name) ?? false;
-                dropHeader.textContent = `${dropsCollapsed ? '▶' : '▼'} ${i18n_js.t('combatStatsUi.dropsHeading')}`;
+                dropHeader.textContent = `${dropsCollapsed ? '▶' : '▼'} ${i18n.t('combatStatsUi.dropsHeading')}`;
                 dropHeader.style.cssText = `
                 cursor: pointer;
                 user-select: none;
@@ -31809,7 +32125,7 @@
                 dropHeader.addEventListener('click', () => {
                     const collapse = dropList.style.display !== 'none';
                     dropList.style.display = collapse ? 'none' : '';
-                    dropHeader.textContent = `${collapse ? '▶' : '▼'} ${i18n_js.t('combatStatsUi.dropsHeading')}`;
+                    dropHeader.textContent = `${collapse ? '▶' : '▼'} ${i18n.t('combatStatsUi.dropsHeading')}`;
                     this.setDropsCollapsed(stats.name, collapse);
                 });
 
@@ -31834,8 +32150,8 @@
             `;
                 dropColumnsHeader.innerHTML = `
                 <span></span>
-                <span style="text-align: right;">${i18n_js.t('combatStatsUi.valueEachColumnHeader')}</span>
-                <span style="text-align: right;">${i18n_js.t('combatStatsUi.totalValueColumnHeader')}</span>
+                <span style="text-align: right;">${i18n.t('combatStatsUi.valueEachColumnHeader')}</span>
+                <span style="text-align: right;">${i18n.t('combatStatsUi.totalValueColumnHeader')}</span>
             `;
                 dropList.appendChild(dropColumnsHeader);
 
@@ -31965,37 +32281,37 @@
             const formatPrice = (val) => formatters_js.formatKMB(Math.round(val));
             const showDropsSetting = config.getSettingValue('expectedValue_showDrops', 'All');
 
-            let html = `<div style="font-weight:bold;margin-bottom:4px;">${i18n_js.t('combatStatsUi.expectedValueHeading')}</div>`;
+            let html = `<div style="font-weight:bold;margin-bottom:4px;">${i18n.t('combatStatsUi.expectedValueHeading')}</div>`;
             html += `<div style="font-size:0.9em;margin-left:8px;">`;
-            html += `<div style="color:${config.COLOR_TOOLTIP_PROFIT};font-weight:bold;">${i18n_js.t('combatStatsUi.expectedReturnLabel', { value: formatPrice(evData.expectedValue) })}</div>`;
+            html += `<div style="color:${config.COLOR_TOOLTIP_PROFIT};font-weight:bold;">${i18n.t('combatStatsUi.expectedReturnLabel', { value: formatPrice(evData.expectedValue) })}</div>`;
             html += `</div>`;
 
             if (showDropsSetting !== 'None' && evData.drops.length > 0) {
                 html += `<div style="border-top:1px solid rgba(255,255,255,0.2);margin:8px 0;"></div>`;
 
                 let dropsToShow = evData.drops;
-                let headerLabel = i18n_js.t('combatStatsUi.allDropsLabel');
+                let headerLabel = i18n.t('combatStatsUi.allDropsLabel');
                 if (showDropsSetting === 'Top 5') {
                     dropsToShow = evData.drops.slice(0, 5);
-                    headerLabel = i18n_js.t('combatStatsUi.top5DropsLabel');
+                    headerLabel = i18n.t('combatStatsUi.top5DropsLabel');
                 } else if (showDropsSetting === 'Top 10') {
                     dropsToShow = evData.drops.slice(0, 10);
-                    headerLabel = i18n_js.t('combatStatsUi.top10DropsLabel');
+                    headerLabel = i18n.t('combatStatsUi.top10DropsLabel');
                 }
 
-                html += `<div style="font-weight:bold;margin-bottom:4px;">${i18n_js.t('combatStatsUi.dropsHeaderWithTotal', { headerLabel, total: evData.drops.length })}</div>`;
+                html += `<div style="font-weight:bold;margin-bottom:4px;">${i18n.t('combatStatsUi.dropsHeaderWithTotal', { headerLabel, total: evData.drops.length })}</div>`;
                 html += `<div style="font-size:0.9em;margin-left:8px;">`;
 
                 for (const drop of dropsToShow) {
                     if (!drop.hasPriceData) {
-                        html += `<div style="color:${config.COLOR_TEXT_SECONDARY};">${i18n_js.t('combatStatsUi.dropLineNoPrice', {
+                        html += `<div style="color:${config.COLOR_TEXT_SECONDARY};">${i18n.t('combatStatsUi.dropLineNoPrice', {
                         itemName: drop.itemName,
                         dropRate: formatters_js.formatPercentage(drop.dropRate, 2),
                         avgCount: formatters_js.formatFixed(drop.avgCount, 2),
                     })}</div>`;
                     } else {
                         const dropRatePercent = formatters_js.formatPercentage(drop.dropRate, 2);
-                        html += `<div>${i18n_js.t('combatStatsUi.dropLineWithValue', {
+                        html += `<div>${i18n.t('combatStatsUi.dropLineWithValue', {
                         itemName: drop.itemName,
                         dropRate: dropRatePercent,
                         avgCount: formatters_js.formatFixed(drop.avgCount, 2),
@@ -32006,7 +32322,7 @@
 
                 html += `</div>`;
                 html += `<div style="border-top:1px solid rgba(255,255,255,0.2);margin:4px 0;"></div>`;
-                html += `<div style="font-size:0.9em;margin-left:8px;font-weight:bold;">${i18n_js.t(
+                html += `<div style="font-size:0.9em;margin-left:8px;font-weight:bold;">${i18n.t(
                 'combatStatsUi.totalFromDropsLabel',
                 {
                     count: evData.drops.length,
@@ -32191,11 +32507,14 @@
 
 
     const SECONDS_PER_HOUR = 3600;
+    const PANEL_CLASS = 'BattlePanel_combatConsumables';
+    const PANEL_SELECTOR = `[class*="${PANEL_CLASS}"]`;
 
     class CombatConsumableTimer {
         constructor() {
             this.initialized = false;
             this.observers = [];
+            this.panels = new Set();
         }
 
         /**
@@ -32215,10 +32534,16 @@
             if (this.initialized) return;
             if (!config.getSetting('combatConsumableTimer')) return;
 
-            const unregister = domObserver.onClass('CombatConsumableTimer', 'BattlePanel_combatConsumables', (el) =>
-                this._updatePanel(el)
-            );
-            this.observers.push(unregister);
+            const trackPanel = (panel) => {
+                if (!panel.isConnected) return;
+                for (const previous of this.panels) {
+                    if (!previous.isConnected) this.panels.delete(previous);
+                }
+                this.panels.add(panel);
+                this._updatePanel(panel);
+            };
+            this.observers.push(domObserver.onClass('CombatConsumableTimer', PANEL_CLASS, trackPanel));
+            document.querySelectorAll(PANEL_SELECTOR).forEach(trackPanel);
 
             // Refresh on every new_battle tick (each kill), the same signal Combat Stats' own
             // collector uses to recompute timeToZeroSeconds, since the grid itself doesn't remount
@@ -32230,48 +32555,62 @@
             // Combat Stats only loads its persisted last-session data lazily when its own popup
             // opens. Backfill it here so the panel can show a runway estimate immediately, even
             // before this session's first kill.
-            combatStatsDataCollector.loadLatestData().then(() => this._updateAllPanels());
-
-            this._updateAllPanels();
             this.initialized = true;
+            this._backfill(this.newBattleHandler);
+        }
+
+        async _backfill(handler) {
+            try {
+                await combatStatsDataCollector.loadLatestData();
+                if (this.initialized && this.newBattleHandler === handler) this._updateAllPanels();
+            } catch (error) {
+                console.error('[Combat Consumable Timer] Failed to load previous combat data:', error);
+            }
         }
 
         _updateAllPanels() {
-            document.querySelectorAll('[class*="BattlePanel_combatConsumables"]').forEach((el) => {
-                this._updatePanel(el);
-            });
+            for (const panel of this.panels) {
+                if (!panel.isConnected) {
+                    this.panels.delete(panel);
+                    continue;
+                }
+                // The observer sees new elements only. A mounted panel can regain its class without remounting.
+                if (panel.matches(PANEL_SELECTOR)) this._updatePanel(panel);
+            }
         }
 
         _updatePanel(consumablesContainer) {
-            consumablesContainer.querySelectorAll('.mwi-combat-consumable-timer').forEach((el) => el.remove());
-
+            const stale = new Set(consumablesContainer.querySelectorAll('.mwi-combat-consumable-timer'));
             const itemEls = consumablesContainer.querySelectorAll('[class*="CombatConsumable_combatConsumable"]');
-            if (!itemEls.length) return;
-
             const selfConsumables = this._getSelfConsumables();
-            if (!selfConsumables) return;
-
             const thresholdSeconds = config.getSettingValue('combatStats_runwayWarningThreshold', 12) * SECONDS_PER_HOUR;
 
             itemEls.forEach((itemEl) => {
                 const itemHrid = this._getItemHrid(itemEl);
                 if (!itemHrid) return;
 
-                const consumable = selfConsumables.find((c) => c.itemHrid === itemHrid);
+                const consumable = selfConsumables?.find((c) => c.itemHrid === itemHrid);
                 if (!consumable) return;
 
                 const { timeToZeroSeconds } = consumable;
                 const color = getRunwayColor(timeToZeroSeconds);
                 const prefix = Number.isFinite(timeToZeroSeconds) && timeToZeroSeconds < thresholdSeconds ? '⚠ ' : '';
 
-                const label = document.createElement('div');
-                label.className = 'mwi-combat-consumable-timer';
-                label.style.cssText = `color:${color}; font-size: 10px; text-align: center; line-height: 1.3;`;
-                label.textContent = `${prefix}${formatRunway(timeToZeroSeconds)}`;
-                if (prefix) label.title = i18n_js.t('warningHover.lowConsumableSupply');
-
-                itemEl.insertAdjacentElement('afterend', label);
+                // The same item can occupy more than one slot. Reuse labels by position, not item id.
+                let label = itemEl.nextElementSibling;
+                if (!stale.delete(label)) {
+                    label = document.createElement('div');
+                    label.className = 'mwi-combat-consumable-timer';
+                    label.style.cssText = 'font-size: 10px; text-align: center; line-height: 1.3;';
+                    itemEl.insertAdjacentElement('afterend', label);
+                }
+                const text = `${prefix}${formatRunway(timeToZeroSeconds)}`;
+                const title = prefix ? i18n.t('warningHover.lowConsumableSupply') : '';
+                if (label.textContent !== text) label.textContent = text;
+                if (label.title !== title) label.title = title;
+                label.style.color = color;
             });
+            for (const label of stale) label.remove();
         }
 
         /**
@@ -32300,6 +32639,7 @@
         cleanup() {
             this.observers.forEach((fn) => fn());
             this.observers = [];
+            this.panels.clear();
             document.querySelectorAll('.mwi-combat-consumable-timer').forEach((el) => el.remove());
             this.initialized = false;
         }
@@ -32690,10 +33030,10 @@
 
             calculatorDiv.innerHTML = `
             <div style="margin-bottom: 8px; font-size: 0.95em;">
-                <strong>${i18n_js.t('abilityBookCalculator.currentLevelLabel')}</strong> <span id="currentLevelValue">${currentLevel}</span>
+                <strong>${i18n.t('abilityBookCalculator.currentLevelLabel')}</strong> <span id="currentLevelValue">${currentLevel}</span>
             </div>
             <div style="margin-bottom: 8px;">
-                <label for="tillLevelInput">${i18n_js.t('abilityBookCalculator.toLevelLabel')}</label>
+                <label for="tillLevelInput">${i18n.t('abilityBookCalculator.toLevelLabel')}</label>
                 <input
                     id="tillLevelInput"
                     type="number"
@@ -32704,9 +33044,9 @@
                 >
             </div>
             <div id="tillLevelNumber" style="font-size: 0.95em;">
-                ${i18n_js.t('abilityBookCalculator.booksNeededLine', { books: formatters_js.numberFormatter(booksNeeded) })}
+                ${i18n.t('abilityBookCalculator.booksNeededLine', { books: formatters_js.numberFormatter(booksNeeded) })}
                 <br>
-                ${i18n_js.t('abilityBookCalculator.costAskBidLine', {
+                ${i18n.t('abilityBookCalculator.costAskBidLine', {
                     askCost: formatters_js.formatKMB(Math.ceil(booksNeeded * ask)) + warningIcon_js.buildOutlierPriceWarningIcon(askOutlier),
                     bidCost: formatters_js.formatKMB(Math.ceil(booksNeeded * bid)) + warningIcon_js.buildOutlierPriceWarningIcon(bidOutlier),
                 })}
@@ -32727,16 +33067,16 @@
                     const books = this.calculateBooksNeeded(currentLevel, currentXp, target, xpPerBook);
                     currentBooks = books;
                     display.innerHTML = `
-                    ${i18n_js.t('abilityBookCalculator.booksNeededLine', { books: formatters_js.numberFormatter(books) })}
+                    ${i18n.t('abilityBookCalculator.booksNeededLine', { books: formatters_js.numberFormatter(books) })}
                     <br>
-                    ${i18n_js.t('abilityBookCalculator.costAskBidLine', {
+                    ${i18n.t('abilityBookCalculator.costAskBidLine', {
                         askCost: formatters_js.formatKMB(Math.ceil(books * ask)) + warningIcon_js.buildOutlierPriceWarningIcon(askOutlier),
                         bidCost: formatters_js.formatKMB(Math.ceil(books * bid)) + warningIcon_js.buildOutlierPriceWarningIcon(bidOutlier),
                     })}
                 `;
                 } else {
                     currentBooks = 0;
-                    display.innerHTML = `<span style="color: ${config.COLOR_LOSS};">${i18n_js.t('skillCalculatorUi.invalidTargetLevelMessage')}</span>`;
+                    display.innerHTML = `<span style="color: ${config.COLOR_LOSS};">${i18n.t('skillCalculatorUi.invalidTargetLevelMessage')}</span>`;
                 }
             };
 
@@ -32768,7 +33108,7 @@
             // Buy on Marketplace button
             const buyButton = document.createElement('button');
             buyButton.type = 'button';
-            buyButton.textContent = i18n_js.t('abilityBookCalculator.buyOnMarketplaceButton');
+            buyButton.textContent = i18n.t('abilityBookCalculator.buyOnMarketplaceButton');
             buyButton.style.cssText = `
             margin-top: 8px;
             padding: 4px 10px;
@@ -33857,7 +34197,7 @@
      * enhancement-tooltip worker) - that worker's inline implementation has fixed matrix sizing and no
      * `startLevel` support, so it is not a safe drop-in for the Score's per-start-level statistics.
      *
-     * Caching lives on the main-thread side (`expectationCache`), keyed only by the parameters that
+     * Caching lives on the main-thread side (`expectationCache`), keyed by the table size and parameters that
      * affect Markov transition probabilities (`buildExpectationCacheKey`) - `speedBonus`, market
      * prices, item HRID, and time/XP fields never touch this cache, so they can't fragment it. The
      * cache stores the in-flight Promise itself (set synchronously before any await), so concurrent
@@ -33871,7 +34211,7 @@
     const expectationCache = new Map(); // cacheKey -> Promise<{targets}>
 
     /**
-     * Build the cache key from only the parameters that affect enhancement success/failure
+     * Build the cache key from the requested table size and enhancement success/failure
      * probabilities. See module doc - `speedBonus`/prices/HRID/time/XP are excluded on purpose.
      * @param {Object} params
      * @returns {string}
@@ -33882,8 +34222,11 @@
         itemLevel,
         blessedTea = false,
         guzzlingBonus = 1,
+        maxTarget = 20,
     }) {
-        return `${enhancingLevel}|${toolBonus}|${itemLevel}|${blessedTea}|${guzzlingBonus}`;
+        const key = `${enhancingLevel}|${toolBonus}|${itemLevel}|${blessedTea}|${blessedTea ? guzzlingBonus : 1}`;
+        // A partial table cannot satisfy a later request for all levels.
+        return maxTarget === 20 ? key : `${key}|${maxTarget}`;
     }
 
     // Inline copy of `calculateScoreEnhancementExpectationTables` (+ its `solveTwoRightHandSides`
@@ -33891,7 +34234,7 @@
     // project's ES modules - the same duplication tradeoff `ev-worker-manager.js`/
     // `enhancement-worker-manager.js`/`risk-of-ruin-worker-manager.js` already accept. Keep this
     // manually in sync with the exported kernel; `enhancement-expectation-kernel.test.js` exercises the
-    // real exported version (verified against canonical Markov semantics), not this string.
+    // exported version against canonical semantics and the worker test checks this string against it.
     const WORKER_SCRIPT = `
 const BASE_SUCCESS_RATES = [50,45,45,40,40,40,35,35,35,35,30,30,30,30,30,30,30,30,30,30];
 
@@ -33968,6 +34311,16 @@ function calculateScoreEnhancementExpectationTables(params) {
 
         const strategies = [];
         for (const protectFrom of protectFromValues) {
+            // No transient state reaches the target. Protection starting there is
+            // identical to no protection, so copy that result without a second solve.
+            if (protectFrom === targetLevel) {
+                strategies.push({
+                    protectFrom,
+                    attemptsByStart: strategies[0].attemptsByStart.slice(),
+                    protectionsByStart: strategies[0].protectionsByStart.slice(),
+                });
+                continue;
+            }
             const matrix = Array.from({ length: targetLevel }, () => new Float64Array(targetLevel));
             const protectionReward = new Float64Array(targetLevel);
             const attemptReward = new Float64Array(targetLevel);
@@ -34047,7 +34400,7 @@ self.onmessage = function (e) {
         })();
 
         promise.catch(() => {
-            expectationCache.delete(cacheKey);
+            if (expectationCache.get(cacheKey) === promise) expectationCache.delete(cacheKey);
         });
 
         expectationCache.set(cacheKey, promise);
@@ -34211,8 +34564,6 @@ self.onmessage = function (e) {
             return resolveItemAcquisitionCost(itemHrid, context);
         }
 
-        const isTokenItem = findShopPurchaseInfo(itemHrid) !== null;
-
         // Phase 1 (cheap, synchronous, no enhancement math): exact Ask, live lower-K Asks, base
         // acquisition price.
         const exactAskInfo = marketData_js.getItemPriceOutlierInfo(itemHrid, { enhancementLevel: N, mode: 'ask' });
@@ -34231,12 +34582,15 @@ self.onmessage = function (e) {
         const best = exactAsk > 0 ? exactAsk : Infinity;
 
         // Phase 2: exact pruning.
-        const needsReconstruction = !(base.complete && base.cost >= best);
+        const needsReconstruction = base.complete && base.cost < best;
         const survivingLowerAsks = lowerAsks.filter(({ ask }) => ask < best);
 
-        if (needsReconstruction || survivingLowerAsks.length > 0) {
-            // Phase 3: only request the shared expectation table if something enhancement-dependent
-            // survived pruning.
+        // Every enhancement route needs a priced starting item and complete materials.
+        // Check both before requesting a full worker table for this item level.
+        const materials =
+            needsReconstruction || survivingLowerAsks.length ? resolvePerAttemptMaterialCost(itemDetails, context) : null;
+        if (materials?.complete) {
+            const { cost: perAttemptMaterialCost, isOutlier: materialIsOutlier } = materials;
             let table = null;
             try {
                 table = await getScoreEnhancementExpectationTable({
@@ -34252,20 +34606,14 @@ self.onmessage = function (e) {
                 console.error('[EquipmentResolver] Enhancement expectation table request failed:', error);
             }
 
-            const {
-                cost: perAttemptMaterialCost,
-                complete: materialCostKnown,
-                isOutlier: materialIsOutlier,
-            } = resolvePerAttemptMaterialCost(itemDetails, context);
-
-            if (table && materialCostKnown) {
+            if (table) {
                 // getCheapestProtectionPrice() blends ask/bid/production heuristically and has no
                 // outlier visibility of its own (a pre-existing gap in that legacy helper) - a
                 // protection leg's cost can never be flagged, only the material/base/mirror legs can.
                 const { price: protectionUnitPrice } = getCheapestProtectionPrice(itemHrid);
 
-                if (needsReconstruction && base.complete) {
-                    if (isTokenItem) {
+                if (needsReconstruction) {
+                    if (findShopPurchaseInfo(itemHrid) !== null) {
                         // Token items skip Mirror entirely - their real value is in the token
                         // opportunity base, not a mirror-tier consumption chain (matches the existing
                         // direct-only token behavior, F-09).
@@ -34307,7 +34655,7 @@ self.onmessage = function (e) {
         }
 
         if (candidates.length === 0) {
-            return { cost: null, complete: false, reason: i18n_js.t('equipmentResolver.noCompleteRouteReason') };
+            return { cost: null, complete: false, reason: i18n.t('equipmentResolver.noCompleteRouteReason') };
         }
         const winner = candidates.reduce((min, c) => (c.cost < min.cost ? c : min));
         return { cost: winner.cost, complete: true, isOutlier: winner.isOutlier };
@@ -34362,10 +34710,11 @@ self.onmessage = function (e) {
             const itemDetails = itemDetailMap[itemData.itemHrid];
             if (!itemDetails) continue;
 
+            const classification = classifyEquipmentItem(itemDetails.equipmentDetail);
+            if (!classification.combat && !classification.skiller) continue;
+
             const itemName = getItemName(itemData.itemHrid, itemDetails.name || itemData.itemHrid.replace('/items/', ''));
             const displayName = enhancementLevel > 0 ? `${itemName} +${enhancementLevel}` : itemName;
-            const classification = classifyEquipmentItem(itemDetails.equipmentDetail);
-
             uniqueItems.set(key, {
                 itemHrid: itemData.itemHrid,
                 enhancementLevel,
@@ -34548,11 +34897,11 @@ self.onmessage = function (e) {
      */
     function getGuildShrineLabel(shrineHrid) {
         const labels = {
-            '/guild_shrines/force': i18n_js.t('guildCreditValue.shrineForce'),
-            '/guild_shrines/tempo': i18n_js.t('guildCreditValue.shrineTempo'),
-            '/guild_shrines/rarity': i18n_js.t('guildCreditValue.shrineRarity'),
-            '/guild_shrines/scholar': i18n_js.t('guildCreditValue.shrineScholar'),
-            '/guild_shrines/spirit': i18n_js.t('guildCreditValue.shrineSpirit'),
+            '/guild_shrines/force': i18n.t('guildCreditValue.shrineForce'),
+            '/guild_shrines/tempo': i18n.t('guildCreditValue.shrineTempo'),
+            '/guild_shrines/rarity': i18n.t('guildCreditValue.shrineRarity'),
+            '/guild_shrines/scholar': i18n.t('guildCreditValue.shrineScholar'),
+            '/guild_shrines/spirit': i18n.t('guildCreditValue.shrineSpirit'),
         };
         return labels[shrineHrid];
     }
@@ -34567,9 +34916,9 @@ self.onmessage = function (e) {
         const shrineLabel =
             getGuildShrineLabel(buff?.shrineHrid) ||
             buff?.shrineHrid?.split('/').pop() ||
-            i18n_js.t('networthCalculator.shrineFallbackLabel');
-        const typeLabel = buff?.isCombat ? i18n_js.t('guildCreditValue.buffLabelCombat') : i18n_js.t('guildCreditValue.buffLabelSkilling');
-        return i18n_js.t('networthCalculator.guildBuffDisplayName', { shrine: shrineLabel, type: typeLabel });
+            i18n.t('networthCalculator.shrineFallbackLabel');
+        const typeLabel = buff?.isCombat ? i18n.t('guildCreditValue.buffLabelCombat') : i18n.t('guildCreditValue.buffLabelSkilling');
+        return i18n.t('networthCalculator.guildBuffDisplayName', { shrine: shrineLabel, type: typeLabel });
     }
 
     /**
@@ -34637,15 +34986,17 @@ self.onmessage = function (e) {
         const itemDetailMap = gameData?.itemDetailMap || {};
         const guildBuffLevelMap = profileData.profile?.guildBuffLevelMap || {};
 
+        const combat = emptyCategory();
+        const skiller = emptyCategory();
+        // Pricing credits walks the entire item map. Only purchased shrines need those prices.
+        if (!Object.values(guildBuffLevelMap).some((level) => level > 0)) return { combat, skiller };
+
         const { sell: creditValueTable, sellOutlier: creditOutlierTable } = buildCheapestPerCredit(itemDetailMap, [
             GUILD_TOKEN_HRID,
         ]);
         const bestTokenRow = buildGuildTokenValueByCredit(itemDetailMap, creditValueTable, creditOutlierTable)[0];
         const tokenValue = bestTokenRow?.goldPerToken || 0;
         const tokenIsOutlier = bestTokenRow?.isOutlier || false;
-
-        const combat = emptyCategory();
-        const skiller = emptyCategory();
 
         for (const [buffHrid, buff] of Object.entries(guildBuffDetailMap)) {
             const level = guildBuffLevelMap[buffHrid] || 0;
@@ -35504,6 +35855,123 @@ self.onmessage = function (e) {
     characterCardButton.setupSettingListener();
 
     /**
+     * What is held of each party member for the Metz party import.
+     *
+     * The party import takes each teammate from the profile cached when their profile window was opened,
+     * and their group combat loadout from the last "View Loadout" of theirs. These rows say, per party
+     * member, whether each is held and how old it is, so a player can see in the game that one was taken,
+     * and who is still missing.
+     *
+     * Pure: no DOM, no storage, no module state.
+     */
+
+    /**
+     * @param {Object} params
+     * @param {Object} params.characterData - Your own character data, with partyInfo
+     * @param {Array<Object>} params.profileList - Cached profiles ({ characterID, characterName, timestamp })
+     * @param {Object|null} [params.viewed] - The profile shown right now ({ characterID, characterName }).
+     *     It is being written to the cache as it is shown, so it counts as held even before the list has it.
+     * @param {Object<string, {viewedAt: number, changed: boolean}>} [params.groupLoadouts] - The group loadout
+     *     held for a teammate, by character id: when it was viewed, and whether their party slot has named
+     *     another loadout since
+     * @param {string|null} [params.ownGroupLoadoutName] - Your own saved loadout selected for the party
+     * @param {number} [params.now] - Current time in ms
+     * @returns {Array<{name: string|null, state: 'you'|'held'|'missing', ageMs: number|null, loadout: Object}>}
+     *     Your own row first, then one per teammate in slot order. Empty when you are not in a party with
+     *     someone else. `loadout` is { state, ageMs, name }: 'held' (viewed, with its age; your own, with its
+     *     name), 'changed' (they picked another since the viewing), 'missing' (their slot names a loadout that
+     *     has not been viewed) or 'none' (their slot names no loadout, so they fight in what they wear).
+     */
+    function buildPartyProfileRows({
+        characterData,
+        profileList,
+        viewed = null,
+        groupLoadouts = {},
+        ownGroupLoadoutName = null,
+        now = Date.now(),
+    }) {
+        const selfId = characterData?.character?.id;
+        const partyInfo = characterData?.partyInfo;
+        const members = Object.values(partyInfo?.partySlotMap || {}).filter(
+            (member) => member?.characterID && member.characterID !== selfId
+        );
+        if (members.length === 0) return [];
+
+        const ownSlot = Object.values(partyInfo.partySlotMap).find((member) => member?.characterID === selfId);
+        const ownLoadout = ownGroupLoadoutName
+            ? { state: 'held', ageMs: null, name: ownGroupLoadoutName }
+            : { state: ownSlot?.characterLoadoutID ? 'missing' : 'none', ageMs: null, name: null };
+        const rows = [{ name: characterData?.character?.name || null, state: 'you', ageMs: null, loadout: ownLoadout }];
+        for (const member of members) {
+            const held = groupLoadouts?.[member.characterID];
+            const loadout = held
+                ? {
+                      state: held.changed ? 'changed' : 'held',
+                      ageMs: Math.max(0, now - (held.viewedAt || 0)),
+                      name: null,
+                  }
+                : { state: member.characterLoadoutID ? 'missing' : 'none', ageMs: null, name: null };
+            const cached = (Array.isArray(profileList) ? profileList : []).find(
+                (profile) => profile?.characterID === member.characterID
+            );
+            const isViewed = viewed?.characterID === member.characterID;
+            const slotName = partyInfo.sharableCharacterMap?.[member.characterID]?.name || member.characterName || null;
+            if (isViewed) {
+                rows.push({
+                    name: viewed.characterName || cached?.characterName || slotName,
+                    state: 'held',
+                    ageMs: 0,
+                    loadout,
+                });
+            } else if (cached) {
+                rows.push({
+                    name: cached.characterName || slotName,
+                    state: 'held',
+                    ageMs: Math.max(0, now - (cached.timestamp || 0)),
+                    loadout,
+                });
+            } else {
+                rows.push({ name: slotName, state: 'missing', ageMs: null, loadout });
+            }
+        }
+        return rows;
+    }
+
+    /** Watch the overview's ancestor chain for removal, without observing unrelated game subtrees.
+     * Rebind if the game replaces the overview or moves its container in the same mutation batch.
+     * @param {Element} modal - The native profile modal.
+     * @param {Function} onClose - Called once when this modal or its overview closes.
+     * @returns {Function} Disconnect the observer early.
+     */
+    function watchProfileOverview(modal, onClose) {
+        const selector = 'div.SharableProfile_overviewTab__W4dCV';
+        const ancestors = new Set();
+        const observer = new MutationObserver((records) => {
+            for (const record of records) {
+                for (const removed of record.removedNodes) {
+                    if (!ancestors.has(removed)) continue;
+                    observer.disconnect();
+                    const overview = modal.isConnected && modal.querySelector(selector);
+                    if (overview) observeParents(overview);
+                    else onClose();
+                    return;
+                }
+            }
+        });
+
+        function observeParents(element) {
+            ancestors.clear();
+            for (let child = element; child.parentElement; child = child.parentElement) {
+                ancestors.add(child);
+                observer.observe(child.parentElement, { childList: true });
+            }
+        }
+
+        observeParents(modal.querySelector(selector) || modal);
+        return () => observer.disconnect();
+    }
+
+    /**
      * Combat Score Display
      * Shows player gear score in a floating panel next to profile modal
      */
@@ -35524,6 +35992,12 @@ self.onmessage = function (e) {
         constructor() {
             this.isActive = false;
             this.currentPanel = null;
+            this.stopScoreWatch = null;
+            this.stopAbilitiesWatch = null;
+            this.stopAbilitiesDrag = null;
+            this.dropdownListeners = [];
+            this.partyPreviewGeneration = 0;
+            this.closePartyListener = null;
             this.currentAbilitiesPanel = null;
             this.abilitiesModal = null; // Profile modal the abilities panel was opened beside
             this.abilitiesAnchorObserver = null; // ResizeObserver following the score panel (underScore)
@@ -35615,15 +36089,30 @@ self.onmessage = function (e) {
                 container = document.querySelector('div[class*="SharableProfile_loadoutContainer"]');
                 if (!container) await new Promise((resolve) => setTimeout(resolve, 100));
             }
-            if (!container || container.parentElement?.querySelector('#mwi-loadout-metz-export-btn')) return;
+            if (!container) return;
+            const existingStatus = container.parentElement?.querySelector('#mwi-loadout-metz-party-status');
+            if (existingStatus) {
+                // The same window showing another loadout: the button is there already, the list is not current
+                await this.fillPartyStatus(existingStatus, null);
+                return;
+            }
+            if (container.parentElement?.querySelector('#mwi-loadout-metz-export-btn')) return;
 
             const button = document.createElement('button');
             button.id = 'mwi-loadout-metz-export-btn';
             button.type = 'button';
-            button.textContent = i18n_js.t('combatScore.metzSimExportButton');
+            button.textContent = i18n.t('combatScore.metzSimExportButton');
             button.style.cssText = `display: block; margin: 8px auto 0; padding: 8px 12px; background: ${config.COLOR_ACCENT}; color: black; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; font-size: 0.85rem;`;
             button.addEventListener('click', () => this.handleLoadoutMetzExport(button, loadout));
             container.insertAdjacentElement('afterend', button);
+
+            // What is held of each party member, this loadout included: the confirmation that it was taken
+            const status = document.createElement('div');
+            status.id = 'mwi-loadout-metz-party-status';
+            status.style.cssText =
+                'display: none; margin: 8px auto 0; max-width: 280px; font-size: 0.75rem; line-height: 1.4; text-align: left;';
+            button.insertAdjacentElement('afterend', status);
+            await this.fillPartyStatus(status, null);
         }
 
         /**
@@ -35634,7 +36123,7 @@ self.onmessage = function (e) {
         async handleLoadoutMetzExport(button, loadout) {
             const originalText = button.textContent;
             const originalBg = button.style.background;
-            let label = i18n_js.t('combatScore.copiedStatus');
+            let label = i18n.t('combatScore.copiedStatus');
             let background = config.COLOR_PROFIT;
 
             try {
@@ -35654,12 +36143,12 @@ self.onmessage = function (e) {
                     );
                     await navigator.clipboard.writeText(JSON.stringify(character));
                 } else {
-                    label = own || profile ? i18n_js.t('combatScore.noDataStatus') : i18n_js.t('combatScore.openProfileFirstStatus');
+                    label = own || profile ? i18n.t('combatScore.noDataStatus') : i18n.t('combatScore.openProfileFirstStatus');
                     background = config.COLOR_LOSS;
                 }
             } catch (error) {
                 console.error('[Combat Score] Metz Sim loadout export failed:', error);
-                label = i18n_js.t('combatScore.failedStatus');
+                label = i18n.t('combatScore.failedStatus');
                 background = config.COLOR_LOSS;
             }
 
@@ -35696,11 +36185,14 @@ self.onmessage = function (e) {
             // Note: Memory cache is handled by websocket.js listener (don't duplicate here)
 
             // Wait for profile panel to appear in DOM
-            const profilePanel = await this.waitForProfilePanel();
+            const profilePanel = await this.waitForProfilePanel(generation);
+            if (generation !== this.profileGeneration) return;
             if (!profilePanel) {
                 console.error('[CombatScore] Could not find profile panel');
                 return;
             }
+
+            if (!profilePanel.isConnected) return;
 
             // Find the modal container - the visible OUTER native Sharable Profile modal, not the
             // inner Overview TabPanel (TLA-041C rev2 geometry fix).
@@ -35730,8 +36222,8 @@ self.onmessage = function (e) {
          * Wait for profile panel to appear in DOM
          * @returns {Promise<Element|null>} Profile panel element or null if timeout
          */
-        async waitForProfilePanel() {
-            for (let i = 0; i < 20; i++) {
+        async waitForProfilePanel(generation = this.profileGeneration) {
+            for (let i = 0; i < 20 && generation === this.profileGeneration; i++) {
                 const panel = document.querySelector('div.SharableProfile_overviewTab__W4dCV');
                 if (panel) {
                     return panel;
@@ -35763,6 +36255,7 @@ self.onmessage = function (e) {
                 // Yield one paint before starting any remaining main-thread preparation.
                 await new Promise((resolve) => requestAnimationFrame(resolve));
 
+                if (generation !== this.profileGeneration || this.currentPanel !== panel || !panel.isConnected) return;
                 const scoreData = await calculateCombatScore(profileData);
 
                 // A newer profile opened while this one was calculating (PSP-16), or this panel was
@@ -35770,7 +36263,7 @@ self.onmessage = function (e) {
                 if (generation !== this.profileGeneration) return;
                 if (this.currentPanel !== panel || !panel.isConnected) return;
 
-                this.updateScorePanel(panel, profileData, scoreData, modalContainer);
+                this.updateScorePanel(panel, scoreData);
             } catch (error) {
                 console.error('[CombatScore] Error handling profile:', error);
             }
@@ -35788,7 +36281,7 @@ self.onmessage = function (e) {
             const reasonInfo = item.reason
                 ? ` <span title="${item.reason.replace(/"/g, '&quot;')}" style="cursor: help; opacity: 0.7;">ⓘ</span>`
                 : '';
-            if (item.value === null) return `${i18n_js.t('combatSimUi.notAvailableLabel')}${reasonInfo}`;
+            if (item.value === null) return `${i18n.t('combatSimUi.notAvailableLabel')}${reasonInfo}`;
             return `${item.value === null ? null : formatters_js.localizeDecimal(item.value)}${item.complete === false ? '+' : ''}${warningIcon_js.buildOutlierPriceWarningIcon(item.isOutlier)}${reasonInfo}`;
         }
 
@@ -35819,7 +36312,7 @@ self.onmessage = function (e) {
          */
         formatCategoryHeaderValue(categoryValue, complete, { hidden = false, hasOutlierPrice = false } = {}) {
             if (hidden) {
-                return `${i18n_js.t('combatSimUi.notAvailableLabel')} <span title="${i18n_js.t('combatScore.hiddenEquipmentTooltip')}" style="cursor: help; opacity: 0.7;">ⓘ</span>`;
+                return `${i18n.t('combatSimUi.notAvailableLabel')} <span title="${i18n.t('combatScore.hiddenEquipmentTooltip')}" style="cursor: help; opacity: 0.7;">ⓘ</span>`;
             }
             return `${formatters_js.numberFormatter(categoryValue.toFixed(1))}${complete === false ? '+' : ''}${hasOutlierPrice ? ' ⚠' : ''}`;
         }
@@ -35832,48 +36325,48 @@ self.onmessage = function (e) {
          * @returns {string}
          */
         buildScoreSectionsHTML(scoreData) {
-            const scoreTooltip = i18n_js.t('combatScore.scoreTooltip');
+            const scoreTooltip = i18n.t('combatScore.scoreTooltip');
             const scoreVisibility = !config.getSetting('combatScore') ? 'display: none;' : '';
 
             if (!scoreData) {
                 return `
                 <div style="font-weight: bold; margin-bottom: 8px; color: ${config.COLOR_PROFIT}; ${scoreVisibility}" id="mwi-score-toggle" title="${scoreTooltip}">
-                    ${i18n_js.t('combatScore.combatScoreCalculatingLabel')}
+                    ${i18n.t('combatScore.combatScoreCalculatingLabel')}
                 </div>
                 <div style="font-weight: bold; margin-top: 12px; margin-bottom: 8px; color: ${config.COLOR_PROFIT}; ${scoreVisibility}" id="mwi-skiller-score-toggle" title="${scoreTooltip}">
-                    ${i18n_js.t('combatScore.skillerScoreCalculatingLabel')}
+                    ${i18n.t('combatScore.skillerScoreCalculatingLabel')}
                 </div>
             `;
             }
 
             return `
             <div style="cursor: pointer; font-weight: bold; margin-bottom: 8px; color: ${config.COLOR_PROFIT}; ${scoreVisibility}" id="mwi-score-toggle" title="${scoreTooltip}">
-                + ${i18n_js.t('combatScore.combatScoreLine', { value: `${formatters_js.numberFormatter(scoreData.total.toFixed(1))}${scoreData.complete === false ? '+' : ''}${warningIcon_js.buildOutlierPriceWarningIcon(scoreData.hasOutlierPrice)}` })}
+                + ${i18n.t('combatScore.combatScoreLine', { value: `${formatters_js.numberFormatter(scoreData.total.toFixed(1))}${scoreData.complete === false ? '+' : ''}${warningIcon_js.buildOutlierPriceWarningIcon(scoreData.hasOutlierPrice)}` })}
             </div>
             <div id="mwi-score-details" style="display: none; margin-left: 10px; color: ${config.COLOR_TEXT_PRIMARY};">
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-house-toggle">
-                    + ${i18n_js.t('combatScore.houseLine', { value: this.formatCategoryHeaderValue(scoreData.house, scoreData.houseComplete, { hasOutlierPrice: scoreData.houseHasOutlierPrice }) })}
+                    + ${i18n.t('combatScore.houseLine', { value: this.formatCategoryHeaderValue(scoreData.house, scoreData.houseComplete, { hasOutlierPrice: scoreData.houseHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-house-breakdown" style="display: none; margin-bottom: 6px;">
                     ${this.buildBreakdownHTML(scoreData.breakdown.houses)}
                 </div>
 
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-ability-toggle">
-                    + ${i18n_js.t('combatScore.abilityLine', { value: this.formatCategoryHeaderValue(scoreData.ability, scoreData.abilityComplete, { hasOutlierPrice: scoreData.abilityHasOutlierPrice }) })}
+                    + ${i18n.t('combatScore.abilityLine', { value: this.formatCategoryHeaderValue(scoreData.ability, scoreData.abilityComplete, { hasOutlierPrice: scoreData.abilityHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-ability-breakdown" style="display: none; margin-bottom: 6px;">
                     ${this.buildBreakdownHTML(scoreData.breakdown.abilities)}
                 </div>
 
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-equipment-toggle">
-                    + ${i18n_js.t('combatScore.equipmentLine', { value: this.formatCategoryHeaderValue(scoreData.equipment, scoreData.equipmentComplete, { hidden: scoreData.equipmentHidden && !scoreData.hasEquipmentData, hasOutlierPrice: scoreData.equipmentHasOutlierPrice }) })}
+                    + ${i18n.t('combatScore.equipmentLine', { value: this.formatCategoryHeaderValue(scoreData.equipment, scoreData.equipmentComplete, { hidden: scoreData.equipmentHidden && !scoreData.hasEquipmentData, hasOutlierPrice: scoreData.equipmentHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-equipment-breakdown" style="display: none; margin-bottom: 6px;">
                     ${this.buildBreakdownHTML(scoreData.breakdown.equipment)}
                 </div>
 
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-shrine-toggle">
-                    + ${i18n_js.t('combatScore.shrinesLine', { value: this.formatCategoryHeaderValue(scoreData.shrine || 0, scoreData.shrineComplete, { hasOutlierPrice: scoreData.shrineHasOutlierPrice }) })}
+                    + ${i18n.t('combatScore.shrinesLine', { value: this.formatCategoryHeaderValue(scoreData.shrine || 0, scoreData.shrineComplete, { hasOutlierPrice: scoreData.shrineHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-shrine-breakdown" style="display: none;">
                     ${this.buildBreakdownHTML(scoreData.breakdown.shrines)}
@@ -35881,25 +36374,25 @@ self.onmessage = function (e) {
             </div>
 
             <div style="cursor: pointer; font-weight: bold; margin-top: 12px; margin-bottom: 8px; color: ${config.COLOR_PROFIT}; ${scoreVisibility}" id="mwi-skiller-score-toggle" title="${scoreTooltip}">
-                + ${i18n_js.t('combatScore.skillerScoreLine', { value: `${formatters_js.numberFormatter(scoreData.skillerTotal.toFixed(1))}${scoreData.skillerComplete === false ? '+' : ''}${warningIcon_js.buildOutlierPriceWarningIcon(scoreData.skillerHasOutlierPrice)}` })}
+                + ${i18n.t('combatScore.skillerScoreLine', { value: `${formatters_js.numberFormatter(scoreData.skillerTotal.toFixed(1))}${scoreData.skillerComplete === false ? '+' : ''}${warningIcon_js.buildOutlierPriceWarningIcon(scoreData.skillerHasOutlierPrice)}` })}
             </div>
             <div id="mwi-skiller-score-details" style="display: none; margin-left: 10px; color: ${config.COLOR_TEXT_PRIMARY};">
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-skiller-house-toggle">
-                    + ${i18n_js.t('combatScore.houseLine', { value: this.formatCategoryHeaderValue(scoreData.skillerHouse || 0, scoreData.skillerHouseComplete, { hasOutlierPrice: scoreData.skillerHouseHasOutlierPrice }) })}
+                    + ${i18n.t('combatScore.houseLine', { value: this.formatCategoryHeaderValue(scoreData.skillerHouse || 0, scoreData.skillerHouseComplete, { hasOutlierPrice: scoreData.skillerHouseHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-skiller-house-breakdown" style="display: none; margin-bottom: 6px;">
                     ${this.buildBreakdownHTML(scoreData.skillerBreakdown.houses)}
                 </div>
 
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-skiller-equipment-toggle">
-                    + ${i18n_js.t('combatScore.equipmentLine', { value: this.formatCategoryHeaderValue(scoreData.skillerEquipment, scoreData.skillerEquipmentComplete, { hidden: scoreData.equipmentHidden && !scoreData.hasEquipmentData, hasOutlierPrice: scoreData.skillerEquipmentHasOutlierPrice }) })}
+                    + ${i18n.t('combatScore.equipmentLine', { value: this.formatCategoryHeaderValue(scoreData.skillerEquipment, scoreData.skillerEquipmentComplete, { hidden: scoreData.equipmentHidden && !scoreData.hasEquipmentData, hasOutlierPrice: scoreData.skillerEquipmentHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-skiller-equipment-breakdown" style="display: none; margin-bottom: 6px;">
                     ${this.buildBreakdownHTML(scoreData.skillerBreakdown.equipment)}
                 </div>
 
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-skiller-shrine-toggle">
-                    + ${i18n_js.t('combatScore.shrinesLine', { value: this.formatCategoryHeaderValue(scoreData.skillerShrine || 0, scoreData.skillerShrineComplete, { hasOutlierPrice: scoreData.skillerShrineHasOutlierPrice }) })}
+                    + ${i18n.t('combatScore.shrinesLine', { value: this.formatCategoryHeaderValue(scoreData.skillerShrine || 0, scoreData.skillerShrineComplete, { hasOutlierPrice: scoreData.skillerShrineHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-skiller-shrine-breakdown" style="display: none;">
                     ${this.buildBreakdownHTML(scoreData.skillerBreakdown.shrines)}
@@ -35917,7 +36410,7 @@ self.onmessage = function (e) {
          * @returns {string}
          */
         buildPanelInnerHTML(profileData, scoreData) {
-            const playerName = profileData.profile?.sharableCharacter?.name || i18n_js.t('combatScore.playerFallbackName');
+            const playerName = profileData.profile?.sharableCharacter?.name || i18n.t('combatScore.playerFallbackName');
 
             // Build View Card button HTML (only if characterCard setting is enabled)
             const viewCardButtonHTML = config.getSetting('characterCard')
@@ -35932,7 +36425,7 @@ self.onmessage = function (e) {
                     font-weight: bold;
                     font-size: 0.85rem;
                     flex: 1;
-                ">${i18n_js.t('combatScore.viewCardButton')}</button>
+                ">${i18n.t('combatScore.viewCardButton')}</button>
                 <button id="mwi-character-card-loadout-btn" style="
                     padding: 8px 10px;
                     background: ${config.COLOR_ACCENT};
@@ -35970,9 +36463,9 @@ self.onmessage = function (e) {
                     color: #aaa;
                     padding: 0 5px;
                     line-height: 1;
-                " title="${i18n_js.t('combatScore.closeTooltip')}">×</span>
+                " title="${i18n.t('combatScore.closeTooltip')}">×</span>
             </div>
-            ${this.buildScoreSectionsHTML(scoreData)}
+            <div class="mwi-score-sections">${this.buildScoreSectionsHTML(scoreData)}</div>
             <div id="mwi-button-container" style="margin-top: 12px; display: flex; flex-direction: column; gap: 6px;">
                 <div id="mwi-metz-sim-wrapper" style="position: relative; display: flex; gap: 4px;">
                     <button id="mwi-metz-sim-export-btn" style="
@@ -35985,7 +36478,7 @@ self.onmessage = function (e) {
                         font-weight: bold;
                         font-size: 0.85rem;
                         flex: 1;
-                    ">${i18n_js.t('combatScore.metzSimExportButton')}</button>
+                    ">${i18n.t('combatScore.metzSimExportButton')}</button>
                     <button id="mwi-metz-sim-loadout-btn" style="
                         padding: 8px 10px;
                         background: ${config.COLOR_ACCENT};
@@ -36012,6 +36505,7 @@ self.onmessage = function (e) {
                         overflow-y: auto;
                     "></div>
                 </div>
+                <div id="mwi-metz-party-status" style="display: none; font-size: 0.75rem; line-height: 1.4;"></div>
                 <button id="mwi-sim-character-btn" style="
                     padding: 8px 12px;
                     background: linear-gradient(135deg, #3a7bd5, #5f3dc4);
@@ -36022,7 +36516,7 @@ self.onmessage = function (e) {
                     font-weight: bold;
                     font-size: 0.85rem;
                     width: 100%;
-                ">${i18n_js.t('combatScore.simCharacterButton')}</button>
+                ">${i18n.t('combatScore.simCharacterButton')}</button>
                 <button id="mwi-milkonomy-export-btn" style="
                     padding: 8px 12px;
                     background: ${config.COLOR_ACCENT};
@@ -36033,7 +36527,7 @@ self.onmessage = function (e) {
                     font-weight: bold;
                     font-size: 0.85rem;
                     width: 100%;
-                ">${i18n_js.t('combatScore.milkonomyExportButton')}</button>
+                ">${i18n.t('combatScore.milkonomyExportButton')}</button>
                 ${viewCardButtonHTML}
             </div>
         `;
@@ -36048,11 +36542,7 @@ self.onmessage = function (e) {
          * @returns {Element} the created panel, for lifecycle guard checks
          */
         showScorePanel(profileData, scoreData, modalContainer) {
-            // Remove existing panel if any
-            if (this.currentPanel) {
-                this.currentPanel.remove();
-                this.currentPanel = null;
-            }
+            this.removeScorePanel();
 
             // Create panel element - a fixed desktop border-box width in every state (TLA-041C rev2).
             // No loading/final/hidden-equipment/own-profile-button/name-length/expanded-row content is
@@ -36083,26 +36573,34 @@ self.onmessage = function (e) {
             this.positionPanel(panel, modalContainer);
 
             // Set up event listeners
-            this.setupPanelEvents(panel, modalContainer, scoreData, profileData);
-
-            // Set up cleanup observer
-            this.setupCleanupObserver(panel, modalContainer);
+            this.setupPanelEvents(panel, profileData);
+            if (scoreData) this.setupScoreSectionEvents(panel, scoreData);
+            this.stopScoreWatch = watchProfileOverview(modalContainer, () => this.removeScorePanel());
 
             return panel;
         }
 
-        /**
-         * Replace an existing (loading-shell) panel's content in place once its Score has resolved.
-         * Never repositions - the panel's outer width is fixed, so nothing here can move/overlap the
-         * native modal (TLA-041C).
-         * @param {Element} panel
-         * @param {Object} profileData
-         * @param {Object} scoreData
-         * @param {Element} modalContainer
-         */
-        updateScorePanel(panel, profileData, scoreData, modalContainer) {
-            panel.innerHTML = this.buildPanelInnerHTML(profileData, scoreData);
-            this.setupPanelEvents(panel, modalContainer, scoreData, profileData);
+        /** Fill only the score sections. Keep the existing controls, menus and their event handlers. */
+        updateScorePanel(panel, scoreData) {
+            const sections = panel.querySelector('.mwi-score-sections');
+            sections.innerHTML = this.buildScoreSectionsHTML(scoreData);
+            this.setupScoreSectionEvents(sections, scoreData);
+        }
+
+        /** Release any document listeners and references to the previous score panel. */
+        removeScorePanel() {
+            this.stopScoreWatch?.();
+            this.stopScoreWatch = null;
+            for (const listener of this.dropdownListeners) document.removeEventListener('click', listener);
+            this.dropdownListeners.length = 0;
+            this.removePartyExportPreview();
+            this.currentPanel?.remove();
+            this.currentPanel = null;
+            if (this.abilitiesAnchorObserver) {
+                this.abilitiesAnchorObserver.disconnect();
+                this.abilitiesAnchorObserver = null;
+                this.anchorAbilitiesPanel(this.currentAbilitiesPanel);
+            }
         }
 
         /**
@@ -36141,29 +36639,8 @@ self.onmessage = function (e) {
             panel.style.top = modalRect.top + 'px';
         }
 
-        /**
-         * Set up panel event listeners
-         * @param {Element} panel - Score panel element
-         * @param {Element} modal - Modal container element
-         * @param {Object} scoreData - Score data
-         * @param {Object} profileData - Profile data from WebSocket
-         */
-        setupPanelEvents(panel, modal, scoreData, profileData) {
-            // Close button
-            const closeBtn = panel.querySelector('#mwi-score-close-btn');
-            if (closeBtn) {
-                closeBtn.addEventListener('click', () => {
-                    panel.remove();
-                    this.currentPanel = null;
-                });
-                closeBtn.addEventListener('mouseover', () => {
-                    closeBtn.style.color = '#fff';
-                });
-                closeBtn.addEventListener('mouseout', () => {
-                    closeBtn.style.color = '#aaa';
-                });
-            }
-
+        /** Bind the expandable score details after they have been rendered. */
+        setupScoreSectionEvents(panel, scoreData) {
             // Toggle main score details
             const toggleBtn = panel.querySelector('#mwi-score-toggle');
             const details = panel.querySelector('#mwi-score-details');
@@ -36173,7 +36650,7 @@ self.onmessage = function (e) {
                     details.style.display = isCollapsed ? 'block' : 'none';
                     toggleBtn.textContent =
                         (isCollapsed ? '- ' : '+ ') +
-                        i18n_js.t('combatScore.combatScoreLine', {
+                        i18n.t('combatScore.combatScoreLine', {
                             value: `${formatters_js.numberFormatter(scoreData.total.toFixed(1))}${scoreData.complete === false ? '+' : ''}${scoreData.hasOutlierPrice ? ' ⚠' : ''}`,
                         });
                 });
@@ -36188,7 +36665,7 @@ self.onmessage = function (e) {
                     houseBreakdown.style.display = isCollapsed ? 'block' : 'none';
                     houseToggle.textContent =
                         (isCollapsed ? '- ' : '+ ') +
-                        i18n_js.t('combatScore.houseLine', {
+                        i18n.t('combatScore.houseLine', {
                             value: this.formatCategoryHeaderValue(scoreData.house, scoreData.houseComplete, {
                                 hasOutlierPrice: scoreData.houseHasOutlierPrice,
                             }),
@@ -36205,7 +36682,7 @@ self.onmessage = function (e) {
                     abilityBreakdown.style.display = isCollapsed ? 'block' : 'none';
                     abilityToggle.textContent =
                         (isCollapsed ? '- ' : '+ ') +
-                        i18n_js.t('combatScore.abilityLine', {
+                        i18n.t('combatScore.abilityLine', {
                             value: this.formatCategoryHeaderValue(scoreData.ability, scoreData.abilityComplete, {
                                 hasOutlierPrice: scoreData.abilityHasOutlierPrice,
                             }),
@@ -36222,7 +36699,7 @@ self.onmessage = function (e) {
                     equipmentBreakdown.style.display = isCollapsed ? 'block' : 'none';
                     equipmentToggle.innerHTML =
                         (isCollapsed ? '- ' : '+ ') +
-                        i18n_js.t('combatScore.equipmentLine', {
+                        i18n.t('combatScore.equipmentLine', {
                             value: this.formatCategoryHeaderValue(scoreData.equipment, scoreData.equipmentComplete, {
                                 hidden: scoreData.equipmentHidden && !scoreData.hasEquipmentData,
                                 hasOutlierPrice: scoreData.equipmentHasOutlierPrice,
@@ -36240,7 +36717,7 @@ self.onmessage = function (e) {
                     shrineBreakdown.style.display = isCollapsed ? 'block' : 'none';
                     shrineToggle.textContent =
                         (isCollapsed ? '- ' : '+ ') +
-                        i18n_js.t('combatScore.shrinesLine', {
+                        i18n.t('combatScore.shrinesLine', {
                             value: this.formatCategoryHeaderValue(scoreData.shrine || 0, scoreData.shrineComplete, {
                                 hasOutlierPrice: scoreData.shrineHasOutlierPrice,
                             }),
@@ -36257,7 +36734,7 @@ self.onmessage = function (e) {
                     skillerScoreDetails.style.display = isCollapsed ? 'block' : 'none';
                     skillerScoreToggle.textContent =
                         (isCollapsed ? '- ' : '+ ') +
-                        i18n_js.t('combatScore.skillerScoreLine', {
+                        i18n.t('combatScore.skillerScoreLine', {
                             value: `${formatters_js.numberFormatter(scoreData.skillerTotal.toFixed(1))}${scoreData.skillerComplete === false ? '+' : ''}${scoreData.skillerHasOutlierPrice ? ' ⚠' : ''}`,
                         });
                 });
@@ -36272,7 +36749,7 @@ self.onmessage = function (e) {
                     skillerHouseBreakdown.style.display = isCollapsed ? 'block' : 'none';
                     skillerHouseToggle.textContent =
                         (isCollapsed ? '- ' : '+ ') +
-                        i18n_js.t('combatScore.houseLine', {
+                        i18n.t('combatScore.houseLine', {
                             value: this.formatCategoryHeaderValue(
                                 scoreData.skillerHouse || 0,
                                 scoreData.skillerHouseComplete,
@@ -36293,7 +36770,7 @@ self.onmessage = function (e) {
                     skillerEquipmentBreakdown.style.display = isCollapsed ? 'block' : 'none';
                     skillerEquipmentToggle.innerHTML =
                         (isCollapsed ? '- ' : '+ ') +
-                        i18n_js.t('combatScore.equipmentLine', {
+                        i18n.t('combatScore.equipmentLine', {
                             value: this.formatCategoryHeaderValue(
                                 scoreData.skillerEquipment,
                                 scoreData.skillerEquipmentComplete,
@@ -36315,13 +36792,43 @@ self.onmessage = function (e) {
                     skillerShrineBreakdown.style.display = isCollapsed ? 'block' : 'none';
                     skillerShrineToggle.textContent =
                         (isCollapsed ? '- ' : '+ ') +
-                        i18n_js.t('combatScore.shrinesLine', {
+                        i18n.t('combatScore.shrinesLine', {
                             value: this.formatCategoryHeaderValue(
                                 scoreData.skillerShrine || 0,
                                 scoreData.skillerShrineComplete,
                                 { hasOutlierPrice: scoreData.skillerShrineHasOutlierPrice }
                             ),
                         });
+                });
+            }
+        }
+
+        /** Keep the document listener only while its menu is mounted. */
+        watchDropdown(button, dropdown) {
+            const close = (event) => {
+                if (event.target !== button && !dropdown.contains(event.target) && dropdown.style.display !== 'none') {
+                    dropdown.style.display = 'none';
+                }
+            };
+            this.dropdownListeners.push(close);
+            document.addEventListener('click', close);
+        }
+
+        /** Set up the controls that remain mounted while the score is calculated. */
+        setupPanelEvents(panel, profileData) {
+            this.renderPartyProfileStatus(panel, profileData);
+
+            // Close button
+            const closeBtn = panel.querySelector('#mwi-score-close-btn');
+            if (closeBtn) {
+                closeBtn.addEventListener('click', () => {
+                    if (this.currentPanel === panel) this.removeScorePanel();
+                });
+                closeBtn.addEventListener('mouseover', () => {
+                    closeBtn.style.color = '#fff';
+                });
+                closeBtn.addEventListener('mouseout', () => {
+                    closeBtn.style.color = '#aaa';
                 });
             }
 
@@ -36343,13 +36850,13 @@ self.onmessage = function (e) {
             const simCharBtn = panel.querySelector('#mwi-sim-character-btn');
             if (simCharBtn) {
                 simCharBtn.addEventListener('click', () => {
-                    const playerName = profileData?.profile?.sharableCharacter?.name || i18n_js.t('combatScore.playerFallbackName');
+                    const playerName = profileData?.profile?.sharableCharacter?.name || i18n.t('combatScore.playerFallbackName');
                     const dto = combatSimAdapter_js.buildPlayerDTOFromProfile(profileData);
                     if (!dto) {
-                        simCharBtn.textContent = i18n_js.t('combatScore.noDataStatus');
+                        simCharBtn.textContent = i18n.t('combatScore.noDataStatus');
                         simCharBtn.style.background = config.COLOR_LOSS;
                         const resetTimeout = setTimeout(() => {
-                            simCharBtn.textContent = i18n_js.t('combatScore.simCharacterButton');
+                            simCharBtn.textContent = i18n.t('combatScore.simCharacterButton');
                             simCharBtn.style.background = 'linear-gradient(135deg, #3a7bd5, #5f3dc4)';
                         }, 3000);
                         this.timerRegistry.registerTimeout(resetTimeout);
@@ -36365,20 +36872,22 @@ self.onmessage = function (e) {
                 });
             }
 
+            // Both menus use the same resolved snapshots for this render.
+            const profileCharId =
+                profileData?.profile?.sharableCharacter?.id ||
+                profileData?.profile?.characterSkills?.[0]?.characterID ||
+                profileData?.profile?.character?.id;
+            const isOwnCharacter = profileCharId != null && profileCharId === dataManager.getCurrentCharacterId();
+            const snapshots = isOwnCharacter
+                ? loadoutState.getAllSnapshots().filter((snapshot) => snapshot.isUsableForCalculation)
+                : [];
+
             // Metz Sim loadout dropdown for own character only
             const metzSimLoadoutBtn = panel.querySelector('#mwi-metz-sim-loadout-btn');
             const metzSimLoadoutDropdown = panel.querySelector('#mwi-metz-sim-loadout-dropdown');
             if (metzSimLoadoutBtn && metzSimLoadoutDropdown) {
-                const profileCharId =
-                    profileData?.profile?.sharableCharacter?.id ||
-                    profileData?.profile?.characterSkills?.[0]?.characterID ||
-                    profileData?.profile?.character?.id;
-                const isOwnCharacter = profileCharId === dataManager.getCurrentCharacterId();
                 if (isOwnCharacter) {
-                    const allSnapshots = loadoutState
-                        .getAllSnapshots()
-                        .filter((snapshot) => snapshot.isUsableForCalculation);
-                    const combatSnapshots = allSnapshots.filter((s) => s.actionTypeHrid === '/action_types/combat');
+                    const combatSnapshots = snapshots.filter((s) => s.actionTypeHrid === '/action_types/combat');
                     if (combatSnapshots.length > 0) {
                         metzSimLoadoutBtn.style.display = '';
 
@@ -36400,7 +36909,7 @@ self.onmessage = function (e) {
                                     overflow: hidden;
                                     text-overflow: ellipsis;
                                 ">${s.name}</div>
-                                <div class="mwi-metz-sim-party-export-option" data-name="${s.name.replace(/"/g, '&quot;')}" title="${i18n_js.t('combatScore.exportFullPartyButton')}" style="
+                                <div class="mwi-metz-sim-party-export-option" data-name="${s.name.replace(/"/g, '&quot;')}" title="${i18n.t('combatScore.exportFullPartyButton')}" style="
                                     flex-shrink: 0;
                                     padding: 6px 8px;
                                     cursor: pointer;
@@ -36450,16 +36959,7 @@ self.onmessage = function (e) {
                             });
                         });
 
-                        const closeMetzSimDropdown = (e) => {
-                            if (!document.body.contains(metzSimLoadoutDropdown)) {
-                                document.removeEventListener('click', closeMetzSimDropdown);
-                                return;
-                            }
-                            if (!metzSimLoadoutDropdown.contains(e.target) && e.target !== metzSimLoadoutBtn) {
-                                metzSimLoadoutDropdown.style.display = 'none';
-                            }
-                        };
-                        document.addEventListener('click', closeMetzSimDropdown);
+                        this.watchDropdown(metzSimLoadoutBtn, metzSimLoadoutDropdown);
                     }
                 }
             }
@@ -36496,13 +36996,7 @@ self.onmessage = function (e) {
             const loadoutBtn = panel.querySelector('#mwi-character-card-loadout-btn');
             const loadoutDropdown = panel.querySelector('#mwi-loadout-dropdown');
             if (loadoutBtn && loadoutDropdown) {
-                const profileCharId =
-                    profileData?.profile?.sharableCharacter?.id ||
-                    profileData?.profile?.characterSkills?.[0]?.characterID ||
-                    profileData?.profile?.character?.id;
-                const isOwnCharacter = profileCharId === dataManager.getCurrentCharacterId();
                 if (isOwnCharacter) {
-                    const snapshots = loadoutState.getAllSnapshots().filter((snapshot) => snapshot.isUsableForCalculation);
                     if (snapshots.length > 0) {
                         loadoutBtn.style.display = '';
 
@@ -36546,16 +37040,7 @@ self.onmessage = function (e) {
                             });
                         });
 
-                        const closeDropdown = (e) => {
-                            if (!document.body.contains(loadoutDropdown)) {
-                                document.removeEventListener('click', closeDropdown);
-                                return;
-                            }
-                            if (!loadoutDropdown.contains(e.target) && e.target !== loadoutBtn) {
-                                loadoutDropdown.style.display = 'none';
-                            }
-                        };
-                        document.addEventListener('click', closeDropdown);
+                        this.watchDropdown(loadoutBtn, loadoutDropdown);
                     }
                 }
             }
@@ -36578,7 +37063,7 @@ self.onmessage = function (e) {
                 return;
             }
 
-            const playerName = profileData.profile?.sharableCharacter?.name || i18n_js.t('combatScore.playerFallbackName');
+            const playerName = profileData.profile?.sharableCharacter?.name || i18n.t('combatScore.playerFallbackName');
 
             // Create panel element
             const panel = document.createElement('div');
@@ -36602,7 +37087,7 @@ self.onmessage = function (e) {
             // Create panel HTML
             panel.innerHTML = `
             <div id="mwi-abilities-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-shrink: 0; cursor: move; user-select: none;">
-                <div style="font-weight: bold; color: ${config.COLOR_ACCENT}; font-size: 0.9rem;">${i18n_js.t('combatScore.abilitiesTriggersPanelTitle', { playerName })}</div>
+                <div style="font-weight: bold; color: ${config.COLOR_ACCENT}; font-size: 0.9rem;">${i18n.t('combatScore.abilitiesTriggersPanelTitle', { playerName })}</div>
                 <div style="display: flex; align-items: center; gap: 4px;">
                     <span id="mwi-abilities-expand-btn" style="
                         cursor: pointer;
@@ -36611,18 +37096,18 @@ self.onmessage = function (e) {
                         padding: 0 5px;
                         line-height: 1;
                         user-select: none;
-                    " title="${i18n_js.t('combatScore.expandCollapseTooltip')}">⤢</span>
+                    " title="${i18n.t('combatScore.expandCollapseTooltip')}">⤢</span>
                     <span id="mwi-abilities-close-btn" style="
                         cursor: pointer;
                         font-size: 18px;
                         color: #aaa;
                         padding: 0 5px;
                         line-height: 1;
-                    " title="${i18n_js.t('combatScore.closeTooltip')}">×</span>
+                    " title="${i18n.t('combatScore.closeTooltip')}">×</span>
                 </div>
             </div>
             <div style="cursor: pointer; font-weight: bold; margin-bottom: 8px; color: ${config.COLOR_ACCENT}; flex-shrink: 0;" id="mwi-abilities-toggle">
-                + ${i18n_js.t('combatScore.showDetailsLabel')}
+                + ${i18n.t('combatScore.showDetailsLabel')}
             </div>
             <div id="mwi-abilities-details" style="display: none; overflow-y: auto; flex: 1; min-height: 0;">
                 ${abilitiesTriggersHTML}
@@ -36639,7 +37124,7 @@ self.onmessage = function (e) {
             this.setupAbilitiesPanelEvents(panel);
 
             // Set up cleanup observer
-            this.setupAbilitiesCleanupObserver(panel, modalContainer);
+            this.stopAbilitiesWatch = watchProfileOverview(modalContainer, () => this.removeAbilitiesPanel());
         }
 
         /**
@@ -36672,6 +37157,10 @@ self.onmessage = function (e) {
          * Remove the abilities panel and stop following the score panel
          */
         removeAbilitiesPanel() {
+            this.stopAbilitiesWatch?.();
+            this.stopAbilitiesWatch = null;
+            this.stopAbilitiesDrag?.();
+            this.stopAbilitiesDrag = null;
             if (this.abilitiesAnchorObserver) {
                 this.abilitiesAnchorObserver.disconnect();
                 this.abilitiesAnchorObserver = null;
@@ -36780,11 +37269,11 @@ self.onmessage = function (e) {
                     expanded = !expanded;
                     panel.style.maxHeight = expanded ? 'none' : '200px';
                     expandBtn.textContent = expanded ? '⤡' : '⤢';
-                    expandBtn.title = expanded ? i18n_js.t('combatScore.collapseLabel') : i18n_js.t('combatScore.expandLabel');
+                    expandBtn.title = expanded ? i18n.t('combatScore.collapseLabel') : i18n.t('combatScore.expandLabel');
 
                     if (expanded && details && details.style.display === 'none') {
                         details.style.display = 'block';
-                        if (toggleBtn) toggleBtn.textContent = '- ' + i18n_js.t('combatScore.hideDetailsLabel');
+                        if (toggleBtn) toggleBtn.textContent = '- ' + i18n.t('combatScore.hideDetailsLabel');
                     }
 
                     // Anchor bottom of panel to bottom of screen (or under the score panel, by setting)
@@ -36807,7 +37296,7 @@ self.onmessage = function (e) {
                     details.style.display = isCollapsed ? 'block' : 'none';
                     toggleBtn.textContent =
                         (isCollapsed ? '- ' : '+ ') +
-                        (isCollapsed ? i18n_js.t('combatScore.hideDetailsLabel') : i18n_js.t('combatScore.showDetailsLabel'));
+                        (isCollapsed ? i18n.t('combatScore.hideDetailsLabel') : i18n.t('combatScore.showDetailsLabel'));
                     // Re-anchor after size change (bottom of screen, or under the score panel, by setting)
                     requestAnimationFrame(() => {
                         this.anchorAbilitiesPanel(panel);
@@ -36826,84 +37315,17 @@ self.onmessage = function (e) {
                 const onUp = () => {
                     document.removeEventListener('mousemove', onMove);
                     document.removeEventListener('mouseup', onUp);
+                    this.stopAbilitiesDrag = null;
                 };
                 header.addEventListener('mousedown', (e) => {
                     if (e.target.id === 'mwi-abilities-close-btn') return;
                     dragOffset.x = e.clientX - panel.offsetLeft;
                     dragOffset.y = e.clientY - panel.offsetTop;
+                    this.stopAbilitiesDrag = onUp;
                     document.addEventListener('mousemove', onMove);
                     document.addEventListener('mouseup', onUp);
                 });
             }
-        }
-
-        /**
-         * Set up cleanup observer for abilities panel
-         * @param {Element} panel - Abilities panel element
-         * @param {Element} modal - Modal container element
-         */
-        setupAbilitiesCleanupObserver(panel, modal) {
-            // Defensive check for document.body
-            if (!document.body) {
-                console.warn('[Combat Score] document.body not available for abilities cleanup observer');
-                return;
-            }
-
-            const cleanupObserver = domObserverHelpers_js.createMutationWatcher(
-                document.body,
-                () => {
-                    if (
-                        !document.body.contains(modal) ||
-                        !document.querySelector('div.SharableProfile_overviewTab__W4dCV')
-                    ) {
-                        if (this.currentAbilitiesPanel === panel) {
-                            this.removeAbilitiesPanel();
-                        } else {
-                            panel.remove();
-                        }
-                        cleanupObserver();
-                    }
-                },
-                {
-                    childList: true,
-                    subtree: true,
-                }
-            );
-        }
-
-        /**
-         * Set up cleanup observer to remove panel when modal closes
-         * @param {Element} panel - Score panel element
-         * @param {Element} modal - Modal container element
-         */
-        setupCleanupObserver(panel, modal) {
-            // Defensive check for document.body
-            if (!document.body) {
-                console.warn('[Combat Score] document.body not available for cleanup observer');
-                return;
-            }
-
-            const cleanupObserver = domObserverHelpers_js.createMutationWatcher(
-                document.body,
-                () => {
-                    if (
-                        !document.body.contains(modal) ||
-                        !document.querySelector('div.SharableProfile_overviewTab__W4dCV')
-                    ) {
-                        panel.remove();
-                        this.currentPanel = null;
-                        if (this.currentPartyExportPanel) {
-                            this.currentPartyExportPanel.remove();
-                            this.currentPartyExportPanel = null;
-                        }
-                        cleanupObserver();
-                    }
-                },
-                {
-                    childList: true,
-                    subtree: true,
-                }
-            );
         }
 
         /**
@@ -36966,7 +37388,7 @@ self.onmessage = function (e) {
                 // Base character (skills, house, achievements, triggers, hasMooPass) - own character only
                 const character = await constructMetzCharacterExport(null);
                 if (!character) {
-                    button.textContent = i18n_js.t('combatScore.noDataStatus');
+                    button.textContent = i18n.t('combatScore.noDataStatus');
                     button.style.background = `${config.COLOR_LOSS}`;
                     const resetTimeout = setTimeout(() => {
                         button.textContent = originalText;
@@ -36980,7 +37402,7 @@ self.onmessage = function (e) {
 
                 await navigator.clipboard.writeText(JSON.stringify(overridden));
 
-                button.textContent = i18n_js.t('combatScore.copiedStatus');
+                button.textContent = i18n.t('combatScore.copiedStatus');
                 button.style.background = `${config.COLOR_PROFIT}`;
                 const resetTimeout = setTimeout(() => {
                     button.textContent = originalText;
@@ -36989,13 +37411,118 @@ self.onmessage = function (e) {
                 this.timerRegistry.registerTimeout(resetTimeout);
             } catch (error) {
                 console.error('[Combat Score] Metz Sim snapshot export failed:', error);
-                button.textContent = i18n_js.t('combatScore.failedStatus');
+                button.textContent = i18n.t('combatScore.failedStatus');
                 button.style.background = `${config.COLOR_LOSS}`;
                 const resetTimeout = setTimeout(() => {
                     button.textContent = originalText;
                     button.style.background = originalBg;
                 }, 3000);
                 this.timerRegistry.registerTimeout(resetTimeout);
+            }
+        }
+
+        /**
+         * Fill the line list under the Metz Sim Export button: which party members' profiles are held
+         * for the Metz party import, the one on screen included. Shown only in a party with someone else,
+         * so opening a teammate's profile confirms in the game that it was taken and names who is left.
+         * @param {Element} panel - Score panel element
+         * @param {Object} profileData - Profile data from WebSocket
+         */
+        async renderPartyProfileStatus(panel, profileData) {
+            const viewedId =
+                profileData?.profile?.sharableCharacter?.id ||
+                profileData?.profile?.characterSkills?.[0]?.characterID ||
+                profileData?.profile?.character?.id;
+            await this.fillPartyStatus(
+                panel.querySelector('#mwi-metz-party-status'),
+                viewedId ? { characterID: viewedId, characterName: profileData.profile.sharableCharacter?.name } : null
+            );
+        }
+
+        /**
+         * Fill a party status list: per party member, the profile and the group loadout held for the Metz
+         * party import. Also drawn in the View Loadout window, where a loadout is taken.
+         * @param {Element|null} container - Hidden element to fill and show
+         * @param {Object|null} viewed - The profile on screen ({ characterID, characterName }), if any
+         */
+        async fillPartyStatus(container, viewed) {
+            if (!container) return;
+
+            try {
+                const details = await describeMetzImport();
+                const groupLoadouts = {};
+                for (const member of details?.members || []) {
+                    const group = member.loadouts.find((loadout) => loadout.isGroup);
+                    if (group) groupLoadouts[member.characterID] = { viewedAt: group.viewedAt, changed: group.changed };
+                }
+                const rows = buildPartyProfileRows({
+                    characterData: dataManager.characterData,
+                    profileList: await getProfileList$1(),
+                    viewed,
+                    groupLoadouts,
+                    ownGroupLoadoutName: details?.self?.groupLoadoutName || null,
+                });
+                if (!container.isConnected || rows.length === 0) return;
+
+                container.replaceChildren();
+                const title = document.createElement('div');
+                title.textContent = i18n.t('combatScore.partyProfilesTitle');
+                title.style.cssText = `font-weight: bold; color: ${config.COLOR_ACCENT};`;
+                container.appendChild(title);
+
+                for (const row of rows) {
+                    const line = document.createElement('div');
+                    line.style.cssText = `display: flex; justify-content: space-between; gap: 8px; color: ${row.state === 'missing' ? config.COLOR_LOSS : '#ddd'};`;
+                    const name = document.createElement('span');
+                    name.textContent =
+                        row.name ||
+                        i18n.t(
+                            row.state === 'you'
+                                ? 'combatScore.playerFallbackName'
+                                : 'combatScore.partyExportUnknownMemberLabel'
+                        );
+                    name.style.cssText = 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap;';
+                    const status = document.createElement('span');
+                    status.textContent =
+                        row.state === 'you'
+                            ? i18n.t('combatScore.partyExportYouLabel')
+                            : row.state === 'missing'
+                              ? i18n.t('combatScore.partyExportMissingLabel')
+                              : row.ageMs < 60000
+                                ? i18n.t('combatScore.partyProfileJustNowLabel')
+                                : i18n.t('combatScore.partyExportAgeAgoLabel', { age: formatters_js.formatRelativeTime(row.ageMs) });
+                    status.style.cssText = 'flex-shrink: 0;';
+                    line.append(name, status);
+                    container.appendChild(line);
+
+                    const loadoutLine = document.createElement('div');
+                    const own = row.state === 'you';
+                    const { state, ageMs } = row.loadout;
+                    loadoutLine.textContent =
+                        state === 'held' && own
+                            ? i18n.t('sharedLoadoutsMetz.ownGroupLoadout', { name: row.loadout.name })
+                            : state === 'held'
+                              ? `${i18n.t('sharedLoadoutsMetz.groupTag')}: ${
+                                ageMs < 60000
+                                    ? i18n.t('combatScore.partyProfileJustNowLabel')
+                                    : i18n.t('sharedLoadoutsMetz.viewedAgo', { age: formatters_js.formatRelativeTime(ageMs) })
+                            }`
+                              : state === 'changed'
+                                ? i18n.t('sharedLoadoutsMetz.changedSince')
+                                : state === 'none'
+                                  ? i18n.t('sharedLoadoutsMetz.noLoadoutSelected')
+                                  : i18n.t(
+                                        own
+                                            ? 'sharedLoadoutsMetz.ownGroupLoadoutUnknown'
+                                            : 'sharedLoadoutsMetz.noSharedLoadouts'
+                                    );
+                    const loadoutColor = state === 'changed' ? '#e0a030' : state === 'missing' ? config.COLOR_LOSS : '#ddd';
+                    loadoutLine.style.cssText = `margin-left: 10px; opacity: ${state === 'held' || state === 'none' ? 0.7 : 1}; color: ${loadoutColor};`;
+                    container.appendChild(loadoutLine);
+                }
+                container.style.display = 'block';
+            } catch (error) {
+                console.error('[CombatScore] Failed to show party profile status:', error);
             }
         }
 
@@ -37009,19 +37536,17 @@ self.onmessage = function (e) {
          * @param {Element} anchorEl - Element to position the preview panel below
          */
         async showPartyExportPreview(snapshotName, anchorEl) {
-            if (this.currentPartyExportPanel) {
-                this.currentPartyExportPanel.remove();
-                this.currentPartyExportPanel = null;
-            }
-
+            this.removePartyExportPreview();
+            const generation = this.partyPreviewGeneration;
             const characterData = dataManager.characterData;
             const profileList = await getProfileList$1();
+            if (generation !== this.partyPreviewGeneration || !anchorEl.isConnected) return;
             const now = Date.now();
 
             const rows = [
                 {
-                    name: characterData?.character?.name || i18n_js.t('combatScore.playerFallbackName'),
-                    ageLabel: i18n_js.t('combatScore.partyExportYouLabel'),
+                    name: characterData?.character?.name || i18n.t('combatScore.playerFallbackName'),
+                    ageLabel: i18n.t('combatScore.partyExportYouLabel'),
                     missing: false,
                 },
             ];
@@ -37033,14 +37558,14 @@ self.onmessage = function (e) {
                     const profile = profileList.find((p) => p.characterID === member.characterID);
                     if (!profile) {
                         rows.push({
-                            name: member.characterName || i18n_js.t('combatScore.partyExportUnknownMemberLabel'),
-                            ageLabel: i18n_js.t('combatScore.partyExportMissingLabel'),
+                            name: member.characterName || i18n.t('combatScore.partyExportUnknownMemberLabel'),
+                            ageLabel: i18n.t('combatScore.partyExportMissingLabel'),
                             missing: true,
                         });
                     } else {
                         rows.push({
                             name: profile.characterName,
-                            ageLabel: i18n_js.t('combatScore.partyExportAgeAgoLabel', {
+                            ageLabel: i18n.t('combatScore.partyExportAgeAgoLabel', {
                                 age: formatters_js.formatRelativeTime(now - (profile.timestamp || 0)),
                             }),
                             missing: false,
@@ -37075,7 +37600,7 @@ self.onmessage = function (e) {
                 .join('');
 
             panel.innerHTML = `
-            <div style="font-weight: bold; margin-bottom: 6px; color: ${config.COLOR_ACCENT};">${i18n_js.t('combatScore.partyExportPreviewTitle')}</div>
+            <div style="font-weight: bold; margin-bottom: 6px; color: ${config.COLOR_ACCENT};">${i18n.t('combatScore.partyExportPreviewTitle')}</div>
             ${rowsHTML}
             <button id="mwi-party-export-copy-btn" style="
                 margin-top: 8px;
@@ -37088,7 +37613,7 @@ self.onmessage = function (e) {
                 cursor: pointer;
                 font-weight: bold;
                 font-size: 0.8rem;
-            ">${i18n_js.t('combatScore.partyExportCopyButton')}</button>
+            ">${i18n.t('combatScore.partyExportCopyButton')}</button>
         `;
 
             document.body.appendChild(panel);
@@ -37103,19 +37628,20 @@ self.onmessage = function (e) {
                 await this.handleExportFullParty(snapshotName, copyBtn);
             });
 
-            const closePanel = (e) => {
-                if (!document.body.contains(panel)) {
-                    document.removeEventListener('click', closePanel);
-                    return;
-                }
-                if (!panel.contains(e.target) && e.target !== anchorEl) {
-                    panel.remove();
-                    if (this.currentPartyExportPanel === panel) this.currentPartyExportPanel = null;
-                    document.removeEventListener('click', closePanel);
-                }
+            // The opening click stops propagation before calling this async method.
+            this.closePartyListener = (e) => {
+                if (!panel.contains(e.target) && e.target !== anchorEl) this.removePartyExportPreview();
             };
-            // Deferred so the click that opened this panel doesn't also close it.
-            setTimeout(() => document.addEventListener('click', closePanel), 0);
+            document.addEventListener('click', this.closePartyListener);
+        }
+
+        /** Close the party preview and invalidate pending opens when its score panel closes. */
+        removePartyExportPreview() {
+            this.partyPreviewGeneration++;
+            if (this.closePartyListener) document.removeEventListener('click', this.closePartyListener);
+            this.closePartyListener = null;
+            this.currentPartyExportPanel?.remove();
+            this.currentPartyExportPanel = null;
         }
 
         /**
@@ -37137,7 +37663,7 @@ self.onmessage = function (e) {
 
                 const team = await constructMetzTeamExport(this.buildSnapshotOverride(snapshot));
                 if (!team) {
-                    button.textContent = i18n_js.t('combatScore.noDataStatus');
+                    button.textContent = i18n.t('combatScore.noDataStatus');
                     button.style.background = `${config.COLOR_LOSS}`;
                     const resetTimeout = setTimeout(() => {
                         button.textContent = originalText;
@@ -37149,18 +37675,15 @@ self.onmessage = function (e) {
 
                 await navigator.clipboard.writeText(JSON.stringify(team));
 
-                button.textContent = i18n_js.t('combatScore.copiedStatus');
+                button.textContent = i18n.t('combatScore.copiedStatus');
                 button.style.background = `${config.COLOR_PROFIT}`;
                 const resetTimeout = setTimeout(() => {
-                    if (this.currentPartyExportPanel) {
-                        this.currentPartyExportPanel.remove();
-                        this.currentPartyExportPanel = null;
-                    }
+                    if (this.currentPartyExportPanel?.contains(button)) this.removePartyExportPreview();
                 }, 1200);
                 this.timerRegistry.registerTimeout(resetTimeout);
             } catch (error) {
                 console.error('[Combat Score] Export Full Party failed:', error);
-                button.textContent = i18n_js.t('combatScore.failedStatus');
+                button.textContent = i18n.t('combatScore.failedStatus');
                 button.style.background = `${config.COLOR_LOSS}`;
                 const resetTimeout = setTimeout(() => {
                     button.textContent = originalText;
@@ -37184,7 +37707,7 @@ self.onmessage = function (e) {
 
                 const character = await constructMetzCharacterExport(currentProfileId);
                 if (!character) {
-                    button.textContent = i18n_js.t('combatScore.noDataStatus');
+                    button.textContent = i18n.t('combatScore.noDataStatus');
                     button.style.background = `${config.COLOR_LOSS}`;
                     const resetTimeout = setTimeout(() => {
                         button.textContent = originalText;
@@ -37196,7 +37719,7 @@ self.onmessage = function (e) {
 
                 await navigator.clipboard.writeText(JSON.stringify(character));
 
-                button.textContent = i18n_js.t('combatScore.copiedStatus');
+                button.textContent = i18n.t('combatScore.copiedStatus');
                 button.style.background = `${config.COLOR_PROFIT}`;
                 const resetTimeout = setTimeout(() => {
                     button.textContent = originalText;
@@ -37205,7 +37728,7 @@ self.onmessage = function (e) {
                 this.timerRegistry.registerTimeout(resetTimeout);
             } catch (error) {
                 console.error('[Combat Score] Metz Sim export failed:', error);
-                button.textContent = i18n_js.t('combatScore.failedStatus');
+                button.textContent = i18n.t('combatScore.failedStatus');
                 button.style.background = `${config.COLOR_LOSS}`;
                 const resetTimeout = setTimeout(() => {
                     button.textContent = originalText;
@@ -37230,7 +37753,7 @@ self.onmessage = function (e) {
                 // Get export data (pass profile ID if viewing external profile)
                 const exportData = await constructMilkonomyExport(currentProfileId);
                 if (!exportData) {
-                    button.textContent = i18n_js.t('combatScore.noDataStatus');
+                    button.textContent = i18n.t('combatScore.noDataStatus');
                     button.style.background = '${config.COLOR_LOSS}';
                     const resetTimeout = setTimeout(() => {
                         button.textContent = originalText;
@@ -37243,7 +37766,7 @@ self.onmessage = function (e) {
                 const exportString = JSON.stringify(exportData);
                 await navigator.clipboard.writeText(exportString);
 
-                button.textContent = i18n_js.t('combatScore.copiedStatus');
+                button.textContent = i18n.t('combatScore.copiedStatus');
                 button.style.background = '${config.COLOR_PROFIT}';
                 const resetTimeout = setTimeout(() => {
                     button.textContent = originalText;
@@ -37252,7 +37775,7 @@ self.onmessage = function (e) {
                 this.timerRegistry.registerTimeout(resetTimeout);
             } catch (error) {
                 console.error('[Combat Score] Milkonomy export failed:', error);
-                button.textContent = i18n_js.t('combatScore.failedStatus');
+                button.textContent = i18n.t('combatScore.failedStatus');
                 button.style.background = '${config.COLOR_LOSS}';
                 const resetTimeout = setTimeout(() => {
                     button.textContent = originalText;
@@ -37288,10 +37811,10 @@ self.onmessage = function (e) {
          */
         formatDependency(dependencyHrid) {
             const map = {
-                '/combat_trigger_dependencies/self': i18n_js.t('combatScore.dependencySelf'),
-                '/combat_trigger_dependencies/targeted_enemy': i18n_js.t('combatScore.dependencyTarget'),
-                '/combat_trigger_dependencies/all_enemies': i18n_js.t('combatScore.dependencyAllEnemies'),
-                '/combat_trigger_dependencies/all_allies': i18n_js.t('combatScore.dependencyAllAllies'),
+                '/combat_trigger_dependencies/self': i18n.t('combatScore.dependencySelf'),
+                '/combat_trigger_dependencies/targeted_enemy': i18n.t('combatScore.dependencyTarget'),
+                '/combat_trigger_dependencies/all_enemies': i18n.t('combatScore.dependencyAllEnemies'),
+                '/combat_trigger_dependencies/all_allies': i18n.t('combatScore.dependencyAllAllies'),
             };
             return map[dependencyHrid] || dependencyHrid.split('/').pop().replace(/_/g, ' ');
         }
@@ -37303,11 +37826,11 @@ self.onmessage = function (e) {
          */
         formatCondition(conditionHrid) {
             const map = {
-                '/combat_trigger_conditions/current_hp': i18n_js.t('combatScore.conditionHp'),
-                '/combat_trigger_conditions/missing_hp': i18n_js.t('combatScore.conditionMissingHp'),
-                '/combat_trigger_conditions/current_mp': i18n_js.t('combatScore.conditionMp'),
-                '/combat_trigger_conditions/missing_mp': i18n_js.t('combatScore.conditionMissingMp'),
-                '/combat_trigger_conditions/number_of_active_units': i18n_js.t('combatScore.conditionActiveUnits'),
+                '/combat_trigger_conditions/current_hp': i18n.t('combatScore.conditionHp'),
+                '/combat_trigger_conditions/missing_hp': i18n.t('combatScore.conditionMissingHp'),
+                '/combat_trigger_conditions/current_mp': i18n.t('combatScore.conditionMp'),
+                '/combat_trigger_conditions/missing_mp': i18n.t('combatScore.conditionMissingMp'),
+                '/combat_trigger_conditions/number_of_active_units': i18n.t('combatScore.conditionActiveUnits'),
             };
             if (map[conditionHrid]) return map[conditionHrid];
 
@@ -37331,8 +37854,8 @@ self.onmessage = function (e) {
                 '/combat_trigger_comparators/greater_than': '>',
                 '/combat_trigger_comparators/less_than': '<',
                 '/combat_trigger_comparators/equal': '=',
-                '/combat_trigger_comparators/is_active': i18n_js.t('combatScore.comparatorIsActive'),
-                '/combat_trigger_comparators/is_inactive': i18n_js.t('combatScore.comparatorIsInactive'),
+                '/combat_trigger_comparators/is_active': i18n.t('combatScore.comparatorIsActive'),
+                '/combat_trigger_comparators/is_inactive': i18n.t('combatScore.comparatorIsInactive'),
             };
             return map[comparatorHrid] || comparatorHrid.split('/').pop().replace(/_/g, ' ');
         }
@@ -37353,10 +37876,10 @@ self.onmessage = function (e) {
                 condition.comparatorHrid === '/combat_trigger_comparators/is_active' ||
                 condition.comparatorHrid === '/combat_trigger_comparators/is_inactive';
             if (isActivityComparator) {
-                return i18n_js.t('combatScore.triggerConditionActive', { dependency, condition: conditionName, comparator });
+                return i18n.t('combatScore.triggerConditionActive', { dependency, condition: conditionName, comparator });
             }
 
-            return i18n_js.t('combatScore.triggerConditionValue', {
+            return i18n.t('combatScore.triggerConditionValue', {
                 dependency,
                 condition: conditionName,
                 comparator,
@@ -37370,9 +37893,9 @@ self.onmessage = function (e) {
          * @returns {string} Formatted trigger string
          */
         formatTriggers(conditions) {
-            if (!conditions || conditions.length === 0) return i18n_js.t('combatScore.noTriggerLabel');
+            if (!conditions || conditions.length === 0) return i18n.t('combatScore.noTriggerLabel');
 
-            return conditions.map((c) => this.formatTriggerCondition(c)).join(i18n_js.t('combatScore.triggerAndSeparator'));
+            return conditions.map((c) => this.formatTriggerCondition(c)).join(i18n.t('combatScore.triggerAndSeparator'));
         }
 
         /**
@@ -37430,11 +37953,11 @@ self.onmessage = function (e) {
                 for (const ability of abilities) {
                     const abilityIconId = ability.abilityHrid.split('/').pop();
                     const triggers = abilityTriggers[ability.abilityHrid];
-                    const triggerText = triggers ? this.formatTriggers(triggers) : i18n_js.t('combatScore.noTriggerLabel');
+                    const triggerText = triggers ? this.formatTriggers(triggers) : i18n.t('combatScore.noTriggerLabel');
 
                     html += `
                     <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
-                        <svg role="img" aria-label="${i18n_js.t('combatScore.abilityAriaLabel')}" style="width: 24px; height: 24px; flex-shrink: 0;">
+                        <svg role="img" aria-label="${i18n.t('combatScore.abilityAriaLabel')}" style="width: 24px; height: 24px; flex-shrink: 0;">
                             <use href="${abilitiesSpriteUrl}#${abilityIconId}"></use>
                         </svg>
                         <span style="font-size: 0.75rem; color: #999; line-height: 1.3;">${triggerText}</span>
@@ -37447,17 +37970,17 @@ self.onmessage = function (e) {
             const consumableKeys = Object.keys(consumableTriggers);
             if (consumableKeys.length > 0 && itemsSpriteUrl) {
                 if (abilities.length > 0) {
-                    html += `<div style="margin-top: 6px; margin-bottom: 6px; font-weight: 600; color: ${config.COLOR_TEXT_SECONDARY}; font-size: 0.85rem;">${i18n_js.t('combatScore.foodAndDrinksHeader')}</div>`;
+                    html += `<div style="margin-top: 6px; margin-bottom: 6px; font-weight: 600; color: ${config.COLOR_TEXT_SECONDARY}; font-size: 0.85rem;">${i18n.t('combatScore.foodAndDrinksHeader')}</div>`;
                 }
 
                 for (const itemHrid of consumableKeys) {
                     const itemIconId = itemHrid.split('/').pop();
                     const triggers = consumableTriggers[itemHrid];
-                    const triggerText = triggers ? this.formatTriggers(triggers) : i18n_js.t('combatScore.noTriggerLabel');
+                    const triggerText = triggers ? this.formatTriggers(triggers) : i18n.t('combatScore.noTriggerLabel');
 
                     html += `
                     <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
-                        <svg role="img" aria-label="${i18n_js.t('combatScore.itemAriaLabel')}" style="width: 24px; height: 24px; flex-shrink: 0;">
+                        <svg role="img" aria-label="${i18n.t('combatScore.itemAriaLabel')}" style="width: 24px; height: 24px; flex-shrink: 0;">
                             <use href="${itemsSpriteUrl}#${itemIconId}"></use>
                         </svg>
                         <span style="font-size: 0.75rem; color: #999; line-height: 1.3;">${triggerText}</span>
@@ -37482,19 +38005,10 @@ self.onmessage = function (e) {
                 this.loadoutSharedHandler = null;
             }
 
+            this.profileGeneration++;
             this.timerRegistry.clearAll();
-
-            if (this.currentPanel) {
-                this.currentPanel.remove();
-                this.currentPanel = null;
-            }
-
             this.removeAbilitiesPanel();
-
-            if (this.currentPartyExportPanel) {
-                this.currentPartyExportPanel.remove();
-                this.currentPartyExportPanel = null;
-            }
+            this.removeScorePanel();
 
             this.isActive = false;
             this.isInitialized = false;
@@ -37546,6 +38060,8 @@ self.onmessage = function (e) {
             this.isInitialized = false;
             this.profileSharedHandler = null;
             this.currentIcon = null;
+            this.stopIconWatch = null;
+            this.profileGeneration = 0;
         }
 
         /**
@@ -37584,6 +38100,8 @@ self.onmessage = function (e) {
          * @param {Object} profileData - Profile data from WebSocket
          */
         async handleProfileShared(profileData) {
+            const generation = ++this.profileGeneration;
+            this.removeIcon();
             if (!config.getSetting('eliteAchievementReminder')) return;
 
             const clientData = dataManager.getInitClientData();
@@ -37593,8 +38111,8 @@ self.onmessage = function (e) {
             const playerName = profileData?.profile?.sharableCharacter?.name;
             if (!playerName) return;
 
-            const profilePanel = await this.waitForProfilePanel();
-            if (!profilePanel) return;
+            const profilePanel = await this.waitForProfilePanel(generation);
+            if (!profilePanel?.isConnected || generation !== this.profileGeneration) return;
 
             const modalContainer =
                 profilePanel.closest('.SharableProfile_modal__2OmCQ') || profilePanel.closest('[class*="Modal"]');
@@ -37611,8 +38129,8 @@ self.onmessage = function (e) {
          * Wait for the profile panel to appear in the DOM
          * @returns {Promise<Element|null>} Profile panel element or null if timeout
          */
-        async waitForProfilePanel() {
-            for (let i = 0; i < 20; i++) {
+        async waitForProfilePanel(generation = this.profileGeneration) {
+            for (let i = 0; i < 20 && generation === this.profileGeneration; i++) {
                 const panel = document.querySelector('div.SharableProfile_overviewTab__W4dCV');
                 if (panel) return panel;
                 await new Promise((resolve) => setTimeout(resolve, 100));
@@ -37627,15 +38145,10 @@ self.onmessage = function (e) {
          * @param {string} playerName - Name of the viewed player
          */
         showIcon(nameContainer, modalContainer, playerName) {
-            if (this.currentIcon) {
-                this.currentIcon.remove();
-                this.currentIcon = null;
-            }
-
             const icon = document.createElement('span');
             icon.id = ICON_ID;
             icon.textContent = '✉️';
-            icon.title = i18n_js.t('eliteAchievementReminder.reminderTooltip');
+            icon.title = i18n.t('eliteAchievementReminder.reminderTooltip');
             icon.style.cssText = `
             cursor: pointer;
             margin-left: 6px;
@@ -37649,7 +38162,7 @@ self.onmessage = function (e) {
             nameContainer.appendChild(icon);
             this.currentIcon = icon;
 
-            this.setupCleanupObserver(icon, modalContainer);
+            this.stopIconWatch = watchProfileOverview(modalContainer, () => this.removeIcon());
         }
 
         /**
@@ -37660,7 +38173,7 @@ self.onmessage = function (e) {
             const chatInput = document.querySelector('[class*="Chat_chatInputContainer"] input');
             if (!chatInput) return;
 
-            const defaultMessage = i18n_js.t('eliteAchievementReminder.defaultMessage');
+            const defaultMessage = i18n.t('eliteAchievementReminder.defaultMessage');
             const message = config.getSettingValue('eliteAchievementReminderMessage', defaultMessage) || defaultMessage;
             const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
             setter.call(chatInput, `/w ${playerName} ${message}`);
@@ -37668,42 +38181,23 @@ self.onmessage = function (e) {
             chatInput.focus();
         }
 
-        /**
-         * Remove the icon once the profile modal closes
-         * @param {Element} icon - Injected icon element
-         * @param {Element} modal - Profile modal container element
-         */
-        setupCleanupObserver(icon, modal) {
-            if (!document.body) return;
-
-            const cleanupObserver = domObserverHelpers_js.createMutationWatcher(
-                document.body,
-                () => {
-                    if (
-                        !document.body.contains(modal) ||
-                        !document.querySelector('div.SharableProfile_overviewTab__W4dCV')
-                    ) {
-                        icon.remove();
-                        if (this.currentIcon === icon) this.currentIcon = null;
-                        cleanupObserver();
-                    }
-                },
-                { childList: true, subtree: true }
-            );
+        /** Release the modal watcher even if the feature is disabled while the modal is open. */
+        removeIcon() {
+            this.stopIconWatch?.();
+            this.stopIconWatch = null;
+            this.currentIcon?.remove();
+            this.currentIcon = null;
         }
 
         /**
          * Disable the feature
          */
         disable() {
+            this.profileGeneration++;
+            this.removeIcon();
             if (this.profileSharedHandler) {
                 webSocketHook.off('profile_shared', this.profileSharedHandler);
                 this.profileSharedHandler = null;
-            }
-
-            if (this.currentIcon) {
-                this.currentIcon.remove();
-                this.currentIcon = null;
             }
 
             this.isActive = false;
@@ -37773,4 +38267,4 @@ self.onmessage = function (e) {
 
     console.log('[Toolasha] Combat library loaded');
 
-})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core, Toolasha.Core.i18n, Toolasha.Core.loadoutState, Toolasha.Core.storage, Toolasha.Core.webSocketHook, Toolasha.Utils.timerRegistry, Toolasha.Sim.combatSimAdapter, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.formatters, Toolasha.Core.marketAPI, Toolasha.Market.expectedValueCalculator, Toolasha.Utils.marketData, Toolasha.Utils.warningIcon, Toolasha.Sim.combatSimRunner, Toolasha.Utils.reactInput, Toolasha.Utils.dom, Toolasha.Sim.allZonesRunner, Toolasha.Sim.engineGameData, Toolasha.Sim.enginePlayer, Toolasha.Utils.profitHelpers, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.teaParser, Toolasha.Utils.profitConstants, Toolasha.Core.marketValuesAPI, Toolasha.Utils.abilityCalc, Toolasha.Sim.skillingSimHelpers, Toolasha.Core, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Utils.materialCalculator, Toolasha.Utils.experienceCalculator, Toolasha.Core.tooltipObserver, Toolasha.Sim.abilityTimingCalculator, Toolasha.Utils.houseCostCalculator);
+})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core, Toolasha.Core.i18n, Toolasha.Core.loadoutState, Toolasha.Core.storage, Toolasha.Core.webSocketHook, Toolasha.Utils.timerRegistry, Toolasha.Sim.combatSimAdapter, Toolasha.Utils.formatters, Toolasha.Core.marketAPI, Toolasha.Market.expectedValueCalculator, Toolasha.Utils.marketData, Toolasha.Utils.warningIcon, Toolasha.Sim.combatSimRunner, Toolasha.Utils.reactInput, Toolasha.Utils.dom, Toolasha.Sim.allZonesRunner, Toolasha.Sim.engineGameData, Toolasha.Sim.enginePlayer, Toolasha.Utils.profitHelpers, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Utils.profitConstants, Toolasha.Core.marketValuesAPI, Toolasha.Utils.abilityCalc, Toolasha.Sim.skillingSimHelpers, Toolasha.Core, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Utils.materialCalculator, Toolasha.Utils.experienceCalculator, Toolasha.Core.tooltipObserver, Toolasha.Sim.abilityTimingCalculator, Toolasha.Utils.houseCostCalculator);

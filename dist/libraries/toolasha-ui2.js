@@ -2,11 +2,11 @@
  * Toolasha UI Library 2
  * Dictionary, house, guild, leaderboard, notifications, alchemy history, risk of ruin,
  * enhancement, queue/character activity, and misc UI features
- * Version: 3.42.8
+ * Version: 3.43.0
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (config, dataManager, domObserver, i18n_js, formatters_js, webSocketHook, marketData_js, performanceMonitor, timerRegistry_js, storage, dom_js, marketplaceSession_js, expectedValueCalculator, marketAPI, warningIcon_js, domObserverHelpers_js, cleanupRegistry_js, reactInput_js, materialCalculator_js, enhancementCalculator_js, enhancementConfig_js, profitConstants_js, teaParser_js, marketValuesAPI, profitHelpers_js, actionCalculator_js, efficiency_js, alchemyProfitCalculator, actionTimeDisplay, loadoutState) {
+(function (config, dataManager, domObserver, i18n_js, formatters_js, webSocketHook, marketData_js, performanceMonitor, timerRegistry_js, storage, dom_js, marketplaceSession_js, expectedValueCalculator, marketAPI, warningIcon_js, domObserverHelpers_js, cleanupRegistry_js, reactInput_js, materialCalculator_js, enhancementCalculator_js, enhancementConfig_js, profitConstants_js, actionOutputIndex_js, teaParser_js, marketValuesAPI, profitHelpers_js, actionCalculator_js, efficiency_js, alchemyProfitCalculator, actionTimeDisplay, loadoutState) {
     'use strict';
 
     /**
@@ -111,11 +111,6 @@
             );
 
             for (const div of iconDivs) {
-                // Skip if already has a name element (tooltip is open)
-                if (div.querySelector('div.Item_name__2C42x')) {
-                    continue;
-                }
-
                 // Get the use element inside this div
                 const useElement = div.querySelector('use');
                 if (!useElement) {
@@ -129,6 +124,11 @@
 
                 // Skip if this div already has the correct overlay for this href
                 if (this.processedHrefs.get(div) === href) {
+                    continue;
+                }
+
+                // Only new or changed icons need the tooltip exclusion query.
+                if (div.querySelector('div.Item_name__2C42x')) {
                     continue;
                 }
 
@@ -280,6 +280,7 @@
      */
 
     let cachedI18n = null;
+    let missingRoot = null;
 
     /**
      * Walk the React fiber tree from #root to find the i18next instance.
@@ -291,7 +292,7 @@
 
         const root = document.getElementById('root');
         const fiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-        if (!fiber) return null;
+        if (!fiber || fiber === missingRoot) return null;
 
         const stack = [fiber];
         while (stack.length > 0) {
@@ -313,6 +314,13 @@
             if (f.sibling) stack.push(f.sibling);
             if (f.child) stack.push(f.child);
         }
+
+        // A single render can ask for thousands of item names before the game provides
+        // its translator. Retry after this synchronous pass or as soon as the root changes.
+        missingRoot = fiber;
+        queueMicrotask(() => {
+            missingRoot = null;
+        });
         return null;
     }
 
@@ -701,8 +709,10 @@
             }
 
             const decimalText = rawCombatLevel.toFixed(1).split('.')[1];
-            span.textContent = formatters_js.localizeDecimal(`.${decimalText}`);
-            span.title = i18n_js.t('combatLevelProgress.decimalTooltip', { nativeLevel: Math.floor(rawCombatLevel) });
+            const text = formatters_js.localizeDecimal(`.${decimalText}`);
+            const title = i18n_js.t('combatLevelProgress.decimalTooltip', { nativeLevel: Math.floor(rawCombatLevel) });
+            if (span.textContent !== text) span.textContent = text;
+            if (span.title !== title) span.title = title;
         }
 
         /**
@@ -1820,9 +1830,11 @@
 
         /**
          * @param {number} [now] - Time the summary is for, in ms (the trailing windows end here)
+         * @param {Object} [options]
+         * @param {boolean} [options.includeChartDetails] - Include the damage tab's party tapes and graph
          * @returns {Object} Plain summary for the panels
          */
-        getSummary(now = Date.now()) {
+        getSummary(now = Date.now(), { includeChartDetails = true } = {}) {
             const seconds = this.getActiveSeconds(now);
             const rate = (value) => (seconds > 0 ? value / seconds : 0);
             const kills = [...this.kills.values()].reduce((sum, count) => sum + count, 0);
@@ -1847,7 +1859,7 @@
                 chart: this.getChartData(now, rate, this.chartSubject(), true),
                 // In a party, a chart for every member, the followed player first
                 charts:
-                    this.playerNames.length > 1
+                    includeChartDetails && this.playerNames.length > 1
                         ? [...this.playerNames]
                               .sort((a, b) => Number(b === this.chartSubject()) - Number(a === this.chartSubject()))
                               .map((name) => this.getChartData(now, rate, name))
@@ -1872,7 +1884,7 @@
                             .sort((a, b) => b.damage - a.damage),
                     };
                 }),
-                graph: this.getGraphData(now),
+                graph: includeChartDetails ? this.getGraphData(now) : null,
                 healers: this.playerNames.map((name) => {
                     const row = this.healing.get(name) || { healing: 0, abilities: new Map() };
                     return {
@@ -2843,9 +2855,10 @@
      * over whatever is on screen in its place.
      * @param {Element} el
      * @param {DOMRect} rect - The element's own box
+     * @param {Map} [ancestors] - Shared ancestor measurements for this update only
      * @returns {boolean} True when the box is not fully inside the page and every scroll or clipping ancestor
      */
-    function isOutOfView(el, rect) {
+    function isOutOfView(el, rect, ancestors = new Map()) {
         const TOLERANCE = 1;
         if (
             rect.left < -TOLERANCE ||
@@ -2856,16 +2869,26 @@
             return true;
         }
         for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) {
-            const style = window.getComputedStyle(node);
-            const clipsX = style.overflowX !== 'visible';
-            const clipsY = style.overflowY !== 'visible';
-            if (clipsX || clipsY) {
-                const box = node.getBoundingClientRect();
+            let bounds = ancestors.get(node);
+            if (!bounds) {
+                const style = window.getComputedStyle(node);
+                const clipsX = style.overflowX !== 'visible';
+                const clipsY = style.overflowY !== 'visible';
+                bounds = {
+                    clipsX,
+                    clipsY,
+                    box: clipsX || clipsY ? node.getBoundingClientRect() : null,
+                    fixed: style.position === 'fixed',
+                };
+                ancestors.set(node, bounds);
+            }
+            const { clipsX, clipsY, box } = bounds;
+            if (box) {
                 if (clipsX && (rect.left < box.left - TOLERANCE || rect.right > box.right + TOLERANCE)) return true;
                 if (clipsY && (rect.top < box.top - TOLERANCE || rect.bottom > box.bottom + TOLERANCE)) return true;
             }
             // A pinned element (another script can pin the players area) is not clipped by the boxes it sits in
-            if (style.position === 'fixed') break;
+            if (bounds.fixed) break;
         }
         return false;
     }
@@ -2927,31 +2950,49 @@
         update(now = Date.now()) {
             if (!this.layer || !this.deps) return;
             const show = this.deps.isActive() && !document.hidden;
-            this.layer.style.display = show ? 'block' : 'none';
-            if (!show) return;
+            if (!show) {
+                if (this.layer.style.display !== 'none') this.layer.style.display = 'none';
+                return;
+            }
 
-            const seen = new Set();
-            const sprite = findAbilitySprite();
+            // Read all game geometry before any overlay writes. Otherwise measuring the next unit can
+            // force another layout after the previous unit's label changed.
+            const positions = new Map();
+            const ancestors = new Map();
             for (const { side, area } of SIDES) {
                 const units = [...document.querySelectorAll(`${area} ${UNIT_SELECTOR$1}`)];
                 if (units.length !== this.deps.rosterSize(side)) continue;
                 units.forEach((unit, index) => {
-                    const key = `${side}:${index}`;
-                    seen.add(key);
-                    this.updateRow(key, side, index, unit, sprite, now);
+                    const anchor = unit.querySelector(STATUS_SELECTOR) || unit;
+                    const rect = anchor.getBoundingClientRect();
+                    const visible =
+                        rect.width > 0 &&
+                        rect.height > 0 &&
+                        !isOutOfView(anchor, rect, ancestors) &&
+                        !isCovered(unit, rect);
+                    positions.set(`${side}:${index}`, { side, index, rect: visible ? rect : null });
                 });
             }
+
+            // The sprite is only needed when creating an icon.
+            let sprite;
+            const getSprite = () => {
+                if (sprite === undefined) sprite = findAbilitySprite();
+                return sprite;
+            };
+            if (this.layer.style.display !== 'block') this.layer.style.display = 'block';
+            for (const [key, { side, index, rect }] of positions) {
+                this.updateRow(key, side, index, rect, getSprite, now);
+            }
             for (const [key, entry] of this.rows) {
-                if (!seen.has(key)) {
+                if (!positions.has(key)) {
                     entry.row.remove();
                     this.rows.delete(key);
                 }
             }
         }
 
-        updateRow(key, side, index, unit, sprite, now) {
-            const anchor = unit.querySelector(STATUS_SELECTOR) || unit;
-            const rect = anchor.getBoundingClientRect();
+        updateRow(key, side, index, rect, getSprite, now) {
             let entry = this.rows.get(key);
             if (!entry) {
                 const row = document.createElement('div');
@@ -2967,7 +3008,7 @@
                 this.rows.set(key, entry);
             }
 
-            if (!(rect.width > 0 && rect.height > 0) || isOutOfView(anchor, rect) || isCovered(unit, rect)) {
+            if (!rect) {
                 entry.row.style.display = 'none';
                 return;
             }
@@ -2984,9 +3025,13 @@
             entry.badge.style.display = badge || keepSlot ? 'block' : 'none';
             entry.badge.style.visibility = keepSlot ? 'hidden' : 'visible';
             if (badge) {
-                entry.badge.textContent = badge.healText ? `${badge.text} · ${badge.healText}` : badge.text;
-                entry.badge.style.background = badge.color;
-            } else if (keepSlot) {
+                const text = badge.healText ? `${badge.text} · ${badge.healText}` : badge.text;
+                if (entry.badge.textContent !== text) entry.badge.textContent = text;
+                if (entry.badgeColor !== badge.color) {
+                    entry.badge.style.background = badge.color;
+                    entry.badgeColor = badge.color;
+                }
+            } else if (keepSlot && entry.badge.textContent !== '\u00a0') {
                 entry.badge.textContent = '\u00a0';
             }
 
@@ -2997,16 +3042,16 @@
             const buffs = config.getSetting('combatLive_buffIcons')
                 ? filterEffects(this.deps.getBuffs(side, index, now), mode)
                 : [];
-            this.syncIcons(entry, buffs, sprite);
+            this.syncIcons(entry, buffs, getSprite);
         }
 
         /**
          * Bring a unit's icons in line with what is on it, keeping the icons that are still there.
          * @param {Object} entry
          * @param {Object[]} buffs
-         * @param {?string} sprite
+         * @param {function(): ?string} getSprite
          */
-        syncIcons(entry, buffs, sprite) {
+        syncIcons(entry, buffs, getSprite) {
             const size = ICON_SIZES[config.getSettingValue('combatLive_iconSize', 'small')] || ICON_SIZES.small;
             // A new size means new icons
             if (entry.iconSize !== size) {
@@ -3021,14 +3066,16 @@
                     entry.icons.delete(id);
                 }
             }
+            let next = entry.iconBox.firstElementChild;
             for (const buff of buffs) {
                 let icon = entry.icons.get(buff.id);
                 if (!icon) {
-                    icon = this.buildIcon(buff, sprite, size);
+                    icon = this.buildIcon(buff, getSprite(), size);
                     entry.icons.set(buff.id, icon);
                 }
                 // Curse and weaken are judged by their stacks, which matter more than a timer that every hit resets
-                icon.label.textContent = buff.stacks ? String(buff.stacks) : countdownText(buff.remainingMs);
+                const text = buff.stacks ? String(buff.stacks) : countdownText(buff.remainingMs);
+                if (icon.label.textContent !== text) icon.label.textContent = text;
                 if (buff.stacks) {
                     const title = i18n_js.t(`combatLive.${buff.id}Tooltip`, {
                         stacks: buff.stacks,
@@ -3036,8 +3083,9 @@
                     });
                     if (icon.wrap.title !== title) icon.wrap.title = title;
                 }
-                // Appending an element that is already there moves it, which keeps the DOM in the sorted order
-                entry.iconBox.appendChild(icon.wrap);
+                // Moving even an unchanged icon wakes every page-wide observer. Only move out-of-order icons.
+                if (icon.wrap === next) next = next.nextElementSibling;
+                else entry.iconBox.insertBefore(icon.wrap, next);
             }
         }
 
@@ -3203,6 +3251,11 @@
                 return;
             }
 
+            // Remounted cards never pass back through judge(). Release the strong references
+            // before an empty area or a transient roster mismatch can return early.
+            for (const splat of this.hidden) {
+                if (!splat.isConnected) this.release(splat);
+            }
             const area = document.querySelector(AREA_SELECTOR);
             this.observe(area);
             for (const [index, list] of this.pending) {
@@ -4396,7 +4449,13 @@
             if (!active || document.hidden) return;
 
             this.elements.copyButton.style.display = this.deps.isRecording() ? '' : 'none';
-            const live = this.deps.getSummary();
+            // The header still needs the followed player's sparkline on every tab.
+            const includeChartDetails =
+                this.tab === 'damage' &&
+                !this.collapsed &&
+                !this.viewing &&
+                config.getSetting('combatLive_showChart') !== false;
+            const live = this.deps.getSummary({ includeChartDetails });
             this.updateSummary(live);
             this.updateChart(this.viewing ? {} : live);
             if (this.collapsed) return;
@@ -4410,10 +4469,12 @@
                 model,
                 this.viewing?.id ?? null,
                 this.historyOpen,
-                this.historyOpen ? this.deps.history?.list() : (this.deps.history?.list().length ?? 0),
-                this.tab === 'mana' ? this.computeOptimizer() : null,
+                this.tab === 'mana' ? this.computeOptimizer(live) : null,
             ]);
             if (signature === this.lastSignature) return;
+            // History changes, selection changes and opening the list explicitly invalidate the
+            // signature. Live rate changes alone do not require rebuilding every saved session.
+            if (!this.lastSignature) this.elements.footer = null;
             this.lastSignature = signature;
             this.renderModel(model);
         }
@@ -4715,11 +4776,12 @@
 
         /**
          * Work out the cheapest mana food for what the viewer asked, if the optimizer is open.
+         * @param {Object} live - Current summary, even when looking at a past fight
          * @returns {?Object} The answer plus what it was worked out from
          */
-        computeOptimizer() {
+        computeOptimizer(live) {
             if (this.isFolded(OPTIMIZER_SECTION)) return null;
-            const context = this.deps.getManaFoodContext?.();
+            const context = this.deps.getManaFoodContext?.(live);
             this.optimizer.context = context;
             if (!context) {
                 this.optimizer.result = null;
@@ -4996,7 +5058,10 @@
                     this.buildSection(OPTIMIZER_SECTION, i18n_js.t('combatLive.sectionOptimizer'), () => this.buildOptimizer())
                 );
             }
-            if (this.deps.history) sections.push(this.buildFooter());
+            if (this.deps.history) {
+                this.elements.footer ??= this.buildFooter();
+                sections.push(this.elements.footer);
+            }
             if (this.viewing) sections.unshift(this.buildViewingBanner());
             this.elements.body.replaceChildren(...sections);
         }
@@ -5231,14 +5296,14 @@
             webSocketHook.onSocketEvent('close', this.socketCloseHandler);
 
             combatLiveUI.initialize({
-                getSummary: () => this.stats.getSummary(),
+                getSummary: (options) => this.stats.getSummary(undefined, options),
                 getLastMessageAt: () => this.lastMessageAt,
                 onReset: () => {
                     this.archiveAndReset();
                     this.recorder.clear();
                 },
                 history: this.history,
-                getManaFoodContext: () => this.getManaFoodContext(),
+                getManaFoodContext: (live) => this.getManaFoodContext(live),
                 isRecording: () => this.isRecording(),
                 getRecording: () => (this.recorder.entries.length ? this.recorder.exportJSON() : null),
             });
@@ -5259,14 +5324,15 @@
 
         /**
          * What the mana food optimizer needs: the foods, their prices, and the viewer's own limits.
+         * @param {Object} live - Summary already calculated for this refresh
          * @returns {?Object} null before the game data has loaded
          */
-        getManaFoodContext() {
+        getManaFoodContext(live) {
             const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap;
             if (!itemDetailMap) return null;
             const selfId = String(dataManager.getCurrentCharacterId() ?? '');
             const self = this.tracker.players.find((unit) => selfId && String(unit.id) === selfId);
-            const spent = self ? this.stats.getSummary().players.find((row) => row.name === self.name) : null;
+            const spent = self ? live.players.find((row) => row.name === self.name) : null;
             const mode = marketData_js.getPricingMode('profit', 'buy');
             return {
                 foods: findManaFoods(itemDetailMap),
@@ -5757,7 +5823,7 @@
      */
     function ownText(el) {
         let text = '';
-        for (const node of el.childNodes) {
+        for (let node = el.firstChild; node; node = node.nextSibling) {
             if (node.nodeType === Node.TEXT_NODE) text += node.nodeValue;
         }
         return text;
@@ -5770,7 +5836,9 @@
     function explainWarningAt(start) {
         for (let el = start, depth = 0; el && depth <= MAX_ANCESTOR_DEPTH; el = el.parentElement, depth++) {
             const ours = el.hasAttribute(MARK_ATTR);
-            const titleKey = el.textContent?.includes(WARNING) ? warningTitleKey(ownText(el)) : null;
+            if (!ours && el.getAttribute('title')) return;
+            // A hovered item's ancestors can include the entire inventory. Only direct text qualifies.
+            const titleKey = warningTitleKey(ownText(el));
 
             if (ours) {
                 // Re-check: the text may have been re-rendered since the title was set
@@ -5783,8 +5851,6 @@
                 continue;
             }
 
-            // Someone else already explains this element
-            if (el.getAttribute('title')) return;
             if (!titleKey) continue;
             if (el.closest(IGNORED_SELECTOR)) return;
 
@@ -5845,6 +5911,10 @@
          */
         watch(popper) {
             if (this.observers.has(popper)) return;
+            // A popup removed before layout may never deliver a resize to release it.
+            for (const previous of this.observers.keys()) {
+                if (!previous.isConnected) this.forget(previous);
+            }
             dom_js.fixTooltipOverflow(popper);
 
             const inner = popper.querySelector('.MuiTooltip-tooltip');
@@ -6253,34 +6323,41 @@
         return rootContainer?.current || rootContainer?._internalRoot?.current || null;
     }
 
-    function findReactFiberFromRoot(element) {
+    function findReactFiberFromRoot(element, pass) {
         const rootFiber = getReactRootFiber();
         if (!rootFiber || !element) return null;
-
         const stack = [rootFiber];
         const visited = new Set();
-        let matchedFiber = null;
+        const matches = new Map();
 
         while (stack.length > 0) {
             const fiber = stack.pop();
             if (!fiber || visited.has(fiber)) continue;
             visited.add(fiber);
 
-            if (visited.size > MAX_REACT_TREE_FIBERS) return null;
+            if (visited.size > MAX_REACT_TREE_FIBERS) {
+                return null;
+            }
 
-            if (fiber.stateNode === element) {
-                if (matchedFiber && matchedFiber !== fiber) return null;
-                matchedFiber = fiber;
+            const node = fiber.stateNode;
+            if (node === element || (pass)) {
+                // Multiple owners for one element are ambiguous, even when indexed in bulk.
+                matches.set(node, matches.has(node) ? null : fiber);
             }
 
             if (fiber.sibling) stack.push(fiber.sibling);
             if (fiber.child) stack.push(fiber.child);
         }
-
-        return matchedFiber;
+        return matches.get(element) ?? null;
     }
 
-    function getReactFiberFromElement(element) {
+    /**
+     * Resolve the unique host fiber. A fresh optional Map shares a root scan within one synchronous pass.
+     * @param {Element} element
+     * @param {Map} [pass] Do not retain between renders.
+     * @returns {Object|null}
+     */
+    function getReactFiberFromElement(element, pass) {
         if (!element) return null;
 
         const directFibers = new Set(
@@ -6294,7 +6371,7 @@
 
         // Current MWI builds no longer expose __reactFiber$ keys on DOM nodes.
         // Resolve the exact host fiber from the public React root instead.
-        return findReactFiberFromRoot(element);
+        return findReactFiberFromRoot(element, pass);
     }
 
     function normalizeMarketplaceState(state) {
@@ -9248,9 +9325,10 @@
          * Calculate cost for a single level upgrade
          * @param {string} houseRoomHrid - House room HRID
          * @param {number} targetLevel - Target level (1-8)
+         * @param {Map} [prices] - Quotes shared only within one cumulative cost calculation
          * @returns {Promise<Object>} Cost breakdown
          */
-        async calculateLevelCost(houseRoomHrid, targetLevel) {
+        async calculateLevelCost(houseRoomHrid, targetLevel, prices = new Map()) {
             const initData = dataManager.getInitClientData();
             if (!initData || !initData.houseRoomDetailMap) {
                 throw new Error('Game data not loaded');
@@ -9274,7 +9352,10 @@
                 if (item.itemHrid === '/items/coin') {
                     totalCoins = item.count;
                 } else {
-                    const { price: marketPrice, isOutlier } = await this.getItemMarketPrice(item.itemHrid);
+                    if (!prices.has(item.itemHrid)) {
+                        prices.set(item.itemHrid, await this.getItemMarketPrice(item.itemHrid));
+                    }
+                    const { price: marketPrice, isOutlier } = prices.get(item.itemHrid);
                     materials.push({
                         itemHrid: item.itemHrid,
                         count: item.count,
@@ -9316,9 +9397,10 @@
             let totalCoins = 0;
             const materialMap = new Map(); // itemHrid -> {itemHrid, count, marketPrice, totalValue}
 
-            // Aggregate costs across all levels
+            // Reuse a material's quote across levels, never across refreshes.
+            const prices = new Map();
             for (let level = currentLevel + 1; level <= targetLevel; level++) {
-                const levelCost = await this.calculateLevelCost(houseRoomHrid, level);
+                const levelCost = await this.calculateLevelCost(houseRoomHrid, level, prices);
 
                 totalCoins += levelCost.coins;
 
@@ -9415,6 +9497,63 @@
     const houseCostCalculator = new HouseCostCalculator();
 
     /**
+     * Track the marketplace roots seen by one observer. Check mutations against the
+     * current roots, including hidden duplicates and visibility changes on ancestors.
+     * Only discovery/removal of a panel needs a new document-wide query.
+     */
+    const PANEL_CLASS = 'MarketplacePanel_marketplacePanel';
+    const MARKETPLACE_PANEL_SELECTOR = `[class*="${PANEL_CLASS}"]`;
+
+    function isPanel(node) {
+        return node.getAttribute('class')?.includes(PANEL_CLASS) ?? false;
+    }
+
+    /**
+     * Create a filter for a body observer watching child lists and class/visibility
+     * attributes. Deliver every batch to this filter, even during a debounce window.
+     * @returns {(records: MutationRecord[]) => boolean}
+     */
+    function createMarketplaceMutationFilter() {
+        const readPanels = () => Array.from(document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR));
+        let panels = readPanels();
+        const rescan = () => {
+            panels = readPanels();
+            return true;
+        };
+
+        return (records) => {
+            let relevant = false;
+            for (const record of records) {
+                const target = record.target;
+                if (record.type === 'attributes') {
+                    // React can give an existing shell the marketplace class without adding a node.
+                    if (record.attributeName === 'class' && isPanel(target) !== panels.includes(target)) {
+                        return rescan();
+                    }
+                } else {
+                    if (record.removedNodes.length && panels.some((panel) => !panel.isConnected)) return rescan();
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType !== 1) continue;
+                        if (isPanel(node) || (node.childElementCount && node.querySelector(MARKETPLACE_PANEL_SELECTOR))) {
+                            return rescan();
+                        }
+                    }
+                }
+
+                if (!relevant) {
+                    for (const panel of panels) {
+                        if (panel.contains(target) || (record.type === 'attributes' && target.contains(panel))) {
+                            relevant = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            return relevant;
+        };
+    }
+
+    /**
      * Marketplace Custom Tabs Utility
      * Provides shared functionality for creating and managing custom marketplace tabs
      * Used by missing materials features (actions, houses, etc.)
@@ -9462,7 +9601,7 @@
     function getMarketplaceTabContainerCandidates() {
         const candidates = new Set();
 
-        for (const panel of document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]')) {
+        for (const panel of document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)) {
             if (!isElementActuallyVisible(panel)) continue;
 
             for (const tabsContainer of panel.querySelectorAll('.MuiTabs-flexContainer[role="tablist"]')) {
@@ -9695,7 +9834,6 @@
         }
     }
 
-    const MARKETPLACE_PANEL_SELECTOR = '[class*="MarketplacePanel_marketplacePanel"]';
     const MARKETPLACE_TAB_STRUCTURE_SELECTOR = '.MuiTabs-flexContainer[role="tablist"], [role="tab"], [role="tabpanel"]';
 
     function truncateText(text, max) {
@@ -10094,7 +10232,12 @@
         const markersAtArm = summarizeNativeTabMarkers();
 
         if (document.body && typeof MutationObserver === 'function') {
-            mutationObserver = new MutationObserver(poll);
+            // Legacy callers may track tabs outside the panel. Owner-based workflows
+            // only need to validate when a panel or one of its ancestors changes.
+            const affectsMarketplace = owner ? createMarketplaceMutationFilter() : null;
+            mutationObserver = new MutationObserver((mutations) => {
+                if (!affectsMarketplace || affectsMarketplace(mutations)) poll(mutations);
+            });
             mutationObserver.observe(document.body, {
                 childList: true,
                 subtree: true,
@@ -10232,6 +10375,21 @@
         return null;
     }
 
+    // Match the native row's first-stack count and the marketplace's summed stacks
+    // from one inventory snapshot. Only unenhanced, unequipped stock is usable.
+    function getConstructionStock(costData) {
+        const stock = new Map(costData.materials.map(({ itemHrid }) => [itemHrid, { total: 0 }]));
+        if (costData.coins > 0) stock.set('/items/coin', { total: 0 });
+        for (const item of dataManager.getInventory() || []) {
+            if (item.itemLocationHrid !== '/item_locations/inventory' || item.enhancementLevel) continue;
+            const entry = stock.get(item.itemHrid);
+            if (!entry) continue;
+            entry.first ??= item.count || 0;
+            entry.total += item.count || 0;
+        }
+        return stock;
+    }
+
     class HouseCostDisplay {
         constructor() {
             this.isActive = false;
@@ -10248,35 +10406,37 @@
             this._houseSessionId = null;
             this._nativeTabExitCleanup = null;
             this._houseReturnGeneration = 0;
+            this._columnGeneration = 0;
             this._cumulativeRenderGeneration = 0;
             this._cumulativeRenderGenerations = new WeakMap();
             this.activeWorkflowModel = null;
         }
 
         /**
-         * Setup settings listeners for feature toggle and color changes
+         * Listen for feature toggle and color changes for the panel owner's lifetime.
+         * @returns {Function} Remove both listeners.
          */
         setupSettingListener() {
-            config.onSettingChange('houseUpgradeCosts', (value) => {
-                if (value) {
-                    this.initialize();
-                } else {
-                    this.disable();
-                }
-            });
-
-            config.onSettingChange('color_accent', () => {
-                if (this.isInitialized) {
-                    this.refresh();
-                }
-            });
+            const toggle = (value) => {
+                if (value) this.initialize();
+                else this.disable();
+            };
+            const refresh = () => {
+                if (this.isInitialized) this.refresh();
+            };
+            config.onSettingChange('houseUpgradeCosts', toggle);
+            config.onSettingChange('color_accent', refresh);
+            return () => {
+                config.offSettingChange('houseUpgradeCosts', toggle);
+                config.offSettingChange('color_accent', refresh);
+            };
         }
 
         /**
          * Initialize the display system
          */
         initialize() {
-            if (!config.getSetting('houseUpgradeCosts')) {
+            if (this.isInitialized || !config.getSetting('houseUpgradeCosts')) {
                 return;
             }
 
@@ -10313,6 +10473,7 @@
          * @param {Element} modalContent - The modal content element
          */
         async addCostColumn(costsSection, houseRoomHrid, modalContent) {
+            this._columnGeneration++;
             this.removeExistingColumn(modalContent);
             if (!config.getSetting('houseUpgradeCosts')) return;
             this.currentModalContent = modalContent;
@@ -10481,6 +10642,7 @@
          * @param {number} currentLevel - Current level
          */
         async addCompactToLevel(costsSection, houseRoomHrid, currentLevel) {
+            const generation = this._columnGeneration;
             const section = document.createElement('div');
             section.className = 'mwi-house-to-level';
             section.style.cssText = `
@@ -10546,6 +10708,7 @@
 
             await this.updateCompactCumulativeDisplay(costContainer, houseRoomHrid, currentLevel, parseInt(dropdown.value));
 
+            if (generation !== this._columnGeneration || !costsSection.isConnected) return;
             this._cumulativeState = { costContainer, houseRoomHrid, currentLevel, dropdown };
             this._costContext = { houseRoomHrid, currentLevel, targetLevel: parseInt(dropdown.value) };
 
@@ -10580,6 +10743,7 @@
                 return;
             }
 
+            const stock = getConstructionStock(costData);
             const materialsList = document.createElement('div');
             materialsList.style.cssText = `
         display: flex;
@@ -10588,15 +10752,15 @@
     `;
 
             if (costData.coins > 0) {
-                this.appendMaterialRow(materialsList, {
-                    itemHrid: '/items/coin',
-                    count: costData.coins,
-                    totalValue: costData.coins,
-                });
+                this.appendMaterialRow(
+                    materialsList,
+                    { itemHrid: '/items/coin', count: costData.coins, totalValue: costData.coins },
+                    stock.get('/items/coin').first ?? 0
+                );
             }
 
             for (const material of costData.materials) {
-                this.appendMaterialRow(materialsList, material);
+                this.appendMaterialRow(materialsList, material, stock.get(material.itemHrid).first ?? 0);
             }
 
             const renderNodes = [materialsList];
@@ -10620,7 +10784,7 @@
             }
             renderNodes.push(totalDiv);
 
-            const missingMaterials = this.getMissingMaterials(costData);
+            const missingMaterials = this.getMissingMaterials(costData, stock);
             if (missingMaterials.length > 0) {
                 renderNodes.push(this.createMissingMaterialsButton(missingMaterials));
             }
@@ -10636,10 +10800,10 @@
          * Append material row as single-line compact format
          * @param {Element} container - The container element
          * @param {Object} material - Material data
+         * @param {number} [inventoryCount] - First matching stack from the current snapshot
          */
-        appendMaterialRow(container, material) {
+        appendMaterialRow(container, material, inventoryCount = houseCostCalculator.getInventoryCount(material.itemHrid)) {
             const itemName = houseCostCalculator.getItemName(material.itemHrid);
-            const inventoryCount = houseCostCalculator.getInventoryCount(material.itemHrid);
             const hasEnough = inventoryCount >= material.count;
             const amountNeeded = Math.max(0, material.count - inventoryCount);
             const isCoin = material.itemHrid === '/items/coin';
@@ -10704,22 +10868,15 @@
         /**
          * Get missing materials from cost data
          * @param {Object} costData - Cost data from calculator
+         * @param {Map} [stock] - Counts from the current render
          * @returns {Array} Array of missing materials in marketplace format
          */
-        getMissingMaterials(costData) {
+        getMissingMaterials(costData, stock = getConstructionStock(costData)) {
             const gameData = dataManager.getInitClientData();
-            const inventory = dataManager.getInventory();
             const missing = [];
 
             for (const material of costData.materials) {
-                const have = inventory
-                    .filter(
-                        (item) =>
-                            item.itemHrid === material.itemHrid &&
-                            item.itemLocationHrid === '/item_locations/inventory' &&
-                            (!item.enhancementLevel || item.enhancementLevel === 0)
-                    )
-                    .reduce((total, item) => total + (item.count || 0), 0);
+                const have = stock.get(material.itemHrid).total;
                 const missingAmount = Math.max(0, material.count - have);
 
                 if (missingAmount > 0) {
@@ -11686,6 +11843,7 @@
 
             this._cumulativeState = null;
             this._costContext = null;
+            this._columnGeneration++;
             this._cumulativeRenderGeneration++;
             this._cumulativeRenderGenerations = new WeakMap();
 
@@ -11699,7 +11857,6 @@
     }
 
     const houseCostDisplay = new HouseCostDisplay();
-    houseCostDisplay.setupSettingListener();
 
     /**
      * House Panel Observer
@@ -11711,7 +11868,7 @@
         constructor() {
             this.isActive = false;
             this.cleanupRegistry = cleanupRegistry_js.createCleanupRegistry();
-            this.processedCards = new WeakSet();
+            this.modalCleanups = new Map();
         }
 
         /**
@@ -11720,10 +11877,12 @@
         async initialize() {
             if (this.isActive) return;
 
-            // Initialize calculator
+            const registry = this.cleanupRegistry;
             await houseCostCalculator.initialize();
+            if (this.isActive || registry !== this.cleanupRegistry) return;
 
-            // Initialize display
+            // Settings remain active while costs are toggled off, until the panel owner stops.
+            registry.registerCleanup(houseCostDisplay.setupSettingListener());
             houseCostDisplay.initialize();
 
             // Register modal observer
@@ -11751,19 +11910,25 @@
          * Handle house modal appearing
          * @param {Element} modalContent - The house panel modal content element
          */
-        async handleHouseModal(modalContent) {
-            // Wait a moment for content to fully load
-            await new Promise((resolve) => {
-                const loadTimeout = setTimeout(resolve, 100);
-                this.cleanupRegistry.registerTimeout(loadTimeout);
-            });
+        handleHouseModal(modalContent) {
+            // Several added ancestors can report the same modal in one observer delivery.
+            for (const [modal, stop] of this.modalCleanups) {
+                if (!modal.isConnected) {
+                    stop();
+                    this.modalCleanups.delete(modal);
+                }
+            }
+            if (!modalContent.isConnected || this.modalCleanups.has(modalContent)) return;
 
-            // Modal shows one room at a time, not a grid
-            // Process the currently displayed room
-            await this.processModalContent(modalContent);
-
-            // Set up observer for room switching
-            this.observeModalChanges(modalContent);
+            const loadTimeout = setTimeout(() => {
+                if (!modalContent.isConnected) {
+                    this.modalCleanups.delete(modalContent);
+                    return;
+                }
+                this.modalCleanups.set(modalContent, this.observeModalChanges(modalContent));
+                this.processModalContent(modalContent);
+            }, 100);
+            this.modalCleanups.set(modalContent, () => clearTimeout(loadTimeout));
         }
 
         /**
@@ -11826,28 +11991,23 @@
          * @param {Element} modalContent - The house panel modal content
          */
         observeModalChanges(modalContent) {
-            const observer = domObserverHelpers_js.createMutationWatcher(
+            let header = modalContent.querySelector('[class*="HousePanel_header"]');
+            let costs = modalContent.querySelector('[class*="HousePanel_costs"]');
+            let roomName = header?.textContent;
+            return domObserverHelpers_js.createMutationWatcher(
                 modalContent,
-                (mutations) => {
-                    // Check if header changed (indicates room switch)
-                    for (const mutation of mutations) {
-                        if (mutation.type === 'childList' || mutation.type === 'characterData') {
-                            const header = modalContent.querySelector('[class*="HousePanel_header"]');
-                            if (header && mutation.target.contains(header)) {
-                                // Room switched, reprocess
-                                this.processModalContent(modalContent);
-                                break;
-                            }
-                        }
-                    }
+                () => {
+                    if (!modalContent.isConnected) return;
+                    // Our cost rows can be siblings of the header. Appending them mutates
+                    // its ancestor too, but does not change the room or native cost section.
+                    if (header?.isConnected && costs?.isConnected && header.textContent === roomName) return;
+                    header = modalContent.querySelector('[class*="HousePanel_header"]');
+                    costs = modalContent.querySelector('[class*="HousePanel_costs"]');
+                    roomName = header?.textContent;
+                    if (header && costs) this.processModalContent(modalContent);
                 },
-                {
-                    childList: true,
-                    subtree: true,
-                    characterData: true,
-                }
+                { childList: true, subtree: true, characterData: true }
             );
-            this.cleanupRegistry.registerCleanup(observer);
         }
 
         /**
@@ -11863,7 +12023,9 @@
         cleanup() {
             this.cleanupRegistry.cleanupAll();
             this.cleanupRegistry = cleanupRegistry_js.createCleanupRegistry();
-            this.processedCards = new WeakSet();
+            for (const stop of this.modalCleanups.values()) stop();
+            this.modalCleanups.clear();
+            houseCostDisplay.disable();
             this.isActive = false;
         }
     }
@@ -15937,7 +16099,7 @@
                 for (const [type, categories] of Object.entries(DEFAULT_PROTECTION)) {
                     this.protectedMap.set(type, new Set(categories));
                 }
-                await this._saveProtection();
+                await this._saveProtection(true);
             }
 
             const enhancedOnly = await storage.getJSON(getEnhancedOnlyStorageKey(), 'settings', null);
@@ -16532,12 +16694,12 @@
             };
         }
 
-        async _saveProtection() {
+        async _saveProtection(immediate = false) {
             const obj = {};
             for (const [type, set] of this.protectedMap) {
                 obj[type] = [...set];
             }
-            await storage.setJSON(getStorageKey(), obj, 'settings');
+            await storage.setJSON(getStorageKey(), obj, 'settings', immediate);
         }
 
         async _saveEnhancedOnly() {
@@ -18064,13 +18226,8 @@
             // Set up screen observer for visibility control
             this.setupScreenObserver();
 
-            // Update UI every second during active sessions
-            this.updateInterval = setInterval(() => {
-                const session = this.getCurrentSession();
-                if (session && session.state === SessionState.TRACKING) {
-                    this.updateUI();
-                }
-            }, 1000);
+            // Attempts already schedule a full update. Only the clock and XP rate change between them.
+            this.updateInterval = setInterval(() => this.updateClock(), 1000);
             this.timerRegistry.registerInterval(this.updateInterval);
         }
 
@@ -18599,6 +18756,7 @@
                 button.innerHTML = '▼';
                 button.title = i18n_js.t('enhancementUi.collapsePanelTooltip');
                 this.floatingUI.style.width = '350px';
+                this.updateClock();
             }
         }
 
@@ -18669,11 +18827,6 @@
             }
 
             this.updateUI();
-
-            // Update collapsed summary if in collapsed state
-            if (this.isCollapsed) {
-                this.showCollapsedSummary();
-            }
         }
 
         /**
@@ -18698,8 +18851,11 @@
             if (this.updateDebounce) {
                 clearTimeout(this.updateDebounce);
             }
-            this.updateDebounce = setTimeout(() => this.updateUI(), 100);
-            this.timerRegistry.registerTimeout(this.updateDebounce);
+            // cleanup() already cancels this timer. Retaining each expired id grows with every attempt.
+            this.updateDebounce = setTimeout(() => {
+                this.updateDebounce = null;
+                this.updateUI();
+            }, 100);
         }
 
         /**
@@ -18774,6 +18930,31 @@
             }
         }
 
+        /** Refresh elapsed time and XP/hour without replacing the level and cost tables. */
+        updateClock() {
+            if (!this.floatingUI?.isConnected || this.floatingUI.style.display === 'none' || this.isCollapsed) return;
+            const session = this.getCurrentSession();
+            if (session?.state !== SessionState.TRACKING) return;
+
+            const clock = this.floatingUI.querySelector('[data-session-duration]');
+            const rate = this.floatingUI.querySelector('[data-session-rate]');
+            if (!clock || !rate || clock.dataset.sessionDuration !== session.id) {
+                this.updateUI();
+                return;
+            }
+            const duration = getSessionDuration(session);
+            const elapsed = this.formatDuration(duration);
+            const xpRate = this.formatXpRate(session, duration);
+            if (clock.textContent !== elapsed) clock.textContent = elapsed;
+            if (rate.textContent !== xpRate) rate.textContent = xpRate;
+        }
+
+        /** Format the live rate using the same five-second threshold as the initial render. */
+        formatXpRate(session, duration) {
+            const xpPerHour = duration >= 5 && session.totalXP > 0 ? Math.floor((session.totalXP / duration) * 3600) : 0;
+            return xpPerHour > 0 ? this.formatNumber(xpPerHour) : i18n_js.t('enhancementUi.calculatingEllipsis');
+        }
+
         /**
          * Generate HTML for session display
          */
@@ -18790,9 +18971,6 @@
 
             const duration = getSessionDuration(session);
             const durationText = this.formatDuration(duration);
-
-            // Calculate XP/hour if we have enough data (at least 5 seconds + some XP)
-            const xpPerHour = duration >= 5 && session.totalXP > 0 ? Math.floor((session.totalXP / duration) * 3600) : 0;
 
             // Status display
             const statusColor = session.state === SessionState.COMPLETED ? STYLE.colors.success : STYLE.colors.accent;
@@ -18895,12 +19073,12 @@
 
             <div style="margin-top: 8px; display: flex; justify-content: space-between; font-size: 13px;">
                 <span>${i18n_js.t('enhancementUi.sessionDurationLabel')}</span>
-                <strong>${durationText}</strong>
+                <strong data-session-duration="${session.id}">${durationText}</strong>
             </div>
 
             <div style="margin-top: 8px; display: flex; justify-content: space-between; font-size: 13px;">
                 <span>${i18n_js.t('enhancementUi.xpPerHourLabel')}</span>
-                <strong>${xpPerHour > 0 ? this.formatNumber(xpPerHour) : i18n_js.t('enhancementUi.calculatingEllipsis')}</strong>
+                <strong data-session-rate>${this.formatXpRate(session, duration)}</strong>
             </div>
         `;
 
@@ -19116,7 +19294,9 @@
          */
         show() {
             if (this.floatingUI) {
+                const hidden = this.floatingUI.style.display === 'none';
                 this.floatingUI.style.display = 'flex';
+                if (hidden) this.updateClock();
             }
         }
 
@@ -19859,11 +20039,30 @@
     const _chainTimeCache = new Map();
     const _craftCostCache = new Map();
 
-    marketAPI.on(() => {
+    let cachedActionMap;
+    let cachedCharacterId;
+
+    function clearCostCaches() {
         _costCache.clear();
         _chainTimeCache.clear();
         _craftCostCache.clear();
-    });
+        cachedActionMap = null;
+    }
+
+    marketAPI.on(clearCostCaches);
+
+    // A patch or character switch can invalidate previously computed costs and
+    // chain times before the next price event. Keep lookups local to this bundle.
+    function getCurrentRecipeData() {
+        const gameData = dataManager.getInitClientData();
+        const characterId = dataManager.getCurrentCharacterId?.();
+        if (gameData?.actionDetailMap !== cachedActionMap || characterId !== cachedCharacterId) {
+            clearCostCaches();
+            cachedActionMap = gameData?.actionDetailMap;
+            cachedCharacterId = characterId;
+        }
+        return gameData;
+    }
 
     /**
      * Get realistic base item price with production cost fallback
@@ -19927,40 +20126,25 @@
      * @private
      */
     function getProductionCost(itemHrid, mode = 'ask') {
+        const gameData = getCurrentRecipeData();
         const cacheKey = `${itemHrid}|${mode}|${getCapeBaseValueMode()}`;
         if (_costCache.has(cacheKey)) return _costCache.get(cacheKey);
-        const result = _computeProductionCost(itemHrid, mode);
+        const result = _computeProductionCost(itemHrid, mode, gameData);
         _costCache.set(cacheKey, result);
         return result;
     }
 
-    function _computeProductionCost(itemHrid, mode = 'ask') {
-        const gameData = dataManager.getInitClientData();
-        const itemDetails = gameData.itemDetailMap[itemHrid];
+    function _computeProductionCost(itemHrid, mode, gameData) {
+        const itemDetails = gameData?.itemDetailMap?.[itemHrid];
 
         if (!itemDetails || !itemDetails.name) {
             return 0;
         }
 
-        // Find the action that produces this item
-        let actionHrid = null;
-        let outputCount = 1;
-        for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.outputItems && action.outputItems.length > 0) {
-                const output = action.outputItems[0];
-                if (output.itemHrid === itemHrid) {
-                    actionHrid = hrid;
-                    outputCount = output.count || 1;
-                    break;
-                }
-            }
-        }
-
-        if (!actionHrid) {
-            return 0;
-        }
-
-        const action = gameData.actionDetailMap[actionHrid];
+        const recipe = actionOutputIndex_js.findProductionRecipe(gameData.actionDetailMap, itemHrid, true);
+        if (!recipe) return 0;
+        const { action, output } = recipe;
+        const outputCount = output.count || 1;
         let totalPrice = 0;
 
         // Compute artisan tea reduction dynamically (same approach as material-calculator.js)
@@ -20020,6 +20204,7 @@
      * @private
      */
     function getTooltipCraftCostCached(itemHrid, mode = 'ask') {
+        getCurrentRecipeData();
         const cacheKey = `${itemHrid}|${mode}|${profitHelpers_js.isCraftCostIncludingSubMaterials()}`;
         if (_craftCostCache.has(cacheKey)) return _craftCostCache.get(cacheKey);
 
@@ -21310,23 +21495,20 @@ self.onmessage = function (e) {
     const MAX_DEPTH = 15;
 
     /**
-     * Find the production action that creates a given item.
-     * @param {string} itemHrid
-     * @returns {{ actionHrid: string, action: Object, outputCount: number } | null}
+     * Index all outputs once per calculation. Keep the first matching action and count,
+     * including secondary outputs, in the same order as the catalog scan.
      */
-    function findProductionAction(itemHrid) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.actionDetailMap) return null;
-
-        for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (!action.outputItems) continue;
-            for (const output of action.outputItems) {
-                if (output.itemHrid === itemHrid) {
-                    return { actionHrid, action, outputCount: output.count || 1 };
+    function indexProductionActions() {
+        const byItem = new Map();
+        const actions = dataManager.getInitClientData()?.actionDetailMap;
+        for (const [actionHrid, action] of Object.entries(actions || {})) {
+            for (const output of action.outputItems || []) {
+                if (!byItem.has(output.itemHrid)) {
+                    byItem.set(output.itemHrid, { actionHrid, action, outputCount: output.count || 1 });
                 }
             }
         }
-        return null;
+        return byItem;
     }
 
     /**
@@ -21362,7 +21544,9 @@ self.onmessage = function (e) {
      * @param {boolean} [forceRootCraft=false] - When true, forces the root item (depth 0) to be crafted
      * @param {number} [timeCostPerHour=0] - Gold value per hour of player time (0 = disabled)
      * @param {boolean} [skipProcessing=false] - When true, forces buy for processing actions (single input, no upgrade)
-     * @returns {CraftingPlanNode}
+     * @param {Object} [run] - Scratch state shared only within a synchronous plan or fulfillment pass
+     * @param {boolean} [run.strategyOnly] - Fulfillment probes may return the cached decision without a display tree
+     * @returns {CraftingPlanNode|{strategy: string, actionHrid: string|null, unitCost: number}}
      */
     function computeBestCraftingPlan(
         itemHrid,
@@ -21375,8 +21559,13 @@ self.onmessage = function (e) {
         buyRawOnly = false,
         forceRootCraft = false,
         timeCostPerHour = 0,
-        skipProcessing = false
+        skipProcessing = false,
+        run = {}
     ) {
+        // Fulfillment only needs the unit decision. A cutoff can leave part of a memoized
+        // recipe unresolved until a shallower visit, so keep normal expansion in that case.
+        if (run.strategyOnly && !run.hitGuard && memo.has(itemHrid)) return memo.get(itemHrid);
+
         const itemDetails = dataManager.getItemDetails(itemHrid);
         const itemName = itemDetails?.name || itemHrid.split('/').pop();
         const isTradable = itemDetails?.isTradable ?? false;
@@ -21416,6 +21605,32 @@ self.onmessage = function (e) {
             };
         }
 
+        const planChild = (hrid, count) =>
+            computeBestCraftingPlan(
+                hrid,
+                count,
+                mode,
+                visited,
+                memo,
+                depth + 1,
+                maxDepth,
+                buyRawOnly,
+                forceRootCraft,
+                timeCostPerHour,
+                skipProcessing,
+                run
+            );
+
+        const expandChildren = (decision, actions) =>
+            decision.childrenTemplate.map((child) =>
+                planChild(
+                    child.itemHrid,
+                    child.isUpgrade
+                        ? actions
+                        : materialCalculator_js.calculateTotalRequired(child.basePerAction, decision.artisanBonus, actions, artisanMode)
+                )
+            );
+
         // Check memo for previously computed unit cost
         if (memo.has(itemHrid)) {
             const cachedUnitCost = memo.get(itemHrid);
@@ -21433,36 +21648,13 @@ self.onmessage = function (e) {
                 craftCost: cachedUnitCost.craftCost,
                 actionHrid: cachedUnitCost.actionHrid,
                 actionsNeeded,
-                children:
-                    cachedUnitCost.strategy === 'craft'
-                        ? cachedUnitCost.childrenTemplate.map((c) =>
-                              computeBestCraftingPlan(
-                                  c.itemHrid,
-                                  c.isUpgrade
-                                      ? actionsNeeded
-                                      : materialCalculator_js.calculateTotalRequired(
-                                            c.basePerAction,
-                                            cachedUnitCost.artisanBonus,
-                                            actionsNeeded,
-                                            artisanMode
-                                        ),
-                                  mode,
-                                  visited,
-                                  memo,
-                                  depth + 1,
-                                  maxDepth,
-                                  buyRawOnly,
-                                  forceRootCraft,
-                                  timeCostPerHour,
-                                  skipProcessing
-                              )
-                          )
-                        : [],
+                children: cachedUnitCost.strategy === 'craft' ? expandChildren(cachedUnitCost, actionsNeeded) : [],
             };
         }
 
         // Circular dependency or depth limit — must buy
         if (visited.has(itemHrid) || depth >= maxDepth) {
+            run.hitGuard = true;
             return {
                 itemHrid,
                 itemName,
@@ -21480,7 +21672,8 @@ self.onmessage = function (e) {
         }
 
         // Find production action
-        const production = findProductionAction(itemHrid);
+        run.productionByItem ??= indexProductionActions();
+        const production = run.productionByItem.get(itemHrid);
         if (!production) {
             // No recipe — must buy
             const unitCost = buyPrice ?? 0;
@@ -21547,6 +21740,7 @@ self.onmessage = function (e) {
         const actionsNeeded = Math.ceil(quantity / outputCount);
 
         let craftCostPerUnit = 0;
+        const childPlans = [];
         const childrenTemplate = []; // { itemHrid, basePerAction, isUpgrade } for memo reconstruction
 
         // Input items (affected by artisan bonus)
@@ -21556,20 +21750,8 @@ self.onmessage = function (e) {
                 const qtyPerUnit = inputCountPerAction * (1 - artisanBonus) * actionsForOne;
 
                 const inputQty = materialCalculator_js.calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-                const childPlan = computeBestCraftingPlan(
-                    input.itemHrid,
-                    inputQty,
-                    mode,
-                    visited,
-                    memo,
-                    depth + 1,
-                    maxDepth,
-                    buyRawOnly,
-                    forceRootCraft,
-                    timeCostPerHour,
-                    skipProcessing
-                );
-
+                const childPlan = planChild(input.itemHrid, inputQty);
+                childPlans.push(childPlan);
                 craftCostPerUnit += childPlan.unitCost * qtyPerUnit;
                 childrenTemplate.push({ itemHrid: input.itemHrid, basePerAction: inputCountPerAction, isUpgrade: false });
             }
@@ -21578,20 +21760,8 @@ self.onmessage = function (e) {
         // Upgrade item (NOT affected by artisan bonus)
         if (action.upgradeItemHrid) {
             const qtyPerUnit = actionsForOne; // 1 upgrade per action
-            const upgradePlan = computeBestCraftingPlan(
-                action.upgradeItemHrid,
-                actionsNeeded,
-                mode,
-                visited,
-                memo,
-                depth + 1,
-                maxDepth,
-                buyRawOnly,
-                forceRootCraft,
-                timeCostPerHour,
-                skipProcessing
-            );
-
+            const upgradePlan = planChild(action.upgradeItemHrid, actionsNeeded);
+            childPlans.push(upgradePlan);
             craftCostPerUnit += upgradePlan.unitCost * qtyPerUnit;
             childrenTemplate.push({ itemHrid: action.upgradeItemHrid, basePerAction: 1, isUpgrade: true });
         }
@@ -21623,7 +21793,7 @@ self.onmessage = function (e) {
         const unitCost = shouldBuy ? buyPrice : craftCostPerUnit;
 
         // Cache the decision
-        memo.set(itemHrid, {
+        const decision = {
             strategy,
             unitCost,
             craftCost: craftCostPerUnit,
@@ -21631,51 +21801,13 @@ self.onmessage = function (e) {
             outputCount,
             artisanBonus,
             childrenTemplate: strategy === 'craft' ? childrenTemplate : [],
-        });
+        };
+        memo.set(itemHrid, decision);
 
-        // Build children for the actual quantities
-        let children = [];
-        if (!shouldBuy) {
-            children = [];
-            if (action.inputItems) {
-                for (const input of action.inputItems) {
-                    const inputCountPerAction = input.count || 1;
-                    const inputQty = materialCalculator_js.calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-                    children.push(
-                        computeBestCraftingPlan(
-                            input.itemHrid,
-                            inputQty,
-                            mode,
-                            visited,
-                            memo,
-                            depth + 1,
-                            maxDepth,
-                            buyRawOnly,
-                            forceRootCraft,
-                            timeCostPerHour,
-                            skipProcessing
-                        )
-                    );
-                }
-            }
-            if (action.upgradeItemHrid) {
-                children.push(
-                    computeBestCraftingPlan(
-                        action.upgradeItemHrid,
-                        actionsNeeded,
-                        mode,
-                        visited,
-                        memo,
-                        depth + 1,
-                        maxDepth,
-                        buyRawOnly,
-                        forceRootCraft,
-                        timeCostPerHour,
-                        skipProcessing
-                    )
-                );
-            }
-        }
+        // Pricing already used the actual quantities for this branch, including upgrades.
+        // Only a guard can leave a node unresolved that a later sibling may have since
+        // filled in. Preserve the original memo reconstruction in that uncommon case.
+        const children = shouldBuy ? [] : run.hitGuard ? expandChildren(decision, actionsNeeded) : childPlans;
 
         return {
             itemHrid,
@@ -22361,6 +22493,8 @@ self.onmessage = function (e) {
     const PANEL_ID$1 = 'mwi-risk-of-ruin-panel';
     const LAUNCHER_ID = 'mwi-risk-of-ruin-launcher';
     const MAX_STEPS = 20000;
+    const TRANSMUTE_LIST = 'mwi-ror-transmute-items';
+    const ENHANCE_LIST = 'mwi-ror-enhance-items';
 
     const CHEST_HRIDS = [
         '/items/chimerical_chest',
@@ -22398,6 +22532,7 @@ self.onmessage = function (e) {
             this.isInitialized = false;
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
             this.panel = null;
+            this.itemHridsByList = new Map();
             this.isDragging = false;
             this.dragOffset = { x: 0, y: 0 };
             // Last computed cost-per-action + per-item output quantities, for market-depth-cap.js's
@@ -22527,7 +22662,6 @@ self.onmessage = function (e) {
             this.panel.querySelector('#mwi-ror-run').addEventListener('click', () => this._run());
             this.panel.addEventListener('click', (e) => this._handleApplySubstitutePriceClick(e));
 
-            this._populateItemLists();
             this._renderModeInputs();
         }
 
@@ -22601,9 +22735,11 @@ self.onmessage = function (e) {
                 <input id="mwi-ror-target" type="number" min="1" step="1" value="100" style="${inputStyle}">
             `;
             } else if (mode === 'alchemy') {
+                this._ensureItemList(TRANSMUTE_LIST);
                 container.innerHTML = `
                 <label style="${labelStyle}">${i18n_js.t('riskOfRuinUi.itemToTransmuteLabel')}</label>
-                <input id="mwi-ror-item" list="mwi-ror-transmute-items" style="${inputStyle}" placeholder="${i18n_js.t('riskOfRuinUi.itemNamePlaceholder')}">
+                <input id="mwi-ror-item" list="${TRANSMUTE_LIST}" style="${inputStyle}"
+                    placeholder="${i18n_js.t('riskOfRuinUi.itemNamePlaceholder')}">
                 <label style="${labelStyle}">${i18n_js.t('riskOfRuinUi.catalystLabel')}</label>
                 <select id="mwi-ror-catalyst" style="${inputStyle}">
                     <option value="best">${i18n_js.t('riskOfRuinUi.catalystBestOption')}</option>
@@ -22615,9 +22751,11 @@ self.onmessage = function (e) {
                 <input id="mwi-ror-target" type="number" min="1" step="1" value="100" style="${inputStyle}">
             `;
             } else {
+                this._ensureItemList(ENHANCE_LIST);
                 container.innerHTML = `
                 <label style="${labelStyle}">${i18n_js.t('riskOfRuinUi.itemToEnhanceLabel')}</label>
-                <input id="mwi-ror-item" list="mwi-ror-enhance-items" style="${inputStyle}" placeholder="${i18n_js.t('riskOfRuinUi.itemNamePlaceholder')}">
+                <input id="mwi-ror-item" list="${ENHANCE_LIST}" style="${inputStyle}"
+                    placeholder="${i18n_js.t('riskOfRuinUi.itemNamePlaceholder')}">
                 <label style="${labelStyle}">${i18n_js.t('riskOfRuinUi.targetLevelLabel')}</label>
                 <input id="mwi-ror-target" type="number" min="1" max="20" step="1" value="10" style="${inputStyle}">
                 <label style="${labelStyle}">${i18n_js.t('riskOfRuinUi.startLevelLabel')}</label>
@@ -22628,32 +22766,31 @@ self.onmessage = function (e) {
             }
         }
 
-        _populateItemLists() {
+        // The hidden panel and chest mode need neither item catalog. Build only the selected
+        // mode's options, keeping the first HRID for duplicate translated names as before.
+        _ensureItemList(datalistId) {
+            if (this.itemHridsByList.has(datalistId)) return;
             const gameData = dataManager.getInitClientData();
             if (!gameData?.itemDetailMap) return;
 
-            const transmuteList = document.createElement('datalist');
-            transmuteList.id = 'mwi-ror-transmute-items';
-            const enhanceList = document.createElement('datalist');
-            enhanceList.id = 'mwi-ror-enhance-items';
-
+            const list = document.createElement('datalist');
+            list.id = datalistId;
+            const hrids = new Map();
             for (const [hrid, details] of Object.entries(gameData.itemDetailMap)) {
-                if (details.alchemyDetail?.transmuteDropTable?.length) {
-                    const option = document.createElement('option');
-                    option.value = getItemName(hrid, details.name);
-                    option.dataset.hrid = hrid;
-                    transmuteList.appendChild(option);
-                }
-                if (details.enhancementCosts?.length) {
-                    const option = document.createElement('option');
-                    option.value = getItemName(hrid, details.name);
-                    option.dataset.hrid = hrid;
-                    enhanceList.appendChild(option);
-                }
-            }
+                const eligible =
+                    datalistId === TRANSMUTE_LIST
+                        ? details.alchemyDetail?.transmuteDropTable?.length
+                        : details.enhancementCosts?.length;
+                if (!eligible) continue;
 
-            this.panel.appendChild(transmuteList);
-            this.panel.appendChild(enhanceList);
+                const option = document.createElement('option');
+                option.value = getItemName(hrid, details.name);
+                option.dataset.hrid = hrid;
+                list.appendChild(option);
+                if (!hrids.has(option.value)) hrids.set(option.value, hrid);
+            }
+            this.panel.appendChild(list);
+            this.itemHridsByList.set(datalistId, hrids);
         }
 
         _resolveItemHrid(name, datalistId) {
@@ -22661,9 +22798,7 @@ self.onmessage = function (e) {
             if (!gameData?.itemDetailMap) return null;
             if (gameData.itemDetailMap[name]) return name;
 
-            const datalist = this.panel.querySelector(`#${datalistId}`);
-            const option = Array.from(datalist?.options || []).find((o) => o.value === name);
-            return option?.dataset.hrid || null;
+            return this.itemHridsByList.get(datalistId)?.get(name) || null;
         }
 
         _refillBankroll() {
@@ -22784,7 +22919,7 @@ self.onmessage = function (e) {
                 });
             } else if (mode === 'alchemy') {
                 const name = this.panel.querySelector('#mwi-ror-item').value;
-                const hrid = this._resolveItemHrid(name, 'mwi-ror-transmute-items');
+                const hrid = this._resolveItemHrid(name, TRANSMUTE_LIST);
                 const targetActionCount = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
                 const catalystSelection = this.panel.querySelector('#mwi-ror-catalyst').value;
                 const catalystChoice = catalystSelection === 'best' ? null : catalystSelection;
@@ -22817,7 +22952,7 @@ self.onmessage = function (e) {
                 });
             } else {
                 const name = this.panel.querySelector('#mwi-ror-item').value;
-                const hrid = this._resolveItemHrid(name, 'mwi-ror-enhance-items');
+                const hrid = this._resolveItemHrid(name, ENHANCE_LIST);
                 const targetLevel = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
                 const startLevel = parseInt(this.panel.querySelector('#mwi-ror-start-level').value) || 0;
                 const protectFrom = parseInt(this.panel.querySelector('#mwi-ror-protect-from').value) || 0;
@@ -23377,6 +23512,7 @@ self.onmessage = function (e) {
 
         disable() {
             this.timerRegistry.clearAll();
+            this.itemHridsByList.clear();
             if (this.panel) {
                 unregisterFloatingPanel(this.panel);
                 this.panel.remove();
@@ -23490,43 +23626,18 @@ self.onmessage = function (e) {
         }
     }
 
-    /**
-     * Filter history to entries within a time interval from now.
-     * @param {Array} arr - History array
-     * @param {number} interval - Window in ms
-     * @returns {Array}
-     */
-    function inLastInterval$1(arr, interval) {
+    // Histories are compacted from the tail. XP rates only need the endpoints of
+    // the same contiguous suffix, not a copy of every sample in the window.
+    function intervalStart(arr, interval) {
         const now = Date.now();
-        const result = [];
-        for (let i = arr.length - 1; i >= 0; i--) {
-            if (now - arr[i].t <= interval) {
-                result.unshift(arr[i]);
-            } else {
-                break;
-            }
-        }
-        return result;
+        let start = arr.length;
+        while (start > 0 && now - arr[start - 1].t <= interval) start--;
+        return start;
     }
 
-    /**
-     * Keep at most one entry per interval (for chart resolution).
-     * @param {Array} arr - History array
-     * @param {number} interval - Minimum gap between kept entries
-     * @returns {Array}
-     */
-    function keepOneInInterval(arr, interval) {
-        const filtered = [];
-        for (let i = arr.length - 1; i >= 0; i--) {
-            if (filtered.length === 0) {
-                filtered.unshift(arr[i]);
-            } else if (filtered[0].t - arr[i].t >= interval) {
-                filtered.unshift(arr[i]);
-            } else if (i === 0) {
-                filtered.unshift(arr[i]);
-            }
-        }
-        return filtered;
+    function intervalRate(arr, interval) {
+        const first = intervalStart(arr, interval);
+        return first < arr.length - 1 ? calcXPH$1(arr[first], arr[arr.length - 1]) : 0;
     }
 
     /**
@@ -23546,35 +23657,31 @@ self.onmessage = function (e) {
     /**
      * Compute XP/hr stats for a history array.
      * @param {Array} arr - [{t, xp}, ...]
+     * @param {boolean} includeChart - Only the overview needs chart points.
      * @returns {{lastXPH: number, lastHourXPH: number, lastDayXPH: number, chart: Array}}
      */
-    function calcStats$1(arr) {
+    function calcStats$1(arr, includeChart) {
         const empty = { lastXPH: 0, lastHourXPH: 0, lastDayXPH: 0, chart: [] };
         if (!arr || arr.length < 2) return empty;
 
         // Last XP/h (between last two entries)
         const lastXPH = calcXPH$1(arr[arr.length - 2], arr[arr.length - 1]);
 
-        // Last hour XP/h
-        const last1h = inLastInterval$1(arr, WINDOW_1H$1);
-        const lastHourXPH = last1h.length >= 2 ? calcXPH$1(last1h[0], last1h[last1h.length - 1]) : 0;
-
-        // Last day XP/h
-        const last1d = inLastInterval$1(arr, WINDOW_1D$1);
-        const lastDayXPH = last1d.length >= 2 ? calcXPH$1(last1d[0], last1d[last1d.length - 1]) : 0;
-
-        // Chart: weekly data at 10m resolution
-        const last1w = inLastInterval$1(arr, WINDOW_1W$1);
-        const chartData = keepOneInInterval(last1w, WINDOW_10M$1);
+        const lastHourXPH = intervalRate(arr, WINDOW_1H$1);
+        const lastDayXPH = intervalRate(arr, WINDOW_1D$1);
         const chart = [];
-        for (let i = 1; i < chartData.length; i++) {
-            const prev = chartData[i - 1];
-            const cur = chartData[i];
-            chart.push({
-                t: cur.t,
-                tD: cur.t - prev.t,
-                xpH: calcXPH$1(prev, cur),
-            });
+        if (includeChart) {
+            // Sample backwards from the latest point. Always retain the oldest
+            // point in the week, even when the first bar spans less than 10 min.
+            const first = intervalStart(arr, WINDOW_1W$1);
+            let cur = arr[arr.length - 1];
+            for (let i = arr.length - 2; i >= first; i--) {
+                const prev = arr[i];
+                if (i !== first && cur.t - prev.t < WINDOW_10M$1) continue;
+                chart.push({ t: cur.t, tD: cur.t - prev.t, xpH: calcXPH$1(prev, cur) });
+                cur = prev;
+            }
+            chart.reverse();
         }
 
         return { lastXPH, lastHourXPH, lastDayXPH, chart };
@@ -23640,13 +23747,13 @@ self.onmessage = function (e) {
      * @returns {number|null}
      */
     function calcStableRate(arr, windowMs) {
-        const inWindow = inLastInterval$1(arr, windowMs);
-        if (inWindow.length < 2) return null;
+        const first = intervalStart(arr, windowMs);
+        if (first >= arr.length - 1) return null;
 
-        const span = inWindow[inWindow.length - 1].t - inWindow[0].t;
-        if (span < windowMs * MIN_STABLE_SAMPLE_FRACTION) return null;
+        const latest = arr[arr.length - 1];
+        if (latest.t - arr[first].t < windowMs * MIN_STABLE_SAMPLE_FRACTION) return null;
 
-        return calcXPH$1(inWindow[0], inWindow[inWindow.length - 1]);
+        return calcXPH$1(arr[first], latest);
     }
 
     /**
@@ -23945,19 +24052,21 @@ self.onmessage = function (e) {
         /**
          * Get XP/hr stats for a guild.
          * @param {string} guildName
+         * @param {boolean} [includeChart=true] - Include weekly chart points.
          * @returns {{lastXPH: number, lastHourXPH: number, lastDayXPH: number, chart: Array}}
          */
-        getGuildStats(guildName) {
-            return calcStats$1(this.guildXPHistory[guildName]);
+        getGuildStats(guildName, includeChart = true) {
+            return calcStats$1(this.guildXPHistory[guildName], includeChart);
         }
 
         /**
          * Get XP/hr stats for a guild member.
          * @param {string} characterID
+         * @param {boolean} [includeChart=true] - Include weekly chart points.
          * @returns {{lastXPH: number, lastHourXPH: number, lastDayXPH: number, chart: Array}}
          */
-        getMemberStats(characterID) {
-            return calcStats$1(this.memberXPHistory[characterID]);
+        getMemberStats(characterID, includeChart = true) {
+            return calcStats$1(this.memberXPHistory[characterID], includeChart);
         }
 
         /**
@@ -24059,7 +24168,7 @@ self.onmessage = function (e) {
             const currentXP = this.getCurrentGuildXP(guildName);
             if (currentXP === null) return null;
 
-            const stats = this.getGuildStats(guildName);
+            const stats = this.getGuildStats(guildName, false);
             const rate = stats.lastDayXPH > 0 ? stats.lastDayXPH : stats.lastXPH;
             return calcTimeToLevel(currentXP, rate);
         }
@@ -24529,7 +24638,7 @@ self.onmessage = function (e) {
         constructor() {
             this.initialized = false;
             this.unregisterObservers = [];
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
+            this._memberObservers = new Map();
             this._activityCellCache = {};
         }
 
@@ -24565,7 +24674,6 @@ self.onmessage = function (e) {
 
             // Live refresh on data updates
             this._boundRefreshOverview = () => this._refreshOverviewIfVisible();
-            this._boundRefreshMembers = () => this._refreshMembersIfVisible();
             this._boundRefreshTrials = () => {
                 const el = document.querySelector('[class*="GuildPanel_trialsContent"]');
                 if (el) this._renderTrialSignups(el);
@@ -24576,7 +24684,6 @@ self.onmessage = function (e) {
 
             webSocketHook.on('guild_updated', this._boundRefreshOverview);
             webSocketHook.on('guild_characters_updated', this._boundRefreshOverview);
-            webSocketHook.on('guild_characters_updated', this._boundRefreshMembers);
             webSocketHook.on('guild_characters_updated', this._boundRefreshTrials);
             webSocketHook.on('guild_updated', this._boundRefreshTrials);
             webSocketHook.on('guild_trial_signup_updated', this._boundRefreshTrials);
@@ -24585,7 +24692,6 @@ self.onmessage = function (e) {
             this.unregisterObservers.push(() => {
                 webSocketHook.off('guild_updated', this._boundRefreshOverview);
                 webSocketHook.off('guild_characters_updated', this._boundRefreshOverview);
-                webSocketHook.off('guild_characters_updated', this._boundRefreshMembers);
                 webSocketHook.off('guild_characters_updated', this._boundRefreshTrials);
                 webSocketHook.off('guild_updated', this._boundRefreshTrials);
                 webSocketHook.off('guild_trial_signup_updated', this._boundRefreshTrials);
@@ -24616,13 +24722,12 @@ self.onmessage = function (e) {
                 this._weeklyXPSortDir = this._weeklyXPSortDir === 'desc' ? 'asc' : 'desc';
                 const dir = this._weeklyXPSortDir;
 
-                const rows = Array.from(tbody.children);
-                rows.sort((a, b) => {
-                    const av = this._parseWeeklyXP(a.children[colIdx]?.textContent?.trim() || '');
-                    const bv = this._parseWeeklyXP(b.children[colIdx]?.textContent?.trim() || '');
-                    return dir === 'asc' ? av - bv : bv - av;
-                });
-                for (const row of rows) tbody.appendChild(row);
+                const rows = Array.from(tbody.children, (row) => ({
+                    row,
+                    xp: this._parseWeeklyXP(row.children[colIdx]?.textContent?.trim() || ''),
+                }));
+                rows.sort((a, b) => (dir === 'asc' ? a.xp - b.xp : b.xp - a.xp));
+                for (const { row } of rows) tbody.appendChild(row);
             };
             document.addEventListener('click', this._weeklyXPClickHandler, true);
             this.unregisterObservers.push(() => document.removeEventListener('click', this._weeklyXPClickHandler, true));
@@ -24667,10 +24772,13 @@ self.onmessage = function (e) {
             const idleHTML = this._buildIdleHTML();
             dataGridEl.insertAdjacentHTML('beforeend', statsHTML + idleHTML + chartHTML);
 
-            // Attach chart bar event listeners
-            dataGridEl.querySelectorAll(`.${CSS_PREFIX$1}__bar`).forEach((bar) => {
-                bar.addEventListener('mouseenter', this._onBarEnter);
-                bar.addEventListener('mouseleave', this._onBarLeave);
+            // The bars are leaf nodes. Delegate their hover events to the chart row.
+            const chartRow = dataGridEl.lastElementChild;
+            chartRow.addEventListener('mouseover', (event) => {
+                if (event.target.classList.contains(`${CSS_PREFIX$1}__bar`)) this._onBarEnter(event);
+            });
+            chartRow.addEventListener('mouseout', (event) => {
+                if (event.target.classList.contains(`${CSS_PREFIX$1}__bar`)) this._onBarLeave();
             });
 
             // Time to level
@@ -24850,29 +24958,45 @@ self.onmessage = function (e) {
             // React reuses the same DOM element across the Status/Contributions tabs,
             // updating header text in place. We detect that by watching the thead for
             // changes to game-owned headers, then re-inject our columns for the new view.
-            if (!tableEl._mwiTabObserver) {
+            for (const [table, stop] of this._memberObservers) {
+                if (!table.isConnected) {
+                    stop();
+                    this._memberObservers.delete(table);
+                }
+            }
+            if (!this._memberObservers.has(tableEl)) {
                 const theadTrEl = tableEl.querySelector('thead tr');
                 if (theadTrEl) {
                     const getGameHeaders = () =>
                         Array.from(theadTrEl.children)
                             .filter((th) => !th.classList.contains(CSS_PREFIX$1))
-                            .map((th) => th.textContent.trim())
+                            .map((th) => {
+                                // Sorting adds and replaces our arrows inside native headers.
+                                const icon = th.lastElementChild;
+                                if (!icon?.classList.contains('mwi-col-sort-icon')) return th.textContent.trim();
+                                return th.textContent.slice(0, -icon.textContent.length).trim();
+                            })
                             .join('|');
                     let lastHeaders = getGameHeaders();
+                    let refreshTimer;
 
                     const obs = new MutationObserver(() => {
                         const cur = getGameHeaders();
                         if (cur === lastHeaders) return;
                         lastHeaders = cur;
                         tableEl.querySelectorAll(`.${CSS_PREFIX$1}`).forEach((el) => el.remove());
-                        setTimeout(() => {
+                        clearTimeout(refreshTimer);
+                        refreshTimer = setTimeout(() => {
+                            if (!tableEl.isConnected) return;
                             this._injectMembersColumns(tableEl);
                             this._highlightMembersRows(tableEl);
                         }, 50);
                     });
                     obs.observe(theadTrEl, { childList: true, subtree: true, characterData: true });
-                    tableEl._mwiTabObserver = obs;
-                    this.unregisterObservers.push(() => obs.disconnect());
+                    this._memberObservers.set(tableEl, () => {
+                        obs.disconnect();
+                        clearTimeout(refreshTimer);
+                    });
                 }
             }
 
@@ -24897,42 +25021,6 @@ self.onmessage = function (e) {
             const tbodyEl = tableEl.querySelector('tbody');
             if (!tbodyEl) return;
 
-            const rows = Array.from(tbodyEl.children);
-            const nameToCharId = {};
-            for (const member of memberList) {
-                nameToCharId[member.name] = member.characterID;
-            }
-
-            // Calculate stats for each row
-            const allStats = [];
-            for (const row of rows) {
-                const name = row.children[0]?.textContent?.trim();
-                const charId = nameToCharId[name];
-                const memberStats = charId ? guildXPTracker.getMemberStats(charId) : { lastXPH: 0, lastDayXPH: 0 };
-                const meta = charId ? guildXPTracker.getMemberMeta(charId) : null;
-                const xp = charId ? guildXPTracker.getMemberXP(charId) : 0;
-
-                allStats.push({
-                    name,
-                    charId,
-                    lastXPH: memberStats.lastXPH,
-                    lastDayXPH: memberStats.lastDayXPH,
-                    gameMode: meta?.gameMode || 'standard',
-                    joinTime: meta?.joinTime || null,
-                    xp: xp || 0,
-                    inactiveTime: meta?.inactiveTime || null,
-                    isOnline: meta?.isOnline || false,
-                    actionType: meta?.actionType || '',
-                    hideOnlineStatus: meta?.hideOnlineStatus || false,
-                });
-            }
-
-            // Compute rankings
-            const byLastXPH = allStats.slice().sort((a, b) => b.lastXPH - a.lastXPH);
-            const byLastDayXPH = allStats.slice().sort((a, b) => b.lastDayXPH - a.lastDayXPH);
-            for (let i = 0; i < byLastXPH.length; i++) byLastXPH[i].lastXPH_rank = i + 1;
-            for (let i = 0; i < byLastDayXPH.length; i++) byLastDayXPH[i].lastDayXPH_rank = i + 1;
-
             const theadTr = tableEl.querySelector('thead tr');
             if (!theadTr) return;
 
@@ -24943,6 +25031,38 @@ self.onmessage = function (e) {
             const isStatusTab = activityIndex >= 0;
             const insertAfter = theadTr.children.length - 1;
 
+            const rows = Array.from(tbodyEl.children);
+            const nameToCharId = {};
+            for (const member of memberList) {
+                nameToCharId[member.name] = member.characterID;
+            }
+
+            const showLastXPH = !isStatusTab && config.getSetting('guildMembersShowLastXPH', true);
+            const showLastDayXPH = !isStatusTab && config.getSetting('guildMembersShowLastDayXPH', true);
+            const needsRates = showLastXPH || showLastDayXPH;
+            const allStats = [];
+            for (const row of rows) {
+                const name = row.children[0]?.textContent?.trim();
+                const charId = nameToCharId[name];
+                const memberStats = charId && needsRates ? guildXPTracker.getMemberStats(charId, false) : null;
+                const meta = charId ? guildXPTracker.getMemberMeta(charId) : null;
+                const xp = charId && !isStatusTab ? guildXPTracker.getMemberXP(charId) : 0;
+
+                allStats.push({
+                    name,
+                    charId,
+                    lastXPH: memberStats?.lastXPH ?? 0,
+                    lastDayXPH: memberStats?.lastDayXPH ?? 0,
+                    gameMode: meta?.gameMode || 'standard',
+                    joinTime: meta?.joinTime || null,
+                    xp: xp || 0,
+                    inactiveTime: meta?.inactiveTime || null,
+                    isOnline: meta?.isOnline || false,
+                    actionType: meta?.actionType || '',
+                    hideOnlineStatus: meta?.hideOnlineStatus || false,
+                });
+            }
+
             const gameModes = {
                 standard: i18n_js.t('guildXpDisplay.gameModeStandardAbbr'),
                 ironcow: i18n_js.t('guildXpDisplay.gameModeIroncowAbbr'),
@@ -24950,8 +25070,6 @@ self.onmessage = function (e) {
             };
             const showGameMode = config.getSetting('guildMembersShowGameMode', false);
             const showJoined = config.getSetting('guildMembersShowJoined', true);
-            const showLastXPH = config.getSetting('guildMembersShowLastXPH', true);
-            const showLastDayXPH = config.getSetting('guildMembersShowLastDayXPH', true);
             const activityTab = config.getSettingValue('guildMembersActivityTab', 'contributions');
 
             // Joined column — Status tab only
@@ -25013,6 +25131,8 @@ self.onmessage = function (e) {
             let colOffset = 0;
 
             if (showLastXPH) {
+                const ranked = allStats.slice().sort((a, b) => b.lastXPH - a.lastXPH);
+                for (let i = 0; i < ranked.length; i++) ranked[i].lastXPH_rank = i + 1;
                 addColumn(tableEl, CSS_PREFIX$1, {
                     name: i18n_js.t('guildXpDisplay.lastXph'),
                     insertAfter: insertAfter + colOffset,
@@ -25030,6 +25150,8 @@ self.onmessage = function (e) {
 
             // Last day XP/h column — Contributions tab
             if (showLastDayXPH) {
+                const ranked = allStats.slice().sort((a, b) => b.lastDayXPH - a.lastDayXPH);
+                for (let i = 0; i < ranked.length; i++) ranked[i].lastDayXPH_rank = i + 1;
                 addColumn(tableEl, CSS_PREFIX$1, {
                     name: i18n_js.t('guildXpDisplay.lastDayXph'),
                     insertAfter: insertAfter + colOffset,
@@ -25097,13 +25219,10 @@ self.onmessage = function (e) {
                     el.textContent.includes(translateGameName('guildPanel', 'guildExp', 'Guild Exp'))
             );
             if (expHeader && !expHeader.querySelector('.mwi-col-sort-icon')) {
+                const xpByName = new Map(allStats.map((stat) => [stat.name, stat.xp]));
                 makeColumnSortable(expHeader, {
                     sortId: 'xp',
-                    valueGetter: (trEl) => {
-                        const name = trEl.children[0]?.textContent?.trim();
-                        const stat = allStats.find((s) => s.name === name);
-                        return stat?.xp || 0;
-                    },
+                    valueGetter: (trEl) => xpByName.get(trEl.children[0]?.textContent?.trim()) || 0,
                 });
             }
 
@@ -25211,11 +25330,6 @@ self.onmessage = function (e) {
                     }
                 }
             }
-        }
-
-        _refreshMembersIfVisible() {
-            // Members tab re-renders fully on data change, so DOM observer will re-fire.
-            // No explicit refresh needed.
         }
 
         // ─── Trials tab ──────────────────────────────────────────────────────────
@@ -25343,7 +25457,7 @@ self.onmessage = function (e) {
             const allStats = [];
             for (const row of rows) {
                 const name = row.children[1]?.textContent?.trim();
-                const stats = name ? guildXPTracker.getGuildStats(name) : { lastXPH: 0, lastDayXPH: 0 };
+                const stats = name ? guildXPTracker.getGuildStats(name, false) : { lastXPH: 0, lastDayXPH: 0 };
                 allStats.push({ name, lastXPH: stats.lastXPH, lastDayXPH: stats.lastDayXPH });
             }
 
@@ -25442,11 +25556,14 @@ self.onmessage = function (e) {
                 unregister();
             }
             this.unregisterObservers = [];
-            this.timerRegistry.clearAll();
+            for (const stop of this._memberObservers.values()) stop();
+            this._memberObservers.clear();
+            this._activityCellCache = {};
 
             // Remove all injected elements
             document.querySelectorAll(`.${CSS_PREFIX$1}`).forEach((el) => el.remove());
             document.querySelectorAll(`.${CSS_PREFIX$1}__tooltip`).forEach((el) => el.remove());
+            document.querySelectorAll('.mwi-trial-signups').forEach((el) => el.remove());
             document.getElementById('mwi-guild-activity-hide')?.remove();
 
             // Restore the native "Exp to Level Up" card's own height/class and the grid item that
@@ -25678,18 +25795,18 @@ self.onmessage = function (e) {
      * @returns {Array} rows in itemDetailMap iteration order (buildTbody sorts on demand)
      */
     function buildCreditRows(itemDetailMap, creditHrid, { includeToken = true } = {}) {
-        const {
-            sell: cheapestSellAll,
-            buy: cheapestBuyAll,
-            sellOutlier,
-            buyOutlier,
-        } = buildCheapestPerCredit(itemDetailMap);
-        const tokenSellRow = buildGuildTokenValueByCredit(itemDetailMap, cheapestSellAll, sellOutlier).find(
-            (r) => r.creditItemHrid === creditHrid
-        );
-        const tokenBuyRow = buildGuildTokenValueByCredit(itemDetailMap, cheapestBuyAll, buyOutlier).find(
-            (r) => r.creditItemHrid === creditHrid
-        );
+        let tokenSellRow;
+        let tokenBuyRow;
+        const tokenConversions = itemDetailMap[GUILD_TOKEN_HRID]?.guildCreditConversions;
+        if (includeToken && tokenConversions?.some((conv) => conv.creditItemHrid === creditHrid)) {
+            const { sell, buy, sellOutlier, buyOutlier } = buildCheapestPerCredit(itemDetailMap);
+            tokenSellRow = buildGuildTokenValueByCredit(itemDetailMap, sell, sellOutlier).find(
+                (r) => r.creditItemHrid === creditHrid
+            );
+            tokenBuyRow = buildGuildTokenValueByCredit(itemDetailMap, buy, buyOutlier).find(
+                (r) => r.creditItemHrid === creditHrid
+            );
+        }
         const tokenAskGPC = tokenSellRow?.goldPerToken ?? null;
         const tokenBidGPC = tokenBuyRow?.goldPerToken ?? null;
 
@@ -25823,13 +25940,14 @@ self.onmessage = function (e) {
     function buildTopConversions(itemDetailMap, n) {
         const byCredit = {};
         for (const [hrid, item] of Object.entries(itemDetailMap)) {
-            for (const conv of item.guildCreditConversions || []) {
+            if (!item.guildCreditConversions?.length) continue;
+            const askInfo = marketData_js.getItemPriceOutlierInfo(hrid, { mode: 'ask' });
+            const bidInfo = marketData_js.getItemPriceOutlierInfo(hrid, { mode: 'bid' });
+            const askPrice = askInfo.value;
+            const bidPrice = bidInfo.value;
+            if (!askPrice && !bidPrice) continue;
+            for (const conv of item.guildCreditConversions) {
                 const creditHrid = conv.creditItemHrid;
-                const askInfo = marketData_js.getItemPriceOutlierInfo(hrid, { mode: 'ask' });
-                const bidInfo = marketData_js.getItemPriceOutlierInfo(hrid, { mode: 'bid' });
-                const askPrice = askInfo.value;
-                const bidPrice = bidInfo.value;
-                if (!askPrice && !bidPrice) continue;
                 const askGPC = askPrice > 0 ? (askPrice * conv.itemCount) / conv.creditCount : null;
                 const bidGPC = bidPrice > 0 ? (bidPrice * conv.itemCount) / conv.creditCount : null;
                 if (!byCredit[creditHrid]) byCredit[creditHrid] = [];
@@ -25859,10 +25977,22 @@ self.onmessage = function (e) {
         return byCredit;
     }
 
+    // Guild exchanges count every stack in inventory, including enhanced items.
+    function getGuildInventoryCounts(materials) {
+        const counts = new Map(materials?.map(({ itemHrid }) => [itemHrid, 0]));
+        for (const item of dataManager.getInventory() || []) {
+            if (item.itemLocationHrid !== '/item_locations/inventory' || (materials && !counts.has(item.itemHrid)))
+                continue;
+            counts.set(item.itemHrid, (counts.get(item.itemHrid) || 0) + (item.count || 0));
+        }
+        return counts;
+    }
+
     class GuildCreditValue {
         constructor() {
             this.initialized = false;
             this.unregisterObservers = [];
+            this._modalBindings = new Map();
             this.autofillManager = createAutofillManager('GuildCreditValue-MissingMats');
             this._shrineTabCleanup = null;
             this._guildSessionId = null;
@@ -25978,7 +26108,20 @@ self.onmessage = function (e) {
             this.initialized = true;
         }
 
+        _resetModalBindings(modalEl) {
+            for (const [modal, bindings] of this._modalBindings) {
+                if (modal === modalEl || !modal.isConnected) {
+                    bindings.cleanupAll();
+                    this._modalBindings.delete(modal);
+                }
+            }
+            const bindings = cleanupRegistry_js.createCleanupRegistry();
+            this._modalBindings.set(modalEl, bindings);
+            return bindings;
+        }
+
         _render(modalEl) {
+            const bindings = this._resetModalBindings(modalEl);
             if (!config.getSetting('guildCreditValue', true)) return;
 
             modalEl.querySelectorAll(`.${CSS_CLASS}`).forEach((el) => el.remove());
@@ -26115,22 +26258,35 @@ self.onmessage = function (e) {
 
             exchangeBtn.insertAdjacentElement('afterend', wrapper);
 
+            // React can replace the quantity input while keeping the same modal.
+            const refreshAdvisor = () => this._renderExchangeAdvisor(modalEl, creditHrid, rows);
+            let input;
+            let unbind;
+            const bindQuantity = () => {
+                const nextInput = modalEl.querySelector('input[class*="Input_input"]');
+                if (input === nextInput) return;
+                unbind?.();
+                input = nextInput;
+                unbind = input ? bindings.registerListener(input, 'input', refreshAdvisor) : null;
+            };
+
             // Exchange advisor — initial render + re-render on item selection change
             if (config.getSetting('guildCreditExchangeAdvisor', true)) {
-                this._renderExchangeAdvisor(modalEl, creditHrid, rows);
+                refreshAdvisor();
 
                 const itemSelector = modalEl.querySelector('[class*="ItemSelector_itemContainer"]');
                 if (itemSelector) {
                     const observer = new MutationObserver(() => {
-                        this._renderExchangeAdvisor(modalEl, creditHrid, rows);
+                        refreshAdvisor();
                         this._renderExchangeAllButton(modalEl, creditHrid);
-                        this._bindAdvisorToQuantity(modalEl, creditHrid, rows);
+                        bindQuantity();
                     });
                     observer.observe(itemSelector, { subtree: true, childList: true, attributes: true });
+                    bindings.registerObserver(observer);
                 }
             }
 
-            this._bindAdvisorToQuantity(modalEl, creditHrid, rows);
+            bindQuantity();
 
             // "ALL" quick-fill button — the two quantity inputs only exist once an item is
             // selected, so this also needs the initial call here (covers a pre-selected item).
@@ -26140,18 +26296,6 @@ self.onmessage = function (e) {
             if (config.getSetting('guildShrineUpgradePlanner', true)) {
                 this._renderShrinePlanner(modalEl);
             }
-        }
-
-        /**
-         * The advisor's result depends on the "You give" quantity, so re-render when it changes.
-         * The input only exists once an item is selected and can be replaced by the game, so this
-         * runs from the selection observer and binds each input element once.
-         */
-        _bindAdvisorToQuantity(modalEl, creditHrid, rows) {
-            const giveInput = modalEl.querySelectorAll('input[class*="Input_input"]')[0];
-            if (!giveInput || giveInput.dataset.mwiAdvisorBound) return;
-            giveInput.dataset.mwiAdvisorBound = '1';
-            giveInput.addEventListener('input', () => this._renderExchangeAdvisor(modalEl, creditHrid, rows));
         }
 
         _renderShrinePlanner(modalEl) {
@@ -26595,6 +26739,7 @@ self.onmessage = function (e) {
 
             const requirements = modalEl.querySelector('[class*="GuildPanel_itemRequirements"]');
             if (!requirements) return;
+            const bindings = this._resetModalBindings(modalEl);
 
             const upgradeBtn = modalEl.querySelector('button');
             if (!upgradeBtn) return;
@@ -26620,7 +26765,7 @@ self.onmessage = function (e) {
             const inputCounts = Array.from(requirements.querySelectorAll('[class*="GuildPanel_inputCount"]'));
             if (itemContainers.length === 0) return;
 
-            const inventory = dataManager.getInventory();
+            const counts = getGuildInventoryCounts();
             const rows = [];
             let totalSell = 0;
             let totalBuy = 0;
@@ -26634,9 +26779,7 @@ self.onmessage = function (e) {
 
                 const itemHrid = `/items/${spriteId}`;
                 const required = parseInt(inputCounts[i]?.textContent?.replace(/[^0-9]/g, '') || '', 10) || 0;
-                const owned = inventory
-                    .filter((inv) => inv.itemHrid === itemHrid && inv.itemLocationHrid === '/item_locations/inventory')
-                    .reduce((sum, inv) => sum + (inv.count || 0), 0);
+                const owned = counts.get(itemHrid) || 0;
                 const effectiveRequired = Math.max(0, required - owned);
                 const itemName = gameData.itemDetailMap?.[itemHrid]?.name || spriteId.replace(/_/g, ' ');
                 const isToken = itemHrid.includes('guild_token');
@@ -26848,9 +26991,7 @@ self.onmessage = function (e) {
                 const top = (topConversions[row.creditHrid] || [])[0];
                 if (!top?.hrid) continue;
                 const qtyNeeded = Math.ceil(row.effectiveRequired / top.creditCount) * top.itemCount;
-                const have = inventory
-                    .filter((i) => i.itemHrid === top.hrid && i.itemLocationHrid === '/item_locations/inventory')
-                    .reduce((sum, i) => sum + (i.count || 0), 0);
+                const have = counts.get(top.hrid) || 0;
                 const missing = Math.max(0, qtyNeeded - have);
                 if (missing > 0) {
                     missingMats.push({
@@ -27003,19 +27144,13 @@ self.onmessage = function (e) {
                                 return;
                             }
 
-                            const inventory = dataManager.getInventory() || [];
                             const model = this._guildActiveWorkflowModel;
                             if (!model || model.sessionId !== sessionId) return;
 
+                            const counts = getGuildInventoryCounts(model.materials);
                             let anyRemaining = false;
                             for (const material of model.materials) {
-                                const have = inventory
-                                    .filter(
-                                        (item) =>
-                                            item.itemHrid === material.itemHrid &&
-                                            item.itemLocationHrid === '/item_locations/inventory'
-                                    )
-                                    .reduce((sum, item) => sum + (item.count || 0), 0);
+                                const have = counts.get(material.itemHrid) || 0;
                                 material.missing = Math.max(0, material.required - have);
                                 if (material.missing > 0) anyRemaining = true;
                             }
@@ -27071,7 +27206,9 @@ self.onmessage = function (e) {
 
             const levelEl = modalEl.querySelector('[class*="GuildPanel_level"]');
 
-            upgradeBtn.addEventListener(
+            if (!levelEl) return;
+            bindings.registerListener(
+                upgradeBtn,
                 'click',
                 () => {
                     const observer = new MutationObserver(() => {
@@ -27079,6 +27216,7 @@ self.onmessage = function (e) {
                         this._renderShrine(modalEl);
                     });
                     observer.observe(levelEl, { subtree: true, childList: true, characterData: true });
+                    bindings.registerObserver(observer);
                 },
                 { once: true }
             );
@@ -27107,6 +27245,9 @@ self.onmessage = function (e) {
             const sessionId = this._guildSessionId ?? this._guildActiveWorkflowModel?.sessionId ?? null;
             if (sessionId !== null && marketplaceSession_js.marketplaceSession.isActive(sessionId)) marketplaceSession_js.marketplaceSession.end(sessionId);
             else this.teardownGuildMarketplaceSession();
+            for (const bindings of this._modalBindings.values()) bindings.cleanupAll();
+            this._modalBindings.clear();
+            this.autofillManager.cleanup();
             this.unregisterObservers.forEach((fn) => fn());
             this.unregisterObservers = [];
             if (this._shrineTabCleanup) {
@@ -27197,19 +27338,6 @@ self.onmessage = function (e) {
         }
     }
 
-    function inLastInterval(arr, interval) {
-        const now = Date.now();
-        const result = [];
-        for (let i = arr.length - 1; i >= 0; i--) {
-            if (now - arr[i].t <= interval) {
-                result.unshift(arr[i]);
-            } else {
-                break;
-            }
-        }
-        return result;
-    }
-
     function calcXPH(prev, cur) {
         const tDeltaMs = cur.t - prev.t;
         if (tDeltaMs <= 0) return 0;
@@ -27220,15 +27348,23 @@ self.onmessage = function (e) {
         const empty = { lastXPH: 0, lastHourXPH: 0, lastDayXPH: 0 };
         if (!arr || arr.length < 2) return empty;
 
-        const lastXPH = calcXPH(arr[arr.length - 2], arr[arr.length - 1]);
-
-        const last1h = inLastInterval(arr, WINDOW_1H);
-        const lastHourXPH = last1h.length >= 2 ? calcXPH(last1h[0], last1h[last1h.length - 1]) : 0;
-
-        const last1d = inLastInterval(arr, WINDOW_1D);
-        const lastDayXPH = last1d.length >= 2 ? calcXPH(last1d[0], last1d[last1d.length - 1]) : 0;
-
-        return { lastXPH, lastHourXPH, lastDayXPH };
+        // Only window endpoints affect the rates. Avoid repeatedly prepending points to
+        // two temporary arrays for every visible player.
+        const now = Date.now();
+        const last = arr[arr.length - 1];
+        let hour = last;
+        let day = last;
+        for (let i = arr.length - 2; i >= 0; i--) {
+            const age = now - arr[i].t;
+            if (age > WINDOW_1D) break;
+            day = arr[i];
+            if (age <= WINDOW_1H) hour = arr[i];
+        }
+        return {
+            lastXPH: calcXPH(arr[arr.length - 2], last),
+            lastHourXPH: calcXPH(hour, last),
+            lastDayXPH: calcXPH(day, last),
+        };
     }
 
     // ─── Tracker class ──────────────────────────────────────────────────────────
@@ -27236,6 +27372,7 @@ self.onmessage = function (e) {
     class LeaderboardXPTracker {
         constructor() {
             this.initialized = false;
+            this.pendingLoad = null;
             this.playerXPHistory = {}; // `${category}_${playerName}` → [{t, xp}]
             this.lastLeaderboardCategory = null;
             this.unregisterHandlers = [];
@@ -27243,16 +27380,24 @@ self.onmessage = function (e) {
 
         async initialize() {
             if (this.initialized) return;
+            if (this.pendingLoad) return this.pendingLoad;
             if (!config.getSetting('leaderboardXPTracker', true)) return;
 
             // Load history BEFORE registering WS listener to avoid race condition where
             // leaderboard_updated arrives before storage resolves, causing history to be overwritten.
-            this.playerXPHistory = await storage.get('playerXP', STORE_NAME$2, {});
+            const load = storage.get('playerXP', STORE_NAME$2, {});
+            this.pendingLoad = load;
+            try {
+                const history = await load;
+                if (this.pendingLoad !== load) return;
+                this.playerXPHistory = history;
+            } finally {
+                if (this.pendingLoad === load) this.pendingLoad = null;
+            }
 
-            this._boundOnLeaderboardUpdated = (data) => this._onLeaderboardUpdated(data);
-            webSocketHook.on('leaderboard_updated', this._boundOnLeaderboardUpdated);
-            this.unregisterHandlers.push(() => webSocketHook.off('leaderboard_updated', this._boundOnLeaderboardUpdated));
-
+            const handler = (data) => this._onLeaderboardUpdated(data);
+            webSocketHook.on('leaderboard_updated', handler);
+            this.unregisterHandlers.push(() => webSocketHook.off('leaderboard_updated', handler));
             this.initialized = true;
         }
 
@@ -27282,7 +27427,7 @@ self.onmessage = function (e) {
                 const history = this.playerXPHistory[key];
                 // Only record when XP changes — repeated same-XP navigations would otherwise
                 // extend the time window without changing the delta, causing rates to decay.
-                if (history.length === 0 || history[history.length - 1].xp !== xp) {
+                if (history.length === 0 || xp > history[history.length - 1].xp) {
                     pushXP(history, { t, xp });
                     changed = true;
                 }
@@ -27315,6 +27460,7 @@ self.onmessage = function (e) {
         }
 
         disable() {
+            this.pendingLoad = null;
             for (const unregister of this.unregisterHandlers) {
                 unregister();
             }
@@ -27482,51 +27628,42 @@ self.onmessage = function (e) {
             this.unregisterHandlers = [];
             this.permissionGranted = false;
             this.characterSwitchingHandler = null;
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
+            this.pendingNotifications = new Map();
         }
 
         /**
          * Initialize empty queue notification
          */
         async initialize() {
-            if (!config.getSetting('notifiEmptyAction')) {
-                return;
-            }
+            if (this.characterSwitchingHandler || !config.getSetting('notifiEmptyAction')) return;
 
-            // Request notification permission
-            await this.requestPermission();
-
-            // Listen for action updates
-            this.registerWebSocketListeners();
-
-            this.characterSwitchingHandler = () => {
-                this.disable();
-            };
-
-            dataManager.on('character_switching', this.characterSwitchingHandler);
+            // Permission prompts can outlive a feature toggle or character switch.
+            const onSwitch = () => this.disable();
+            this.characterSwitchingHandler = onSwitch;
+            dataManager.on('character_switching', onSwitch);
+            const granted = await this.requestPermission();
+            if (this.characterSwitchingHandler !== onSwitch) return;
+            this.permissionGranted = granted;
+            if (granted) this.registerWebSocketListeners();
         }
 
         /**
          * Request browser notification permission
+         * @returns {Promise<boolean>} Whether the browser granted permission
          */
         async requestPermission() {
             if (!('Notification' in window)) {
                 console.warn('[Empty Queue Notification] Browser notifications not supported');
-                return;
+                return false;
             }
 
-            if (Notification.permission === 'granted') {
-                this.permissionGranted = true;
-                return;
-            }
-
-            if (Notification.permission !== 'denied') {
-                try {
-                    const permission = await Notification.requestPermission();
-                    this.permissionGranted = permission === 'granted';
-                } catch (error) {
-                    console.warn('[Empty Queue Notification] Permission request failed:', error);
-                }
+            if (Notification.permission === 'granted') return true;
+            if (Notification.permission === 'denied') return false;
+            try {
+                return (await Notification.requestPermission()) === 'granted';
+            } catch (error) {
+                console.warn('[Empty Queue Notification] Permission request failed:', error);
+                return false;
             }
         }
 
@@ -27603,8 +27740,15 @@ self.onmessage = function (e) {
                 };
 
                 // Auto-close after 5 seconds
-                const closeTimeout = setTimeout(() => notification.close(), 5000);
-                this.timerRegistry.registerTimeout(closeTimeout);
+                const closeTimeout = setTimeout(() => {
+                    this.pendingNotifications.delete(notification);
+                    notification.close();
+                }, 5000);
+                this.pendingNotifications.set(notification, closeTimeout);
+                notification.onclose = () => {
+                    clearTimeout(closeTimeout);
+                    this.pendingNotifications.delete(notification);
+                };
             } catch (error) {
                 console.error('[Empty Queue Notification] Failed to send notification:', error);
             }
@@ -27622,7 +27766,12 @@ self.onmessage = function (e) {
             this.unregisterHandlers.forEach((unregister) => unregister());
             this.unregisterHandlers = [];
             this.wasEmpty = false;
-            this.timerRegistry.clearAll();
+            this.permissionGranted = false;
+            for (const [notification, timer] of this.pendingNotifications) {
+                clearTimeout(timer);
+                notification.close();
+            }
+            this.pendingNotifications.clear();
         }
     }
 
@@ -27828,6 +27977,7 @@ self.onmessage = function (e) {
         constructor() {
             this.panel = null;
             this.bodyEl = null;
+            this._lastHtml = null;
             this.timers = timerRegistry_js.createTimerRegistry();
             this.collapsed = false;
             this.isDragging = false;
@@ -27919,6 +28069,7 @@ self.onmessage = function (e) {
                 this.panel = null;
             }
             this.bodyEl = null;
+            this._lastHtml = null;
         }
 
         /**
@@ -27999,6 +28150,7 @@ self.onmessage = function (e) {
                 e.stopPropagation();
                 this.collapsed = !this.collapsed;
                 this.bodyEl.style.display = this.collapsed ? 'none' : 'block';
+                if (!this.collapsed) this._updateDisplay();
                 e.target.textContent = this.collapsed ? '+' : '−';
                 storage.set('queueMonitor_collapsed', this.collapsed, 'settings');
             });
@@ -28015,8 +28167,11 @@ self.onmessage = function (e) {
             this._dragMouseDownHandler = (e) => {
                 if (e.target.tagName === 'BUTTON') return;
                 this.isDragging = true;
-                this.dragOffset.x = e.clientX - this.panel.getBoundingClientRect().left;
-                this.dragOffset.y = e.clientY - this.panel.getBoundingClientRect().top;
+                const rect = this.panel.getBoundingClientRect();
+                this.dragOffset.x = e.clientX - rect.left;
+                this.dragOffset.y = e.clientY - rect.top;
+                document.addEventListener('mousemove', this._dragMouseMoveHandler);
+                document.addEventListener('mouseup', this._dragMouseUpHandler);
                 header.style.cursor = 'grabbing';
                 e.preventDefault();
             };
@@ -28034,6 +28189,8 @@ self.onmessage = function (e) {
             this._dragMouseUpHandler = () => {
                 if (this.isDragging) {
                     this.isDragging = false;
+                    document.removeEventListener('mousemove', this._dragMouseMoveHandler);
+                    document.removeEventListener('mouseup', this._dragMouseUpHandler);
                     header.style.cursor = 'grab';
 
                     const rect = this.panel.getBoundingClientRect();
@@ -28042,8 +28199,6 @@ self.onmessage = function (e) {
             };
 
             header.addEventListener('mousedown', this._dragMouseDownHandler);
-            document.addEventListener('mousemove', this._dragMouseMoveHandler);
-            document.addEventListener('mouseup', this._dragMouseUpHandler);
         }
 
         _removeDragHandlers() {
@@ -28095,25 +28250,25 @@ self.onmessage = function (e) {
          * Update the display with current snapshot data
          */
         _updateDisplay() {
-            if (!this.bodyEl) return;
+            if (!this.bodyEl || this.collapsed) return;
 
             const snapshots = queueSnapshot.getOtherCharacterSnapshots();
 
+            let html = '';
             if (snapshots.length === 0) {
-                this.bodyEl.innerHTML = `<div style="color:#666; font-size:11px; text-align:center; padding:4px 0;">
+                html = `<div style="color:#666; font-size:11px; text-align:center; padding:4px 0;">
                 ${i18n_js.t('queueMonitorUi.noOtherCharacterDataMessage')}
             </div>`;
-                return;
             }
 
             // Sort by character name
             snapshots.sort((a, b) => a.characterName.localeCompare(b.characterName));
 
-            let html = '';
+            const now = Date.now();
             for (const snap of snapshots) {
-                const elapsed = (Date.now() - snap.timestamp) / 1000;
+                const elapsed = (now - snap.timestamp) / 1000;
                 const remaining = Math.max(0, snap.totalQueueSeconds - elapsed);
-                const isStale = Date.now() - snap.timestamp > STALE_THRESHOLD;
+                const isStale = now - snap.timestamp > STALE_THRESHOLD;
                 const isExpanded = this._expandedChars.has(String(snap.characterId));
 
                 // Color coding
@@ -28152,7 +28307,7 @@ self.onmessage = function (e) {
                 html += `</div>`;
 
                 if (isStale) {
-                    html += `<div style="color:#f39c12; font-size:10px; margin-left:14px; margin-top:2px;">${i18n_js.t('queueMonitorUi.staleLabel', { hours: Math.round((Date.now() - snap.timestamp) / 3600000) })}</div>`;
+                    html += `<div style="color:#f39c12; font-size:10px; margin-left:14px; margin-top:2px;">${i18n_js.t('queueMonitorUi.staleLabel', { hours: Math.round((now - snap.timestamp) / 3600000) })}</div>`;
                 }
 
                 // Expanded action details
@@ -28184,7 +28339,9 @@ self.onmessage = function (e) {
                 html += `</div>`;
             }
 
+            if (html === this._lastHtml) return;
             this.bodyEl.innerHTML = html;
+            this._lastHtml = html;
 
             // Attach click handlers for expand/collapse
             const charRows = this.bodyEl.querySelectorAll('[data-char-id]');
@@ -28228,13 +28385,10 @@ self.onmessage = function (e) {
         name: 'Queue Monitor',
 
         initialize: async () => {
-            // Always init snapshot listener (must survive setting toggles)
+            if (settingChangeHandler) return;
+
+            // Install the toggle before awaiting UI storage so disable can always remove it.
             queueSnapshot.initialize();
-
-            if (config.getSetting('queueMonitor')) {
-                await queueMonitorUI.initialize();
-            }
-
             settingChangeHandler = (enabled) => {
                 if (enabled) {
                     void queueMonitorUI.initialize();
@@ -28243,6 +28397,10 @@ self.onmessage = function (e) {
                 }
             };
             config.onSettingChange('queueMonitor', settingChangeHandler);
+
+            if (config.getSetting('queueMonitor')) {
+                await queueMonitorUI.initialize();
+            }
         },
 
         disable: () => {
@@ -28457,8 +28615,7 @@ self.onmessage = function (e) {
     }
 
     /** Enriched name matching native getActionDisplayName() - item name, enhancement level, combat tier/party. */
-    function buildDisplayName(actionObj, actionDetails) {
-        const baseName = getActionName(actionObj.actionHrid, actionDetails?.name || actionObj.actionHrid);
+    function buildDisplayName(actionObj, actionDetails, baseName) {
         if (!actionDetails) return baseName;
 
         if (actionDetails.type === '/action_types/alchemy' && actionObj.primaryItemHash) {
@@ -28559,15 +28716,9 @@ self.onmessage = function (e) {
         lookup.byEnhancedKey[enhancedKey] = Math.max(0, (lookup.byEnhancedKey[enhancedKey] || 0) + delta);
     }
 
-    /**
-     * Projects the deterministic inventory delta of one ordinary recipe/gathering segment. Declines
-     * (supported: false) for Alchemy (dynamic bulk/catalyst/success-rate coin math not replicated here) and
-     * Enhancing (stochastic; already routed to its own uncertainty reason earlier in the loop for a live
-     * queue - kept here only as a defensive guard). Uses timing.count (completed queued actions), never
-     * baseActionsNeeded (time-consuming actions after efficiency) - materials are consumed per queued
-     * action, matching Action Time Display's own resource-limiter semantics.
-     */
-    function projectOrdinaryDeterministicInventory(actionDetails, timing, inventoryLookup, actionContext) {
+    // Only computeLiveProjection can pass its own private working copy. Public callers (including
+    // Item Consumption) must always receive an independent lookup for a supported projection.
+    function projectInventory(actionDetails, timing, inventoryLookup, actionContext, ownsLookup) {
         if (!Number.isFinite(timing?.count) || timing.count < 0) {
             return { supported: false, inventoryLookup };
         }
@@ -28575,7 +28726,7 @@ self.onmessage = function (e) {
             return { supported: false, inventoryLookup };
         }
 
-        const next = cloneInventoryLookup(inventoryLookup);
+        const next = ownsLookup ? inventoryLookup : cloneInventoryLookup(inventoryLookup);
         const context = actionContext ?? resolveActionContext(actionDetails.type);
         const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
         const drinkConcentration = teaParser_js.getDrinkConcentration(context.equipment, itemDetailMap);
@@ -28806,10 +28957,11 @@ self.onmessage = function (e) {
         certainty,
         stopCause,
     }) {
+        const actionName = getActionName(actionObj.actionHrid, actionDetails?.name || actionObj.actionHrid);
         return {
             actionHrid: actionObj.actionHrid,
-            actionName: getActionName(actionObj.actionHrid, actionDetails?.name || actionObj.actionHrid),
-            displayName: buildDisplayName(actionObj, actionDetails),
+            actionName,
+            displayName: buildDisplayName(actionObj, actionDetails, actionName),
             actionTypeHrid: actionDetails?.type || null,
             startAt,
             endAt,
@@ -28836,7 +28988,8 @@ self.onmessage = function (e) {
             return { segments: [], terminalCause: 'idle', terminalAt: now, certainty: 'trustworthy' };
         }
 
-        let inventoryLookup = actionTimeDisplay.buildInventoryLookup(dataManager.getInventory());
+        let inventoryLookup;
+        let ownsLookup = false;
         const drinkCutoffCache = new Map();
         const unknownBalanceHrids = new Set();
         const possibleExtraHrids = new Set();
@@ -28925,6 +29078,8 @@ self.onmessage = function (e) {
                 pushUncertain(actionObj, actionDetails, i, remainingQueuedCount, currentTime, 'loadout-unavailable');
                 break;
             }
+            // Combat and unsupported actions never consult balances. Build the index only if timed.
+            inventoryLookup ??= actionTimeDisplay.buildInventoryLookup(dataManager.getInventory());
             const actionContext = resolvedContext.context;
             const timing = actionTimeDisplay.calculateSingleQueueActionTime(
                 actionObj,
@@ -29007,8 +29162,20 @@ self.onmessage = function (e) {
                 })
             );
 
-            const projected = projectOrdinaryDeterministicInventory(actionDetails, timing, inventoryLookup, actionContext);
+            // No later segment will consume the final balances.
+            if (i === actions.length - 1) {
+                terminalAt = naturalEndAt;
+                terminalCause = RESOURCE_STOP_CAUSES.has(stopCause)
+                    ? stopCause
+                    : segments.length === 1
+                      ? 'action'
+                      : 'queue';
+                break;
+            }
+
+            const projected = projectInventory(actionDetails, timing, inventoryLookup, actionContext, ownsLookup);
             if (projected.supported) {
+                ownsLookup = true;
                 inventoryLookup = projected.inventoryLookup;
                 for (const hrid of footprint.stochasticProduced) possibleExtraHrids.add(hrid);
             } else {
@@ -29020,15 +29187,6 @@ self.onmessage = function (e) {
             }
 
             currentTime = naturalEndAt;
-
-            if (i === actions.length - 1) {
-                terminalAt = naturalEndAt;
-                terminalCause = RESOURCE_STOP_CAUSES.has(stopCause)
-                    ? stopCause
-                    : segments.length === 1
-                      ? 'action'
-                      : 'queue';
-            }
         }
 
         return { segments, terminalCause, terminalAt, certainty, attention };
@@ -29085,7 +29243,10 @@ self.onmessage = function (e) {
      * @returns {Promise<boolean>}
      */
     async function saveAccountPreferences(prefs, immediate = false) {
-        const current = await loadAccountPreferences();
+        // The collector and settings sync supply the entire mirror. Only partial updates need
+        // an IndexedDB read before writing, especially when several debounced saves finish together.
+        const complete = Object.keys(DEFAULT_ACCOUNT_PREFS).every((key) => Object.hasOwn(prefs, key));
+        const current = complete ? null : await loadAccountPreferences();
         return storage.setJSON(ACCOUNT_PREFS_KEY, { ...current, ...prefs }, STORE_NAME, immediate);
     }
 
@@ -29156,11 +29317,14 @@ self.onmessage = function (e) {
             await saveCharacterActivity(this.characterId, record, immediate);
             if (generation !== this.lifecycleGeneration) return;
 
-            await saveAccountPreferences({
-                enabled: config.getSetting('characterActivityStatus'),
-                dateFormat: config.getSettingValue('market_listingDateFormat', 'MM-DD'),
-                timeFormat: config.getSettingValue('market_listingTimeFormat', '24hour'),
-            });
+            await saveAccountPreferences(
+                {
+                    enabled: config.getSetting('characterActivityStatus'),
+                    dateFormat: config.getSettingValue('market_listingDateFormat', 'MM-DD'),
+                    timeFormat: config.getSettingValue('market_listingTimeFormat', '24hour'),
+                },
+                immediate
+            );
         }
 
         /**
@@ -29303,4 +29467,4 @@ self.onmessage = function (e) {
 
     console.log('[Toolasha] UI library 2 loaded');
 
-})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.formatters, Toolasha.Core.webSocketHook, Toolasha.Utils.marketData, Toolasha.Core.performanceMonitor, Toolasha.Utils.timerRegistry, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Market.expectedValueCalculator, Toolasha.Core.marketAPI, Toolasha.Utils.warningIcon, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.reactInput, Toolasha.Utils.materialCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.profitConstants, Toolasha.Utils.teaParser, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Market.alchemyProfitCalculator, Toolasha.Actions.actionTimeDisplay, Toolasha.Core.loadoutState);
+})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.formatters, Toolasha.Core.webSocketHook, Toolasha.Utils.marketData, Toolasha.Core.performanceMonitor, Toolasha.Utils.timerRegistry, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Market.expectedValueCalculator, Toolasha.Core.marketAPI, Toolasha.Utils.warningIcon, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.reactInput, Toolasha.Utils.materialCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.profitConstants, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Market.alchemyProfitCalculator, Toolasha.Actions.actionTimeDisplay, Toolasha.Core.loadoutState);
