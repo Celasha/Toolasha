@@ -1007,8 +1007,6 @@ export default {
         actionsLine: (p) => `Actions: ${p.actions}`,
         revenueCostsSummary: (p) => `Revenue: ${p.revenue} | Costs: ${p.costs}`,
         baseOutputLine: (p) => `• ${p.name} (Base): ${p.rate} @ ${p.price}${p.missingNote} each → ${p.revenue}`,
-        gourmetOutputLine: (p) =>
-            `• ${p.name} (Gourmet ${p.pct}): ${p.rate} @ ${p.price}${p.missingNote} each → ${p.revenue}`,
         gourmetOutputLinePlus: (p) =>
             `• ${p.name} (Gourmet +${p.pct}): ${p.rate} @ ${p.price}${p.missingNote} each → ${p.revenue}`,
         processingConsumedLine: (p) => `• ${p.item} consumed: -${p.rate} @ ${p.price}${p.missingNote} → -${p.revenue}`,
@@ -1031,7 +1029,6 @@ export default {
         materialCostsHeader: (p) => `Material Costs: ${p.label} (${p.count} material${p.count !== 1 ? 's' : ''})`,
         marketTaxLine: (p) => `• Market Tax: ${p.pct}% of revenue → ${p.label}`,
         marketTaxSectionTitle: (p) => `Market Tax: ${p.label} (${p.pct}%)`,
-        marketTaxExcludedLabel: 'Excluded',
         marketTaxExcludedLine: '• Market Tax: Excluded (producing for personal use)',
         marketTaxExcludedSectionTitle: 'Market Tax: Excluded',
         sellTaxExcludedWarning: '⚠ Sell tax excluded — assumes you keep this output, not an actual sale price',
