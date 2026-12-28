@@ -28,22 +28,13 @@ class HouseCostCalculator {
     }
 
     /**
-     * Get current level of a house room
-     * @param {string} houseRoomHrid - House room HRID (e.g., "/house_rooms/brewery")
-     * @returns {number} Current level (0-8)
-     */
-    getCurrentRoomLevel(houseRoomHrid) {
-        return dataManager.getHouseRoomLevel(houseRoomHrid);
-    }
-
-    /**
      * Calculate cost for a single level upgrade
      * @param {string} houseRoomHrid - House room HRID
      * @param {number} targetLevel - Target level (1-8)
      * @param {Map} [prices] - Quotes shared only within one cumulative cost calculation
-     * @returns {Promise<Object>} Cost breakdown
+     * @returns {Object} Cost breakdown
      */
-    async calculateLevelCost(houseRoomHrid, targetLevel, prices = new Map()) {
+    calculateLevelCost(houseRoomHrid, targetLevel, prices = new Map()) {
         const initData = dataManager.getInitClientData();
         if (!initData || !initData.houseRoomDetailMap) {
             throw new Error('Game data not loaded');
@@ -59,7 +50,6 @@ class HouseCostCalculator {
             throw new Error(`No upgrade costs for level ${targetLevel}`);
         }
 
-        // Calculate costs
         let totalCoins = 0;
         const materials = [];
 
@@ -68,7 +58,7 @@ class HouseCostCalculator {
                 totalCoins = item.count;
             } else {
                 if (!prices.has(item.itemHrid)) {
-                    prices.set(item.itemHrid, await this.getItemMarketPrice(item.itemHrid));
+                    prices.set(item.itemHrid, this.getItemMarketPrice(item.itemHrid));
                 }
                 const { price: marketPrice, isOutlier } = prices.get(item.itemHrid);
                 materials.push({
@@ -81,16 +71,7 @@ class HouseCostCalculator {
             }
         }
 
-        const totalMaterialValue = materials.reduce((sum, m) => sum + m.totalValue, 0);
-        const totalIsOutlier = materials.some((m) => m.isOutlier);
-
-        return {
-            level: targetLevel,
-            coins: totalCoins,
-            materials: materials,
-            totalValue: totalCoins + totalMaterialValue,
-            totalIsOutlier,
-        };
+        return { coins: totalCoins, materials };
     }
 
     /**
@@ -115,17 +96,15 @@ class HouseCostCalculator {
         // Reuse a material's quote across levels, never across refreshes.
         const prices = new Map();
         for (let level = currentLevel + 1; level <= targetLevel; level++) {
-            const levelCost = await this.calculateLevelCost(houseRoomHrid, level, prices);
+            const levelCost = this.calculateLevelCost(houseRoomHrid, level, prices);
 
             totalCoins += levelCost.coins;
 
-            // Aggregate materials
             for (const material of levelCost.materials) {
                 if (materialMap.has(material.itemHrid)) {
                     const existing = materialMap.get(material.itemHrid);
                     existing.count += material.count;
                     existing.totalValue += material.totalValue;
-                    existing.isOutlier = existing.isOutlier || material.isOutlier;
                 } else {
                     materialMap.set(material.itemHrid, { ...material });
                 }
@@ -149,40 +128,18 @@ class HouseCostCalculator {
     /**
      * Get market price for an item (uses 'ask' price for buying materials)
      * @param {string} itemHrid - Item HRID
-     * @returns {Promise<{price: number, isOutlier: boolean}>} Market price and outlier flag
+     * @returns {{price: number, isOutlier: boolean}} Market price and outlier flag
      */
-    async getItemMarketPrice(itemHrid) {
-        // Use 'ask' mode since house upgrades involve buying materials
+    getItemMarketPrice(itemHrid) {
         const { value: price, isOutlier } = getItemPriceOutlierInfo(itemHrid, { mode: 'ask' });
 
         if (price === null || price === 0) {
-            // Fallback to vendor price from game data
             const initData = dataManager.getInitClientData();
             const itemData = initData?.itemDetailMap?.[itemHrid];
             return { price: itemData?.sellPrice || 0, isOutlier: false };
         }
 
         return { price, isOutlier };
-    }
-
-    /**
-     * Get player's inventory count for an item
-     * @param {string} itemHrid - Item HRID
-     * @returns {number} Item count in inventory
-     */
-    getInventoryCount(itemHrid) {
-        const inventory = dataManager.getInventory();
-        if (!inventory) return 0;
-
-        // Only count items in inventory (not equipped) with no enhancement
-        // Enhanced items and equipped items cannot be used for house construction
-        const item = inventory.find(
-            (i) =>
-                i.itemHrid === itemHrid &&
-                i.itemLocationHrid === '/item_locations/inventory' &&
-                (!i.enhancementLevel || i.enhancementLevel === 0)
-        );
-        return item ? item.count : 0;
     }
 
     /**

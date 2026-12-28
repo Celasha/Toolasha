@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { vi, describe, it, beforeEach, afterEach, expect } from 'vitest';
+import { createDeferred } from '../../test-support/deferred.js';
 
 // ---------------------------------------------------------------------------
 // Hoisted mock state — must be initialised before vi.mock factories run
@@ -30,13 +31,13 @@ const {
         return mockNativeTabExitCleanup;
     });
 
-    const mockCreateMaterialTab = vi.fn((material, _ref, callback) => {
+    const mockCreateMaterialTab = vi.fn((material, _ref, callback, owner) => {
         const tab = document.createElement('button');
         tab.setAttribute('data-mwi-custom-tab', 'true');
+        tab.setAttribute('data-mwi-tab-owner', owner);
         tab.setAttribute('data-item-hrid', material.itemHrid ?? '');
         tab.setAttribute('data-missing-quantity', String(material.missing ?? 0));
         tab.textContent = material.itemName ?? '';
-        tab._simulateClick = (mat) => callback(new MouseEvent('click'), mat ?? material);
         capturedCallbacksRef.current.push({ material, callback, tab });
         return tab;
     });
@@ -77,10 +78,6 @@ const {
     };
 });
 
-// ---------------------------------------------------------------------------
-// vi.mock factories
-// ---------------------------------------------------------------------------
-
 vi.mock('../../utils/marketplace-autofill.js', () => ({
     createAutofillManager: vi.fn(() => mockAutofillManager),
     getReactFiberFromElement: vi.fn((element) => {
@@ -94,24 +91,16 @@ vi.mock('../../utils/marketplace-autofill.js', () => ({
 vi.mock('../../core/marketplace-session.js', () => ({
     MARKETPLACE_OWNER: {
         HOUSE: 'HOUSE',
-        ACTIONS: 'ACTIONS',
-        CRAFTING_PLAN: 'CRAFTING_PLAN',
-        GUILD: 'GUILD',
-        ABILITY_BOOK: 'ABILITY_BOOK',
-        SELL_QUEUE: 'SELL_QUEUE',
     },
     marketplaceSession: {
         start: mockStart,
         end: mockEnd,
         isActive: mockIsActive,
-        getActive: vi.fn(),
-        consume: vi.fn(),
-        endAll: vi.fn(),
-        clearAllMarketplaceUI: vi.fn(),
     },
 }));
 
-vi.mock('../../utils/marketplace-tabs.js', () => ({
+vi.mock('../../utils/marketplace-tabs.js', async (importOriginal) => ({
+    isElementActuallyVisible: (await importOriginal()).isElementActuallyVisible,
     createMaterialTab: mockCreateMaterialTab,
     removeMaterialTabsForOwner: mockRemoveMaterialTabsForOwner,
     watchNativeTabExit: mockWatchNativeTabExit,
@@ -119,18 +108,13 @@ vi.mock('../../utils/marketplace-tabs.js', () => ({
     getVisibleMarketplaceTabContainer: mockGetVisibleTabContainer,
     setupMarketplaceCleanupObserver: mockSetupCleanupObserver,
     clickMarketplaceNavigationButton: vi.fn(() => true),
-    isElementActuallyVisible: vi.fn(() => true),
     updateTabBadge: vi.fn(),
-    removeMaterialTabs: vi.fn(),
     MARKETPLACE_REMOUNT_GRACE_MS: 350,
     isMarketplaceMarketListingsSelected: vi.fn(() => true),
 }));
 
 vi.mock('./house-cost-calculator.js', () => ({
     default: {
-        initialize: vi.fn(),
-        getCurrentRoomLevel: vi.fn(() => 3),
-        getInventoryCount: vi.fn(() => 0),
         getItemName: vi.fn(() => 'Test Item'),
         getRoomName: vi.fn(() => 'Library'),
         calculateCumulativeCost: vi.fn(async () => ({ coins: 0, materials: [], totalValue: 0 })),
@@ -142,6 +126,7 @@ vi.mock('../../core/data-manager.js', () => ({
         on: vi.fn(),
         off: vi.fn(),
         getInitClientData: vi.fn(() => ({ houseRoomDetailMap: {}, itemDetailMap: {}, actionDetailMap: {} })),
+        getHouseRoomLevel: vi.fn(() => 3),
         getInventory: vi.fn(() => []),
     },
 }));
@@ -151,39 +136,27 @@ vi.mock('../../core/config.js', () => ({
         getSetting: vi.fn(() => true),
         onSettingChange: vi.fn(),
         COLOR_ACCENT: '#5b8def',
-        COLOR_TEXT_SECONDARY: '#888',
         COLOR_BORDER: '#444',
-        COLOR_WARNING: '#ffa500',
         SCRIPT_COLOR_MAIN: '#fff',
-        COLOR_TEXT: '#fff',
     },
 }));
 
 vi.mock('../../utils/timer-registry.js', () => ({
     createTimerRegistry: () => ({
         registerTimeout: vi.fn((t) => t),
-        registerInterval: vi.fn((i) => i),
         clearAll: vi.fn(),
     }),
 }));
 
-vi.mock('../../core/dom-observer.js', () => ({
-    default: { onClass: vi.fn(() => vi.fn()) },
-}));
-
 vi.mock('../../utils/formatters.js', () => ({
     coinFormatter: vi.fn((n) => String(n)),
-    formatWithSeparator: vi.fn((n) => String(n)),
 }));
 
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
+import { updateTabBadge } from '../../utils/marketplace-tabs.js';
 import houseCostCalculator from './house-cost-calculator.js';
 import houseCostDisplay from './house-cost-display.js';
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function makeTabsContainer(texts = ['My Listings']) {
     const panel = document.createElement('div');
@@ -255,15 +228,14 @@ function makeConnectedCostContainer() {
     return el;
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
+describe('HouseCostDisplay', () => {
     beforeEach(() => {
         capturedCallbacksRef.current = [];
         capturedNativeExitRef.current = null;
         vi.clearAllMocks();
+        mockGetVisibleTabContainer.mockReset();
+        mockEnd.mockReset();
+        config.getSetting.mockReturnValue(true);
         mockArm.mockReturnValue(true);
         mockIsActive.mockReturnValue(true);
         mockStart.mockReturnValue(1);
@@ -272,22 +244,12 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
     });
 
     afterEach(() => {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
         document.body.innerHTML = '';
     });
 
-    // =========================================================================
-    // updateCompactCumulativeDisplay — overlapping async refreshes
-    // =========================================================================
-
     describe('updateCompactCumulativeDisplay — overlapping async refreshes', () => {
-        function deferred() {
-            let resolve;
-            const promise = new Promise((res) => {
-                resolve = res;
-            });
-            return { promise, resolve };
-        }
-
         function costData(totalValue) {
             return { coins: 500000, materials: [], totalValue };
         }
@@ -299,7 +261,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
 
         it('collapses an eight-request refresh burst into one rendered block', async () => {
             const container = makeConnectedCostContainer();
-            const requests = Array.from({ length: 8 }, () => deferred());
+            const requests = Array.from({ length: 8 }, () => createDeferred());
             for (const request of requests) {
                 houseCostCalculator.calculateCumulativeCost.mockImplementationOnce(() => request.promise);
             }
@@ -322,8 +284,8 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
 
         it('keeps the latest requested render when an older calculation resolves last', async () => {
             const container = makeConnectedCostContainer();
-            const older = deferred();
-            const newer = deferred();
+            const older = createDeferred();
+            const newer = createDeferred();
             houseCostCalculator.calculateCumulativeCost
                 .mockImplementationOnce(() => older.promise)
                 .mockImplementationOnce(() => newer.promise);
@@ -358,7 +320,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
                 currentLevel: 3,
                 dropdown,
             };
-            const pending = deferred();
+            const pending = createDeferred();
             houseCostCalculator.calculateCumulativeCost.mockImplementationOnce(() => pending.promise);
             vi.spyOn(houseCostDisplay, 'getMissingMaterials').mockReturnValue([]);
 
@@ -407,7 +369,6 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
         try {
             await houseCostDisplay.updateCompactCumulativeDisplay(container, '/house_rooms/garden', 0, 1);
             expect(dataManager.getInventory).toHaveBeenCalledOnce();
-            expect(houseCostCalculator.getInventoryCount).not.toHaveBeenCalled();
             expect(container.textContent).toContain('3 / 10');
             expect(container.textContent).toContain('25 / 100');
             expect(button).toHaveBeenCalledExactlyOnceWith([
@@ -463,10 +424,6 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
         });
     });
 
-    // =========================================================================
-    // exitHouseMarketplaceSession
-    // =========================================================================
-
     describe('exitHouseMarketplaceSession', () => {
         it('calls marketplaceSession.end with the captured ID', () => {
             houseCostDisplay.exitHouseMarketplaceSession(42);
@@ -479,10 +436,6 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             expect(mockEnd).not.toHaveBeenCalled();
         });
     });
-
-    // =========================================================================
-    // teardownHouseMarketplaceSession
-    // =========================================================================
 
     describe('teardownHouseMarketplaceSession', () => {
         it('increments _houseReturnGeneration to invalidate in-flight Returns', () => {
@@ -522,10 +475,6 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
         });
     });
 
-    // =========================================================================
-    // _getMarketplaceComponent
-    // =========================================================================
-
     describe('_getMarketplaceComponent', () => {
         it('returns null when zero connected panels exist', () => {
             expect(houseCostDisplay._getMarketplaceComponent()).toBeNull();
@@ -535,6 +484,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             for (let i = 0; i < 2; i++) {
                 const p = document.createElement('div');
                 p.className = 'MarketplacePanel_marketplacePanel__x';
+                p['__reactFiber$test'] = { stateNode: makeMarketplaceComponent(), return: null };
                 document.body.appendChild(p);
             }
             expect(houseCostDisplay._getMarketplaceComponent()).toBeNull();
@@ -616,10 +566,6 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
         });
     });
 
-    // =========================================================================
-    // _getLiveHouseRoomLevel
-    // =========================================================================
-
     describe('_getLiveHouseRoomLevel', () => {
         it('prefers the live House component level over a stale DataManager cache', () => {
             const component = makeHouseComponent({
@@ -635,7 +581,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             getHouseSpy.mockRestore();
         });
 
-        it('falls back to the calculator cache when the live owner is unavailable', () => {
+        it('falls back to the data manager cache when the live owner is unavailable', () => {
             const getHouseSpy = vi.spyOn(houseCostDisplay, '_getHouseComponent').mockReturnValue(null);
 
             expect(houseCostDisplay._getLiveHouseRoomLevel('/house_rooms/library')).toBe(3);
@@ -678,10 +624,6 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             config.getSetting.mockImplementation(() => true);
         });
     });
-
-    // =========================================================================
-    // _getHouseComponent
-    // =========================================================================
 
     describe('_getHouseComponent', () => {
         function makePanelWithFiber(component, ancestorDepth = 0) {
@@ -768,24 +710,9 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             el.remove();
         });
 
-        it('resolves correctly in a fixture with more than 2000 unrelated fiber ancestors', () => {
-            // The old DFS approach would fail at 2000 nodes — the new anchor approach is unaffected
-            const node = makeHouseComponent({ state: { selectedHouseRoomHrid: null } });
-            const el = document.createElement('div');
-            el.className = 'HousePanel_something__test';
-            document.body.appendChild(el);
-
-            // Build a very long .return chain (2100 nodes) with the component at the end
-            const componentFiber = { stateNode: node, return: null };
-            let chain = componentFiber;
-            for (let i = 0; i < 2100; i++) {
-                chain = { stateNode: null, return: chain };
-            }
-            // Depth limit is 64, so this chain exceeds the depth limit and component won't be found
-            // (This verifies that depth limit works as expected — long chains are truncated)
-            el['__reactFiber$test'] = chain;
+        it('rejects a House component just outside the 64-ancestor bound', () => {
+            makePanelWithFiber(makeHouseComponent(), 64);
             expect(houseCostDisplay._getHouseComponent()).toBeNull();
-            el.remove();
         });
 
         it('resolves when component is within the 64-ancestor depth limit', () => {
@@ -804,15 +731,13 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             el.remove();
         });
 
-        it('fails closed when panel element is detached from document', () => {
-            const node = makeHouseComponent({ state: { selectedHouseRoomHrid: null } });
-            const el = document.createElement('div');
-            el.className = 'HousePanel_something__test';
-            // Not appended to document.body — detached
-            const fiber = { stateNode: node, return: null };
-            el['__reactFiber$test'] = fiber;
-            // Detached element is not visible (_isElementActuallyVisible checks isConnected)
-            expect(houseCostDisplay._getHouseComponent()).toBeNull();
+        it('ignores a detached cached modal when resolving the live panel', () => {
+            const stale = makePanelWithFiber(makeHouseComponent());
+            houseCostDisplay.currentModalContent = stale;
+            stale.remove();
+            const live = makeHouseComponent();
+            makePanelWithFiber(live);
+            expect(houseCostDisplay._getHouseComponent()).toBe(live);
         });
 
         it('deduplicates the same component reached via multiple HousePanel_ elements', () => {
@@ -835,10 +760,6 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             el2.remove();
         });
     });
-
-    // =========================================================================
-    // createMissingMaterialTabs — session capture and lifecycle
-    // =========================================================================
 
     describe('createMissingMaterialTabs', () => {
         it('captures session token before watchNativeTabExit — stale listener cannot end newer session', () => {
@@ -885,25 +806,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             expect(previous).toHaveBeenCalledOnce();
         });
 
-        it('arm() uses model-based quantity provider that reads from activeWorkflowModel', () => {
-            const container = makeTabsContainer();
-            mockGetVisibleTabContainer.mockReturnValue(container);
-            const mat = makeMaterial({ missing: 42 });
-            houseCostDisplay._houseSessionId = 5;
-            houseCostDisplay.activeWorkflowModel = {
-                sessionId: 5,
-                materials: [{ ...mat, missing: 42 }],
-                returnContext: null,
-            };
-
-            houseCostDisplay.createMissingMaterialTabs([mat]);
-            capturedCallbacksRef.current[0].callback(new MouseEvent('click'), mat);
-
-            const provider = mockArm.mock.calls[0][0].quantityProvider;
-            expect(provider()).toBe(42);
-        });
-
-        it('model-based provider returns 0 when sessionId does not match', () => {
+        it('reads live missing quantities only for the original session', () => {
             const container = makeTabsContainer();
             mockGetVisibleTabContainer.mockReturnValue(container);
             const mat = makeMaterial({ missing: 10 });
@@ -917,30 +820,12 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             houseCostDisplay.createMissingMaterialTabs([mat]);
             capturedCallbacksRef.current[0].callback(new MouseEvent('click'), mat);
 
-            // Rotate session
-            houseCostDisplay.activeWorkflowModel = { sessionId: 99, materials: [] };
             const provider = mockArm.mock.calls[0][0].quantityProvider;
-            expect(provider()).toBe(0);
-        });
-
-        it('provider returns updated missing quantity after model update', () => {
-            const container = makeTabsContainer();
-            mockGetVisibleTabContainer.mockReturnValue(container);
-            const mat = makeMaterial({ missing: 10 });
-            houseCostDisplay._houseSessionId = 5;
-            houseCostDisplay.activeWorkflowModel = {
-                sessionId: 5,
-                materials: [{ ...mat, missing: 10 }],
-                returnContext: null,
-            };
-
-            houseCostDisplay.createMissingMaterialTabs([mat]);
-            capturedCallbacksRef.current[0].callback(new MouseEvent('click'), mat);
-
-            // Inventory update reduces missing
+            expect(provider()).toBe(10);
             houseCostDisplay.activeWorkflowModel.materials = [{ ...mat, missing: 3 }];
-            const provider = mockArm.mock.calls[0][0].quantityProvider;
             expect(provider()).toBe(3);
+            houseCostDisplay.activeWorkflowModel.sessionId = 99;
+            expect(provider()).toBe(0);
         });
 
         it('Return tab is a dedicated cloneNode, not a createMaterialTab call', () => {
@@ -973,11 +858,12 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
         });
 
         it('does not add Return tab when returnContext is null', () => {
-            makeTabsContainer();
+            mockGetVisibleTabContainer.mockReturnValue(makeTabsContainer());
             houseCostDisplay._houseSessionId = 5;
             houseCostDisplay.activeWorkflowModel = { sessionId: 5, materials: [], returnContext: null };
 
-            houseCostDisplay.createMissingMaterialTabs([makeMaterial()]);
+            expect(houseCostDisplay.createMissingMaterialTabs([makeMaterial()])).toBe(true);
+            expect(document.querySelector('[data-item-hrid="/items/wood"]')).not.toBeNull();
 
             const returnTab = houseCostDisplay.currentMaterialsTabs.find((t) =>
                 t.hasAttribute('data-mwi-house-return')
@@ -985,10 +871,6 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             expect(returnTab).toBeUndefined();
         });
     });
-
-    // =========================================================================
-    // _reinjectHouseMarketplaceTabs
-    // =========================================================================
 
     describe('_reinjectHouseMarketplaceTabs', () => {
         it('uses the passed-in capturedSessionId for arm(), not _houseSessionId', () => {
@@ -1053,56 +935,37 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
         });
     });
 
-    // =========================================================================
-    // _updateMarketplaceTabs — skips Return tab
-    // =========================================================================
-
     describe('_updateMarketplaceTabs', () => {
-        it('does not rewrite the Return tab badge', async () => {
+        it.each([true, false])('refreshes only current material badges (session rotated = %s)', async (rotated) => {
+            const container = makeTabsContainer();
+            mockGetVisibleTabContainer.mockReturnValue(container);
             houseCostDisplay._houseSessionId = 5;
-            houseCostDisplay._costContext = {
-                houseRoomHrid: '/house_rooms/kitchen',
-                currentLevel: 2,
-                targetLevel: 4,
+            const context = { houseRoomHrid: '/house_rooms/kitchen', currentLevel: 2, targetLevel: 4 };
+            houseCostDisplay._costContext = context;
+            const material = makeMaterial();
+            houseCostDisplay.activeWorkflowModel = {
+                sessionId: 5,
+                materials: [material],
+                returnContext: { ...context, sessionId: 5 },
             };
-            houseCostDisplay.activeWorkflowModel = { sessionId: 5, materials: [] };
-            mockIsActive.mockReturnValue(true);
+            houseCostDisplay.createMissingMaterialTabs([material]);
+            expect(container.querySelector('[data-mwi-house-return]')).not.toBeNull();
+            vi.spyOn(houseCostDisplay, 'getMissingMaterials').mockReturnValue([makeMaterial({ missing: 4 })]);
 
-            const returnTab = document.createElement('button');
-            returnTab.setAttribute('data-mwi-house-return', 'true');
-            returnTab.textContent = '↩ Return to House';
-            houseCostDisplay.currentMaterialsTabs = [returnTab];
+            const pending = houseCostDisplay._updateMarketplaceTabs();
+            expect(houseCostCalculator.calculateCumulativeCost).toHaveBeenCalledOnce();
+            if (rotated) houseCostDisplay._houseSessionId = 99;
+            await pending;
 
-            await houseCostDisplay._updateMarketplaceTabs();
-
-            // The Return tab text must be untouched
-            expect(returnTab.textContent).toBe('↩ Return to House');
-        });
-
-        it('stale calculation: older result resolving after session rotation does not update model', async () => {
-            houseCostDisplay._houseSessionId = 5;
-            houseCostDisplay._costContext = {
-                houseRoomHrid: '/house_rooms/kitchen',
-                currentLevel: 2,
-                targetLevel: 4,
-            };
-            houseCostDisplay.activeWorkflowModel = { sessionId: 5, materials: [] };
-            mockIsActive.mockReturnValue(true);
-            houseCostDisplay.currentMaterialsTabs = [];
-
-            // Trigger update, then rotate session before await resolves
-            const updatePromise = houseCostDisplay._updateMarketplaceTabs();
-            houseCostDisplay._houseSessionId = 99; // session rotated
-            await updatePromise;
-
-            // activeWorkflowModel.materials must NOT have been updated
-            expect(houseCostDisplay.activeWorkflowModel.materials).toHaveLength(0);
+            expect(material.missing).toBe(rotated ? 10 : 4);
+            if (rotated) expect(updateTabBadge).not.toHaveBeenCalled();
+            else
+                expect(updateTabBadge).toHaveBeenCalledExactlyOnceWith(
+                    container.querySelector('[data-item-hrid]'),
+                    material
+                );
         });
     });
-
-    // =========================================================================
-    // handleMissingMaterialsClick — activation and overlay
-    // =========================================================================
 
     describe('handleMissingMaterialsClick', () => {
         it('fails closed without starting a session when _costContext has no houseRoomHrid', async () => {
@@ -1123,7 +986,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             vi.spyOn(houseCostDisplay, 'navigateToMarketplace').mockResolvedValue(true);
 
             const p = houseCostDisplay.handleMissingMaterialsClick([makeMaterial()]);
-            // returnContext stored synchronously before navigation
+            expect(Object.isFrozen(houseCostDisplay.activeWorkflowModel.returnContext)).toBe(true);
             expect(houseCostDisplay.activeWorkflowModel.returnContext.houseRoomHrid).toBe('/house_rooms/hall');
             expect(houseCostDisplay.activeWorkflowModel.returnContext.currentLevel).toBe(2);
             expect(houseCostDisplay.activeWorkflowModel.returnContext.targetLevel).toBe(4);
@@ -1158,7 +1021,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             await vi.runAllTimersAsync();
             await p;
 
-            expect(callOrder.indexOf('close')).toBeLessThan(callOrder.indexOf('nav'));
+            expect(callOrder).toEqual(['close', 'nav']);
             vi.useRealTimers();
             getHouseSpy.mockRestore();
         });
@@ -1199,7 +1062,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             houseCostDisplay._costContext = { houseRoomHrid: '/house_rooms/hall', currentLevel: 2, targetLevel: 4 };
             mockStart.mockReturnValue(10);
             mockIsActive.mockReturnValue(true);
-            vi.spyOn(houseCostDisplay, '_getVisibleMarketplaceTabContainer').mockReturnValue(null);
+            mockGetVisibleTabContainer.mockReturnValue(null);
 
             const houseComp = makeHouseComponent({ state: { selectedHouseRoomHrid: '/house_rooms/hall' } });
             vi.spyOn(houseCostDisplay, '_getHouseComponent').mockReturnValue(houseComp);
@@ -1257,10 +1120,6 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
         });
     });
 
-    // =========================================================================
-    // _handleHouseReturn — Return race and identity
-    // =========================================================================
-
     describe('_handleHouseReturn', () => {
         function makeReturnContext(overrides = {}) {
             return Object.freeze({
@@ -1285,7 +1144,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             expect(mockEnd).not.toHaveBeenCalled();
         });
 
-        it('does NOT end session before Marketplace close is confirmed (end comes after restoration)', async () => {
+        it('keeps the session open while Marketplace is still visible', async () => {
             vi.useFakeTimers();
             houseCostDisplay._houseSessionId = 9;
             mockIsActive.mockReturnValue(true);
@@ -1293,14 +1152,15 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             const mktComp = makeMarketplaceComponent();
             vi.spyOn(houseCostDisplay, '_getMarketplaceComponent').mockReturnValue(mktComp);
 
-            // House component resolve returns null so Return ends early after Marketplace close
-            vi.spyOn(houseCostDisplay, '_getHouseComponent').mockReturnValue(null);
-
+            const panel = makeTabsContainer().parentElement;
+            const house = vi.spyOn(houseCostDisplay, '_getHouseComponent').mockReturnValue(null);
             const p = houseCostDisplay._handleHouseReturn(makeReturnContext());
-
-            // Before any timers advance, session must NOT be ended yet
+            await vi.advanceTimersByTimeAsync(250);
+            expect(mktComp.handleCloseMarketplaceModal).toHaveBeenCalledOnce();
+            expect(house).not.toHaveBeenCalled();
             expect(mockEnd).not.toHaveBeenCalled();
 
+            panel.remove();
             await vi.runAllTimersAsync();
             await p;
 
@@ -1324,7 +1184,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             vi.spyOn(houseCostDisplay, '_getHouseComponent').mockReturnValue(houseComp);
 
             // Make poll conditions pass immediately
-            houseCostDisplay._pollUntil = vi.fn().mockResolvedValue(true);
+            vi.spyOn(houseCostDisplay, '_pollUntil').mockResolvedValue(true);
             houseCostDisplay._cumulativeState = {
                 houseRoomHrid: '/house_rooms/library',
                 dropdown: makeConnectedDropdown(['5', '6']),
@@ -1336,7 +1196,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             await vi.runAllTimersAsync();
             await p;
 
-            expect(callOrder.indexOf('closeMarket')).toBeLessThan(callOrder.indexOf('roomClick'));
+            expect(callOrder).toEqual(['closeMarket', 'roomClick']);
             vi.useRealTimers();
         });
 
@@ -1351,7 +1211,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
                 .mockReturnValueOnce(null)
                 .mockReturnValue(freshHouse);
 
-            const dropdown = makeConnectedDropdown(['5']);
+            const dropdown = makeConnectedDropdown(['4', '5']);
             houseCostDisplay._cumulativeState = {
                 houseRoomHrid: '/house_rooms/library',
                 dropdown,
@@ -1360,7 +1220,6 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             freshHouse.handleHouseRoomClicked.mockImplementation((hrid) => {
                 freshHouse.state.selectedHouseRoomHrid = hrid;
             });
-            houseCostDisplay._pollUntil = vi.fn(async (predicate) => Boolean(predicate()));
 
             await houseCostDisplay._handleHouseReturn(makeReturnContext());
 
@@ -1420,7 +1279,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
 
             // Wrap _pollUntil so we can interject between polls
             let pollCount = 0;
-            houseCostDisplay._pollUntil = vi.fn(async () => {
+            vi.spyOn(houseCostDisplay, '_pollUntil').mockImplementation(async () => {
                 pollCount++;
                 if (pollCount === 1) {
                     // Simulate a newer Return starting (increments generation) during the Marketplace-close poll
@@ -1450,7 +1309,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             vi.spyOn(houseCostDisplay, '_getHouseComponent').mockReturnValue(houseComp);
 
             let pollCount = 0;
-            const dropdown = makeConnectedDropdown(['5', '6']);
+            const dropdown = makeConnectedDropdown(['4', '5']);
             houseCostDisplay._cumulativeState = {
                 houseRoomHrid: '/house_rooms/library',
                 dropdown,
@@ -1460,7 +1319,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             const changeSpy = vi.fn();
             dropdown.addEventListener('change', changeSpy);
 
-            houseCostDisplay._pollUntil = vi.fn(async () => {
+            vi.spyOn(houseCostDisplay, '_pollUntil').mockImplementation(async () => {
                 pollCount++;
                 if (pollCount === 2) {
                     // Supersede after room click poll
@@ -1474,6 +1333,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             await p;
 
             // Superseded — dropdown must NOT be written
+            expect(dropdown.value).toBe('4');
             expect(changeSpy).not.toHaveBeenCalled();
             vi.useRealTimers();
         });
@@ -1486,14 +1346,10 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             vi.spyOn(houseCostDisplay, '_getMarketplaceComponent').mockReturnValue(makeMarketplaceComponent());
             vi.spyOn(houseCostDisplay, '_getHouseComponent').mockReturnValue(makeHouseComponent());
 
-            houseCostDisplay._pollUntil = vi.fn().mockResolvedValue(true);
+            vi.spyOn(houseCostDisplay, '_pollUntil').mockResolvedValue(true);
 
-            // Dropdown is NOT connected (detached node)
-            const dropdown = document.createElement('select');
-            const opt = document.createElement('option');
-            opt.value = '5';
-            dropdown.appendChild(opt);
-            // NOT appended to document.body — disconnected
+            const dropdown = makeConnectedDropdown(['4', '5']);
+            dropdown.remove();
             const changeSpy = vi.fn();
             dropdown.addEventListener('change', changeSpy);
 
@@ -1507,6 +1363,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             await vi.runAllTimersAsync();
             await p;
 
+            expect(dropdown.value).toBe('4');
             expect(changeSpy).not.toHaveBeenCalled();
             vi.useRealTimers();
         });
@@ -1519,7 +1376,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             vi.spyOn(houseCostDisplay, '_getMarketplaceComponent').mockReturnValue(makeMarketplaceComponent());
             vi.spyOn(houseCostDisplay, '_getHouseComponent').mockReturnValue(makeHouseComponent());
 
-            houseCostDisplay._pollUntil = vi.fn().mockResolvedValue(true);
+            vi.spyOn(houseCostDisplay, '_pollUntil').mockResolvedValue(true);
 
             // Dropdown only has option '4', not '5'
             const dropdown = makeConnectedDropdown(['4']);
@@ -1536,6 +1393,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             await vi.runAllTimersAsync();
             await p;
 
+            expect(dropdown.value).toBe('4');
             expect(changeSpy).not.toHaveBeenCalled();
             expect(mockEnd).toHaveBeenCalledWith(9); // session still ended on failure
             vi.useRealTimers();
@@ -1551,7 +1409,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
                 makeHouseComponent({ state: { selectedHouseRoomHrid: '/house_rooms/library' } })
             );
 
-            houseCostDisplay._pollUntil = vi.fn().mockResolvedValue(true);
+            vi.spyOn(houseCostDisplay, '_pollUntil').mockResolvedValue(true);
 
             const dropdown = makeConnectedDropdown(['4', '5', '6']);
             const changeSpy = vi.fn();
@@ -1573,7 +1431,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             expect(dropdown.value).toBe('5');
             expect(changeSpy).toHaveBeenCalledOnce();
             expect(mockEnd).toHaveBeenCalledWith(9);
-            expect(callOrder.indexOf('change')).toBeLessThan(callOrder.indexOf('end'));
+            expect(callOrder).toEqual(['change', 'end']);
             vi.useRealTimers();
         });
 
@@ -1585,7 +1443,8 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             const cleanupObserver = vi.fn();
             houseCostDisplay.cleanupObserver = cleanupObserver;
 
-            vi.spyOn(houseCostDisplay, '_getMarketplaceComponent').mockReturnValue(makeMarketplaceComponent());
+            const market = makeMarketplaceComponent();
+            vi.spyOn(houseCostDisplay, '_getMarketplaceComponent').mockReturnValue(market);
             vi.spyOn(houseCostDisplay, '_getHouseComponent').mockReturnValue(null); // fail early
 
             const p = houseCostDisplay._handleHouseReturn(makeReturnContext());
@@ -1593,14 +1452,12 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             await p;
 
             expect(cleanupObserver).toHaveBeenCalledOnce();
+            expect(market.handleCloseMarketplaceModal).toHaveBeenCalledOnce();
+            expect(cleanupObserver).toHaveBeenCalledBefore(market.handleCloseMarketplaceModal);
             expect(houseCostDisplay.cleanupObserver).toBeNull();
             vi.useRealTimers();
         });
     });
-
-    // =========================================================================
-    // handleMissingMaterialsClick — overlay close/cleanup observer ends Core token
-    // =========================================================================
 
     describe('handleMissingMaterialsClick — cleanup observer lifecycle', () => {
         it('overlay close / no tab container ends the captured Core token', async () => {
@@ -1620,7 +1477,7 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             const myListingsBtn = document.createElement('button');
             myListingsBtn.textContent = 'My Listings';
             fakeContainer.appendChild(myListingsBtn);
-            vi.spyOn(houseCostDisplay, '_getVisibleMarketplaceTabContainer')
+            mockGetVisibleTabContainer
                 .mockReturnValueOnce(fakeContainer) // install succeeds
                 .mockReturnValue(null); // observer fires: no container
 
@@ -1642,10 +1499,6 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
         });
     });
 
-    // =========================================================================
-    // _createHouseReturnTab
-    // =========================================================================
-
     describe('_createHouseReturnTab', () => {
         it('has all required attributes and text', () => {
             const ref = document.createElement('button');
@@ -1653,6 +1506,8 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             ref.setAttribute('aria-controls', 'native-panel');
             ref.setAttribute('aria-selected', 'true');
             ref.setAttribute('tabindex', '0');
+            ref.setAttribute('data-item-hrid', '/items/wood');
+            ref.setAttribute('data-missing-quantity', '10');
             ref.classList.add('Mui-selected');
             const ctx = Object.freeze({
                 houseRoomHrid: '/house_rooms/hall',
@@ -1691,85 +1546,23 @@ describe('HouseCostDisplay — Section 3 Rev2 correction', () => {
             returnSpy.mockRestore();
         });
     });
-});
 
-describe('HouseCostDisplay pricing render outlier warning icons', () => {
-    it('addPricingCell appends the icon when the material price was flagged', () => {
-        const grid = document.createElement('div');
-        const itemContainer = document.createElement('div');
-        grid.appendChild(itemContainer);
-
-        houseCostDisplay.addPricingCell(grid, itemContainer, {
-            itemHrid: '/items/wood',
-            count: 10,
-            marketPrice: 50,
-            totalValue: 500,
-            isOutlier: true,
+    it.each([true, false])('renders compact material and total warnings for isOutlier = %s', async (isOutlier) => {
+        const container = makeConnectedCostContainer();
+        houseCostCalculator.calculateCumulativeCost.mockResolvedValueOnce({
+            coins: 100,
+            materials: [{ itemHrid: '/items/wood', count: 10, marketPrice: 50, totalValue: 500, isOutlier }],
+            totalValue: 600,
+            totalIsOutlier: isOutlier,
         });
 
-        const pricingCell = grid.querySelector('.mwi-house-pricing');
-        expect(pricingCell.innerHTML).toContain('⚠');
-    });
+        await houseCostDisplay.updateCompactCumulativeDisplay(container, '/house_rooms/library', 2, 3);
 
-    it('addPricingCell does not append the icon when not flagged', () => {
-        const grid = document.createElement('div');
-        const itemContainer = document.createElement('div');
-        grid.appendChild(itemContainer);
-
-        houseCostDisplay.addPricingCell(grid, itemContainer, {
-            itemHrid: '/items/wood',
-            count: 10,
-            marketPrice: 50,
-            totalValue: 500,
-            isOutlier: false,
-        });
-
-        const pricingCell = grid.querySelector('.mwi-house-pricing');
-        expect(pricingCell.innerHTML).not.toContain('⚠');
-    });
-
-    it('addTotalCost appends the icon and tooltip when totalIsOutlier is true', () => {
-        const costsSection = document.createElement('div');
-
-        houseCostDisplay.addTotalCost(costsSection, { totalValue: 1000, totalIsOutlier: true });
-
-        const totalDiv = costsSection.querySelector('.mwi-house-total');
-        expect(totalDiv.textContent).toContain('⚠');
-        expect(totalDiv.title).not.toBe('');
-    });
-
-    it('addTotalCost does not append the icon when totalIsOutlier is false', () => {
-        const costsSection = document.createElement('div');
-
-        houseCostDisplay.addTotalCost(costsSection, { totalValue: 1000, totalIsOutlier: false });
-
-        const totalDiv = costsSection.querySelector('.mwi-house-total');
-        expect(totalDiv.textContent).not.toContain('⚠');
-    });
-
-    it('appendMaterialRow appends the icon when the material price was flagged', () => {
-        const container = document.createElement('div');
-
-        houseCostDisplay.appendMaterialRow(container, {
-            itemHrid: '/items/wood',
-            count: 10,
-            marketPrice: 50,
-            totalValue: 500,
-            isOutlier: true,
-        });
-
-        expect(container.textContent).toContain('⚠');
-    });
-
-    it('appendMaterialRow does not append the icon for coin rows', () => {
-        const container = document.createElement('div');
-
-        houseCostDisplay.appendMaterialRow(container, {
-            itemHrid: '/items/coin',
-            count: 1000,
-            totalValue: 1000,
-        });
-
-        expect(container.textContent).not.toContain('⚠');
+        const [rows, total] = container.children;
+        const [coins, wood] = rows.children;
+        expect(coins.textContent).not.toContain('⚠');
+        expect(wood.textContent).toContain('@ 50 = 500');
+        for (const element of [wood, total]) expect(element.textContent.includes('⚠')).toBe(isOutlier);
+        expect(Boolean(total.title)).toBe(isOutlier);
     });
 });

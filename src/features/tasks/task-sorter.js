@@ -22,7 +22,6 @@ class TaskSorter {
         this.timerRegistry = createTimerRegistry();
 
         // Cards that arrive after a sort (e.g. revealed with Read) are pinned to the top until the next sort
-        this.knownCards = new WeakSet();
         this.pinnedCards = [];
         this.newCardObserver = null;
 
@@ -48,7 +47,6 @@ class TaskSorter {
     initialize() {
         if (this.initialized) return;
 
-        // Use DOM observer to watch for task panel appearing
         this.watchTaskPanel();
 
         this.initialized = true;
@@ -58,21 +56,15 @@ class TaskSorter {
      * Watch for task panel to appear
      */
     watchTaskPanel() {
-        // Register observer for task panel header (watch for the class name, not the selector)
-        this.unregisterObserver = domObserver.onClass(
-            'TaskSorter',
-            'TasksPanel_taskSlotCount', // Just the class name, not [class*="..."]
-            (headerElement) => {
-                this.addSortButton(headerElement);
-            }
-        );
+        this.unregisterObserver = domObserver.onClass('TaskSorter', 'TasksPanel_taskSlotCount', (headerElement) => {
+            this.addSortButton(headerElement);
+        });
     }
 
     /**
      * Add sort button to task panel header
      */
     addSortButton(headerElement) {
-        // Check if button already exists
         if (this.sortButton && document.contains(this.sortButton)) {
             return;
         }
@@ -88,12 +80,10 @@ class TaskSorter {
             headerElement.appendChild(this.sortButton);
         }
 
-        // Add task icon filters if enabled
         if (config.isFeatureEnabled('taskIcons')) {
             taskIconFilters.addFilterBar(headerElement);
         }
 
-        // Auto-sort if setting is enabled
         if (config.getSetting('taskSorter_autoSort')) {
             // Delay slightly to ensure all task cards are rendered
             const autoSortTimeout = setTimeout(() => {
@@ -221,20 +211,17 @@ class TaskSorter {
      */
     extractMonsterName(taskName) {
         // Combat task format from parseTaskCard: "[Monster Name]Z[number]" (may or may not have space)
-        // Strip the zone suffix "Z\d+" from the end
         const match = taskName.match(/^(.+?)\s*Z\d+$/);
         if (match) {
             return match[1].trim();
         }
 
-        // Fallback: return as-is if no zone suffix found
         return taskName.trim();
     }
 
     /**
      * Compare two task cards by time to completion (ascending).
-     * Combat tasks and tasks with no profit data sort to the bottom,
-     * followed by completed tasks at the very bottom.
+     * Completed tasks come first, followed by timed tasks, then tasks without a time.
      * Combat tasks among themselves are sorted by zone (same as skill sort).
      */
     compareTaskCardsByTime(orderA, orderB) {
@@ -244,7 +231,6 @@ class TaskSorter {
         const noTimeA = secondsA === null || orderA.isCombat;
         const noTimeB = secondsB === null || orderB.isCombat;
 
-        // No-time tasks (combat, unknown) after timed tasks
         if (noTimeA !== noTimeB) {
             return noTimeA ? 1 : -1;
         }
@@ -254,7 +240,6 @@ class TaskSorter {
             return this.compareTaskCards(orderA, orderB);
         }
 
-        // Both have time — sort ascending
         return secondsA - secondsB;
     }
 
@@ -262,24 +247,20 @@ class TaskSorter {
      * Compare two task cards for sorting
      */
     compareTaskCards(orderA, orderB) {
-        // First: Sort by completion status (completed tasks first, incomplete tasks last)
         if (orderA.isCompleted !== orderB.isCompleted) {
             return orderA.isCompleted ? -1 : 1;
         }
 
-        // Second: Sort by skill type (combat vs non-combat)
         if (orderA.skillOrder !== orderB.skillOrder) {
             return orderA.skillOrder - orderB.skillOrder;
         }
 
-        // Third: Within combat tasks, sort by zone progression (sortIndex)
         if (orderA.isCombat && orderB.isCombat) {
             if (orderA.monsterSortIndex !== orderB.monsterSortIndex) {
                 return orderA.monsterSortIndex - orderB.monsterSortIndex;
             }
         }
 
-        // Fourth: Within same skill type (or same zone for combat), sort alphabetically by task name
         return orderA.taskName.localeCompare(orderB.taskName);
     }
 
@@ -292,7 +273,6 @@ class TaskSorter {
             return;
         }
 
-        // Get all task cards
         const taskCards = Array.from(taskList.querySelectorAll(GAME.TASK_CARD));
         if (taskCards.length === 0) {
             return;
@@ -328,12 +308,9 @@ class TaskSorter {
         this.watchForNewCards(taskList, taskCards);
 
         // After sorting, React may re-render task cards and remove our icons
-        // Clear the processed markers and force icon re-processing
         if (config.isFeatureEnabled('taskIcons')) {
-            // Use taskIcons module's method to clear markers
             taskIcons.clearAllProcessedMarkers();
 
-            // Trigger icon re-processing
             // Use setTimeout to ensure React has finished any re-rendering
             const iconTimeout = setTimeout(() => {
                 taskIcons.processAllTaskCards();
@@ -402,6 +379,7 @@ class TaskSorter {
             this.sortButton.remove();
         }
         this.sortButton = null;
+        taskIconFilters.cleanup();
         this.newCardObserver?.disconnect();
         this.newCardObserver = null;
         this.pinnedCards = [];

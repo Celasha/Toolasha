@@ -15,6 +15,15 @@ import { addStyles } from '../../utils/dom.js';
 import { formatKMB } from '../../utils/formatters.js';
 import { getMonsterName, getActionName } from '../../utils/game-i18n.js';
 
+function rerollCost(count, cost, cap) {
+    let total = 0;
+    for (let i = 0; i < count; i++) {
+        total += cost;
+        cost = Math.min(cost * 2, cap);
+    }
+    return total;
+}
+
 class TaskRerollTracker {
     constructor() {
         this.taskRerollData = new Map(); // key: taskId, value: { coinRerollCount, cowbellRerollCount }
@@ -66,13 +75,10 @@ class TaskRerollTracker {
 
         this.characterId = dataManager.getCurrentCharacterId();
 
-        // Load saved data from IndexedDB
         await this.loadFromStorage();
 
-        // Register WebSocket listener
         this.registerWebSocketListeners();
 
-        // Register DOM observer for display updates
         this.registerDOMObservers();
 
         // Normalize task action area height so combat (1 compact row) and
@@ -95,7 +101,6 @@ class TaskRerollTracker {
 
             const savedData = await storage.getJSON(this.getStorageKey(), this.storeName, {});
 
-            // Convert saved object back to Map
             for (const [taskId, data] of Object.entries(savedData)) {
                 this.taskRerollData.set(parseInt(taskId), data);
             }
@@ -109,11 +114,7 @@ class TaskRerollTracker {
      */
     async saveToStorage() {
         try {
-            // Convert Map to plain object for storage
-            const dataToSave = {};
-            for (const [taskId, data] of this.taskRerollData.entries()) {
-                dataToSave[taskId] = data;
-            }
+            const dataToSave = Object.fromEntries(this.taskRerollData);
 
             await storage.setJSON(this.getStorageKey(), dataToSave, this.storeName, true);
         } catch (error) {
@@ -153,10 +154,39 @@ class TaskRerollTracker {
 
         let hasChanges = false;
 
-        // Remove tasks that are no longer active
         for (const taskId of this.taskRerollData.keys()) {
             if (!activeTaskIds.has(taskId)) {
                 this.taskRerollData.delete(taskId);
+                hasChanges = true;
+            }
+        }
+
+        if (hasChanges) {
+            this.saveToStorage();
+        }
+    }
+
+    _mergeRerollCounts(quests) {
+        let hasChanges = false;
+
+        for (const quest of quests) {
+            const existingData = this.taskRerollData.get(quest.id);
+            const newCoinCount = quest.coinRerollCount || 0;
+            const newCowbellCount = quest.cowbellRerollCount || 0;
+
+            // Only update if counts increased or task is new
+            if (
+                !existingData ||
+                newCoinCount > existingData.coinRerollCount ||
+                newCowbellCount > existingData.cowbellRerollCount
+            ) {
+                this.taskRerollData.set(quest.id, {
+                    coinRerollCount: Math.max(existingData?.coinRerollCount || 0, newCoinCount),
+                    cowbellRerollCount: Math.max(existingData?.cowbellRerollCount || 0, newCowbellCount),
+                    monsterHrid: quest.monsterHrid || '',
+                    actionHrid: quest.actionHrid || '',
+                    goalCount: quest.goalCount || 0,
+                });
                 hasChanges = true;
             }
         }
@@ -175,37 +205,8 @@ class TaskRerollTracker {
                 return;
             }
 
-            let hasChanges = false;
+            this._mergeRerollCounts(data.endCharacterQuests);
 
-            // Update our task reroll data from server data
-            for (const quest of data.endCharacterQuests) {
-                const existingData = this.taskRerollData.get(quest.id);
-                const newCoinCount = quest.coinRerollCount || 0;
-                const newCowbellCount = quest.cowbellRerollCount || 0;
-
-                // Only update if counts increased or task is new
-                if (
-                    !existingData ||
-                    newCoinCount > existingData.coinRerollCount ||
-                    newCowbellCount > existingData.cowbellRerollCount
-                ) {
-                    this.taskRerollData.set(quest.id, {
-                        coinRerollCount: Math.max(existingData?.coinRerollCount || 0, newCoinCount),
-                        cowbellRerollCount: Math.max(existingData?.cowbellRerollCount || 0, newCowbellCount),
-                        monsterHrid: quest.monsterHrid || '',
-                        actionHrid: quest.actionHrid || '',
-                        goalCount: quest.goalCount || 0,
-                    });
-                    hasChanges = true;
-                }
-            }
-
-            // Save to storage if data changed
-            if (hasChanges) {
-                this.saveToStorage();
-            }
-
-            // Clean up old tasks periodically (every 10th update)
             if (Math.random() < 0.1) {
                 this.cleanupOldTasks();
             }
@@ -229,37 +230,8 @@ class TaskRerollTracker {
                 return;
             }
 
-            let hasChanges = false;
+            this._mergeRerollCounts(data.characterQuests);
 
-            // Load all quest data into the map
-            for (const quest of data.characterQuests) {
-                const existingData = this.taskRerollData.get(quest.id);
-                const newCoinCount = quest.coinRerollCount || 0;
-                const newCowbellCount = quest.cowbellRerollCount || 0;
-
-                // Only update if counts increased or task is new
-                if (
-                    !existingData ||
-                    newCoinCount > existingData.coinRerollCount ||
-                    newCowbellCount > existingData.cowbellRerollCount
-                ) {
-                    this.taskRerollData.set(quest.id, {
-                        coinRerollCount: Math.max(existingData?.coinRerollCount || 0, newCoinCount),
-                        cowbellRerollCount: Math.max(existingData?.cowbellRerollCount || 0, newCowbellCount),
-                        monsterHrid: quest.monsterHrid || '',
-                        actionHrid: quest.actionHrid || '',
-                        goalCount: quest.goalCount || 0,
-                    });
-                    hasChanges = true;
-                }
-            }
-
-            // Save to storage if data changed
-            if (hasChanges) {
-                this.saveToStorage();
-            }
-
-            // Clean up old tasks after loading character data
             this.cleanupOldTasks();
 
             // Wait for DOM to be ready before updating displays
@@ -285,13 +257,11 @@ class TaskRerollTracker {
      * Register DOM observers for display updates
      */
     registerDOMObservers() {
-        // Watch for task list appearing
         const unregisterTaskList = domObserver.onClass('TaskRerollTracker-TaskList', 'TasksPanel_taskList', () => {
             this.updateAllTaskDisplays();
         });
         this.unregisterHandlers.push(unregisterTaskList);
 
-        // Watch for individual tasks appearing
         const unregisterTask = domObserver.onClass('TaskRerollTracker-Task', 'RandomTask_randomTask', () => {
             // All cards in this burst share one pass, including the claimed-id set.
             clearTimeout(this.cardPassTimer);
@@ -310,18 +280,7 @@ class TaskRerollTracker {
      * @returns {number} Total gold spent
      */
     calculateGoldSpent(rerollCount) {
-        if (rerollCount === 0) return 0;
-
-        let total = 0;
-        let cost = 10000; // Start at 10K
-
-        for (let i = 0; i < rerollCount; i++) {
-            total += cost;
-            // Double the cost, but cap at 320K
-            cost = Math.min(cost * 2, 320000);
-        }
-
-        return total;
+        return rerollCost(rerollCount, 10000, 320000);
     }
 
     /**
@@ -331,18 +290,7 @@ class TaskRerollTracker {
      * @returns {number} Total cowbells spent
      */
     calculateCowbellSpent(rerollCount) {
-        if (rerollCount === 0) return 0;
-
-        let total = 0;
-        let cost = 1; // Start at 1
-
-        for (let i = 0; i < rerollCount; i++) {
-            total += cost;
-            // Double the cost, but cap at 32
-            cost = Math.min(cost * 2, 32);
-        }
-
-        return total;
+        return rerollCost(rerollCount, 1, 32);
     }
 
     /**
@@ -352,7 +300,6 @@ class TaskRerollTracker {
      * @returns {number|null} Task ID or null if not found
      */
     getTaskIdFromElement(taskElement, claimedIds) {
-        // Get task description and goal count from DOM
         const nameEl = taskElement.querySelector(GAME.TASK_NAME);
         const description = nameEl ? nameEl.textContent.trim() : '';
 
@@ -375,19 +322,13 @@ class TaskRerollTracker {
             }
         }
 
-        // Match against stored task data
+        const descLower = description.toLowerCase();
         for (const [taskId, taskData] of this.taskRerollData.entries()) {
-            // Check if goal count matches
             if (taskData.goalCount !== goalCount) continue;
-
-            // Extract monster/action name from description
-            // Description format: "Kill X" or "Do action X times"
-            const descLower = description.toLowerCase();
 
             // Skip if already matched to another DOM element this pass
             if (claimedIds?.has(taskId)) continue;
 
-            // For monster tasks, check monsterHrid
             if (taskData.monsterHrid) {
                 const gameData = dataManager.getInitClientData();
                 const monsterDetail = gameData?.combatMonsterDetailMap?.[taskData.monsterHrid];
@@ -405,7 +346,6 @@ class TaskRerollTracker {
                 }
             }
 
-            // For action tasks, check actionHrid
             if (taskData.actionHrid) {
                 const actionParts = taskData.actionHrid.split('/');
                 const slugName = actionParts[actionParts.length - 1].replace(/_/g, ' ');
@@ -469,11 +409,9 @@ class TaskRerollTracker {
             return;
         }
 
-        // Calculate totals
         const goldSpent = this.calculateGoldSpent(taskData.coinRerollCount);
         const cowbellSpent = this.calculateCowbellSpent(taskData.cowbellRerollCount);
 
-        // Format display text
         const parts = [];
         if (cowbellSpent > 0) {
             parts.push(`${cowbellSpent}🔔`);

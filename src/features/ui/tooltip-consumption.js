@@ -14,7 +14,6 @@ import { getItemHridFromName } from '../../utils/game-lookups.js';
 import { getItemConsumption, getKeyUse } from './item-consumption.js';
 
 const REGEX_ENHANCEMENT_LEVEL = /\s*\+(\d+)$/;
-const REGEX_ENHANCEMENT_STRIP = /\s*\+\d+$/;
 
 /**
  * Build the tooltip lines for one item's consumption.
@@ -120,10 +119,11 @@ class TooltipConsumption {
             if (!nameElement) return;
 
             const itemName = nameElement.textContent.trim();
-            const itemHrid = getItemHridFromName(itemName.replace(REGEX_ENHANCEMENT_STRIP, '').trim());
+            const enhancement = itemName.match(REGEX_ENHANCEMENT_LEVEL);
+            const itemHrid = getItemHridFromName(enhancement ? itemName.slice(0, enhancement.index) : itemName);
             if (!itemHrid) return;
 
-            const level = Number(itemName.match(REGEX_ENHANCEMENT_LEVEL)?.[1] || 0);
+            const level = Number(enhancement?.[1] || 0);
             const consumption = getItemConsumption(itemHrid, level);
             if (consumption) this.addLines(tooltipElement, buildConsumptionLines(consumption));
 

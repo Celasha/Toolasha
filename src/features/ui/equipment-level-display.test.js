@@ -8,13 +8,14 @@ vi.mock('../../core/config.js', () => ({
 vi.mock('../../core/dom-observer.js', () => ({ default: { register: () => vi.fn() } }));
 vi.mock('../../core/data-manager.js', () => ({
     default: {
-        getItemDetails: (hrid) => ({
+        getItemDetails: vi.fn((hrid) => ({
             equipmentDetail: { levelRequirements: [{ level: hrid === '/items/a' ? 10 : 20 }] },
-        }),
+        })),
     },
 }));
 
 const { default: display } = await import('./equipment-level-display.js');
+const { default: dataManager } = await import('../../core/data-manager.js');
 
 afterEach(() => {
     display.disable();
@@ -38,4 +39,18 @@ test('a warm scan reads only the sprite per unchanged icon and still detects a r
     icon.querySelector('use').setAttribute('href', '#b');
     display.addItemLevels();
     expect(icon.textContent).toBe('20');
+});
+
+test('retries missing details and restores overlays after registry cleanup', () => {
+    document.body.innerHTML =
+        '<div class="Item_itemContainer__x7kH1"><div class="Item_item__2De2O Item_clickable__3viV6"><svg><use href="#a"></use></svg></div></div>';
+    dataManager.getItemDetails.mockReturnValueOnce(null);
+    display.initialize();
+    expect(document.querySelector('.script_itemLevel')).toBeNull();
+    display.addItemLevels();
+    expect(document.querySelector('.script_itemLevel').textContent).toBe('10');
+    display.cleanup();
+    expect(document.querySelector('.script_itemLevel')).toBeNull();
+    display.initialize();
+    expect(document.querySelectorAll('.script_itemLevel')).toHaveLength(1);
 });

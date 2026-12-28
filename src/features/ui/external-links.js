@@ -34,24 +34,13 @@ class ExternalLinks {
      * Setup DOM observer to watch for navigation bar
      */
     setupObserver() {
-        // Wait for the minor navigation links container
-        this.unregisterObserver = domObserver.onClass(
-            'ExternalLinks',
-            'NavigationBar_minorNavigationLinks',
-            (container) => {
-                if (!this.addedContainers.has(container)) {
-                    this.addLinks(container);
-                    this.addedContainers.add(container);
-                }
-            }
-        );
-
-        // Check for existing container immediately
-        const existingContainer = document.querySelector('[class*="NavigationBar_minorNavigationLinks"]');
-        if (existingContainer && !this.addedContainers.has(existingContainer)) {
-            this.addLinks(existingContainer);
-            this.addedContainers.add(existingContainer);
-        }
+        const addOnce = (container) => {
+            if (!container || this.addedContainers.has(container)) return;
+            this.addLinks(container);
+            this.addedContainers.add(container);
+        };
+        this.unregisterObserver = domObserver.onClass('ExternalLinks', 'NavigationBar_minorNavigationLinks', addOnce);
+        addOnce(document.querySelector('[class*="NavigationBar_minorNavigationLinks"]'));
     }
 
     /**
@@ -98,6 +87,7 @@ class ExternalLinks {
     addLink(container, label, url) {
         const div = document.createElement('div');
         div.setAttribute('class', 'NavigationBar_minorNavigationLink__31K7Y');
+        div.dataset.mwiExternalLink = 'true';
         div.style.color = config.COLOR_ACCENT;
         div.style.cursor = 'pointer';
         div.textContent = label;
@@ -119,19 +109,7 @@ class ExternalLinks {
             this.unregisterObserver = null;
         }
 
-        // Remove added links
-        const container = document.querySelector('[class*="NavigationBar_minorNavigationLinks"]');
-        if (container) {
-            const linksToRemove = container.querySelectorAll('[style*="cursor: pointer"]');
-            linksToRemove.forEach((link) => {
-                // Only remove links we added (check if they have our color)
-                if (link.style.color === config.COLOR_ACCENT) {
-                    link.remove();
-                }
-            });
-        }
-
-        // Clear the WeakSet (create new instance)
+        document.querySelectorAll('[data-mwi-external-link]').forEach((link) => link.remove());
         this.addedContainers = new WeakSet();
         this.isInitialized = false;
     }

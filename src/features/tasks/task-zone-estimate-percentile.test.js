@@ -5,6 +5,7 @@
 /* @vitest-environment jsdom */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { getSettingDefinition } from '../../core/settings-schema.js';
 
 const { mockGetSettingValue } = vi.hoisted(() => ({ mockGetSettingValue: vi.fn() }));
 
@@ -25,17 +26,16 @@ describe('getZoneEstimatePercentile', () => {
         mockGetSettingValue.mockReset();
     });
 
-    test.each([
-        ['50', 0.5],
-        ['80', 0.8],
-        ['90', 0.9],
-        ['95', 0.95],
-    ])('maps the "%s" setting value to %s', (value, expected) => {
+    const setting = getSettingDefinition('taskCombatEstimatePercentile');
+    test.each(setting.options)('uses the offered confidence $value%', ({ value }) => {
         mockGetSettingValue.mockReturnValue(value);
-        expect(getZoneEstimatePercentile()).toBe(expected);
+        expect(getZoneEstimatePercentile()).toBe(Number(value) / 100);
+        expect(mockGetSettingValue).toHaveBeenCalledExactlyOnceWith(setting.id, setting.default);
     });
 
     test('defaults to 90% when the setting is unset or not one of the offered values', () => {
+        expect(setting.options.map(({ value }) => value)).toEqual(['50', '80', '90', '95']);
+        expect(setting.default).toBe('90');
         mockGetSettingValue.mockReturnValue(undefined);
         expect(getZoneEstimatePercentile()).toBe(0.9);
         mockGetSettingValue.mockReturnValue('73');
@@ -63,6 +63,8 @@ describe('createMedianHint', () => {
         expect(hint.style.borderRadius).toBe('50%');
         expect(hint.title).toContain('"percent":90');
         expect(hint.title).toContain('"fights":"503"');
+        expect(hint.title).toContain('timeUnits.hms');
+        expect(hint.title).toContain('\\"m\\":\\"30\\"');
     });
 
     test('clicking the hint does not bubble to a clickable parent row', () => {

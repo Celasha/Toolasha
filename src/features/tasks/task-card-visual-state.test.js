@@ -42,6 +42,8 @@ describe('repaintTaskCard', () => {
         repaintTaskCard(card);
 
         expect(card.style.outline).toContain('251, 146, 60');
+        expect(card.querySelector('.mwi-autoreroll-badge')).toBeNull();
+        expect(card.querySelector('.mwi-token-badge')).toBeNull();
     });
 
     test('protected takes precedence over at-cap when both are set', () => {

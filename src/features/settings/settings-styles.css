@@ -7,13 +7,11 @@
     --toolasha-accent: #5b8def;
     --toolasha-accent-hover: #7aa3f3;
     --toolasha-accent-dim: rgba(91, 141, 239, 0.15);
-    --toolasha-secondary: #8A2BE2;
+    --toolasha-secondary: #8a2be2;
     --toolasha-text: rgba(255, 255, 255, 0.9);
     --toolasha-text-dim: rgba(255, 255, 255, 0.5);
     --toolasha-bg: rgba(20, 25, 35, 0.6);
     --toolasha-border: rgba(91, 141, 239, 0.2);
-    --toolasha-toggle-off: rgba(100, 100, 120, 0.4);
-    --toolasha-toggle-on: var(--toolasha-accent);
 }
 
 /* Settings Card Container */
@@ -28,11 +26,6 @@
     gap: 6px;
 }
 
-/* Top gradient line */
-.toolasha-settings-card::before {
-    display: none;
-}
-
 /* Collapsible Settings Groups */
 .toolasha-settings-group {
     margin-bottom: 8px;
@@ -41,17 +34,6 @@
 .toolasha-settings-group-header {
     cursor: pointer;
     user-select: none;
-    margin: 10px 0 4px 0;
-    color: var(--toolasha-accent);
-    font-weight: 600;
-    font-size: 13px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    border-bottom: 1px solid var(--toolasha-border);
-    padding-bottom: 3px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
     transition: color 0.2s ease;
 }
 
@@ -79,6 +61,7 @@
 }
 
 /* Section Headers */
+.toolasha-settings-group-header,
 .toolasha-settings-card h3 {
     margin: 10px 0 4px 0;
     color: var(--toolasha-accent);
@@ -121,11 +104,6 @@
     border-color: var(--toolasha-accent);
 }
 
-.toolasha-setting.disabled {
-    /* Visual darkening removed - dependencies still functional but not visually indicated */
-    pointer-events: none;
-}
-
 .toolasha-setting.not-implemented .toolasha-setting-label {
     color: #ff6b6b;
 }
@@ -154,96 +132,91 @@
     flex-shrink: 0;
 }
 
-/* Modern Toggle Switch */
-.toolasha-switch {
-    position: relative;
-    width: 38px;
-    height: 20px;
-    flex-shrink: 0;
-    display: inline-block;
-}
-
-.toolasha-switch input {
-    opacity: 0;
-    width: 0;
-    height: 0;
-    position: absolute;
-}
-
-.toolasha-slider {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: var(--toolasha-toggle-off);
-    border-radius: 20px;
-    cursor: pointer;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    border: 2px solid transparent;
-}
-
-.toolasha-slider:before {
-    content: "";
-    position: absolute;
-    height: 12px;
-    width: 12px;
-    left: 2px;
-    bottom: 2px;
-    background: white;
-    border-radius: 50%;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-}
-
-.toolasha-switch input:checked + .toolasha-slider {
-    background: var(--toolasha-toggle-on);
-    border-color: var(--toolasha-accent-hover);
-    box-shadow: 0 0 6px var(--toolasha-accent-dim);
-}
-
-.toolasha-switch input:checked + .toolasha-slider:before {
-    transform: translateX(18px);
-}
-
-.toolasha-switch:hover .toolasha-slider {
-    border-color: var(--toolasha-accent);
-}
-
-/* Text Input */
-.toolasha-text-input {
-    padding: 5px 8px;
-    border: 1px solid var(--toolasha-border);
-    border-radius: 3px;
-    background: rgba(0, 0, 0, 0.3);
-    color: var(--toolasha-text);
-    min-width: 100px;
-    font-size: 12px;
-    transition: all 0.2s ease;
-}
-
-.toolasha-text-input:focus {
-    outline: none;
-    border-color: var(--toolasha-accent);
-    box-shadow: 0 0 0 2px var(--toolasha-accent-dim);
-}
-
-/* Number Input */
+/* Text and number inputs */
+.toolasha-text-input,
 .toolasha-number-input {
     padding: 5px 8px;
     border: 1px solid var(--toolasha-border);
     border-radius: 3px;
     background: rgba(0, 0, 0, 0.3);
     color: var(--toolasha-text);
-    min-width: 80px;
     font-size: 12px;
     transition: all 0.2s ease;
 }
 
-.toolasha-number-input:focus {
-    outline: none;
-    border-color: var(--toolasha-accent);
-    box-shadow: 0 0 0 2px var(--toolasha-accent-dim);
+.toolasha-text-input {
+    min-width: 100px;
+}
+
+.toolasha-number-input {
+    min-width: 80px;
+}
+
+.toolasha-text-vars-btn,
+.toolasha-template-edit-btn,
+.toolasha-custom-price-edit-btn,
+.toolasha-scroll-defaults-btn {
+    background: #4a7c59;
+    border: 1px solid #5a8c69;
+    border-radius: 4px;
+    padding: 6px 12px;
+    color: #e0e0e0;
+    cursor: pointer;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.toolasha-text-vars-btn {
+    flex-shrink: 0;
+}
+
+.toolasha-template-edit-btn,
+.toolasha-custom-price-edit-btn {
+    transition: all 0.2s;
+}
+
+.toolasha-scroll-defaults-btn {
+    padding: 4px 10px;
+    font-size: 12px;
+}
+
+.toolasha-template-chip,
+.toolasha-editor-cancel,
+.toolasha-editor-save {
+    background: #2a2a2a;
+    border: 1px solid #4a4a4a;
+    border-radius: 4px;
+    padding: 8px 16px;
+    color: #e0e0e0;
+    cursor: pointer;
+    font-size: 14px;
+}
+
+.toolasha-template-chip {
+    padding: 6px 12px;
+    font-size: 13px;
+    transition: all 0.2s;
+}
+
+.toolasha-template-chip:hover {
+    background: #3a3a3a;
+    border-color: #5a5a5a;
+}
+
+.toolasha-editor-footer,
+.toolasha-editor-actions {
+    display: flex;
+    gap: 10px;
+}
+
+.toolasha-editor-footer {
+    justify-content: space-between;
+    margin-top: 20px;
+}
+
+.toolasha-editor-save {
+    background: #4a7c59;
+    border-color: #5a8c69;
 }
 
 /* Select Dropdown */
@@ -268,6 +241,8 @@
     transition: all 0.2s ease;
 }
 
+.toolasha-text-input:focus,
+.toolasha-number-input:focus,
 .toolasha-select-input:focus {
     outline: none;
     border-color: var(--toolasha-accent);
@@ -291,7 +266,7 @@
 }
 
 .toolasha-utility-button {
-    background: linear-gradient(135deg, var(--toolasha-secondary), #6A1B9A);
+    background: linear-gradient(135deg, var(--toolasha-secondary), #6a1b9a);
     border: 1px solid rgba(138, 43, 226, 0.4);
     color: #ffffff;
     padding: 6px 12px;
@@ -304,7 +279,7 @@
 }
 
 .toolasha-utility-button:hover {
-    background: linear-gradient(135deg, #9A4BCF, var(--toolasha-secondary));
+    background: linear-gradient(135deg, #9a4bcf, var(--toolasha-secondary));
     box-shadow: 0 0 10px rgba(138, 43, 226, 0.3);
     transform: translateY(-1px);
 }
@@ -341,38 +316,8 @@
 }
 
 .toolasha-refresh-notice::before {
-    content: "⚠️";
+    content: '⚠️';
     font-size: 14px;
-}
-
-/* Dependency Indicator */
-.toolasha-setting.has-dependency::before {
-    content: "↳";
-    position: absolute;
-    left: -4px;
-    color: var(--toolasha-accent);
-    font-size: 14px;
-    opacity: 0.5;
-}
-
-.toolasha-setting.has-dependency {
-    margin-left: 16px;
-    position: relative;
-}
-
-/* Nested setting collapse icons */
-.setting-collapse-icon {
-    flex-shrink: 0;
-    color: var(--toolasha-accent);
-    opacity: 0.7;
-}
-
-.toolasha-setting.dependents-collapsed .setting-collapse-icon {
-    opacity: 1;
-}
-
-.toolasha-setting-label-container:hover .setting-collapse-icon {
-    opacity: 1;
 }
 
 /* Tab Panel Override (for game's settings panel) */

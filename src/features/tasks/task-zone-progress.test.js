@@ -103,7 +103,7 @@ describe('computeAllZoneProgress', () => {
 
     test('groups quests by zone and computes per-zone bottleneck, sorted soonest-to-clear first', async () => {
         dataManager.characterQuests = [
-            quest({ monsterHrid: '/monsters/slime', goalCount: 1000, currentCount: 0 }),
+            quest({ monsterHrid: '/monsters/slime', goalCount: 1100, currentCount: 100 }),
             quest({ monsterHrid: '/monsters/ooze', goalCount: 50, currentCount: 0 }),
         ];
         mockGetCombatZoneForMonster.mockImplementation((hrid) =>
@@ -205,6 +205,7 @@ describe('computeAllZoneProgress', () => {
 
         const result = await computeAllZoneProgress();
 
+        expect(mockGetCombatZoneForMonster).not.toHaveBeenCalled();
         expect(mockRunAllZonesSimulation).toHaveBeenCalledWith(
             expect.objectContaining({
                 zones: [{ zoneHrid: '/actions/combat/eye_planet', difficultyTier: 0 }],
@@ -255,7 +256,7 @@ describe('findPlanetAnchorMonster', () => {
             type: '/action_types/combat',
             combatZoneInfo: {
                 fightInfo: {
-                    battlesPerBoss: 10,
+                    battlesPerBoss: 8,
                     randomSpawnInfo: { spawns: [{ combatMonsterHrid: '/monsters/shared' }] },
                     bossSpawns: [{ combatMonsterHrid: '/monsters/shared_boss' }],
                 },
@@ -275,7 +276,7 @@ describe('findPlanetAnchorMonster', () => {
         expect(findPlanetAnchorMonster('/actions/combat/planet_shared_only', adm)).toEqual({
             monsterHrid: '/monsters/shared_boss',
             isBoss: true,
-            battlesPerBoss: 10,
+            battlesPerBoss: 8,
         });
     });
 
@@ -374,8 +375,8 @@ describe('planet identification', () => {
     test('the smallest containing planet wins when planets nest', () => {
         const nested = new Map([
             ['tiny', new Set(['m1'])],
-            ['small', new Set(['m1', 'm2'])],
             ['big', new Set(['m1', 'm2', 'm3'])],
+            ['small', new Set(['m1', 'm2'])],
         ]);
         // small 与 big 都是星球（严格包含 tiny）；m1 归属最小的星球 small
         expect(findPlanetForMonster('m1', nested)).toBe('small');

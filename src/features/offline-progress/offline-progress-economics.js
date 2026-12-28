@@ -11,7 +11,6 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { calculateOfflineEconomics } from '../../utils/offline-economics-calculator.js';
 import { formatPrice } from '../../utils/market-data.js';
-import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { getItemName } from '../../utils/game-i18n.js';
 
@@ -248,10 +247,7 @@ export function buildHeadingTooltip(economics) {
     let tooltip = t('offlineProgressEconomics.pricingModeTooltip', { mode: config.getPricingModeLabel(mode) });
 
     if (economics.isPartial) {
-        const names = economics.unvaluedItems.map((item) => {
-            const details = dataManager.getItemDetails(item.itemHrid);
-            return getItemName(item.itemHrid, details?.name || item.itemHrid.split('/').pop());
-        });
+        const names = economics.unvaluedItems.map((item) => getItemDisplayName(item.itemHrid));
         const count = economics.unvaluedItems.length;
         tooltip += t('offlineProgressEconomics.partialValuationNote', { count, names: names.join(', ') });
     }
@@ -338,12 +334,7 @@ function getItemDisplayName(itemHrid) {
     return getItemName(itemHrid, details?.name || itemHrid.split('/').pop());
 }
 
-/**
- * Build one valued line-item detail row.
- * @param {Object} line - A line entry from calculateOfflineEconomics's `lines`
- * @returns {Element} Detail row element
- */
-function buildLineDetail(line) {
+function createDetailRow(color) {
     const row = document.createElement('div');
     row.style.cssText = `
         display: flex;
@@ -351,8 +342,18 @@ function buildLineDetail(line) {
         gap: 8px;
         margin-left: 10px;
         font-size: 0.8rem;
-        color: ${config.COLOR_TEXT_SECONDARY};
+        color: ${color};
     `;
+    return row;
+}
+
+/**
+ * Build one valued line-item detail row.
+ * @param {Object} line - A line entry from calculateOfflineEconomics's `lines`
+ * @returns {Element} Detail row element
+ */
+function buildLineDetail(line) {
+    const row = createDetailRow(config.COLOR_TEXT_SECONDARY);
 
     const name = getItemDisplayName(line.itemHrid);
     const label = document.createElement('span');
@@ -377,15 +378,7 @@ function buildLineDetail(line) {
  * @returns {Element} Detail row element
  */
 function buildUnvaluedDetail(item) {
-    const row = document.createElement('div');
-    row.style.cssText = `
-        display: flex;
-        justify-content: space-between;
-        gap: 8px;
-        margin-left: 10px;
-        font-size: 0.8rem;
-        color: ${config.COLOR_WARNING};
-    `;
+    const row = createDetailRow(config.COLOR_WARNING);
 
     const name = getItemDisplayName(item.itemHrid);
     row.textContent = t('offlineProgressEconomics.unvaluedItemLine', {
@@ -443,8 +436,8 @@ function renderRow(labelKey, value, perDay, side, lines, unvaluedItems, forceOut
     const valueEl = document.createElement('span');
     const sign = value > 0 && labelKey === 'Profit' ? '+' : '';
     const perDayText = perDay !== null ? ` (${sign}${formatPrice(perDay, { decimals: 1 })}/day)` : '';
-    valueEl.textContent =
-        `${sign}${formatPrice(value, { decimals: 1 })}${perDayText}` + buildOutlierPriceWarningIcon(hasOutlier);
+    valueEl.textContent = `${sign}${formatPrice(value, { decimals: 1 })}${perDayText}` + (hasOutlier ? ' ⚠' : '');
+    if (hasOutlier) valueEl.title = t('marketData.outlierPriceWarningTooltip');
     valueEl.style.color = '#e2e8f0';
     valueEl.style.fontVariantNumeric = 'tabular-nums';
 

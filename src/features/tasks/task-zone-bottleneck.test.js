@@ -74,14 +74,10 @@ describe('computeZoneBottleneck', () => {
     });
 
     test('uses true encounter count, not deaths - a wipe (0 kills) still counts as a fight', () => {
-        const zoneTasks = [
-            { hrid: '/monsters/slime', name: 'Slime', remaining: 10, killsPerHour: 50, hoursNeeded: 0.2 },
-        ];
-        // 10 kills but 12 encounters (2 wipes with zero kills) - encounters is the true fight count.
-        const simResult = { deaths: { '/monsters/slime': 10, player: 2 }, encounters: 12 };
-
+        const zoneTasks = [{ hrid: '/monsters/slime', name: 'Slime', remaining: 10, killsPerHour: 10, hoursNeeded: 1 }];
+        const simResult = { deaths: { '/monsters/slime': 10, player: 3 }, encounters: 12 };
         const result = computeZoneBottleneck(zoneTasks, simResult, 1);
-        expect(result.fightsNeeded).toBe(2); // 12/hr * 0.2h, rounded - not inflated by the player-death key
+        expect(result.fightsNeeded).toBe(12);
     });
 });
 
@@ -133,10 +129,6 @@ describe('computeZoneBottleneck percentile reporting', () => {
         expect(result.percentile).toBe(0.9);
         expect(result.fightsNeeded).toBe(635);
         expect(result.hoursNeeded).toBeCloseTo(635 / 1000);
-    });
-
-    test('always carries the median alongside, from the same model', () => {
-        const result = computeZoneBottleneck(zoneTasks, simResult, 2, 0.9);
         expect(result.medianFightsNeeded).toBe(503);
         expect(result.medianHoursNeeded).toBeCloseTo(503 / 1000);
     });
@@ -144,7 +136,8 @@ describe('computeZoneBottleneck percentile reporting', () => {
     test('selecting the median makes the main figure the median', () => {
         const result = computeZoneBottleneck(zoneTasks, simResult, 2, 0.5);
         expect(result.percentile).toBe(0.5);
-        expect(result.fightsNeeded).toBe(result.medianFightsNeeded);
+        expect(result.fightsNeeded).toBe(503);
+        expect(result.medianFightsNeeded).toBe(503);
     });
 
     test('no percentile requested keeps the mean-based estimate', () => {
@@ -209,8 +202,8 @@ describe('computeZoneBottleneck same-monster tasks', () => {
             { hrid: '/monsters/slime', name: 'Slime', remaining: 70, killsPerHour: 100, hoursNeeded: 0.7 },
         ];
 
+        const original = structuredClone(zoneTasks);
         computeZoneBottleneck(zoneTasks, { encounters: 200 }, 1);
-
-        expect(zoneTasks[0].remaining).toBe(50);
+        expect(zoneTasks).toEqual(original);
     });
 });

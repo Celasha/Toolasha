@@ -59,27 +59,28 @@ function ownText(el) {
  */
 export function explainWarningAt(start) {
     for (let el = start, depth = 0; el && depth <= MAX_ANCESTOR_DEPTH; el = el.parentElement, depth++) {
-        const ours = el.hasAttribute(MARK_ATTR);
-        if (!ours && el.getAttribute('title')) return;
+        const assigned = el.getAttribute(MARK_ATTR);
+        const title = el.getAttribute('title');
+        if (title && title !== assigned) {
+            if (assigned !== null) el.removeAttribute(MARK_ATTR);
+            return;
+        }
         // A hovered item's ancestors can include the entire inventory. Only direct text qualifies.
         const titleKey = warningTitleKey(ownText(el));
-
-        if (ours) {
-            // Re-check: the text may have been re-rendered since the title was set
-            if (titleKey) {
-                el.title = t(titleKey);
-                return;
+        if (!titleKey) {
+            if (assigned !== null) {
+                el.removeAttribute('title');
+                el.removeAttribute(MARK_ATTR);
             }
-            el.removeAttribute('title');
-            el.removeAttribute(MARK_ATTR);
             continue;
         }
+        if (assigned === null && el.closest(IGNORED_SELECTOR)) return;
 
-        if (!titleKey) continue;
-        if (el.closest(IGNORED_SELECTOR)) return;
-
-        el.title = t(titleKey);
-        el.setAttribute(MARK_ATTR, 'true');
+        const next = t(titleKey);
+        if (title !== next) {
+            el.setAttribute('title', next);
+            el.setAttribute(MARK_ATTR, next);
+        }
         return;
     }
 }
@@ -101,7 +102,7 @@ const warningHoverTips = {
             this.handler = null;
         }
         document.querySelectorAll(`[${MARK_ATTR}]`).forEach((el) => {
-            el.removeAttribute('title');
+            if (el.getAttribute('title') === el.getAttribute(MARK_ATTR)) el.removeAttribute('title');
             el.removeAttribute(MARK_ATTR);
         });
     },

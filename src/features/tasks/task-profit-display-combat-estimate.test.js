@@ -155,16 +155,19 @@ function seedGameData() {
     combatSim.runSimulation.mockResolvedValue({ deaths: { [FLY_HRID]: 100 } });
 }
 
+function resetCombatFixture() {
+    vi.resetModules();
+    vi.clearAllMocks();
+    gameI18n.translations = {};
+    document.body.innerHTML = '';
+    seedGameData();
+}
+
 describe('TaskProfitDisplay combat estimate (#750 review follow-up)', () => {
     let feature;
 
     beforeEach(async () => {
-        vi.resetModules();
-        vi.clearAllMocks();
-        gameI18n.translations = {};
-        document.body.innerHTML = '';
-        dataManagerMocks.initClientData = {};
-        seedGameData();
+        resetCombatFixture();
 
         ({ default: feature } = await import('./task-profit-display.js'));
     });
@@ -302,12 +305,7 @@ describe('TaskProfitDisplay._refreshOpenCombatEstimateResults (#771 staleness fi
     }
 
     beforeEach(async () => {
-        vi.resetModules();
-        vi.clearAllMocks();
-        gameI18n.translations = {};
-        document.body.innerHTML = '';
-        dataManagerMocks.initClientData = {};
-        seedGameData();
+        resetCombatFixture();
 
         ({ default: feature } = await import('./task-profit-display.js'));
     });
@@ -337,7 +335,8 @@ describe('TaskProfitDisplay._refreshOpenCombatEstimateResults (#771 staleness fi
         const args = spy.mock.calls[0];
         expect(args[6]).toBe('my-custom-loadout'); // loadoutName preserved, not reset
         expect(args[11]).toBe('zone'); // mode preserved
-        expect(args[12]).toBe(cachedSimResult); // same simResult object - no re-simulation
+        expect(args[12]).toBe(cachedSimResult);
+        expect(combatSim.runSimulation).not.toHaveBeenCalled();
         expect(args[1].currentProgress).toBe(5); // fresh taskData read from the live DOM
     });
 
@@ -380,12 +379,7 @@ describe('TaskProfitDisplay zone summary excludes completed tasks (#771)', () =>
     const WORM_HRID = '/monsters/worm';
 
     beforeEach(async () => {
-        vi.resetModules();
-        vi.clearAllMocks();
-        gameI18n.translations = {};
-        document.body.innerHTML = '';
-        dataManagerMocks.initClientData = {};
-        seedGameData();
+        resetCombatFixture();
         dataManagerMocks.initClientData.combatMonsterDetailMap[OOZE_HRID] = { name: 'Ooze' };
         dataManagerMocks.initClientData.combatMonsterDetailMap[WORM_HRID] = { name: 'Worm' };
         dataManagerMocks.getMonsterHridFromName.mockImplementation(
@@ -447,7 +441,11 @@ describe('TaskProfitDisplay zone summary excludes completed tasks (#771)', () =>
         expect(container.innerHTML).toContain('bottleneckName=Fly');
         expect(container.innerHTML).not.toContain('bottleneckName=Worm');
     });
-    test('zone summary quotes the selected percentile and offers the median on hover', () => {
+    test('zone summary quotes the selected percentile and offers the median on hover', async () => {
+        const { default: config } = await import('../../core/config.js');
+        config.getSettingValue.mockImplementation((key, fallback) =>
+            key === 'taskCombatEstimatePercentile' ? '80' : fallback
+        );
         const taskList = document.createElement('div');
         taskList.className = 'TasksPanel_taskList';
         taskList.appendChild(buildTaskInfo('Defeat - Fly', 'Progress: 0 / 200'));
@@ -473,9 +471,10 @@ describe('TaskProfitDisplay zone summary excludes completed tasks (#771)', () =>
             1
         );
 
-        expect(container.innerHTML).toContain('taskProfitDisplay.zonePercentileSuffix[percent=90]');
+        expect(container.innerHTML).toContain('taskProfitDisplay.zonePercentileSuffix[percent=80]');
         const hint = container.querySelector('.mwi-zone-estimate-hint');
         expect(hint).not.toBeNull();
         expect(hint.title).toContain('taskProfitDisplay.zoneMedianHint');
+        config.getSettingValue.mockReset();
     });
 });

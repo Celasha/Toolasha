@@ -2,6 +2,18 @@ import domObserver from '../../core/dom-observer.js';
 import webSocketHook from '../../core/websocket.js';
 
 /**
+ * Process the current board in one synchronous pass over the quest fibers.
+ * @param {{_processTaskCard: Function}} feature - Card processor
+ */
+export function processTaskCards(feature) {
+    const cards = document.querySelectorAll('[class*="RandomTask_randomTask"]');
+    const pass = new Map();
+    for (const card of cards) {
+        feature._processTaskCard(card, pass);
+    }
+}
+
+/**
  * A board mount adds many cards in one mutation delivery. Give each burst its own
  * 150 ms settling time and one synchronous pass. Never reuse fibers on a later event.
  */

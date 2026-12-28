@@ -47,15 +47,24 @@ describe('TaskSorter new card pinning', () => {
             vi.spyOn(config, 'isFeatureEnabled').mockReturnValue(false);
             const isProtected = vi.spyOn(protection, 'isTaskProtected').mockImplementation((card) => card === cards[0]);
             const read = vi.spyOn(taskSorter, 'getTaskOrder');
-            for (const card of cards)
-                card.innerHTML = '<div class="RandomTask_name__abc">Milking - ' + card.dataset.name + '</div>';
+            const skills = ['Crafting', 'Milking', 'Foraging'];
+            const seconds = [20, 30, 10];
+            cards.forEach((card, index) => {
+                const skill = mode === 'skill' ? skills[index] : 'Milking';
+                card.innerHTML = `<div class="RandomTask_name__abc">${skill} - ${card.dataset.name}</div>
+                    <div class="mwi-task-profit" data-completion-seconds="${seconds[index]}"></div>`;
+            });
             taskSorter.sortTasks();
             expect(read).toHaveBeenCalledTimes(3);
             if (mode === 'protection') {
                 expect(isProtected).toHaveBeenCalledTimes(3);
+                expect(isProtected.mock.calls[0][1]).toBeInstanceOf(Map);
                 expect(new Set(isProtected.mock.calls.map((call) => call[1])).size).toBe(1);
                 expect(cardNames(list)).toEqual(['gift', 'b', 'c', 'a']);
-            } else expect(isProtected).not.toHaveBeenCalled();
+            } else {
+                expect(isProtected).not.toHaveBeenCalled();
+                expect(cardNames(list)).toEqual(mode === 'time' ? ['gift', 'c', 'a', 'b'] : ['gift', 'b', 'c', 'a']);
+            }
             const move = vi.spyOn(list, 'insertBefore');
             taskSorter.sortTasks();
             expect(move).not.toHaveBeenCalled();

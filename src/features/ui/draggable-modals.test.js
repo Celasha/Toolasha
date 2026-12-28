@@ -58,6 +58,7 @@ describe('DraggableModals off-screen clamping', () => {
 
     afterEach(() => {
         createdFeatures.forEach((feature) => feature.disable());
+        vi.restoreAllMocks();
         vi.unstubAllGlobals();
     });
 
@@ -104,6 +105,10 @@ describe('DraggableModals off-screen clamping', () => {
         const { modalBox, contentEl } = makeModalContent();
         modalBox.getBoundingClientRect = () => ({ left: 100, top: 100, width: 300 });
         await initAndEmit(feature, contentEl);
+        const addDocument = vi.spyOn(document, 'addEventListener');
+        const removeDocument = vi.spyOn(document, 'removeEventListener');
+        const addWindow = vi.spyOn(window, 'addEventListener');
+        const removeWindow = vi.spyOn(window, 'removeEventListener');
         const startDrag = () => contentEl.querySelector('.mwi-drag-bar').dispatchEvent(new MouseEvent('mousedown'));
         const move = () => document.dispatchEvent(new MouseEvent('mousemove', { clientX: 20, clientY: 10 }));
         const endDrag = () => document.dispatchEvent(new MouseEvent('mouseup'));
@@ -112,8 +117,15 @@ describe('DraggableModals off-screen clamping', () => {
         expect(modalBox.style.transform).toBe('translate(20px, 10px)');
         endDrag();
         expect(storageSet).toHaveBeenCalledWith('modalPositions3', { 'Sell Listing': { dx: 20, dy: 10 } }, 'settings');
+        removeDocument.mockClear();
+        removeWindow.mockClear();
         startDrag();
         feature.disable();
+        for (const type of ['mousemove', 'mouseup']) {
+            const [, handler] = addDocument.mock.calls.find(([event]) => event === type);
+            expect(removeDocument).toHaveBeenCalledWith(type, handler);
+        }
+        expect(removeWindow).toHaveBeenCalledWith('blur', addWindow.mock.calls.find(([event]) => event === 'blur')[1]);
         expect(contentEl.querySelector('.mwi-drag-bar')).toBeNull();
         expect(modalBox.dataset.mwiDraggable).toBeUndefined();
         move();

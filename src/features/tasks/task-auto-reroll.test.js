@@ -84,16 +84,13 @@ describe('TaskAutoReroll — per-card classification', () => {
         expect(card.querySelector('.mwi-autoreroll-badge')?.textContent).toBe('Reroll!');
     });
 
-    test('a previously-flagged card that is unlisted after a toggle falls back to no border', () => {
+    test('toggling a flagged card off removes the existing outline and badge', async () => {
         const card = makeCard();
-        const spy = vi
-            .spyOn(feature, '_getQuestFromCard')
-            .mockReturnValue({ actionHrid: '/actions/combat/gloom_moth' });
+        vi.spyOn(feature, '_getQuestFromCard').mockReturnValue({ actionHrid: '/actions/combat/gloom_moth' });
         feature._processTaskCard(card);
         expect(card.querySelector('.mwi-autoreroll-badge')).not.toBeNull();
 
-        spy.mockReturnValue({ actionHrid: '/actions/combat/other' });
-        feature._processTaskCard(card);
+        await feature.toggleHrid('/actions/combat/gloom_moth');
 
         expect(card.style.outline).toBe('');
         expect(card.querySelector('.mwi-autoreroll-badge')).toBeNull();
@@ -106,7 +103,6 @@ describe('TaskAutoReroll — per-card classification', () => {
         await feature.toggleHrid('/actions/combat/new_target');
 
         expect(storageData['taskAutoRerollHrids_111111']).toContain('/actions/combat/new_target');
-        feature._processTaskCard(card);
         expect(card.querySelector('.mwi-autoreroll-badge')).not.toBeNull();
     });
 });
@@ -139,6 +135,8 @@ describe('TaskAutoReroll — skill-level "select all <Skill>" flagging', () => {
         feature._processTaskCard(card);
 
         expect(card.dataset.mwiAutoReroll).toBe('1');
+        expect(card.style.outline).toContain('239, 68, 68');
+        expect(card.querySelector('.mwi-autoreroll-badge')?.textContent).toBe('Reroll!');
     });
 
     test('a task in a different skill type than the flagged one is not flagged', () => {

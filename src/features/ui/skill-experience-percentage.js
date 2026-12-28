@@ -20,7 +20,6 @@ class SkillExperiencePercentage {
      * Setup setting change listener (always active, even when feature is disabled)
      */
     setupSettingListener() {
-        // Listen for main toggle changes
         config.onSettingChange('skillExperiencePercentage', (enabled) => {
             if (enabled) {
                 this.initialize();
@@ -60,7 +59,6 @@ class SkillExperiencePercentage {
         });
         this.registerObservers();
 
-        // Setup observers for any existing progress bars
         const existingProgressBars = document.querySelectorAll('[class*="NavigationBar_currentExperience"]');
         existingProgressBars.forEach((progressBar) => {
             this.setupProgressBarObserver(progressBar);
@@ -73,7 +71,6 @@ class SkillExperiencePercentage {
      * Register DOM observers
      */
     registerObservers() {
-        // Watch for progress bars appearing
         const unregister = domObserver.onClass(
             'SkillExpPercentage',
             'NavigationBar_currentExperience',
@@ -102,7 +99,6 @@ class SkillExperiencePercentage {
      * @param {Element} progressBar - The progress bar element
      */
     updateSkillPercentage(progressBar) {
-        // Get the skill container (contentContainer)
         const skillContainer = progressBar.parentNode?.parentNode;
         if (!skillContainer) return;
 
@@ -113,43 +109,36 @@ class SkillExperiencePercentage {
             skillContainer.style.maxWidth = 'calc(100% - 30px)';
         }
 
-        // Get the level display container (first child of skill container)
         const levelContainer = skillContainer.children[0];
         if (!levelContainer) return;
 
-        // Find the NavigationBar_level span to set its width
         const levelSpan = skillContainer.querySelector('[class*="NavigationBar_level"]');
-        if (levelSpan) {
+        if (levelSpan && levelSpan.style.width !== 'auto') {
             levelSpan.style.width = 'auto';
         }
 
-        // Extract percentage from progress bar width
         const widthStyle = progressBar.style.width;
         if (!widthStyle) return;
 
-        const percentage = parseFloat(widthStyle.replace('%', ''));
+        const percentage = parseFloat(widthStyle);
         if (isNaN(percentage)) return;
 
         // Format with 1 decimal place (convert from percentage to decimal first)
         const formattedPercentage = formatPercentage(percentage / 100, 1);
 
-        // Check if we already have a percentage span
         let percentageSpan = levelContainer.querySelector('.mwi-exp-percentage');
 
         if (percentageSpan) {
-            // Update existing span
             if (percentageSpan.textContent !== formattedPercentage) {
                 percentageSpan.textContent = formattedPercentage;
             }
         } else {
-            // Create new span
             percentageSpan = document.createElement('span');
             percentageSpan.className = 'mwi-exp-percentage';
             percentageSpan.textContent = formattedPercentage;
             percentageSpan.style.fontSize = '0.875rem';
             percentageSpan.style.color = config.SCRIPT_COLOR_MAIN;
 
-            // Insert percentage before children[1] (same as original)
             levelContainer.insertBefore(percentageSpan, levelContainer.children[1]);
         }
     }
@@ -158,7 +147,6 @@ class SkillExperiencePercentage {
      * Refresh colors (called when settings change)
      */
     refresh() {
-        // Update all existing percentage spans with new color
         const percentageSpans = document.querySelectorAll('.mwi-exp-percentage');
         percentageSpans.forEach((span) => {
             span.style.color = config.COLOR_ACCENT;
@@ -173,7 +161,6 @@ class SkillExperiencePercentage {
         this.progressBarObserver = null;
         this.processedBars = new WeakSet();
 
-        // Remove all percentage spans
         document.querySelectorAll('.mwi-exp-percentage').forEach((span) => span.remove());
 
         this.unregisterHandlers.forEach((unregister) => unregister());

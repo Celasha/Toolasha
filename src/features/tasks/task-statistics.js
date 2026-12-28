@@ -18,6 +18,12 @@ import { getActionName, getMonsterName } from '../../utils/game-i18n.js';
 import { TOOLASHA } from '../../utils/selectors.js';
 import { findActionNavigator } from '../../utils/item-navigation.js';
 
+function appendSeparator(section) {
+    const separator = document.createElement('div');
+    separator.style.cssText = 'border-top: 1px solid #3a3a3a; margin: 6px 0;';
+    section.appendChild(separator);
+}
+
 class TaskStatistics {
     constructor() {
         this.isInitialized = false;
@@ -54,10 +60,8 @@ class TaskStatistics {
 
         this.isInitialized = true;
 
-        // Try to inject button immediately
         this.injectButton();
 
-        // Watch for Tasks panel appearing
         const unregister = domObserver.onClass('TaskStatistics', 'TasksPanel_tabsComponentContainer', () => {
             this.injectButton();
         });
@@ -68,7 +72,6 @@ class TaskStatistics {
      * Inject Statistics button into Tasks panel tab bar
      */
     injectButton() {
-        // Find the tab container within the Tasks panel
         const tabsComponentContainer = document.querySelector('[class*="TasksPanel_tabsComponentContainer"]');
         if (!tabsComponentContainer) {
             return;
@@ -81,7 +84,6 @@ class TaskStatistics {
             return;
         }
 
-        // Check if button already exists
         if (tabsContainer.querySelector(TOOLASHA.TASK_STATS_BTN)) {
             return;
         }
@@ -93,9 +95,7 @@ class TaskStatistics {
         button.style.cursor = 'pointer';
         button.onclick = () => this.showPopup();
 
-        // Insert after last tab
-        const lastTab = tabsContainer.children[tabsContainer.children.length - 1];
-        tabsContainer.insertBefore(button, lastTab.nextSibling);
+        tabsContainer.insertBefore(button, tabsContainer.lastElementChild?.nextSibling ?? null);
     }
 
     /**
@@ -114,7 +114,6 @@ class TaskStatistics {
      * results after the popup has been closed and reopened.
      */
     async showPopup() {
-        // Close any existing popup
         this.closePopup();
         const generation = ++this.popupGeneration;
 
@@ -139,7 +138,6 @@ class TaskStatistics {
     createPopupSkeleton() {
         const textColor = config.COLOR_TEXT_PRIMARY;
 
-        // Create overlay
         const overlay = document.createElement('div');
         overlay.className = 'toolasha-task-stats-overlay';
         overlay.style.cssText = `
@@ -168,7 +166,6 @@ class TaskStatistics {
             color: ${textColor};
         `;
 
-        // Header
         const header = document.createElement('div');
         header.style.cssText = `
             display: flex;
@@ -213,7 +210,7 @@ class TaskStatistics {
         this.sections = {};
 
         // Task slots: pure sync data, real values immediately
-        const overflowSection = this.createOverflowSection(this.calculateOverflowTime(), textColor);
+        const overflowSection = this.createOverflowSection(this.calculateOverflowTime());
         overflowSection.style.marginBottom = '0';
         this.sections.overflow = overflowSection;
         content.appendChild(overflowSection);
@@ -236,7 +233,6 @@ class TaskStatistics {
             content.appendChild(section);
         }
 
-        // Close on overlay click
         overlay.onclick = (e) => {
             if (e.target === overlay) {
                 this.closePopup();
@@ -307,10 +303,9 @@ class TaskStatistics {
             const rewardsSummary = await this.calculateRewardsSummary();
             if (!this.isGenerationCurrent(generation)) return;
 
-            const textColor = config.COLOR_TEXT_PRIMARY;
-            this.swapSection('rewards', this.createRewardsSection(rewardsSummary, textColor));
+            this.swapSection('rewards', this.createRewardsSection(rewardsSummary));
             this.swapSection('actionProfit', this.createActionProfitSection(rewardsSummary));
-            this.swapSection('completionTime', this.createCompletionTimeSection(rewardsSummary, textColor));
+            this.swapSection('completionTime', this.createCompletionTimeSection(rewardsSummary));
         } catch (error) {
             console.error('[TaskStatistics] Reward sections failed:', error);
             if (!this.isGenerationCurrent(generation)) return;
@@ -341,7 +336,7 @@ class TaskStatistics {
                 this.sections.zoneProgress = null;
                 return;
             }
-            this.swapSection('zoneProgress', this.createZoneProgressSection(zoneProgress, config.COLOR_TEXT_PRIMARY));
+            this.swapSection('zoneProgress', this.createZoneProgressSection(zoneProgress));
         } catch (error) {
             console.error('[TaskStatistics] Zone progress section failed:', error);
             if (!this.isGenerationCurrent(generation)) return;
@@ -364,18 +359,10 @@ class TaskStatistics {
      * @returns {Object} Overflow time data
      */
     calculateOverflowTime() {
-        const characterInfo = dataManager.characterData?.characterInfo;
-        if (!characterInfo) {
-            return { error: t('taskStatistics.characterInfoNotAvailable') };
-        }
-
-        const taskSlotCap = characterInfo.taskSlotCap;
-        const taskCooldownHours = characterInfo.taskCooldownHours;
-        const lastTaskTimestamp = characterInfo.lastTaskTimestamp;
-        const unreadTaskCount = characterInfo.unreadTaskCount || 0;
-        const activeTaskCount = this.getActiveTasks().length;
-
-        const taskCount = unreadTaskCount + activeTaskCount;
+        const slots = this.calculateSlotStatus();
+        if (slots.error) return slots;
+        const { total: taskSlotCap, used: taskCount } = slots;
+        const { taskCooldownHours, lastTaskTimestamp } = dataManager.characterData.characterInfo;
         const availableSlots = taskSlotCap - taskCount;
         const taskCooldownMs = taskCooldownHours * 3.6e6;
         const lastTaskDate = new Date(lastTaskTimestamp).getTime();
@@ -427,7 +414,6 @@ class TaskStatistics {
         let totalTokens = 0;
         const taskDetails = [];
 
-        // Parse rewards from itemRewardsJSON
         for (const quest of activeTasks) {
             let coinReward = 0;
             let tokenReward = 0;
@@ -450,12 +436,10 @@ class TaskStatistics {
             totalCoins += coinReward;
             totalTokens += tokenReward;
 
-            // Determine task type and description
             const isCombat = quest.type === '/quest_type/monster';
             const actionHrid = quest.actionHrid || '';
             const monsterHrid = quest.monsterHrid || '';
 
-            // Get display name
             let taskName = '';
             if (isCombat && monsterHrid) {
                 const monsterDetails = dataManager.getInitClientData()?.combatMonsterDetailMap?.[monsterHrid];
@@ -477,11 +461,9 @@ class TaskStatistics {
                         monsterHrid: quest.monsterHrid || null,
                     };
 
-                    // Get action details to build proper task description
                     const actionDetails = dataManager.getInitClientData()?.actionDetailMap?.[actionHrid];
                     if (actionDetails) {
                         // Build description in format "Skill - Action Name" as a text fallback
-                        // Extract skill name from type field like '/action_types/foraging'
                         const skillName = actionDetails.type?.split('/').pop() || '';
                         const formattedSkill =
                             skillName.charAt(0).toUpperCase() + skillName.slice(1).replace(/_/g, ' ');
@@ -518,11 +500,9 @@ class TaskStatistics {
             });
         }
 
-        // Token valuation
         const tokenValue = calculateTaskTokenValue();
         const rewardValue = calculateTaskRewardValue(totalCoins, totalTokens);
 
-        // Sum action profits
         let totalActionProfit = 0;
         let totalCompletionSeconds = 0;
         let hasActionProfit = false;
@@ -611,7 +591,7 @@ class TaskStatistics {
     /**
      * Create overflow time section
      * @param {Object} overflow - Overflow data
-     * @param {string} textColor - Text color
+     * @param {string} [textColor] - Value text color
      * @returns {HTMLElement} Section element
      */
     createOverflowSection(overflow, textColor) {
@@ -640,7 +620,6 @@ class TaskStatistics {
             )
         );
 
-        // Overflow time
         if (overflow.isOverflowing) {
             section.appendChild(
                 this.createRow(t('marketHistory.columnStatus'), t('taskStatistics.tasksFullMessage'), config.COLOR_LOSS)
@@ -660,7 +639,7 @@ class TaskStatistics {
     /**
      * Create rewards summary section
      * @param {Object} rewards - Rewards data
-     * @param {string} textColor - Text color
+     * @param {string} [textColor] - Value text color
      * @returns {HTMLElement} Section element
      */
     createRewardsSection(rewards, textColor) {
@@ -695,10 +674,7 @@ class TaskStatistics {
                 )
             );
 
-            // Separator
-            const separator = document.createElement('div');
-            separator.style.cssText = 'border-top: 1px solid #3a3a3a; margin: 6px 0;';
-            section.appendChild(separator);
+            appendSeparator(section);
 
             section.appendChild(
                 this.createRow(
@@ -732,46 +708,25 @@ class TaskStatistics {
         // header suffix instead of individual N/A rows.
         const nonCombatDetails = rewards.taskDetails.filter((detail) => !detail.isCombat);
 
-        for (const detail of nonCombatDetails) {
-            const profitStr =
-                detail.actionProfit !== null
-                    ? formatKMB(Math.round(detail.actionProfit))
-                    : t('combatSimUi.notAvailableLabel');
-
-            const profitColor =
-                detail.actionProfit !== null && detail.actionProfit >= 0
-                    ? config.COLOR_PROFIT
-                    : detail.actionProfit !== null
-                      ? config.COLOR_LOSS
-                      : config.COLOR_TEXT_SECONDARY;
-
-            section.appendChild(this.createRow(detail.name, profitStr, profitColor));
-        }
+        const profitRow = (name, profit) => {
+            if (profit === null)
+                return this.createRow(name, t('combatSimUi.notAvailableLabel'), config.COLOR_TEXT_SECONDARY);
+            return this.createRow(
+                name,
+                formatKMB(Math.round(profit)),
+                profit >= 0 ? config.COLOR_PROFIT : config.COLOR_LOSS
+            );
+        };
+        for (const detail of nonCombatDetails) section.appendChild(profitRow(detail.name, detail.actionProfit));
 
         if (nonCombatDetails.length === 0) return section;
 
         // Separator and total
-        const separator = document.createElement('div');
-        separator.style.cssText = 'border-top: 1px solid #3a3a3a; margin: 6px 0;';
-        section.appendChild(separator);
+        appendSeparator(section);
 
-        const totalStr =
-            rewards.totalActionProfit !== null
-                ? formatKMB(Math.round(rewards.totalActionProfit))
-                : t('combatSimUi.notAvailableLabel');
-        const totalColor =
-            rewards.totalActionProfit !== null && rewards.totalActionProfit >= 0
-                ? config.COLOR_PROFIT
-                : rewards.totalActionProfit !== null
-                  ? config.COLOR_LOSS
-                  : config.COLOR_TEXT_SECONDARY;
+        section.appendChild(profitRow(t('taskStatistics.totalActionProfitLabel'), rewards.totalActionProfit));
 
-        section.appendChild(this.createRow(t('taskStatistics.totalActionProfitLabel'), totalStr, totalColor));
-
-        // Combined total
-        const separator2 = document.createElement('div');
-        separator2.style.cssText = 'border-top: 1px solid #3a3a3a; margin: 6px 0;';
-        section.appendChild(separator2);
+        appendSeparator(section);
 
         section.appendChild(
             this.createRow(
@@ -787,7 +742,7 @@ class TaskStatistics {
     /**
      * Create completion time section
      * @param {Object} rewards - Rewards data with task details
-     * @param {string} textColor - Text color
+     * @param {string} [textColor] - Value text color
      * @returns {HTMLElement} Section element
      */
     createCompletionTimeSection(rewards, textColor) {
@@ -814,9 +769,7 @@ class TaskStatistics {
         if (nonCombatDetails.length === 0) return section;
 
         // Separator and total
-        const separator = document.createElement('div');
-        separator.style.cssText = 'border-top: 1px solid #3a3a3a; margin: 6px 0;';
-        section.appendChild(separator);
+        appendSeparator(section);
 
         const totalTimeStr =
             rewards.totalCompletionSeconds !== null
@@ -833,7 +786,7 @@ class TaskStatistics {
      * combat task, shows the total fights needed to clear everything there and the time that
      * will take. Clicking a row navigates to that zone with the fight count pre-filled.
      * @param {Array<Object>} zoneProgress - Per-zone progress data from computeAllZoneProgress()
-     * @param {string} textColor - Text color
+     * @param {string} [textColor] - Value text color
      * @returns {HTMLElement} Section element
      */
     createZoneProgressSection(zoneProgress, textColor) {
@@ -871,7 +824,6 @@ class TaskStatistics {
                     game.handleGoToMonster(anchor.monsterHrid, count);
                     return;
                 }
-                if (!game.handleGoToAction) return;
                 const numActions = Number.isFinite(zone.fightsNeeded) ? Math.round(zone.fightsNeeded) : undefined;
                 game.handleGoToAction(zone.zoneHrid, numActions);
             };
@@ -885,6 +837,7 @@ class TaskStatistics {
      * Close the statistics popup
      */
     closePopup() {
+        this.sections = {};
         if (this.overlay) {
             this.overlay.remove();
             this.overlay = null;

@@ -41,12 +41,25 @@ function findCharacterTabList() {
     return null;
 }
 
+function clearIndicator(tab) {
+    tab.style.removeProperty('border-left');
+    tab.style.removeProperty('border-right');
+}
+
+function clearIndicators(tabList) {
+    tabList?.querySelectorAll('[role="tab"]').forEach(clearIndicator);
+}
+
+function isBeforeMidpoint(tab, clientX) {
+    const rect = tab.getBoundingClientRect();
+    return clientX < rect.left + rect.width / 2;
+}
+
 class TabReorder {
     constructor() {
         this.isInitialized = false;
         this.savedOrder = null;
         this.unregisterHandlers = [];
-        this._dragLabel = null;
     }
 
     async initialize() {
@@ -55,10 +68,8 @@ class TabReorder {
 
         this.isInitialized = true;
 
-        // Load saved order
         this.savedOrder = await storage.getJSON(getStorageKey(), 'settings', null);
 
-        // Apply to existing tabs
         this._applyOrder();
 
         // Re-apply whenever React re-renders the tab container
@@ -78,7 +89,6 @@ class TabReorder {
         if (!tabList) return;
 
         const tabs = [...tabList.querySelectorAll('[role="tab"]')];
-        if (tabs.length === 0) return;
 
         if (this.savedOrder) {
             for (const tab of tabs) {
@@ -88,7 +98,6 @@ class TabReorder {
             }
         }
 
-        // Wire drag-and-drop on tabs not yet wired
         for (const tab of tabs) {
             if (tab.dataset.mwiTabReorder) continue;
             tab.dataset.mwiTabReorder = '1';
@@ -106,42 +115,22 @@ class TabReorder {
         tab.style.cursor = 'grab';
 
         tab.addEventListener('dragstart', (e) => {
-            this._dragLabel = tab.textContent.trim();
             e.dataTransfer.effectAllowed = 'move';
-            e.dataTransfer.setData('text/plain', this._dragLabel);
+            e.dataTransfer.setData('text/plain', tab.textContent.trim());
             tab.style.opacity = '0.4';
         });
 
         tab.addEventListener('dragend', () => {
             tab.style.opacity = '';
-            this._dragLabel = null;
-            // Clean all drop indicators
-            const tabList = findCharacterTabList();
-            if (tabList) {
-                for (const t of tabList.querySelectorAll('[role="tab"]')) {
-                    t.style.removeProperty('border-left');
-                    t.style.removeProperty('border-right');
-                }
-            }
+            clearIndicators(findCharacterTabList());
         });
 
         tab.addEventListener('dragover', (e) => {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'move';
 
-            // Show drop indicator
-            const rect = tab.getBoundingClientRect();
-            const midX = rect.left + rect.width / 2;
-            const isLeft = e.clientX < midX;
-
-            // Clear all indicators first
-            const tabList = tab.closest('[role="tablist"]');
-            if (tabList) {
-                for (const t of tabList.querySelectorAll('[role="tab"]')) {
-                    t.style.removeProperty('border-left');
-                    t.style.removeProperty('border-right');
-                }
-            }
+            const isLeft = isBeforeMidpoint(tab, e.clientX);
+            clearIndicators(tab.closest('[role="tablist"]'));
 
             if (isLeft) {
                 tab.style.borderLeft = '2px solid #4a9eff';
@@ -151,23 +140,18 @@ class TabReorder {
         });
 
         tab.addEventListener('dragleave', () => {
-            tab.style.removeProperty('border-left');
-            tab.style.removeProperty('border-right');
+            clearIndicator(tab);
         });
 
         tab.addEventListener('drop', (e) => {
             e.preventDefault();
-            tab.style.removeProperty('border-left');
-            tab.style.removeProperty('border-right');
+            clearIndicator(tab);
 
             const draggedLabel = e.dataTransfer.getData('text/plain');
             const targetLabel = tab.textContent.trim();
             if (!draggedLabel || draggedLabel === targetLabel) return;
 
-            // Determine drop position (before or after target)
-            const rect = tab.getBoundingClientRect();
-            const midX = rect.left + rect.width / 2;
-            const dropBefore = e.clientX < midX;
+            const dropBefore = isBeforeMidpoint(tab, e.clientX);
 
             // Build current visual order
             const tabList = tab.closest('[role="tablist"]');
@@ -179,33 +163,16 @@ class TabReorder {
                 .sort((a, b) => a.order - b.order)
                 .map((t) => t.label);
 
-            // Remove dragged from current position
             const newOrder = currentOrder.filter((l) => l !== draggedLabel);
 
-            // Insert at new position
             const targetIdx = newOrder.indexOf(targetLabel);
             if (targetIdx < 0) return;
+            newOrder.splice(dropBefore ? targetIdx : targetIdx + 1, 0, draggedLabel);
 
-            if (dropBefore) {
-                newOrder.splice(targetIdx, 0, draggedLabel);
-            } else {
-                newOrder.splice(targetIdx + 1, 0, draggedLabel);
-            }
-
-            // Save and apply
             this.savedOrder = newOrder;
-            this._saveOrder(newOrder);
+            storage.setJSON(getStorageKey(), newOrder, 'settings', true);
             this._applyOrder();
         });
-    }
-
-    /**
-     * Persist the tab order to storage.
-     * @param {Array<string>} order - Ordered array of tab labels
-     * @private
-     */
-    async _saveOrder(order) {
-        await storage.setJSON(getStorageKey(), order, 'settings', true);
     }
 
     disable() {
@@ -214,15 +181,13 @@ class TabReorder {
         }
         this.unregisterHandlers = [];
 
-        // Remove all CSS order and draggable attributes
         const tabList = findCharacterTabList();
         if (tabList) {
             for (const tab of tabList.querySelectorAll('[role="tab"]')) {
                 tab.style.removeProperty('order');
                 tab.removeAttribute('draggable');
                 tab.style.removeProperty('cursor');
-                tab.style.removeProperty('border-left');
-                tab.style.removeProperty('border-right');
+                clearIndicator(tab);
                 delete tab.dataset.mwiTabReorder;
             }
         }
@@ -235,13 +200,7 @@ const tabReorder = new TabReorder();
 
 export default {
     name: 'Tab Reorder',
-    initialize: async () => {
-        await tabReorder.initialize();
-    },
-    cleanup: () => {
-        tabReorder.disable();
-    },
-    disable: () => {
-        tabReorder.disable();
-    },
+    initialize: () => tabReorder.initialize(),
+    cleanup: () => tabReorder.disable(),
+    disable: () => tabReorder.disable(),
 };

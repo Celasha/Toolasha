@@ -97,11 +97,13 @@ export function computeZoneBottleneck(zoneTasks, simResult, simHours, percentile
     const meanFights = totalFightsPerHour > 0 ? Math.round(totalFightsPerHour * bottleneck.hoursNeeded) : Infinity;
 
     const killsPerFight = totalFightsPerHour > 0 ? bottleneck.killsPerHour / totalFightsPerHour : 0;
-    const chosenFights =
-        percentile !== null && percentile !== undefined
-            ? fightsForQuantile(bottleneck.remaining, killsPerFight, percentile)
-            : null;
     const medianFights = fightsForQuantile(bottleneck.remaining, killsPerFight, 0.5);
+    const chosenFights =
+        percentile === 0.5
+            ? medianFights
+            : percentile === null
+              ? null
+              : fightsForQuantile(bottleneck.remaining, killsPerFight, percentile);
 
     return {
         hoursNeeded: chosenFights !== null ? chosenFights / totalFightsPerHour : bottleneck.hoursNeeded,

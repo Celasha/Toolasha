@@ -43,7 +43,6 @@ import {
 import loadoutState from '../../core/loadout-state.js';
 import { parseItemCount } from '../../utils/number-parser.js';
 
-// Compiled regex pattern (created once, reused for performance).
 // Language-neutral: matches the "current / total" progress pair regardless of the
 // localized "Progress:" label, including the full-width slash used by the zh client.
 // The non-digit boundaries avoid grabbing fragments of longer numbers (e.g. reward counts).
@@ -91,30 +90,21 @@ function calculateTaskCompletionSeconds(profitData) {
         return 0;
     }
 
-    const efficiencyMultiplier = profitData.action.details.efficiencyMultiplier || 1;
-    const baseActionsNeeded = Math.ceil(remainingActions / (efficiencyMultiplier > 0 ? efficiencyMultiplier : 1));
-
-    return calculateSecondsForActions(baseActionsNeeded, applyTaskSpeed(actionsPerHour));
+    return calculateTaskSeconds(profitData, remainingActions, actionsPerHour);
 }
 
-/**
- * Calculate total task time in seconds (full quantity, ignoring progress)
- * Used for rate calculations (gold/hr) where we need the overall rate, not time remaining.
- * @param {Object} profitData - Profit calculation result
- * @returns {number|null} Total task time in seconds or null if unavailable
- */
+function calculateTaskSeconds(profitData, quantity, actionsPerHour) {
+    const multiplier = profitData.action.details.efficiencyMultiplier;
+    const actions = Math.ceil(quantity / (multiplier > 0 ? multiplier : 1));
+    return calculateSecondsForActions(actions, applyTaskSpeed(actionsPerHour));
+}
+
+/** Rate calculations use full task time regardless of progress. */
 function calculateTaskTotalSeconds(profitData) {
     const actionsPerHour = profitData?.action?.details?.actionsPerHour;
-    const totalQuantity = profitData?.taskInfo?.quantity;
-
-    if (!actionsPerHour || !totalQuantity) {
-        return null;
-    }
-
-    const efficiencyMultiplier = profitData.action?.details?.efficiencyMultiplier || 1;
-    const baseActionsNeeded = Math.ceil(totalQuantity / (efficiencyMultiplier > 0 ? efficiencyMultiplier : 1));
-
-    return calculateSecondsForActions(baseActionsNeeded, applyTaskSpeed(actionsPerHour));
+    const quantity = profitData?.taskInfo?.quantity;
+    if (!actionsPerHour || !quantity) return null;
+    return calculateTaskSeconds(profitData, quantity, actionsPerHour);
 }
 
 /**
@@ -155,12 +145,30 @@ function calculateTaskEfficiencyRating(profitData, ratingMode) {
     };
 }
 
-/**
- * Build a materials availability badge for production tasks
- * Shows how many actions the player can complete with current inventory
- * @param {Object} profitData - Profit calculation result
- * @returns {HTMLElement|null} Badge element or null if not applicable
- */
+function createRatingLine(ratingMode, ratingData) {
+    const ratingLine = document.createElement('div');
+    ratingLine.className = 'mwi-task-profit-rating';
+    ratingLine.style.cssText = 'margin-top: 2px; font-size: 0.7rem;';
+
+    if (!ratingData || ratingData.value === null) {
+        const warningText = ratingData?.error ? ' ⚠' : '';
+        ratingLine.style.color = config.COLOR_WARNING;
+        ratingLine.textContent = `⚡ --${warningText} ${ratingData?.unitLabel || ''}`.trim();
+    } else {
+        const ratingValue = formatKMB(ratingData.value);
+        ratingLine.dataset.ratingValue = `${ratingData.value}`;
+        ratingLine.dataset.ratingMode = ratingMode;
+        ratingLine.style.color = config.COLOR_ACCENT;
+        ratingLine.textContent = `⚡ ${ratingValue} ${ratingData.unitLabel}`;
+    }
+    return ratingLine;
+}
+
+function getProfitColor(profitData) {
+    if (profitData.hasMissingPrices) return config.COLOR_ACCENT;
+    return profitData.totalProfit >= 0 ? '#4ade80' : config.COLOR_LOSS;
+}
+
 /**
  * Build inventory lookup map (itemHrid → count) for inventory location only
  * @returns {Object} Map of itemHrid to count
@@ -199,6 +207,13 @@ function calcMaterialsAvailability(materials, remaining, invMap) {
     return { craftable, details };
 }
 
+/**
+ * Build a materials availability badge for production tasks
+ * Shows how many actions the player can complete with current inventory
+ * @param {Object} profitData - Profit calculation result
+ * @param {Function} bindToggle - Register the collapsible section on the current display
+ * @returns {HTMLElement|null} Badge element or null if not applicable
+ */
 function buildMaterialsBadge(profitData, bindToggle) {
     if (profitData.type !== 'production') return null;
 
@@ -221,7 +236,6 @@ function buildMaterialsBadge(profitData, bindToggle) {
     const { craftable, details } = calcMaterialsAvailability(materialsJson, remaining, invMap);
     const enough = craftable >= remaining;
 
-    // Container
     const container = document.createElement('div');
     container.className = 'mwi-task-materials';
     container.style.cssText = 'margin-top: 2px; font-size: 0.7rem;';
@@ -286,18 +300,15 @@ function refreshMaterialsBadges() {
         const { craftable, details } = calcMaterialsAvailability(materials, remaining, invMap);
         const enough = craftable >= remaining;
 
-        // Update summary line
+        const detailSection = container.querySelector('[data-materials-detail]');
+        const expanded = detailSection && detailSection.style.display !== 'none';
         const summary = container.querySelector('[data-materials-summary]');
         if (summary) {
-            const detailSection = container.querySelector('[data-materials-detail]');
-            const expanded = detailSection && detailSection.style.display !== 'none';
             summary.style.color = enough ? '#4ade80' : config.COLOR_WARNING;
             summary.textContent = `\u{1F4E6} ${craftable}/${remaining} ${expanded ? '\u25BE' : '\u25B8'}`;
         }
 
-        // Update detail section if visible
-        const detailSection = container.querySelector('[data-materials-detail]');
-        if (detailSection && detailSection.style.display !== 'none') {
+        if (expanded) {
             renderMaterialDetails(detailSection, details);
         }
     }
@@ -457,17 +468,11 @@ class TaskProfitDisplay {
             }
         });
 
-        config.onSettingChange('taskEfficiencyRating', () => {
-            if (this.isInitialized) {
-                this.updateTaskProfits(true);
-            }
-        });
-
-        config.onSettingChange('taskEfficiencyRatingMode', () => {
-            if (this.isInitialized) {
-                this.updateTaskProfits(true);
-            }
-        });
+        const refreshRatings = () => {
+            if (this.isInitialized) this.updateTaskProfits(true);
+        };
+        config.onSettingChange('taskEfficiencyRating', refreshRatings);
+        config.onSettingChange('taskEfficiencyRatingMode', refreshRatings);
 
         config.onSettingChange('taskEfficiencyGradient', () => {
             if (this.isInitialized) {
@@ -480,7 +485,6 @@ class TaskProfitDisplay {
                 if (value) {
                     this.updateQueuedIndicators();
                 } else {
-                    // Remove all queued indicators
                     document.querySelectorAll('.mwi-task-queued-indicator').forEach((el) => el.remove());
                 }
             } else if (value) {
@@ -534,13 +538,10 @@ class TaskProfitDisplay {
             dataManager.on('expected_value_initialized', this.marketDataRetryHandler);
         }
 
-        // Register WebSocket listener for task updates
         this.registerWebSocketListeners();
 
-        // Register DOM observers for task panel appearance
         this.registerDOMObservers();
 
-        // Initial update
         this.updateTaskProfits();
         this.updateQueuedIndicators();
 
@@ -623,14 +624,12 @@ class TaskProfitDisplay {
      * Register DOM observers
      */
     registerDOMObservers() {
-        // Watch for task list appearing
         const unregisterTaskList = domObserver.onClass('TaskProfitDisplay-TaskList', 'TasksPanel_taskList', () => {
             this.updateTaskProfits();
             this.updateQueuedIndicators();
         });
         this.unregisterHandlers.push(unregisterTaskList);
 
-        // Watch for individual tasks appearing
         const unregisterTask = domObserver.onClass('TaskProfitDisplay-Task', 'RandomTask_randomTask', (taskNode) => {
             this._setupTaskNode(taskNode);
             // Allow the last card's native Go button to settle before the board-wide scan.
@@ -665,7 +664,6 @@ class TaskProfitDisplay {
         // in-progress tasks with the same actionHrid/monsterHrid and overwrite the input
         const goBtn = taskNode.querySelector('button.Button_success__6d6kU');
         if (goBtn) {
-            // Skip if already attached
             if (goBtn.dataset.mwiGoMerge) return;
             goBtn.dataset.mwiGoMerge = '1';
 
@@ -743,13 +741,11 @@ class TaskProfitDisplay {
         const taskNodes = taskListNode.querySelectorAll(GAME.TASK_INFO);
         const pass = new Map();
         for (const taskNode of taskNodes) {
-            // Get current task description to detect changes
             const taskData = this.parseTaskData(taskNode, pass);
             if (!taskData) continue;
 
             const currentTaskKey = `${taskData.description}|${taskData.quantity}`;
 
-            // Check if already processed
             const existingProfit = taskNode.querySelector(TOOLASHA.TASK_PROFIT);
             const pending = this.profitRequests.get(taskNode);
             if (pending) {
@@ -811,14 +807,12 @@ class TaskProfitDisplay {
             this.retryHandler = null;
         }
 
-        // Process all pending tasks
         const pendingNodes = Array.from(this.pendingTaskNodes);
         this.pendingTaskNodes.clear();
 
         this._clearPendingTimeouts();
 
         for (const taskNode of pendingNodes) {
-            // Check if node still exists in DOM
             if (document.contains(taskNode)) {
                 this.addProfitToTask(taskNode);
             }
@@ -860,9 +854,7 @@ class TaskProfitDisplay {
         const request = { previous };
         const isCurrent = () => this.profitRequests.get(taskNode) === request && taskNode.isConnected;
         try {
-            // Check if game data is ready
             if (!dataManager.getInitClientData()) {
-                // Game data not ready - add to pending queue
                 this.pendingTaskNodes.add(taskNode);
                 return;
             }
@@ -884,7 +876,6 @@ class TaskProfitDisplay {
                 }
             }
 
-            // Calculate profit
             const profitData = await calculateTaskProfit(taskData, taskData.questInfo);
             if (!isCurrent() || taskNode.querySelector(TOOLASHA.TASK_PROFIT) !== previous) return;
 
@@ -932,11 +923,7 @@ class TaskProfitDisplay {
             }
 
             // Handle market data not loaded - add to pending queue
-            if (
-                profitData.error === t('taskProfitCalculator.marketDataNotLoadedError') ||
-                (profitData.rewards && profitData.rewards.error === t('taskProfitCalculator.marketDataNotLoadedError'))
-            ) {
-                // Add to pending queue
+            if (profitData.rewards?.error === t('taskProfitCalculator.marketDataNotLoadedError')) {
                 this.pendingTaskNodes.add(taskNode);
 
                 // Show loading state instead of error
@@ -950,10 +937,8 @@ class TaskProfitDisplay {
             if (previous?.isConnected) this._removeProfitDisplay(previous);
             console.error('[Task Profit Display] Failed to calculate profit:', error);
 
-            // Display error state in UI
             this.displayErrorState(taskNode, t('taskProfitDisplay.unableToCalculateProfit'));
 
-            // Remove from pending queue if present
             this.pendingTaskNodes.delete(taskNode);
         } finally {
             if (this.profitRequests.get(taskNode) === request) this.profitRequests.delete(taskNode);
@@ -967,7 +952,6 @@ class TaskProfitDisplay {
      * @returns {Object|null} {description, coinReward, taskTokenReward, quantity}
      */
     parseTaskData(taskNode, pass) {
-        // Get task description
         const nameNode = taskNode.querySelector(GAME.TASK_NAME_DIV);
         if (!nameNode) return null;
 
@@ -1004,7 +988,6 @@ class TaskProfitDisplay {
             quantity = parseInt(progressMatch[2], 10); // Total quantity
         }
 
-        // Get rewards
         const rewardsNode = taskNode.querySelector(GAME.TASK_REWARDS);
         if (!rewardsNode) return null;
 
@@ -1127,7 +1110,7 @@ class TaskProfitDisplay {
      */
     async _runCombatSimEstimate(container, taskData, loadoutName, mode = 'solo') {
         // Resolve the target monster. Prefer the locale-independent monsterHrid straight from
-        // the task card's React quest; fall back to parsing the English "Defeat - Monster Name"
+        // the task card's React quest; fall back to parsing the localized "Defeat - Monster Name"
         // description when quest data is unavailable.
         let monsterName = null;
         let monsterHrid = taskData.questInfo?.monsterHrid || null;
@@ -1180,7 +1163,6 @@ class TaskProfitDisplay {
             const { players } = await buildAllPlayerDTOs();
             if (!players.length) throw new Error('No player data');
 
-            const effectiveLoadoutName = loadoutName;
             if (loadoutName && !applyLoadoutSnapshotToDTO(players[0], loadoutName, gameData)) {
                 // A configured/manual selection must not silently become Current Gear.
                 // Preserve the user's intended configuration and fail closed until they
@@ -1269,7 +1251,7 @@ class TaskProfitDisplay {
                 killsPerHour,
                 timeEstimate,
                 completionSeconds,
-                effectiveLoadoutName,
+                loadoutName,
                 netPerHour,
                 rewardValue,
                 dropEntries,
@@ -1300,7 +1282,7 @@ class TaskProfitDisplay {
      * @param {string} timeEstimate - Formatted time estimate string
      * @param {number|null} completionSeconds - Seconds to completion (for task sorter)
      * @param {string} loadoutName - Loadout name used (empty = current gear)
-     * @param {number} netGoldPerHour - Net gold/hr (drops - consumable costs)
+     * @param {number} netPerHour - Net gold/hr (drops - consumable costs)
      * @param {Array} dropEntries - Array of {name, count, unitValue, totalValue, isOutlier} per drop
      * @param {Array} consumableEntries - Array of {name, count, unitCost, totalCost, isOutlier} per consumable
      * @private
@@ -1476,12 +1458,12 @@ class TaskProfitDisplay {
         if (config.getSetting('taskEfficiencyRating') && totalTaskSeconds > 0) {
             const ratingMode = config.getSettingValue('taskEfficiencyRatingMode', RATING_MODE_TOKENS);
             const totalHours = totalTaskSeconds / 3600;
-            const totalDropValueFull = dropEntries.reduce((s, d) => s + d.totalValue * totalHours, 0);
-            const totalConsumableCostFull = consumableEntries.reduce((s, c) => s + c.totalCost * totalHours, 0);
-            const totalProfitFull = Math.round(totalDropValueFull - totalConsumableCostFull + rewardValue.total);
             let ratingValue, unitLabel;
 
             if (ratingMode === RATING_MODE_GOLD) {
+                const totalDropValueFull = dropEntries.reduce((s, d) => s + d.totalValue * totalHours, 0);
+                const totalConsumableCostFull = consumableEntries.reduce((s, c) => s + c.totalCost * totalHours, 0);
+                const totalProfitFull = Math.round(totalDropValueFull - totalConsumableCostFull + rewardValue.total);
                 ratingValue = totalProfitFull / totalHours;
                 unitLabel = t('taskProfitDisplay.goldPerHourUnit');
             } else {
@@ -1490,14 +1472,7 @@ class TaskProfitDisplay {
                 unitLabel = t('taskProfitDisplay.tokensPerHourUnit');
             }
 
-            const ratingLine = document.createElement('div');
-            ratingLine.className = 'mwi-task-profit-rating';
-            ratingLine.style.cssText = 'margin-top: 2px; font-size: 0.7rem;';
-            ratingLine.dataset.ratingValue = `${ratingValue}`;
-            ratingLine.dataset.ratingMode = ratingMode;
-            ratingLine.style.color = config.COLOR_ACCENT;
-            ratingLine.textContent = `⚡ ${formatKMB(ratingValue)} ${unitLabel}`;
-            container.appendChild(ratingLine);
+            container.appendChild(createRatingLine(ratingMode, { value: ratingValue, unitLabel }));
 
             this.updateEfficiencyGradientColors();
         }
@@ -1515,7 +1490,7 @@ class TaskProfitDisplay {
                 if (!td) continue;
 
                 // Resolve the monster. Prefer the locale-independent quest hrid; fall back to
-                // the English "Defeat - Monster Name" description when quest data is missing.
+                // the localized "Defeat - Monster Name" description when quest data is missing.
                 let mHrid = td.questInfo?.monsterHrid || null;
                 let mName = null;
                 if (!mHrid) {
@@ -1571,9 +1546,7 @@ class TaskProfitDisplay {
     /**
      * Refresh every currently-open combat-estimate result panel whose underlying task's progress
      * has changed since it was last rendered - cheaply recomputing remaining/time/zone-summary
-     * math from the already-cached sim result instead of re-simulating, and without resetting the
-     * user's selected loadout/mode (unlike blindly treating a progress change as a "task changed"
-     * event the way updateTaskProfits()'s currentTaskKey does for non-combat tasks).
+     * math from the cached simulation without resetting the selected loadout or mode.
      */
     _refreshOpenCombatEstimateResults() {
         document.querySelectorAll('.mwi-combat-est-result').forEach((container) => {
@@ -1626,7 +1599,6 @@ class TaskProfitDisplay {
         const actionNode = taskNode.querySelector(GAME.TASK_ACTION);
         if (!actionNode) return;
 
-        // Create profit container
         const profitContainer = document.createElement('div');
         profitContainer.className = 'mwi-task-profit';
         profitContainer.style.cssText = `
@@ -1642,7 +1614,6 @@ class TaskProfitDisplay {
             profitContainer.dataset.lastProgress = profitData.taskInfo.currentProgress ?? 0;
         }
 
-        // Check for error state
         if (profitData.error) {
             profitContainer.innerHTML = `
                 <div style="color: ${config.SCRIPT_COLOR_ALERT};">
@@ -1653,7 +1624,6 @@ class TaskProfitDisplay {
             return;
         }
 
-        // Calculate time estimate for task completion
         const completionSeconds = calculateTaskCompletionSeconds(profitData);
         const timeEstimate = completionSeconds !== null ? timeReadable(completionSeconds) : '???';
 
@@ -1683,11 +1653,7 @@ class TaskProfitDisplay {
 
         if (showProfit) {
             const profitLine = document.createElement('div');
-            const profitLineColor = profitData.hasMissingPrices
-                ? config.COLOR_ACCENT
-                : profitData.totalProfit >= 0
-                  ? '#4ade80'
-                  : config.COLOR_LOSS;
+            const profitLineColor = getProfitColor(profitData);
             profitLine.style.cssText = `
                 color: ${profitLineColor};
                 cursor: pointer;
@@ -1762,23 +1728,7 @@ class TaskProfitDisplay {
         if (config.getSetting('taskEfficiencyRating')) {
             const ratingMode = config.getSettingValue('taskEfficiencyRatingMode', RATING_MODE_TOKENS);
             const ratingData = calculateTaskEfficiencyRating(profitData, ratingMode);
-            const ratingLine = document.createElement('div');
-            ratingLine.className = 'mwi-task-profit-rating';
-            ratingLine.style.cssText = 'margin-top: 2px; font-size: 0.7rem;';
-
-            if (!ratingData || ratingData.value === null) {
-                const warningText = ratingData?.error ? ' ⚠' : '';
-                ratingLine.style.color = config.COLOR_WARNING;
-                ratingLine.textContent = `⚡ --${warningText} ${ratingData?.unitLabel || ''}`.trim();
-            } else {
-                const ratingValue = formatKMB(ratingData.value);
-                ratingLine.dataset.ratingValue = `${ratingData.value}`;
-                ratingLine.dataset.ratingMode = ratingMode;
-                ratingLine.style.color = config.COLOR_ACCENT;
-                ratingLine.textContent = `⚡ ${ratingValue} ${ratingData.unitLabel}`;
-            }
-
-            profitContainer.appendChild(ratingLine);
+            profitContainer.appendChild(createRatingLine(ratingMode, ratingData));
         }
         actionNode.appendChild(profitContainer);
 
@@ -1806,7 +1756,7 @@ class TaskProfitDisplay {
             return;
         }
 
-        if (!config.getSetting('taskEfficiencyGradient')) {
+        if (!config.getSetting('taskEfficiencyGradient') || ratingValues.length === 1) {
             ratingLines.forEach((line) => {
                 const value = Number.parseFloat(line.dataset.ratingValue);
                 line.style.color = value < 0 ? config.COLOR_LOSS : config.COLOR_ACCENT;
@@ -1814,15 +1764,7 @@ class TaskProfitDisplay {
             return;
         }
 
-        if (ratingValues.length === 1) {
-            ratingLines.forEach((line) => {
-                const value = Number.parseFloat(line.dataset.ratingValue);
-                line.style.color = value < 0 ? config.COLOR_LOSS : config.COLOR_ACCENT;
-            });
-            return;
-        }
-
-        const sortedValues = [...ratingValues].sort((a, b) => a - b);
+        const sortedValues = ratingValues.sort((a, b) => a - b);
         const lastIndex = sortedValues.length - 1;
         const percentileLookup = new Map();
         const resolvedPercentile = (value) => {
@@ -1833,7 +1775,7 @@ class TaskProfitDisplay {
             const firstIndex = sortedValues.indexOf(value);
             const lastValueIndex = sortedValues.lastIndexOf(value);
             const averageRank = (firstIndex + lastValueIndex) / 2;
-            const percentile = lastIndex > 0 ? averageRank / lastIndex : 1;
+            const percentile = averageRank / lastIndex;
             percentileLookup.set(value, percentile);
             return percentile;
         };
@@ -1862,6 +1804,47 @@ class TaskProfitDisplay {
         const showTotals = !profitData.hasMissingPrices;
         const formatTotalValue = (value) => (showTotals ? formatKMB(value) : '-- ⚠');
         const formatPerActionValue = (value) => (showTotals ? formatKMB(Math.round(value)) : '-- ⚠');
+
+        function appendPerActionNote() {
+            lines.push(
+                `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${t(
+                    'taskProfitDisplay.perActionNote',
+                    {
+                        qty: profitData.action.breakdown.quantity,
+                        value: formatPerActionValue(profitData.action.breakdown.perAction),
+                    }
+                )}</div>`
+            );
+        }
+
+        function appendBonusDrops(drops, quantity) {
+            if (!drops?.length) return;
+            for (const type of ['essence', 'rare_find']) {
+                const group = drops.filter((drop) => drop.type === type);
+                if (!group.length) continue;
+                const revenue = group.reduce((sum, drop) => sum + (drop.revenuePerAction || 0) * quantity, 0);
+                const value = formatTotalValue(Math.round(revenue));
+                const label =
+                    type === 'essence'
+                        ? t('taskProfitDisplay.essenceDropsLabel', { value })
+                        : t('taskProfitDisplay.rareFindsLabel', { value });
+                lines.push(`<div style="margin-top: 4px; color: #aaa;">${label}</div>`);
+                for (const drop of group) {
+                    const dropsForTask = (drop.dropsPerAction || 0) * quantity;
+                    const revenueForTask = (drop.revenuePerAction || 0) * quantity;
+                    const missingPriceNote = drop.missingPrice ? ' ⚠' : '';
+                    lines.push(
+                        `<div>• ${t('taskProfitDisplay.dropLine', {
+                            name: drop.itemName,
+                            drops: formatFixed(dropsForTask, 2),
+                            price: formatKMB(Math.round(drop.priceEach)),
+                            missingNote: missingPriceNote,
+                            total: formatKMB(Math.round(revenueForTask)),
+                        })}</div>`
+                    );
+                }
+            }
+        }
 
         lines.push(
             `<div style="font-weight: bold; margin-bottom: 4px;">${t('taskProfitDisplay.taskProfitBreakdownTitle')}</div>`
@@ -2028,76 +2011,11 @@ class TaskProfitDisplay {
                     }
                 }
 
-                // Bonus Revenue (essence and rare finds)
-                if (
-                    details.bonusRevenue &&
-                    details.bonusRevenue.bonusDrops &&
-                    details.bonusRevenue.bonusDrops.length > 0
-                ) {
-                    const bonusRevenue = details.bonusRevenue;
-                    const essenceDrops = bonusRevenue.bonusDrops.filter((d) => d.type === 'essence');
-                    const rareFindDrops = bonusRevenue.bonusDrops.filter((d) => d.type === 'rare_find');
-
-                    if (essenceDrops.length > 0) {
-                        const totalEssenceRevenue = essenceDrops.reduce(
-                            (sum, drop) => sum + (drop.revenuePerAction || 0) * quantity,
-                            0
-                        );
-                        lines.push(
-                            `<div style="margin-top: 4px; color: #aaa;">${t('taskProfitDisplay.essenceDropsLabel', { value: formatTotalValue(Math.round(totalEssenceRevenue)) })}</div>`
-                        );
-                        for (const drop of essenceDrops) {
-                            const dropsForTask = (drop.dropsPerAction || 0) * quantity;
-                            const revenueForTask = (drop.revenuePerAction || 0) * quantity;
-                            const missingPriceNote = drop.missingPrice ? ' ⚠' : '';
-                            lines.push(
-                                `<div>• ${t('taskProfitDisplay.dropLine', {
-                                    name: drop.itemName,
-                                    drops: formatFixed(dropsForTask, 2),
-                                    price: formatKMB(Math.round(drop.priceEach)),
-                                    missingNote: missingPriceNote,
-                                    total: formatKMB(Math.round(revenueForTask)),
-                                })}</div>`
-                            );
-                        }
-                    }
-
-                    if (rareFindDrops.length > 0) {
-                        const totalRareRevenue = rareFindDrops.reduce(
-                            (sum, drop) => sum + (drop.revenuePerAction || 0) * quantity,
-                            0
-                        );
-                        lines.push(
-                            `<div style="margin-top: 4px; color: #aaa;">${t('taskProfitDisplay.rareFindsLabel', { value: formatTotalValue(Math.round(totalRareRevenue)) })}</div>`
-                        );
-                        for (const drop of rareFindDrops) {
-                            const dropsForTask = (drop.dropsPerAction || 0) * quantity;
-                            const revenueForTask = (drop.revenuePerAction || 0) * quantity;
-                            const missingPriceNote = drop.missingPrice ? ' ⚠' : '';
-                            lines.push(
-                                `<div>• ${t('taskProfitDisplay.dropLine', {
-                                    name: drop.itemName,
-                                    drops: formatFixed(dropsForTask, 2),
-                                    price: formatKMB(Math.round(drop.priceEach)),
-                                    missingNote: missingPriceNote,
-                                    total: formatKMB(Math.round(revenueForTask)),
-                                })}</div>`
-                            );
-                        }
-                    }
-                }
+                appendBonusDrops(details.bonusRevenue?.bonusDrops, quantity);
             }
 
             lines.push(`</div>`);
-            lines.push(
-                `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${t(
-                    'taskProfitDisplay.perActionNote',
-                    {
-                        qty: profitData.action.breakdown.quantity,
-                        value: formatPerActionValue(profitData.action.breakdown.perAction),
-                    }
-                )}</div>`
-            );
+            appendPerActionNote();
         } else if (profitData.type === 'production') {
             const details = profitData.action.details;
             const bonusDrops = details?.bonusRevenue?.bonusDrops || [];
@@ -2131,7 +2049,7 @@ class TaskProfitDisplay {
                         items: formatFixed(totalItems, 1),
                         price: formatKMB(details.priceEach),
                         missingNote: outputPriceNote,
-                        total: formatKMB(Math.round(totalItems * details.priceEach)),
+                        total: formatKMB(Math.round(baseRevenueTotal)),
                     })}</div>`
                 );
 
@@ -2144,64 +2062,13 @@ class TaskProfitDisplay {
                             items: formatFixed(bonusItems, 1),
                             price: formatKMB(details.priceEach),
                             missingNote: outputPriceNote,
-                            total: formatKMB(Math.round(bonusItems * details.priceEach)),
+                            total: formatKMB(Math.round(gourmetRevenueTotal)),
                         })}</div>`
                     );
                 }
             }
 
-            if (bonusDrops.length > 0) {
-                const essenceDrops = bonusDrops.filter((d) => d.type === 'essence');
-                const rareFindDrops = bonusDrops.filter((d) => d.type === 'rare_find');
-
-                if (essenceDrops.length > 0) {
-                    const totalEssenceRevenue = essenceDrops.reduce(
-                        (sum, drop) => sum + (drop.revenuePerAction || 0) * profitData.action.breakdown.quantity,
-                        0
-                    );
-                    lines.push(
-                        `<div style="margin-top: 4px; color: #aaa;">${t('taskProfitDisplay.essenceDropsLabel', { value: formatTotalValue(Math.round(totalEssenceRevenue)) })}</div>`
-                    );
-                    for (const drop of essenceDrops) {
-                        const dropsForTask = (drop.dropsPerAction || 0) * profitData.action.breakdown.quantity;
-                        const revenueForTask = (drop.revenuePerAction || 0) * profitData.action.breakdown.quantity;
-                        const missingPriceNote = drop.missingPrice ? ' ⚠' : '';
-                        lines.push(
-                            `<div>• ${t('taskProfitDisplay.dropLine', {
-                                name: drop.itemName,
-                                drops: formatFixed(dropsForTask, 2),
-                                price: formatKMB(Math.round(drop.priceEach)),
-                                missingNote: missingPriceNote,
-                                total: formatKMB(Math.round(revenueForTask)),
-                            })}</div>`
-                        );
-                    }
-                }
-
-                if (rareFindDrops.length > 0) {
-                    const totalRareRevenue = rareFindDrops.reduce(
-                        (sum, drop) => sum + (drop.revenuePerAction || 0) * profitData.action.breakdown.quantity,
-                        0
-                    );
-                    lines.push(
-                        `<div style="margin-top: 4px; color: #aaa;">${t('taskProfitDisplay.rareFindsLabel', { value: formatTotalValue(Math.round(totalRareRevenue)) })}</div>`
-                    );
-                    for (const drop of rareFindDrops) {
-                        const dropsForTask = (drop.dropsPerAction || 0) * profitData.action.breakdown.quantity;
-                        const revenueForTask = (drop.revenuePerAction || 0) * profitData.action.breakdown.quantity;
-                        const missingPriceNote = drop.missingPrice ? ' ⚠' : '';
-                        lines.push(
-                            `<div>• ${t('taskProfitDisplay.dropLine', {
-                                name: drop.itemName,
-                                drops: formatFixed(dropsForTask, 2),
-                                price: formatKMB(Math.round(drop.priceEach)),
-                                missingNote: missingPriceNote,
-                                total: formatKMB(Math.round(revenueForTask)),
-                            })}</div>`
-                        );
-                    }
-                }
-            }
+            appendBonusDrops(bonusDrops, profitData.action.breakdown.quantity);
 
             if (details?.materialCosts) {
                 const actionsNeeded = profitData.action.breakdown.quantity;
@@ -2243,16 +2110,7 @@ class TaskProfitDisplay {
 
             lines.push(`</div>`);
 
-            // Net Production now shown in header
-            lines.push(
-                `<div style="margin-left: 20px; font-size: 0.65rem; color: #888;">${t(
-                    'taskProfitDisplay.perActionNote',
-                    {
-                        qty: profitData.action.breakdown.quantity,
-                        value: formatPerActionValue(profitData.action.breakdown.perAction),
-                    }
-                )}</div>`
-            );
+            appendPerActionNote();
         }
 
         // Action Speed & Time (expandable)
@@ -2272,11 +2130,7 @@ class TaskProfitDisplay {
 
         // Total
         lines.push('<div style="border-top: 1px solid #555; margin-top: 6px; padding-top: 4px;"></div>');
-        const totalProfitColor = profitData.hasMissingPrices
-            ? config.COLOR_ACCENT
-            : profitData.totalProfit >= 0
-              ? '#4ade80'
-              : config.COLOR_LOSS;
+        const totalProfitColor = getProfitColor(profitData);
         lines.push(
             `<div style="font-weight: bold; color: ${totalProfitColor};">${t('taskProfitDisplay.totalProfitLabel', { value: formatTotalValue(profitData.totalProfit) })}</div>`
         );
@@ -2370,7 +2224,7 @@ class TaskProfitDisplay {
         }
 
         // Task Speed
-        if (isTaskAction && taskSpeedBonus > 0) {
+        if (taskSpeedBonus > 0) {
             lines.push(
                 `<div style="margin-top: 4px; font-weight: 500; color: #ccc;">${t('taskProfitDisplay.taskSpeedMultiplicativeLine', { pct: formatFixed(taskSpeedBonus, 2) })}</div>`
             );
@@ -2510,7 +2364,6 @@ class TaskProfitDisplay {
         const actionNode = taskNode.querySelector(GAME.TASK_ACTION);
         if (!actionNode) return;
 
-        // Create error container
         const errorContainer = document.createElement('div');
         errorContainer.className = 'mwi-task-profit mwi-task-profit-error';
         errorContainer.style.cssText = `
@@ -2533,7 +2386,6 @@ class TaskProfitDisplay {
         const actionNode = taskNode.querySelector(GAME.TASK_ACTION);
         if (!actionNode) return;
 
-        // Create loading container
         const loadingContainer = document.createElement('div');
         loadingContainer.className = 'mwi-task-profit mwi-task-profit-loading';
         loadingContainer.style.cssText = `
@@ -2586,7 +2438,6 @@ class TaskProfitDisplay {
     _updateQueuedIndicatorForCard(taskCard, pass, queuedActionHrids, activeActionHrid) {
         const existingIndicator = taskCard.querySelector('.mwi-task-queued-indicator');
 
-        // Extract quest data from React fiber tree
         const quest =
             queuedActionHrids.size && taskCard.querySelector('button.Button_success__6d6kU')
                 ? getQuestFromTaskCard(taskCard, pass)
@@ -2596,7 +2447,6 @@ class TaskProfitDisplay {
             return;
         }
 
-        // Determine the actionHrid to match against the queue
         let matchActionHrid = quest.actionHrid || null;
 
         // For combat tasks, resolve monsterHrid to zone actionHrid
@@ -2605,12 +2455,10 @@ class TaskProfitDisplay {
         }
 
         if (!matchActionHrid || !queuedActionHrids.has(matchActionHrid)) {
-            // Not in queue — remove indicator if present
             if (existingIndicator) existingIndicator.remove();
             return;
         }
 
-        // Determine if active (first in queue) or queued
         const isActive = matchActionHrid === activeActionHrid;
         const label = isActive
             ? `▶ ${t('taskProfitDisplay.activeIndicatorLabel')}`
@@ -2625,7 +2473,6 @@ class TaskProfitDisplay {
             return;
         }
 
-        // Create wrapper for centering
         const wrapper = document.createElement('div');
         wrapper.className = 'mwi-task-queued-indicator';
         wrapper.style.cssText = `
@@ -2651,13 +2498,7 @@ class TaskProfitDisplay {
         const taskContent = taskCard.querySelector(GAME.TASK_CONTENT);
         if (taskContent) {
             const rerollDisplay = taskCard.querySelector(TOOLASHA.REROLL_COST_DISPLAY);
-            if (rerollDisplay && rerollDisplay.nextSibling) {
-                taskContent.insertBefore(wrapper, rerollDisplay.nextSibling);
-            } else if (rerollDisplay) {
-                taskContent.appendChild(wrapper);
-            } else {
-                taskContent.insertBefore(wrapper, taskContent.firstChild);
-            }
+            taskContent.insertBefore(wrapper, rerollDisplay ? rerollDisplay.nextSibling : taskContent.firstChild);
         }
     }
 
@@ -2665,13 +2506,11 @@ class TaskProfitDisplay {
      * Refresh colors on existing task profit displays
      */
     refresh() {
-        // Update all profit line colors
         const profitLines = document.querySelectorAll('.mwi-task-profit > div:first-child');
         profitLines.forEach((line) => {
             line.style.color = config.COLOR_ACCENT;
         });
 
-        // Update all total profit colors in breakdowns
         const totalProfits = document.querySelectorAll('.mwi-task-profit-breakdown > div:last-child');
         totalProfits.forEach((total) => {
             total.style.color = config.COLOR_ACCENT;
@@ -2697,13 +2536,11 @@ class TaskProfitDisplay {
 
         this._clearPendingTimeouts();
 
-        // Clear pending tasks
         this.pendingTaskNodes.clear();
 
         this.profitRequests = new WeakMap();
         document.querySelectorAll(TOOLASHA.TASK_PROFIT).forEach((el) => this._removeProfitDisplay(el));
 
-        // Remove queued indicators
         document.querySelectorAll('.mwi-task-queued-indicator').forEach((el) => el.remove());
 
         this.isActive = false;

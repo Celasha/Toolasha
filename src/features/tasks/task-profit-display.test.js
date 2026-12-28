@@ -69,7 +69,7 @@ describe('calculateTaskCompletionSeconds', () => {
 
     test('does not let task speed push actions below the minimum action time', () => {
         vi.spyOn(dataManager, 'getTaskSpeedBonus').mockReturnValue(20);
-        const profitData = createProfitData({ actionsPerHour: 1200, quantity: 100 });
+        const profitData = createProfitData({ actionsPerHour: 1100, quantity: 100 });
 
         expect(calculateTaskCompletionSeconds(profitData)).toBe(300);
     });
@@ -89,12 +89,12 @@ describe('task badge time saved', () => {
         vi.spyOn(dataManager, 'getTaskSpeedBonus').mockReturnValue(badgeSpeed);
 
         return taskProfitDisplay.buildSpeedTimeHTML({
-            taskInfo: { actionHrid: '/actions/milking/cow', quantity: 100, currentProgress: 0 },
+            taskInfo: { actionHrid: '/actions/milking/cow', quantity: 100, currentProgress: 40 },
         });
     };
 
     test('shows the time the badge saves over the remaining actions', () => {
-        expect(buildFor(12, 20)).toContain('Time saved by task badge');
+        expect(buildFor(12, 20)).toContain('Time saved by task badge: 0h 02m 00s');
     });
 
     test('hides the line when the action is already at the minimum time', () => {
@@ -111,19 +111,21 @@ describe('calculateTaskEfficiencyRating', () => {
     test('calculates token efficiency per hour', () => {
         const profitData = createProfitData({
             actionsPerHour: 60,
-            quantity: 60,
+            quantity: 120,
+            currentProgress: 60,
             tokensReceived: 30,
         });
 
         const result = calculateTaskEfficiencyRating(profitData, 'tokens');
-        expect(result).toEqual({ value: 30, unitLabel: 'tokens/hr', error: null });
+        expect(result).toEqual({ value: 15, unitLabel: 'tokens/hr', error: null });
     });
 
     test('calculates gold efficiency per hour', () => {
         const profitData = createProfitData({
             actionsPerHour: 30,
             quantity: 60,
-            rewardTotal: 1200,
+            currentProgress: 30,
+            rewardTotal: 1600,
             totalProfit: 1200,
         });
 
@@ -152,6 +154,24 @@ describe('calculateTaskEfficiencyRating', () => {
         const result = calculateTaskEfficiencyRating(profitData, 'gold');
         expect(result).toEqual({ value: null, unitLabel: 'gold/hr', error: 'Missing price data' });
     });
+});
+
+test.each(['gathering', 'production'])('groups bonus drops by type and uses the full %s quantity', (type) => {
+    const data = createProfitData({ quantity: 10, currentProgress: 3 });
+    data.type = type;
+    data.action.breakdown = { quantity: 10, perAction: 7 };
+    data.action.details.bonusRevenue = {
+        bonusDrops: [
+            { type: 'rare_find', itemName: 'Star', dropsPerAction: 0.1, priceEach: 0, missingPrice: true },
+            { type: 'essence', itemName: 'Moon', dropsPerAction: 0.5, priceEach: 14, revenuePerAction: 7 },
+        ],
+    };
+    const html = taskProfitDisplay.buildBreakdownHTML(data);
+    expect(html).toContain('Essence Drops: 70');
+    expect(html).toContain('Moon: 5.00 drops @ 14 = 70');
+    expect(html).toContain('Star: 1.00 drops @ 0 ⚠ = 0');
+    expect(html.indexOf('Moon:')).toBeLessThan(html.indexOf('Star:'));
+    expect(html).toContain('(10× @ 7 each)');
 });
 
 describe('getRelativeEfficiencyGradientColor', () => {

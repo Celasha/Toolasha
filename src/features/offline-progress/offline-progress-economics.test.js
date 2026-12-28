@@ -193,8 +193,11 @@ describe('offline-progress-economics', () => {
         const modalNode = buildModalNode();
         const onClassCallback = mockOnClass.mock.calls[0][2];
         onClassCallback(modalNode);
+        const first = modalNode.querySelector('#mwi-offline-economics');
         onClassCallback(modalNode);
 
+        expect(mockCalculateOfflineEconomics).toHaveBeenCalledOnce();
+        expect(modalNode.querySelector('#mwi-offline-economics')).toBe(first);
         expect(document.querySelectorAll('#mwi-offline-economics')).toHaveLength(1);
     });
 
@@ -253,7 +256,8 @@ describe('offline-progress-economics', () => {
         modalNode.remove();
         capturedCleanupCallback();
 
-        expect(document.querySelector('#mwi-offline-economics')).toBeNull();
+        expect(modalNode.querySelector('#mwi-offline-economics')).toBeNull();
+        expect(settingChangeCallbacks.get('profitCalc_pricingMode').size).toBe(0);
     });
 
     test('a pricing mode change while the modal is open recomputes and replaces the block', () => {
@@ -268,18 +272,6 @@ describe('offline-progress-economics', () => {
         expect(mockCalculateOfflineEconomics).toHaveBeenCalledTimes(2);
         expect(document.querySelectorAll('#mwi-offline-economics')).toHaveLength(1);
         expect(document.querySelector('#mwi-offline-economics').textContent).toContain('999');
-    });
-
-    test('the pricing mode listener is unsubscribed once the modal closes (no leaked recompute)', () => {
-        offlineProgressEconomics.initialize();
-        triggerCharacterInitialized();
-        const modalNode = buildModalNode();
-        mockOnClass.mock.calls[0][2](modalNode);
-
-        modalNode.remove();
-        capturedCleanupCallback();
-
-        expect(settingChangeCallbacks.get('profitCalc_pricingMode').size).toBe(0);
     });
 
     test('does nothing when the feature setting is disabled', () => {
@@ -349,6 +341,22 @@ describe('buildBlock - expandable Revenue/Cost details', () => {
         mockGetItemDetails.mockReset().mockReturnValue(null);
     });
 
+    test('renders flagged totals with a plain warning and tooltip only on affected rows', () => {
+        const block = buildBlock({
+            ...RICH_ECONOMICS,
+            hasOutlierPrices: true,
+            lines: RICH_ECONOMICS.lines.map((line) => ({ ...line, isOutlier: line.side === 'sell' })),
+        });
+        const [, revenue, cost, profit] = block.children;
+        for (const wrapper of [revenue, profit]) {
+            const amount = wrapper.firstElementChild.lastElementChild;
+            expect(amount.textContent).toMatch(/ ⚠$/);
+            expect(amount.textContent).not.toContain('<span');
+            expect(amount.title).not.toBe('');
+        }
+        expect(cost.textContent).not.toContain('⚠');
+    });
+
     test('Revenue and Cost show a + prefix (expandable), Profit does not', () => {
         const block = buildBlock(RICH_ECONOMICS);
         const [, revenueWrapper, costWrapper, profitWrapper] = block.children;
@@ -381,8 +389,10 @@ describe('buildBlock - expandable Revenue/Cost details', () => {
         const costWrapper = block.children[2];
         const [row, details] = costWrapper.children;
 
-        row.dispatchEvent(new Event('click', { bubbles: true }));
-
+        expect(details.style.display).toBe('none');
+        row.click();
+        expect(details.style.display).toBe('block');
+        expect(row.textContent).toContain('- Cost');
         expect(details.textContent).toContain('log +3');
         expect(details.textContent).toContain('broken_widget');
         expect(details.textContent).not.toContain('cheese');
@@ -429,9 +439,9 @@ describe('buildBlock - expandable Revenue/Cost details', () => {
                 {
                     itemHrid: '/items/big_thing',
                     enhancementLevel: 0,
-                    quantity: 1,
+                    quantity: 100,
                     side: 'sell',
-                    unitValue: 500,
+                    unitValue: 5,
                     totalValue: 500,
                     source: 'market',
                 },

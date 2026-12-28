@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * Task Reroll Tracker - character-scoped storage regressions.
  *
@@ -135,13 +136,14 @@ describe('character-scoped storage', () => {
     });
 
     test('switching characters loads independent, non-commingled data', async () => {
-        taskRerollTracker.characterId = 'character-a';
+        await taskRerollTracker.initialize();
         taskRerollTracker.taskRerollData.set(1, { coinRerollCount: 1, cowbellRerollCount: 0 });
         await taskRerollTracker.saveToStorage();
 
-        // Simulate a character switch: cleanup then re-init as character-b.
-        taskRerollTracker.taskRerollData.clear();
-        taskRerollTracker.characterId = 'character-b';
+        taskRerollTracker.cleanup();
+        mocks.currentCharacterId = 'character-b';
+        await taskRerollTracker.initialize();
+        expect(taskRerollTracker.taskRerollData.size).toBe(0);
         taskRerollTracker.taskRerollData.set(2, { coinRerollCount: 4, cowbellRerollCount: 2 });
         await taskRerollTracker.saveToStorage();
 
@@ -151,6 +153,12 @@ describe('character-scoped storage', () => {
         expect(mocks.store['rerollSpending::taskRerollData_character-b']).toEqual({
             2: { coinRerollCount: 4, cowbellRerollCount: 2 },
         });
+
+        taskRerollTracker.cleanup();
+        mocks.currentCharacterId = 'character-a';
+        await taskRerollTracker.initialize();
+        expect([...taskRerollTracker.taskRerollData.keys()]).toEqual([1]);
+        taskRerollTracker.cleanup();
     });
 });
 

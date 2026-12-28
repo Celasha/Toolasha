@@ -7,7 +7,6 @@ import config from '../../core/config.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
 import { calculateTaskProfit } from './task-profit-calculator.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { GAME } from '../../utils/selectors.js';
 import { parseItemCount } from '../../utils/number-parser.js';
 import { getQuestFromTaskCard } from '../../utils/game-lookups.js';
@@ -19,7 +18,6 @@ class TaskInventoryHighlighter {
         this.highlightButton = null;
         this.unregisterObserver = null;
         this.isHighlightActive = false;
-        this.timerRegistry = createTimerRegistry();
         this.neededItems = new Map(); // Map<itemHrid, quantity>
     }
 
@@ -30,7 +28,6 @@ class TaskInventoryHighlighter {
         if (this.initialized) return;
         if (!config.getSetting('taskInventoryHighlighter')) return;
 
-        // Watch for task panel header to add button
         this.watchTaskPanel();
 
         this.initialized = true;
@@ -53,19 +50,16 @@ class TaskInventoryHighlighter {
      * Add highlight button to task panel header
      */
     addHighlightButton(headerElement) {
-        // Check if button already exists
         if (this.highlightButton && document.contains(this.highlightButton)) {
             return;
         }
 
-        // Create button
         this.highlightButton = document.createElement('button');
         this.highlightButton.className = 'Button_button__1Fe9z Button_small__3fqC7';
         this.highlightButton.textContent = t('taskInventoryHighlighter.highlightButtonLabel');
         this.highlightButton.style.marginLeft = '8px';
         this.highlightButton.setAttribute('data-mwi-task-highlight', 'true');
 
-        // Button click handler
         this.highlightButton.addEventListener('click', () => this.toggleHighlight());
 
         // Insert after Sort Tasks button if it exists, otherwise append
@@ -92,13 +86,10 @@ class TaskInventoryHighlighter {
      * Apply highlighting to inventory
      */
     async applyHighlight() {
-        // Calculate needed materials from all tasks
         await this.calculateNeededMaterials();
 
-        // Apply opacity to inventory items
         this.applyInventoryOpacity();
 
-        // Update button state
         this.isHighlightActive = true;
         this.highlightButton.textContent = t('taskInventoryHighlighter.clearHighlightButtonLabel');
         this.highlightButton.style.backgroundColor = '#22c55e';
@@ -114,10 +105,8 @@ class TaskInventoryHighlighter {
             item.style.opacity = '';
         }
 
-        // Clear needed items map
         this.neededItems.clear();
 
-        // Update button state
         this.isHighlightActive = false;
         if (this.highlightButton) {
             this.highlightButton.textContent = t('taskInventoryHighlighter.highlightButtonLabel');
@@ -131,13 +120,11 @@ class TaskInventoryHighlighter {
     async calculateNeededMaterials() {
         this.neededItems.clear();
 
-        // Get task list container
         const taskListNode = document.querySelector(GAME.TASK_LIST);
         if (!taskListNode) {
             return;
         }
 
-        // Get all task info nodes
         const taskNodes = taskListNode.querySelectorAll(GAME.TASK_INFO);
 
         const pass = new Map();
@@ -155,7 +142,6 @@ class TaskInventoryHighlighter {
                 continue;
             }
 
-            // Extract materials from profitData
             this.extractMaterialsFromProfitData(profitData);
         }
     }
@@ -187,7 +173,6 @@ class TaskInventoryHighlighter {
                 // Material amount is per-action, multiply by task quantity
                 const neededQty = material.amount * quantity;
 
-                // Add to needed items map
                 const currentQty = this.neededItems.get(material.itemHrid) || 0;
                 this.neededItems.set(material.itemHrid, currentQty + neededQty);
             }
@@ -217,7 +202,6 @@ class TaskInventoryHighlighter {
      * Apply opacity to inventory items based on needed materials
      */
     applyInventoryOpacity() {
-        // Query all inventory items (Item_itemContainer contains the item)
         const inventoryItems = document.querySelectorAll('[class*="Inventory_items"] [class*="Item_itemContainer"]');
 
         for (const itemContainer of inventoryItems) {
@@ -227,17 +211,14 @@ class TaskInventoryHighlighter {
                 continue;
             }
 
-            // Get the icon element to apply opacity
             const iconElement = itemContainer.querySelector('[class*="Item_item"]');
             if (!iconElement) {
                 continue;
             }
 
-            // If item is NOT needed for tasks, dim it
             if (!this.neededItems.has(itemHrid)) {
                 iconElement.style.opacity = '0.25';
             } else {
-                // Item IS needed, keep full opacity
                 iconElement.style.opacity = '1';
             }
         }
@@ -249,7 +230,6 @@ class TaskInventoryHighlighter {
      * @returns {string|null} Item HRID or null
      */
     getItemHridFromContainer(itemContainer) {
-        // Find the <use> element inside the container's SVG
         const useElement = itemContainer.querySelector('svg use');
         if (!useElement) {
             return null;
@@ -266,9 +246,7 @@ class TaskInventoryHighlighter {
             return null;
         }
 
-        const itemName = match[1];
-        const itemHrid = `/items/${itemName}`;
-        return itemHrid;
+        return `/items/${match[1]}`;
     }
 
     /**
@@ -277,7 +255,6 @@ class TaskInventoryHighlighter {
      * @returns {Object|null} Task data or null
      */
     parseTaskCard(taskNode, pass) {
-        // Get task description
         const nameNode = taskNode.querySelector(GAME.TASK_NAME_DIV);
         if (!nameNode) {
             return null;
@@ -321,7 +298,6 @@ class TaskInventoryHighlighter {
             quantity = parseInt(progressMatch[2], 10);
         }
 
-        // Get rewards
         const rewardsNode = taskNode.querySelector(GAME.TASK_REWARDS);
         if (!rewardsNode) {
             return null;
@@ -395,7 +371,6 @@ class TaskInventoryHighlighter {
         }
 
         this.highlightButton = null;
-        this.timerRegistry.clearAll();
         this.initialized = false;
     }
 

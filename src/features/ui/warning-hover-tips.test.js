@@ -122,11 +122,13 @@ describe('warning hover tips', () => {
 
     test('a ⚠ nested more than three levels above the pointer is not reached', () => {
         document.body.innerHTML =
-            '<div id="top">Price 1 ⚠<div><div><div><div><span id="deep">x</span></div></div></div></div></div>';
+            '<div id="top">Price 1 ⚠<div><div><div><span id="deep">x</span></div></div></div></div>';
 
         hover(document.getElementById('deep'));
 
         expect(document.getElementById('top').title).toBe('');
+        hover(document.getElementById('deep').parentElement);
+        expect(document.getElementById('top').title).toBe('warningHover.estimatedPrice');
     });
 
     test('removes a title it set once the ⚠ is gone, and does not strip anyone elses', () => {
@@ -142,6 +144,21 @@ describe('warning hover tips', () => {
         expect(a.hasAttribute('data-mwi-warning-title')).toBe(false);
         hover(document.getElementById('b'));
         expect(document.getElementById('b').title).toBe('mine');
+    });
+
+    test('a replacement title survives subsequent hovers and disable', () => {
+        document.body.innerHTML = '<div>Price 1 ⚠</div><div>Price 2 ⚠</div>';
+        const [first, second] = document.body.children;
+        for (const el of [first, second]) {
+            hover(el);
+            expect(el.title).toBe('warningHover.estimatedPrice');
+            el.title = 'custom';
+        }
+
+        hover(first);
+        warningHoverTips.disable();
+        expect(first.title).toBe('custom');
+        expect(second.title).toBe('custom');
     });
 
     test('updates the explanation when the kind of warning changes', () => {
@@ -176,8 +193,17 @@ describe('warning hover tips', () => {
     });
 
     test('initialize is idempotent', () => {
+        warningHoverTips.disable();
+        const register = vi.spyOn(document, 'addEventListener');
         warningHoverTips.initialize();
         warningHoverTips.initialize();
+        expect(register).toHaveBeenCalledOnce();
+        expect(register).toHaveBeenCalledWith(
+            'mouseover',
+            expect.any(Function),
+            expect.objectContaining({ capture: true })
+        );
+        register.mockRestore();
         document.body.innerHTML = '<div id="a">-- ⚠</div>';
 
         hover(document.getElementById('a'));

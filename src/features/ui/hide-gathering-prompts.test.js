@@ -14,12 +14,14 @@ vi.mock('../../core/config.js', () => ({
 vi.mock('../../core/data-manager.js', () => ({
     default: {
         on: vi.fn((event, handler) => handlers.set(event, handler)),
-        off: vi.fn((event) => handlers.delete(event)),
+        off: vi.fn((event, handler) => {
+            if (handlers.get(event) === handler) handlers.delete(event);
+        }),
         hasTutorialQuest: vi.fn(() => state.tutorial),
     },
 }));
 
-const { default: hideGatheringPrompts, NAV_CSS } = await import('./hide-gathering-prompts.js');
+const { default: hideGatheringPrompts } = await import('./hide-gathering-prompts.js');
 
 function navLink(skill) {
     return `
@@ -43,7 +45,9 @@ function navLink(skill) {
 
 // The declarations of every NAV_CSS rule whose selector list matches the element
 function declarationsFor(element) {
-    return NAV_CSS.split('}')
+    return document
+        .getElementById('mwi-hide-gathering-prompts-nav')
+        .textContent.split('}')
         .filter((rule) => rule.includes('{'))
         .filter((rule) =>
             rule
@@ -130,6 +134,10 @@ describe('hideGatheringPrompts', () => {
         hideGatheringPrompts.initialize();
         expect(document.getElementById('mwi-hide-gathering-prompts-tutorial')).not.toBeNull();
 
+        const rules = document.getElementById('mwi-hide-gathering-prompts-tutorial').textContent;
+        expect(rules).toContain('Header_questInfo');
+        expect(rules).toContain('QuestModal_questModalContainer');
+        expect(rules).toContain('display: none !important');
         state.tutorial = false;
         handlers.get('quests_updated')();
         expect(document.getElementById('mwi-hide-gathering-prompts-tutorial')).toBeNull();
@@ -148,6 +156,10 @@ describe('hideGatheringPrompts', () => {
     test('disable removes the styles and the listener', () => {
         state.tutorial = true;
         hideGatheringPrompts.initialize();
+        const first = handlers.get('quests_updated');
+        expect(first).toBeTypeOf('function');
+        hideGatheringPrompts.initialize();
+        expect(handlers.get('quests_updated')).toBe(first);
         hideGatheringPrompts.disable();
 
         expect(document.head.querySelectorAll('style')).toHaveLength(0);
