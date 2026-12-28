@@ -3,7 +3,6 @@
  * Stores current profile in memory for Steam users
  */
 
-// Module-level variable to hold current profile in memory
 let currentProfileCache = null;
 
 /**

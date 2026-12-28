@@ -40,7 +40,6 @@ describe('calcTimeToLevel - exact-threshold boundary', () => {
         // Landing exactly on it means "just reached this level" - there must still be a
         // well-defined ETA to the level after it, not a bogus null.
         const result = calcTimeToLevel(76, 100);
-        expect(result).not.toBeNull();
         // Next threshold after 76 is 132: (132-76)/100 * 3600000
         expect(result).toBeCloseTo(((132 - 76) / 100) * 3600000, 0);
     });
@@ -130,6 +129,7 @@ describe('resolveStableRate', () => {
             { t: now, xp: 1100 },
         ];
         const result = resolveStableRate(arr);
+        expect(result.rate).toBeCloseTo(55);
         expect(result.basis).toBe('24h');
     });
 
@@ -140,6 +140,7 @@ describe('resolveStableRate', () => {
             { t: now, xp: 100 },
         ];
         const result = resolveStableRate(arr);
+        expect(result.rate).toBeCloseTo(150);
         expect(result.basis).toBe('1h');
     });
 
@@ -159,9 +160,7 @@ describe('resolveStableRate', () => {
             { t: now, xp: 500 },
         ];
         const result = resolveStableRate(arr);
-        expect(result).not.toBeNull();
-        expect(result.rate).toBe(0);
-        expect(result.basis).toBe('24h');
+        expect(result).toEqual({ rate: 0, basis: '24h' });
     });
 });
 
@@ -179,7 +178,8 @@ describe('calcNextMemberSlotETA', () => {
         expect(result.targetLevel).toBe(3);
         expect(result.xpRemaining).toBe(table[3] - 50);
         expect(result.rateBasis).toBe('24h');
-        expect(result.etaMs).toBeGreaterThan(0);
+        expect(result.rateValue).toBeCloseTo(2);
+        expect(result.etaMs).toBeCloseTo(13 * HOUR);
     });
 
     test('returns collecting-data status when no stable sample exists yet', () => {
@@ -205,12 +205,6 @@ describe('calcNextMemberSlotETA', () => {
     test('a guild level already on a slot boundary targets the next boundary, not itself', () => {
         const result = calcNextMemberSlotETA(3, 0, [], table);
         expect(result.targetLevel).toBe(6);
-    });
-
-    test('Guild Hall / building levels play no role - only guild level feeds the target', () => {
-        // No building-level parameter exists on this function at all; this is a documentation
-        // test that the signature never grows one accidentally.
-        expect(calcNextMemberSlotETA.length).toBe(4);
     });
 
     test('returns null when the level table has no entry for the target level', () => {
@@ -251,7 +245,7 @@ describe('Guild row rates and overview chart', () => {
             const rates = { lastXPH: 240, lastHourXPH: 100, lastDayXPH: 10, chart: [] };
             expect(guildXPTracker.getMemberStats('member', false)).toEqual(rates);
             expect(guildXPTracker.getGuildStats('Example', false)).toEqual(rates);
-            expect(guildXPTracker.getTimeToLevel('Example')).not.toBeNull();
+            expect(guildXPTracker.getTimeToLevel('Example')).toBeCloseTo(6.6 * HOUR);
             expect(readOld).not.toHaveBeenCalled();
 
             const { chart } = guildXPTracker.getGuildStats('Example');

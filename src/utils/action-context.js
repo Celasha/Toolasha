@@ -6,7 +6,7 @@
  * enabled and a saved loadout matches the action type, the canonical Core
  * loadout state is resolved against current ownership at read time.
  *
- * Resolution priority (handled inside loadoutState.findSnapshotForActionType):
+ * Resolution priority (handled inside loadoutState.findCalculationSelectionForActionType):
  *   1. Skill-specific default loadout
  *   2. All-skills default loadout
  *   3. Skill-specific non-default
@@ -29,6 +29,14 @@ import config from '../core/config.js';
 import dataManager from '../core/data-manager.js';
 import loadoutState from '../core/loadout-state.js';
 
+function getCurrentDrinks(actionTypeHrid) {
+    const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
+    const inventory = dataManager.getInventory();
+    return (rawDrinks || []).filter(
+        (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
+    );
+}
+
 /**
  * Resolve the character's proven current live setup, ignoring saved-loadout prediction settings.
  * Equipment and drinks are returned as one atomic context so callers cannot accidentally mix
@@ -39,12 +47,7 @@ import loadoutState from '../core/loadout-state.js';
  * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: null}}
  */
 export function resolveCurrentActionContext(actionTypeHrid) {
-    const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
-    const inventory = dataManager.getInventory();
-    const drinks = (rawDrinks || []).filter(
-        (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
-    );
-
+    const drinks = getCurrentDrinks(actionTypeHrid);
     return {
         equipment: dataManager.getEquipment(),
         drinks,
@@ -73,7 +76,7 @@ export function resolveActionContext(actionTypeHrid) {
         // slots. Do not rescan the full inventory again on every action calculation.
         drinks = (snapshot.drinks || []).filter((entry) => entry.itemHrid);
     } else {
-        drinks = resolveCurrentActionContext(actionTypeHrid).drinks;
+        drinks = getCurrentDrinks(actionTypeHrid);
     }
 
     return {
@@ -85,5 +88,3 @@ export function resolveActionContext(actionTypeHrid) {
         loadoutSelection: selection,
     };
 }
-
-export default { resolveActionContext, resolveCurrentActionContext };

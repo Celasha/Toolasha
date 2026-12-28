@@ -25,7 +25,6 @@ export class EnhancementFeature {
         const generation = ++this.lifecycleGeneration;
         this.isInitialized = true;
 
-        // Initialize tracker (async)
         await enhancementTracker.initialize();
 
         if (generation !== this.lifecycleGeneration || !enhancementTracker.isInitialized) {
@@ -35,10 +34,8 @@ export class EnhancementFeature {
             return;
         }
 
-        // Setup WebSocket handlers
         setupEnhancementHandlers();
 
-        // Initialize UI
         enhancementUI.initialize();
     }
 
@@ -48,16 +45,11 @@ export class EnhancementFeature {
     disable() {
         this.lifecycleGeneration += 1;
 
-        // Cleanup WebSocket handlers
         cleanupEnhancementHandlers();
 
-        // Cleanup UI
         enhancementUI.cleanup();
 
-        // Cleanup tracker (has its own disable method)
-        if (enhancementTracker.disable) {
-            enhancementTracker.disable();
-        }
+        enhancementTracker.disable();
 
         this.isInitialized = false;
     }

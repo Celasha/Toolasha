@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { KERNEL_ABI, wrapKernelExports } from './kernel-loader.js';
 
 /**
@@ -53,7 +53,11 @@ describe('kernel loader', () => {
         expect(result.kills).toBe(3);
         expect(result.name).toHaveLength(200);
         expect(seen).toEqual([[1, { zone: '/actions/combat/fly', hours: 1 }]]);
-        expect(exports.freed.map((entry) => entry[0])).toEqual(['request', 'reply']);
+        const length = new TextEncoder().encode(JSON.stringify(seen[0][1])).length;
+        expect(exports.freed).toEqual([
+            ['request', 8, length],
+            ['reply', 8 + length],
+        ]);
     });
 
     test('info asks with operation 3 and no request', () => {
@@ -87,6 +91,11 @@ describe('kernel loader', () => {
     });
 
     test('another ABI is refused before anything is called', () => {
-        expect(() => wrapKernelExports(fakeExports(() => ({ ok: true, text: '{}' }), 2))).toThrow(/ABI 2/);
+        const exports = fakeExports(() => ({ ok: true, text: '{}' }), 2);
+        const alloc = vi.spyOn(exports, 'mwi_alloc');
+        const call = vi.spyOn(exports, 'mwi_call');
+        expect(() => wrapKernelExports(exports)).toThrow(/ABI 2/);
+        expect(alloc).not.toHaveBeenCalled();
+        expect(call).not.toHaveBeenCalled();
     });
 });

@@ -47,7 +47,6 @@ class TradeHistory {
      * Initialize trade history tracking
      */
     async initialize() {
-        // Guard FIRST (before feature check)
         if (this.isInitialized) {
             return;
         }
@@ -56,17 +55,14 @@ class TradeHistory {
             return;
         }
 
-        // Get current character ID
         this.characterId = dataManager.getCurrentCharacterId();
 
-        // Load existing history from storage
         await this.loadHistory();
 
         this.marketUpdateHandler = (data) => {
             this.handleMarketUpdate(data);
         };
 
-        // Hook into data manager for market listing updates
         dataManager.on('market_listings_updated', this.marketUpdateHandler);
 
         this.isInitialized = true;
@@ -109,17 +105,14 @@ class TradeHistory {
 
         let hasChanges = false;
 
-        // Process each completed order
         data.endMarketListings.forEach((order) => {
             // Only track orders that actually filled
             if (order.filledQuantity === 0) return;
 
             const key = `${order.itemHrid}:${order.enhancementLevel}`;
 
-            // Get existing history for this item or create new
             const itemHistory = this.history[key] || {};
 
-            // Update buy or sell price
             if (order.isSell) {
                 itemHistory.sell = order.price;
             } else {
@@ -130,7 +123,6 @@ class TradeHistory {
             hasChanges = true;
         });
 
-        // Save to storage if any changes
         if (hasChanges) {
             this.saveHistory();
         }
@@ -180,14 +172,11 @@ class TradeHistory {
      * Handle character switch - clear old data and reinitialize
      */
     async handleCharacterSwitch() {
-        // Disable first to clean up old handlers
         this.disable();
 
-        // Clear old character's data from memory
         this.history = {};
         this.isLoaded = false;
 
-        // Reinitialize with new character
         await this.initialize();
     }
 }
@@ -195,7 +184,6 @@ class TradeHistory {
 const tradeHistory = new TradeHistory();
 tradeHistory.setupSettingListener();
 
-// Setup character switch handler
 dataManager.on('character_switched', () => {
     if (config.getSetting('market_tradeHistory')) {
         tradeHistory.handleCharacterSwitch();

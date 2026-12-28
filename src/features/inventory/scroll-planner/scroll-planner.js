@@ -50,9 +50,6 @@ class ScrollPlanner {
         this.timers = new Set();
     }
 
-    /**
-     * Initialize the feature
-     */
     async initialize() {
         if (!config.getSetting('scrollPlanner')) {
             return;
@@ -68,9 +65,6 @@ class ScrollPlanner {
         await this.resumeSavedRun();
     }
 
-    /**
-     * Tear everything down
-     */
     cleanup() {
         if (this.unregisterMenu) {
             this.unregisterMenu();
@@ -88,18 +82,10 @@ class ScrollPlanner {
         this.bar?.remove();
         this.modal = null;
         this.bar = null;
-        this.run = null;
-        this.shortfalls = [];
-        this.autoOpenedHrid = null;
-        this.prefillFailedHrid = null;
+        this.resetRun();
         this.nameToHrid = null;
         this.draft = {};
-        setScrollRunActive(false);
     }
-
-    // ---------------------------------------------------------------------
-    // Helpers
-    // ---------------------------------------------------------------------
 
     schedule(callback, delay) {
         const timer = setTimeout(() => {
@@ -151,14 +137,6 @@ class ScrollPlanner {
         }
         return this.getNameLookup().get(nameEl.textContent.trim()) || null;
     }
-
-    getCharacterId() {
-        return dataManager.getCurrentCharacterId();
-    }
-
-    // ---------------------------------------------------------------------
-    // Item action menu
-    // ---------------------------------------------------------------------
 
     handleActionMenu(menu) {
         const itemHrid = this.resolveScrollHrid(menu);
@@ -212,21 +190,16 @@ class ScrollPlanner {
         // The game's Open label carries the quantity ("Open 3"); if it does not, the fill did not
         // take and the player has to type it themselves.
         this.schedule(() => {
-            const filled = input && openButton && input.value === String(quantity);
-            const labelMatches = openButton?.textContent.includes(String(quantity));
-            this.prefillFailedHrid = filled && labelMatches ? null : itemHrid;
+            const filled = input?.value === String(quantity) && openButton?.textContent.includes(String(quantity));
+            this.prefillFailedHrid = filled ? null : itemHrid;
             this.renderBar();
         }, PREFILL_CHECK_DELAY_MS);
         this.prefillFailedHrid = null;
         this.renderBar();
     }
 
-    // ---------------------------------------------------------------------
-    // Run lifecycle
-    // ---------------------------------------------------------------------
-
     async resumeSavedRun() {
-        const characterId = this.getCharacterId();
+        const characterId = dataManager.getCurrentCharacterId();
         if (!characterId || !dataManager.characterItems) {
             return;
         }
@@ -262,7 +235,7 @@ class ScrollPlanner {
         this.shortfalls = shortfalls;
         this.autoOpenedHrid = null;
         setScrollRunActive(true);
-        await saveRun(this.getCharacterId(), this.run);
+        await saveRun(dataManager.getCurrentCharacterId(), this.run);
 
         this.closeModal();
         this.renderBar();
@@ -270,13 +243,17 @@ class ScrollPlanner {
         return { error: null };
     }
 
-    async stopRun() {
+    /** @private */
+    resetRun() {
         this.run = null;
         this.shortfalls = [];
         this.autoOpenedHrid = null;
         this.prefillFailedHrid = null;
         setScrollRunActive(false);
-        await clearRun(this.getCharacterId());
+    }
+    async stopRun() {
+        this.resetRun();
+        await clearRun(dataManager.getCurrentCharacterId());
         this.bar?.remove();
         this.bar = null;
     }
@@ -288,7 +265,7 @@ class ScrollPlanner {
         const current = getCurrentStep(this.run.steps, this.getItems());
         if (current) {
             current.step.skipped = true;
-            await saveRun(this.getCharacterId(), this.run);
+            await saveRun(dataManager.getCurrentCharacterId(), this.run);
         }
         this.handleInventoryChange();
     }
@@ -302,25 +279,16 @@ class ScrollPlanner {
             this.finishRun();
             return;
         }
-        if (this.autoOpenedHrid !== current.step.itemHrid) {
-            this.autoOpenCurrentScroll();
-        }
+        this.autoOpenCurrentScroll(false, current);
         this.renderBar();
     }
 
     async finishRun() {
         const skipped = this.run.steps.filter((step) => step.skipped).map((step) => step.itemHrid);
-        this.run = null;
-        this.autoOpenedHrid = null;
-        this.prefillFailedHrid = null;
-        setScrollRunActive(false);
-        await clearRun(this.getCharacterId());
+        this.resetRun();
+        await clearRun(dataManager.getCurrentCharacterId());
         this.renderBar({ finished: true, skipped });
     }
-
-    // ---------------------------------------------------------------------
-    // Opening the scroll's action menu
-    // ---------------------------------------------------------------------
 
     findInventoryTile(itemHrid) {
         const inventory = document.querySelector('[class*="Inventory_items"]');
@@ -340,11 +308,11 @@ class ScrollPlanner {
      * Click the current scroll's inventory tile so the game opens its action menu. Done once per
      * step; the bar's "Show scroll" button repeats it on demand.
      */
-    autoOpenCurrentScroll(force = false) {
+    autoOpenCurrentScroll(force = false, current = null) {
         if (!this.run) {
             return;
         }
-        const current = getCurrentStep(this.run.steps, this.getItems());
+        current ??= getCurrentStep(this.run.steps, this.getItems());
         if (!current) {
             return;
         }
@@ -359,10 +327,6 @@ class ScrollPlanner {
             );
         }, AUTO_OPEN_DELAY_MS);
     }
-
-    // ---------------------------------------------------------------------
-    // Progress bar
-    // ---------------------------------------------------------------------
 
     ensureBar() {
         if (this.bar && document.body.contains(this.bar)) {
@@ -484,10 +448,6 @@ class ScrollPlanner {
         actions.appendChild(this.makeButton(t('scrollPlanner.stop'), () => this.stopRun()));
         bar.appendChild(actions);
     }
-
-    // ---------------------------------------------------------------------
-    // Plan modal
-    // ---------------------------------------------------------------------
 
     openModal() {
         this.modal?.remove();
@@ -616,6 +576,10 @@ class ScrollPlanner {
         input.value = this.draft[itemHrid] > 0 ? String(this.draft[itemHrid]) : '';
         input.style.cssText =
             'width: 64px; padding: 2px 4px; background: #1f1f1f; color: #fff; border: 1px solid #555; border-radius: 4px;';
+        const updateWarning = (value) => {
+            input.style.borderColor = value > owned ? '#f87171' : '#555';
+            input.title = value > owned ? t('scrollPlanner.overOwned', { owned }) : '';
+        };
         input.addEventListener('input', () => {
             const value = Math.floor(Number(input.value));
             if (value > 0) {
@@ -623,17 +587,15 @@ class ScrollPlanner {
             } else {
                 delete this.draft[itemHrid];
             }
-            input.style.borderColor = value > owned ? '#f87171' : '#555';
-            input.title = value > owned ? t('scrollPlanner.overOwned', { owned }) : '';
+            updateWarning(value);
             updateTotal();
         });
-        input.dispatchEvent(new Event('input'));
+        updateWarning(Number(input.value));
         row.appendChild(input);
 
         row.appendChild(
             this.makeButton(t('scrollPlanner.allButton'), () => {
                 if (owned > 0) {
-                    this.draft[itemHrid] = owned;
                     input.value = String(owned);
                     input.dispatchEvent(new Event('input'));
                 }

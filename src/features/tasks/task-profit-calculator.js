@@ -25,7 +25,6 @@ const PRODUCTION_TYPE_SET = new Set(PRODUCTION_TYPES);
  * @returns {Object} Token value breakdown or error state
  */
 export function calculateTaskTokenValue() {
-    // Return error state if expected value calculator isn't ready
     if (!expectedValueCalculator.isInitialized) {
         return {
             tokenValue: null,
@@ -50,7 +49,6 @@ export function calculateTaskTokenValue() {
         return result?.expectedValue || 0;
     });
 
-    // Use best (highest value) item
     const bestValue = Math.max(...expectedValues);
 
     // Task Token value = best chest value / 30 (cost in tokens)
@@ -81,7 +79,6 @@ export function calculateTaskTokenValue() {
 export function calculateTaskRewardValue(coinReward, taskTokenReward) {
     const tokenData = calculateTaskTokenValue();
 
-    // Handle error state (market data not loaded)
     if (tokenData.error) {
         return {
             coins: coinReward,
@@ -168,12 +165,10 @@ function detectTaskTypeFromDescription(taskDescription) {
 
     const skill = skillMatch[1].trim().toLowerCase();
 
-    // Gathering skills
     if (GATHERING_TYPES.some((hrid) => hrid.split('/').pop() === skill)) {
         return 'gathering';
     }
 
-    // Production skills
     if (PRODUCTION_TYPES.some((hrid) => hrid.split('/').pop() === skill)) {
         return 'production';
     }
@@ -360,7 +355,7 @@ async function calculateProductionTaskProfit(actionHrid, quantity) {
             outputPriceMissing: profitData.outputPriceMissing,
             actionsPerHour: profitData.actionsPerHour,
             efficiencyMultiplier: profitData.efficiencyMultiplier || 1,
-            bonusRevenue: profitData.bonusRevenue, // Pass through bonus revenue data
+            bonusRevenue: profitData.bonusRevenue,
         },
     };
 }
@@ -369,40 +364,22 @@ async function calculateProductionTaskProfit(actionHrid, quantity) {
  * Calculate complete task profit
  * @param {Object} taskData - Task data {description, coinReward, taskTokenReward}
  * @param {Object|null} [questInfo=null] - Locale-independent quest info {actionHrid, monsterHrid}
- * resolved from the task card's React fiber. When provided, description text parsing is skipped.
- * @returns {Promise<Object|null>} Complete profit breakdown or null for combat/unknown tasks
+ * resolved from the task card's React fiber. Missing action details fall back to description parsing.
+ * @returns {Promise<Object|null>} Profit breakdown, error result, or null for combat
  */
 export async function calculateTaskProfit(taskData, questInfo = null) {
-    let taskType;
+    let taskType = questInfo ? detectTaskType(questInfo) : detectTaskTypeFromDescription(taskData.description);
+    if (taskType === 'combat') return null;
     let taskInfo = null;
 
-    if (questInfo) {
-        taskType = detectTaskType(questInfo);
-
-        // Skip combat tasks entirely
-        if (taskType === 'combat') {
-            return null;
-        }
-
-        // HRID known directly from the quest - skip the translated description text parsing
-        if (questInfo.actionHrid && (taskType === 'gathering' || taskType === 'production')) {
-            taskInfo = {
-                actionHrid: questInfo.actionHrid,
-                quantity: taskData.quantity,
-                currentProgress: taskData.currentProgress,
-                description: taskData.description,
-            };
-        }
-    } else {
-        // Fallback path: derive the type from the English "Skill - Action" description text
-        taskType = detectTaskTypeFromDescription(taskData.description);
-
-        // Skip combat tasks entirely
-        if (taskType === 'combat') {
-            return null;
-        }
+    if (questInfo?.actionHrid && (taskType === 'gathering' || taskType === 'production')) {
+        taskInfo = {
+            actionHrid: questInfo.actionHrid,
+            quantity: taskData.quantity,
+            currentProgress: taskData.currentProgress,
+            description: taskData.description,
+        };
     }
-
     // Fallback parsing from description text (quest info missing, or type unknown above)
     if (!taskInfo) {
         taskInfo = parseTaskDescription(taskData.description, taskType, taskData.quantity, taskData.currentProgress);
@@ -422,10 +399,8 @@ export async function calculateTaskProfit(taskData, questInfo = null) {
         }
     }
 
-    // Calculate task rewards
     const rewardValue = calculateTaskRewardValue(taskData.coinReward, taskData.taskTokenReward);
 
-    // Calculate action profit based on task type
     let actionProfit = null;
     if (taskType === 'gathering') {
         actionProfit = await calculateGatheringTaskProfit(taskInfo.actionHrid, taskInfo.quantity);
@@ -441,7 +416,6 @@ export async function calculateTaskProfit(taskData, questInfo = null) {
         };
     }
 
-    // Calculate total profit
     const actionValue = taskType === 'production' ? actionProfit.totalProfit : actionProfit.totalValue;
     const hasMissingPrices = actionProfit.hasMissingPrices;
     const totalProfit = hasMissingPrices ? null : rewardValue.total + actionValue;

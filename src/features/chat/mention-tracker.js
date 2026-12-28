@@ -38,7 +38,6 @@ class MentionTracker {
         this.mentionPattern = new RegExp(`@${this.escapeRegex(name)}\\b`, 'i');
         this.initialized = true;
 
-        // Listen for chat messages
         this.handlers.chatMessage = (data) => this.onChatMessage(data);
         webSocketHook.on('chat_message_received', this.handlers.chatMessage);
 
@@ -51,8 +50,7 @@ class MentionTracker {
             }
         );
 
-        // Check for existing tabs
-        const existingTabs = document.querySelector('.Chat_tabsComponentContainer__3ZoKe');
+        const existingTabs = document.querySelector('[class*="Chat_tabsComponentContainer"]');
         if (existingTabs) {
             this.setupTabBadges(existingTabs);
         }
@@ -144,7 +142,6 @@ class MentionTracker {
             const tabName = button.textContent?.trim();
             if (!tabName) continue;
 
-            // Find matching channel for this tab
             const channel = this.getChannelFromTabName(tabName);
             if (!channel) continue;
 
@@ -159,7 +156,6 @@ class MentionTracker {
             // Clicking the tab itself clears the mention badge for that channel
             button.addEventListener('click', this.onTabClick);
 
-            // Update badge for this channel
             this.updateBadgeForButton(button, channel);
         }
     }
@@ -201,7 +197,7 @@ class MentionTracker {
      * @param {string} channel - Channel HRID
      */
     updateBadge(channel) {
-        const selector = `.Chat_tabsComponentContainer__3ZoKe .MuiButtonBase-root[data-mention-channel="${channel}"]`;
+        const selector = `[class*="Chat_tabsComponentContainer"] .MuiButtonBase-root[data-mention-channel="${channel}"]`;
         const button = document.querySelector(selector);
 
         if (button) {
@@ -258,12 +254,11 @@ class MentionTracker {
                 e.stopPropagation(); // Prevent tab switch
                 const mentions = this.mentionLog.get(channel) || [];
                 const displayName = this.getChannelDisplayName(channel);
-                mentionPopup.open(channel, mentions, displayName, () => this.clearMentions(channel));
+                mentionPopup.open(mentions, displayName, () => this.clearMentions(channel));
             });
             container.appendChild(badge);
         }
 
-        // Update count display
         const label = count > 99 ? '99+' : count.toString();
         if (badge.textContent !== label) badge.textContent = label;
     }
@@ -292,10 +287,8 @@ class MentionTracker {
             this.unregisterObserver = null;
         }
 
-        // Close popup if open
         mentionPopup.close();
 
-        // Remove all badges
         document.querySelectorAll('.mwi-mention-badge').forEach((el) => el.remove());
 
         document.querySelectorAll('[data-mention-channel]').forEach((button) => {

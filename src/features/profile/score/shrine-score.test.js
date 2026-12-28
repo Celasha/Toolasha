@@ -60,8 +60,7 @@ describe('calculateShrineScore - F-12: Guild Token opportunity value uses MAXIMU
         const result = calculateShrineScore({ profile: { guildBuffLevelMap: { '/guild_buffs/force_combat': 1 } } });
 
         // Alternatives: brown 1000, purple 900, silver 800/token, gold 1166.67/token -> max wins.
-        // levelCosts[1].guildTokenCost = 60 -> cost = 60 * 1166.67 = 70,000.02
-        expect(result.combat.score).toBeCloseTo(70000.02 / 1_000_000, 3);
+        expect(result.combat.score * 1_000_000).toBeCloseTo(70_000, 6);
     });
 
     test('excludes Guild Token itself when building the credit value table (regression against circularity)', () => {
@@ -93,6 +92,7 @@ describe('calculateShrineScore - F-12: Guild Token opportunity value uses MAXIMU
         const result = calculateShrineScore({ profile: { guildBuffLevelMap: { '/guild_buffs/force_combat': 1 } } });
 
         expect(result.combat.breakdown[0].name).toContain('400 tokens');
+        expect(result.combat.score * 1_000_000).toBeCloseTo((400 * 70_000) / 60, 6);
     });
 });
 
@@ -122,8 +122,8 @@ describe('calculateShrineScore - level cost summing and completeness', () => {
             },
         });
 
-        expect(result.combat.score).toBeCloseTo((100 * 100 + 200 * 100) / 1_000_000);
-        expect(result.skiller.score).toBeCloseTo((50 * 100) / 1_000_000);
+        expect(result.combat.score * 1_000_000).toBeCloseTo(30_000, 6);
+        expect(result.skiller.score * 1_000_000).toBeCloseTo(5_000, 6);
     });
 
     test('a buff at level 0 (not purchased) is skipped entirely', () => {
@@ -144,14 +144,22 @@ describe('calculateShrineScore - level cost summing and completeness', () => {
             '/guild_buffs/force_combat': {
                 isCombat: true,
                 levelCosts: {
-                    1: { guildTokenCost: 0, creditCosts: [{ itemHrid: '/items/brown_guild_credit', count: 100 }] },
+                    1: {
+                        guildTokenCost: 0,
+                        creditCosts: [
+                            { itemHrid: '/items/brown_guild_credit', count: 100 },
+                            { itemHrid: '/items/gold_guild_credit', count: 2 },
+                        ],
+                    },
                 },
             },
         };
-        buildCheapestPerCredit.mockReturnValue({ sell: {} }); // brown credit unresolved
+        buildCheapestPerCredit.mockReturnValue({ sell: { '/items/gold_guild_credit': 70000 } });
 
         const result = calculateShrineScore({ profile: { guildBuffLevelMap: { '/guild_buffs/force_combat': 1 } } });
         expect(result.combat.complete).toBe(false);
+        expect(result.combat.score * 1_000_000).toBeCloseTo(140_000, 6);
+        expect(result.combat.breakdown).toMatchObject([{ complete: false, value: '0.1' }]);
     });
 
     test('an unresolvable Guild Token value marks the buff partial when a level requires tokens', () => {
@@ -166,5 +174,8 @@ describe('calculateShrineScore - level cost summing and completeness', () => {
 
         const result = calculateShrineScore({ profile: { guildBuffLevelMap: { '/guild_buffs/force_combat': 1 } } });
         expect(result.combat.complete).toBe(false);
+        expect(result.combat.breakdown).toMatchObject([
+            { name: expect.stringContaining('400 tokens'), complete: false, value: null },
+        ]);
     });
 });

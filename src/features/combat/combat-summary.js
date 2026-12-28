@@ -102,7 +102,6 @@ class CombatSummary {
      * Initialize combat summary feature
      */
     initialize() {
-        // Guard FIRST (before feature check)
         if (this.isInitialized) {
             return;
         }
@@ -117,7 +116,6 @@ class CombatSummary {
             this.handleBattleSummary(data);
         };
 
-        // Listen for battle_unit_fetched WebSocket message
         webSocketHook.on('battle_unit_fetched', this.battleUnitFetchedHandler);
 
         this.isActive = true;
@@ -128,13 +126,11 @@ class CombatSummary {
      * @param {Object} message - WebSocket message data
      */
     async handleBattleSummary(message) {
-        // Validate message structure
         if (!message || !message.unit) {
             console.warn('[Combat Summary] Invalid message structure:', message);
             return;
         }
 
-        // Ensure market data is loaded
         if (!marketAPI.isLoaded()) {
             const marketData = await marketAPI.fetch();
             if (!marketData) {
@@ -143,7 +139,6 @@ class CombatSummary {
             }
         }
 
-        // Calculate total revenue from loot (with null check)
         let totalPriceAsk = 0;
         let totalPriceBid = 0;
         let hasOutlierPrices = false;
@@ -161,7 +156,7 @@ class CombatSummary {
                     const ev =
                         expectedValueCalculator.getCachedValue(loot.itemHrid) ||
                         expectedValueCalculator.calculateSingleContainer(loot.itemHrid);
-                    if (ev !== null && ev > 0) {
+                    if (ev > 0) {
                         totalPriceAsk += ev * itemCount;
                         totalPriceBid += ev * itemCount;
                     }
@@ -179,7 +174,6 @@ class CombatSummary {
             console.warn('[Combat Summary] No totalLootMap in message');
         }
 
-        // Calculate total experience (with null check)
         let totalSkillsExp = 0;
         if (message.unit.totalSkillExperienceMap) {
             for (const exp of Object.values(message.unit.totalSkillExperienceMap)) {
@@ -190,8 +184,7 @@ class CombatSummary {
         }
 
         // Wait for battle panel to appear and inject summary
-        const tryTimes = 0;
-        this.findAndInjectSummary(message, totalPriceAsk, totalPriceBid, totalSkillsExp, tryTimes, hasOutlierPrices);
+        this.findAndInjectSummary(message, totalPriceAsk, totalPriceBid, totalSkillsExp, 0, hasOutlierPrices);
     }
 
     /**
@@ -206,21 +199,18 @@ class CombatSummary {
     findAndInjectSummary(message, totalPriceAsk, totalPriceBid, totalSkillsExp, tryTimes, hasOutlierPrices) {
         tryTimes++;
 
-        // Find the experience section parent
         const elem = document.querySelector('[class*="BattlePanel_gainedExp"]')?.parentElement;
 
         if (elem) {
             // Check if we've already injected stats (check for any of our divs, not just the first one)
-            const alreadyInjected =
-                elem.querySelector('#mwi-combat-encounters') ||
-                elem.querySelector('#mwi-combat-revenue') ||
-                elem.querySelector('#mwi-combat-total-exp');
+            const alreadyInjected = elem.querySelector(
+                '#mwi-combat-encounters, #mwi-combat-revenue, #mwi-combat-total-exp'
+            );
 
             if (alreadyInjected) {
-                return; // Already injected, skip
+                return;
             }
 
-            // Get primary text color from settings
             const textColor = config.getSetting('color_text_primary') || config.COLOR_TEXT_PRIMARY;
 
             // Parse combat duration and battle count
@@ -231,15 +221,11 @@ class CombatSummary {
                 const parsed = parseCombatInfo(combatInfoElement.textContent);
 
                 if (parsed) {
-                    const days = parsed.days;
-                    const hours = parsed.hours;
-                    const minutes = parsed.minutes;
-                    const seconds = parsed.seconds;
+                    const { days, hours, minutes, seconds } = parsed;
                     const battles = parsed.battles - 1; // Exclude current battle
 
                     battleDurationSec = days * 86400 + hours * 3600 + minutes * 60 + seconds;
 
-                    // Calculate encounters per hour
                     const encountersPerHour = formatFixed((battles / battleDurationSec) * 3600, 1);
 
                     elem.insertAdjacentHTML(
@@ -249,7 +235,6 @@ class CombatSummary {
                 }
             }
 
-            // Total revenue
             document
                 .querySelector('div#mwi-combat-encounters')
                 ?.insertAdjacentHTML(
@@ -257,7 +242,6 @@ class CombatSummary {
                     `<div id="mwi-combat-revenue" style="color: ${textColor};">${t('combatSummary.totalRevenue', { ask: formatLargeNumber(Math.round(totalPriceAsk)), bid: formatLargeNumber(Math.round(totalPriceBid)) })}${buildOutlierPriceWarningIcon(hasOutlierPrices)}</div>`
                 );
 
-            // Per-hour revenue
             if (battleDurationSec) {
                 const revenuePerHourAsk = totalPriceAsk / (battleDurationSec / 3600);
                 const revenuePerHourBid = totalPriceBid / (battleDurationSec / 3600);
@@ -269,7 +253,6 @@ class CombatSummary {
                         `<div id="mwi-combat-revenue-hour" style="color: ${textColor};">${t('combatSummary.revenuePerHour', { ask: formatLargeNumber(Math.round(revenuePerHourAsk)), bid: formatLargeNumber(Math.round(revenuePerHourBid)) })}${buildOutlierPriceWarningIcon(hasOutlierPrices)}</div>`
                     );
 
-                // Per-day revenue
                 document
                     .querySelector('div#mwi-combat-revenue-hour')
                     ?.insertAdjacentHTML(
@@ -278,7 +261,6 @@ class CombatSummary {
                     );
             }
 
-            // Total experience
             document
                 .querySelector('div#mwi-combat-revenue-day')
                 ?.insertAdjacentHTML(
@@ -290,7 +272,6 @@ class CombatSummary {
             if (battleDurationSec) {
                 const totalExpPerHour = totalSkillsExp / (battleDurationSec / 3600);
 
-                // Insert total exp/hour first
                 document
                     .querySelector('div#mwi-combat-total-exp')
                     ?.insertAdjacentHTML(
@@ -321,7 +302,6 @@ class CombatSummary {
                                 'afterend',
                                 `<div style="color: ${textColor};">${t('combatSummary.skillExpPerHour', { skillName: skill.name, value: formatLargeNumber(Math.round(expPerHour)) })}</div>`
                             );
-                            // Update lastElement to the newly inserted div
                             lastElement = lastElement.nextElementSibling;
                         }
                     }
@@ -330,7 +310,6 @@ class CombatSummary {
                 console.warn('[Combat Summary] Unable to display hourly stats due to null battleDurationSec');
             }
         } else if (tryTimes <= 10) {
-            // Retry if element not found
             const retryTimeout = setTimeout(() => {
                 this.findAndInjectSummary(
                     message,
@@ -343,7 +322,7 @@ class CombatSummary {
             }, 200);
             this.timerRegistry.registerTimeout(retryTimeout);
         } else {
-            console.error('[Combat Summary] Battle panel not found after 10 tries');
+            console.error('[Combat Summary] Battle panel not found after 10 retries');
         }
     }
 

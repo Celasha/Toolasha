@@ -424,7 +424,7 @@ export default {
         noCombatDataAlert: '暂无战斗数据，请先开始一场战斗。',
         hidePlayerTooltip: '隐藏此玩家',
         hiddenPlayersLabel: '已隐藏：',
-        showPlayerTooltip: '重新显示 {name}',
+        showPlayerTooltip: '重新显示 {{name}}',
         connectionInterruptedBanner: '⚠️ 本次会话期间连接曾中断，部分事件可能已丢失，因此这些数据可能不完整。',
         defaultChatMessageTemplate: '战斗统计：{income} 收入 | {dailyProfit} 利润/天 | {exp} 经验/时',
         runwayNoUsage: '暂无消耗记录',
@@ -643,7 +643,7 @@ export default {
         headerRunsLabel: '次数：',
         headerKeysLabel: '钥匙：',
         keysRunwayTooltip: (p) =>
-            `根据你与当前队伍最近 ${p.count} 次通关该地下城的平均耗时，估算钥匙耗尽所需时间。假设不���获得新钥匙。`,
+            `根据你与当前队伍最近 ${p.count} 次通关该地下城的平均耗时，估算钥匙耗尽所需时间。假设不再获得新钥匙。`,
         statAvgClear: '平均通关',
         statLastRun: '上次通关',
         statFastestRun: '最快通关',

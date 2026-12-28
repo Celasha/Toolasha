@@ -5,7 +5,8 @@
  */
 
 import dataManager from '../core/data-manager.js';
-import { parseEquipmentSpeedBonuses, parseEquipmentEfficiencyBonuses } from './equipment-parser.js';
+import { parseEquipmentEfficiencyBonuses } from './equipment-parser.js';
+import { calculateActionSpeed } from './action-speed.js';
 import {
     parseTeaEfficiency,
     parseTeaEfficiencyBreakdown,
@@ -49,27 +50,9 @@ export function calculateActionStats(actionDetails, options = {}) {
 
     try {
         const equipment = actionContext?.equipment ?? equipmentOption;
-        // Calculate base action time
-        const baseTime = actionDetails.baseTimeCost / 1e9; // nanoseconds to seconds
-
-        // Get equipment speed bonus
-        const speedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap);
-        const personalSpeedBonus = dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/action_speed');
-
-        const guildBuffs = dataManager.characterData?.guildActionTypeBuffsMap?.[actionDetails.type] || [];
-        const guildSpeedBonus = guildBuffs.reduce(
-            (sum, b) =>
-                b.typeHrid === '/buff_types/action_speed' ? sum + (b.flatBoost || 0) + (b.ratioBoost || 0) : sum,
-            0
-        );
-        const guildEfficiency = guildBuffs.reduce(
-            (sum, b) =>
-                b.typeHrid === '/buff_types/efficiency' ? sum + ((b.flatBoost || 0) + (b.ratioBoost || 0)) * 100 : sum,
-            0
-        );
-
-        // Calculate action time with equipment speed
-        let actionTime = baseTime / (1 + speedBonus + personalSpeedBonus + guildSpeedBonus);
+        const speed = calculateActionSpeed(actionDetails, equipment, itemDetailMap);
+        const { guildEfficiency } = speed;
+        let actionTime = speed.actionTime;
 
         // Apply task speed multiplicatively (if action is an active task)
         if (actionHrid && dataManager.isTaskAction(actionHrid)) {

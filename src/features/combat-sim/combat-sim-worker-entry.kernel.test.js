@@ -1,15 +1,27 @@
 import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
-const fake = vi.hoisted(() => ({ simulate: null, engineRuns: 0 }));
+const fake = vi.hoisted(() => ({ simulate: null, engineRuns: 0, run: null }));
 
 vi.mock('./engine/game-data.js', () => ({ setGameData: () => {} }));
-vi.mock('./engine/zone.js', () => ({ default: class {} }));
+vi.mock('./engine/zone.js', () => ({
+    default: class {
+        constructor(hrid, tier) {
+            this.hrid = hrid;
+            this.tier = tier;
+        }
+    },
+}));
 vi.mock('./engine/labyrinth.js', () => ({ default: class {} }));
 vi.mock('./engine/player.js', () => ({ default: { createFromDTO: (dto) => ({ hrid: dto.hrid }) } }));
 vi.mock('./engine/combat-simulator.js', () => ({
     default: class {
-        simulate() {
+        constructor(players, zone) {
+            this.players = players;
+            this.zone = zone;
+        }
+        simulate(duration) {
             fake.engineRuns++;
+            fake.run = { players: this.players, zone: this.zone, duration };
             return { encounters: 7 };
         }
     },
@@ -72,9 +84,21 @@ describe('simulation worker with a kernel job', () => {
             throw new Error('unreachable');
         };
 
-        await handle(message({ kernel: { module: {}, job: {} } }));
-
+        await handle(
+            message({
+                kernel: { module: {}, job: {} },
+                zoneHrid: '/actions/combat/moo',
+                difficultyTier: 3,
+                simulationTimeLimit: 10e9,
+                playerDTOs: [{ hrid: 'player2' }],
+            })
+        );
         expect(fake.engineRuns).toBe(1);
+        expect(fake.run).toMatchObject({
+            players: [{ hrid: 'player2' }],
+            zone: { hrid: '/actions/combat/moo', tier: 3 },
+            duration: 10e9,
+        });
         expect(resultOf()).toEqual({
             encounters: 7,
             simEngine: { name: 'builtin', reason: 'failed', detail: 'unreachable' },

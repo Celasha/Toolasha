@@ -39,41 +39,25 @@ export function buildCheapestPerCredit(itemDetailMap, excludeHrids = []) {
     const buyOutlier = {};
     const sellSource = {};
     const buySource = {};
+    function consider(prices, outliers, sources, hrid, conv, quote) {
+        const { creditItemHrid: credit, itemCount, creditCount } = conv;
+        const price = quote.value;
+        if (!(price > 0)) return;
+        const gpc = (price * itemCount) / creditCount;
+        if (!prices[credit] || gpc < prices[credit]) {
+            prices[credit] = gpc;
+            outliers[credit] = quote.isOutlier;
+            sources[credit] = { itemHrid: hrid, itemCount, creditCount, price };
+        }
+    }
     for (const [hrid, item] of Object.entries(itemDetailMap)) {
         if (excludeHrids.includes(hrid)) continue;
         if (!item.guildCreditConversions?.length) continue;
         const sellInfo = getItemPriceOutlierInfo(hrid, { mode: 'ask' });
         const buyInfo = getItemPriceOutlierInfo(hrid, { mode: 'bid' });
-        const sellPrice = sellInfo.value;
-        const buyPrice = buyInfo.value;
         for (const conv of item.guildCreditConversions) {
-            const creditHrid = conv.creditItemHrid;
-            if (sellPrice > 0) {
-                const gpc = (sellPrice * conv.itemCount) / conv.creditCount;
-                if (!sell[creditHrid] || gpc < sell[creditHrid]) {
-                    sell[creditHrid] = gpc;
-                    sellOutlier[creditHrid] = sellInfo.isOutlier;
-                    sellSource[creditHrid] = {
-                        itemHrid: hrid,
-                        itemCount: conv.itemCount,
-                        creditCount: conv.creditCount,
-                        price: sellPrice,
-                    };
-                }
-            }
-            if (buyPrice > 0) {
-                const gpc = (buyPrice * conv.itemCount) / conv.creditCount;
-                if (!buy[creditHrid] || gpc < buy[creditHrid]) {
-                    buy[creditHrid] = gpc;
-                    buyOutlier[creditHrid] = buyInfo.isOutlier;
-                    buySource[creditHrid] = {
-                        itemHrid: hrid,
-                        itemCount: conv.itemCount,
-                        creditCount: conv.creditCount,
-                        price: buyPrice,
-                    };
-                }
-            }
+            consider(sell, sellOutlier, sellSource, hrid, conv, sellInfo);
+            consider(buy, buyOutlier, buySource, hrid, conv, buyInfo);
         }
     }
     return { sell, buy, sellOutlier, buyOutlier, sellSource, buySource };

@@ -29,10 +29,8 @@ export function calculateBonusRevenue(
     itemDetailMap,
     houseRoomLevelOverride = null
 ) {
-    // Get Essence Find bonus from equipment
     const essenceFindBonus = parseEssenceFindBonus(characterEquipment, itemDetailMap);
 
-    // Get Rare Find bonus from BOTH equipment and house rooms
     const equipmentRareFindBonus = parseRareFindBonus(characterEquipment, actionDetails.type, itemDetailMap);
     const houseRareFindBonus = calculateHouseRareFind(houseRoomLevelOverride);
     const achievementRareFindBonus =
@@ -74,19 +72,16 @@ export function calculateBonusRevenue(
     let totalBonusRevenue = 0;
     let hasMissingPrices = false;
 
-    // Process essence drops
-    if (actionDetails.essenceDropTable && actionDetails.essenceDropTable.length > 0) {
-        for (const drop of actionDetails.essenceDropTable) {
+    function addDrops(table, type, bonus) {
+        if (!table?.length) return;
+        for (const drop of table) {
             const itemDetails = itemDetailMap[drop.itemHrid];
             if (!itemDetails) continue;
 
-            // Calculate average drop count
             const avgCount = (drop.minCount + drop.maxCount) / 2;
 
-            // Apply Essence Find multiplier to drop rate
-            const finalDropRate = drop.dropRate * (1 + totalEssenceFindBonus / 100);
+            const finalDropRate = drop.dropRate * (1 + bonus / 100);
 
-            // Expected drops per hour
             const dropsPerHour = actionsPerHour * finalDropRate * avgCount;
 
             // Get price: Check if openable container (use EV), otherwise market price
@@ -104,14 +99,12 @@ export function calculateBonusRevenue(
                     isMissingPrice = true;
                 }
             } else {
-                // Use market price for regular items
                 const priceInfo = getItemPriceOutlierInfo(drop.itemHrid, { mode: 'bid' });
                 itemPrice = priceInfo.value ?? 0; // Use bid price (instant sell)
                 isMissingPrice = priceInfo.value === null || priceInfo.value === undefined;
                 isOutlier = isMissingPrice ? false : priceInfo.isOutlier;
             }
 
-            // Revenue per hour from this drop
             const revenuePerHour = dropsPerHour * itemPrice;
             const dropsPerAction = actionsPerHour > 0 ? dropsPerHour / actionsPerHour : 0;
             const revenuePerAction = actionsPerHour > 0 ? revenuePerHour / actionsPerHour : 0;
@@ -125,7 +118,7 @@ export function calculateBonusRevenue(
                 priceEach: itemPrice,
                 revenuePerHour,
                 revenuePerAction,
-                type: 'essence',
+                type,
                 missingPrice: isMissingPrice,
                 isOutlier,
             });
@@ -137,74 +130,14 @@ export function calculateBonusRevenue(
         }
     }
 
-    // Process rare find drops
-    if (actionDetails.rareDropTable && actionDetails.rareDropTable.length > 0) {
-        for (const drop of actionDetails.rareDropTable) {
-            const itemDetails = itemDetailMap[drop.itemHrid];
-            if (!itemDetails) continue;
-
-            // Calculate average drop count
-            const avgCount = (drop.minCount + drop.maxCount) / 2;
-
-            // Apply Rare Find multiplier to drop rate
-            const finalDropRate = drop.dropRate * (1 + rareFindBonus / 100);
-
-            // Expected drops per hour
-            const dropsPerHour = actionsPerHour * finalDropRate * avgCount;
-
-            // Get price: Check if openable container (use EV), otherwise market price
-            let itemPrice = 0;
-            let isMissingPrice = false;
-            let isOutlier = false;
-            if (itemDetails.isOpenable) {
-                // Use expected value for openable containers (with on-demand fallback)
-                itemPrice =
-                    expectedValueCalculator.getCachedValue(drop.itemHrid) ||
-                    expectedValueCalculator.calculateSingleContainer(drop.itemHrid) ||
-                    0;
-                if (itemPrice === 0) {
-                    console.warn(`[BonusRevenue] EV lookup returned 0 for openable container: ${drop.itemHrid}`);
-                    isMissingPrice = true;
-                }
-            } else {
-                // Use market price for regular items
-                const priceInfo = getItemPriceOutlierInfo(drop.itemHrid, { mode: 'bid' });
-                itemPrice = priceInfo.value ?? 0; // Use bid price (instant sell)
-                isMissingPrice = priceInfo.value === null || priceInfo.value === undefined;
-                isOutlier = isMissingPrice ? false : priceInfo.isOutlier;
-            }
-
-            // Revenue per hour from this drop
-            const revenuePerHour = dropsPerHour * itemPrice;
-            const dropsPerAction = actionsPerHour > 0 ? dropsPerHour / actionsPerHour : 0;
-            const revenuePerAction = actionsPerHour > 0 ? revenuePerHour / actionsPerHour : 0;
-
-            bonusDrops.push({
-                itemHrid: drop.itemHrid,
-                itemName: getItemName(drop.itemHrid, itemDetails.name),
-                dropRate: finalDropRate,
-                dropsPerHour,
-                dropsPerAction,
-                priceEach: itemPrice,
-                revenuePerHour,
-                revenuePerAction,
-                type: 'rare_find',
-                missingPrice: isMissingPrice,
-                isOutlier,
-            });
-
-            totalBonusRevenue += revenuePerHour;
-            if (isMissingPrice) {
-                hasMissingPrices = true;
-            }
-        }
-    }
+    addDrops(actionDetails.essenceDropTable, 'essence', totalEssenceFindBonus);
+    addDrops(actionDetails.rareDropTable, 'rare_find', rareFindBonus);
 
     return {
         essenceFindBonus: totalEssenceFindBonus, // Essence Find % from equipment + guild
-        rareFindBonus, // Rare Find % from equipment + house rooms + achievements (combined)
+        rareFindBonus,
         rareFindBreakdown,
-        bonusDrops, // Array of all bonus drops with details
+        bonusDrops,
         totalBonusRevenue, // Total revenue/hour from all bonus drops
         hasMissingPrices,
     };

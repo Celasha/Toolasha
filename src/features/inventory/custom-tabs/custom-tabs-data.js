@@ -44,10 +44,6 @@ function defaultConfig() {
     return { version: CONFIG_VERSION, tabs: [], selectedTabId: null };
 }
 
-// ---------------------------------------------------------------------------
-// Persistence
-// ---------------------------------------------------------------------------
-
 /**
  * Load the tab config for a character
  * @param {string} characterId
@@ -70,18 +66,10 @@ export async function saveConfig(characterId, config) {
     await storage.setJSON(getStorageKey(characterId), config, STORE);
 }
 
-// ---------------------------------------------------------------------------
-// Deep-clone helper (structuredClone with fallback)
-// ---------------------------------------------------------------------------
-
 function clone(obj) {
     if (typeof structuredClone === 'function') return structuredClone(obj);
     return JSON.parse(JSON.stringify(obj));
 }
-
-// ---------------------------------------------------------------------------
-// CRUD helpers — all return a new config object
-// ---------------------------------------------------------------------------
 
 /**
  * Add a tab (at root level or inside a parent)
@@ -127,6 +115,12 @@ export function removeTab(config, tabId) {
     return c;
 }
 
+function updateTab(config, tabId, mutate) {
+    const copy = clone(config);
+    const found = _findNode(copy.tabs, tabId);
+    if (found) mutate(found.tab);
+    return copy;
+}
 /**
  * Rename a tab
  * @param {Object} config
@@ -135,10 +129,9 @@ export function removeTab(config, tabId) {
  * @returns {Object} new config
  */
 export function renameTab(config, tabId, name) {
-    const c = clone(config);
-    const result = _findNode(c.tabs, tabId);
-    if (result) result.tab.name = name;
-    return c;
+    return updateTab(config, tabId, (tab) => {
+        tab.name = name;
+    });
 }
 
 /**
@@ -149,10 +142,9 @@ export function renameTab(config, tabId, name) {
  * @returns {Object} new config
  */
 export function setTabColor(config, tabId, color) {
-    const c = clone(config);
-    const result = _findNode(c.tabs, tabId);
-    if (result) result.tab.color = color;
-    return c;
+    return updateTab(config, tabId, (tab) => {
+        tab.color = color;
+    });
 }
 
 /**
@@ -168,8 +160,7 @@ export function moveTab(config, tabId, newIndex) {
     if (!result) return c;
 
     const arr = result.parent ? result.parent.children : c.tabs;
-    const oldIndex = arr.findIndex((t) => t.id === tabId);
-    if (oldIndex === -1) return c;
+    const oldIndex = arr.indexOf(result.tab);
 
     const [removed] = arr.splice(oldIndex, 1);
     const clampedIndex = Math.max(0, Math.min(newIndex, arr.length));
@@ -185,30 +176,28 @@ export function moveTab(config, tabId, newIndex) {
  * @returns {Object} new config
  */
 export function addItem(config, tabId, itemHrid) {
-    const c = clone(config);
-    const result = _findNode(c.tabs, tabId);
-    if (result && !result.tab.items.includes(itemHrid)) {
-        result.tab.items.push(itemHrid);
-    }
-    return c;
+    return updateTab(config, tabId, (tab) => {
+        if (!tab.items.includes(itemHrid)) tab.items.push(itemHrid);
+    });
 }
 
 /**
- * Insert an item at a specific index in a tab's items array (no-op if already present)
+ * Apply an item batch to a single cloned tab, preserving existing duplicate line breaks.
  * @param {Object} config
  * @param {string} tabId
- * @param {string} itemHrid
- * @param {number} index - Position to insert at (clamped to array bounds)
- * @returns {Object} new config
+ * @param {string[]} hrids
+ * @param {boolean} [remove=false]
+ * @returns {Object} Updated copy of the config.
  */
-export function insertItem(config, tabId, itemHrid, index) {
-    const c = clone(config);
-    const result = _findNode(c.tabs, tabId);
-    if (result && !result.tab.items.includes(itemHrid)) {
-        const clamped = Math.max(0, Math.min(index, result.tab.items.length));
-        result.tab.items.splice(clamped, 0, itemHrid);
-    }
-    return c;
+export function updateTabItems(config, tabId, hrids, remove = false) {
+    return updateTab(config, tabId, (tab) => {
+        const keys = new Set(hrids);
+        if (remove) tab.items = tab.items.filter((hrid) => !keys.has(hrid));
+        else {
+            for (const hrid of tab.items) keys.delete(hrid);
+            tab.items.push(...keys);
+        }
+    });
 }
 
 /**
@@ -223,12 +212,10 @@ export function insertItem(config, tabId, itemHrid, index) {
 export function moveItem(config, sourceTabId, targetTabId, itemHrid, insertIndex) {
     if (sourceTabId === targetTabId) return config;
     const c = clone(config);
-    // Remove from source
     const source = _findNode(c.tabs, sourceTabId);
     if (source) {
         source.tab.items = source.tab.items.filter((h) => h !== itemHrid);
     }
-    // Insert into target
     const target = _findNode(c.tabs, targetTabId);
     if (target && !target.tab.items.includes(itemHrid)) {
         if (insertIndex !== undefined) {
@@ -249,10 +236,7 @@ export function moveItem(config, sourceTabId, targetTabId, itemHrid, insertIndex
  * @returns {Object} new config
  */
 export function addLineBreak(config, tabId) {
-    const c = clone(config);
-    const result = _findNode(c.tabs, tabId);
-    if (result) result.tab.items.push(LINEBREAK_HRID);
-    return c;
+    return updateTab(config, tabId, (tab) => tab.items.push(LINEBREAK_HRID));
 }
 
 /**
@@ -316,10 +300,9 @@ export function removeItemAtIndex(config, tabId, index) {
  * @returns {Object} new config
  */
 export function setTabOpen(config, tabId, open) {
-    const c = clone(config);
-    const result = _findNode(c.tabs, tabId);
-    if (result) result.tab.open = open;
-    return c;
+    return updateTab(config, tabId, (tab) => {
+        tab.open = open;
+    });
 }
 
 /**
@@ -330,19 +313,11 @@ export function setTabOpen(config, tabId, open) {
  */
 export function setAllTabsOpen(config, open) {
     const c = clone(config);
-    const walk = (tabs) => {
-        for (const tab of tabs) {
-            tab.open = open;
-            if (tab.children?.length) walk(tab.children);
-        }
-    };
-    walk(c.tabs);
+    _walkTabs(c.tabs, (tab) => {
+        tab.open = open;
+    });
     return c;
 }
-
-// ---------------------------------------------------------------------------
-// Read helpers
-// ---------------------------------------------------------------------------
 
 /**
  * Depth-first search for a tab by ID
@@ -370,32 +345,12 @@ export function getAssignedItemSet(config) {
 }
 
 /**
- * Collect itemHrids from a tab and all its descendants
- * @param {Object} tab - A single TabNode
- * @returns {Set<string>}
- */
-export function collectTabItems(tab) {
-    const set = new Set();
-    _walkTabs([tab], (t) => {
-        for (const hrid of t.items) set.add(hrid);
-    });
-    return set;
-}
-
-// ---------------------------------------------------------------------------
-// Loadout binding helpers
-// ---------------------------------------------------------------------------
-
-/**
  * Strip the +N enhancement suffix from an HRID to get the base item
  * @param {string} hrid - e.g. "/items/sword+3"
  * @returns {string} e.g. "/items/sword"
  */
 export function getBaseHrid(hrid) {
-    const plusIdx = hrid.lastIndexOf('+');
-    if (plusIdx === -1) return hrid;
-    const suffix = hrid.substring(plusIdx + 1);
-    return /^\d+$/.test(suffix) ? hrid.substring(0, plusIdx) : hrid;
+    return hrid.replace(/\+\d+$/, '');
 }
 
 /**
@@ -433,7 +388,6 @@ export function removeItemFromBindings(config, tabId, itemHrid) {
     if (!result || !result.tab.loadoutBindings) return c;
     for (const [name, items] of Object.entries(result.tab.loadoutBindings)) {
         result.tab.loadoutBindings[name] = items.filter((h) => h !== itemHrid);
-        // Clean up empty bindings
         if (result.tab.loadoutBindings[name].length === 0) {
             delete result.tab.loadoutBindings[name];
         }
@@ -491,7 +445,6 @@ export function syncLoadoutBinding(config, tabId, loadoutName, newSnapshotItems)
         }
     }
 
-    // Update binding to reflect new state
     tab.loadoutBindings[loadoutName] = [...newSnapshotItems];
     return { config: c, changed };
 }
@@ -501,7 +454,7 @@ export function syncLoadoutBinding(config, tabId, loadoutName, newSnapshotItems)
  * Items that appear in other remaining bindings are preserved.
  * @param {Object} config
  * @param {string} tabId
- * @param {Set<string>} currentSnapshotNames - Set of loadout names that currently exist
+ * @param {Set<string>|Map<string, Object>} currentSnapshotNames - Set of loadout names that currently exist
  * @returns {{ config: Object, changed: boolean }}
  */
 export function cleanOrphanedBindings(config, tabId, currentSnapshotNames) {
@@ -510,34 +463,27 @@ export function cleanOrphanedBindings(config, tabId, currentSnapshotNames) {
     if (!result || !result.tab.loadoutBindings) return { config: c, changed: false };
 
     const tab = result.tab;
-    const orphanedNames = Object.keys(tab.loadoutBindings).filter((n) => !currentSnapshotNames.has(n));
-    if (orphanedNames.length === 0) return { config: c, changed: false };
+    const orphanedNames = new Set(Object.keys(tab.loadoutBindings).filter((n) => !currentSnapshotNames.has(n)));
+    if (orphanedNames.size === 0) return { config: c, changed: false };
 
     // Collect items still tracked by non-orphaned bindings
     const stillBound = new Set();
     for (const [name, items] of Object.entries(tab.loadoutBindings)) {
-        if (!orphanedNames.includes(name)) {
+        if (!orphanedNames.has(name)) {
             items.forEach((h) => stillBound.add(h));
         }
     }
 
     // Remove orphaned bindings and their exclusive items
-    for (const orphanName of orphanedNames) {
-        const orphanItems = tab.loadoutBindings[orphanName] || [];
-        for (const hrid of orphanItems) {
-            if (!stillBound.has(hrid)) {
-                tab.items = tab.items.filter((h) => h !== hrid);
-            }
-        }
-        delete tab.loadoutBindings[orphanName];
+    const exclusive = new Set();
+    for (const name of orphanedNames) {
+        for (const hrid of tab.loadoutBindings[name] || []) if (!stillBound.has(hrid)) exclusive.add(hrid);
+        delete tab.loadoutBindings[name];
     }
+    tab.items = tab.items.filter((hrid) => !exclusive.has(hrid));
 
     return { config: c, changed: true };
 }
-
-// ---------------------------------------------------------------------------
-// Internal tree traversal helpers
-// ---------------------------------------------------------------------------
 
 /**
  * Find a node by id in a tab tree, returning { tab, parent }
@@ -583,6 +529,6 @@ function _removeFromArray(tabs, id) {
 function _walkTabs(tabs, fn) {
     for (const tab of tabs) {
         fn(tab);
-        if (tab.children.length > 0) _walkTabs(tab.children, fn);
+        if (tab.children?.length) _walkTabs(tab.children, fn);
     }
 }

@@ -114,47 +114,33 @@ describe('missing-materials-button — queue-change refresh', () => {
         document.body.innerHTML = '';
     });
 
-    test('button becomes enabled when a finite queue change adds missing materials', () => {
-        mockCalculateMaterialRequirements.mockReturnValue([{ itemHrid: '/items/log', isTradeable: true, missing: 0 }]);
-
-        buildPanel('5');
+    test.each([
+        [0, 10],
+        [10, 0],
+    ])('queue changes missing quantity from %i to %i', (before, after) => {
+        const materials = (missing) => [{ itemHrid: '/items/log', isTradeable: true, missing }];
+        mockCalculateMaterialRequirements.mockReturnValue(materials(before));
+        const panel = buildPanel('5');
         missingMaterialsButton.initialize();
-
-        const button = document.querySelector('#mwi-missing-mats-button');
-        expect(button.disabled).toBe(true);
-
-        // Simulate a finite queue change: the fresh calculation now has missing materials.
-        mockCalculateMaterialRequirements.mockReturnValue([{ itemHrid: '/items/log', isTradeable: true, missing: 10 }]);
+        expect(panel.querySelector('#mwi-missing-mats-button').disabled).toBe(before === 0);
+        mockCalculateMaterialRequirements.mockReturnValue(materials(after));
         fakeDataManager.emit('actions_updated', { endCharacterActions: [] });
-
-        const refreshedButton = document.querySelector('#mwi-missing-mats-button');
-        expect(refreshedButton.disabled).toBe(false);
-    });
-
-    test('button becomes disabled when a finite queue change removes the missing-material reservation', () => {
-        mockCalculateMaterialRequirements.mockReturnValue([{ itemHrid: '/items/log', isTradeable: true, missing: 10 }]);
-
-        buildPanel('5');
-        missingMaterialsButton.initialize();
-
-        const button = document.querySelector('#mwi-missing-mats-button');
-        expect(button.disabled).toBe(false);
-
-        mockCalculateMaterialRequirements.mockReturnValue([{ itemHrid: '/items/log', isTradeable: true, missing: 0 }]);
-        fakeDataManager.emit('actions_updated', { endCharacterActions: [] });
-
-        const refreshedButton = document.querySelector('#mwi-missing-mats-button');
-        expect(refreshedButton.disabled).toBe(true);
+        expect(panel.querySelector('#mwi-missing-mats-button').disabled).toBe(after === 0);
     });
 
     test('initialize -> cleanup -> initialize registers exactly one actions_updated listener', () => {
         mockCalculateMaterialRequirements.mockReturnValue([{ itemHrid: '/items/log', isTradeable: true, missing: 0 }]);
 
-        buildPanel('5');
+        const input = buildPanel('5').querySelector('input');
         missingMaterialsButton.initialize();
         missingMaterialsButton.cleanup();
-        buildPanel('5');
+        mockCalculateMaterialRequirements.mockClear();
+        input.dispatchEvent(new Event('input'));
+        expect(mockCalculateMaterialRequirements).not.toHaveBeenCalled();
         missingMaterialsButton.initialize();
+        mockCalculateMaterialRequirements.mockClear();
+        input.dispatchEvent(new Event('input'));
+        expect(mockCalculateMaterialRequirements).toHaveBeenCalledOnce();
 
         expect(fakeDataManager.listenerCount('actions_updated')).toBe(1);
     });

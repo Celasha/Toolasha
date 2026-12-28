@@ -18,7 +18,7 @@ import { getKeyPriceInfo } from '../../utils/dungeon-key-cost.js';
 import networthExclusionPopup from './networth-exclusion-popup.js';
 import { removeExclusion } from './networth-exclusions.js';
 import { getItemName } from '../../utils/game-i18n.js';
-import { addStyles } from '../../utils/dom.js';
+import { addStyles, findItemsSpriteUrl } from '../../utils/dom.js';
 
 // Chart series blue — matches networth-history-chart category colors.
 const FIXED_ASSET_COLOR = '#3b82f6';
@@ -70,6 +70,7 @@ details.mwi-nw-node[open] > summary .mwi-nw-chev { transform: rotate(90deg); }
 .mwi-nw-exclrow:nth-child(odd) { background: rgba(255,255,255,0.03); }
 .mwi-nw-exclname { text-decoration: line-through; overflow-wrap: anywhere; }
 .mwi-nw-iconbtn { cursor: pointer; font-size: 13px; opacity: 0.6; padding: 2px 3px; border-radius: 3px; line-height: 1; flex: none; }
+.mwi-nw-iconbtn:hover { opacity: 1; }
 `;
 }
 
@@ -123,7 +124,7 @@ export function getSharePercent(networthData) {
     return { currentPct, fixedPct: 100 - currentPct };
 }
 
-/** Overview bar: percentage-only split bar + legend (design option C). */
+/** Overview bar with percentages and a legend. */
 function renderShareBar(share) {
     if (!share) {
         return '';
@@ -137,6 +138,23 @@ function renderShareBar(share) {
     );
 }
 
+function watchPanel(name, className, render) {
+    const existing = document.querySelector('[class*="' + className + '"]');
+    if (existing) render(existing);
+    return domObserver.onClass(name, className, render);
+}
+
+function renderSection(name, total, body) {
+    return (
+        '<div class="mwi-nw-section"><span class="mwi-nw-section-name">' +
+        name +
+        '</span><span class="mwi-nw-section-value">' +
+        networthFormatter(Math.round(total)) +
+        '</span></div><div class="mwi-nw-kids">' +
+        body +
+        '</div>'
+    );
+}
 /**
  * Header Display Component
  * Shows "Gold: [amount]" next to total level
@@ -145,7 +163,6 @@ class NetworthHeaderDisplay {
     constructor() {
         this.container = null;
         this.unregisterHandlers = [];
-        this.isInitialized = false;
         this.networthFeature = null; // Reference to parent feature for recalculation
     }
 
@@ -162,56 +179,16 @@ class NetworthHeaderDisplay {
      * @returns {string|null} Items sprite URL or null if not found
      */
     getItemsSpriteUrl() {
-        const itemIcon = document.querySelector('use[href*="items_sprite"]');
-        if (!itemIcon) {
-            return null;
-        }
-        const href = itemIcon.getAttribute('href');
-        return href ? href.split('#')[0] : null;
-    }
-
-    /**
-     * Clone SVG symbol from DOM into defs
-     * @param {string} symbolId - Symbol ID to clone
-     * @param {SVGDefsElement} defsElement - Defs element to append to
-     * @returns {boolean} True if symbol was found and cloned
-     */
-    cloneSymbolToDefs(symbolId, defsElement) {
-        // Check if already cloned
-        if (defsElement.querySelector(`symbol[id="${symbolId}"]`)) {
-            return true;
-        }
-
-        // Find the symbol in the game's loaded sprites
-        const symbol = document.querySelector(`symbol[id="${symbolId}"]`);
-        if (!symbol) {
-            console.warn('[NetworthHeaderDisplay] Symbol not found:', symbolId);
-            return false;
-        }
-
-        // Clone and add to our defs
-        const clonedSymbol = symbol.cloneNode(true);
-        defsElement.appendChild(clonedSymbol);
-        return true;
+        return findItemsSpriteUrl();
     }
 
     /**
      * Initialize header display
      */
     initialize() {
-        // 1. Check if element already exists (handles late initialization)
-        const existingElem = document.querySelector('[class*="Header_totalLevel"]');
-        if (existingElem) {
-            this.renderHeader(existingElem);
-        }
-
-        // 2. Watch for future additions (handles SPA navigation, page reloads)
-        const unregister = domObserver.onClass('NetworthHeader', 'Header_totalLevel', (elem) => {
-            this.renderHeader(elem);
-        });
-        this.unregisterHandlers.push(unregister);
-
-        this.isInitialized = true;
+        this.unregisterHandlers.push(
+            watchPanel('NetworthHeader', 'Header_totalLevel', (elem) => this.renderHeader(elem))
+        );
     }
 
     /**
@@ -219,17 +196,12 @@ class NetworthHeaderDisplay {
      * @param {Element} totalLevelElem - Total level element
      */
     renderHeader(totalLevelElem) {
-        // Check if already rendered
         if (this.container && document.body.contains(this.container)) {
             return;
         }
 
-        // Remove any existing container
-        if (this.container) {
-            this.container.remove();
-        }
+        this.container?.remove();
 
-        // Create container
         this.container = document.createElement('div');
         this.container.className = 'mwi-networth-header';
         this.container.style.cssText = `
@@ -239,7 +211,6 @@ class NetworthHeaderDisplay {
             text-wrap: nowrap;
         `;
 
-        // Insert after total level
         totalLevelElem.insertAdjacentElement('afterend', this.container);
 
         // The coordinator already calculates on startup. A remounted header can show
@@ -261,14 +232,16 @@ class NetworthHeaderDisplay {
     renderGoldDisplay(value) {
         const label = t('networthDisplay.goldLabel');
         const previous = this.goldDisplay;
+        let itemsSpriteUrl;
         if (previous && this.container.contains(previous.valueSpan) && previous.accent === config.COLOR_ACCENT) {
             if (previous.labelSpan.textContent !== label) previous.labelSpan.textContent = label;
             if (previous.valueSpan.textContent !== value) previous.valueSpan.textContent = value;
-            if (previous.hasSprite || !this.getItemsSpriteUrl()) return;
+            if (previous.hasSprite) return;
+            itemsSpriteUrl = this.getItemsSpriteUrl();
+            if (!itemsSpriteUrl) return;
         }
         this.container.innerHTML = '';
 
-        // Create wrapper for icon + text
         const wrapper = document.createElement('span');
         wrapper.style.cssText = `
             display: inline-flex;
@@ -276,8 +249,7 @@ class NetworthHeaderDisplay {
             gap: 4px;
         `;
 
-        // Get current items sprite URL from DOM
-        const itemsSpriteUrl = this.getItemsSpriteUrl();
+        itemsSpriteUrl ??= this.getItemsSpriteUrl();
 
         // Create icon tile (matches market order totals style)
         const tile = document.createElement('span');
@@ -294,7 +266,6 @@ class NetworthHeaderDisplay {
                 fill: currentColor;
             `;
 
-            // Create use element with external sprite reference
             const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
             use.setAttribute('href', `${itemsSpriteUrl}#coin`);
             svg.appendChild(use);
@@ -306,7 +277,6 @@ class NetworthHeaderDisplay {
 
         wrapper.appendChild(tile);
 
-        // Create label + value spans
         const labelSpan = document.createElement('span');
         labelSpan.style.cssText = 'color: #888; font-weight: 500;';
         labelSpan.textContent = label;
@@ -315,7 +285,6 @@ class NetworthHeaderDisplay {
         valueSpan.style.cssText = `color: ${config.COLOR_ACCENT}; font-weight: 600;`;
         valueSpan.textContent = value;
 
-        // Assemble
         wrapper.appendChild(labelSpan);
         wrapper.appendChild(valueSpan);
         this.container.appendChild(wrapper);
@@ -337,15 +306,6 @@ class NetworthHeaderDisplay {
     }
 
     /**
-     * Refresh colors on existing header element
-     */
-    refresh() {
-        if (this.container && document.body.contains(this.container)) {
-            this.container.style.color = config.COLOR_ACCENT;
-        }
-    }
-
-    /**
      * Disable and cleanup
      */
     disable() {
@@ -357,7 +317,6 @@ class NetworthHeaderDisplay {
 
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
-        this.isInitialized = false;
     }
 }
 
@@ -372,7 +331,6 @@ class NetworthInventoryDisplay {
         this.currentData = null;
         this.panelShell = null;
         this.detailsDirty = false;
-        this.isInitialized = false;
         this.networthFeature = null;
     }
 
@@ -390,19 +348,7 @@ class NetworthInventoryDisplay {
     initialize() {
         injectPanelStyles();
 
-        // 1. Check if element already exists (handles late initialization)
-        const existingElem = document.querySelector('[class*="Inventory_items"]');
-        if (existingElem) {
-            this.renderPanel(existingElem);
-        }
-
-        // 2. Watch for future additions (handles SPA navigation, inventory panel reloads)
-        const unregister = domObserver.onClass('NetworthInv', 'Inventory_items', (elem) => {
-            this.renderPanel(elem);
-        });
-        this.unregisterHandlers.push(unregister);
-
-        this.isInitialized = true;
+        this.unregisterHandlers.push(watchPanel('NetworthInv', 'Inventory_items', (elem) => this.renderPanel(elem)));
     }
 
     /**
@@ -410,17 +356,12 @@ class NetworthInventoryDisplay {
      * @param {Element} inventoryElem - Inventory items element
      */
     renderPanel(inventoryElem) {
-        // Check if already rendered
         if (this.container && document.body.contains(this.container)) {
             return;
         }
 
-        // Remove any existing container
-        if (this.container) {
-            this.container.remove();
-        }
+        this.container?.remove();
 
-        // Create container
         this.container = document.createElement('div');
         this.container.className = 'mwi-networth-panel';
         this.container.style.cssText = `
@@ -431,10 +372,8 @@ class NetworthInventoryDisplay {
             margin-bottom: 0;
         `;
 
-        // Insert before inventory items
         inventoryElem.insertAdjacentElement('beforebegin', this.container);
 
-        // Initial render with loading state or current data
         if (this.currentData) {
             this.update(this.currentData);
         } else {
@@ -558,10 +497,7 @@ class NetworthInventoryDisplay {
                     )
                 );
             }
-            sections.push(
-                `<div class="mwi-nw-section"><span class="mwi-nw-section-name">${t('networthDisplay.currentAssetsName')}</span><span class="mwi-nw-section-value">${networthFormatter(Math.round(ca.total))}</span></div>` +
-                    `<div class="mwi-nw-kids">${nodes.join('')}</div>`
-            );
+            sections.push(renderSection(t('networthDisplay.currentAssetsName'), ca.total, nodes.join('')));
         }
         if (showFixedAssets) {
             const nodes = [];
@@ -626,10 +562,7 @@ class NetworthInventoryDisplay {
                     )
                 );
             }
-            sections.push(
-                `<div class="mwi-nw-section"><span class="mwi-nw-section-name">${t('networthDisplay.fixedAssetsName')}</span><span class="mwi-nw-section-value">${networthFormatter(Math.round(fa.total))}</span></div>` +
-                    `<div class="mwi-nw-kids">${nodes.join('')}</div>`
-            );
+            sections.push(renderSection(t('networthDisplay.fixedAssetsName'), fa.total, nodes.join('')));
         }
         if (showExcluded) {
             const rows = excl.items
@@ -639,10 +572,7 @@ class NetworthInventoryDisplay {
                         `<span class="mwi-excluded-remove" data-type="${attrValue(item.type)}" data-value="${attrValue(item.value)}" title="${t('networthExclusionPopup.removeExclusionTooltip')}">✕</span></div>`
                 )
                 .join('');
-            sections.push(
-                `<div class="mwi-nw-section"><span class="mwi-nw-section-name">${t('networthDisplay.excludedSectionName')}</span><span class="mwi-nw-section-value">${networthFormatter(Math.round(excl.total))}</span></div>` +
-                    `<div class="mwi-nw-kids">${rows}</div>`
-            );
+            sections.push(renderSection(t('networthDisplay.excludedSectionName'), excl.total, rows));
         }
 
         details.innerHTML = renderShareBar(share) + sections.join('');
@@ -776,11 +706,12 @@ class NetworthInventoryDisplay {
         const byCategory = inventory.byCategory ?? {};
         const coinItem = inventory.breakdown?.find((item) => item.itemHrid === '/items/coin') ?? null;
 
-        if (Object.keys(byCategory).length === 0 && !coinItem) {
+        const sortedCategories = Object.entries(byCategory);
+        if (!sortedCategories.length && !coinItem) {
             return `<div class="mwi-nw-row mwi-nw-empty">${t('networthDisplay.noInventoryMessage')}</div>`;
         }
 
-        const sortedCategories = Object.entries(byCategory).sort((a, b) => b[1].totalValue - a[1].totalValue);
+        sortedCategories.sort((a, b) => b[1].totalValue - a[1].totalValue);
 
         const renderCategory = ([categoryName, categoryData]) => {
             const categoryId = `mwi-nw-cat-${categoryName.toLowerCase().replace(/\s+/g, '-')}`;
@@ -832,7 +763,6 @@ class NetworthInventoryDisplay {
      * Bind the persistent summary controls.
      */
     setupActionListeners() {
-        // Root collapse toggle
         const rootToggle = this.container.querySelector('#mwi-networth-toggle');
         const rootDetails = this.container.querySelector('#mwi-networth-details');
         if (rootToggle && rootDetails) {
@@ -844,18 +774,14 @@ class NetworthInventoryDisplay {
             });
         }
 
-        // Chart button
         const chartBtn = this.container.querySelector('#mwi-networth-chart-btn');
         if (chartBtn) {
             chartBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 networthHistoryChart.openModal();
             });
-            chartBtn.addEventListener('mouseenter', () => (chartBtn.style.opacity = '1'));
-            chartBtn.addEventListener('mouseleave', () => (chartBtn.style.opacity = '0.6'));
         }
 
-        // Exclusions button
         const exclusionsBtn = this.container.querySelector('#mwi-networth-exclusions-btn');
         if (exclusionsBtn) {
             exclusionsBtn.addEventListener('click', (e) => {
@@ -864,8 +790,6 @@ class NetworthInventoryDisplay {
                     if (this.networthFeature) this.networthFeature.recalculate();
                 });
             });
-            exclusionsBtn.addEventListener('mouseenter', () => (exclusionsBtn.style.opacity = '1'));
-            exclusionsBtn.addEventListener('mouseleave', () => (exclusionsBtn.style.opacity = '0.6'));
         }
     }
 
@@ -971,10 +895,8 @@ class NetworthInventoryDisplay {
         this.currentData = null;
         this.panelShell = null;
         this.detailsDirty = false;
-        this.isInitialized = false;
     }
 }
 
-// Export both display components
 export const networthHeaderDisplay = new NetworthHeaderDisplay();
 export const networthInventoryDisplay = new NetworthInventoryDisplay();

@@ -28,14 +28,18 @@ describe('buildExtraBuffs (CSIM-AUD-019/021) - no longer carries guild/Shrine bu
 
     test('community EXP/Drop buffs are genuinely global and always included regardless of hasMooPass', () => {
         const buffs = buildExtraBuffs({ comExp: 5, comDrop: 3 }, false);
-        expect(buffs.some((b) => b.uniqueHrid === '/buff_uniques/experience_community_buff')).toBe(true);
-        expect(buffs.some((b) => b.uniqueHrid === '/buff_uniques/combat_community_buff')).toBe(true);
-    });
-
-    test('never accepts/emits guild combat buffs - Shrines are handled exclusively by the engine Shrine class', () => {
-        // Old signature took a second guildCombatBuffs array param; confirm passing one has no effect.
-        const buffs = buildExtraBuffs({}, [{ uniqueHrid: '/buff_uniques/should_be_ignored' }]);
-        expect(buffs.some((b) => b.uniqueHrid === '/buff_uniques/should_be_ignored')).toBe(false);
+        expect(buffs).toMatchObject([
+            {
+                uniqueHrid: '/buff_uniques/experience_community_buff',
+                typeHrid: '/buff_types/wisdom',
+                flatBoost: expect.closeTo(0.22, 9),
+            },
+            {
+                uniqueHrid: '/buff_uniques/combat_community_buff',
+                typeHrid: '/buff_types/combat_drop_quantity',
+                flatBoost: expect.closeTo(0.21, 9),
+            },
+        ]);
     });
 });
 
@@ -66,16 +70,22 @@ describe('buildExtraBuffsByPlayer - per-player ownership (CSIM-AUD-019/020)', ()
         expect(byPlayer.player1).toEqual(byPlayer.player2); // same content, different identity
     });
 
-    test('community buffs are applied identically to every player (genuinely global)', () => {
-        const playerDTOs = [
-            { hrid: 'player1', hasMooPass: false },
-            { hrid: 'player2', hasMooPass: false },
-        ];
-
-        const byPlayer = buildExtraBuffsByPlayer(playerDTOs, { comExp: 10 });
-
-        expect(byPlayer.player1.some((b) => b.uniqueHrid === '/buff_uniques/experience_community_buff')).toBe(true);
-        expect(byPlayer.player2.some((b) => b.uniqueHrid === '/buff_uniques/experience_community_buff')).toBe(true);
+    test('obsolete guild buffs grant neither shrine effects nor pass Wisdom', () => {
+        const guildCombatBuffs = [{ uniqueHrid: '/buff_uniques/should_be_ignored' }];
+        const byPlayer = buildExtraBuffsByPlayer(
+            [
+                { hrid: 'player1', hasMooPass: false, guildCombatBuffs },
+                { hrid: 'player2', hasMooPass: true, guildCombatBuffs },
+            ],
+            { comExp: 10 }
+        );
+        expect(byPlayer.player1).toMatchObject([
+            { uniqueHrid: '/buff_uniques/experience_community_buff', flatBoost: expect.closeTo(0.245, 9) },
+        ]);
+        expect(byPlayer.player2).toEqual([
+            expect.objectContaining({ uniqueHrid: '/buff_uniques/experience_moo_pass_buff', flatBoost: 0.05 }),
+            ...byPlayer.player1,
+        ]);
     });
 });
 
@@ -199,8 +209,8 @@ describe('worker channels - independent features never cancel each other', () =>
         expect(await taskRun).toBe('Cancelled');
     });
 
-    test('runs without a channel share the default one, as before', async () => {
-        const first = settled(runSimulation(params));
+    test('an implicit channel cancels an explicit default run', async () => {
+        const first = settled(runSimulation(params, undefined, { channel: CHANNEL_DEFAULT }));
         const second = runSimulation(params);
 
         expect(await first).toBe('Cancelled');

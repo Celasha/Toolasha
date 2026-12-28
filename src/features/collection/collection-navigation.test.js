@@ -34,6 +34,7 @@ describe('CollectionNavigation tile lifecycle', () => {
         const showPopover = vi.spyOn(feature, 'showPopover').mockImplementation(() => {});
 
         feature.handleCollectionTile(tile);
+        expect(tile.dataset.mwiCollectionNav).toBe('true');
         tile.click();
         expect(showPopover).toHaveBeenCalledTimes(1);
 
@@ -60,6 +61,7 @@ describe('CollectionNavigation tile lifecycle', () => {
         expect(prune).toHaveBeenCalledTimes(1);
         expect(feature.tileClickHandlers.size).toBe(64);
         const first = panel.firstChild;
+        expect(first.dataset.mwiCollectionNav).toBe('true');
         panel.replaceChildren();
         feature.rescanGrayTiles(panel);
         await Promise.resolve();
@@ -90,11 +92,29 @@ describe('CollectionNavigation tile lifecycle', () => {
         tile.className = 'Collection_tierGray__test';
         tile.innerHTML = '<svg><use href="#test_item"></use></svg>';
 
+        const show = vi.spyOn(feature, 'showPopover').mockImplementation(() => {});
         feature.handleCollectionTile(tile);
         expect(feature.tileClickHandlers.size).toBe(1);
-
         feature.pruneDetachedTileHandlers();
-        expect(feature.tileClickHandlers.size).toBe(0);
+        tile.click();
+        expect(show).not.toHaveBeenCalled();
+        document.body.appendChild(tile);
+        feature.handleCollectionTile(tile);
+        tile.click();
+        expect(show).toHaveBeenCalledTimes(1);
+        feature.disable();
+    });
+
+    test('retries incomplete tooltip markup without duplicating buttons', () => {
+        const feature = new CollectionNavigation();
+        mocks.gameData = { itemDetailMap: { '/items/milk': { name: 'Milk' } } };
+        const tip = document.createElement('div');
+        tip.innerHTML = '<div class="Collection_actionMenu"></div>';
+        feature.handleTooltip(tip);
+        tip.insertAdjacentHTML('beforeend', '<span class="Collection_name">Milk</span>');
+        feature.handleTooltip(tip);
+        feature.handleTooltip(tip);
+        expect(tip.querySelectorAll('button')).toHaveLength(2);
     });
 });
 

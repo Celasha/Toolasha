@@ -1007,8 +1007,6 @@ export default {
         actionsLine: (p) => `Actions: ${p.actions}`,
         revenueCostsSummary: (p) => `Revenue: ${p.revenue} | Costs: ${p.costs}`,
         baseOutputLine: (p) => `• ${p.name} (Base): ${p.rate} @ ${p.price}${p.missingNote} each → ${p.revenue}`,
-        gourmetOutputLine: (p) =>
-            `• ${p.name} (Gourmet ${p.pct}): ${p.rate} @ ${p.price}${p.missingNote} each → ${p.revenue}`,
         gourmetOutputLinePlus: (p) =>
             `• ${p.name} (Gourmet +${p.pct}): ${p.rate} @ ${p.price}${p.missingNote} each → ${p.revenue}`,
         processingConsumedLine: (p) => `• ${p.item} consumed: -${p.rate} @ ${p.price}${p.missingNote} → -${p.revenue}`,
@@ -1031,7 +1029,6 @@ export default {
         materialCostsHeader: (p) => `Material Costs: ${p.label} (${p.count} material${p.count !== 1 ? 's' : ''})`,
         marketTaxLine: (p) => `• Market Tax: ${p.pct}% of revenue → ${p.label}`,
         marketTaxSectionTitle: (p) => `Market Tax: ${p.label} (${p.pct}%)`,
-        marketTaxExcludedLabel: 'Excluded',
         marketTaxExcludedLine: '• Market Tax: Excluded (producing for personal use)',
         marketTaxExcludedSectionTitle: 'Market Tax: Excluded',
         sellTaxExcludedWarning: '⚠ Sell tax excluded — assumes you keep this output, not an actual sale price',
@@ -1129,7 +1126,7 @@ export default {
         noCombatDataAlert: 'No combat data available. Start a combat run first.',
         hidePlayerTooltip: 'Hide this player',
         hiddenPlayersLabel: 'Hidden:',
-        showPlayerTooltip: 'Show {name} again',
+        showPlayerTooltip: 'Show {{name}} again',
         connectionInterruptedBanner:
             '⚠️ Connection was interrupted during this session — some events may have been missed, so these numbers may be incomplete.',
         defaultChatMessageTemplate: 'Combat Stats: {income} income | {dailyProfit} profit/d | {exp} exp/h',
@@ -1855,13 +1852,6 @@ export default {
         activeIndicatorLabel: 'Active',
         queuedIndicatorLabel: 'Queued',
     },
-    profileExportButton: {
-        exportButtonLabel: 'Export to Clipboard',
-        noDataAlert:
-            "No character data found. Please:\n1. Refresh the game page\n2. Wait for it to fully load\n3. Try again\n\nIf viewing another player's profile, make sure you opened it in-game first.",
-        clipboardAccessDeniedAlert: 'Clipboard access denied. Please allow clipboard permissions for this site.',
-        exportFailedAlert: (p) => `Export failed: ${p.error}`,
-    },
     combatLive: {
         panelTitle: 'Combat Live',
         headerSummary: (p) => `${p.dps} DPS`,
@@ -2084,16 +2074,7 @@ export default {
         returnToHouseTabLabel: '↩ Return to House',
     },
     skillCalculatorUi: {
-        skillToLevelLabel: (p) => `${p.skillName} to level `,
-        daysAfterLabel: 'days after',
-        resultsHeaderToLevel: (p) => `${p.skillName} to level ${p.level} takes:`,
-        noExperienceGainMessage: 'No experience gain (not trained in simulation)',
-        alreadyAchievedMessage: 'Already achieved',
         invalidTargetLevelMessage: 'Invalid target level',
-        resultsHeaderAfterDays: (p) => `After ${p.days} days:`,
-        skillLevelPercentLine: (p) => `${p.skillName} level ${p.level} ${p.percentage}%`,
-        combatLevelLine: (p) => `Combat level: ${p.level}`,
-        unableToCalculateProjectionMessage: 'Unable to calculate projection',
     },
     quickInputButtons: {
         toggleAddModeTooltip: 'Toggle add mode: click to accumulate counts instead of setting them',
@@ -3420,7 +3401,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 label: 'Loot Log: Persist and display historical entries',
                 help: 'Saves loot log entries and displays older entries below current ones in the loot log panel',
             },
-            itemTooltip_prices: { label: 'Show 24-hour average market prices' },
+            itemTooltip_prices: { label: 'Show market ask and bid prices' },
             itemTooltip_effectivePrices: {
                 label: 'Show effective (after-tax) prices',
                 help: 'Shows what you actually receive after the 4% marketplace tax next to ask/bid prices in item tooltips',
@@ -3616,16 +3597,16 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 help: 'When creating sell listings, choose whether to match or undercut the current best sell price',
                 options: {
                     match: 'Match best sell price',
-                    undercut: 'Undercut by 1 (best sell - 1)',
+                    undercut: 'One price step below best sell price',
                 },
             },
             market_autoFillBuyStrategy: {
                 label: 'Auto-fill buy price strategy',
                 help: 'When creating buy listings, choose whether to outbid, match, or undercut the current best buy price',
                 options: {
-                    outbid: 'Outbid by 1 (best buy + 1)',
+                    outbid: 'One price step above best buy price',
                     match: 'Match best buy price',
-                    undercut: 'Undercut by 1 (best buy - 1)',
+                    undercut: 'One price step below best buy price',
                 },
             },
             market_autoClickMax: {

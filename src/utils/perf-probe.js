@@ -202,7 +202,7 @@ class PerfProbe {
         if (!this.on || typeof handler !== 'function' || this.labels.has(handler)) return;
         const named = handler.name && handler.name !== 'bound ' ? handler.name.replace(/^bound /, '') : '';
         // skip: callSite, labelHandler, WebSocketHook.on
-        this.labels.set(handler, named ? `${named}` : callSite(3).label);
+        this.labels.set(handler, named || callSite(3).label);
     }
 
     /**
@@ -475,7 +475,7 @@ class PerfProbe {
             const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : root;
             clientData = page.localStorageUtil?.getInitClientData?.() || null;
         } catch {
-            clientData = null;
+            // The recording remains usable without cached client data.
         }
         return {
             format: 1,

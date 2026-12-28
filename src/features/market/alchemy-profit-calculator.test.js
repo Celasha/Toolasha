@@ -101,13 +101,12 @@ describe('_forcedCatalystCombo', () => {
         expect(combo.catalystCostPerAttempt).toBeCloseTo(1000 * 0.625, 10);
     });
 
-    test('does not choose a catalyst just because it is not the most profitable one', () => {
-        // A forced "none" choice must be honored even when a catalyst would clearly be more
-        // profitable - this method never searches for the best option, unlike _bestCatalystCombo.
-        marketPrices['/items/prime_catalyst'] = 1; // trivially cheap, would win any search
-        const combo = alchemyProfitCalculator._forcedCatalystCombo(
-            baseParams({ catalystChoice: 'none', computeNetProfit: () => 1_000_000 })
-        );
+    test('honors forced none even when the best catalyst is prime', () => {
+        marketPrices['/items/catalyst_of_transmutation'] = 5000;
+        marketPrices['/items/prime_catalyst'] = 1;
+        const params = baseParams({ catalystChoice: 'none' });
+        expect(alchemyProfitCalculator._bestCatalystCombo(params).catalystHrid).toBe('/items/prime_catalyst');
+        const combo = alchemyProfitCalculator._forcedCatalystCombo(params);
 
         expect(combo.catalystHrid).toBeNull();
     });
@@ -269,7 +268,11 @@ describe('calculateDecomposeValue', () => {
         expect(value.ask).toBeCloseTo(100 * 20 * (1 - MARKET_TAX), 8);
     });
 
-    test('skips outputs with no market data on a given side rather than failing the whole total', () => {
+    test.each([
+        [null, 100, 80],
+        [{ ask: null, bid: 20 }, 100, 100],
+        [{ ask: 30, bid: null }, 130, 80],
+    ])('preserves quoted sides when the second output has %j', (second, ask, bid) => {
         setup({
             decomposeItems: [
                 { itemHrid: OUTPUT_A, count: 1 },
@@ -277,11 +280,12 @@ describe('calculateDecomposeValue', () => {
             ],
         });
         marketPricesAskBid[OUTPUT_A] = { ask: 100, bid: 80, askOutlier: false, bidOutlier: false };
-        // OUTPUT_B has no entry in marketPricesAskBid at all (getItemPrices returns null)
+        if (second) marketPricesAskBid[OUTPUT_B] = second;
 
         const value = alchemyProfitCalculator.calculateDecomposeValue(ITEM_HRID, 0);
 
-        expect(value.ask).toBeCloseTo(100 * (1 - MARKET_TAX), 8);
+        expect(value.ask).toBeCloseTo(ask * (1 - MARKET_TAX), 8);
+        expect(value.bid).toBeCloseTo(bid * (1 - MARKET_TAX), 8);
     });
 
     test('adds Enhancing Essence value only when enhancementLevel > 0', () => {
@@ -292,7 +296,7 @@ describe('calculateDecomposeValue', () => {
         const unenhanced = alchemyProfitCalculator.calculateDecomposeValue(ITEM_HRID, 0);
         const enhanced = alchemyProfitCalculator.calculateDecomposeValue(ITEM_HRID, 3);
 
-        const essenceAmount = Math.round(2 * (0.5 + 0.1 * Math.pow(1.05, 10)) * Math.pow(2, 3));
+        const essenceAmount = 11; // Level 10 at +3 yields 10.61 before rounding.
         expect(unenhanced.ask).toBeCloseTo(100 * (1 - MARKET_TAX), 8);
         expect(enhanced.ask).toBeCloseTo((100 + 10 * essenceAmount) * (1 - MARKET_TAX), 8);
     });
@@ -473,7 +477,18 @@ describe('actionContext atomicity for Coinify/Decompose/Transmute (TLA-027)', ()
     const COINIFY_ITEM = '/items/test_context_coinify';
     const DECOMPOSE_ITEM = '/items/test_context_decompose';
     const TRANSMUTE_ITEM = '/items/test_context_transmute';
-    const CONTEXT = { equipment: new Map(), drinks: [] };
+    const CONTEXT = {
+        equipment: new Map([['tool', { itemHrid: '/items/tool', enhancementLevel: 0 }]]),
+        drinks: [{ itemHrid: '/items/tea' }],
+    };
+    const tool = { name: 'Tool', equipmentDetail: { noncombatStats: { alchemySpeed: 0.12 } } };
+
+    function expectContext(profit) {
+        expect(profit.actionSpeedBreakdown.equipment).toBeCloseTo(0.12);
+        expect(profit.consumableCosts).toMatchObject([{ itemHrid: '/items/tea', price: 75 }]);
+        expect(dataManagerMock.getEquipment).not.toHaveBeenCalled();
+        expect(dataManagerMock.getActionDrinkSlots).not.toHaveBeenCalled();
+    }
 
     function baseActionDetailMap() {
         return {
@@ -496,12 +511,14 @@ describe('actionContext atomicity for Coinify/Decompose/Transmute (TLA-027)', ()
     }
 
     beforeEach(() => {
+        marketPrices['/items/tea'] = 75;
         dataManagerMock.getEquipment.mockClear();
         dataManagerMock.getActionDrinkSlots.mockClear();
     });
 
     test('calculateCoinifyProfit uses the supplied actionContext instead of reading live equipment/drinks', () => {
         const itemDetailMap = {
+            '/items/tool': tool,
             [COINIFY_ITEM]: { itemLevel: 5, sellPrice: 10, alchemyDetail: { isCoinifiable: true } },
         };
         dataManagerMock.getInitClientData.mockReturnValue({ itemDetailMap, actionDetailMap: baseActionDetailMap() });
@@ -510,13 +527,12 @@ describe('actionContext atomicity for Coinify/Decompose/Transmute (TLA-027)', ()
 
         const profit = alchemyProfitCalculator.calculateCoinifyProfit(COINIFY_ITEM, 0, false, null, CONTEXT);
 
-        expect(profit).not.toBeNull();
-        expect(dataManagerMock.getEquipment).not.toHaveBeenCalled();
-        expect(dataManagerMock.getActionDrinkSlots).not.toHaveBeenCalled();
+        expectContext(profit);
     });
 
     test('calculateDecomposeProfit uses the supplied actionContext instead of reading live equipment/drinks', () => {
         const itemDetailMap = {
+            '/items/tool': tool,
             [DECOMPOSE_ITEM]: {
                 itemLevel: 5,
                 alchemyDetail: { decomposeItems: [{ itemHrid: '/items/output', count: 1 }] },
@@ -528,13 +544,12 @@ describe('actionContext atomicity for Coinify/Decompose/Transmute (TLA-027)', ()
 
         const profit = alchemyProfitCalculator.calculateDecomposeProfit(DECOMPOSE_ITEM, 0, false, null, CONTEXT);
 
-        expect(profit).not.toBeNull();
-        expect(dataManagerMock.getEquipment).not.toHaveBeenCalled();
-        expect(dataManagerMock.getActionDrinkSlots).not.toHaveBeenCalled();
+        expectContext(profit);
     });
 
     test('calculateTransmuteProfit uses the supplied actionContext instead of reading live equipment/drinks', () => {
         const itemDetailMap = {
+            '/items/tool': tool,
             [TRANSMUTE_ITEM]: {
                 itemLevel: 5,
                 alchemyDetail: {
@@ -550,14 +565,13 @@ describe('actionContext atomicity for Coinify/Decompose/Transmute (TLA-027)', ()
 
         const profit = alchemyProfitCalculator.calculateTransmuteProfit(TRANSMUTE_ITEM, false, null, null, CONTEXT);
 
-        expect(profit).not.toBeNull();
-        expect(dataManagerMock.getEquipment).not.toHaveBeenCalled();
-        expect(dataManagerMock.getActionDrinkSlots).not.toHaveBeenCalled();
+        expectContext(profit);
     });
 
     test('calculateUnrefineProfit uses the supplied actionContext instead of reading live equipment/drinks', () => {
         const UNREFINE_ITEM = '/items/test_context_unrefine';
         const itemDetailMap = {
+            '/items/tool': tool,
             [UNREFINE_ITEM]: {
                 itemLevel: 5,
                 alchemyDetail: { unrefineDetail: { baseItemHrid: '/items/output' } },
@@ -580,46 +594,32 @@ describe('actionContext atomicity for Coinify/Decompose/Transmute (TLA-027)', ()
 
         const profit = alchemyProfitCalculator.calculateUnrefineProfit(UNREFINE_ITEM, 0, false, 0, CONTEXT);
 
-        expect(profit).not.toBeNull();
-        expect(dataManagerMock.getEquipment).not.toHaveBeenCalled();
-        expect(dataManagerMock.getActionDrinkSlots).not.toHaveBeenCalled();
+        expectContext(profit);
     });
 });
 
 describe('calculateAllProfits actionContext forwarding', () => {
-    test('forwards the supplied actionContext to coinify, decompose, transmute and unrefine', () => {
-        const context = { equipment: new Map(), drinks: [] };
-        const coinify = vi.spyOn(alchemyProfitCalculator, 'calculateCoinifyProfit').mockReturnValue(null);
-        const decompose = vi.spyOn(alchemyProfitCalculator, 'calculateDecomposeProfit').mockReturnValue(null);
-        const transmute = vi.spyOn(alchemyProfitCalculator, 'calculateTransmuteProfit').mockReturnValue(null);
-        const unrefine = vi.spyOn(alchemyProfitCalculator, 'calculateUnrefineProfit').mockReturnValue(null);
+    test.each([{ context: { equipment: new Map(), drinks: [] } }, { context: undefined }])(
+        'forwards the supplied context or the default null to all four actions ($context)',
+        ({ context }) => {
+            const expected = context ?? null;
+            const coinify = vi.spyOn(alchemyProfitCalculator, 'calculateCoinifyProfit').mockReturnValue(null);
+            const decompose = vi.spyOn(alchemyProfitCalculator, 'calculateDecomposeProfit').mockReturnValue(null);
+            const transmute = vi.spyOn(alchemyProfitCalculator, 'calculateTransmuteProfit').mockReturnValue(null);
+            const unrefine = vi.spyOn(alchemyProfitCalculator, 'calculateUnrefineProfit').mockReturnValue(null);
 
-        try {
-            alchemyProfitCalculator.calculateAllProfits('/items/test_item', 0, context);
+            try {
+                alchemyProfitCalculator.calculateAllProfits('/items/test_item', 0, context);
 
-            expect(coinify).toHaveBeenCalledWith('/items/test_item', 0, false, null, context);
-            expect(decompose).toHaveBeenCalledWith('/items/test_item', 0, false, null, context);
-            expect(transmute).toHaveBeenCalledWith('/items/test_item', false, null, null, context);
-            expect(unrefine).toHaveBeenCalledWith('/items/test_item', 0, false, null, context);
-        } finally {
-            vi.restoreAllMocks();
+                expect(coinify).toHaveBeenCalledWith('/items/test_item', 0, false, null, expected);
+                expect(decompose).toHaveBeenCalledWith('/items/test_item', 0, false, null, expected);
+                expect(transmute).toHaveBeenCalledWith('/items/test_item', false, null, null, expected);
+                expect(unrefine).toHaveBeenCalledWith('/items/test_item', 0, false, null, expected);
+            } finally {
+                vi.restoreAllMocks();
+            }
         }
-    });
-
-    test('without a context the calculators receive null and fall back to live gear', () => {
-        const coinify = vi.spyOn(alchemyProfitCalculator, 'calculateCoinifyProfit').mockReturnValue(null);
-        vi.spyOn(alchemyProfitCalculator, 'calculateDecomposeProfit').mockReturnValue(null);
-        vi.spyOn(alchemyProfitCalculator, 'calculateTransmuteProfit').mockReturnValue(null);
-        vi.spyOn(alchemyProfitCalculator, 'calculateUnrefineProfit').mockReturnValue(null);
-
-        try {
-            alchemyProfitCalculator.calculateAllProfits('/items/test_item', 0);
-
-            expect(coinify).toHaveBeenCalledWith('/items/test_item', 0, false, null, null);
-        } finally {
-            vi.restoreAllMocks();
-        }
-    });
+    );
 });
 
 describe('catalystChoice on Coinify and Decompose', () => {
@@ -762,6 +762,7 @@ describe('untradable capes (no market price)', () => {
     });
 
     test('an unlisted item that is not a cape is still skipped', () => {
+        marketPrices['/items/test_base_item'] = 25;
         dataManagerMock.getItemDetails.mockReturnValue({
             itemLevel: 10,
             alchemyDetail: { unrefineDetail: { baseItemHrid: '/items/test_base_item', shardReturn: null } },

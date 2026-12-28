@@ -15,13 +15,13 @@ vi.mock('../../core/dom-observer.js', () => ({
     default: { onClass: vi.fn(() => vi.fn()) },
 }));
 vi.mock('../../core/data-manager.js', () => ({
-    default: { getInitClientData: (...args) => mocks.getInitClientData(...args) },
+    default: { getInitClientData: mocks.getInitClientData },
 }));
 vi.mock('../../utils/material-calculator.js', () => ({
-    calculateMaterialRequirements: (...args) => mocks.calculateMaterialRequirements(...args),
+    calculateMaterialRequirements: mocks.calculateMaterialRequirements,
 }));
 vi.mock('../../utils/market-data.js', () => ({
-    getItemPriceOutlierInfo: (...args) => mocks.getItemPriceOutlierInfo(...args),
+    getItemPriceOutlierInfo: mocks.getItemPriceOutlierInfo,
 }));
 vi.mock('../../utils/react-input.js', () => ({ setReactInputValue: vi.fn() }));
 vi.mock('../../utils/game-lookups.js', () => ({
@@ -47,7 +47,8 @@ function gameData() {
     };
 }
 
-function materialsForN(n, missingPerUnit = 10) {
+function materialsForN(n) {
+    const missingPerUnit = 10;
     return [
         {
             itemHrid: MAT_HRID,
@@ -79,13 +80,10 @@ describe('BudgetCalculator - outlier guard propagation', () => {
         const calcBtn = ui.querySelector('button');
         input.value = budgetText;
         calcBtn.click();
-
-        return { calculator, panel };
     }
 
     test('an outlier ask price is clamped before it skews the binary-searched affordable unit count', () => {
-        // Raw/unclamped would be 1000/unit -> only 1 unit affordable at budget 2000 for 10 missing/unit.
-        // Clamped (outlier-guarded) value is 50/unit -> affordable units should reflect the clamped price.
+        // At the raw price, each unit would cost 10,000 and the budget would buy none.
         mocks.getItemPriceOutlierInfo.mockReturnValue({ value: 50, isOutlier: true });
 
         clickCalculate('2000');
@@ -93,7 +91,7 @@ describe('BudgetCalculator - outlier guard propagation', () => {
         // 10 missing/unit * 50/unit = 500/unit cost -> budget 2000 affords 4 units.
         const overlay = document.getElementById('mwi-budget-modal-overlay');
         expect(overlay).not.toBeNull();
-        expect(overlay.textContent).toContain('4');
+        expect(overlay.querySelector('strong:last-child').textContent).toBe('4 units');
     });
 
     test('shows the outlier warning icon on the Ask Price cell when a material price was substituted', () => {
@@ -102,7 +100,7 @@ describe('BudgetCalculator - outlier guard propagation', () => {
         clickCalculate('2000');
 
         const overlay = document.getElementById('mwi-budget-modal-overlay');
-        expect(overlay.innerHTML).toContain('⚠');
+        expect(overlay.querySelector('tbody tr td:nth-child(5)').textContent).toContain('⚠');
     });
 
     test('does not show the outlier warning icon when no material price was substituted', () => {

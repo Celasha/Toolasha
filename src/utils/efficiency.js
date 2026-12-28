@@ -5,11 +5,8 @@
 
 import dataManager from '../core/data-manager.js';
 import { resolveActionContext } from './action-context.js';
-import {
-    parseEquipmentSpeedBonuses,
-    parseEquipmentEfficiencyBonuses,
-    parseEquipmentEfficiencyBreakdown,
-} from './equipment-parser.js';
+import { parseEquipmentEfficiencyBonuses, parseEquipmentEfficiencyBreakdown } from './equipment-parser.js';
+import { calculateActionSpeed } from './action-speed.js';
 import {
     parseTeaEfficiency,
     parseGourmetBonus,
@@ -25,11 +22,11 @@ import { GATHERING_TYPES, PRODUCTION_TYPES } from './profit-constants.js';
 
 /**
  * Stack additive bonuses (most game bonuses)
- * @param {number[]} bonuses - Array of bonus percentages
+ * @param {...number} bonuses - Bonus percentages
  * @returns {number} Total stacked bonus percentage
  *
  * @example
- * stackAdditive([10, 20, 5])
+ * stackAdditive(10, 20, 5)
  * // Returns: 35
  * // Because: 10% + 20% + 5% = 35%
  */
@@ -66,6 +63,7 @@ export function calculateEfficiencyMultiplier(efficiencyPercent) {
  * @param {number} [params.communityEfficiency=0] - Community buff efficiency bonus
  * @param {number} [params.achievementEfficiency=0] - Achievement efficiency bonus
  * @param {number} [params.personalEfficiency=0] - Personal buff (seal) efficiency bonus
+ * @param {number} [params.guildEfficiency=0] - Guild efficiency bonus
  * @returns {Object} Efficiency breakdown
  */
 export function calculateEfficiencyBreakdown({
@@ -131,21 +129,17 @@ export function calculateEfficiencyBreakdown({
  * @param {boolean} [options.isProduction=false] - True for production actions.
  *   When true: includes artisanBonus, actionLevelBonus, uses calculateHouseEfficiency.
  *   When false (gathering): uses inline houseRooms loop, includes gatheringQuantity.
- * @param {Object} [options.gameData=null] - Pre-fetched gameData (required for gathering path).
+ * @param {Object} [options.gameData=null] - Optional client data, defaults to live game data.
  * @param {number} [options.communityEfficiency=0] - Community buff efficiency (production only).
  *   Caller computes this via their own method (e.g. calculateCommunityBuffBonus) and passes it in.
  * @param {{equipment: Map, drinks: Array}|null} [options.actionContextOverride=null] - Exact proven
  *   live context supplied by a caller such as the Current Action Bar (see resolveCurrentActionContext).
  *   Takes priority over equipmentOverride/drinksOverride and the live/saved resolveActionContext()
  *   path - keeps a caller's atomic current-equipment+current-drinks pairing intact.
- * @param {Map|null} [options.equipmentOverride=null] - When provided (together with
- *   drinksOverride), scores this exact hypothetical equipment instead of resolving the
- *   live/saved action context - for a what-if scenario (e.g. the Skilling Optimizer/Simulator),
- *   never for live play. All current/global modifiers below (house, community, achievement,
- *   personal, guild) still apply as-is; only equipment/drinks/skill level become hypothetical.
- * @param {Array|null} [options.drinksOverride=null] - Hypothetical drink slots
- *   (`[{itemHrid}, ...]`) to use instead of the live/saved action context's drinks. Only takes
- *   effect together with equipmentOverride.
+ * @param {Map|null} [options.equipmentOverride=null] - Hypothetical gear. Providing either gear
+ *   or drinks bypasses saved and live gear and drinks. The omitted half defaults to empty.
+ *   Global buffs still apply.
+ * @param {Array|null} [options.drinksOverride=null] - Hypothetical drink slots ([{itemHrid}, ...]).
  * @param {number|null} [options.skillLevelOverride=null] - Hypothetical skill level (e.g. a
  *   Simulator "Level" field) instead of the character's real current level for this skill.
  * @param {{hrid: string, level: number}|null} [options.houseRoomLevelOverride=null] - Hypothetical
@@ -166,7 +160,6 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
         houseRoomLevelOverride = null,
     } = options;
 
-    const skills = dataManager.getSkills();
     // A hypothetical scenario (Optimizer/Simulator) supplies its own equipment+drinks and must
     // never fall through to resolveActionContext()'s live/saved resolution - that would silently
     // mix real character state into a what-if calculation.
@@ -178,35 +171,18 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
           : resolveActionContext(actionDetails.type);
     const itemDetailMap = gameData?.itemDetailMap ?? dataManager.getInitClientData()?.itemDetailMap ?? {};
 
-    // Drink concentration
     const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
 
-    // Action time (nanoseconds → seconds)
-    const baseTimePerActionSec = actionDetails.baseTimeCost / 1e9;
-    const speedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap);
-    const personalSpeedBonus = dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/action_speed');
+    const { actionTime, baseTimePerActionSec, speedBonus, personalSpeedBonus, guildSpeedBonus, guildEfficiency } =
+        calculateActionSpeed(actionDetails, equipment, itemDetailMap);
 
-    const guildBuffs = dataManager.characterData?.guildActionTypeBuffsMap?.[actionDetails.type] || [];
-    const guildSpeedBonus = guildBuffs.reduce(
-        (sum, b) => (b.typeHrid === '/buff_types/action_speed' ? sum + (b.flatBoost || 0) + (b.ratioBoost || 0) : sum),
-        0
-    );
-    const guildEfficiency = guildBuffs.reduce(
-        (sum, b) =>
-            b.typeHrid === '/buff_types/efficiency' ? sum + ((b.flatBoost || 0) + (b.ratioBoost || 0)) * 100 : sum,
-        0
-    );
-
-    const actionTime = baseTimePerActionSec / (1 + speedBonus + personalSpeedBonus + guildSpeedBonus);
-
-    // Skill level
     const baseRequirement = actionDetails.levelRequirement?.level || 1;
     const skillHrid = actionDetails.levelRequirement?.skillHrid;
     let skillLevel = baseRequirement;
     if (skillLevelOverride != null) {
         skillLevel = skillLevelOverride;
-    } else if (skills) {
-        for (const skill of skills) {
+    } else {
+        for (const skill of dataManager.getSkills() || []) {
             if (skill.skillHrid === skillHrid) {
                 skillLevel = skill.level;
                 break;
@@ -231,7 +207,6 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
           dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/gourmet')
         : 0;
 
-    // Equipment efficiency
     const equipmentEfficiency = parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap);
     const equipmentEfficiencyItems = parseEquipmentEfficiencyBreakdown(equipment, actionDetails.type, itemDetailMap);
     const achievementEfficiency =
@@ -250,7 +225,7 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
         houseEfficiency = calculateHouseEfficiency(actionDetails.type, houseRoomLevelOverride);
     } else {
         // Gathering: compute house efficiency from houseRooms + houseRoomDetailMap
-        const houseRooms = Array.from(dataManager.getHouseRooms().values());
+        const houseRooms = dataManager.getHouseRooms().values();
         const initData = gameData ?? dataManager.getInitClientData();
         let overrideApplied = false;
         for (const room of houseRooms) {
@@ -289,7 +264,6 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
         gatheringDetails = { gatheringTea, communityGathering, achievementGathering, personalGathering };
     }
 
-    // Build efficiency breakdown
     const efficiencyBreakdown = calculateEfficiencyBreakdown({
         requiredLevel: baseRequirement,
         skillLevel,
@@ -307,32 +281,27 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
     const efficiencyMultiplier = calculateEfficiencyMultiplier(efficiencyBreakdown.totalEfficiency);
 
     return {
-        // Equipment / drinks
         equipment,
         drinkSlots,
         drinkConcentration,
         itemDetailMap,
-        // Timing
         actionTime,
         speedBonus,
         personalSpeedBonus,
         guildSpeedBonus,
         baseTimePerActionSec,
-        // Skill
         skillLevel,
         baseRequirement,
-        // Tea bonuses
         teaSkillLevelBonus,
         teaEfficiency,
         processingBonus,
         gourmetBonus,
-        // Equipment efficiency
         equipmentEfficiency,
         equipmentEfficiencyItems,
         achievementEfficiency,
         personalEfficiency,
         guildEfficiency,
-        // Production-only (zero for gathering)
+        // Artisan and action level bonuses apply only in production.
         artisanBonus,
         actionLevelBonus,
         houseEfficiency,
@@ -340,7 +309,6 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
         // Gathering-only (zero/null for production)
         totalGathering,
         gatheringDetails,
-        // Final efficiency results
         efficiencyBreakdown,
         efficiencyMultiplier,
     };

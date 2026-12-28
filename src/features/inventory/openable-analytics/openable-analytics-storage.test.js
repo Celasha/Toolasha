@@ -23,7 +23,6 @@ const {
     loadLifetime,
     saveLifetime,
     loadHistory,
-    appendHistory,
     appendHistoryRecord,
     saveHistory,
     loadImports,
@@ -32,7 +31,6 @@ const {
     foldRecordIntoAggregate,
     subtractRecordFromAggregate,
     mergeAggregates,
-    resetContainer,
     resetAll,
     OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS,
 } = storageModule;
@@ -58,12 +56,20 @@ function makeRecord(overrides = {}) {
 }
 
 describe('character scoping', () => {
-    test('lifetime and history are stored under different keys for different characters', async () => {
-        await saveLifetime('char-a', { '/items/chest': createEmptyAggregate() });
-        await saveLifetime('char-b', {});
-
-        expect(await loadLifetime('char-a')).toEqual({ '/items/chest': createEmptyAggregate() });
-        expect(await loadLifetime('char-b')).toEqual({});
+    test('keeps lifetime, imports and history distinct across characters', async () => {
+        const ids = ['char-a', 'char-b'];
+        for (const [i, id] of ids.entries()) {
+            const record = makeRecord({ containerCount: i + 1 });
+            const aggregate = foldRecordIntoAggregate(createEmptyAggregate(), record);
+            await saveLifetime(id, { '/items/chest': aggregate });
+            await saveHistory(id, [record]);
+            await saveImports(id, { 'import:edible': { '/items/crate': aggregate } });
+        }
+        for (const [i, id] of ids.entries()) {
+            expect((await loadLifetime(id))['/items/chest'].containersOpened).toBe(i + 1);
+            expect(await loadHistory(id)).toEqual([makeRecord({ containerCount: i + 1 })]);
+            expect((await loadImports(id))['import:edible']['/items/crate'].containersOpened).toBe(i + 1);
+        }
     });
 
     test('a character with no data yet loads defaults, not another character’s data', async () => {
@@ -91,11 +97,12 @@ describe('foldRecordIntoAggregate', () => {
     });
 
     test('does not mutate the input aggregate', () => {
-        const original = createEmptyAggregate();
-        const folded = foldRecordIntoAggregate(original, makeRecord());
-
-        expect(original.eventsCount).toBe(0);
-        expect(folded.eventsCount).toBe(1);
+        const record = makeRecord({ actualValueBreakdown: [{ itemHrid: '/items/coin', value: 100, resolved: true }] });
+        const original = foldRecordIntoAggregate(createEmptyAggregate(), record);
+        const snapshot = structuredClone(original);
+        const folded = foldRecordIntoAggregate(original, record);
+        expect(original).toEqual(snapshot);
+        expect(folded.eventsCount).toBe(2);
     });
 
     test('unavailable-EV records do not contribute to expectedValueTotal (never a fake zero counted as real)', () => {
@@ -158,7 +165,6 @@ describe('foldRecordIntoAggregate', () => {
 
     test('a record with no actualValueBreakdown (written before this field existed) folds without crashing', () => {
         const legacyRecord = makeRecord();
-        delete legacyRecord.actualValueBreakdown;
 
         const aggregate = foldRecordIntoAggregate(createEmptyAggregate(), legacyRecord);
 
@@ -167,58 +173,23 @@ describe('foldRecordIntoAggregate', () => {
     });
 });
 
-describe('appendHistory bounding', () => {
-    test('history is capped at the configured max, dropping the oldest entries first', async () => {
+describe('appendHistoryRecord bounding', () => {
+    test('caps history and drops the oldest entries first', () => {
         let history = [];
         for (let i = 0; i < OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS + 10; i++) {
-            history = await appendHistory('char-a', history, makeRecord({ timestamp: i }));
+            history = appendHistoryRecord(history, makeRecord({ timestamp: i }));
         }
 
         expect(history).toHaveLength(OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS);
         expect(history[0].timestamp).toBe(10);
         expect(history[history.length - 1].timestamp).toBe(OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS + 9);
     });
-
-    test('pruning detailed history does not change a separately-tracked lifetime aggregate', async () => {
-        let aggregate = createEmptyAggregate();
-        let history = [];
-        for (let i = 0; i < OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS + 5; i++) {
-            const record = makeRecord({ timestamp: i });
-            aggregate = foldRecordIntoAggregate(aggregate, record);
-            history = await appendHistory('char-a', history, record);
-        }
-
-        expect(history).toHaveLength(OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS);
-        expect(aggregate.eventsCount).toBe(OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS + 5);
-        expect(aggregate.actualValueTotal).toBe((OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS + 5) * 100);
-    });
 });
 
 describe('reset controls', () => {
-    test('resetContainer clears only the targeted container’s lifetime + history', async () => {
-        await saveLifetime('char-a', {
-            '/items/chest': createEmptyAggregate(),
-            '/items/crate': createEmptyAggregate(),
-        });
-        await appendHistory('char-a', [], makeRecord({ containerHrid: '/items/chest' }));
-        const historyAfterCrate = await appendHistory(
-            'char-a',
-            await loadHistory('char-a'),
-            makeRecord({ containerHrid: '/items/crate' })
-        );
-        // Persist the combined history exactly as the collector would.
-        mocks.values.set('history:char-a', historyAfterCrate);
-
-        const { lifetime, history } = await resetContainer('char-a', '/items/chest');
-
-        expect(lifetime).toEqual({ '/items/crate': createEmptyAggregate() });
-        expect(history.every((r) => r.containerHrid !== '/items/chest')).toBe(true);
-        expect(history.some((r) => r.containerHrid === '/items/crate')).toBe(true);
-    });
-
     test('resetAll clears all Openable Analytics data for the character', async () => {
         await saveLifetime('char-a', { '/items/chest': createEmptyAggregate() });
-        mocks.values.set('history:char-a', [makeRecord()]);
+        await saveHistory('char-a', [makeRecord()]);
 
         const succeeded = await resetAll('char-a');
 
@@ -243,17 +214,6 @@ describe('reset controls', () => {
 
         expect(await loadLifetime('char-a')).toEqual({});
         expect(await loadLifetime('char-b')).toEqual({ '/items/chest': createEmptyAggregate() });
-    });
-
-    test('resetContainer clears only the targeted container’s imported data, leaving other sources/containers intact', async () => {
-        await saveImports('char-a', {
-            'import:edible': { '/items/chest': createEmptyAggregate(), '/items/crate': createEmptyAggregate() },
-        });
-
-        const { imports } = await resetContainer('char-a', '/items/chest');
-
-        expect(imports['import:edible']['/items/chest']).toBeUndefined();
-        expect(imports['import:edible']['/items/crate']).toEqual(createEmptyAggregate());
     });
 
     test('resetAll clears imported data too', async () => {
@@ -281,19 +241,22 @@ describe('OA-4: immediate persistence (no debounce that can race reset ordering)
     test('saveLifetime, saveHistory, and saveImports all write immediately', async () => {
         storageMock.setJSON.mockClear();
 
-        await saveLifetime('char-a', {});
-        await saveHistory('char-a', []);
-        await saveImports('char-a', {});
-
-        for (const call of storageMock.setJSON.mock.calls) {
-            expect(call[3]).toBe(true);
-        }
-        expect(storageMock.setJSON).toHaveBeenCalledTimes(3);
+        const lifetime = { '/items/chest': createEmptyAggregate() };
+        const history = [makeRecord()];
+        const imports = { 'import:edible': lifetime };
+        await saveLifetime('char-a', lifetime);
+        await saveHistory('char-a', history);
+        await saveImports('char-a', imports);
+        expect(storageMock.setJSON.mock.calls).toEqual([
+            ['lifetime:char-a', lifetime, 'openableAnalytics', true],
+            ['history:char-a', history, 'openableAnalytics', true],
+            ['imports:char-a', imports, 'openableAnalytics', true],
+        ]);
     });
 });
 
 describe('appendHistoryRecord (pure, synchronous half of history append)', () => {
-    test('does not persist by itself - callers control ordering against saveHistory', async () => {
+    test('does not persist by itself', () => {
         storageMock.setJSON.mockClear();
 
         const updated = appendHistoryRecord([], makeRecord());
@@ -302,15 +265,13 @@ describe('appendHistoryRecord (pure, synchronous half of history append)', () =>
         expect(storageMock.setJSON).not.toHaveBeenCalled();
     });
 
-    test('two overlapping callers deriving from the same prior array both survive once each is committed in order (OA-3)', () => {
-        // Simulates two concurrent recordOpening() calls that both read `this.history` before
-        // either await resolves: each starts from the same base array, and the caller (the data
-        // collector) is responsible for committing both pure appends before persisting, rather
-        // than letting a debounced write silently coalesce them.
+    test('ordered appends preserve each previous array', () => {
         const base = [];
         const afterFirst = appendHistoryRecord(base, makeRecord({ containerHrid: '/items/chest' }));
         const afterSecond = appendHistoryRecord(afterFirst, makeRecord({ containerHrid: '/items/crate' }));
 
+        expect(base).toEqual([]);
+        expect(afterFirst.map((r) => r.containerHrid)).toEqual(['/items/chest']);
         expect(afterSecond).toHaveLength(2);
         expect(afterSecond.map((r) => r.containerHrid)).toEqual(['/items/chest', '/items/crate']);
     });
@@ -387,6 +348,8 @@ describe('mergeAggregates', () => {
         const imported = foldRecordIntoAggregate(
             createEmptyAggregate(),
             makeRecord({
+                source: 'import:edible',
+                containerCount: 50,
                 actualValue: 5000,
                 expectedValue: 4500,
                 gainedItems: [{ itemHrid: '/items/coin', count: 900 }],
@@ -395,7 +358,9 @@ describe('mergeAggregates', () => {
 
         const merged = mergeAggregates(live, imported);
 
-        expect(merged.eventsCount).toBe(2);
+        expect(merged.eventsCount).toBe(1);
+        expect(merged.containersOpened).toBe(51);
+        expect(merged.hasImportedData).toBe(true);
         expect(merged.actualValueTotal).toBe(5100);
         expect(merged.expectedValueTotal).toBe(4590);
         expect(merged.itemTotals['/items/coin']).toBe(1000);
@@ -413,6 +378,7 @@ describe('mergeAggregates', () => {
         const imported = foldRecordIntoAggregate(
             createEmptyAggregate(),
             makeRecord({
+                source: 'import:edible',
                 actualValueBreakdown: [
                     { itemHrid: '/items/coin', enhancementLevel: 0, count: 900, value: 900, resolved: true },
                 ],
@@ -449,9 +415,15 @@ describe('subtractRecordFromAggregate', () => {
             luckPercent: 11.1,
             source: 'loot_opened',
         });
-        const original = createEmptyAggregate();
-        const restored = subtractRecordFromAggregate(foldRecordIntoAggregate(original, record), record);
-        expect(restored).toEqual(original);
+        const original = foldRecordIntoAggregate(
+            createEmptyAggregate(),
+            makeRecord({ actualValueBreakdown: [{ itemHrid: '/items/coin', value: 100, resolved: true }] })
+        );
+        const baseline = structuredClone(original);
+        const folded = foldRecordIntoAggregate(original, record);
+        const restored = subtractRecordFromAggregate(folded, record);
+        expect(restored).toEqual(baseline);
+        expect(original).toEqual(baseline);
     });
 
     test('an imported record never touches eventsCount in either direction', () => {
@@ -459,7 +431,8 @@ describe('subtractRecordFromAggregate', () => {
         const original = createEmptyAggregate();
         const folded = foldRecordIntoAggregate(original, record);
         expect(folded.eventsCount).toBe(0);
-        expect(subtractRecordFromAggregate(folded, record).eventsCount).toBe(0);
+        const restored = subtractRecordFromAggregate(folded, record);
+        expect(restored).toEqual({ ...original, hasImportedData: true });
     });
 
     test('a pre-breakdown record (no actualValueBreakdown) never touches itemValueTotals', () => {

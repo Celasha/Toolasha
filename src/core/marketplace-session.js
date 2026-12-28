@@ -41,15 +41,7 @@ class MarketplaceSessionService {
     start({ owner, onEnd, consumeOnFill = false }) {
         const sessionId = ++this._counter;
 
-        if (this._active) {
-            const prev = this._active;
-            this._active = null; // clear before onEnd to prevent re-entrance
-            try {
-                prev.onEnd?.('replaced');
-            } catch (err) {
-                console.error('[MarketplaceSession] onEnd threw during replacement:', err);
-            }
-        }
+        this._finishActive('replaced', 'replacement');
 
         this._active = { sessionId, owner, onEnd, consumeOnFill };
         return sessionId;
@@ -62,15 +54,7 @@ class MarketplaceSessionService {
      * @returns {boolean} True when the active session was ended
      */
     end(sessionId) {
-        if (!this._active || this._active.sessionId !== sessionId) return false;
-        const current = this._active;
-        this._active = null;
-        try {
-            current.onEnd?.('ended');
-        } catch (err) {
-            console.error('[MarketplaceSession] onEnd threw during end:', err);
-        }
-        return true;
+        return this.isActive(sessionId) && this._finishActive('ended', 'end');
     }
 
     /**
@@ -79,13 +63,17 @@ class MarketplaceSessionService {
      * @returns {boolean} True when an active session was ended
      */
     endAll() {
+        return this._finishActive('ended', 'endAll');
+    }
+
+    _finishActive(reason, operation) {
         if (!this._active) return false;
         const current = this._active;
-        this._active = null;
+        this._active = null; // Revoke ownership before calling the previous owner's cleanup.
         try {
-            current.onEnd?.('ended');
+            current.onEnd?.(reason);
         } catch (err) {
-            console.error('[MarketplaceSession] onEnd threw during endAll:', err);
+            console.error(`[MarketplaceSession] onEnd threw during ${operation}:`, err);
         }
         return true;
     }
@@ -96,7 +84,7 @@ class MarketplaceSessionService {
      * @returns {boolean}
      */
     isActive(sessionId) {
-        return this._active?.sessionId === sessionId;
+        return this._active !== null && this._active.sessionId === sessionId;
     }
 
     /**
@@ -116,10 +104,8 @@ class MarketplaceSessionService {
      * @returns {boolean} True if consumed and ended
      */
     consume(sessionId) {
-        if (!this._active || this._active.sessionId !== sessionId) return false;
-        if (!this._active.consumeOnFill) return false;
-        this.end(sessionId);
-        return true;
+        if (!this._active?.consumeOnFill) return false;
+        return this.end(sessionId);
     }
 
     /**
@@ -127,8 +113,7 @@ class MarketplaceSessionService {
      * Call this on endAll / character switch to ensure a clean slate.
      */
     clearAllMarketplaceUI() {
-        document.querySelectorAll('[data-mwi-custom-tab]').forEach((el) => el.remove());
-        document.querySelectorAll('[data-mwi-shrine-tab]').forEach((el) => el.remove());
+        document.querySelectorAll('[data-mwi-custom-tab], [data-mwi-shrine-tab]').forEach((el) => el.remove());
     }
 }
 

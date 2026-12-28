@@ -34,4 +34,3 @@ class ChatMessageSpacing {
 
 const chatMessageSpacing = new ChatMessageSpacing();
 export default chatMessageSpacing;
-export { ChatMessageSpacing };

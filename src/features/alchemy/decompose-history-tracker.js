@@ -15,11 +15,11 @@
  */
 
 import config from '../../core/config.js';
+import { findFrontAction, countAttempts, extractItemHrid, extractEnhancementLevel } from './alchemy-history-utils.js';
 import storage from '../../core/storage.js';
 import webSocketHook from '../../core/websocket.js';
 import dataManager from '../../core/data-manager.js';
 import { getItemPriceOutlierInfo } from '../../utils/market-data.js';
-import { getItemName as getLocalizedItemName } from '../../utils/game-i18n.js';
 
 const DECOMPOSE_ACTION_HRID = '/actions/alchemy/decompose';
 const CATALYST_OF_DECOMPOSITION_HRID = '/items/catalyst_of_decomposition';
@@ -32,7 +32,7 @@ class DecomposeHistoryTracker {
     constructor() {
         this.isInitialized = false;
         this.characterId = null;
-        this.activeSession = null; // Current in-progress session object
+        this.activeSession = null;
         this.handlers = {
             actionsUpdated: (data) => this.handleActionsUpdated(data),
             actionCompleted: (data) => this.handleActionCompleted(data),
@@ -69,7 +69,7 @@ class DecomposeHistoryTracker {
     }
 
     /**
-     * One-time cleanup of 0-attempt sessions persisted by a prior bug
+     * Prune old 0-attempt sessions when initializing or switching characters.
      * (queue reorders were mistaken for action changes, creating empty session rows)
      */
     async pruneEmptySessions() {
@@ -106,12 +106,7 @@ class DecomposeHistoryTracker {
      * @param {Object} data - WebSocket message data
      */
     async handleActionsUpdated(data) {
-        const actions = data.endCharacterActions || [];
-        // Queue reordering can reshuffle array order without anything actually starting —
-        // only the lowest-ordinal match is the active/front action.
-        const decomposeAction = actions
-            .filter((a) => a.actionHrid === DECOMPOSE_ACTION_HRID)
-            .reduce((front, a) => (!front || a.ordinal < front.ordinal ? a : front), null);
+        const decomposeAction = findFrontAction(data.endCharacterActions || [], DECOMPOSE_ACTION_HRID);
 
         if (decomposeAction) {
             const inputItemHrid = this.extractItemHrid(decomposeAction.primaryItemHash);
@@ -122,19 +117,15 @@ class DecomposeHistoryTracker {
             }
 
             if (!this.activeSession) {
-                // No active session — start one
                 await this.startSession(inputItemHrid, enhancementLevel, Date.now());
             } else if (
                 this.activeSession.inputItemHrid !== inputItemHrid ||
                 this.activeSession.enhancementLevel !== enhancementLevel
             ) {
-                // Different item or enhancement level — end current session and start new one
                 await this.endSession();
                 await this.startSession(inputItemHrid, enhancementLevel, Date.now());
             }
-            // Same item and level and active session — nothing to do
         } else if (this.activeSession) {
-            // No decompose action in the update — end any active session
             await this.endSession();
         }
     }
@@ -168,44 +159,28 @@ class DecomposeHistoryTracker {
         const itemDetails = dataManager.getItemDetails(inputItemHrid);
         const bulkMultiplier = itemDetails?.alchemyDetail?.bulkMultiplier ?? 1;
 
-        // Build a Set of valid output HRIDs from the input item's decompose items.
-        // This filters out incidental drops (essences, artisan's crates).
+        // Restrict output to the recipe, excluding incidental drops such as crates and essences.
         const decomposeItems = itemDetails?.alchemyDetail?.decomposeItems || [];
-        const validOutputHrids = new Set(decomposeItems.map((entry) => entry.itemHrid));
-
-        // Build a map of expected count per output for value calculation
-        const expectedCountMap = {};
-        for (const entry of decomposeItems) {
-            expectedCountMap[entry.itemHrid] = entry.count || 1;
-        }
+        const expectedCountMap = new Map(decomposeItems.map((entry) => [entry.itemHrid, entry.count || 1]));
 
         // Filter to only valid decompose outputs (exclude coins and incidentals)
         const validOutputItems = (data.endCharacterItems || []).filter(
-            (item) => item.itemHrid !== COIN_ITEM_HRID && validOutputHrids.has(item.itemHrid)
+            (item) => item.itemHrid !== COIN_ITEM_HRID && expectedCountMap.has(item.itemHrid)
         );
 
-        // Decompose outputs: each unique output item entry represents one successful action.
-        // Unlike transmute, there is no self-return — the input is always consumed.
-        // Group by unique output sets to count successes correctly.
-        // For efficiency procs, multiple entries of the same output item may appear.
-        // Count distinct entries of any valid output as one success each.
-        const successCount =
-            validOutputItems.length > 0
-                ? Math.max(
-                      ...Array.from(new Set(validOutputItems.map((i) => i.itemHrid))).map(
-                          (hrid) => validOutputItems.filter((i) => i.itemHrid === hrid).length
-                      )
-                  )
-                : 0;
+        // One success can yield several materials. Count the most frequent output
+        // rather than adding all entries from a batched update.
+        const occurrences = new Map();
+        let successCount = 0;
+        for (const { itemHrid } of validOutputItems) {
+            const count = (occurrences.get(itemHrid) || 0) + 1;
+            occurrences.set(itemHrid, count);
+            successCount = Math.max(successCount, count);
+        }
 
         // Derive actual attempt count from currentCount delta (handles batched efficiency procs)
         const currentCount = action.currentCount || 0;
-        let attemptCount;
-        if (this.lastCurrentCount !== null && currentCount > this.lastCurrentCount) {
-            attemptCount = currentCount - this.lastCurrentCount;
-        } else {
-            attemptCount = Math.max(successCount, 1);
-        }
+        const attemptCount = countAttempts(currentCount, this.lastCurrentCount, successCount);
         this.lastCurrentCount = currentCount;
 
         this.activeSession.totalAttempts += attemptCount;
@@ -215,7 +190,7 @@ class DecomposeHistoryTracker {
 
             for (const outputItem of validOutputItems) {
                 const outputItemHrid = outputItem.itemHrid;
-                const expectedCount = expectedCountMap[outputItemHrid] || 1;
+                const expectedCount = expectedCountMap.get(outputItemHrid);
 
                 if (!this.activeSession.results[outputItemHrid]) {
                     this.activeSession.results[outputItemHrid] = {
@@ -238,10 +213,8 @@ class DecomposeHistoryTracker {
                 this.activeSession.results[outputItemHrid].isOutlier = isOutlier;
                 this.activeSession.results[outputItemHrid].totalValue += (price || 0) * bulkMultiplier * expectedCount;
             }
-        }
 
-        // Track catalyst usage — catalysts are only consumed on success
-        if (successCount > 0) {
+            // Track catalyst usage — catalysts are only consumed on success
             const secondaryHrid = this.extractItemHrid(action.secondaryItemHash);
             if (secondaryHrid === CATALYST_OF_DECOMPOSITION_HRID) {
                 this.activeSession.catalystOfDecompositionUsed += successCount;
@@ -376,17 +349,7 @@ class DecomposeHistoryTracker {
      * @returns {string|null} Item HRID or null
      */
     extractItemHrid(hash) {
-        if (!hash) {
-            return null;
-        }
-
-        const parts = hash.split('::');
-        if (parts.length < 3) {
-            return null;
-        }
-
-        const hrid = parts[2];
-        return hrid.startsWith('/items/') ? hrid : null;
+        return extractItemHrid(hash);
     }
 
     /**
@@ -396,32 +359,7 @@ class DecomposeHistoryTracker {
      * @returns {number} Enhancement level (0 if not present or not a number)
      */
     extractEnhancementLevel(hash) {
-        if (!hash) {
-            return 0;
-        }
-
-        const parts = hash.split('::');
-        const last = parts[parts.length - 1];
-
-        if (last && !last.startsWith('/')) {
-            const parsed = parseInt(last, 10);
-            if (!isNaN(parsed) && parsed >= 0) {
-                return parsed;
-            }
-        }
-
-        return 0;
-    }
-
-    /**
-     * Get the item name from HRID via dataManager
-     * @param {string} itemHrid - Item HRID
-     * @returns {string} Item display name
-     */
-    getItemName(itemHrid) {
-        const details = dataManager.getItemDetails(itemHrid);
-        const fallback = details?.name || itemHrid.split('/').pop().replace(/_/g, ' ');
-        return getLocalizedItemName(itemHrid, fallback);
+        return extractEnhancementLevel(hash);
     }
 }
 

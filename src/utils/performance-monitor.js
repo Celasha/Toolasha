@@ -56,7 +56,7 @@ class PerformanceMonitor {
 
     /**
      * True while anything is collecting timings (the PFormance panel's rolling window, or the running totals).
-     * Call sites use it to decide whether to read the clock at all.
+     * Handler timings have a separate handlerTotalsEnabled switch.
      * @returns {boolean}
      */
     get active() {
@@ -168,8 +168,7 @@ class PerformanceMonitor {
         this._cleanup();
         const result = new Map();
 
-        for (const [name, entries] of this.measurements) {
-            if (entries.length === 0) continue;
+        for (const name of this.measurements.keys()) {
             const stats = this.getStats(name);
             if (stats) {
                 result.set(name, stats);
@@ -216,7 +215,7 @@ class PerformanceMonitor {
     }
 
     /**
-     * Clear all measurements
+     * Clear rolling measurements and snapshots, retaining the independent running totals.
      */
     reset() {
         this.measurements.clear();

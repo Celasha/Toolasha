@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createDeferred } from '../../test-support/deferred.js';
 
 vi.mock('../../core/data-manager.js', () => ({
     default: {
@@ -73,7 +74,7 @@ vi.mock('../../utils/action-context.js', () => ({
 vi.mock('../../utils/formatters.js', () => ({
     timeReadable: vi.fn((s) => `${s}s`),
     formatWithSeparator: vi.fn((n) => `${n}`),
-    formatDateTime: vi.fn(() => ''),
+    formatDateTime: vi.fn((date) => date.toTimeString().slice(0, 8)),
 }));
 
 vi.mock('../../utils/efficiency.js', () => ({
@@ -147,7 +148,7 @@ describe('ActionTimeDisplay action-name observer self-mutation guard', () => {
         }
     });
 
-    test('does not re-enter updateDisplay when the observer sees only our own marker span appear', async () => {
+    test('ignores repeated marker additions and removals', async () => {
         const updateSpy = vi.spyOn(instance, 'updateDisplay').mockImplementation(() => {});
         instance.reconnectActionNameObserver(actionNameElement);
 
@@ -156,19 +157,6 @@ describe('ActionTimeDisplay action-name observer self-mutation guard', () => {
         // happens for real via the leaked duplicate observer setupActionNameObserver used to
         // create). Without the guard, this would call updateDisplay() again, which would
         // re-edit the marker, which the observer would see again — forever.
-        instance.appendStatsToActionName(actionNameElement, 'stats');
-        await flushMutations();
-        expect(updateSpy).not.toHaveBeenCalled();
-
-        instance.clearAppendedStats(actionNameElement);
-        await flushMutations();
-        expect(updateSpy).not.toHaveBeenCalled();
-    });
-
-    test('settles across repeated add/remove cycles of only our own marker (proves no runaway recursion)', async () => {
-        const updateSpy = vi.spyOn(instance, 'updateDisplay').mockImplementation(() => {});
-        instance.reconnectActionNameObserver(actionNameElement);
-
         for (let i = 0; i < 5; i++) {
             instance.appendStatsToActionName(actionNameElement, `stats ${i}`);
             await flushMutations();
@@ -197,17 +185,18 @@ describe('ActionTimeDisplay action-name observer self-mutation guard', () => {
         // character switch. Before the fix, the first observer was never disconnected here,
         // leaving two live observers on the same node.
         instance.setupActionNameObserver(actionNameElement);
-        const firstObserver = instance.actionNameObserver;
         instance.setupActionNameObserver(actionNameElement);
-
-        expect(instance.actionNameObserver).not.toBe(firstObserver);
-
-        // If the first observer were still connected, our own marker mutation below would
-        // reach it too. Combined with the self-mutation guard this is defense in depth, but
-        // this test isolates the leak itself: only one observer should still be live.
-        instance.appendStatsToActionName(actionNameElement, 'stats');
+        actionNameElement.textContent = 'Foraging (7)';
         await flushMutations();
-        expect(updateSpy).not.toHaveBeenCalled();
+        expect(updateSpy).toHaveBeenCalledTimes(1);
+        const next = document.createElement('div');
+        instance.setupActionNameObserver(next);
+        actionNameElement.textContent = 'Old action';
+        await flushMutations();
+        expect(updateSpy).toHaveBeenCalledTimes(1);
+        next.textContent = 'Current action';
+        await flushMutations();
+        expect(updateSpy).toHaveBeenCalledTimes(2);
     });
 
     test('isSelfInflictedMutation returns false for a mixed batch containing a genuine change', () => {
@@ -402,11 +391,9 @@ describe('ActionTimeDisplay live invalidation subscribes to the common buffs_upd
 
     test('disable() cleans up the buffs_updated subscription', async () => {
         await instance.initialize();
-        expect(dataManager.on).toHaveBeenCalledWith('buffs_updated', expect.any(Function));
-
+        const [, handler] = dataManager.on.mock.calls.find(([event]) => event === 'buffs_updated');
         instance.disable();
-
-        expect(dataManager.off).toHaveBeenCalledWith('buffs_updated', expect.any(Function));
+        expect(dataManager.off).toHaveBeenCalledWith('buffs_updated', handler);
     });
 });
 
@@ -435,11 +422,6 @@ describe('ActionTimeDisplay current-unit partial progress (TLA-015)', () => {
         };
     }
 
-    test('T1 - no elapsed progress: remaining equals the full action time', () => {
-        const result = instance.calculateSingleQueueActionTime(makeAction(), actionDetails, inventoryLookup);
-        expect(result.totalTime).toBe(135);
-    });
-
     test('T2 - 60s elapsed of a 135s action: remaining is 75s, not 135s', () => {
         dataManager.getElapsedSecondsInCurrentUnit.mockReturnValue(60);
         const result = instance.calculateSingleQueueActionTime(makeAction(), actionDetails, inventoryLookup);
@@ -457,12 +439,11 @@ describe('ActionTimeDisplay current-unit partial progress (TLA-015)', () => {
         const action = makeAction({ maxCount: 3, currentCount: 0 });
         const result = instance.calculateSingleQueueActionTime(action, actionDetails, inventoryLookup);
         expect(result.totalTime).toBe(345);
-        expect(result.totalTime).not.toBe(405);
     });
 
     test('elapsed subtraction is clamped so total time never goes negative', () => {
         // Defensive edge case: elapsed reported >= full unit duration should never invert the sign.
-        dataManager.getElapsedSecondsInCurrentUnit.mockReturnValue(135);
+        dataManager.getElapsedSecondsInCurrentUnit.mockReturnValue(140);
         const result = instance.calculateSingleQueueActionTime(makeAction(), actionDetails, inventoryLookup);
         expect(result.totalTime).toBe(0);
     });
@@ -479,9 +460,9 @@ describe('ActionTimeDisplay current-unit partial progress (TLA-015)', () => {
         // calculateSingleQueueActionTime is shared by the current action and by queued-action loops;
         // the lookup key is scoped by (actionId, currentCount) so a queued action never inherits the
         // front action's elapsed time.
-        const queuedAction = makeAction({ id: 99, currentCount: 0 });
+        const queuedAction = makeAction({ id: 99, maxCount: 4, currentCount: 2 });
         instance.calculateSingleQueueActionTime(queuedAction, actionDetails, inventoryLookup);
-        expect(dataManager.getElapsedSecondsInCurrentUnit).toHaveBeenCalledWith(99, 0, 135);
+        expect(dataManager.getElapsedSecondsInCurrentUnit).toHaveBeenCalledWith(99, 2, 135);
     });
 
     test('enhancing: 60s elapsed of a 90s attempt reduces materialTime-equivalent total by the same amount', () => {
@@ -511,7 +492,7 @@ describe('ActionTimeDisplay current-unit partial progress (TLA-015)', () => {
 
     test("enhancing with Philosopher's Mirror: elapsed is subtracted from the guaranteed-success total too", () => {
         calculateEnhancementPredictions.mockReturnValue({
-            expectedAttempts: 5,
+            expectedAttempts: 12,
             expectedProtections: 0,
             perActionTime: 90,
             successMultiplier: 1,
@@ -528,7 +509,11 @@ describe('ActionTimeDisplay current-unit partial progress (TLA-015)', () => {
         };
         const enhancingDetails = { type: '/action_types/enhancing' };
 
-        const result = instance.calculateEnhancingQueueTime(enhancingAction, enhancingDetails, inventoryLookup);
+        const result = instance.calculateEnhancingQueueTime(enhancingAction, enhancingDetails, {
+            byHrid: { '/items/philosophers_mirror': 15 },
+            byEnhancedKey: {},
+        });
+        expect(result.count).toBe(5);
         // Guaranteed success: targetLevel(5) - currentLevel(0) = 5 attempts of 90s = 450s, minus 30s.
         expect(result.totalTime).toBe(420);
     });
@@ -697,10 +682,9 @@ describe('ActionTimeDisplay Current Action Bar DOM ownership (TLA-035)', () => {
         const newActionNameElement = document.createElement('div');
         newActionNameElement.className = 'Header_actionName__31-L2';
         newActionNameElement.textContent = 'Redwood Tree';
-        oldTime.parentNode.insertBefore(newActionNameElement, oldTime);
+        oldTime.previousElementSibling.replaceWith(newActionNameElement);
 
         instance.handleCharacterSwitch();
-        instance.createDisplayPanel();
 
         expect(oldTime.isConnected).toBe(false);
         expect(oldProfit.isConnected).toBe(false);
@@ -708,6 +692,8 @@ describe('ActionTimeDisplay Current Action Bar DOM ownership (TLA-035)', () => {
         expect(connectedProfitRows()).toHaveLength(1);
         expect(connectedTimeRows()[0]).not.toBe(oldTime);
         expect(connectedProfitRows()[0]).not.toBe(oldProfit);
+        expect(newActionNameElement.nextElementSibling).toBe(connectedTimeRows()[0]);
+        expect(connectedTimeRows()[0].nextElementSibling).toBe(connectedProfitRows()[0]);
     });
 
     test('normal steady state - one correct time row and one correct profit row exist side by side', () => {
@@ -761,24 +747,19 @@ describe('ActionTimeDisplay Current Action Bar DOM ownership (TLA-035)', () => {
     });
 });
 
-describe('ActionTimeDisplay Queued Actions edit-menu width stability (TLA-040)', () => {
-    let instance;
+function getQueueMountCallback() {
+    const call = domObserver.onClass.mock.calls.find(
+        ([featureId, className]) =>
+            featureId === 'ActionTimeDisplay-Queue' && className === 'QueuedActions_queuedActionsEditMenu'
+    );
+    return call?.[2];
+}
 
-    const STYLE_ID = 'toolasha-queue-edit-menu-width-styles';
-    const MARKER_CLASS = 'toolasha-queue-edit-menu-enhanced';
+function makeQueueMenu(entries = [{ ordinal: 1, name: 'Chop Redwood Tree' }]) {
+    const queueMenu = document.createElement('div');
+    queueMenu.className = 'QueuedActions_queuedActionsEditMenu__abc';
 
-    function getQueueMountCallback() {
-        const call = domObserver.onClass.mock.calls.find(
-            ([featureId, className]) =>
-                featureId === 'ActionTimeDisplay-Queue' && className === 'QueuedActions_queuedActionsEditMenu'
-        );
-        return call?.[2];
-    }
-
-    function makeQueueMenu() {
-        const queueMenu = document.createElement('div');
-        queueMenu.className = 'QueuedActions_queuedActionsEditMenu__abc';
-
+    entries.forEach(({ ordinal, name }) => {
         const actionDiv = document.createElement('div');
         actionDiv.className = 'QueuedActions_action__xyz';
 
@@ -787,15 +768,22 @@ describe('ActionTimeDisplay Queued Actions edit-menu width stability (TLA-040)',
 
         const textDiv = document.createElement('div');
         textDiv.className = 'QueuedActions_text__xyz';
-        textDiv.textContent = '#1Chop Redwood Tree';
+        textDiv.textContent = `#${ordinal}${name}`;
 
         actionTextContainer.appendChild(textDiv);
         actionDiv.appendChild(actionTextContainer);
         queueMenu.appendChild(actionDiv);
+    });
 
-        document.body.appendChild(queueMenu);
-        return queueMenu;
-    }
+    document.body.appendChild(queueMenu);
+    return queueMenu;
+}
+
+describe('ActionTimeDisplay Queued Actions edit-menu width stability (TLA-040)', () => {
+    let instance;
+
+    const STYLE_ID = 'toolasha-queue-edit-menu-width-styles';
+    const MARKER_CLASS = 'toolasha-queue-edit-menu-enhanced';
 
     beforeEach(() => {
         vi.clearAllMocks();
@@ -803,6 +791,7 @@ describe('ActionTimeDisplay Queued Actions edit-menu width stability (TLA-040)',
         document.head.querySelectorAll('style').forEach((el) => el.remove());
         instance = new ActionTimeDisplay();
         config.getSetting.mockImplementation((key) => key === 'actionQueue');
+        config.getSettingValue.mockImplementation((_key, fallback) => fallback);
         marketAPI.isLoaded.mockReturnValue(false);
 
         dataManager.getCurrentActions.mockReturnValue([
@@ -821,12 +810,103 @@ describe('ActionTimeDisplay Queued Actions edit-menu width stability (TLA-040)',
         dataManager.getElapsedSecondsInCurrentUnit.mockReturnValue(0);
     });
 
+    afterEach(() => instance.disable());
+
+    test('one observer handles a delayed first row and a temporarily empty queue', async () => {
+        const setup = vi.spyOn(instance, 'setupQueueMenuObserver');
+        instance.initializeQueueObserver();
+        const menu = makeQueueMenu();
+        const row = menu.firstElementChild;
+        row.remove();
+        getQueueMountCallback()(menu);
+        dataManager.getCurrentActions.mockReturnValueOnce([]);
+        menu.append(row);
+        await flushMutations();
+        expect(row.querySelector('.mwi-queue-action-time')).toBeNull();
+
+        menu.replaceChildren();
+        await flushMutations();
+        menu.append(row);
+        await flushMutations();
+        expect(row.querySelector('.mwi-queue-action-time')?.textContent).toMatch(/^\[100s\]/);
+        expect(setup).toHaveBeenCalledOnce();
+    });
+
+    test('a reorder during a pending quote wins and late profit markup does not trigger another calculation', async () => {
+        const [first] = dataManager.getCurrentActions();
+        dataManager.getCurrentActions.mockReturnValue([first, { ...first, id: 2, ordinal: 2 }]);
+        marketAPI.isLoaded.mockReturnValue(true);
+        const pending = createDeferred();
+        vi.spyOn(instance, 'calculateProfitForAction').mockResolvedValue(25).mockReturnValueOnce(pending.promise);
+        const profit = vi.spyOn(instance, 'calculateAndDisplayTotalProfit');
+        instance.initializeQueueObserver();
+        const menu = makeQueueMenu([
+            { ordinal: 1, name: 'Chop Redwood Tree' },
+            { ordinal: 2, name: 'Chop Redwood Tree' },
+        ]);
+        const list = document.createElement('div');
+        list.className = 'QueuedActions_actions__xyz';
+        list.append(...menu.children);
+        menu.append(list);
+        getQueueMountCallback()(menu);
+        list.prepend(list.lastElementChild);
+        await flushMutations();
+        expect(profit).toHaveBeenCalledTimes(2);
+        await profit.mock.results[1].value;
+        pending.resolve(999);
+        await profit.mock.results[0].value;
+        await flushMutations();
+        expect(profit).toHaveBeenCalledTimes(2);
+        expect(menu.querySelectorAll('.mwi-queue-action-time')).toHaveLength(2);
+        for (const row of list.children) {
+            expect(row.querySelector('.mwi-queue-action-profit').textContent).toContain('+25');
+        }
+        expect(menu.nextElementSibling.id).toBe('mwi-queue-total-time');
+        expect(menu.nextElementSibling.textContent).toContain('+50');
+    });
+
+    test.each(['replacement', 'disable', 'detach'])('a late quote cannot reclaim the menu after %s', async (end) => {
+        marketAPI.isLoaded.mockReturnValue(true);
+        const pending = createDeferred();
+        vi.spyOn(instance, 'calculateProfitForAction').mockReturnValueOnce(pending.promise);
+        const profit = vi.spyOn(instance, 'calculateAndDisplayTotalProfit');
+        const inject = vi.spyOn(instance, 'injectQueueTimes');
+        instance.initializeQueueObserver();
+        const mount = getQueueMountCallback();
+        const menu = makeQueueMenu();
+        mount(menu);
+        const total = menu.nextElementSibling;
+
+        let replacement;
+        if (end === 'disable') instance.disable();
+        else if (end === 'detach') menu.remove();
+        else {
+            marketAPI.isLoaded.mockReturnValue(false);
+            replacement = makeQueueMenu();
+            mount(replacement);
+        }
+
+        pending.resolve(999);
+        await profit.mock.results[0].value;
+        expect(menu.querySelector('.mwi-queue-action-profit').textContent).toBe('');
+        expect(total.textContent).not.toContain('999');
+        inject.mockClear();
+        menu.replaceChildren();
+        await flushMutations();
+        expect(inject).not.toHaveBeenCalled();
+        if (replacement) {
+            replacement.replaceChildren();
+            await flushMutations();
+            expect(inject).toHaveBeenCalledExactlyOnceWith(replacement);
+        }
+    });
+
     test('QW-01/QW-02: injected stylesheet gives the marker class one fixed 414px preferred inner width', () => {
         instance.initializeQueueObserver();
         const css = document.getElementById(STYLE_ID).textContent;
 
         expect(css).toContain(`.${MARKER_CLASS} {`);
-        expect(css).toContain('width: min(414px, calc(100vw - 64px));');
+        expect(css).toMatch(/^\s*width: min\(414px, calc\(100vw - 64px\)\);/m);
         expect(css).toContain('max-width: min(414px, calc(100vw - 64px));');
     });
 
@@ -842,7 +922,7 @@ describe('ActionTimeDisplay Queued Actions edit-menu width stability (TLA-040)',
         const css = document.getElementById(STYLE_ID).textContent;
 
         expect(css).toContain('@supports (width: 100dvw)');
-        expect(css).toContain('calc(100dvw - 64px)');
+        expect(css).toMatch(/^\s*width: min\(414px, calc\(100dvw - 64px\)\);/m);
     });
 
     test('QW-05: Toolasha timing/profit rows are constrained to wrap inside the marker width instead of driving it', () => {
@@ -898,6 +978,9 @@ describe('ActionTimeDisplay Queued Actions edit-menu width stability (TLA-040)',
         onMount(queueMenu);
 
         expect(queueMenu.classList.contains(MARKER_CLASS)).toBe(true);
+        const secondMenu = makeQueueMenu([]);
+        onMount(secondMenu);
+        expect(secondMenu.classList.contains(MARKER_CLASS)).toBe(true);
     });
 
     test('QW-06: native timing calculation is unchanged — the injected row still carries the real computed time text', () => {
@@ -905,11 +988,13 @@ describe('ActionTimeDisplay Queued Actions edit-menu width stability (TLA-040)',
         const onMount = getQueueMountCallback();
         const queueMenu = makeQueueMenu();
 
+        const setup = vi.spyOn(instance, 'setupQueueMenuObserver');
         onMount(queueMenu);
+        expect(setup).toHaveBeenCalledOnce();
 
         const timeDiv = queueMenu.querySelector('.mwi-queue-action-time');
         expect(timeDiv).not.toBeNull();
-        expect(timeDiv.textContent).toMatch(/^\[.+\]/);
+        expect(timeDiv.textContent).toMatch(/^\[100s\]/);
     });
 
     test('the actionQueue setting being off suppresses the per-row time text and the bottom total time, independent of actionQueue_showValue', () => {
@@ -927,12 +1012,14 @@ describe('ActionTimeDisplay Queued Actions edit-menu width stability (TLA-040)',
         expect(document.querySelector('#mwi-queue-total-time')).toBeNull();
     });
 
-    test('actionQueue off but actionQueue_showValue on still renders the bottom summary box for the (async) profit line, with no stray leading line break', () => {
+    test('actionQueue off but actionQueue_showValue on still renders the bottom summary box for the (async) profit line, with no stray leading line break', async () => {
         config.getSetting.mockImplementation(() => false);
         config.getSettingValue.mockImplementation((key, fallback) =>
             key === 'actionQueue_showValue' ? true : fallback
         );
         marketAPI.isLoaded.mockReturnValue(true);
+        vi.spyOn(instance, 'calculateProfitForAction').mockResolvedValue(123);
+        const profit = vi.spyOn(instance, 'calculateAndDisplayTotalProfit');
         instance.initializeQueueObserver();
         const onMount = getQueueMountCallback();
         const queueMenu = makeQueueMenu();
@@ -941,9 +1028,10 @@ describe('ActionTimeDisplay Queued Actions edit-menu width stability (TLA-040)',
 
         const totalDiv = document.querySelector('#mwi-queue-total-time');
         expect(totalDiv).not.toBeNull();
-        // No time text was ever written, and no profit result has resolved yet - the box starts
-        // empty rather than carrying a leftover '<br>' from the old unconditional concatenation.
         expect(totalDiv.innerHTML).toBe('');
+        await profit.mock.results[0].value;
+        expect(totalDiv.textContent).toContain('+123');
+        expect(totalDiv.querySelector('br')).toBeNull();
     });
 
     test('the hover tooltip (injectQueueTimesTooltip) renders nothing at all when actionQueue is off', () => {
@@ -1096,38 +1184,6 @@ describe('ActionTimeDisplay queue completion display style setting (actionQueue_
         '/actions/woodcutting/birch': { type: '/action_types/woodcutting', name: 'Chop Birch Tree' },
     };
 
-    function makeQueueMenuWithActions(entries) {
-        const queueMenu = document.createElement('div');
-        queueMenu.className = 'QueuedActions_queuedActionsEditMenu__abc';
-
-        entries.forEach(({ ordinal, name }) => {
-            const actionDiv = document.createElement('div');
-            actionDiv.className = 'QueuedActions_action__xyz';
-
-            const actionTextContainer = document.createElement('div');
-            actionTextContainer.className = 'QueuedActions_actionText__xyz';
-
-            const textDiv = document.createElement('div');
-            textDiv.className = 'QueuedActions_text__xyz';
-            textDiv.textContent = `#${ordinal}${name}`;
-
-            actionTextContainer.appendChild(textDiv);
-            actionDiv.appendChild(actionTextContainer);
-            queueMenu.appendChild(actionDiv);
-        });
-
-        document.body.appendChild(queueMenu);
-        return queueMenu;
-    }
-
-    function getQueueMountCallback() {
-        const call = domObserver.onClass.mock.calls.find(
-            ([featureId, className]) =>
-                featureId === 'ActionTimeDisplay-Queue' && className === 'QueuedActions_queuedActionsEditMenu'
-        );
-        return call?.[2];
-    }
-
     beforeEach(() => {
         vi.clearAllMocks();
         document.body.innerHTML = '';
@@ -1170,7 +1226,7 @@ describe('ActionTimeDisplay queue completion display style setting (actionQueue_
     function renderQueueMenu() {
         instance.initializeQueueObserver();
         const onMount = getQueueMountCallback();
-        const queueMenu = makeQueueMenuWithActions([
+        const queueMenu = makeQueueMenu([
             { ordinal: 1, name: 'Chop Redwood Tree' },
             { ordinal: 2, name: 'Chop Oak Tree' },
             { ordinal: 3, name: 'Chop Birch Tree' },
@@ -1179,53 +1235,31 @@ describe('ActionTimeDisplay queue completion display style setting (actionQueue_
         return [...queueMenu.querySelectorAll('.mwi-queue-action-time')].map((el) => el.textContent);
     }
 
-    test('default (no setting set) preserves prior behavior: clock time only, no "Complete in"', () => {
-        config.getSettingValue.mockImplementation((_key, fallback) => fallback);
-
-        const rows = renderQueueMenu();
-        const completeAtText = t('actionTimeDisplay.completeAt', { time: '' });
-        const completeInPrefix = t('actionTimeDisplay.completeIn', {});
-
-        rows.forEach((text) => {
-            expect(text).toContain(completeAtText);
-            expect(text).not.toContain(completeInPrefix);
-        });
+    test.each(['default', 'relative', 'both'])('shows cumulative completion for every row in %s mode', (style) => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(new Date(2026, 0, 12, 8, 0, 0));
+            config.getSettingValue.mockImplementation((key, fallback) =>
+                key === 'actionQueue_completionTimeStyle' && style !== 'default' ? style : fallback
+            );
+            const rows = renderQueueMenu();
+            expect(rows).toHaveLength(3);
+            const durations = ['3900s', '13200s', '19380s'];
+            const clocks = ['09:05:00', '11:40:00', '13:23:00'];
+            rows.forEach((text, index) => {
+                const relative = t('actionTimeDisplay.completeIn', { time: durations[index] });
+                const absolute = t('actionTimeDisplay.completeAt', { time: clocks[index] });
+                if (style === 'default') expect(text).not.toContain(t('actionTimeDisplay.completeIn', { time: '' }));
+                else expect(text).toContain(relative);
+                if (style === 'relative') expect(text).not.toContain(t('actionTimeDisplay.completeAt', { time: '' }));
+                else expect(text).toContain(absolute);
+            });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
-    // formatters.js is mocked above (timeReadable -> `${s}s`, formatDateTime -> ''), matching the
-    // rest of this test file's convention of asserting on raw seconds rather than locale-formatted
-    // strings. In real usage timeReadable renders these as "1h 05m 00s" / "3h 40m 00s" / "5h 23m 00s".
-    test("style 'relative' shows cumulative running duration per row (1h05m -> 3h40m -> 5h23m), no clock time", () => {
-        config.getSettingValue.mockImplementation((key, fallback) =>
-            key === 'actionQueue_completionTimeStyle' ? 'relative' : fallback
-        );
-
-        const [row1, row2, row3] = renderQueueMenu();
-        const completeAtPrefix = t('actionTimeDisplay.completeAt', {});
-
-        expect(row1).toContain(t('actionTimeDisplay.completeIn', { time: '3900s' }));
-        expect(row2).toContain(t('actionTimeDisplay.completeIn', { time: '13200s' }));
-        expect(row3).toContain(t('actionTimeDisplay.completeIn', { time: '19380s' }));
-        [row1, row2, row3].forEach((text) => expect(text).not.toContain(completeAtPrefix));
-    });
-
-    test("style 'both' shows cumulative duration and clock time together on every row", () => {
-        config.getSettingValue.mockImplementation((key, fallback) =>
-            key === 'actionQueue_completionTimeStyle' ? 'both' : fallback
-        );
-
-        const [row1, row2, row3] = renderQueueMenu();
-        const completeAtText = t('actionTimeDisplay.completeAt', { time: '' });
-
-        expect(row1).toContain(t('actionTimeDisplay.completeIn', { time: '3900s' }));
-        expect(row1).toContain(completeAtText);
-        expect(row2).toContain(t('actionTimeDisplay.completeIn', { time: '13200s' }));
-        expect(row2).toContain(completeAtText);
-        expect(row3).toContain(t('actionTimeDisplay.completeIn', { time: '19380s' }));
-        expect(row3).toContain(completeAtText);
-    });
-
-    test('a truly-infinite action still suppresses completion text for itself and every later row, under every style', () => {
+    test.each(['absolute', 'relative', 'both'])('infinity suppresses later completion text in %s mode', (style) => {
         dataManager.getCurrentActions.mockReturnValue([
             {
                 id: 1,
@@ -1245,12 +1279,12 @@ describe('ActionTimeDisplay queue completion display style setting (actionQueue_
             },
         ]);
         config.getSettingValue.mockImplementation((key, fallback) =>
-            key === 'actionQueue_completionTimeStyle' ? 'both' : fallback
+            key === 'actionQueue_completionTimeStyle' ? style : fallback
         );
 
         instance.initializeQueueObserver();
         const onMount = getQueueMountCallback();
-        const queueMenu = makeQueueMenuWithActions([
+        const queueMenu = makeQueueMenu([
             { ordinal: 1, name: 'Chop Redwood Tree' },
             { ordinal: 2, name: 'Chop Oak Tree' },
         ]);
@@ -1258,9 +1292,7 @@ describe('ActionTimeDisplay queue completion display style setting (actionQueue_
 
         const rows = [...queueMenu.querySelectorAll('.mwi-queue-action-time')].map((el) => el.textContent);
 
-        expect(rows[0]).toBe('[∞]');
-        expect(rows[1]).not.toContain('Complete in');
-        expect(rows[1]).not.toContain('Complete at');
+        expect(rows).toEqual(['[∞]', '[9300s]']);
     });
 });
 

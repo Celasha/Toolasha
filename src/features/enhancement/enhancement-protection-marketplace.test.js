@@ -86,14 +86,20 @@ describe('EnhancementProtectionMarketplace', () => {
 
     test('does not inject into a menu opened for an unrelated item selector (no prior click)', async () => {
         const feature = new EnhancementProtectionMarketplace();
-        makeEnhancingPanelWithProtectionSlot('/items/sinister_cape');
-        // No click on the protection container, no watch started.
-        void feature;
-
-        const menu = appendMenu();
-        await flushMicrotasks();
-
-        expect(menu.querySelector('button')).toBeNull();
+        const { container } = makeEnhancingPanelWithProtectionSlot('/items/sinister_cape');
+        feature.initialize();
+        try {
+            const menu = appendMenu();
+            await flushMicrotasks();
+            expect(menu.querySelector('button')).toBeNull();
+            menu.remove();
+            container.click();
+            const protectionMenu = appendMenu();
+            await flushMicrotasks();
+            expect(protectionMenu.querySelector('button')).not.toBeNull();
+        } finally {
+            feature.disable();
+        }
     });
 
     test('clicking the injected button navigates to the marketplace for the cheapest option and dismisses the popup', async () => {
@@ -105,13 +111,17 @@ describe('EnhancementProtectionMarketplace', () => {
         const menu = appendMenu();
         await flushMicrotasks();
 
-        const outsideClickSpy = vi.fn();
-        document.body.addEventListener('mousedown', outsideClickSpy);
-
-        menu.querySelector('button').click();
-
-        expect(navigateToMarketplace).toHaveBeenCalledWith('/items/mirror_of_protection', 0);
-        expect(outsideClickSpy).toHaveBeenCalledTimes(1);
+        const dismiss = (event) => {
+            if (!menu.contains(event.target)) menu.remove();
+        };
+        document.body.addEventListener('mousedown', dismiss);
+        try {
+            menu.querySelector('button').click();
+            expect(navigateToMarketplace).toHaveBeenCalledWith('/items/mirror_of_protection', 0);
+            expect(menu.isConnected).toBe(false);
+        } finally {
+            document.body.removeEventListener('mousedown', dismiss);
+        }
     });
 
     test('does not inject a button when the enhancing item hrid cannot be resolved from the panel', async () => {
@@ -156,14 +166,15 @@ describe('EnhancementProtectionMarketplace', () => {
         expect(menu.querySelectorAll('button').length).toBe(1);
     });
 
-    test('a repeated click on the container does not attach a second listener', () => {
+    test('attaching twice only starts one menu watch per click', () => {
         const feature = new EnhancementProtectionMarketplace();
         const { container } = makeEnhancingPanelWithProtectionSlot('/items/sinister_cape');
-
+        const watch = vi.spyOn(feature, '_watchForMenu').mockImplementation(() => {});
         feature._attachClickWatcher(container);
         feature._attachClickWatcher(container);
-
-        expect(feature.containerClickHandlers.has(container)).toBe(true);
+        container.click();
+        expect(watch).toHaveBeenCalledTimes(1);
+        feature.disable();
     });
 
     test('disable() removes click listeners so a later click no longer starts a menu watch', async () => {

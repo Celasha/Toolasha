@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { t } from '../../../core/i18n.js';
 
 const mocks = vi.hoisted(() => ({
     itemDetailMap: {},
@@ -32,7 +33,10 @@ beforeEach(() => {
     };
     // A non-empty drop table so a resolved container with real itemTotals is never silently
     // treated as "known non-monetary with no loot" purely because a test's itemTotals is empty.
-    mocks.openableLootDropMap = { '/items/large_treasure_chest': [{ itemHrid: '/items/coin', dropRate: 0.9 }] };
+    mocks.openableLootDropMap = {
+        '/items/large_treasure_chest': [{ itemHrid: '/items/coin', dropRate: 0.9 }],
+        '/items/bag_of_10_cowbells': [{ itemHrid: '/items/cowbell', dropRate: 1, minCount: 10, maxCount: 10 }],
+    };
     mocks.currentCharacterId = null;
     mocks.currentCharacterName = null;
 });
@@ -59,31 +63,13 @@ describe('detectImportSource (section 16)', () => {
         expect(result.source).toBe('edible');
     });
 
-    test('rejects invalid JSON', () => {
-        const result = detectImportSource('not json');
-
-        expect(result.source).toBeNull();
-        expect(result.error).toBeTruthy();
-    });
-
-    test('rejects a JSON shape matching neither supported format', () => {
-        const result = detectImportSource(JSON.stringify({ foo: 'bar' }));
-
-        expect(result.source).toBeNull();
-        expect(result.error).toBeTruthy();
-    });
-
-    test('rejects an array at the top level', () => {
-        const result = detectImportSource(JSON.stringify([1, 2, 3]));
-
-        expect(result.source).toBeNull();
-    });
-
-    test('rejects an ambiguous export matching both shapes', () => {
-        const result = detectImportSource(JSON.stringify({ chests: {}, Chest_Open_Data: {} }));
-
-        expect(result.source).toBeNull();
-        expect(result.error).toBeTruthy();
+    test.each([
+        ['not json', t('openableAnalytics.importParseFailedGeneric')],
+        [JSON.stringify({ foo: 'bar' }), t('openableAnalytics.importUnrecognizedFormat')],
+        ['[1,2,3]', t('openableAnalytics.importUnsupportedFormat')],
+        [JSON.stringify({ chests: {}, Chest_Open_Data: {} }), t('openableAnalytics.importAmbiguousFormat')],
+    ])('rejects %s with a specific reason', (input, error) => {
+        expect(detectImportSource(input)).toEqual({ source: null, error });
     });
 });
 
@@ -151,9 +137,9 @@ describe('parseCombatSuiteExport', () => {
         expect(result.ownerMismatch).toBeNull();
     });
 
-    test('section 17: a chest with zero/missing opened count is silently ignored, not a warning', () => {
+    test.each([0, undefined])('ignores empty opened count %s without a warning', (opened) => {
         const { containers, warnings } = parseCombatSuiteExport(
-            exportJson({ '/items/purples_gift': { name: 'Purples Gift', total: { opened: 0, loot: {} } } })
+            exportJson({ '/items/purples_gift': { name: 'Purples Gift', total: { opened, loot: {} } } })
         );
 
         expect(containers).toHaveLength(1);
@@ -199,33 +185,12 @@ describe('parseCombatSuiteExport', () => {
         expect(result.status).toBe('invalid');
     });
 
-    test('section 18: rejects a string count instead of coercing "100" to 100', () => {
+    test.each(['100', -5, 5.5, Number.MAX_SAFE_INTEGER + 1])('rejects invalid opening count %s', (opened) => {
         const { containers, warnings } = parseCombatSuiteExport(
-            JSON.stringify({
-                chests: { '/items/large_treasure_chest': { total: { opened: '100', loot: {} } } },
-            })
+            JSON.stringify({ chests: { '/items/large_treasure_chest': { total: { opened, loot: {} } } } })
         );
-
         expect(containers).toHaveLength(0);
         expect(warnings.some((w) => w.includes('invalid opened count'))).toBe(true);
-    });
-
-    test('section 18: rejects a negative count', () => {
-        const { containers, warnings } = parseCombatSuiteExport(
-            JSON.stringify({ chests: { '/items/large_treasure_chest': { total: { opened: -5, loot: {} } } } })
-        );
-
-        expect(containers).toHaveLength(0);
-        expect(warnings.length).toBeGreaterThan(0);
-    });
-
-    test('section 18: rejects a fractional count', () => {
-        const { containers, warnings } = parseCombatSuiteExport(
-            JSON.stringify({ chests: { '/items/large_treasure_chest': { total: { opened: 5.5, loot: {} } } } })
-        );
-
-        expect(containers).toHaveLength(0);
-        expect(warnings.length).toBeGreaterThan(0);
     });
 
     test('section 18: a missing loot block on a real opened count fails closed rather than becoming Actual 0 / huge Expected', () => {
@@ -273,42 +238,22 @@ describe('parseCombatSuiteExport', () => {
         expect(warnings).toHaveLength(0);
     });
 
-    test('TLA-030: exact deterministic Bag Of 10 Cowbells history is silently skipped', () => {
-        mocks.openableLootDropMap = {
-            '/items/bag_of_10_cowbells': [{ itemHrid: '/items/cowbell', dropRate: 1, minCount: 10, maxCount: 10 }],
-        };
+    test.each([
+        [120, false],
+        [119, true],
+    ])('keeps only contradictory cowbell counts (%i gained)', (count, keep) => {
         const { containers, warnings } = parseCombatSuiteExport(
             JSON.stringify({
                 chests: {
                     '/items/bag_of_10_cowbells': {
                         name: 'Bag Of 10 Cowbells',
-                        total: { opened: 12, loot: { '/items/cowbell': { count: 120 } } },
+                        total: { opened: 12, loot: { '/items/cowbell': { count } } },
                     },
                 },
             })
         );
-
-        expect(containers).toHaveLength(0);
-        expect(warnings).toHaveLength(0);
-    });
-
-    test('TLA-030: contradictory deterministic import data is preserved fail-open', () => {
-        mocks.openableLootDropMap = {
-            '/items/bag_of_10_cowbells': [{ itemHrid: '/items/cowbell', dropRate: 1, minCount: 10, maxCount: 10 }],
-        };
-        const { containers } = parseCombatSuiteExport(
-            JSON.stringify({
-                chests: {
-                    '/items/bag_of_10_cowbells': {
-                        name: 'Bag Of 10 Cowbells',
-                        total: { opened: 12, loot: { '/items/cowbell': { count: 119 } } },
-                    },
-                },
-            })
-        );
-
-        expect(containers).toHaveLength(1);
-        expect(containers[0].containerHrid).toBe('/items/bag_of_10_cowbells');
+        expect(warnings).toEqual([]);
+        expect(containers.map((c) => c.containerHrid)).toEqual(keep ? ['/items/bag_of_10_cowbells'] : []);
     });
 });
 
@@ -349,9 +294,6 @@ describe('parseEdibleExport', () => {
     });
 
     test('TLA-030: Edible deterministic Bag Of 10 Cowbells history is skipped too', () => {
-        mocks.openableLootDropMap = {
-            '/items/bag_of_10_cowbells': [{ itemHrid: '/items/cowbell', dropRate: 1, minCount: 10, maxCount: 10 }],
-        };
         const raw = JSON.stringify({
             Chest_Open_Data: {
                 p1: {
@@ -382,18 +324,26 @@ describe('parseEdibleExport', () => {
         ]);
     });
 
-    test('section 20: resolves the player automatically via an exact current-character-ID match', () => {
-        mocks.currentCharacterId = 'p2';
-        const result = parseEdibleExport(edibleJson({ p2: { 玩家昵称: 'Other', 开箱数据: {} } }));
-
+    test.each([
+        ['id over conflicting name', 'p2', 'Celasha', undefined],
+        ['unique name', null, 'Other', undefined],
+        ['manual choice', 'p1', 'Celasha', 'p2'],
+    ])('imports the matching player by %s', (_, id, name, playerId) => {
+        mocks.currentCharacterId = id;
+        mocks.currentCharacterName = name;
+        const raw = edibleJson({
+            p2: {
+                玩家昵称: 'Other',
+                开箱数据: { 'Large Treasure Chest': { 总计开箱数量: 4, 获得物品: { Coin: { 数量: 123 } } } },
+            },
+        });
+        const result = parseEdibleExport(raw, { playerId });
         expect(result.needsPlayerSelection).toBeFalsy();
-    });
-
-    test('section 20: resolves the player automatically via a unique exact current-character-name match', () => {
-        mocks.currentCharacterName = 'Other';
-        const result = parseEdibleExport(edibleJson({ p2: { 玩家昵称: 'Other', 开箱数据: {} } }));
-
-        expect(result.needsPlayerSelection).toBeFalsy();
+        expect(result).toMatchObject({
+            status: 'ready',
+            ownerName: 'Other',
+            containers: [{ containerCount: 4, itemTotals: { '/items/coin': 123 } }],
+        });
     });
 
     test('section 20: an ambiguous name match (two players share the current character name) still requires a picker', () => {
@@ -401,14 +351,6 @@ describe('parseEdibleExport', () => {
         const result = parseEdibleExport(edibleJson({ p2: { 玩家昵称: 'Celasha', 开箱数据: {} } }));
 
         expect(result.needsPlayerSelection).toBe(true);
-    });
-
-    test('imports the specified player’s data when playerId is provided among multiple players', () => {
-        const raw = edibleJson({ p2: { 玩家昵称: 'Other', 开箱数据: {} } });
-        const result = parseEdibleExport(raw, { playerId: 'p1' });
-
-        expect(result.needsPlayerSelection).toBeFalsy();
-        expect(result.containers).toHaveLength(1);
     });
 
     test('skips and warns about an unmatched gained-item name while still importing the container', () => {
@@ -429,33 +371,8 @@ describe('parseEdibleExport', () => {
         const { containers, warnings } = parseEdibleExport(raw);
 
         expect(containers[0].itemTotals).toEqual({ '/items/coin': 5000 });
-        expect(warnings.some((w) => w.includes('1 gained item'))).toBe(true);
-    });
-
-    test('IMPORT-3 / OA-9: an unmatched gained item marks the container sourceDataComplete: false, not a falsely complete import', () => {
-        const raw = JSON.stringify({
-            Chest_Open_Data: {
-                p1: {
-                    玩家昵称: 'Celasha',
-                    开箱数据: {
-                        'Large Treasure Chest': {
-                            总计开箱数量: 100,
-                            获得物品: { Coin: { 数量: 5000 }, 'Some Unknown Item': { 数量: 3 } },
-                        },
-                    },
-                },
-            },
-        });
-
-        const { containers } = parseEdibleExport(raw);
-
         expect(containers[0].sourceDataComplete).toBe(false);
-    });
-
-    test('a container with every gained item matched is sourceDataComplete: true', () => {
-        const { containers } = parseEdibleExport(edibleJson());
-
-        expect(containers[0].sourceDataComplete).toBe(true);
+        expect(warnings.some((w) => w.includes('1 gained item'))).toBe(true);
     });
 
     test('invalid JSON is reported as an explicit invalid state', () => {

@@ -161,7 +161,7 @@ class UnitOverlay {
         const positions = new Map();
         const ancestors = new Map();
         for (const { side, area } of SIDES) {
-            const units = [...document.querySelectorAll(`${area} ${UNIT_SELECTOR}`)];
+            const units = document.querySelectorAll(`${area} ${UNIT_SELECTOR}`);
             if (units.length !== this.deps.rosterSize(side)) continue;
             units.forEach((unit, index) => {
                 const anchor = unit.querySelector(STATUS_SELECTOR) || unit;
@@ -222,7 +222,7 @@ class UnitOverlay {
         const badge = side === 'p' && config.getSetting('combatLive_unitBadges') ? this.deps.getBadge(index) : null;
         // Monsters have no badge, but keep its slot empty so their icons sit in the same row under the card as a
         // player's, instead of up where the badge would be
-        const keepSlot = !badge && side === 'm';
+        const keepSlot = side === 'm';
         entry.badge.style.display = badge || keepSlot ? 'block' : 'none';
         entry.badge.style.visibility = keepSlot ? 'hidden' : 'visible';
         if (badge) {
@@ -240,9 +240,10 @@ class UnitOverlay {
             side === 'p' ? 'combatLive_playerEffects' : 'combatLive_monsterEffects',
             'all'
         );
-        const buffs = config.getSetting('combatLive_buffIcons')
-            ? filterEffects(this.deps.getBuffs(side, index, now), mode)
-            : [];
+        const buffs =
+            mode !== 'none' && config.getSetting('combatLive_buffIcons')
+                ? filterEffects(this.deps.getBuffs(side, index, now), mode)
+                : [];
         this.syncIcons(entry, buffs, getSprite);
     }
 
@@ -295,12 +296,13 @@ class UnitOverlay {
         wrap.style.cssText = `position:relative; width:${size}px; height:${size}px; box-sizing:border-box; border:2px solid ${
             KIND_COLORS[buff.kind] || '#999'
         }; border-radius:4px; background:rgba(0,0,0,0.65); display:inline-flex; align-items:center; justify-content:center; color:#fff; font-size:${Math.round(size * 0.6)}px; overflow:visible;`;
+        const suffix = buff.abilityHrid?.split('/').pop() || '';
         // The tooltip is set once, so it does not flicker while a countdown ticks
         wrap.title = buff.symbol
             ? t(`combatLive.${buff.id}`)
             : buff.kind === 'status' && !buff.abilityHrid
               ? t(`combatLive.status_${buff.status}`)
-              : getAbilityName(buff.abilityHrid, buff.abilityHrid.split('/').pop());
+              : getAbilityName(buff.abilityHrid, suffix);
 
         if (buff.symbol) {
             const symbol = document.createElement('span');
@@ -314,11 +316,11 @@ class UnitOverlay {
             svg.setAttribute('width', String(size - 4));
             svg.setAttribute('height', String(size - 4));
             const use = document.createElementNS(SVG_NS, 'use');
-            use.setAttribute('href', `${sprite}#${buff.abilityHrid.split('/').pop()}`);
+            use.setAttribute('href', `${sprite}#${suffix}`);
             svg.appendChild(use);
             wrap.appendChild(svg);
         } else {
-            wrap.append(buff.abilityHrid.split('/').pop().charAt(0).toUpperCase());
+            wrap.append(suffix.charAt(0).toUpperCase());
         }
 
         const label = document.createElement('span');

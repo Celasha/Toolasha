@@ -142,9 +142,7 @@ class CombatBattleCounter {
         this.isLabyrinth = false;
         this.labyrinthAttempt = 0;
         this.battleId = data.battleId;
-        const isDungeon = combatAction
-            ? dataManager.getActionDetails(combatAction.actionHrid)?.combatZoneInfo?.isDungeon === true
-            : false;
+        const isDungeon = dataManager.getActionDetails(combatAction.actionHrid)?.combatZoneInfo?.isDungeon === true;
 
         if (isDungeon) {
             this.isDungeon = true;
@@ -177,10 +175,10 @@ class CombatBattleCounter {
 
         const currentAction = document.querySelector(CURRENT_ACTION_SELECTOR);
         const nameRow = currentAction?.querySelector(ACTION_NAME_SELECTOR);
-        if (!currentAction || !nameRow) return;
+        if (!nameRow) return;
 
         let el = document.getElementById(COUNTER_ID);
-        if (!el || !el.isConnected) {
+        if (!el) {
             el = document.createElement('span');
             el.id = COUNTER_ID;
             el.style.cssText = 'color: rgba(255,255,255,0.6); margin-left: 6px; white-space: nowrap;';

@@ -7,6 +7,7 @@
  */
 
 import { t } from '../../core/i18n.js';
+import { getActionName, getMonsterName } from '../../utils/game-i18n.js';
 
 // Same 10 non-combat skill types as task-sorter.js's TASK_ORDER, keyed by the
 // action_type HRID so classification doesn't depend on parsing display text.
@@ -31,16 +32,6 @@ export const TASK_SKILL_TYPES = {
 // Task Auto-Reroll and Task Reroll Protection's popup list rendering, which both
 // derive this same slug from `action.type?.split('/').pop() || 'other'`.
 const TASK_TYPE_LABELS = {
-    milking: t('labSim.skillMilking'),
-    foraging: t('labSim.skillForaging'),
-    woodcutting: t('labSim.skillWoodcutting'),
-    cheesesmithing: t('labSim.skillCheesesmithing'),
-    crafting: t('labSim.skillCrafting'),
-    tailoring: t('labSim.skillTailoring'),
-    cooking: t('labSim.skillCooking'),
-    brewing: t('labSim.skillBrewing'),
-    alchemy: t('labSim.skillAlchemy'),
-    enhancing: t('labSim.skillEnhancing'),
     combat: t('guildCreditValue.buffLabelCombat'),
     other: t('taskSkillGroups.otherTypeLabel'),
 };
@@ -51,7 +42,11 @@ const TASK_TYPE_LABELS = {
  * @returns {string}
  */
 export function getTaskTypeLabel(type) {
-    return TASK_TYPE_LABELS[type] || type.charAt(0).toUpperCase() + type.slice(1);
+    return (
+        TASK_SKILL_TYPES[`/action_types/${type}`] ||
+        TASK_TYPE_LABELS[type] ||
+        type.charAt(0).toUpperCase() + type.slice(1)
+    );
 }
 
 /**
@@ -64,7 +59,7 @@ export function getTaskTypeLabel(type) {
 export function getActionSkillType(actionHrid, gameData) {
     const action = gameData?.actionDetailMap?.[actionHrid];
     const type = action?.type;
-    return type && TASK_SKILL_TYPES[type] ? type : null;
+    return type && TASK_SKILL_TYPES[type] !== undefined ? type : null;
 }
 
 /**
@@ -83,4 +78,59 @@ export function countActionsBySkillType(gameData) {
         }
     }
     return counts;
+}
+
+/**
+ * List selectable reroll targets with each multi-monster zone's full membership.
+ * @param {Object} gameData - Current client data
+ * @returns {{items: Object[], zoneMonsters: Object<string,string[]>}} Localized choices in display order
+ */
+export function getRerollTargets(gameData) {
+    const items = [];
+    const zoneMonsters = {};
+
+    for (const [hrid, action] of Object.entries(gameData.actionDetailMap || {})) {
+        if (action.type === '/action_types/combat') {
+            const monsterHrids = new Set();
+            const fightInfo = action.combatZoneInfo?.fightInfo;
+            if (fightInfo) {
+                for (const spawn of fightInfo.randomSpawnInfo?.spawns || []) {
+                    if (spawn.combatMonsterHrid) monsterHrids.add(spawn.combatMonsterHrid);
+                }
+                for (const spawn of fightInfo.bossSpawns || []) {
+                    if (spawn.combatMonsterHrid) monsterHrids.add(spawn.combatMonsterHrid);
+                }
+            }
+            const dungeonInfo = action.combatZoneInfo?.dungeonInfo;
+            if (dungeonInfo) {
+                for (const wave of Object.values(dungeonInfo.fixedSpawnsMap || {})) {
+                    for (const spawn of wave) {
+                        if (spawn.combatMonsterHrid) monsterHrids.add(spawn.combatMonsterHrid);
+                    }
+                }
+                for (const spawnInfo of Object.values(dungeonInfo.randomSpawnInfoMap || {})) {
+                    for (const spawn of spawnInfo.spawns || []) {
+                        if (spawn.combatMonsterHrid) monsterHrids.add(spawn.combatMonsterHrid);
+                    }
+                }
+            }
+            if (monsterHrids.size > 1) {
+                zoneMonsters[hrid] = [...monsterHrids];
+                items.push({ hrid, name: getActionName(hrid, action.name), type: 'zone', isZone: true });
+            }
+            continue;
+        }
+        items.push({
+            hrid,
+            name: getActionName(hrid, action.name),
+            type: action.type?.split('/').pop() || 'other',
+        });
+    }
+
+    for (const [hrid, monster] of Object.entries(gameData.combatMonsterDetailMap || {})) {
+        items.push({ hrid, name: getMonsterName(hrid, monster.name), type: 'combat' });
+    }
+
+    items.sort((a, b) => a.name.localeCompare(b.name));
+    return { items, zoneMonsters };
 }

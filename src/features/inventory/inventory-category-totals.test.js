@@ -60,7 +60,7 @@ function buildInventoryDOM() {
 
     const hiddenPanel = document.createElement('div');
     hiddenPanel.className = 'TabPanel_tabPanel__tXMJF TabPanel_hidden__26UM3';
-    hiddenPanel.appendChild(buildGrid('Loots', [1]));
+    hiddenPanel.appendChild(buildGrid('Loots', [4000000]));
 
     tabPanelsContainer.appendChild(visiblePanel);
     tabPanelsContainer.appendChild(hiddenPanel);
@@ -72,6 +72,7 @@ function buildInventoryDOM() {
 describe('InventoryCategoryTotals.updateAllCategoryTotals', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
+        inventoryBadgeManager.currentInventoryElem = null;
     });
 
     test('injects a total onto each visible category label, skipping Currencies', () => {
@@ -89,25 +90,30 @@ describe('InventoryCategoryTotals.updateAllCategoryTotals', () => {
         expect(currencies.querySelector('[data-mwi-category-total]')).toBeNull();
         expect(loots.querySelector('[data-mwi-category-total]').textContent).toBe('7.5M');
         expect(labyrinth.querySelector('[data-mwi-category-total]').textContent).toBe('4.6M');
-    });
-
-    test('does not count tiles from a hidden sibling tab panel', () => {
-        const inventoryItems = buildInventoryDOM();
-        document.body.appendChild(inventoryItems);
-        inventoryBadgeManager.currentInventoryElem = inventoryItems;
-
-        inventoryCategoryTotals.updateAllCategoryTotals();
-
-        const visibleLootsLabel = inventoryItems.querySelector(
-            '[class*="TabPanel_tabPanel"]:not([class*="TabPanel_hidden"]) [class*="Inventory_label"]:nth-of-type(1)'
-        );
-        // The visible "Loots" total (7.5M) must not include the hidden panel's stale 1-value tile.
-        const lootsSpan = inventoryItems.querySelectorAll('[data-mwi-category-total]')[0];
-        expect(lootsSpan.textContent).toBe('7.5M');
-        expect(visibleLootsLabel).toBeTruthy();
+        expect(inventoryItems.querySelector('[class*="TabPanel_hidden"] [data-mwi-category-total]')).toBeNull();
     });
 
     test('does nothing when currentInventoryElem is not set', () => {
-        expect(() => inventoryCategoryTotals.updateAllCategoryTotals()).not.toThrow();
+        const detached = buildInventoryDOM();
+        document.body.append(detached);
+        inventoryCategoryTotals.updateAllCategoryTotals();
+        expect(detached.querySelector('[data-mwi-category-total]')).toBeNull();
+    });
+    test('cancels a pending category update across disable and re-enable', () => {
+        vi.useFakeTimers();
+        const update = vi.spyOn(inventoryCategoryTotals, 'updateAllCategoryTotals');
+        try {
+            inventoryCategoryTotals.initialize();
+            inventoryCategoryTotals.scheduleUpdate();
+            inventoryCategoryTotals.disable();
+            inventoryCategoryTotals.initialize();
+            inventoryCategoryTotals.scheduleUpdate();
+            vi.runAllTimers();
+            expect(update).toHaveBeenCalledTimes(1);
+        } finally {
+            inventoryCategoryTotals.disable();
+            update.mockRestore();
+            vi.useRealTimers();
+        }
     });
 });

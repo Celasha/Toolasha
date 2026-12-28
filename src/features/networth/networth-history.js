@@ -16,6 +16,91 @@ const MAX_DETAIL_SNAPSHOTS = 25; // ~24h of hourly snapshots + 1 buffer
 /** Gap threshold for chart line breaks (2 hours) */
 export const GAP_THRESHOLD_MS = 2 * 60 * 60 * 1000;
 
+function historyKey(characterId) {
+    return 'networth_' + characterId;
+}
+
+function detailHistoryKey(characterId) {
+    return 'networthDetail_' + characterId;
+}
+
+/**
+ * Build the compact hourly item map. The live breakdown also needs display names.
+ * @param {Object} data - Calculated net worth
+ * @param {string} [goldLabel] - Supply a localized label to include display names
+ * @returns {Object} Item, asset and listing entries keyed as in stored history
+ */
+export function buildDetailItems(data, goldLabel) {
+    const record = (count, amount, name) => {
+        const entry = { count, value: Math.round(amount) };
+        if (goldLabel !== undefined) entry.name = name;
+        return entry;
+    };
+    const items = {};
+
+    const coins = Math.round(data.coins);
+    items['/items/coin:0'] = record(coins, coins, goldLabel);
+
+    for (const item of data.currentAssets.inventory.breakdown) {
+        if (!item.itemHrid) continue;
+        const key = `${item.itemHrid}:${item.enhancementLevel || 0}`;
+        items[key] = record(item.count || 0, item.value || 0, item.name);
+    }
+
+    for (const item of data.currentAssets.equipped.breakdown) {
+        if (!item.itemHrid) continue;
+        const key = `${item.itemHrid}:${item.enhancementLevel || 0}`;
+        items[key] = record(1, item.value || 0, item.name);
+    }
+
+    for (const room of data.fixedAssets.houses.breakdown) {
+        items[`house:${room.hrid}`] = record(room.level, room.cost, room.name);
+    }
+
+    for (const ability of data.fixedAssets.abilities.breakdown) {
+        items[`ability:${ability.hrid}`] = record(1, ability.cost, ability.name);
+    }
+
+    for (const book of data.fixedAssets.abilityBooks.breakdown) {
+        if (!book.itemHrid) continue;
+        items[`abilitybook:${book.itemHrid}`] = record(book.count || 1, book.value || 0, book.name);
+    }
+
+    for (const listing of data.currentAssets.listings.breakdown) {
+        if (!listing.itemHrid) continue;
+        const dir = listing.isSell ? 'sell' : 'buy';
+        const key = `listing:${dir}:${listing.itemHrid}:${listing.enhancementLevel || 0}`;
+        if (items[key]) {
+            items[key].value += Math.round(listing.value);
+            items[key].count += 1;
+        } else {
+            items[key] = record(1, listing.value, listing.name);
+        }
+    }
+    return items;
+}
+
+/**
+ * @param {Array} history - Chronological hourly or detail snapshots
+ * @param {number} targetTs - Timestamp to compare
+ * @returns {Object|null} Closest snapshot, keeping the first entry on ties
+ */
+export function closestSnapshot(history, targetTs) {
+    if (history.length === 0) return null;
+
+    let closest = history[0];
+    let closestDiff = Math.abs(closest.t - targetTs);
+
+    for (let i = 1; i < history.length; i++) {
+        const diff = Math.abs(history[i].t - targetTs);
+        if (diff < closestDiff) {
+            closest = history[i];
+            closestDiff = diff;
+        }
+    }
+
+    return closest;
+}
 class NetworthHistory {
     constructor() {
         this.generation = 0;
@@ -41,9 +126,8 @@ class NetworthHistory {
             return;
         }
 
-        // Load existing history from storage
-        const storageKey = `networth_${this.characterId}`;
-        const detailKey = `networthDetail_${this.characterId}`;
+        const storageKey = historyKey(this.characterId);
+        const detailKey = detailHistoryKey(this.characterId);
         const [history, details] = await Promise.all([
             storage.get(storageKey, STORE_NAME, []),
             storage.get(detailKey, STORE_NAME, []),
@@ -52,11 +136,9 @@ class NetworthHistory {
         this.history = history;
         this.detailHistory = details;
 
-        // Take an immediate first snapshot
         await this.takeSnapshot();
         if (generation !== this.generation) return;
 
-        // Start hourly interval
         const intervalId = setInterval(() => this.takeSnapshot(), SNAPSHOT_INTERVAL);
         this.timerRegistry.registerInterval(intervalId);
     }
@@ -85,16 +167,14 @@ class NetworthHistory {
 
         this.pushSnapshot(snapshot);
 
-        // Take item-level detail snapshot for 24h breakdown
         this.takeDetailSnapshot(data);
 
-        // Persist to storage
-        const storageKey = `networth_${this.characterId}`;
+        const storageKey = historyKey(this.characterId);
         const generation = this.generation;
         await storage.set(storageKey, this.history, STORE_NAME, true);
         if (generation !== this.generation) return;
 
-        const detailKey = `networthDetail_${this.characterId}`;
+        const detailKey = detailHistoryKey(this.characterId);
         await storage.set(detailKey, this.detailHistory, STORE_NAME, true);
     }
 
@@ -108,7 +188,6 @@ class NetworthHistory {
 
         if (this.history.length < 3) return;
 
-        // Count consecutive same-total entries from the end
         const currentTotal = snapshot.total;
         let runStart = this.history.length - 1;
         while (runStart > 0 && this.history[runStart - 1].total === currentTotal) {
@@ -116,7 +195,7 @@ class NetworthHistory {
         }
 
         const runLength = this.history.length - runStart;
-        // If run is 3+, remove all middle entries (keep first and last of run)
+        // Keep the first and last timestamp of an unchanged run.
         if (runLength >= 3) {
             this.history.splice(runStart + 1, runLength - 2);
         }
@@ -129,57 +208,9 @@ class NetworthHistory {
      * @param {Object} data - Current networthData from calculateNetworth()
      */
     takeDetailSnapshot(data) {
-        const items = {};
-
-        // Gold
-        items['/items/coin:0'] = { count: Math.round(data.coins), value: Math.round(data.coins) };
-
-        // Inventory items
-        for (const item of data.currentAssets.inventory.breakdown) {
-            if (!item.itemHrid) continue;
-            const key = `${item.itemHrid}:${item.enhancementLevel || 0}`;
-            items[key] = { count: item.count || 0, value: Math.round(item.value || 0) };
-        }
-
-        // Equipped items
-        for (const item of data.currentAssets.equipped.breakdown) {
-            if (!item.itemHrid) continue;
-            const key = `${item.itemHrid}:${item.enhancementLevel || 0}`;
-            items[key] = { count: 1, value: Math.round(item.value || 0) };
-        }
-
-        // Houses (fixed assets)
-        for (const room of data.fixedAssets.houses.breakdown) {
-            items[`house:${room.hrid}`] = { count: room.level, value: Math.round(room.cost) };
-        }
-
-        // Abilities (fixed assets)
-        for (const ability of data.fixedAssets.abilities.breakdown) {
-            items[`ability:${ability.hrid}`] = { count: 1, value: Math.round(ability.cost) };
-        }
-
-        // Ability books (fixed assets)
-        for (const book of data.fixedAssets.abilityBooks.breakdown) {
-            if (!book.itemHrid) continue;
-            items[`abilitybook:${book.itemHrid}`] = { count: book.count || 1, value: Math.round(book.value || 0) };
-        }
-
-        // Market listings
-        for (const listing of data.currentAssets.listings.breakdown) {
-            if (!listing.itemHrid) continue;
-            const dir = listing.isSell ? 'sell' : 'buy';
-            const key = `listing:${dir}:${listing.itemHrid}:${listing.enhancementLevel || 0}`;
-            if (items[key]) {
-                items[key].value += Math.round(listing.value);
-                items[key].count += 1;
-            } else {
-                items[key] = { count: 1, value: Math.round(listing.value) };
-            }
-        }
-
+        const items = buildDetailItems(data);
         this.detailHistory.push({ t: Date.now(), items });
 
-        // Trim to rolling window
         if (this.detailHistory.length > MAX_DETAIL_SNAPSHOTS) {
             this.detailHistory.splice(0, this.detailHistory.length - MAX_DETAIL_SNAPSHOTS);
         }
@@ -192,20 +223,7 @@ class NetworthHistory {
      * @returns {Object|null} Detail snapshot { t, items } or null if none available
      */
     getDetailSnapshot(targetTs) {
-        if (this.detailHistory.length === 0) return null;
-
-        let closest = this.detailHistory[0];
-        let closestDiff = Math.abs(closest.t - targetTs);
-
-        for (let i = 1; i < this.detailHistory.length; i++) {
-            const diff = Math.abs(this.detailHistory[i].t - targetTs);
-            if (diff < closestDiff) {
-                closest = this.detailHistory[i];
-                closestDiff = diff;
-            }
-        }
-
-        return closest;
+        return closestSnapshot(this.detailHistory, targetTs);
     }
 
     /**
@@ -224,7 +242,7 @@ class NetworthHistory {
         const idx = this.history.findIndex((s) => s.t === timestamp);
         if (idx === -1) return;
         this.history.splice(idx, 1);
-        const storageKey = `networth_${this.characterId}`;
+        const storageKey = historyKey(this.characterId);
         await storage.set(storageKey, this.history, STORE_NAME);
     }
 

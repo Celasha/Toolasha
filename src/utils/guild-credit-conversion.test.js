@@ -80,7 +80,6 @@ describe('buildCheapestPerCredit', () => {
     });
 
     test('excludeHrids skips a source item entirely, e.g. Guild Token pricing itself into the credit table (TLA-041)', () => {
-        const GUILD_TOKEN = '/items/guild_token';
         mockGetItemPrice.mockImplementation((hrid, opts) => {
             if (opts.mode !== 'ask') return 0;
             if (hrid === GUILD_TOKEN) return 1; // would win as "cheapest" if not excluded
@@ -95,29 +94,25 @@ describe('buildCheapestPerCredit', () => {
 
         const withoutExclusion = buildCheapestPerCredit(itemDetailMap);
         expect(withoutExclusion.sell[CREDIT]).toBeCloseTo(0.1); // guild_token's own price leaks in
+        expect(buildCheapestPerCredit(itemDetailMap, [])).toEqual(withoutExclusion);
 
         const { sell } = buildCheapestPerCredit(itemDetailMap, [GUILD_TOKEN]);
         expect(sell[CREDIT]).toBeCloseTo(10); // only ITEM_A considered
     });
 
-    test('default excludeHrids ([]) preserves existing behavior for the sole existing caller', () => {
-        mockGetItemPrice.mockImplementation((hrid, opts) => (opts.mode === 'ask' ? 100 : 0));
-        const itemDetailMap = {
-            [ITEM_A]: { guildCreditConversions: [{ creditItemHrid: CREDIT, itemCount: 1, creditCount: 10 }] },
-        };
-        expect(buildCheapestPerCredit(itemDetailMap)).toEqual(buildCheapestPerCredit(itemDetailMap, []));
-    });
-
     test('tracks isOutlier alongside the winning cheapest price for each side', () => {
         mockGetItemPriceOutlierInfo.mockImplementation((hrid, opts) => {
-            if (opts.mode === 'ask') return { value: 100, isOutlier: true };
-            return { value: 40, isOutlier: false };
+            if (opts.mode === 'ask') return { value: hrid === ITEM_A ? 120 : 100, isOutlier: hrid === ITEM_B };
+            return { value: hrid === ITEM_A ? 40 : 50, isOutlier: hrid === ITEM_B };
         });
 
-        const { sellOutlier, buyOutlier } = buildCheapestPerCredit({
+        const { sellOutlier, buyOutlier, sellSource, buySource } = buildCheapestPerCredit({
             [ITEM_A]: { guildCreditConversions: [{ creditItemHrid: CREDIT, itemCount: 1, creditCount: 10 }] },
+            [ITEM_B]: { guildCreditConversions: [{ creditItemHrid: CREDIT, itemCount: 1, creditCount: 10 }] },
         });
 
+        expect(sellSource[CREDIT]).toMatchObject({ itemHrid: ITEM_B, price: 100 });
+        expect(buySource[CREDIT]).toMatchObject({ itemHrid: ITEM_A, price: 40 });
         expect(sellOutlier[CREDIT]).toBe(true);
         expect(buyOutlier[CREDIT]).toBe(false);
     });

@@ -3,8 +3,9 @@
  * Share its reverse lookups across features without retaining obsolete maps.
  * Prices, equipment, buffs and localized names are resolved by each caller.
  */
+import { GATHERING_TYPES } from './profit-constants.js';
 const indexes = new WeakMap();
-const gatheringTypes = new Set(['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking']);
+const gatheringTypes = new Set(GATHERING_TYPES);
 
 function getIndex(actions) {
     if (!actions || typeof actions !== 'object') return null;

@@ -40,10 +40,8 @@ class MarketOrderTotals {
 
         this.isInitialized = true;
 
-        // Setup data listeners for listing updates
         this.setupDataListeners();
 
-        // Setup DOM observer for header
         this.setupObserver();
     }
 
@@ -96,7 +94,6 @@ class MarketOrderTotals {
                 continue;
             }
 
-            // Unclaimed coins
             unclaimed += listing.unclaimedCoinCount || 0;
 
             // Skip cancelled or fully claimed listings
@@ -139,7 +136,6 @@ class MarketOrderTotals {
      * @param {HTMLElement} totalLevelElem - Total level element
      */
     injectDisplay(totalLevelElem) {
-        // Skip if already injected
         if (this.displayElement && document.body.contains(this.displayElement)) {
             return;
         }
@@ -173,7 +169,6 @@ class MarketOrderTotals {
             totalLevelElem.insertAdjacentElement('afterend', this.displayElement);
         }
 
-        // Initial update
         this.updateDisplay();
     }
 
@@ -183,18 +178,12 @@ class MarketOrderTotals {
     updateDisplay() {
         if (!this.displayElement || !document.body.contains(this.displayElement)) {
             const headerElement = document.querySelector('[class*="Header_totalLevel"]');
-            if (headerElement) {
-                this.injectDisplay(headerElement);
-            }
-
-            if (!this.displayElement || !document.body.contains(this.displayElement)) {
-                return;
-            }
+            if (headerElement) this.injectDisplay(headerElement);
+            return; // injectDisplay renders the initial totals.
         }
 
         const totals = this.calculateTotals();
 
-        // Check if we have no data yet (all zeros)
         const hasNoData = totals.buyOrders === 0 && totals.sellOrders === 0 && totals.unclaimed === 0;
 
         this.displayElement.style.justifyContent = hasNoData ? 'flex-end' : 'flex-start';
@@ -223,7 +212,6 @@ class MarketOrderTotals {
             return;
         }
 
-        // Format values for display
         const boValue = formatKMB(totals.buyOrders);
         const soValue = formatKMB(totals.sellOrders);
         const unclaimedValue = formatKMB(totals.unclaimed);
@@ -242,7 +230,6 @@ class MarketOrderTotals {
             ? `<span style="${tileStyle} background: rgba(74, 222, 128, 0.16);">🏷️</span>`
             : '';
 
-        // Update display
         this.displayElement.innerHTML = `
             <div style="${itemStyle}" title="${t('marketOrderTotals.buyOrdersTooltip')}">
                 ${buyIcon}

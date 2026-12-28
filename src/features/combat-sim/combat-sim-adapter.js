@@ -22,13 +22,14 @@ import {
     DUNGEON_ENTRY_KEYS,
     DUNGEON_CHEST_KEYS,
 } from '../../utils/combat-constants.js';
+import { sortCombatAbilities } from '../../utils/combat-abilities.js';
 
 // Re-exported so the sim's own files keep importing these from the adapter
 export { COMBAT_SHRINE_HRIDS, getCombatGuildBuffHridForShrine, DUNGEON_ENTRY_KEYS, DUNGEON_CHEST_KEYS };
 
 /**
  * Extract all required game data maps from initClientData for the sim engine.
- * @returns {Object|null} Plain object with all 15 game data maps, or null if data unavailable
+ * @returns {Object|null} Game data maps used by the sim, or null if unavailable
  */
 export function buildGameDataPayload() {
     const clientData = dataManager.getInitClientData();
@@ -129,6 +130,46 @@ function getSelfPersonalCombatBuffContext() {
     };
 }
 
+function addEquipment(dto, item, itemDetailMap) {
+    const type = itemDetailMap[item.itemHrid]?.equipmentDetail?.type;
+    if (type) dto.equipment[type] = { hrid: item.itemHrid, enhancementLevel: item.enhancementLevel || 0 };
+}
+
+function triggerBuilder(triggerMap) {
+    return (hrid) => {
+        const rawTriggers = triggerMap[hrid];
+        if (!Array.isArray(rawTriggers)) return null;
+
+        return rawTriggers.map((t) => ({
+            dependencyHrid: t.dependencyHrid,
+            conditionHrid: t.conditionHrid,
+            comparatorHrid: t.comparatorHrid,
+            value: t.value || 0,
+        }));
+    };
+}
+
+function consumableSlots(items, buildTriggers, count = 3) {
+    return Array.from({ length: count }, (_, i) => {
+        const hrid = items?.[i]?.itemHrid;
+        return hrid ? { hrid, triggers: buildTriggers(hrid) } : null;
+    });
+}
+
+function equippedAbilitySlots(abilities, abilityDetailMap, buildTriggers, experienceByHrid) {
+    const slots = Array(5).fill(null);
+    let normalIndex = 1;
+    for (const ability of abilities) {
+        const hrid = ability?.abilityHrid;
+        if (!hrid) continue;
+        const dto = { hrid, level: ability.level || 1, triggers: buildTriggers(hrid) };
+        if (experienceByHrid) dto.experience = experienceByHrid[hrid] || 0;
+        if (abilityDetailMap?.[hrid]?.isSpecialAbility) slots[0] = dto;
+        else if (normalIndex < slots.length) slots[normalIndex++] = dto;
+    }
+    return slots;
+}
+
 /**
  * Build a player DTO from the current character data.
  * Outputs the format expected by Player.createFromDTO():
@@ -173,12 +214,7 @@ export function buildPlayerDTO() {
         abilities: [],
         houseRooms: {},
         tokenUpgrades: { speed: 0, efficiency: 0, success: 0, doubleProgress: 0 },
-        communityBuffLevels: { productionEfficiency: 0, enhancingSpeed: 0, gatheringQuantity: 0, experience: 0 },
         shrineLevels: {},
-        hasMooPass: false,
-        characterAchievements: [],
-        personalCombatBuffs: { buffs: [] },
-        taskEligibleMonsterHrids: [],
     };
 
     // Extract all skill levels (combat + skilling)
@@ -245,33 +281,18 @@ export function buildPlayerDTO() {
 
     if (equipmentMap && equipmentMap.size > 0) {
         for (const [, item] of equipmentMap) {
-            const itemDetail = itemDetailMap[item.itemHrid];
-            if (!itemDetail?.equipmentDetail?.type) continue;
-            dto.equipment[itemDetail.equipmentDetail.type] = {
-                hrid: item.itemHrid,
-                enhancementLevel: item.enhancementLevel || 0,
-            };
+            addEquipment(dto, item, itemDetailMap);
         }
     } else if (Array.isArray(characterData.characterItems)) {
         // Fallback: array format (Map not yet populated)
         for (const item of characterData.characterItems) {
             if (!item.itemLocationHrid || item.itemLocationHrid.includes('/item_locations/inventory')) continue;
-            const itemDetail = itemDetailMap[item.itemHrid];
-            if (!itemDetail?.equipmentDetail?.type) continue;
-            dto.equipment[itemDetail.equipmentDetail.type] = {
-                hrid: item.itemHrid,
-                enhancementLevel: item.enhancementLevel || 0,
-            };
+            addEquipment(dto, item, itemDetailMap);
         }
     } else if (characterData.characterEquipment) {
         for (const key in characterData.characterEquipment) {
             const item = characterData.characterEquipment[key];
-            const itemDetail = itemDetailMap[item.itemHrid];
-            if (!itemDetail?.equipmentDetail?.type) continue;
-            dto.equipment[itemDetail.equipmentDetail.type] = {
-                hrid: item.itemHrid,
-                enhancementLevel: item.enhancementLevel || 0,
-            };
+            addEquipment(dto, item, itemDetailMap);
         }
     }
 
@@ -281,44 +302,9 @@ export function buildPlayerDTO() {
         ...(characterData.consumableCombatTriggersMap || {}),
     };
 
-    /**
-     * Convert raw trigger data to DTOs for Trigger.createFromDTO.
-     * @param {string} hrid - Ability or consumable HRID
-     * @returns {Array<Object>} Trigger DTOs
-     */
-    const buildTriggerDTOs = (hrid) => {
-        const rawTriggers = triggerMap[hrid];
-        if (!Array.isArray(rawTriggers)) return null;
-
-        return rawTriggers.map((t) => ({
-            dependencyHrid: t.dependencyHrid,
-            conditionHrid: t.conditionHrid,
-            comparatorHrid: t.comparatorHrid,
-            value: t.value || 0,
-        }));
-    };
-
-    // Extract food slots → array of { hrid, triggers }
-    const foodSlots = characterData.actionTypeFoodSlotsMap?.['/action_types/combat'] || [];
-    for (let i = 0; i < 3; i++) {
-        const item = foodSlots[i];
-        if (item?.itemHrid) {
-            dto.food.push({ hrid: item.itemHrid, triggers: buildTriggerDTOs(item.itemHrid) });
-        } else {
-            dto.food.push(null);
-        }
-    }
-
-    // Extract drink slots → array of { hrid, triggers }
-    const drinkSlots = characterData.actionTypeDrinkSlotsMap?.['/action_types/combat'] || [];
-    for (let i = 0; i < 3; i++) {
-        const item = drinkSlots[i];
-        if (item?.itemHrid) {
-            dto.drinks.push({ hrid: item.itemHrid, triggers: buildTriggerDTOs(item.itemHrid) });
-        } else {
-            dto.drinks.push(null);
-        }
-    }
+    const buildTriggerDTOs = triggerBuilder(triggerMap);
+    dto.food = consumableSlots(characterData.actionTypeFoodSlotsMap?.['/action_types/combat'], buildTriggerDTOs);
+    dto.drinks = consumableSlots(characterData.actionTypeDrinkSlotsMap?.['/action_types/combat'], buildTriggerDTOs);
 
     // Extract equipped abilities → array of { hrid, level, triggers, experience }
     // combatUnit.combatAbilities carries no slotNumber itself, so normal-slot order is resolved
@@ -333,35 +319,13 @@ export function buildPlayerDTO() {
             slotNumberByHrid[ability.abilityHrid] = ability.slotNumber;
         }
     }
-    const equippedAbilities = [...(characterData.combatUnit?.combatAbilities || [])].sort((a, b) => {
-        const slotA = slotNumberByHrid[a?.abilityHrid];
-        const slotB = slotNumberByHrid[b?.abilityHrid];
-        if (slotA == null || slotB == null) return 0;
-        return slotA - slotB;
-    });
-    // Slot 0 = special ability, slots 1-4 = normal abilities
-    for (let i = 0; i < 5; i++) {
-        dto.abilities.push(null);
-    }
-
-    let normalAbilityIndex = 1;
-    for (const ability of equippedAbilities) {
-        if (!ability?.abilityHrid) continue;
-
-        const isSpecial = clientData?.abilityDetailMap?.[ability.abilityHrid]?.isSpecialAbility || false;
-        const abilityDTO = {
-            hrid: ability.abilityHrid,
-            level: ability.level || 1,
-            triggers: buildTriggerDTOs(ability.abilityHrid),
-            experience: abilityExperienceByHrid[ability.abilityHrid] || 0,
-        };
-
-        if (isSpecial) {
-            dto.abilities[0] = abilityDTO;
-        } else if (normalAbilityIndex < 5) {
-            dto.abilities[normalAbilityIndex++] = abilityDTO;
-        }
-    }
+    const equippedAbilities = sortCombatAbilities(characterData.combatUnit?.combatAbilities || [], slotNumberByHrid);
+    dto.abilities = equippedAbilitySlots(
+        equippedAbilities,
+        clientData?.abilityDetailMap,
+        buildTriggerDTOs,
+        abilityExperienceByHrid
+    );
 
     // Extract house room levels
     for (const house of Object.values(characterData.characterHouseRoomMap || {})) {
@@ -434,7 +398,7 @@ export function parseShykaiImport(jsonString) {
         const p = slotData.player;
         if (!p) continue;
 
-        // Skip blank/empty players (all levels at 1 and no equipment)
+        // Blank slots have no equipment and neither stamina nor attack above 1.
         const hasEquipment = Array.isArray(p.equipment) ? p.equipment.some((e) => e.itemHrid) : false;
         const hasLevels = (p.staminaLevel || 1) > 1 || (p.attackLevel || 1) > 1;
         if (!hasEquipment && !hasLevels) continue;
@@ -462,8 +426,7 @@ export function parseShykaiImport(jsonString) {
         // (achievementHrid -> true/false) rather than Toolasha's native array-of-objects shape.
         // Normalize it into the same {achievementHrid, isCompleted} representation
         // buildPlayerDTO()/buildPartyMemberDTO() already produce, so the engine never needs
-        // import-specific logic. Missing/malformed evidence stays the neutral empty array set
-        // above rather than borrowing another player's/session's completion state.
+        // import-specific logic. Do not borrow completion data from another session.
         if (slotData.achievements && typeof slotData.achievements === 'object') {
             dto.characterAchievements = Object.entries(slotData.achievements).map(([achievementHrid, isCompleted]) => ({
                 achievementHrid,
@@ -497,38 +460,11 @@ export function parseShykaiImport(jsonString) {
             }
         }
 
-        // Trigger map helper
-        const triggerMap = slotData.triggerMap || {};
-        const buildTriggers = (hrid) => {
-            const raw = triggerMap[hrid];
-            if (!Array.isArray(raw)) return null;
-            return raw.map((t) => ({
-                dependencyHrid: t.dependencyHrid,
-                conditionHrid: t.conditionHrid,
-                comparatorHrid: t.comparatorHrid,
-                value: t.value || 0,
-            }));
-        };
-
-        // Food
+        const buildTriggers = triggerBuilder(slotData.triggerMap || {});
         const foodSlots = slotData.food?.['/action_types/combat'] || [];
-        for (const slot of foodSlots) {
-            if (slot.itemHrid) {
-                dto.food.push({ hrid: slot.itemHrid, triggers: buildTriggers(slot.itemHrid) });
-            } else {
-                dto.food.push(null);
-            }
-        }
-
-        // Drinks
         const drinkSlots = slotData.drinks?.['/action_types/combat'] || [];
-        for (const slot of drinkSlots) {
-            if (slot.itemHrid) {
-                dto.drinks.push({ hrid: slot.itemHrid, triggers: buildTriggers(slot.itemHrid) });
-            } else {
-                dto.drinks.push(null);
-            }
-        }
+        dto.food = consumableSlots(foodSlots, buildTriggers, foodSlots.length);
+        dto.drinks = consumableSlots(drinkSlots, buildTriggers, drinkSlots.length);
 
         // Abilities
         const abilitySlots = slotData.abilities || [];
@@ -596,8 +532,6 @@ function buildPartyMemberDTO(profile, clientData, battleData) {
         abilities: [],
         houseRooms: {},
         shrineLevels: {},
-        hasMooPass: false,
-        characterAchievements: [],
         personalCombatBuffs: { buffs: [] },
         taskEligibleMonsterHrids: [],
     };
@@ -636,12 +570,7 @@ function buildPartyMemberDTO(profile, clientData, battleData) {
     if (profile.profile?.wearableItemMap) {
         for (const key in profile.profile.wearableItemMap) {
             const item = profile.profile.wearableItemMap[key];
-            const itemDetail = itemDetailMap[item.itemHrid];
-            if (!itemDetail?.equipmentDetail?.type) continue;
-            dto.equipment[itemDetail.equipmentDetail.type] = {
-                hrid: item.itemHrid,
-                enhancementLevel: item.enhancementLevel || 0,
-            };
+            addEquipment(dto, item, itemDetailMap);
         }
     }
 
@@ -656,77 +585,28 @@ function buildPartyMemberDTO(profile, clientData, battleData) {
         ...(battlePlayer?.consumableCombatTriggersMap || profile.profile?.consumableCombatTriggersMap || {}),
     };
 
-    const buildTriggerDTOs = (hrid) => {
-        const rawTriggers = triggerMap[hrid];
-        if (!Array.isArray(rawTriggers)) return null;
-        return rawTriggers.map((t) => ({
-            dependencyHrid: t.dependencyHrid,
-            conditionHrid: t.conditionHrid,
-            comparatorHrid: t.comparatorHrid,
-            value: t.value || 0,
-        }));
-    };
-
-    // Consumables: prefer battle data, fall back to trigger map keys
-    if (battlePlayer?.combatConsumables) {
-        let foodIndex = 0;
-        let drinkIndex = 0;
-        for (const consumable of battlePlayer.combatConsumables) {
-            const hrid = consumable.itemHrid;
-            const isDrink =
-                hrid.includes('/drinks/') ||
-                hrid.includes('coffee') ||
-                itemDetailMap[hrid]?.categoryHrid?.includes('drink');
-            if (isDrink && drinkIndex < 3) {
-                dto.drinks.push({ hrid, triggers: buildTriggerDTOs(hrid) });
-                drinkIndex++;
-            } else if (!isDrink && foodIndex < 3) {
-                dto.food.push({ hrid, triggers: buildTriggerDTOs(hrid) });
-                foodIndex++;
-            }
-        }
-    } else {
-        // Fall back to trigger map keys for consumable HRIDs
-        const consumableHrids = Object.keys(profile.profile?.consumableCombatTriggersMap || {});
-        let foodIndex = 0;
-        let drinkIndex = 0;
-        for (const hrid of consumableHrids) {
-            const isDrink =
-                hrid.includes('/drinks/') ||
-                hrid.includes('coffee') ||
-                itemDetailMap[hrid]?.categoryHrid?.includes('drink');
-            if (isDrink && drinkIndex < 3) {
-                dto.drinks.push({ hrid, triggers: buildTriggerDTOs(hrid) });
-                drinkIndex++;
-            } else if (!isDrink && foodIndex < 3) {
-                dto.food.push({ hrid, triggers: buildTriggerDTOs(hrid) });
-                foodIndex++;
-            }
-        }
+    const buildTriggerDTOs = triggerBuilder(triggerMap);
+    const consumableHrids = battlePlayer?.combatConsumables
+        ? battlePlayer.combatConsumables.map((entry) => entry.itemHrid)
+        : Object.keys(profile.profile?.consumableCombatTriggersMap || {});
+    for (const hrid of consumableHrids) {
+        const isDrink =
+            hrid.includes('/drinks/') ||
+            hrid.includes('coffee') ||
+            itemDetailMap[hrid]?.categoryHrid?.includes('drink');
+        const slots = isDrink ? dto.drinks : dto.food;
+        if (slots.length < 3) slots.push({ hrid, triggers: buildTriggerDTOs(hrid) });
     }
 
     // Pad remaining slots with null
     while (dto.food.length < 3) dto.food.push(null);
     while (dto.drinks.length < 3) dto.drinks.push(null);
 
-    // Extract abilities
-    for (let i = 0; i < 5; i++) dto.abilities.push(null);
-    let normalAbilityIndex = 1;
-    const equippedAbilities = profile.profile?.equippedAbilities || [];
-    for (const ability of equippedAbilities) {
-        if (!ability?.abilityHrid) continue;
-        const isSpecial = clientData?.abilityDetailMap?.[ability.abilityHrid]?.isSpecialAbility || false;
-        const abilityDTO = {
-            hrid: ability.abilityHrid,
-            level: ability.level || 1,
-            triggers: buildTriggerDTOs(ability.abilityHrid),
-        };
-        if (isSpecial) {
-            dto.abilities[0] = abilityDTO;
-        } else if (normalAbilityIndex < 5) {
-            dto.abilities[normalAbilityIndex++] = abilityDTO;
-        }
-    }
+    dto.abilities = equippedAbilitySlots(
+        profile.profile?.equippedAbilities || [],
+        clientData?.abilityDetailMap,
+        buildTriggerDTOs
+    );
 
     // House rooms
     if (profile.profile?.characterHouseRoomMap) {
@@ -794,7 +674,7 @@ export function calculateCombatLevelFromLevelFields(levelFields) {
 /**
  * Build player DTOs for all party members (or solo if not in a party).
  * Auto-detects party from characterData and loads cached profiles.
- * @returns {Promise<{players: Array, playerNames: Array<string>, missingMembers: Array<string>}>}
+ * @returns {Promise<{players: Array, playerInfo: Array<{hrid: string, name: string}>, selfHrid: string, missingMembers: Array<string>}>}
  */
 export async function buildAllPlayerDTOs() {
     const characterData = dataManager.characterData;
@@ -976,7 +856,7 @@ export function getCurrentCombatZone() {
 
 /**
  * Extract community buff levels from characterData for the simulation.
- * @returns {{comExp: number, comDrop: number}} Community buff levels (0 if not active)
+ * @returns {{mooPass: boolean, comExp: number, comDrop: number}} Active pass and community buff levels
  */
 export function getCommunityBuffs() {
     const mooPassBuffs = dataManager.getMooPassBuffs();
@@ -1078,16 +958,7 @@ export function applyLoadoutSnapshotToDTO(dto, snapshotName, gameData) {
         ...(snapshot.consumableCombatTriggersMap || {}),
     };
 
-    const buildTriggers = (hrid) => {
-        const rawTriggers = triggerMap[hrid];
-        if (!Array.isArray(rawTriggers)) return null;
-        return rawTriggers.map((t) => ({
-            dependencyHrid: t.dependencyHrid,
-            conditionHrid: t.conditionHrid,
-            comparatorHrid: t.comparatorHrid,
-            value: t.value || 0,
-        }));
-    };
+    const buildTriggers = triggerBuilder(triggerMap);
 
     // MWI saved loadout ability slots are 1..5 and Combat Sim uses the same ordering zero-based.
     // Preserve native holes instead of compacting saved abilities upward in the editor/DTO.
@@ -1097,27 +968,8 @@ export function applyLoadoutSnapshotToDTO(dto, snapshotName, gameData) {
         triggers: buildTriggers(ab.abilityHrid),
     }));
 
-    // Convert food (3 slots)
-    dto.food = [];
-    for (let i = 0; i < 3; i++) {
-        const foodItem = snapshot.food?.[i];
-        if (foodItem?.itemHrid) {
-            dto.food.push({ hrid: foodItem.itemHrid, triggers: buildTriggers(foodItem.itemHrid) });
-        } else {
-            dto.food.push(null);
-        }
-    }
-
-    // Convert drinks (3 slots)
-    dto.drinks = [];
-    for (let i = 0; i < 3; i++) {
-        const drinkItem = snapshot.drinks?.[i];
-        if (drinkItem?.itemHrid) {
-            dto.drinks.push({ hrid: drinkItem.itemHrid, triggers: buildTriggers(drinkItem.itemHrid) });
-        } else {
-            dto.drinks.push(null);
-        }
-    }
+    dto.food = consumableSlots(snapshot.food, buildTriggers);
+    dto.drinks = consumableSlots(snapshot.drinks, buildTriggers);
 
     return true;
 }
@@ -1280,19 +1132,11 @@ export function calculateDungeonKeyCosts(dropMap, getBuyPrice) {
 
     const keyCounts = {};
 
-    // Entry keys: 1 per regular chest
-    for (const [chestHrid, count] of dropMap.entries()) {
-        const entryKeyHrid = DUNGEON_ENTRY_KEYS[chestHrid];
-        if (entryKeyHrid && count > 0) {
-            keyCounts[entryKeyHrid] = (keyCounts[entryKeyHrid] || 0) + count;
-        }
-    }
-
-    // Chest keys: 1 per chest (regular + refinement)
-    for (const [chestHrid, count] of dropMap.entries()) {
-        const chestKeyHrid = DUNGEON_CHEST_KEYS[chestHrid];
-        if (chestKeyHrid && count > 0) {
-            keyCounts[chestKeyHrid] = (keyCounts[chestKeyHrid] || 0) + count;
+    // Regular chests incur entry and chest keys. Refinement chests only incur chest keys.
+    for (const table of [DUNGEON_ENTRY_KEYS, DUNGEON_CHEST_KEYS]) {
+        for (const [chestHrid, count] of dropMap.entries()) {
+            const keyHrid = table[chestHrid];
+            if (keyHrid && count > 0) keyCounts[keyHrid] = (keyCounts[keyHrid] || 0) + count;
         }
     }
 
@@ -1349,11 +1193,22 @@ export function resolveKeyPrice(keyHrid) {
  *             hasMissingPrices: boolean, dropEntries: Array, consumableEntries: Array }}
  */
 export function calculateSimRevenue(simResult, gameData, playerHrid, hours) {
+    const drops = calculateExpectedDrops(simResult, gameData, playerHrid);
+    return priceSimDrops(simResult, drops, playerHrid, hours).revenue;
+}
+
+/**
+ * Value a previously computed drop map and keep the itemized key bill alongside the hourly totals.
+ * @param {Object} simResult - Source run for consumable counts and dungeon mode
+ * @param {Map<string,number>} dropMap - Expected drops from the same run and player
+ * @param {string} playerHrid - Player HRID
+ * @param {number} hours - Simulated duration
+ * @returns {{revenue: Object, keys: Array}} Hourly totals and full-run itemized key costs
+ */
+export function priceSimDrops(simResult, dropMap, playerHrid, hours) {
     let revenuePerHour = 0;
     let hasMissingPrices = false;
     const dropEntries = [];
-
-    const dropMap = calculateExpectedDrops(simResult, gameData, playerHrid);
     for (const [itemHrid, total] of dropMap.entries()) {
         if (total <= 0) continue;
         const resolved = expectedValueCalculator.resolveSellSideValue(itemHrid);
@@ -1403,15 +1258,11 @@ export function calculateSimRevenue(simResult, gameData, playerHrid, hours) {
     }
 
     let keyCostPerHour = 0;
-    if (simResult.isDungeon) {
-        const keyCosts = calculateDungeonKeyCosts(dropMap, resolveKeyPrice);
-        for (const key of keyCosts) {
-            keyCostPerHour += key.totalCost / hours;
-        }
-        costPerHour += keyCostPerHour;
-    }
+    const keys = simResult.isDungeon ? calculateDungeonKeyCosts(dropMap, resolveKeyPrice) : [];
+    for (const key of keys) keyCostPerHour += key.totalCost / hours;
+    costPerHour += keyCostPerHour;
 
-    return {
+    const revenue = {
         revenuePerHour,
         costPerHour,
         netPerHour: revenuePerHour - costPerHour,
@@ -1420,6 +1271,7 @@ export function calculateSimRevenue(simResult, gameData, playerHrid, hours) {
         dropEntries,
         consumableEntries,
     };
+    return { revenue, keys };
 }
 
 /**
@@ -1459,19 +1311,11 @@ export function getZonesThatDropItem(itemHrid, gameData) {
                 const monster = combatMonsterDetailMap[spawn.combatMonsterHrid];
                 if (!monster) continue;
 
-                for (const drop of monster.dropTable || []) {
-                    if (drop.itemHrid !== itemHrid) continue;
-                    const minTier = drop.minDifficultyTier || 0;
-                    for (let tier = minTier; tier <= maxDifficulty; tier++) {
-                        validTiers.add(tier);
-                    }
-                }
-
-                for (const drop of monster.rareDropTable || []) {
-                    if (drop.itemHrid !== itemHrid) continue;
-                    const minTier = drop.minDifficultyTier || 0;
-                    for (let tier = minTier; tier <= maxDifficulty; tier++) {
-                        validTiers.add(tier);
+                for (const table of [monster.dropTable, monster.rareDropTable]) {
+                    for (const drop of table || []) {
+                        if (drop.itemHrid !== itemHrid) continue;
+                        for (let tier = drop.minDifficultyTier || 0; tier <= maxDifficulty; tier++)
+                            validTiers.add(tier);
                     }
                 }
             }

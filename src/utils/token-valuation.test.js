@@ -7,13 +7,13 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../core/config.js', () => ({
-    default: { getSettingValue: (...args) => mocks.getSettingValue(...args) },
+    default: { getSettingValue: mocks.getSettingValue },
 }));
 vi.mock('../core/data-manager.js', () => ({
-    default: { getInitClientData: (...args) => mocks.getInitClientData(...args) },
+    default: { getInitClientData: mocks.getInitClientData },
 }));
 vi.mock('./market-data.js', () => ({
-    getItemPriceOutlierInfo: (...args) => mocks.getItemPriceOutlierInfo(...args),
+    getItemPriceOutlierInfo: mocks.getItemPriceOutlierInfo,
 }));
 
 import { calculateDungeonTokenValue, calculateLabyrinthItemValue } from './token-valuation.js';
@@ -91,34 +91,25 @@ describe('calculateDungeonTokenValue - outlier guard propagation', () => {
         expect(calculateDungeonTokenValue('/items/chimerical_token')).toBeNull();
     });
 
-    test('uses the bid side in conservative mode (buy-side-cheap convention)', () => {
-        mocks.getSettingValue.mockImplementation((key, fallback) =>
-            key === 'profitCalc_pricingMode' ? 'conservative' : fallback
-        );
-        mocks.getItemPriceOutlierInfo.mockImplementation((itemHrid, opts) => {
-            expect(opts.mode).toBe('bid');
-            return itemHrid === '/items/weapon_a'
-                ? { value: 100, isOutlier: false }
-                : { value: null, isOutlier: false };
-        });
-
-        calculateDungeonTokenValue('/items/chimerical_token');
-    });
-
-    test('ignores the pricing mode and always uses bid when respectModeSetting is falsy', () => {
+    test.each([
+        ['conservative', undefined, 'bid'],
+        ['hybrid', null, 'ask'],
+        ['hybrid', 'explicitly_disabled', 'bid'],
+    ])('%s with respect setting %s looks up %s', (mode, respectKey, side) => {
         mocks.getSettingValue.mockImplementation((key, fallback) => {
-            if (key === 'profitCalc_pricingMode') return 'hybrid'; // would normally mean ask
-            if (key === null) return false; // respectModeSetting lookup
+            if (key === 'profitCalc_pricingMode') return mode;
+            if (key === 'explicitly_disabled') return false;
             return fallback;
         });
-        mocks.getItemPriceOutlierInfo.mockImplementation((itemHrid, opts) => {
-            expect(opts.mode).toBe('bid');
-            return itemHrid === '/items/weapon_a'
-                ? { value: 100, isOutlier: false }
-                : { value: null, isOutlier: false };
+        mocks.getItemPriceOutlierInfo.mockReturnValue({ value: 100, isOutlier: false });
+        expect(calculateDungeonTokenValue('/items/chimerical_token', 'profitCalc_pricingMode', respectKey)).toEqual({
+            value: 20,
+            isOutlier: false,
         });
-
-        calculateDungeonTokenValue('/items/chimerical_token', 'profitCalc_pricingMode', null);
+        expect(mocks.getItemPriceOutlierInfo.mock.calls).toEqual([
+            ['/items/weapon_a', { mode: side }],
+            ['/items/weapon_b', { mode: side }],
+        ]);
     });
 });
 

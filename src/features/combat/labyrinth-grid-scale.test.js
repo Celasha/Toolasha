@@ -3,17 +3,22 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const fakeConfig = vi.hoisted(() => {
-    const state = { enabled: true, scale: 1, handlers: new Set() };
+    const state = { enabled: true, scale: 1, handlers: [] };
     return {
         state,
-        getSetting: vi.fn(() => state.enabled),
-        getSettingValue: vi.fn(() => state.scale),
+        getSetting: vi.fn((key) => key === 'labyrinthGridScaleControl' && state.enabled),
+        getSettingValue: vi.fn((key) => (key === 'labyrinthGridScale' ? state.scale : undefined)),
         setSettingValue: vi.fn((key, value) => {
+            if (key !== 'labyrinthGridScale') return;
             state.scale = value;
             for (const handler of state.handlers) handler(value);
         }),
-        onSettingChange: vi.fn((key, handler) => state.handlers.add(handler)),
-        offSettingChange: vi.fn((key, handler) => state.handlers.delete(handler)),
+        onSettingChange: vi.fn((key, handler) => {
+            if (key === 'labyrinthGridScale') state.handlers.push(handler);
+        }),
+        offSettingChange: vi.fn((key, handler) => {
+            if (key === 'labyrinthGridScale') state.handlers = state.handlers.filter((fn) => fn !== handler);
+        }),
     };
 });
 
@@ -54,7 +59,7 @@ describe('labyrinth grid scale control', () => {
     beforeEach(() => {
         fakeConfig.state.enabled = true;
         fakeConfig.state.scale = 1;
-        fakeConfig.state.handlers.clear();
+        fakeConfig.state.handlers = [];
         fakeDomObserver.onClass.mockClear();
         document.head.innerHTML = '';
     });
@@ -125,12 +130,20 @@ describe('labyrinth grid scale control', () => {
 
     test('cleanup removes the control, the style and the setting listener', () => {
         fakeConfig.state.scale = 1.5;
-        renderHeader();
         initialize();
+        initialize();
+        expect(fakeConfig.state.handlers).toHaveLength(1);
+        expect(fakeDomObserver.onClass).toHaveBeenCalledOnce();
+        expect(styleText()).toContain('zoom: 1.5');
+        const header = renderHeader();
+        fakeDomObserver.onClass.mock.calls[0][2](header);
+        expect(header.querySelector('[data-role="value"]').textContent).toBe('150%');
         cleanup();
+        expect(fakeDomObserver.onClass.mock.results[0].value).toHaveBeenCalledOnce();
+        fakeConfig.setSettingValue('labyrinthGridScale', 1.25);
 
         expect(document.querySelector('.mwi-labyrinth-grid-scale')).toBeNull();
         expect(styleText()).toBeNull();
-        expect(fakeConfig.state.handlers.size).toBe(0);
+        expect(fakeConfig.state.handlers).toHaveLength(0);
     });
 });

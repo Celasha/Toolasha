@@ -31,6 +31,7 @@ import {
 } from './alchemy-catalyst-whatif.js';
 import { removeInlineXpRate, renderInlineXpRate } from '../actions/inline-xp-rate.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
+import { getAlchemyBaseXP } from './alchemy-xp.js';
 
 const TYPE_CATALYST_HRIDS = {
     coinify: '/items/catalyst_of_coinification',
@@ -38,6 +39,17 @@ const TYPE_CATALYST_HRIDS = {
     transmute: '/items/catalyst_of_transmutation',
 };
 const PRIME_CATALYST_HRID = '/items/prime_catalyst';
+
+const BASE_ACTION_TIME = 20; // Seconds for all alchemy actions
+
+function formatCostQuantity(amount) {
+    return amount >= 10000 ? formatLargeNumber(amount) : formatWithSeparator(amount.toFixed(2));
+}
+
+function markOutlier(line) {
+    line.textContent += ' ⚠';
+    line.title = t('marketData.outlierPriceWarningTooltip');
+}
 
 export class AlchemyProfitDisplay {
     constructor() {
@@ -83,7 +95,11 @@ export class AlchemyProfitDisplay {
             this.lastFingerprint = null;
             this.checkAndUpdateDisplay();
         });
-
+        const refresh = () => {
+            if (!this.isActive) return;
+            this.lastFingerprint = null;
+            this.checkAndUpdateDisplay();
+        };
         // Listen for equipment changes (alchemy allows equipment changes while panel is open)
         this.equipmentChangeHandler = () => {
             // This event also fires for every inventory change outside Alchemy.
@@ -91,27 +107,15 @@ export class AlchemyProfitDisplay {
                 if (this.observedComponent) this.disconnectPanel();
                 return;
             }
-            // Debounce to avoid excessive updates
             clearTimeout(this.equipmentChangeTimeout);
-            this.equipmentChangeTimeout = setTimeout(() => {
-                if (this.isActive) {
-                    // Clear fingerprint to force update since equipment affects calculations
-                    this.lastFingerprint = null;
-                    this.checkAndUpdateDisplay();
-                }
-            }, 100);
+            this.equipmentChangeTimeout = setTimeout(refresh, 100);
         };
         dataManager.on('items_updated', this.equipmentChangeHandler);
 
         // Listen for tea/drink slot changes
         this.consumablesChangeHandler = () => {
             clearTimeout(this.consumablesChangeTimeout);
-            this.consumablesChangeTimeout = setTimeout(() => {
-                if (this.isActive) {
-                    this.lastFingerprint = null;
-                    this.checkAndUpdateDisplay();
-                }
-            }, 300);
+            this.consumablesChangeTimeout = setTimeout(refresh, 300);
         };
         dataManager.on('consumables_updated', this.consumablesChangeHandler);
 
@@ -120,12 +124,7 @@ export class AlchemyProfitDisplay {
         // rare/essence find and profit all depend on this state while the panel stays mounted.
         this.buffsChangeHandler = () => {
             clearTimeout(this.equipmentChangeTimeout);
-            this.equipmentChangeTimeout = setTimeout(() => {
-                if (this.isActive) {
-                    this.lastFingerprint = null;
-                    this.checkAndUpdateDisplay();
-                }
-            }, 100);
+            this.equipmentChangeTimeout = setTimeout(refresh, 100);
         };
         dataManager.on('buffs_updated', this.buffsChangeHandler);
 
@@ -192,11 +191,9 @@ export class AlchemyProfitDisplay {
         if (tabContainer) {
             this.tabObserver = new MutationObserver((mutations) => {
                 for (const mutation of mutations) {
-                    if (mutation.type === 'attributes' && mutation.attributeName === 'aria-selected') {
-                        if (mutation.target.getAttribute('aria-selected') === 'true') {
-                            triggerUpdate();
-                            return;
-                        }
+                    if (mutation.target.getAttribute('aria-selected') === 'true') {
+                        triggerUpdate();
+                        return;
                     }
                 }
             });
@@ -219,7 +216,7 @@ export class AlchemyProfitDisplay {
                     while (el && el !== alchemyComponent) {
                         if (typeof el.className === 'string' && el.className.includes('catalystItemInputContainer')) {
                             triggerUpdate();
-                            break;
+                            return;
                         }
                         el = el.parentElement;
                     }
@@ -245,10 +242,7 @@ export class AlchemyProfitDisplay {
                 // Watch for attribute changes (SVG href changes when item selected)
                 if (mutation.type === 'attributes') {
                     const target = mutation.target;
-                    if (
-                        target.tagName === 'use' &&
-                        (mutation.attributeName === 'href' || mutation.attributeName === 'xlink:href')
-                    ) {
+                    if (target.tagName === 'use') {
                         triggerUpdate();
                         return;
                     }
@@ -256,7 +250,6 @@ export class AlchemyProfitDisplay {
             }
         });
 
-        // Observe the alchemy component for content changes
         this.contentObserver.observe(alchemyComponent, {
             childList: true,
             subtree: true,
@@ -279,21 +272,16 @@ export class AlchemyProfitDisplay {
         const instructionsEl = document.querySelector('[class*="SkillActionDetail_instructions"]');
         const infoContainer = document.querySelector('[class*="SkillActionDetail_info"]');
 
-        // Determine if display should be shown
-        // Show if: alchemy component exists AND instructions NOT present AND info container exists
-        const shouldShow = alchemyComponent && !instructionsEl && infoContainer;
+        const shouldShow = !instructionsEl && infoContainer;
 
         if (shouldShow && (!this.displayElement || !this.displayElement.parentNode)) {
-            // Should show but doesn't exist - create it
             this.handleAlchemyPanelUpdate(alchemyComponent);
         } else if (!shouldShow && this.displayElement?.parentNode) {
-            // Shouldn't show but exists - remove it
             this.removeDisplay();
         } else if (shouldShow && this.displayElement?.parentNode) {
-            // Should show and exists - check if state changed
             const fingerprint = alchemyProfit.getStateFingerprint();
             if (fingerprint !== this.lastFingerprint) {
-                this.handleAlchemyPanelUpdate(alchemyComponent);
+                this.handleAlchemyPanelUpdate(alchemyComponent, fingerprint);
             } else if (this.inlineXpPerHour > 0) {
                 // React can replace only the native Experience row while leaving
                 // Toolasha's collapsible sections mounted. Reattach the cached
@@ -306,17 +294,16 @@ export class AlchemyProfitDisplay {
     /**
      * Handle alchemy panel update
      * @param {HTMLElement} alchemyComponent - Alchemy component container
+     * @param {string} [currentFingerprint] - Fingerprint already read from the mounted panel
      */
-    handleAlchemyPanelUpdate(alchemyComponent) {
-        // Get info container
+    handleAlchemyPanelUpdate(alchemyComponent, currentFingerprint) {
         const infoContainer = alchemyComponent.querySelector('[class*="SkillActionDetail_info"]');
         if (!infoContainer) {
             this.removeDisplay();
             return;
         }
 
-        // Check if state has changed
-        const fingerprint = alchemyProfit.getStateFingerprint();
+        const fingerprint = currentFingerprint ?? alchemyProfit.getStateFingerprint();
         if (fingerprint === this.lastFingerprint && this.displayElement?.parentNode) {
             return; // No change, display still valid
         }
@@ -345,7 +332,7 @@ export class AlchemyProfitDisplay {
             let profitData = null;
 
             // Check alchemy action type by examining the drops and requirements
-            const drops = await alchemyProfit.extractDrops(actionHrid);
+            const drops = await alchemyProfit.extractDrops();
             const requirements = await alchemyProfit.extractRequirements();
 
             // Determine action type from DOM tab state (primary) or the true front/current
@@ -379,50 +366,29 @@ export class AlchemyProfitDisplay {
                         Array.isArray(reqItemDetails?.alchemyDetail?.decomposeItems) &&
                         reqItemDetails.alchemyDetail.decomposeItems.length > 0;
                     const hasTransmute = !!reqItemDetails?.alchemyDetail?.transmuteDropTable;
-                    if (hasDecompose && !hasTransmute) {
-                        isDecompose = true;
-                    } else if (hasTransmute) {
-                        isTransmute = true;
-                    } else if (hasDecompose) {
-                        isDecompose = true;
-                    }
+                    isTransmute = hasTransmute;
+                    isDecompose = !hasTransmute && hasDecompose;
                 }
             }
 
-            if (isCoinify) {
-                // Use unified calculator for coinify
-                if (requirements && requirements.length > 0) {
-                    const itemHrid = requirements[0].itemHrid;
-                    const enhancementLevel = requirements[0].enhancementLevel || 0;
-
-                    // Call unified calculator
+            const requirement = requirements?.[0];
+            const itemHrid = requirement?.itemHrid ?? null;
+            const enhancementLevel = requirement?.enhancementLevel || 0;
+            if (requirement) {
+                if (isCoinify) {
                     profitData = alchemyProfitCalculator.calculateCoinifyProfit(itemHrid, enhancementLevel, true);
-                }
-            } else if (isTransmute) {
-                // Use unified calculator for transmute
-                if (requirements && requirements.length > 0) {
-                    const itemHrid = requirements[0].itemHrid;
-
-                    // Call unified calculator
+                } else if (isTransmute) {
                     profitData = alchemyProfitCalculator.calculateTransmuteProfit(itemHrid, true);
+                } else {
+                    // Preserve the decompose fallback when no action type could be inferred.
+                    profitData = alchemyProfitCalculator.calculateDecomposeProfit(itemHrid, enhancementLevel, true);
                 }
-            } else if ((isDecompose || (!isCoinify && !isTransmute)) && requirements && requirements.length > 0) {
-                // Use unified calculator for decompose
-                const itemHrid = requirements[0].itemHrid;
-                const enhancementLevel = requirements[0].enhancementLevel || 0;
-
-                // Call unified calculator
-                profitData = alchemyProfitCalculator.calculateDecomposeProfit(itemHrid, enhancementLevel, true);
             }
-
             // Determine action type string for XP calculation
             let actionType = null;
             if (isCoinify) actionType = 'coinify';
             else if (isDecompose) actionType = 'decompose';
             else if (isTransmute) actionType = 'transmute';
-
-            // Get item HRID from requirements
-            const itemHrid = requirements && requirements.length > 0 ? requirements[0].itemHrid : null;
 
             // profitData carries Profitability plus the non-market metrics together. When market
             // prices are unavailable (a missing price, or a marketless Iron Cow character),
@@ -447,7 +413,6 @@ export class AlchemyProfitDisplay {
             this.renderedCatalystChoice = catalystChoice;
             let whatIf = null;
             if (catalystChoice !== 'equipped' && hasProfitData && actionType && itemHrid) {
-                const enhancementLevel = requirements?.[0]?.enhancementLevel || 0;
                 const whatIfData = this.calculateWhatIfProfit(actionType, itemHrid, enhancementLevel, catalystChoice);
                 if (whatIfData) whatIf = { choice: catalystChoice, data: whatIfData };
             }
@@ -627,8 +592,7 @@ export class AlchemyProfitDisplay {
             this.cachedInputField = inputField;
         }
 
-        // Use cached input field if current one is not available
-        const effectiveInputField = inputField || this.cachedInputField;
+        const effectiveInputField = this.cachedInputField;
 
         // Create Action Speed & Time section - price-independent, gated only on its action-panel setting
         let speedTimeSection = null;
@@ -720,7 +684,7 @@ export class AlchemyProfitDisplay {
 
         // Revenue Section
         const revenueDiv = document.createElement('div');
-        const revenueOutlier = (profitData.dropRevenues || []).some((drop) => drop.isOutlier);
+        const revenueOutlier = profitData.dropRevenues.some((drop) => drop.isOutlier);
         revenueDiv.innerHTML = `<div style="font-weight: 500; color: var(--text-color-primary, #fff); margin-bottom: 4px;">${t('alchemyProfitDisplay.revenueHeader', { revenue: formatLargeNumber(revenue) })}${buildOutlierPriceWarningIcon(revenueOutlier)}</div>`;
 
         // Split drops into normal, essence, and rare
@@ -863,10 +827,7 @@ export class AlchemyProfitDisplay {
                         revenue: formatLargeNumber(Math.round(drop.revenuePerHour)),
                     });
                 }
-                if (drop.isOutlier) {
-                    line.textContent += ' ⚠';
-                    line.title = t('marketData.outlierPriceWarningTooltip');
-                }
+                if (drop.isOutlier) markOutlier(line);
 
                 rareContent.appendChild(line);
 
@@ -890,13 +851,13 @@ export class AlchemyProfitDisplay {
         // Costs Section
         const costsDiv = document.createElement('div');
         const costsOutlier =
-            (profitData.requirementCosts || []).some((r) => r.isOutlier) ||
-            profitData.catalystCost?.isOutlier ||
-            (profitData.consumableCosts || []).some((c) => c.isOutlier);
+            profitData.requirementCosts.some((r) => r.isOutlier) ||
+            profitData.catalystCost.isOutlier ||
+            profitData.consumableCosts.some((c) => c.isOutlier);
         costsDiv.innerHTML = `<div style="font-weight: 500; color: var(--text-color-primary, #fff); margin-top: 12px; margin-bottom: 4px;">${t('alchemyProfitDisplay.costsHeader', { costs: formatLargeNumber(costs) })}${buildOutlierPriceWarningIcon(costsOutlier)}</div>`;
 
         // Material Costs subsection (consumed on ALL attempts)
-        if (profitData.requirementCosts && profitData.requirementCosts.length > 0) {
+        if (profitData.requirementCosts.length > 0) {
             const materialCostsContent = document.createElement('div');
             for (const material of profitData.requirementCosts) {
                 const itemDetails = dataManager.getItemDetails(material.itemHrid);
@@ -910,10 +871,7 @@ export class AlchemyProfitDisplay {
                 const enhText = material.enhancementLevel > 0 ? ` +${material.enhancementLevel}` : '';
 
                 // Format amount per hour
-                const formattedAmount =
-                    amountPerHour >= 10000
-                        ? formatLargeNumber(amountPerHour)
-                        : formatWithSeparator(amountPerHour.toFixed(2));
+                const formattedAmount = formatCostQuantity(amountPerHour);
 
                 // Show decomposition value if enhanced
                 if (material.enhancementLevel > 0 && material.decompositionValuePerHour > 0) {
@@ -936,10 +894,7 @@ export class AlchemyProfitDisplay {
                         cost: formatLargeNumber(Math.round(material.costPerHour)),
                     });
                 }
-                if (material.isOutlier) {
-                    line.textContent += ' ⚠';
-                    line.title = t('marketData.outlierPriceWarningTooltip');
-                }
+                if (material.isOutlier) markOutlier(line);
 
                 materialCostsContent.appendChild(line);
             }
@@ -959,7 +914,7 @@ export class AlchemyProfitDisplay {
         }
 
         // Catalyst Cost subsection (consumed only on success)
-        if (profitData.catalystCost && profitData.catalystCost.itemHrid) {
+        if (profitData.catalystCost.itemHrid) {
             const catalystContent = document.createElement('div');
             const itemDetails = dataManager.getItemDetails(profitData.catalystCost.itemHrid);
             const itemName = getItemName(
@@ -971,10 +926,7 @@ export class AlchemyProfitDisplay {
             const catalystsPerHour = profitData.actionsPerHour * profitData.successRate;
 
             // Format catalyst amount
-            const formattedCatalystAmount =
-                catalystsPerHour >= 10000
-                    ? formatLargeNumber(catalystsPerHour)
-                    : formatWithSeparator(catalystsPerHour.toFixed(2));
+            const formattedCatalystAmount = formatCostQuantity(catalystsPerHour);
 
             const line = document.createElement('div');
             line.style.marginLeft = '8px';
@@ -985,10 +937,7 @@ export class AlchemyProfitDisplay {
                 price: formatWithSeparator(Math.round(profitData.catalystCost.price)),
                 cost: formatLargeNumber(Math.round(profitData.catalystCost.costPerHour)),
             });
-            if (profitData.catalystCost.isOutlier) {
-                line.textContent += ' ⚠';
-                line.title = t('marketData.outlierPriceWarningTooltip');
-            }
+            if (profitData.catalystCost.isOutlier) markOutlier(line);
             catalystContent.appendChild(line);
 
             const catalystSection = this.createTrackedCollapsible(
@@ -1005,17 +954,14 @@ export class AlchemyProfitDisplay {
         }
 
         // Drink Costs subsection
-        if (profitData.consumableCosts && profitData.consumableCosts.length > 0) {
+        if (profitData.consumableCosts.length > 0) {
             const drinkCostsContent = document.createElement('div');
             for (const drink of profitData.consumableCosts) {
                 const itemDetails = dataManager.getItemDetails(drink.itemHrid);
                 const itemName = getItemName(drink.itemHrid, itemDetails?.name || drink.itemHrid);
 
                 // Format drinks per hour
-                const formattedDrinkAmount =
-                    drink.drinksPerHour >= 10000
-                        ? formatLargeNumber(drink.drinksPerHour)
-                        : formatWithSeparator(drink.drinksPerHour.toFixed(2));
+                const formattedDrinkAmount = formatCostQuantity(drink.drinksPerHour);
 
                 const line = document.createElement('div');
                 line.style.marginLeft = '8px';
@@ -1025,10 +971,7 @@ export class AlchemyProfitDisplay {
                     price: formatWithSeparator(Math.round(drink.price)),
                     cost: formatLargeNumber(Math.round(drink.costPerHour)),
                 });
-                if (drink.isOutlier) {
-                    line.textContent += ' ⚠';
-                    line.title = t('marketData.outlierPriceWarningTooltip');
-                }
+                if (drink.isOutlier) markOutlier(line);
                 drinkCostsContent.appendChild(line);
             }
 
@@ -1108,58 +1051,20 @@ export class AlchemyProfitDisplay {
             const effBreakdown = profitData.efficiencyBreakdown;
             const effContent = document.createElement('div');
 
-            if (effBreakdown.levelEfficiency > 0) {
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                line.textContent = t('alchemyProfitDisplay.levelBonusLine', {
-                    value: `${formatFixed(effBreakdown.levelEfficiency, 2)}%`,
-                });
-                effContent.appendChild(line);
-            }
-
-            if (effBreakdown.houseEfficiency > 0) {
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                line.textContent = t('alchemyProfitDisplay.houseBonusLine', {
-                    value: `${formatFixed(effBreakdown.houseEfficiency, 2)}%`,
-                });
-                effContent.appendChild(line);
-            }
-
-            if (effBreakdown.teaEfficiency > 0) {
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                line.textContent = t('alchemyProfitDisplay.teaBonusLine', {
-                    value: `${formatFixed(effBreakdown.teaEfficiency, 2)}%`,
-                });
-                effContent.appendChild(line);
-            }
-
-            if (effBreakdown.equipmentEfficiency > 0) {
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                line.textContent = t('alchemyProfitDisplay.equipmentBonusLine', {
-                    value: `${formatFixed(effBreakdown.equipmentEfficiency, 2)}%`,
-                });
-                effContent.appendChild(line);
-            }
-
-            if (effBreakdown.communityEfficiency > 0) {
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                line.textContent = t('alchemyProfitDisplay.communityBuffLine', {
-                    value: `${formatFixed(effBreakdown.communityEfficiency, 2)}%`,
-                });
-                effContent.appendChild(line);
-            }
-
-            if (effBreakdown.achievementEfficiency > 0) {
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                line.textContent = t('alchemyProfitDisplay.achievementBonusLine', {
-                    value: `${formatFixed(effBreakdown.achievementEfficiency, 2)}%`,
-                });
-                effContent.appendChild(line);
+            for (const [bonus, label] of [
+                [effBreakdown.levelEfficiency, 'alchemyProfitDisplay.levelBonusLine'],
+                [effBreakdown.houseEfficiency, 'alchemyProfitDisplay.houseBonusLine'],
+                [effBreakdown.teaEfficiency, 'alchemyProfitDisplay.teaBonusLine'],
+                [effBreakdown.equipmentEfficiency, 'alchemyProfitDisplay.equipmentBonusLine'],
+                [effBreakdown.communityEfficiency, 'alchemyProfitDisplay.communityBuffLine'],
+                [effBreakdown.achievementEfficiency, 'alchemyProfitDisplay.achievementBonusLine'],
+            ]) {
+                if (bonus > 0) {
+                    const line = document.createElement('div');
+                    line.style.marginLeft = '8px';
+                    line.textContent = t(label, { value: formatFixed(bonus, 2) + '%' });
+                    effContent.appendChild(line);
+                }
             }
 
             const effSection = this.createTrackedCollapsible(
@@ -1178,8 +1083,7 @@ export class AlchemyProfitDisplay {
         // Action Speed breakdown
         if (profitData.actionSpeedBreakdown) {
             const speedBreakdown = profitData.actionSpeedBreakdown;
-            const baseActionTime = 20; // Alchemy base time is 20 seconds
-            const actionSpeed = baseActionTime / profitData.actionTime - 1;
+            const actionSpeed = BASE_ACTION_TIME / profitData.actionTime - 1;
 
             if (actionSpeed > 0) {
                 const speedContent = document.createElement('div');
@@ -1306,7 +1210,7 @@ export class AlchemyProfitDisplay {
             if (catalystOptions.whatIfActive) {
                 const warning = document.createElement('div');
                 warning.style.cssText = 'color: #fbbf24; font-size: 0.85em; margin-bottom: 6px;';
-                const catalystHrid = profitData.catalystCost?.itemHrid;
+                const catalystHrid = profitData.catalystCost.itemHrid;
                 warning.textContent = catalystHrid
                     ? t('alchemyProfitDisplay.catalystWhatIfWarning', {
                           catalyst: getItemName(
@@ -1335,14 +1239,11 @@ export class AlchemyProfitDisplay {
             color: ${profitColor};
             margin-bottom: 8px;
         `;
-        netProfitLine.textContent =
-            t('alchemyProfitDisplay.netProfitLine', {
-                profit: formatLargeNumber(profit),
-                profitPerDay: formatLargeNumber(profitPerDay),
-            }) + (profitData.hasOutlierPrices ? ' ⚠' : '');
-        if (profitData.hasOutlierPrices) {
-            netProfitLine.title = t('marketData.outlierPriceWarningTooltip');
-        }
+        netProfitLine.textContent = t('alchemyProfitDisplay.netProfitLine', {
+            profit: formatLargeNumber(profit),
+            profitPerDay: formatLargeNumber(profitPerDay),
+        });
+        if (profitData.hasOutlierPrices) markOutlier(netProfitLine);
         topLevelContent.appendChild(netProfitLine);
 
         // Add pricing mode label
@@ -1393,16 +1294,7 @@ export class AlchemyProfitDisplay {
      * @returns {number} Base XP before wisdom multiplier
      */
     getAlchemyBaseXP(actionType, itemLevel) {
-        switch (actionType) {
-            case 'coinify':
-                return itemLevel + 10;
-            case 'decompose':
-                return itemLevel * 1.4 + 14;
-            case 'transmute':
-                return itemLevel * 1.6 + 16;
-            default:
-                return 0;
-        }
+        return getAlchemyBaseXP(actionType, itemLevel);
     }
 
     /**
@@ -1480,18 +1372,14 @@ export class AlchemyProfitDisplay {
             const lines = [];
 
             // Base time and speed
-            const baseTime = 20;
             lines.push(
                 t('alchemyProfitDisplay.baseTimeLine', {
-                    base: formatFixed(baseTime, 2),
+                    base: formatFixed(BASE_ACTION_TIME, 2),
                     time: formatFixed(actionTime, 2),
                 })
             );
 
-            // Always show actions/hr
-            lines.push(
-                t('alchemyProfitDisplay.actionsPerHourLine', { value: calculateActionsPerHour(actionTime).toFixed(0) })
-            );
+            lines.push(t('alchemyProfitDisplay.actionsPerHourLine', { value: actionsPerHourBase.toFixed(0) }));
 
             // Speed breakdown (if any bonuses exist)
             if (profitData.actionSpeedBreakdown && profitData.actionSpeedBreakdown.total > 0) {
@@ -1555,45 +1443,15 @@ export class AlchemyProfitDisplay {
             );
 
             const effBreakdown = profitData.efficiencyBreakdown;
-            if (effBreakdown.levelEfficiency > 0) {
-                lines.push(
-                    t('alchemyProfitDisplay.effLevelDetailLine', {
-                        value: formatFixed(effBreakdown.levelEfficiency, 2),
-                    })
-                );
-            }
-            if (effBreakdown.houseEfficiency > 0) {
-                lines.push(
-                    t('alchemyProfitDisplay.effHouseDetailLine', {
-                        value: formatFixed(effBreakdown.houseEfficiency, 2),
-                    })
-                );
-            }
-            if (effBreakdown.equipmentEfficiency > 0) {
-                lines.push(
-                    t('alchemyProfitDisplay.effEquipmentDetailLine', {
-                        value: formatFixed(effBreakdown.equipmentEfficiency, 2),
-                    })
-                );
-            }
-            if (effBreakdown.teaEfficiency > 0) {
-                lines.push(
-                    t('alchemyProfitDisplay.effTeaDetailLine', { value: formatFixed(effBreakdown.teaEfficiency, 2) })
-                );
-            }
-            if (effBreakdown.achievementEfficiency > 0) {
-                lines.push(
-                    t('alchemyProfitDisplay.effAchievementDetailLine', {
-                        value: formatFixed(effBreakdown.achievementEfficiency, 2),
-                    })
-                );
-            }
-            if (effBreakdown.communityEfficiency > 0) {
-                lines.push(
-                    t('alchemyProfitDisplay.effCommunityDetailLine', {
-                        value: formatFixed(effBreakdown.communityEfficiency, 2),
-                    })
-                );
+            for (const [bonus, label] of [
+                [effBreakdown.levelEfficiency, 'alchemyProfitDisplay.effLevelDetailLine'],
+                [effBreakdown.houseEfficiency, 'alchemyProfitDisplay.effHouseDetailLine'],
+                [effBreakdown.equipmentEfficiency, 'alchemyProfitDisplay.effEquipmentDetailLine'],
+                [effBreakdown.teaEfficiency, 'alchemyProfitDisplay.effTeaDetailLine'],
+                [effBreakdown.achievementEfficiency, 'alchemyProfitDisplay.effAchievementDetailLine'],
+                [effBreakdown.communityEfficiency, 'alchemyProfitDisplay.effCommunityDetailLine'],
+            ]) {
+                if (bonus > 0) lines.push(t(label, { value: formatFixed(bonus, 2) }));
             }
 
             // Total time (dynamic)
@@ -1604,31 +1462,21 @@ export class AlchemyProfitDisplay {
                 margin-top: 4px;
             `;
 
+            const getDuration = () => {
+                if (inputField.value === '∞') return '∞';
+                const repeatCount = parseInt(inputField.value, 10);
+                return repeatCount > 0
+                    ? timeReadable(Math.ceil(repeatCount / efficiencyMultiplier) * actionTime)
+                    : '0s';
+            };
             const updateTotalTime = () => {
-                const inputValue = inputField.value;
-
-                if (inputValue === '∞') {
-                    totalTimeLine.textContent = t('alchemyProfitDisplay.totalTimeLine', { time: '∞' });
-                    return;
-                }
-
-                const repeatCount = parseInt(inputValue) || 0;
-                if (repeatCount > 0) {
-                    const baseActionsNeeded = Math.ceil(repeatCount / efficiencyMultiplier);
-                    const totalSeconds = baseActionsNeeded * actionTime;
-                    totalTimeLine.textContent = t('alchemyProfitDisplay.totalTimeLine', {
-                        time: timeReadable(totalSeconds),
-                    });
-                } else {
-                    totalTimeLine.textContent = t('alchemyProfitDisplay.totalTimeLine', { time: '0s' });
-                }
+                totalTimeLine.textContent = t('alchemyProfitDisplay.totalTimeLine', { time: getDuration() });
             };
 
             lines.push('');
             content.innerHTML = lines.join('<br>');
             content.appendChild(totalTimeLine);
 
-            // Initial update
             updateTotalTime();
 
             // Watch for input changes
@@ -1640,31 +1488,10 @@ export class AlchemyProfitDisplay {
                 inputField.removeEventListener('change', updateTotalTime);
             };
 
-            // Create summary for collapsed view (dynamic based on input)
-            const getSummary = () => {
-                const inputValue = inputField.value;
-                if (inputValue === '∞') {
-                    return t('alchemyProfitDisplay.speedTimeSummary', {
-                        actionsPerHour: effectiveActionsPerHour,
-                        time: '∞',
-                    });
-                }
-                const repeatCount = parseInt(inputValue) || 0;
-                if (repeatCount > 0) {
-                    const baseActionsNeeded = Math.ceil(repeatCount / efficiencyMultiplier);
-                    const totalSeconds = baseActionsNeeded * actionTime;
-                    return t('alchemyProfitDisplay.speedTimeSummary', {
-                        actionsPerHour: effectiveActionsPerHour,
-                        time: timeReadable(totalSeconds),
-                    });
-                }
-                return t('alchemyProfitDisplay.speedTimeSummary', {
-                    actionsPerHour: effectiveActionsPerHour,
-                    time: '0s',
-                });
-            };
-
-            const summary = getSummary();
+            const summary = t('alchemyProfitDisplay.speedTimeSummary', {
+                actionsPerHour: effectiveActionsPerHour,
+                time: getDuration(),
+            });
 
             return this.createTrackedCollapsible(
                 '⏱',
@@ -1784,23 +1611,8 @@ export class AlchemyProfitDisplay {
                 const totalXPBonus = (xpData.totalMultiplier - 1) * 100;
                 lines.push(t('alchemyProfitDisplay.totalXpBonusLine', { value: formatFixed(totalXPBonus, 2) }));
 
-                // Equipment skill-specific XP (e.g., alchemy-specific equipment)
-                if (xpData.charmBreakdown && xpData.charmBreakdown.length > 0) {
-                    for (const item of xpData.charmBreakdown) {
-                        const enhText = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                        lines.push(
-                            t('alchemyProfitDisplay.xpItemBonusLine', {
-                                name: getItemName(item.itemHrid, item.name),
-                                enh: enhText,
-                                value: formatFixed(item.value, 2),
-                            })
-                        );
-                    }
-                }
-
-                // Equipment wisdom (e.g., Necklace Of Wisdom, Philosopher's Necklace)
-                if (xpData.wisdomBreakdown && xpData.wisdomBreakdown.length > 0) {
-                    for (const item of xpData.wisdomBreakdown) {
+                for (const group of [xpData.charmBreakdown, xpData.wisdomBreakdown]) {
+                    for (const item of group || []) {
                         const enhText = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
                         lines.push(
                             t('alchemyProfitDisplay.xpItemBonusLine', {
@@ -1991,25 +1803,10 @@ export class AlchemyProfitDisplay {
         removeInlineXpRate(document, 'alchemy');
         this.inlineXpPerHour = 0;
 
-        // Remove Profitability section
-        const profitSection = document.getElementById('mwi-alchemy-profit');
-        if (profitSection && profitSection.parentNode) {
-            profitSection.remove();
-        }
+        document.getElementById('mwi-alchemy-profit')?.remove();
         this.displayElement = null;
-
-        // Remove Action Speed & Time section
-        const speedTimeSection = document.getElementById('mwi-alchemy-speed-time');
-        if (speedTimeSection && speedTimeSection.parentNode) {
-            speedTimeSection.remove();
-        }
-
-        // Remove Level Progress section
-        const levelProgressSection = document.getElementById('mwi-alchemy-level-progress');
-        if (levelProgressSection && levelProgressSection.parentNode) {
-            levelProgressSection.remove();
-        }
-
+        document.getElementById('mwi-alchemy-speed-time')?.remove();
+        document.getElementById('mwi-alchemy-level-progress')?.remove();
         document.getElementById('mwi-alchemy-display-anchor')?.remove();
 
         // Don't clear lastFingerprint here - we need to track state across recreations
@@ -2022,11 +1819,6 @@ export class AlchemyProfitDisplay {
         if (this.catalystWhatIfUnsubscribe) {
             this.catalystWhatIfUnsubscribe();
             this.catalystWhatIfUnsubscribe = null;
-        }
-
-        if (this.updateTimeout) {
-            clearTimeout(this.updateTimeout);
-            this.updateTimeout = null;
         }
 
         if (this.equipmentChangeTimeout) {

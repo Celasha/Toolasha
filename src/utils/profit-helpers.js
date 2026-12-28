@@ -1,13 +1,6 @@
 /**
  * Profit Calculation Helpers
- * Pure functions for profit/rate calculations used across features
- *
- * These functions consolidate duplicated calculations from:
- * - profit-calculator.js
- * - gathering-profit.js
- * - task-profit-calculator.js
- * - action-time-display.js
- * - tooltip-prices.js
+ * Shared rate calculations, market quotes and production-cost fallbacks.
  */
 
 import {
@@ -279,6 +272,9 @@ export function createPriceCache(getItemPriceFn) {
     };
 }
 
+function revenueForActions(drops, actionsCount) {
+    return drops.reduce((sum, drop) => sum + (drop.revenuePerAction || 0) * actionsCount, 0);
+}
 /**
  * Calculate action-based totals for production actions
  * Uses per-action base inputs (efficiency only affects time)
@@ -330,7 +326,7 @@ export function calculateProductionActionTotalsFromBase({
     const totalGourmetItems = outputAmount * gourmetBonus * actionsCount;
     const totalBaseRevenue = totalBaseItems * outputPrice;
     const totalGourmetRevenue = totalGourmetItems * outputPrice;
-    const totalBonusRevenue = bonusDrops.reduce((sum, drop) => sum + (drop.revenuePerAction || 0) * actionsCount, 0);
+    const totalBonusRevenue = revenueForActions(bonusDrops, actionsCount);
     const totalRevenue = totalBaseRevenue + totalGourmetRevenue + totalBonusRevenue;
     const totalMarketTax = excludeSellTax ? 0 : totalRevenue * MARKET_TAX;
     const totalMaterialCost = materialCosts.reduce((sum, material) => sum + material.totalCost * actionsCount, 0);
@@ -396,11 +392,8 @@ export function calculateGatheringActionTotalsFromBase({
             hoursNeeded: 0,
         };
     }
-    const totalBaseRevenue = baseOutputs.reduce(
-        (sum, output) => sum + (output.revenuePerAction || 0) * actionsCount,
-        0
-    );
-    const totalBonusRevenue = bonusDrops.reduce((sum, drop) => sum + (drop.revenuePerAction || 0) * actionsCount, 0);
+    const totalBaseRevenue = revenueForActions(baseOutputs, actionsCount);
+    const totalBonusRevenue = revenueForActions(bonusDrops, actionsCount);
     const totalProcessingRevenue = (processingRevenueBonusPerAction || 0) * actionsCount;
     const totalGourmetRevenue = (gourmetRevenueBonusPerAction || 0) * actionsCount;
     const totalRevenue = totalBaseRevenue + totalGourmetRevenue + totalBonusRevenue + totalProcessingRevenue;
@@ -425,8 +418,8 @@ export function calculateGatheringActionTotalsFromBase({
 }
 
 /**
- * Resolve the best available price for an item through the full resolution chain:
- * custom override → shop floor → market price → production cost fallback (+0 only - see below)
+ * Custom prices take priority. Shop prices cap buy-side market quotes.
+ * Missing quotes may fall back to a production cost at +0.
  *
  * @param {string} itemHrid - Item HRID
  * @param {Object} options - Configuration options
@@ -436,23 +429,19 @@ export function calculateGatheringActionTotalsFromBase({
  * @param {string} [options.mode] - Pricing mode ('ask'|'bid'|'average')
  * @param {string} [options.context] - Context for pricing mode ('profit'|'networth')
  * @param {string} [options.side='sell'] - Transaction side ('buy'|'sell')
- * @returns {{ price: number, custom: boolean, missing: boolean }}
+ * @returns {{ price: number, custom: boolean, missing: boolean, isOutlier: boolean }}
  */
 export function resolveItemPrice(itemHrid, options = {}) {
     const { enhancementLevel = 0, mode, context, side = 'sell' } = options;
 
-    // 1. Custom override — absolute priority
     const customPrice = getCustomPrice(itemHrid, enhancementLevel, side);
     if (customPrice !== null) {
         return { price: customPrice, custom: true, missing: false, isOutlier: false };
     }
 
-    // 2. Market price (via getItemPriceOutlierInfo, which handles pricing mode and reports
-    // whether the market-data outlier guard substituted the reference value for this price)
     const marketResult = getItemPriceOutlierInfo(itemHrid, { enhancementLevel, mode, context, side });
     const marketPrice = marketResult.value;
 
-    // 3. Shop price floor (buy-side only)
     if (side === 'buy') {
         const shopCost = getShopCoinCost(itemHrid);
         if (shopCost > 0 && (marketPrice === null || shopCost < marketPrice)) {
@@ -511,11 +500,8 @@ export default {
  * @returns {Array<{itemName: string, amount: number, askPrice: number, bidPrice: number, depth: number}>}
  */
 export function getUpgradeChainRows(itemHrid, depth) {
-    const gameData = dataManager.getInitClientData();
-    if (!gameData?.actionDetailMap) return [];
-
-    const action = findProductionRecipe(gameData.actionDetailMap, itemHrid, true)?.action;
-    if (!action || !action.upgradeItemHrid) return [];
+    const action = findProductionActionFor(itemHrid);
+    if (!action?.upgradeItemHrid) return [];
 
     const upgradeHrid = action.upgradeItemHrid;
     const upgradeDetails = dataManager.getItemDetails(upgradeHrid);

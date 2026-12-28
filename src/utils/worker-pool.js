@@ -10,7 +10,6 @@ class WorkerPool {
         this.workerScript = workerScript;
         this.workers = [];
         this.taskQueue = [];
-        this.activeWorkers = new Set();
         this.nextTaskId = 0;
         this.initialized = false;
     }
@@ -24,14 +23,11 @@ class WorkerPool {
         }
 
         try {
-            // Create workers
             for (let i = 0; i < this.poolSize; i++) {
                 const worker = new Worker(URL.createObjectURL(this.workerScript));
                 this.workers.push({
-                    id: i,
                     worker,
                     busy: false,
-                    currentTask: null,
                 });
             }
 
@@ -59,16 +55,13 @@ class WorkerPool {
                 data: taskData,
                 resolve,
                 reject,
-                timestamp: Date.now(),
             };
 
-            // Try to assign to an available worker immediately
             const availableWorker = this.workers.find((w) => !w.busy);
 
             if (availableWorker) {
                 this.assignTask(availableWorker, task);
             } else {
-                // Queue the task if all workers are busy
                 this.taskQueue.push(task);
             }
         });
@@ -94,48 +87,28 @@ class WorkerPool {
      */
     assignTask(workerWrapper, task) {
         workerWrapper.busy = true;
-        workerWrapper.currentTask = task;
 
-        // Set up message handler for this specific task
-        const messageHandler = (e) => {
-            const { taskId, result, error } = e.data;
-
-            if (taskId === task.id) {
-                // Clean up
-                workerWrapper.worker.removeEventListener('message', messageHandler);
-                workerWrapper.worker.removeEventListener('error', errorHandler);
-                workerWrapper.busy = false;
-                workerWrapper.currentTask = null;
-
-                // Resolve or reject the promise
-                if (error) {
-                    task.reject(new Error(error));
-                } else {
-                    task.resolve(result);
-                }
-
-                // Process next task in queue
-                this.processQueue();
-            }
-        };
-
-        const errorHandler = (error) => {
-            console.error('[WorkerPool] Worker error:', error);
+        const finish = (settle, value) => {
             workerWrapper.worker.removeEventListener('message', messageHandler);
             workerWrapper.worker.removeEventListener('error', errorHandler);
             workerWrapper.busy = false;
-            workerWrapper.currentTask = null;
-
-            task.reject(error);
-
-            // Process next task in queue
+            settle(value);
             this.processQueue();
+        };
+        const messageHandler = (e) => {
+            const { taskId, result, error } = e.data;
+            if (taskId !== task.id) return;
+            if (error) finish(task.reject, new Error(error));
+            else finish(task.resolve, result);
+        };
+        const errorHandler = (error) => {
+            console.error('[WorkerPool] Worker error:', error);
+            finish(task.reject, error);
         };
 
         workerWrapper.worker.addEventListener('message', messageHandler);
         workerWrapper.worker.addEventListener('error', errorHandler);
 
-        // Send task to worker
         workerWrapper.worker.postMessage({
             taskId: task.id,
             data: task.data,

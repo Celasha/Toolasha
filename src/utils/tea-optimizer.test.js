@@ -2,7 +2,7 @@
  * Tests for tea-optimizer.js's shared-context composition and scenario math (TLA-024).
  */
 
-import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach } from 'vitest';
 
 const FORAGING_TYPE = '/action_types/foraging';
 
@@ -53,7 +53,6 @@ vi.mock('../features/market/alchemy-profit-calculator.js', () => ({
 }));
 
 vi.mock('./market-data.js', () => ({
-    getItemPrice: vi.fn((itemHrid) => (itemHrid in mocks.prices ? mocks.prices[itemHrid] : null)),
     getItemPriceOutlierInfo: vi.fn((itemHrid) => ({
         value: itemHrid in mocks.prices ? mocks.prices[itemHrid] : null,
         isOutlier: mocks.outlierPrices.has(itemHrid),
@@ -107,6 +106,7 @@ mocks.actionDetailMap = {
 };
 
 const {
+    normalizeSkillDisplayName,
     calculateSkillPerformance,
     findOptimalTeas,
     scoreEquipmentSetup,
@@ -115,16 +115,23 @@ const {
 } = await import('./tea-optimizer.js');
 const { default: alchemyProfitCalculator } = await import('../features/market/alchemy-profit-calculator.js');
 
-describe('tea-optimizer scenario math (TLA-024)', () => {
-    beforeEach(() => {
-        mocks.skills = [{ skillHrid: '/skills/foraging', level: 5 }];
-        mocks.prices = { [GOOD_DROP]: 100, [BAD_DROP]: 0.001, [FORAGING_TEA]: 1 };
-        mocks.personalBuffs = {};
-        mocks.guildBuffs = {};
-        mocks.currentActions = [];
-        mocks.alchemyProfit = { coinify: null, decompose: null, transmute: null, unrefine: null };
-    });
+const efficiency = await import('./efficiency.js');
+const originalItems = mocks.itemDetailMap;
+const originalActions = mocks.actionDetailMap;
 
+beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.itemDetailMap = { ...originalItems };
+    mocks.actionDetailMap = { ...originalActions };
+    mocks.outlierPrices.clear();
+    mocks.skills = [{ skillHrid: '/skills/foraging', level: 5 }];
+    mocks.prices = { [GOOD_DROP]: 100, [BAD_DROP]: 0.001, [FORAGING_TEA]: 1 };
+    mocks.personalBuffs = {};
+    mocks.guildBuffs = {};
+    mocks.currentActions = [];
+    mocks.alchemyProfit = { coinify: null, decompose: null, transmute: null, unrefine: null };
+});
+describe('tea-optimizer scenario math (TLA-024)', () => {
     test('scores repeated processing trials with one action scan, fresh prices and the first valid recipe', () => {
         const originalActions = mocks.actionDetailMap;
         const originalItems = mocks.itemDetailMap;
@@ -157,6 +164,7 @@ describe('tea-optimizer scenario math (TLA-024)', () => {
             const selected = new Set(['/actions/foraging/good']);
             const score = (teas) => calculateSkillPerformance('Foraging', new Map(), teas, 5, selected).goldPerHour;
             const raw = score([]);
+            expect(raw).toBeCloseTo(360 * 1.04 * 100 * 0.96);
             for (let i = 0; i < 20; i++) expect(score([tea])).toBeCloseTo(raw);
             mocks.prices['/items/processed'] = 600;
             expect(score([tea])).toBeCloseTo(raw * 3);
@@ -174,13 +182,16 @@ describe('tea-optimizer scenario math (TLA-024)', () => {
     test('OPT-5/6: Force (guild efficiency) + Tempo (guild speed) + Personal Gathering flow into the local efficiency context', () => {
         const without = calculateSkillPerformance('Foraging', new Map(), [], 5, new Set(['/actions/foraging/good']));
 
+        mocks.personalBuffs = { '/buff_types/gathering': 0.5 };
+        const gathering = calculateSkillPerformance('Foraging', new Map(), [], 5, new Set(['/actions/foraging/good']));
+        expect(gathering.goldPerHour).toBeCloseTo(without.goldPerHour * 1.5);
+        expect(gathering.xpPerHour).toBe(without.xpPerHour);
         mocks.guildBuffs = {
             [FORAGING_TYPE]: [
                 { typeHrid: '/buff_types/efficiency', flatBoost: 0.5 }, // Force
                 { typeHrid: '/buff_types/action_speed', flatBoost: 1.0 }, // Tempo
             ],
         };
-        mocks.personalBuffs = { '/buff_types/gathering': 0.5 };
 
         const withBuffs = calculateSkillPerformance('Foraging', new Map(), [], 5, new Set(['/actions/foraging/good']));
 
@@ -189,19 +200,25 @@ describe('tea-optimizer scenario math (TLA-024)', () => {
         expect(withBuffs.goldPerHour).toBeGreaterThan(without.goldPerHour * 2.5);
     });
 
-    test('OPT-8/10: a mixed profitable/unprofitable selected cohort averages over both, signed, never dropping the loss', () => {
-        const bothSelected = new Set(['/actions/foraging/good', '/actions/foraging/bad']);
-        const goodOnly = calculateSkillPerformance('Foraging', new Map(), [], 5, new Set(['/actions/foraging/good']));
-        const both = calculateSkillPerformance('Foraging', new Map(), [], 5, bothSelected);
-
-        // Bad Action's tiny drop value makes it a real loss once market tax is applied; including
-        // it must pull the average down from the good-only figure, not leave it unchanged.
-        expect(both.goldPerHour).toBeLessThan(goodOnly.goldPerHour);
-        expect(both.goldPerHour).toBeGreaterThan(0);
-        // Roughly half of Good Action's solo figure (average of a big positive + a tiny negative).
-        expect(both.goldPerHour).toBeGreaterThan(goodOnly.goldPerHour * 0.4);
-        expect(both.goldPerHour).toBeLessThan(goodOnly.goldPerHour * 0.6);
-    });
+    test.each(['calculateSkillPerformance', 'scoreEquipmentSetup'])(
+        'OPT-8/10: %s averages both signed scores including a loss',
+        (api) => {
+            mocks.prices[EFFICIENCY_TEA] = 100;
+            const gold = (...names) => {
+                const selected = new Set(names.map((name) => '/actions/foraging/' + name));
+                return api === 'calculateSkillPerformance'
+                    ? calculateSkillPerformance('Foraging', new Map(), [EFFICIENCY_TEA], 5, selected).goldPerHour
+                    : scoreEquipmentSetup('Foraging', 'gold', new Map(), 5, selected, [EFFICIENCY_TEA]).score;
+            };
+            const good = gold('good');
+            const bad = gold('bad');
+            expect(good).toBeGreaterThan(0);
+            expect(bad).toBeLessThan(0);
+            const both = gold('good', 'bad');
+            expect(both).toBeGreaterThan(0);
+            expect(both).toBeCloseTo((good + bad) / 2);
+        }
+    );
 
     test('OPT-12/OPT-19: no-tea can beat every paid tea and win the ranking', () => {
         // Astronomically expensive tea: any real efficiency gain is dwarfed by its own cost.
@@ -220,6 +237,8 @@ describe('tea-optimizer scenario math (TLA-024)', () => {
 
         expect(result.optimal.teas).toEqual([]);
         expect(result.optimal.avgScore).toBeGreaterThan(0);
+        const paid = result.allResults.find((row) => row.teas.includes('Efficiency Tea'));
+        expect(paid.avgScore).toBeLessThan(0);
     });
 
     test('OPT-20: an incomplete (missing-price) candidate never wins an exact Gold ranking over a complete one', () => {
@@ -243,6 +262,7 @@ describe('tea-optimizer scenario math (TLA-024)', () => {
         expect(result.optimal.hasMissingPrice).toBe(false);
         const incompleteCandidate = result.allResults.find((r) => r.teas.length > 0);
         expect(incompleteCandidate?.hasMissingPrice).toBe(true);
+        expect(incompleteCandidate.avgScore).toBeGreaterThan(result.optimal.avgScore);
     });
 
     test('OPT-13: an explicit simulated Level override is used instead of silently re-reading the real character level', () => {
@@ -256,27 +276,21 @@ describe('tea-optimizer scenario math (TLA-024)', () => {
             null,
             null,
             new Map(),
-            new Set(['/actions/foraging/good']),
+            new Set([LOCKED_ACTION]),
             42
         );
 
         expect(result.playerLevel).toBe(42);
+        expect(result.optimal.avgScore).toBeGreaterThan(0);
     });
 
     describe('REOPEN - tea-unlocked explicitly selected actions', () => {
-        // Scoped to this describe only: adding a Foraging skill tea to the shared itemDetailMap
-        // would otherwise leak into every other Foraging test in this file (e.g. OPT-12/19/20's
-        // "no tea wins" assumptions, which depend on no cheap skill tea being available).
         beforeEach(() => {
             mocks.itemDetailMap[FORAGING_TEA] = {
                 name: 'Foraging Tea',
                 consumableDetail: { buffs: [{ typeHrid: '/buff_types/foraging_level', flatBoost: 3 }] },
             };
             mocks.prices[FORAGING_TEA] = 1;
-        });
-
-        afterEach(() => {
-            delete mocks.itemDetailMap[FORAGING_TEA];
         });
 
         test('REOPEN/OPT-22: an explicitly selected locked action can be evaluated when the tea combo actually unlocks it', () => {
@@ -300,23 +314,7 @@ describe('tea-optimizer scenario math (TLA-024)', () => {
             expect(result.error).toBeUndefined();
             expect(result.actionsEvaluated).toBe(1);
             expect(result.optimal.teas.map((tea) => tea.hrid)).toContain(FORAGING_TEA);
-        });
-
-        test('REOPEN/OPT-23: a non-unlocking tea combination is invalid for an explicitly selected locked action, never silently drops it', () => {
-            const result = findOptimalTeas(
-                'Foraging',
-                'xp',
-                null,
-                null,
-                null,
-                null,
-                new Map(),
-                new Set([LOCKED_ACTION]),
-                5
-            );
-
-            expect(result.error).toBeUndefined();
-            expect(result.allResults.some((candidate) => candidate.teas.length === 0)).toBe(false);
+            expect(result.allResults.length).toBeGreaterThan(0);
             expect(result.allResults.every((candidate) => candidate.teas.includes('Foraging Tea'))).toBe(true);
         });
 
@@ -338,24 +336,6 @@ describe('tea-optimizer scenario math (TLA-024)', () => {
             expect(withTea.score).toBeGreaterThan(0);
         });
     });
-
-    test('scoreEquipmentSetup: a fixed cohort of selected actions averages signed scores, including losses', () => {
-        const bothSelected = new Set(['/actions/foraging/good', '/actions/foraging/bad']);
-        const goodOnly = scoreEquipmentSetup('Foraging', 'gold', new Map(), 5, new Set(['/actions/foraging/good']));
-        const both = scoreEquipmentSetup('Foraging', 'gold', new Map(), 5, bothSelected);
-
-        expect(both.score).toBeLessThan(goodOnly.score);
-        expect(both.score).toBeGreaterThan(0);
-    });
-
-    test('scoreEquipmentSetup: goal=gold for Alchemy never returns an XP value (OPT-22)', () => {
-        mocks.skills = [{ skillHrid: '/skills/alchemy', level: 30 }];
-        mocks.itemDetailMap['/items/alchemy_item'] = { name: 'Alchemy Item', itemLevel: 10, alchemyDetail: {} };
-
-        const goldScore = scoreEquipmentSetup('Alchemy', 'gold', new Map(), 30);
-
-        expect(goldScore.score).toBe(0);
-    });
 });
 
 describe('resolveActiveAlchemyItemContext + item-aware Alchemy Gold/XP scoring', () => {
@@ -375,8 +355,6 @@ describe('resolveActiveAlchemyItemContext + item-aware Alchemy Gold/XP scoring',
             '/actions/alchemy/transmute': { type: '/action_types/alchemy', name: 'Transmute', baseTimeCost: 20e9 },
             '/actions/alchemy/unrefine': { type: '/action_types/alchemy', name: 'Unrefine', baseTimeCost: 20e9 },
         };
-        mocks.currentActions = [];
-        mocks.alchemyProfit = { coinify: null, decompose: null, transmute: null, unrefine: null };
     });
 
     test('returns null with an empty action queue', () => {
@@ -384,7 +362,13 @@ describe('resolveActiveAlchemyItemContext + item-aware Alchemy Gold/XP scoring',
     });
 
     test('returns null when the front-of-queue action is not Alchemy', () => {
-        mocks.currentActions = [{ ordinal: 0, actionHrid: '/actions/foraging/good', primaryItemHash: '' }];
+        mocks.currentActions = [
+            {
+                ordinal: 0,
+                actionHrid: '/actions/foraging/good',
+                primaryItemHash: 'c::/item_locations/inventory::/items/moonstone::0',
+            },
+        ];
         expect(resolveActiveAlchemyItemContext()).toBeNull();
     });
 
@@ -423,6 +407,7 @@ describe('resolveActiveAlchemyItemContext + item-aware Alchemy Gold/XP scoring',
         const result = scoreEquipmentSetup('Alchemy', 'gold', new Map(), 30);
 
         expect(result.score).toBe(0);
+        expect(scoreEquipmentSetup('Alchemy', 'xp', new Map(), 30).score).toBeGreaterThan(0);
         expect(result.hasMissingPrice).toBe(false);
     });
 
@@ -437,13 +422,13 @@ describe('resolveActiveAlchemyItemContext + item-aware Alchemy Gold/XP scoring',
     });
 
     test('scoreEquipmentSetup: Alchemy XP scores real actionType-specific formula against a resolved context', () => {
-        const withContext = scoreEquipmentSetup('Alchemy', 'xp', new Map(), 30, null, [], {
+        const withContext = scoreEquipmentSetup('Alchemy', 'xp', new Map(), 10, null, [], {
             actionType: 'decompose',
             itemHrid: ITEM,
             enhancementLevel: 0,
         });
 
-        expect(withContext.score).toBeGreaterThan(0);
+        expect(withContext.score).toBeCloseTo(5040 * 0.64);
         expect(withContext.hasMissingPrice).toBe(false);
     });
 
@@ -471,15 +456,19 @@ describe('resolveActiveAlchemyItemContext + item-aware Alchemy Gold/XP scoring',
 
         expect(result.score).toBe(750);
         expect(result.hasMissingPrice).toBe(false);
+        expect(alchemyProfitCalculator.calculateUnrefineProfit).toHaveBeenCalledWith(ITEM, 12, false, 0, {
+            equipment: new Map(),
+            drinks: [],
+        });
     });
 
     test('scoreEquipmentSetup: Alchemy XP for Unrefine uses the same 1.4x formula as Decompose (AlchemyExpMultiplierMap)', () => {
-        const unrefine = scoreEquipmentSetup('Alchemy', 'xp', new Map(), 30, null, [], {
+        const unrefine = scoreEquipmentSetup('Alchemy', 'xp', new Map(), 10, null, [], {
             actionType: 'unrefine',
             itemHrid: ITEM,
             enhancementLevel: 0,
         });
-        const decompose = scoreEquipmentSetup('Alchemy', 'xp', new Map(), 30, null, [], {
+        const decompose = scoreEquipmentSetup('Alchemy', 'xp', new Map(), 10, null, [], {
             actionType: 'decompose',
             itemHrid: ITEM,
             enhancementLevel: 0,
@@ -487,7 +476,8 @@ describe('resolveActiveAlchemyItemContext + item-aware Alchemy Gold/XP scoring',
 
         // Both share baseXP = itemLevel*1.4+14, but Unrefine's fixed 100% base success rate
         // (vs Decompose's 60%) means its expected XP per action is strictly higher.
-        expect(unrefine.score).toBeGreaterThan(decompose.score);
+        expect(unrefine.score).toBeCloseTo(5040);
+        expect(decompose.score).toBeCloseTo(5040 * 0.64);
         expect(unrefine.hasMissingPrice).toBe(false);
     });
 
@@ -522,6 +512,8 @@ describe('resolveActiveAlchemyItemContext + item-aware Alchemy Gold/XP scoring',
         alchemyProfitCalculator.calculateDecomposeProfit.mockClear();
         const context = { actionType: 'decompose', itemHrid: ITEM, enhancementLevel: 0 };
         const teaHrids = ['/items/efficiency_tea', '/items/catalytic_tea'];
+        mocks.prices[EFFICIENCY_TEA] = 100;
+        mocks.prices['/items/catalytic_tea'] = 250;
 
         const result = scoreEquipmentSetup('Alchemy', 'gold', new Map(), 30, null, teaHrids, context);
 
@@ -537,28 +529,28 @@ describe('resolveActiveAlchemyItemContext + item-aware Alchemy Gold/XP scoring',
     });
 });
 
-describe('REOPEN/OPT-28 architecture: shared getActionEfficiencyContext ownership', () => {
-    test('hypothetical scoring routes through getActionEfficiencyContext rather than a second independent global-buff collector', async () => {
-        const { readFileSync } = await import('fs');
-        const source = readFileSync(new URL('./tea-optimizer.js', import.meta.url), 'utf8');
-
-        expect(source).toContain('getActionEfficiencyContext');
-        // The old duplicate collector (its own houseRoomDetailMap loop, its own guildBuffs/personal
-        // buff re-derivation) is gone - house/achievement/personal/guild all flow through the one
-        // shared function now, not a parallel from-scratch reimplementation.
-        expect(source).not.toContain('function getOtherEfficiencySources(');
-        expect(source).not.toMatch(/houseRoomDetailMap\?\.\[room\.houseRoomHrid\]/);
-    });
+test('OPT-28: shared context overrides control the candidate score', () => {
+    const selected = new Set(['/actions/foraging/good']);
+    const score = () => scoreEquipmentSetup('Foraging', 'xp', new Map(), 5, selected).score;
+    const baseline = score();
+    const realContext = efficiency.getActionEfficiencyContext;
+    const spy = vi.spyOn(efficiency, 'getActionEfficiencyContext').mockImplementation((action, options) => ({
+        ...realContext(action, options),
+        guildSpeedBonus: 1,
+    }));
+    try {
+        expect(score()).toBeCloseTo(2 * baseline);
+        expect(spy).toHaveBeenCalledWith(
+            expect.objectContaining({ type: FORAGING_TYPE }),
+            expect.objectContaining({ drinksOverride: [], equipmentOverride: new Map(), skillLevelOverride: 1 })
+        );
+    } finally {
+        spy.mockRestore();
+    }
 });
 
 describe('getSkillActionsForDisplay sort order', () => {
     const MILKING_TYPE = '/action_types/milking';
-    const originalActionDetailMap = mocks.actionDetailMap;
-
-    afterEach(() => {
-        mocks.actionDetailMap = originalActionDetailMap;
-    });
-
     test('sorts by the game sortIndex rather than level+name, matching the combat zone dropdown convention', () => {
         // Egg/Wheat/Sugar/Cotton/Farmland all share level 1 in the real game data, but the
         // game's own sortIndex order does not match alphabetical - a naive level+name sort would
@@ -613,22 +605,19 @@ describe('normalizeSkillDisplayName', () => {
         gameI18n.translations = {};
     });
 
-    test('resolves game-localized zh skill names via skillNames', async () => {
-        const { normalizeSkillDisplayName } = await import('./tea-optimizer.js');
+    test('resolves game-localized zh skill names via skillNames', () => {
         gameI18n.translations['skillNames./skills/woodcutting'] = '伐木';
         gameI18n.translations['skillNames./skills/milking'] = '挤奶';
         expect(normalizeSkillDisplayName('伐木')).toBe('woodcutting');
         expect(normalizeSkillDisplayName('挤奶')).toBe('milking');
     });
 
-    test('accepts English capitalized and lowercase skill names', async () => {
-        const { normalizeSkillDisplayName } = await import('./tea-optimizer.js');
+    test('accepts English capitalized and lowercase skill names', () => {
         expect(normalizeSkillDisplayName('Woodcutting')).toBe('woodcutting');
         expect(normalizeSkillDisplayName('alchemy')).toBe('alchemy');
     });
 
-    test('returns null for unknown or empty names', async () => {
-        const { normalizeSkillDisplayName } = await import('./tea-optimizer.js');
+    test('returns null for unknown or empty names', () => {
         expect(normalizeSkillDisplayName('未知专业')).toBeNull();
         expect(normalizeSkillDisplayName('')).toBeNull();
         expect(normalizeSkillDisplayName(null)).toBeNull();

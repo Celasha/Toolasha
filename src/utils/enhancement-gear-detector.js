@@ -28,30 +28,29 @@ export function detectSkillGear(skillName, equipment, itemDetailMap) {
 
         // Best items per slot for display
         toolSlot: null, // main_hand or two_hand
-        bodySlot: null, // body
-        legsSlot: null, // legs
-        handsSlot: null, // hands
+        bodySlot: null,
+        legsSlot: null,
+        handsSlot: null,
     };
 
     // Get items to scan - only use equipment map (already filtered to equipped items only)
     let itemsToScan = [];
 
     if (equipment) {
-        // Scan only equipped items from equipment map
         itemsToScan = Array.from(equipment.values()).filter((item) => item && item.itemHrid);
     }
 
     // Track best item per slot (by item level, then enhancement level)
     const slotCandidates = {
         tool: [], // main_hand or two_hand or skill-specific tool
-        body: [], // body
-        legs: [], // legs
-        hands: [], // hands
-        neck: [], // neck (accessories have 5× multiplier)
-        ring: [], // ring (accessories have 5× multiplier)
-        earrings: [], // earrings (accessories have 5× multiplier)
-        back: [], // back (capes)
-        charm: [], // charm (5× multiplier)
+        body: [],
+        legs: [],
+        hands: [],
+        neck: [],
+        ring: [],
+        earrings: [],
+        back: [],
+        charm: [],
     };
 
     // Dynamic stat names based on skill
@@ -118,22 +117,9 @@ export function detectSkillGear(skillName, equipment, itemDetailMap) {
             equipmentType === '/equipment_types/two_hand'
         ) {
             slotCandidates.tool.push(itemBonuses);
-        } else if (equipmentType === '/equipment_types/body') {
-            slotCandidates.body.push(itemBonuses);
-        } else if (equipmentType === '/equipment_types/legs') {
-            slotCandidates.legs.push(itemBonuses);
-        } else if (equipmentType === '/equipment_types/hands') {
-            slotCandidates.hands.push(itemBonuses);
-        } else if (equipmentType === '/equipment_types/neck') {
-            slotCandidates.neck.push(itemBonuses);
-        } else if (equipmentType === '/equipment_types/ring') {
-            slotCandidates.ring.push(itemBonuses);
-        } else if (equipmentType === '/equipment_types/earrings') {
-            slotCandidates.earrings.push(itemBonuses);
-        } else if (equipmentType === '/equipment_types/back') {
-            slotCandidates.back.push(itemBonuses);
-        } else if (equipmentType === '/equipment_types/charm') {
-            slotCandidates.charm.push(itemBonuses);
+        } else if (typeof equipmentType === 'string' && equipmentType.startsWith('/equipment_types/')) {
+            const slot = equipmentType.slice('/equipment_types/'.length);
+            if (slot !== 'tool' && Object.hasOwn(slotCandidates, slot)) slotCandidates[slot].push(itemBonuses);
         }
     }
 
@@ -152,49 +138,28 @@ export function detectSkillGear(skillName, equipment, itemDetailMap) {
         });
     };
 
-    const bestTool = selectBest(slotCandidates.tool);
-    const bestBody = selectBest(slotCandidates.body);
-    const bestLegs = selectBest(slotCandidates.legs);
-    const bestHands = selectBest(slotCandidates.hands);
-    const bestNeck = selectBest(slotCandidates.neck);
-    const bestRing = selectBest(slotCandidates.ring);
-    const bestEarrings = selectBest(slotCandidates.earrings);
-    const bestBack = selectBest(slotCandidates.back);
-    const bestCharm = selectBest(slotCandidates.charm);
-
-    // Add bonuses from best items in each slot
-    const addSlot = (best) => {
-        if (!best) return;
+    for (const [slot, candidates] of Object.entries(slotCandidates)) {
+        const best = selectBest(candidates);
+        if (!best) continue;
+        const identity = {
+            itemHrid: best.item.itemHrid,
+            name: best.itemDetails.name,
+            enhancementLevel: best.enhancementLevel,
+        };
+        if (Object.hasOwn(gear, slot + 'Slot')) gear[slot + 'Slot'] = identity;
         gear.toolBonus += best.toolBonus;
         gear.speedBonus += best.speedBonus;
         gear.rareFindBonus += best.rareFindBonus;
         gear.experienceBonus += best.experienceBonus;
         gear.actionExperienceBonus += best.actionExperienceBonus;
         gear.slotBreakdown.push({
-            itemHrid: best.item?.itemHrid || best.itemDetails?.hrid || '',
-            name: best.itemDetails.name,
-            enhancementLevel: best.enhancementLevel,
+            ...identity,
             success: best.toolBonus,
             speed: best.speedBonus,
             rareFind: best.rareFindBonus,
             experience: best.experienceBonus,
         });
-        return {
-            itemHrid: best.item?.itemHrid || best.itemDetails?.hrid || '',
-            name: best.itemDetails.name,
-            enhancementLevel: best.enhancementLevel,
-        };
-    };
-
-    gear.toolSlot = addSlot(bestTool) || null;
-    gear.bodySlot = addSlot(bestBody) || null;
-    gear.legsSlot = addSlot(bestLegs) || null;
-    gear.handsSlot = addSlot(bestHands) || null;
-    addSlot(bestNeck);
-    addSlot(bestRing);
-    addSlot(bestEarrings);
-    addSlot(bestBack);
-    addSlot(bestCharm);
+    }
 
     return gear;
 }
@@ -259,9 +224,9 @@ export function getEnhancingTeaLevelBonus(teas) {
 export function getEnhancingTeaSpeedBonus(teas) {
     // Teas don't stack - highest one wins
     // Base speed bonuses (before drink concentration):
-    if (teas.ultraEnhancing) return 6; // +6% base
-    if (teas.superEnhancing) return 4; // +4% base
-    if (teas.enhancing) return 2; // +2% base
+    if (teas.ultraEnhancing) return 6;
+    if (teas.superEnhancing) return 4;
+    if (teas.enhancing) return 2;
 
     return 0;
 }

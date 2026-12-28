@@ -25,7 +25,6 @@ function getGameI18n() {
     const stack = [fiber];
     while (stack.length > 0) {
         const f = stack.pop();
-        if (!f) continue;
         try {
             const props = f.memoizedProps || {};
             if (props.i18n && typeof props.i18n.t === 'function') {
@@ -77,14 +76,12 @@ export function translateGameName(namespace, hrid, fallback = '') {
 }
 
 export const getItemName = (hrid, fallback = '') => translateGameName('itemNames', hrid, fallback);
-export const getItemDescription = (hrid, fallback = '') => translateGameName('itemDescriptions', hrid, fallback);
 export const getActionName = (hrid, fallback = '') => translateGameName('actionNames', hrid, fallback);
 export const getActionTypeName = (hrid, fallback = '') => translateGameName('actionTypeNames', hrid, fallback);
 export const getActionCategoryName = (hrid, fallback = '') => translateGameName('actionCategoryNames', hrid, fallback);
 export const getMonsterName = (hrid, fallback = '') => translateGameName('monsterNames', hrid, fallback);
 export const getSkillName = (hrid, fallback = '') => translateGameName('skillNames', hrid, fallback);
 export const getAbilityName = (hrid, fallback = '') => translateGameName('abilityNames', hrid, fallback);
-export const getAbilityDescription = (hrid, fallback = '') => translateGameName('abilityDescriptions', hrid, fallback);
 export const getItemCategoryName = (hrid, fallback = '') => translateGameName('itemCategoryNames', hrid, fallback);
 /**
  * Translate an equipment slot name. The game exposes slot display names under
@@ -101,16 +98,6 @@ export const getItemLocationName = (hrid, fallback = '') => {
         : hrid;
     return translateGameName('equipmentTypeNames', equipmentHrid, fallback);
 };
-export const getEquipmentTypeName = (hrid, fallback = '') => translateGameName('equipmentTypeNames', hrid, fallback);
-export const getCombatStyleName = (hrid, fallback = '') => translateGameName('combatStyleNames', hrid, fallback);
-export const getDamageTypeName = (hrid, fallback = '') => translateGameName('damageTypeNames', hrid, fallback);
-export const getBuffTypeName = (hrid, fallback = '') => translateGameName('buffTypeNames', hrid, fallback);
-export const getBuffTypeDescription = (hrid, fallback = '') =>
-    translateGameName('buffTypeDescriptions', hrid, fallback);
 export const getHouseRoomName = (hrid, fallback = '') => translateGameName('houseRoomNames', hrid, fallback);
-export const getShopCategoryName = (hrid, fallback = '') => translateGameName('shopCategoryNames', hrid, fallback);
-export const getGameModeName = (hrid, fallback = '') => translateGameName('gameModeNames', hrid, fallback);
 export const getAchievementName = (hrid, fallback = '') => translateGameName('achievementNames', hrid, fallback);
-export const getAchievementDescription = (hrid, fallback = '') =>
-    translateGameName('achievementDescriptions', hrid, fallback);
 export const getGuildShrineName = (hrid, fallback = '') => translateGameName('guildShrineNames', hrid, fallback);

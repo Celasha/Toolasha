@@ -61,11 +61,13 @@ describe('special-currency-shop - TLA041E-11/12/17/26: generic shop-map normaliz
     test('merges dungeon/task/labyrinth shop maps into one normalized entry list, excluding coin-cost shop items', () => {
         const entries = getAllSpecialCurrencyShopEntries();
         const hrids = entries.map((e) => e.itemHrid);
-        expect(hrids).toContain('/items/chimerical_quiver');
-        expect(hrids).toContain('/items/task_crystal');
-        expect(hrids).toContain('/items/labyrinth_essence');
-        expect(hrids).toContain('/items/pathbreaker_lodestone');
-        expect(hrids).not.toContain('/items/some_coin_item'); // coin-cost shop items are not special-currency
+        expect(hrids).toEqual([
+            '/items/chimerical_quiver',
+            '/items/task_crystal',
+            '/items/large_artisans_crate',
+            '/items/labyrinth_essence',
+            '/items/pathbreaker_lodestone',
+        ]);
     });
 
     test('outputCount defaults to 1 when the shop entry omits it, and is honored when present (TLA041E-12)', () => {
@@ -85,8 +87,12 @@ describe('special-currency-shop - TLA041E-11/12/17/26: generic shop-map normaliz
     });
 
     test('getShopEntriesForCurrency filters by currency across all three shop maps', () => {
+        mocks.gameData.shopItemDetailMap['/shop_items/chimerical_quiver'].costs[0].itemHrid = '/items/labyrinth_token';
+        mocks.gameData.taskShopItemDetailMap['/task_shop_items/task_crystal'].cost.itemHrid = '/items/labyrinth_token';
         const labyrinthEntries = getShopEntriesForCurrency('/items/labyrinth_token');
-        expect(labyrinthEntries.map((e) => e.itemHrid).sort()).toEqual([
+        expect(labyrinthEntries.map((e) => e.itemHrid)).toEqual([
+            '/items/chimerical_quiver',
+            '/items/task_crystal',
             '/items/labyrinth_essence',
             '/items/pathbreaker_lodestone',
         ]);

@@ -56,6 +56,7 @@ describe('fixTooltipOverflow', () => {
 
     test('scales a tooltip taller than the viewport to fit instead of capping it for scrolling', () => {
         const { popper, content } = makeTooltip({ top: 50, contentHeight: 1000 });
+        content.style.overflow = 'auto';
 
         fixTooltipOverflow(popper);
 
@@ -63,7 +64,7 @@ describe('fixTooltipOverflow', () => {
         expect(content.style.transform).toBe('scale(0.78)');
         expect(content.style.transformOrigin).toBe('top left');
         expect(content.style.maxHeight).toBe('none');
-        expect(content.style.overflowY).not.toBe('auto');
+        expect(content.style.overflow).toBe('visible');
         // Scaled height is 780, so the popper is moved up until it ends inside the viewport
         const y = parseFloat(popper.style.transform.match(/translate3d\([^,]+,\s*([^,]+),/)[1]);
         expect(y + 1000 * 0.78).toBeLessThanOrEqual(VIEWPORT_HEIGHT);
@@ -129,6 +130,7 @@ describe('fixTooltipOverflow', () => {
 
         fixTooltipOverflow(popper);
 
+        expect(popper.style.transform).toBe('translate3d(100px, 50px, 0px)');
         expect(content.style.transform).toBe('');
     });
 });

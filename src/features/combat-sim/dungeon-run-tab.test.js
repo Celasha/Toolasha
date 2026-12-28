@@ -22,7 +22,7 @@ const zones = [
 ];
 
 const PLAN = {
-    runsPerDay: 48,
+    runsPerDay: 24,
     keysPerDay: 96,
     chestValuePerDay: 24000,
     keyCostPerDay: 2400,
@@ -30,7 +30,10 @@ const PLAN = {
     netPerDay: 21600,
     hasMissingPrices: false,
     drops: [{ name: 'Chimerical Chest', countPerDay: 48, valuePerDay: 24000 }],
-    keys: [{ itemHrid: '/items/den_entry_key', name: 'Entry Key', count: 48, unitCost: 25, totalCost: 1200 }],
+    keys: [
+        { itemHrid: '/items/den_entry_key', name: 'Entry Key', count: 48, unitCost: 10, totalCost: 480 },
+        { itemHrid: '/items/den_chest_key', name: 'Chest Key', count: 48, unitCost: 40, totalCost: 1920 },
+    ],
 };
 
 function open(overrides = {}) {
@@ -80,14 +83,22 @@ describe('Dungeon tab', () => {
 
     test('shows the plan: runs, keys, chest value, key costs and the net', () => {
         const tab = open();
-        const text = tab.element.textContent;
-
-        expect(text).toContain('combatSimUi.dungeonRunsPerDay');
-        expect(text).toContain('48.0');
-        expect(text).toContain('24000');
-        expect(text).toContain('-2400');
-        expect(text).toContain('21600');
-        expect(text).toContain('Chimerical Chest');
+        const rows = Array.from(tab.element.querySelectorAll('div > span:first-child')).map((label) => [
+            label.textContent,
+            label.nextElementSibling?.textContent,
+        ]);
+        expect(rows).toEqual(
+            expect.arrayContaining([
+                ['combatSimUi.dungeonRunsPerDay', '24.0'],
+                ['combatSimUi.dungeonKeysPerDay', '96'],
+                ['combatSimUi.dungeonChestValue', '24000'],
+                ['Chimerical Chest ×48.0', '24000'],
+                ['combatSimUi.dungeonKeyCost', '-2400'],
+                ['Entry Key ×48', '-480'],
+                ['Chest Key ×48', '-1920'],
+                ['combatSimUi.dungeonNet', '21600'],
+            ])
+        );
     });
 
     test('changing an input works it out again, with the drop box read as a percent', () => {

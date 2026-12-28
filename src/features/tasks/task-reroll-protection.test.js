@@ -8,7 +8,12 @@
 
 /* @vitest-environment jsdom */
 
-import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
+import config from '../../core/config.js';
+import storage from '../../core/storage.js';
+import dataManager from '../../core/data-manager.js';
+import { TaskRerollProtection } from './task-reroll-protection.js';
+import { setAutoRerollRule, setTokenRule } from './task-card-visual-state.js';
 
 const storageData = {};
 
@@ -41,17 +46,48 @@ vi.mock('../../core/websocket.js', () => ({
     default: { on: vi.fn(), off: vi.fn() },
 }));
 
-describe('TaskRerollProtection — cap protection storage is character-scoped', () => {
-    beforeEach(() => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-    });
+const instances = [];
 
+function makeFeature() {
+    const feature = new TaskRerollProtection();
+    instances.push(feature);
+    return feature;
+}
+
+function makeCard() {
+    const card = document.createElement('div');
+    card.className = 'RandomTask_randomTask';
+    document.body.appendChild(card);
+    return card;
+}
+
+function payClick(card) {
+    const btn = card.querySelector('button') ?? card.appendChild(document.createElement('button'));
+    btn.textContent = 'Pay 10K';
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+    btn.dispatchEvent(event);
+    return event.defaultPrevented;
+}
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    Object.keys(storageData).forEach((k) => delete storageData[k]);
+    dataManager.getCurrentCharacterId.mockReturnValue('111111');
+    dataManager.getInitClientData = vi.fn(() => ({}));
+    config.getSetting.mockImplementation((key) => key !== 'taskRerollProtection_hideHighlight');
+});
+
+afterEach(() => {
+    for (const feature of instances.splice(0)) feature.disable();
+    document.body.replaceChildren();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+});
+
+describe('TaskRerollProtection — cap protection storage is character-scoped', () => {
     test('initial migration saves all three scoped values without waiting for a debounce', async () => {
-        const { default: storage } = await import('../../core/storage.js');
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        storage.set.mockClear();
-        await new TaskRerollProtection()._loadCapProtection();
+        await makeFeature()._loadCapProtection();
         expect(storage.set.mock.calls).toEqual([
             ['taskCapProtection_111111', false, 'settings', true],
             ['taskCapCoinThreshold_111111', 320000, 'settings', true],
@@ -60,11 +96,7 @@ describe('TaskRerollProtection — cap protection storage is character-scoped', 
     });
 
     test('switching during the legacy read never migrates the old values into the new character', async () => {
-        const { default: storage } = await import('../../core/storage.js');
-        const { default: dataManager } = await import('../../core/data-manager.js');
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
-        storage.set.mockClear();
+        const feature = makeFeature();
         storage.get
             .mockImplementationOnce(async (_key, _store, missing) => missing)
             .mockResolvedValueOnce(true)
@@ -76,15 +108,10 @@ describe('TaskRerollProtection — cap protection storage is character-scoped', 
         await feature._loadCapProtection();
         expect(feature.capProtectionEnabled).toBe(false);
         expect(storage.set).not.toHaveBeenCalled();
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
     });
 
     test('saves cap protection settings under keys scoped to the current character, not global keys', async () => {
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         feature.capProtectionEnabled = true;
         feature.coinThreshold = 80000;
         feature.cowbellThreshold = 2;
@@ -100,18 +127,14 @@ describe('TaskRerollProtection — cap protection storage is character-scoped', 
     });
 
     test('a second character does not inherit the first character saved cap thresholds', async () => {
-        const dataManager = (await import('../../core/data-manager.js')).default;
-
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const charOne = new TaskRerollProtection();
+        const charOne = makeFeature();
         charOne.capProtectionEnabled = true;
         charOne.coinThreshold = 80000;
         charOne.cowbellThreshold = 2;
         await charOne._saveCapProtection();
 
         dataManager.getCurrentCharacterId.mockReturnValue('222222');
-        const charTwo = new TaskRerollProtection();
+        const charTwo = makeFeature();
         await charTwo.initialize();
 
         expect(charTwo.capProtectionEnabled).toBe(false);
@@ -120,17 +143,13 @@ describe('TaskRerollProtection — cap protection storage is character-scoped', 
     });
 
     test('re-initializing as the original character reloads its own saved cap thresholds', async () => {
-        const dataManager = (await import('../../core/data-manager.js')).default;
-
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const charOne = new TaskRerollProtection();
+        const charOne = makeFeature();
         charOne.capProtectionEnabled = true;
         charOne.coinThreshold = 80000;
         charOne.cowbellThreshold = 2;
         await charOne._saveCapProtection();
 
-        const reloaded = new TaskRerollProtection();
+        const reloaded = makeFeature();
         await reloaded.initialize();
 
         expect(reloaded.capProtectionEnabled).toBe(true);
@@ -140,21 +159,12 @@ describe('TaskRerollProtection — cap protection storage is character-scoped', 
 });
 
 describe('TaskRerollProtection — one-time migration from the legacy global cap-protection keys', () => {
-    beforeEach(() => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-    });
-
     test('a character with no scoped value yet inherits the legacy global value and persists it as its own', async () => {
         storageData['taskCapProtection'] = true;
         storageData['taskCapCoinThreshold'] = 80000;
         storageData['taskCapCowbellThreshold'] = 2;
 
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         await feature.initialize();
 
         expect(feature.capProtectionEnabled).toBe(true);
@@ -170,28 +180,26 @@ describe('TaskRerollProtection — one-time migration from the legacy global cap
         storageData['taskCapCoinThreshold'] = 80000;
         storageData['taskCapCowbellThreshold'] = 2;
 
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const first = new TaskRerollProtection();
+        const first = makeFeature();
         await first.initialize(); // migrates and persists the scoped key for 111111
 
         // Legacy global key changes afterward (e.g. another still-unmigrated character wrote it)
         storageData['taskCapCoinThreshold'] = 160000;
+        storageData.taskCapProtection = false;
+        storageData.taskCapCowbellThreshold = 16;
 
-        const reloaded = new TaskRerollProtection();
+        const reloaded = makeFeature();
         await reloaded.initialize();
 
         expect(reloaded.coinThreshold).toBe(80000); // unaffected by the later legacy-key change
+        expect(reloaded.capProtectionEnabled).toBe(true);
+        expect(reloaded.cowbellThreshold).toBe(2);
     });
 
     test('a character with no legacy global value and no scoped value falls back to hardcoded defaults', async () => {
-        const dataManager = (await import('../../core/data-manager.js')).default;
         dataManager.getCurrentCharacterId.mockReturnValue('333333');
 
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         await feature.initialize();
 
         expect(feature.capProtectionEnabled).toBe(false);
@@ -201,25 +209,8 @@ describe('TaskRerollProtection — one-time migration from the legacy global cap
 });
 
 describe('TaskRerollProtection — per-card visual state', () => {
-    function makeCard() {
-        const card = document.createElement('div');
-        card.className = 'RandomTask_randomTask';
-        document.body.appendChild(card);
-        return card;
-    }
-
-    beforeEach(async () => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-        document.body.innerHTML = '';
-
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockImplementation((key) => key !== 'taskRerollProtection_hideHighlight');
-    });
-
     test('a protected HRID with no other signal gets the green outline', async () => {
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         feature.protectedHrids = new Set(['/actions/combat/gloom_moth']);
         const card = makeCard();
         vi.spyOn(feature, '_getQuestFromCard').mockReturnValue({ actionHrid: '/actions/combat/gloom_moth' });
@@ -230,8 +221,7 @@ describe('TaskRerollProtection — per-card visual state', () => {
     });
 
     test('a protected HRID that is also flagged elsewhere (e.g. auto-reroll) shows red, not green', async () => {
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         feature.protectedHrids = new Set(['/actions/combat/gloom_moth']);
         const card = makeCard();
         card.dataset.mwiAutoReroll = '1';
@@ -244,46 +234,37 @@ describe('TaskRerollProtection — per-card visual state', () => {
     });
 
     test('a protected task with no reroll-worthy signal still blocks the reroll click for 3s', async () => {
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         feature.protectedHrids = new Set(['/actions/combat/gloom_moth']);
         const card = makeCard();
         vi.spyOn(feature, '_getQuestFromCard').mockReturnValue({ actionHrid: '/actions/combat/gloom_moth' });
         feature._processTaskCard(card);
 
-        const btn = document.createElement('button');
-        btn.textContent = 'Pay 10K';
-        card.appendChild(btn);
-        const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
-        btn.dispatchEvent(clickEvent);
-
-        expect(clickEvent.defaultPrevented).toBe(true);
+        expect(payClick(card)).toBe(true);
         expect(card.dataset.mwiRerollLocked).toBe('1');
+        vi.advanceTimersByTime(2999);
+        expect(payClick(card)).toBe(true);
+        vi.advanceTimersByTime(1);
+        expect(payClick(card)).toBe(false);
+        expect(payClick(card)).toBe(true);
+        feature.disable();
+        expect(payClick(card)).toBe(false);
     });
 
     test('a reroll-worthy protected task (shown red) no longer blocks the reroll click', async () => {
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         feature.protectedHrids = new Set(['/actions/combat/gloom_moth']);
         const card = makeCard();
         card.dataset.mwiAutoReroll = '1';
         vi.spyOn(feature, '_getQuestFromCard').mockReturnValue({ actionHrid: '/actions/combat/gloom_moth' });
         feature._processTaskCard(card);
 
-        const btn = document.createElement('button');
-        btn.textContent = 'Pay 10K';
-        card.appendChild(btn);
-        const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
-        btn.dispatchEvent(clickEvent);
-
-        expect(clickEvent.defaultPrevented).toBe(false);
+        expect(payClick(card)).toBe(false);
         expect(card.dataset.mwiRerollLocked).not.toBe('1');
     });
 
     test('stale red flags cannot authorize a reroll after React replaces the quest', async () => {
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const { setAutoRerollRule, setTokenRule } = await import('./task-card-visual-state.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         feature.protectedHrids = new Set(['new']);
         const card = makeCard();
         card.dataset.mwiAutoReroll = '1';
@@ -292,16 +273,11 @@ describe('TaskRerollProtection — per-card visual state', () => {
         setTokenRule(card, { qualifiesNow: () => false });
         vi.spyOn(feature, '_getQuestFromCard').mockReturnValue({ actionHrid: 'new' });
         feature._processTaskCard(card);
-        const button = card.appendChild(document.createElement('button'));
-        button.textContent = 'Pay 10K';
-        const click = new MouseEvent('click', { bubbles: true, cancelable: true });
-        button.dispatchEvent(click);
-        expect(click.defaultPrevented).toBe(true);
+        expect(payClick(card)).toBe(true);
     });
 
     test('a reroll-worthy task still blocks on the cost cap — only the protected-list block is bypassed', async () => {
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         feature.capProtectionEnabled = true;
         feature.coinThreshold = 10000;
         const card = makeCard();
@@ -309,35 +285,13 @@ describe('TaskRerollProtection — per-card visual state', () => {
         vi.spyOn(feature, '_getQuestFromCard').mockReturnValue({ actionHrid: '/actions/combat/unrelated' });
         feature._processTaskCard(card);
 
-        const btn = document.createElement('button');
-        btn.textContent = 'Pay 10K';
-        card.appendChild(btn);
-        const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
-        btn.dispatchEvent(clickEvent);
-
-        expect(clickEvent.defaultPrevented).toBe(true);
+        expect(payClick(card)).toBe(true);
         expect(card.dataset.mwiRerollLocked).toBe('1');
     });
 });
 
 describe('TaskRerollProtection — skill-level "select all <Skill>" protection', () => {
-    function makeCard() {
-        const card = document.createElement('div');
-        card.className = 'RandomTask_randomTask';
-        document.body.appendChild(card);
-        return card;
-    }
-
-    beforeEach(async () => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-        document.body.innerHTML = '';
-
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockImplementation((key) => key !== 'taskRerollProtection_hideHighlight');
-
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
+    beforeEach(() => {
         dataManager.getInitClientData = vi.fn(() => ({
             actionDetailMap: {
                 '/actions/brewing/brew_beer': { type: '/action_types/brewing' },
@@ -347,8 +301,7 @@ describe('TaskRerollProtection — skill-level "select all <Skill>" protection',
     });
 
     test('a task whose action skill type is in the protected set is protected without an explicit HRID', async () => {
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         feature.protectedSkillTypes = new Set(['/action_types/brewing']);
         const card = makeCard();
         vi.spyOn(feature, '_getQuestFromCard').mockReturnValue({ actionHrid: '/actions/brewing/brew_beer' });
@@ -359,8 +312,7 @@ describe('TaskRerollProtection — skill-level "select all <Skill>" protection',
     });
 
     test('a task in a different skill type than the protected one is not protected', async () => {
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         feature.protectedSkillTypes = new Set(['/action_types/brewing']);
         const card = makeCard();
         vi.spyOn(feature, '_getQuestFromCard').mockReturnValue({ actionHrid: '/actions/alchemy/transmute' });
@@ -371,8 +323,7 @@ describe('TaskRerollProtection — skill-level "select all <Skill>" protection',
     });
 
     test('toggleSkillType saves the updated set under a character-scoped key and returns the new state', async () => {
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
 
         const result = await feature.toggleSkillType('/action_types/brewing');
 
@@ -385,20 +336,28 @@ describe('TaskRerollProtection — skill-level "select all <Skill>" protection',
     });
 
     test('a click on a skill-protected task (no explicit HRID) is blocked the same as an explicit HRID match', async () => {
-        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
-        const feature = new TaskRerollProtection();
+        const feature = makeFeature();
         feature.protectedSkillTypes = new Set(['/action_types/brewing']);
         const card = makeCard();
         vi.spyOn(feature, '_getQuestFromCard').mockReturnValue({ actionHrid: '/actions/brewing/brew_beer' });
         feature._processTaskCard(card);
 
-        const btn = document.createElement('button');
-        btn.textContent = 'Pay 10K';
-        card.appendChild(btn);
-        const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
-        btn.dispatchEvent(clickEvent);
-
-        expect(clickEvent.defaultPrevented).toBe(true);
+        expect(payClick(card)).toBe(true);
         expect(card.dataset.mwiRerollLocked).toBe('1');
     });
+});
+
+test('closing or disabling the protection popup removes its backdrop and pending search', () => {
+    const feature = makeFeature();
+    feature.openConfigPopup();
+    const input = document.querySelector('#mwi-task-protection-popup input');
+    vi.advanceTimersByTime(1);
+    input.dispatchEvent(new Event('input'));
+    expect(vi.getTimerCount()).toBe(1);
+    document.querySelector('#mwi-task-protection-close').click();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(document.body.children).toHaveLength(0);
+    feature.openConfigPopup();
+    feature.disable();
+    expect(document.body.children).toHaveLength(0);
 });

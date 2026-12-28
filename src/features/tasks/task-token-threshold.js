@@ -10,31 +10,17 @@
  */
 
 import config from '../../core/config.js';
-import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
 import storage from '../../core/storage.js';
 import assetManifest from '../../utils/asset-manifest.js';
 import taskProfitDisplay from './task-profit-display.js';
-import { watchTaskCards } from './task-card-pass.js';
+import { processTaskCards, watchTaskCards } from './task-card-pass.js';
+import { getCharacterScopedKey, addTaskConfigButton, attachTaskBackdrop } from './task-card-controls.js';
 import { repaintTaskCard, setTokenRule } from './task-card-visual-state.js';
 
 const THRESHOLD_STORAGE_KEY_PREFIX = 'taskTokenThreshold_value';
 const DIRECTION_STORAGE_KEY_PREFIX = 'taskTokenThreshold_direction';
-// storage.get's own defaultValue param defaults to null, so passing `undefined` to mean
-// "no value" would be swallowed by its own default substitution before we could inspect it.
-const NO_THRESHOLD_CONFIGURED = Symbol('no-token-threshold-configured');
-
-/**
- * Get a character-scoped storage key for the given prefix.
- * @param {string} prefix
- * @returns {string}
- */
-function getCharacterScopedKey(prefix) {
-    const charId = dataManager.getCurrentCharacterId() || 'default';
-    return `${prefix}_${charId}`;
-}
-
 class TaskTokenThreshold {
     constructor() {
         this.isInitialized = false;
@@ -56,12 +42,7 @@ class TaskTokenThreshold {
         const spriteUrls = await assetManifest.fetchManifest();
         this.itemSpriteUrl = spriteUrls.items || null;
 
-        const saved = await storage.get(
-            getCharacterScopedKey(THRESHOLD_STORAGE_KEY_PREFIX),
-            'settings',
-            NO_THRESHOLD_CONFIGURED
-        );
-        this.threshold = saved === NO_THRESHOLD_CONFIGURED ? null : saved;
+        this.threshold = await storage.get(getCharacterScopedKey(THRESHOLD_STORAGE_KEY_PREFIX), 'settings', null);
 
         const savedDirection = await storage.get(
             getCharacterScopedKey(DIRECTION_STORAGE_KEY_PREFIX),
@@ -85,11 +66,7 @@ class TaskTokenThreshold {
      * @private
      */
     _processAllCards() {
-        const cards = document.querySelectorAll('[class*="RandomTask_randomTask"]');
-        const pass = new Map();
-        for (const card of cards) {
-            this._processTaskCard(card, pass);
-        }
+        processTaskCards(this);
     }
 
     /**
@@ -98,14 +75,15 @@ class TaskTokenThreshold {
      * @private
      */
     _injectConfigButton(panel) {
-        const parent = panel.parentElement;
-        if (!parent || parent.querySelector('.mwi-task-token-threshold-btn')) return;
-
-        const btn = document.createElement('span');
-        btn.className = 'mwi-task-token-threshold-btn';
-        btn.title = t('taskTokenThreshold.configureButtonTitle');
-        btn.style.cssText =
-            'cursor:pointer; display:inline-flex; align-items:center; margin-left:6px; opacity:0.7; transition:opacity 0.1s;';
+        const btn = addTaskConfigButton(
+            panel,
+            'mwi-task-token-threshold-btn',
+            t('taskTokenThreshold.configureButtonTitle'),
+            () => this.openConfigPopup()
+        );
+        if (!btn) return;
+        btn.style.display = 'inline-flex';
+        btn.style.alignItems = 'center';
 
         if (this.itemSpriteUrl) {
             const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -120,18 +98,7 @@ class TaskTokenThreshold {
             btn.appendChild(svg);
         } else {
             btn.textContent = '\u{1FA99}';
-            btn.style.fontSize = '16px';
         }
-
-        btn.addEventListener('mouseover', () => {
-            btn.style.opacity = '1';
-        });
-        btn.addEventListener('mouseout', () => {
-            btn.style.opacity = '0.7';
-        });
-        btn.addEventListener('click', () => this.openConfigPopup());
-
-        parent.appendChild(btn);
     }
 
     qualifiesNow(card) {
@@ -188,9 +155,8 @@ class TaskTokenThreshold {
      * Open the configuration popup for setting the token threshold.
      */
     openConfigPopup() {
-        const existing = document.getElementById('mwi-task-token-threshold-popup');
-        if (existing) {
-            existing.remove();
+        if (this.closeConfigPopup) {
+            this.closeConfigPopup();
             return;
         }
 
@@ -281,34 +247,28 @@ class TaskTokenThreshold {
         if (this.threshold !== null) input.value = String(this.threshold);
         input.focus();
 
-        const backdrop = document.createElement('div');
-        backdrop.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; z-index:99998;';
-        const closePopup = () => {
-            popup.remove();
-            backdrop.remove();
-        };
-        backdrop.addEventListener('click', closePopup);
-        document.body.appendChild(backdrop);
-
-        popup.querySelector('#mwi-task-token-threshold-close').addEventListener('click', closePopup);
+        const closePopup = attachTaskBackdrop(popup, '#mwi-task-token-threshold-close', () => {
+            if (this.closeConfigPopup === closePopup) this.closeConfigPopup = null;
+        });
+        this.closeConfigPopup = closePopup;
 
         popup.querySelector('#mwi-token-threshold-save').addEventListener('click', async () => {
             const value = parseInt(input.value, 10);
-            const direction = directionSelect.value === 'above' ? 'above' : 'below';
-            if (!Number.isNaN(value) && value >= 0) {
-                await this.setThreshold(value, direction);
+            if (value >= 0) {
+                await this.setThreshold(value, directionSelect.value);
             }
             closePopup();
         });
 
         popup.querySelector('#mwi-token-threshold-clear').addEventListener('click', async () => {
-            const direction = directionSelect.value === 'above' ? 'above' : 'below';
-            await this.setThreshold(null, direction);
+            await this.setThreshold(null, directionSelect.value);
             closePopup();
         });
     }
 
     disable() {
+        this.closeConfigPopup?.();
+        document.querySelectorAll('.mwi-task-token-threshold-btn').forEach((btn) => btn.remove());
         for (const unregister of this.unregisterHandlers) {
             unregister();
         }

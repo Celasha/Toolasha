@@ -30,18 +30,17 @@ const {
     mockClickMarketplaceNavigationButton: vi.fn(() => true),
     mockSetupMarketplaceCleanupObserver: vi.fn(() => vi.fn()),
     // TLA-033: tracks cleanup-observer arm timing relative to navigateToMarketplace calls.
-    race: { callOrder: [], marketListingsSelected: true, selectedAtObserverInstall: null, capturedOnTabsGone: null },
+    race: { callOrder: [], capturedOnTabsGone: null },
 }));
 
 vi.mock('../../core/config.js', () => ({ default: mockConfig }));
 vi.mock('../../core/data-manager.js', () => ({ default: mockDataManager }));
 vi.mock('../../core/dom-observer.js', () => ({ default: { onClass: mockOnClass } }));
-vi.mock('../../utils/marketplace-tabs.js', () => ({
+vi.mock('../../utils/marketplace-tabs.js', async (importOriginal) => ({
+    ...(await importOriginal()),
     createMaterialTab: mockCreateMaterialTab,
-    removeMaterialTabsForOwner: vi.fn(),
     setupMarketplaceCleanupObserver: vi.fn((opts) => {
         race.callOrder.push('setupMarketplaceCleanupObserver');
-        race.selectedAtObserverInstall = race.marketListingsSelected;
         race.capturedOnTabsGone = opts.onTabsGone;
         return mockSetupMarketplaceCleanupObserver(opts);
     }),
@@ -51,9 +50,6 @@ vi.mock('../../utils/marketplace-tabs.js', () => ({
     },
     getVisibleMarketplaceTabContainer: mockGetVisibleMarketplaceTabContainer,
     clickMarketplaceNavigationButton: mockClickMarketplaceNavigationButton,
-    watchNativeTabExit: vi.fn(() => vi.fn()),
-    MARKETPLACE_REMOUNT_GRACE_MS: 350,
-    isMarketplaceMarketListingsSelected: vi.fn(() => race.marketListingsSelected),
 }));
 
 import { marketplaceSession, MARKETPLACE_OWNER } from '../../core/marketplace-session.js';
@@ -65,6 +61,9 @@ function makeMarketplaceTabs() {
     listings.textContent = 'Market Listings';
     const myListings = document.createElement('button');
     myListings.textContent = 'My Listings';
+    listings.setAttribute('role', 'tab');
+    myListings.setAttribute('role', 'tab');
+    myListings.setAttribute('aria-selected', 'true');
     tabs.append(listings, myListings);
     document.body.appendChild(tabs);
     return tabs;
@@ -132,15 +131,8 @@ describe('Sell Queue marketplace lifecycle', () => {
             tab.innerHTML = '<span class="TabsComponent_badge__test"></span>';
             return tab;
         });
-        mockCreateMaterialTab.mockClear();
-        mockNavigateToMarketplace.mockClear();
-        mockClickMarketplaceNavigationButton.mockClear();
-        mockSetupMarketplaceCleanupObserver.mockClear();
-        mockDataManager.on.mockClear();
-        mockDataManager.off.mockClear();
+        vi.clearAllMocks();
         race.callOrder = [];
-        race.marketListingsSelected = true;
-        race.selectedAtObserverInstall = null;
         race.capturedOnTabsGone = null;
 
         sellQueue.initialize();
@@ -154,15 +146,25 @@ describe('Sell Queue marketplace lifecycle', () => {
         document.body.innerHTML = '';
     });
 
+    const visibleItems = () =>
+        Array.from(
+            marketTabs.querySelectorAll('[data-mwi-tab-owner="' + MARKETPLACE_OWNER.SELL_QUEUE + '"]'),
+            (tab) => tab.dataset.itemHrid
+        );
+
+    async function addVisibleItems(...hrids) {
+        marketplaceVisible = true;
+        for (const hrid of hrids) {
+            emitTooltip(tooltipHandler, hrid);
+            shiftRightClick(inventoryTarget);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+    }
+
     test('claims ownership even when Marketplace is already visible', async () => {
         const previousEnd = vi.fn();
         marketplaceSession.start({ owner: MARKETPLACE_OWNER.ACTIONS, onEnd: previousEnd });
-        marketplaceVisible = true;
-
-        emitTooltip(tooltipHandler, '/items/cheese');
-        shiftRightClick(inventoryTarget);
-        await Promise.resolve();
-        await Promise.resolve();
+        await addVisibleItems('/items/cheese');
 
         expect(previousEnd).toHaveBeenCalledWith('replaced');
         expect(marketplaceSession.getActive()?.owner).toBe(MARKETPLACE_OWNER.SELL_QUEUE);
@@ -171,18 +173,22 @@ describe('Sell Queue marketplace lifecycle', () => {
     });
 
     test('rapid additions while Marketplace is already visible rebuild tabs from the live queue', async () => {
-        marketplaceVisible = true;
+        await addVisibleItems('/items/cheese', '/items/log');
+        expect(visibleItems()).toEqual(['/items/cheese', '/items/log']);
+        expect(mockSetupMarketplaceCleanupObserver).toHaveBeenCalledTimes(1);
 
-        emitTooltip(tooltipHandler, '/items/cheese');
-        shiftRightClick(inventoryTarget);
-        emitTooltip(tooltipHandler, '/items/log');
-        shiftRightClick(inventoryTarget);
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-
-        const latestTwoMaterials = mockCreateMaterialTab.mock.calls.slice(-2).map(([material]) => material.itemHrid);
-        expect(latestTwoMaterials).toEqual(['/items/cheese', '/items/log']);
+        const update = mockDataManager.on.mock.calls.find(([name]) => name === 'items_updated')[1];
+        mockDataManager.getInventory.mockReturnValue(
+            [2, 5].map((count) => ({
+                itemHrid: '/items/log',
+                itemLocationHrid: '/item_locations/inventory',
+                count,
+            }))
+        );
+        update();
+        expect(visibleItems()).toEqual(['/items/log']);
+        expect(marketTabs.querySelector('[data-item-hrid]').textContent).toContain('7');
+        expect(mockNavigateToMarketplace).toHaveBeenLastCalledWith('/items/log', 0);
         expect(marketplaceSession.getActive()?.owner).toBe(MARKETPLACE_OWNER.SELL_QUEUE);
     });
 
@@ -195,69 +201,40 @@ describe('Sell Queue marketplace lifecycle', () => {
         expect(mockClickMarketplaceNavigationButton).toHaveBeenCalledTimes(1);
         marketplaceVisible = true;
         await vi.advanceTimersByTimeAsync(300);
-        await Promise.resolve();
 
         expect(marketplaceSession.getActive()?.owner).toBe(MARKETPLACE_OWNER.SELL_QUEUE);
-        const itemHrids = mockCreateMaterialTab.mock.calls.map(([material]) => material.itemHrid);
-        expect(itemHrids).toContain('/items/cheese');
-        expect(itemHrids).toContain('/items/log');
+        expect(visibleItems()).toEqual(['/items/cheese', '/items/log']);
         expect(mockNavigateToMarketplace).toHaveBeenCalledWith('/items/cheese', 0);
         expect(mockNavigateToMarketplace).toHaveBeenCalledWith('/items/log', 0);
     });
 
     test('survives a retained "My Listings" native state and arms the observer only after its own navigation (TLA-033)', async () => {
-        marketplaceVisible = true;
-        race.marketListingsSelected = false; // retained "My Listings" at workflow start
-
-        emitTooltip(tooltipHandler, '/items/cheese');
-        shiftRightClick(inventoryTarget);
-        await Promise.resolve();
-        await Promise.resolve();
+        await addVisibleItems('/items/cheese');
 
         expect(race.callOrder).toEqual(['navigateToMarketplace', 'setupMarketplaceCleanupObserver']);
-        expect(race.selectedAtObserverInstall).toBe(false);
+        expect(mockSetupMarketplaceCleanupObserver).toHaveBeenCalledWith(
+            expect.objectContaining({ invalidStateGraceMs: 350 })
+        );
         expect(marketplaceSession.getActive()?.owner).toBe(MARKETPLACE_OWNER.SELL_QUEUE);
+        marketTabs.children[1].click();
+        expect(marketplaceSession.getActive()).toBeNull();
+        expect(visibleItems()).toEqual([]);
     });
 
-    test('a genuine My Listings exit after activation still ends the session promptly (TLA-033)', async () => {
-        marketplaceVisible = true;
-
-        emitTooltip(tooltipHandler, '/items/cheese');
-        shiftRightClick(inventoryTarget);
-        await Promise.resolve();
-        await Promise.resolve();
+    test('ends the session when the cleanup observer reports no valid tab target', async () => {
+        await addVisibleItems('/items/cheese');
 
         expect(marketplaceSession.getActive()?.owner).toBe(MARKETPLACE_OWNER.SELL_QUEUE);
         expect(race.capturedOnTabsGone).toBeTypeOf('function');
 
-        race.marketListingsSelected = false;
         race.capturedOnTabsGone();
 
         expect(marketplaceSession.getActive()).toBeNull();
     });
 
-    test('rapid additions never install more than one cleanup observer (TLA-033)', async () => {
-        marketplaceVisible = true;
-
-        emitTooltip(tooltipHandler, '/items/cheese');
-        shiftRightClick(inventoryTarget);
-        emitTooltip(tooltipHandler, '/items/log');
-        shiftRightClick(inventoryTarget);
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-
-        expect(race.callOrder.filter((call) => call === 'setupMarketplaceCleanupObserver')).toHaveLength(1);
-    });
-
     test('fail-closed: a failed first-item navigation ends the session and never arms the observer (TLA-033)', async () => {
-        marketplaceVisible = true;
         mockNavigateToMarketplace.mockReturnValueOnce(false);
-
-        emitTooltip(tooltipHandler, '/items/cheese');
-        shiftRightClick(inventoryTarget);
-        await Promise.resolve();
-        await Promise.resolve();
+        await addVisibleItems('/items/cheese');
 
         expect(race.callOrder).toEqual(['navigateToMarketplace']);
         expect(marketplaceSession.getActive()).toBeNull();

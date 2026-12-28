@@ -132,7 +132,16 @@ describe('CombatLiveRecorder', () => {
 
     test('exports a self-describing JSON document and can be cleared', () => {
         const recorder = new CombatLiveRecorder();
-        recorder.recordBattleUpdated({ battleId: 1, pMap: {}, mMap: {} }, 1);
+        const unit = {
+            cHP: 100,
+            cMP: 20,
+            atkCounter: 3,
+            isAutoAtk: 0,
+            abilityHrid: '/abilities/poke',
+            dmgCounter: 7,
+            critCounter: 1,
+        };
+        recorder.recordBattleUpdated({ battleId: 1, pMap: { 0: unit }, mMap: {} }, 1);
 
         const exported = JSON.parse(recorder.exportJSON(0));
         recorder.clear();
@@ -145,6 +154,8 @@ describe('CombatLiveRecorder', () => {
             })
         );
         expect(exported.entries).toHaveLength(1);
+        const values = exported.entries[0].p[0];
+        expect(Object.fromEntries(exported.unitFields.map((name, i) => [name, values[i]]))).toEqual(unit);
         expect(recorder.entries).toEqual([]);
     });
 });

@@ -37,7 +37,6 @@ import { drawFromDistribution } from '../risk-of-ruin-engine.js';
  * is the one that happens".
  */
 function mainBranchPayout(drop, profit) {
-    if (drop.dropRate <= 0) return 0;
     if (drop.isSelfReturn) {
         // selfReturnValue = inputPrice * selfReturnRate(=drop.dropRate) * successRate * selfReturnCount
         return profit.selfReturnValue / (profit.successRate * drop.dropRate);
@@ -52,19 +51,14 @@ function mainBranchPayout(drop, profit) {
  * layer, since that layer applies regardless of success/failure).
  * @returns {Array<{prob: number, net: number}>}
  */
-function buildOutcomeDistribution(profit, attemptCost, catalystCostOnSuccess) {
-    const dropRevenues = profit.dropRevenues || [];
-    const mainDrops = dropRevenues.filter((d) => !d.isEssence && !d.isRare);
-    const bonusDrops = dropRevenues.filter((d) => d.isEssence || d.isRare);
-
-    const mainBranches = [{ prob: 1 - profit.successRate, payout: 0, isSuccess: false }];
+function buildOutcomeDistribution(successRate, mainDrops, bonusDrops, attemptCost, catalystCostOnSuccess) {
+    const mainBranches = [{ prob: 1 - successRate, payout: 0, isSuccess: false }];
     let coveredDropRate = 0;
     for (const drop of mainDrops) {
-        if (!(drop.dropRate > 0)) continue;
         coveredDropRate += drop.dropRate;
         mainBranches.push({
-            prob: profit.successRate * drop.dropRate,
-            payout: mainBranchPayout(drop, profit),
+            prob: successRate * drop.dropRate,
+            payout: drop.payout,
             isSuccess: true,
         });
     }
@@ -74,19 +68,17 @@ function buildOutcomeDistribution(profit, attemptCost, catalystCostOnSuccess) {
     // and keeps probabilities summing to exactly 1.
     const residualDropRate = Math.max(0, 1 - coveredDropRate);
     if (residualDropRate > 0) {
-        mainBranches.push({ prob: profit.successRate * residualDropRate, payout: 0, isSuccess: true });
+        mainBranches.push({ prob: successRate * residualDropRate, payout: 0, isSuccess: true });
     }
 
     // Essence/rare bonus drops are independent per-attempt Bernoulli events, unaffected by
     // success/failure - cross every combination of them into its own outcome.
     let bonusOutcomes = [{ prob: 1, payout: 0 }];
     for (const bonus of bonusDrops) {
-        if (!(bonus.dropRate > 0)) continue;
-        const hitPayout = bonus.revenuePerAttempt / bonus.dropRate;
         const next = [];
         for (const outcome of bonusOutcomes) {
             next.push({ prob: outcome.prob * (1 - bonus.dropRate), payout: outcome.payout });
-            next.push({ prob: outcome.prob * bonus.dropRate, payout: outcome.payout + hitPayout });
+            next.push({ prob: outcome.prob * bonus.dropRate, payout: outcome.payout + bonus.payout });
         }
         bonusOutcomes = next;
     }
@@ -143,9 +135,6 @@ export function buildAlchemyTransmuteModel(itemHrid, { useLiveSetup = false, cat
     const catalystCostOnSuccess = profit.catalystPrice || 0;
     const netOnFail = -attemptCost;
 
-    const outcomeDistribution = buildOutcomeDistribution(profit, attemptCost, catalystCostOnSuccess);
-    const maxSinglePossibleLoss = Math.max(0, ...outcomeDistribution.map((o) => -o.net));
-
     const dropRevenues = profit.dropRevenues || [];
     const mainBranches = dropRevenues
         .filter((d) => !d.isEssence && !d.isRare && d.dropRate > 0)
@@ -167,6 +156,14 @@ export function buildAlchemyTransmuteModel(itemHrid, { useLiveSetup = false, cat
             isOutlier: d.isOutlier || false,
         }));
 
+    const outcomeDistribution = buildOutcomeDistribution(
+        profit.successRate,
+        mainBranches,
+        bonusDrops,
+        attemptCost,
+        catalystCostOnSuccess
+    );
+    const maxSinglePossibleLoss = Math.max(0, ...outcomeDistribution.map((o) => -o.net));
     return {
         cost: attemptCost,
         maxSinglePossibleLoss,

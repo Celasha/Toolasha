@@ -188,7 +188,7 @@ describe('calculatePlayerStats - firstToRunOut', () => {
             },
             {
                 itemHrid: '/items/tea',
-                consumed: 0,
+                consumed: 1,
                 actualConsumed: 0,
                 consumedPerDay: 0,
                 consumptionRate: 0,
@@ -200,6 +200,7 @@ describe('calculatePlayerStats - firstToRunOut', () => {
 
         const stats = calculatePlayerStats(playerData, 3600);
 
+        expect(stats.consumableBreakdown).toHaveLength(3);
         expect(stats.firstToRunOut.itemHrid).toBe('/items/yogurt');
         expect(stats.firstToRunOut.timeToZeroSeconds).toBe(5000);
     });
@@ -208,7 +209,7 @@ describe('calculatePlayerStats - firstToRunOut', () => {
         const playerData = basePlayerData([
             {
                 itemHrid: '/items/tea',
-                consumed: 0,
+                consumed: 1,
                 actualConsumed: 0,
                 consumedPerDay: 0,
                 consumptionRate: 0,
@@ -220,6 +221,7 @@ describe('calculatePlayerStats - firstToRunOut', () => {
 
         const stats = calculatePlayerStats(playerData, 3600);
 
+        expect(stats.consumableBreakdown[0].timeToZeroSeconds).toBe(Infinity);
         expect(stats.firstToRunOut).toBeNull();
     });
 
@@ -265,14 +267,6 @@ describe('calculateValuedRevenue - shared Actual/Expected valuation semantics', 
         vi.clearAllMocks();
         expectedValueCalculator.resolveSellSideValue.mockReset();
         dataManager.getItemDetails.mockReset().mockReturnValue({ name: 'Test Item', isTradable: true });
-    });
-
-    test('applies market tax when the resolver says needsTax is true', () => {
-        expectedValueCalculator.resolveSellSideValue.mockReturnValue({ value: 100, source: 'market', needsTax: true });
-
-        const { revenue } = calculateValuedRevenue([{ itemHrid: '/items/log', count: 10 }]);
-
-        expect(revenue).toBeCloseTo(100 * 0.96 * 10, 5); // MARKET_TAX = 0.04
     });
 
     test('reports the gross value and the tax alongside the after-tax revenue', () => {
@@ -394,7 +388,8 @@ describe('calculatePlayerStats - actualVsExpected (RNG Delta)', () => {
             actualLoot: [{ itemHrid: '/items/log', count: 20 }],
         });
 
-        expect(stats.actualVsExpected.rngDeltaValue).toBeGreaterThan(0);
+        expect(stats.actualVsExpected.rngDeltaValue).toBeCloseTo(24000);
+        expect(stats.actualVsExpected.rngDeltaPercent).toBeCloseTo(100);
         expect(stats.actualVsExpected.sampleSize).toBe(5);
         expect(stats.actualVsExpected.elapsedSeconds).toBe(3600);
     });
@@ -471,13 +466,13 @@ describe('calculatePlayerStats - actualVsExpected (RNG Delta)', () => {
 
     test('sorts the item delta table by absolute value delta, not percent', () => {
         expectedValueCalculator.resolveSellSideValue.mockImplementation((itemHrid) => {
-            if (itemHrid === '/items/rare_tiny') return { value: 1000000, source: 'market', needsTax: false };
+            if (itemHrid === '/items/rare_tiny') return { value: 100, source: 'market', needsTax: false };
             return { value: 1, source: 'market', needsTax: false };
         });
 
         const stats = calculatePlayerStats(basePlayerData(), 3600, {
             expectedDropsMap: new Map([
-                ['/items/common_bulk', 500],
+                ['/items/common_bulk', 1500],
                 ['/items/rare_tiny', 0.001],
             ]),
             sampleSize: 5,
@@ -488,8 +483,11 @@ describe('calculatePlayerStats - actualVsExpected (RNG Delta)', () => {
             ],
         });
 
-        // common_bulk delta = (1000-500)*1 = 500; rare_tiny delta = (1-0.001)*1e6 ~= 999000 - bigger, sorts first
-        expect(stats.actualVsExpected.itemDeltas[0].itemHrid).toBe('/items/rare_tiny');
+        // A 500 gold loss outweighs a 99.9 gold gain even though the gain has a much higher percentage.
+        expect(stats.actualVsExpected.itemDeltas.map((item) => item.itemHrid)).toEqual([
+            '/items/common_bulk',
+            '/items/rare_tiny',
+        ]);
     });
 
     test('the item delta table is scaled to the same /day basis as the headline, so its rows sum to the Loot Luck delta', () => {
@@ -504,6 +502,7 @@ describe('calculatePlayerStats - actualVsExpected (RNG Delta)', () => {
 
         const tableSum = stats.actualVsExpected.itemDeltas.reduce((sum, item) => sum + item.valueDelta, 0);
 
+        expect(tableSum).toBeCloseTo(1440, 5);
         expect(tableSum).toBeCloseTo(stats.actualVsExpected.rngDeltaValue, 5);
     });
 
@@ -560,9 +559,10 @@ describe('calculateKeyCosts - cheapest pricing mode (buy vs craft)', () => {
         // Each chest consumes one entry key AND one chest key - both plans must be sized to 7,
         // not the default quantity of 1, or the rendered materials breakdown understates what's
         // actually needed by a factor of 7.
-        for (const call of computeBestCraftingPlan.mock.calls) {
-            expect(call[1]).toBe(7);
-        }
+        expect(computeBestCraftingPlan.mock.calls.map(([item, count]) => [item, count])).toEqual([
+            ['/items/chimerical_entry_key', 7],
+            ['/items/chimerical_chest_key', 7],
+        ]);
     });
 
     test('uses the buy price and no plan when buying beats crafting', () => {
@@ -665,8 +665,9 @@ describe('calculatePlayerStats - daily market tax', () => {
         const stats = calculatePlayerStats(playerData, 3600);
 
         // Income 10 x 500 = 5000/hr at the mocked ask, 4% of it is tax
-        expect(stats.dailyMarketTax.ask).toBeCloseTo(stats.dailyIncome.ask * 0.04, 5);
-        expect(stats.dailyProfit.ask).toBeCloseTo(stats.dailyIncome.ask * 0.96, 5);
+        expect(stats.dailyIncome).toMatchObject({ ask: 120000, bid: 96000 });
+        expect(stats.dailyMarketTax).toEqual({ ask: expect.closeTo(4800, 5), bid: expect.closeTo(3840, 5) });
+        expect(stats.dailyProfit).toEqual({ ask: expect.closeTo(115200, 5), bid: expect.closeTo(92160, 5) });
     });
 
     test('has no tax when nothing in the loot is taxed', () => {
@@ -674,8 +675,8 @@ describe('calculatePlayerStats - daily market tax', () => {
 
         const stats = calculatePlayerStats(playerData, 3600);
 
-        expect(stats.dailyMarketTax.ask).toBe(0);
-        expect(stats.dailyProfit.ask).toBeCloseTo(stats.dailyIncome.ask, 5);
+        expect(stats.dailyMarketTax).toEqual({ ask: 0, bid: 0 });
+        expect(stats.dailyProfit).toEqual({ ask: 120000, bid: 96000 });
     });
 });
 

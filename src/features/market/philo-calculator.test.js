@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+// @vitest-environment jsdom
+
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     getItemPriceOutlierInfo: vi.fn(),
@@ -12,14 +14,15 @@ vi.mock('../../core/data-manager.js', () => ({ default: { getInitClientData: vi.
 vi.mock('../../core/storage.js', () => ({ default: { getJSON: vi.fn(), setJSON: vi.fn() } }));
 vi.mock('../../api/marketplace.js', () => ({ default: { fetch: vi.fn(), isLoaded: vi.fn(() => true) } }));
 vi.mock('../settings/custom-price-overrides.js', () => ({
-    getCustomPrice: (...args) => mocks.getCustomPrice(...args),
-    getCustomPriceOverrides: (...args) => mocks.getCustomPriceOverrides(...args),
-    setCustomPriceOverride: (...args) => mocks.setCustomPriceOverride(...args),
+    getCustomPrice: mocks.getCustomPrice,
+    getCustomPriceOverrides: mocks.getCustomPriceOverrides,
+    setCustomPriceOverride: mocks.setCustomPriceOverride,
 }));
 vi.mock('../../utils/market-data.js', () => ({
-    getItemPriceOutlierInfo: (...args) => mocks.getItemPriceOutlierInfo(...args),
+    getItemPriceOutlierInfo: mocks.getItemPriceOutlierInfo,
 }));
 
+import config from '../../core/config.js';
 import philoCalculator from './philo-calculator.js';
 
 const PHILO_HRID = '/items/philosophers_stone';
@@ -36,20 +39,67 @@ function itemDetails(overrides = {}) {
     };
 }
 
-describe('PhiloCalculator - outlier guard propagation', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-        philoCalculator.catalystHrid = '';
-        philoCalculator.useCatalyticTea = false;
-        philoCalculator.philoPrice = 1000;
-        philoCalculator.philoPriceIsOutlier = false;
-        philoCalculator.catalystPrice = 0;
-        philoCalculator.catalystPriceIsOutlier = false;
-        mocks.getCustomPrice.mockReturnValue(null);
-        mocks.getCustomPriceOverrides.mockReturnValue({});
-        mocks.getItemPriceOutlierInfo.mockReturnValue({ value: 500, isOutlier: false });
+beforeEach(() => {
+    vi.clearAllMocks();
+    philoCalculator.catalystHrid = '';
+    philoCalculator.useCatalyticTea = false;
+    philoCalculator.philoPrice = 1000;
+    philoCalculator.philoPriceIsOutlier = false;
+    philoCalculator.catalystPrice = 0;
+    philoCalculator.catalystPriceIsOutlier = false;
+    mocks.getCustomPrice.mockReturnValue(null);
+    mocks.getCustomPriceOverrides.mockReturnValue({});
+    mocks.getItemPriceOutlierInfo.mockReturnValue({ value: 500, isOutlier: false });
+    philoCalculator.rows = [];
+    philoCalculator.sortColumn = 'cost';
+    philoCalculator.sortDirection = 'desc';
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe('PhiloCalculator settings launcher', () => {
+    afterEach(() => {
+        philoCalculator.disable();
+        vi.unstubAllGlobals();
+        document.body.replaceChildren();
     });
 
+    test('uses one settings hook across panel remounts and disable/re-enable', () => {
+        const onSettingsPanelAppear = vi.fn();
+        vi.stubGlobal('Toolasha', { UI: { settingsUI: { onSettingsPanelAppear } } });
+        const remount = () => {
+            document.body.innerHTML = '<div class="SettingsPanel_settingsPanel__test"></div>';
+        };
+        const buttons = () => document.querySelectorAll('.mwi-philo-calc-button');
+        const open = vi.spyOn(philoCalculator, 'openModal').mockResolvedValue();
+
+        remount();
+        config.getSetting.mockReturnValueOnce(false);
+        philoCalculator.initialize();
+        expect(buttons()).toHaveLength(0);
+        expect(onSettingsPanelAppear).not.toHaveBeenCalled();
+
+        philoCalculator.initialize();
+        expect(buttons()).toHaveLength(1);
+        const [onAppear] = onSettingsPanelAppear.mock.calls[0];
+        philoCalculator.disable();
+        expect(buttons()).toHaveLength(0);
+        remount();
+        onAppear();
+        expect(buttons()).toHaveLength(0);
+
+        philoCalculator.initialize();
+        expect(buttons()).toHaveLength(1);
+        remount();
+        onAppear();
+        onAppear();
+        expect(onSettingsPanelAppear).toHaveBeenCalledTimes(1);
+        expect(buttons()).toHaveLength(1);
+        buttons()[0].click();
+        expect(open).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('PhiloCalculator - outlier guard propagation', () => {
     test('loadDefaultPrices stores isOutlier flags for philo and catalyst prices', () => {
         philoCalculator.catalystHrid = '/items/prime_catalyst';
         mocks.getItemPriceOutlierInfo.mockImplementation((hrid) =>
@@ -127,16 +177,6 @@ describe('PhiloCalculator - outlier guard propagation', () => {
 });
 
 describe('PhiloCalculator - catalyst choice', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-        philoCalculator.useCatalyticTea = false;
-        philoCalculator.philoPrice = 1000;
-        philoCalculator.catalystPrice = 0;
-        philoCalculator.catalystPriceIsOutlier = false;
-        mocks.getCustomPrice.mockReturnValue(null);
-        mocks.getItemPriceOutlierInfo.mockReturnValue({ value: 500, isOutlier: false });
-    });
-
     test('each catalyst adds its own success bonus', () => {
         philoCalculator.catalystHrid = '';
         const none = philoCalculator.calculateRow('/items/ore', itemDetails());
@@ -157,10 +197,12 @@ describe('PhiloCalculator - catalyst choice', () => {
             mode: 'ask',
         });
 
+        philoCalculator.catalystPriceIsOutlier = true;
         mocks.getItemPriceOutlierInfo.mockClear();
         philoCalculator.catalystHrid = '';
         philoCalculator.loadDefaultPrices();
-        expect(mocks.getItemPriceOutlierInfo).not.toHaveBeenCalledWith('', expect.anything());
+        expect(mocks.getItemPriceOutlierInfo).toHaveBeenCalledExactlyOnceWith(PHILO_HRID, { mode: 'bid' });
+        expect(philoCalculator.catalystPriceIsOutlier).toBe(false);
         expect(philoCalculator.catalystPrice).toBe(0);
     });
 });
@@ -169,12 +211,6 @@ describe('PhiloCalculator - untradable items and editable cost', () => {
     const noPrice = { value: null, isOutlier: false };
 
     beforeEach(() => {
-        vi.clearAllMocks();
-        philoCalculator.catalystHrid = '';
-        philoCalculator.useCatalyticTea = false;
-        philoCalculator.philoPrice = 1000;
-        mocks.getCustomPrice.mockReturnValue(null);
-        mocks.getCustomPriceOverrides.mockReturnValue({});
         mocks.getItemPriceOutlierInfo.mockImplementation((hrid, opts) =>
             hrid === '/items/cape' && opts.mode === 'ask' ? noPrice : { value: 500, isOutlier: false }
         );
@@ -200,6 +236,8 @@ describe('PhiloCalculator - untradable items and editable cost', () => {
 
         const row = philoCalculator.calculateRow('/items/cape', itemDetails({ isTradable: undefined }));
 
+        expect(mocks.getItemPriceOutlierInfo).toHaveBeenCalledWith('/items/cape', { mode: 'ask' });
+        expect(mocks.getCustomPrice).toHaveBeenCalledWith('/items/cape', 0, 'sell');
         expect(row.needsPrice).toBe(false);
         expect(row.cost).toBe(2000);
         expect(row.hasCustomCost).toBe(true);
@@ -229,11 +267,10 @@ describe('PhiloCalculator - untradable items and editable cost', () => {
 
         expect(mocks.setCustomPriceOverride).toHaveBeenCalledWith('/items/cape', 0, 7, 1500000);
         expect(recalc).toHaveBeenCalled();
-        recalc.mockRestore();
     });
 
     test('clearing the cost removes the sell override; junk input is ignored', async () => {
-        const recalc = vi.spyOn(philoCalculator, 'recalculate').mockImplementation(() => {});
+        vi.spyOn(philoCalculator, 'recalculate').mockImplementation(() => {});
         const render = vi.spyOn(philoCalculator, 'renderTable').mockImplementation(() => {});
 
         await philoCalculator.setItemCost('/items/cape', '  ');
@@ -243,7 +280,5 @@ describe('PhiloCalculator - untradable items and editable cost', () => {
         await philoCalculator.setItemCost('/items/cape', 'abc');
         expect(mocks.setCustomPriceOverride).not.toHaveBeenCalled();
         expect(render).toHaveBeenCalled();
-        recalc.mockRestore();
-        render.mockRestore();
     });
 });

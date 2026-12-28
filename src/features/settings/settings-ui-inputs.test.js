@@ -52,8 +52,6 @@ describe('SettingsUI typed hex color', () => {
         document.body.innerHTML = `<div class="toolasha-setting" data-type="color">${inputHTML}</div>`;
         picker = document.getElementById('color_accent');
         text = document.getElementById('color_accent_text');
-        settingsUI.config = config;
-        settingsUI.currentSettings = {};
     });
 
     test('the hex box is editable', () => {
@@ -90,7 +88,6 @@ describe('number setting range clamping', () => {
         const inputHTML = settingsUI.generateSettingInput('labyrinthSimAttempts', def);
         document.body.innerHTML = `<div class="toolasha-setting" data-type="number">${inputHTML}</div>`;
         input = document.getElementById('labyrinthSimAttempts');
-        settingsUI.config = config;
     });
 
     test('clampToInputRange applies whichever bounds are present', () => {
@@ -110,15 +107,11 @@ describe('number setting range clamping', () => {
         expect(input.value).toBe('100');
     });
 
-    test('a typed value below min (or empty) is saved as min', async () => {
-        input.value = '0';
+    test.each(['0', ''])('a below-minimum or empty input (%j) is saved as min', async (value) => {
+        input.value = value;
         await settingsUI.handleSettingChange({ target: input });
-        expect(settingsStorage.setSetting).toHaveBeenLastCalledWith('labyrinthSimAttempts', 1);
+        expect(settingsStorage.setSetting).toHaveBeenCalledExactlyOnceWith('labyrinthSimAttempts', 1);
         expect(input.value).toBe('1');
-
-        input.value = '';
-        await settingsUI.handleSettingChange({ target: input });
-        expect(settingsStorage.setSetting).toHaveBeenLastCalledWith('labyrinthSimAttempts', 1);
     });
 
     test('an in-range value is saved unchanged', async () => {

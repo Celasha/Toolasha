@@ -102,5 +102,8 @@ describe('WishlistHistory', () => {
         await history.load('c');
 
         expect(history.getSeries('/items/a:0')).toEqual([]);
+        history.record('/items/a:0', 500, false, 10);
+        await history.save();
+        expect(disk.data['wishlistHistory_c']).toEqual({ '/items/a:0': [[10, 500, 0]] });
     });
 });

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { BuffTracker } from './buff-tracker.js';
 
 const SEC = 1e9;
+const SEC_MS = 1000;
 const EFFECTS = {
     '/abilities/berserk': [
         {
@@ -32,7 +33,7 @@ const EFFECTS = {
             targetType: 'self',
             buffs: [
                 { uniqueHrid: '/buff_uniques/inv_a', typeHrid: '/buff_types/armor', duration: 120 * SEC },
-                { uniqueHrid: '/buff_uniques/inv_b', typeHrid: '/buff_types/resist', duration: 120 * SEC },
+                { uniqueHrid: '/buff_uniques/inv_b', typeHrid: '/buff_types/resist', duration: 150 * SEC },
                 { uniqueHrid: '/buff_uniques/inv_c', typeHrid: '/buff_types/tenacity', duration: 120 * SEC },
             ],
         },
@@ -63,6 +64,7 @@ const roster = () => ({
 });
 const cast = (side, index, abilityHrid) => ({ type: 'attack', side, index, abilityHrid, auto: false });
 const hit = (side, index, amount = 10) => ({ type: 'damage', side, index, amount, miss: false });
+const miss = (side, index) => ({ type: 'damage', side, index, amount: 0, miss: true });
 
 function tracker() {
     const buffs = new BuffTracker();
@@ -215,12 +217,11 @@ describe('BuffTracker', () => {
         const icons = buffs.getUnit('p', 0, 2000);
         expect(icons).toHaveLength(1);
         expect(icons[0].abilityHrid).toBe('/abilities/invincible');
-        expect(icons[0].remainingMs).toBe(119000);
+        expect(icons[0]).toMatchObject({ durationMs: 150000, remainingMs: 149000 });
     });
 });
 
 describe('BuffTracker curse', () => {
-    const SEC_MS = 1000;
     const auto = (index) => ({ type: 'attack', side: 'p', index, abilityHrid: '', auto: true });
     const withCurse = () => ({
         p: [
@@ -318,7 +319,6 @@ describe('BuffTracker curse', () => {
 });
 
 describe('BuffTracker weaken', () => {
-    const SEC_MS = 1000;
     const swing = (index) => ({ type: 'attack', side: 'm', index, abilityHrid: '', auto: true });
     const withWeaken = () => ({
         p: [
@@ -330,7 +330,6 @@ describe('BuffTracker weaken', () => {
             { index: 1, hp: 50 },
         ],
     });
-    const miss = (side, index) => ({ type: 'damage', side, index, amount: 0, miss: true });
     const weaken = (buffs, index, now) => buffs.getUnit('m', index, now).find((buff) => buff.id === 'weaken');
 
     test('every attack on the holder adds a stack to the attacker and the value follows', () => {
@@ -402,9 +401,7 @@ describe('BuffTracker weaken', () => {
 });
 
 describe('BuffTracker expose (Provoke)', () => {
-    const SEC_MS = 1000;
     const swing = (side, index) => ({ type: 'attack', side, index, abilityHrid: '', auto: true });
-    const miss = (side, index) => ({ type: 'damage', side, index, amount: 0, miss: true });
     const exposed = (buffs, side, index, now) =>
         buffs
             .getUnit(side, index, now)
@@ -424,6 +421,7 @@ describe('BuffTracker expose (Provoke)', () => {
         const buffs = tracker();
         buffs.record([cast('p', 0, '/abilities/provoke')], 0, roster());
         buffs.record([swing('m', 0), miss('p', 0)], 1 * SEC_MS, roster());
+        expect(exposed(buffs, 'm', 0, 2 * SEC_MS).remainingMs).toBe(5000);
         buffs.record([swing('m', 0), hit('p', 0)], 5 * SEC_MS, roster());
 
         expect(exposed(buffs, 'm', 0, 10 * SEC_MS).remainingMs).toBe(1000);

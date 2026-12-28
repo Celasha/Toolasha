@@ -48,14 +48,7 @@ export function getSharedLoadoutCharacterId(loadout) {
     return sources.find((entry) => entry?.characterID)?.characterID ?? null;
 }
 
-/**
- * Reshape a shared loadout into the parameters applyLoadoutOverrideToMetzCharacter takes, for copying
- * a character with this loadout worn.
- * @param {Object} loadout - The `loadout` object of a loadout_shared message
- * @param {Object} [clientObj] - Client data, for ability and item details
- * @returns {{equipment: Array<Object>, abilities: Array<Object|null>, triggerMap: Object, food: Array<Object>, drinks: Array<Object>}}
- */
-export function buildOverrideFromSharedLoadout(loadout, clientObj) {
+function sharedItems(loadout, clientObj) {
     const equipment = Object.values(loadout?.wearableItemMap || {})
         .filter((item) => item?.itemHrid && item.itemLocationHrid)
         .map((item) => ({
@@ -64,12 +57,6 @@ export function buildOverrideFromSharedLoadout(loadout, clientObj) {
             enhancementLevel: item.enhancementLevel || 0,
         }));
 
-    const abilities = mapLoadoutAbilitiesToNativeSlots(
-        (loadout?.equippedAbilities || []).map((ability) => ({ ...ability, slot: ability.slotNumber })),
-        clientObj?.abilityDetailMap || {},
-        (ability) => ({ abilityHrid: ability.abilityHrid, level: ability.level || 1 })
-    );
-
     const food = [];
     const drinks = [];
     for (const consumable of loadout?.combatConsumables || []) {
@@ -77,6 +64,24 @@ export function buildOverrideFromSharedLoadout(loadout, clientObj) {
         const isDrink = clientObj?.itemDetailMap?.[consumable.itemHrid]?.categoryHrid === DRINK_CATEGORY;
         (isDrink ? drinks : food).push({ itemHrid: consumable.itemHrid });
     }
+    return { equipment, food, drinks };
+}
+
+/**
+ * Reshape a shared loadout into the parameters applyLoadoutOverrideToMetzCharacter takes, for copying
+ * a character with this loadout worn.
+ * @param {Object} loadout - The `loadout` object of a loadout_shared message
+ * @param {Object} [clientObj] - Client data, for ability and item details
+ * @returns {{equipment: Array<Object>, abilities: Array<Object|null>, triggerMap: Object, food: Array<Object>, drinks: Array<Object>}}
+ */
+export function buildOverrideFromSharedLoadout(loadout, clientObj) {
+    const { equipment, food, drinks } = sharedItems(loadout, clientObj);
+
+    const abilities = mapLoadoutAbilitiesToNativeSlots(
+        (loadout?.equippedAbilities || []).map((ability) => ({ ...ability, slot: ability.slotNumber })),
+        clientObj?.abilityDetailMap || {},
+        (ability) => ({ abilityHrid: ability.abilityHrid, level: ability.level || 1 })
+    );
 
     return {
         equipment,
@@ -109,22 +114,8 @@ function hashContent(value) {
  *     not a combat loadout or holds no gear and no abilities
  */
 export function buildSharedMetzLoadout(loadout, clientObj, viewedAt = Date.now()) {
-    const worn = Object.values(loadout?.wearableItemMap || {})
-        .filter((item) => item?.itemHrid && item.itemLocationHrid)
-        .map((item) => ({
-            itemLocationHrid: item.itemLocationHrid,
-            itemHrid: item.itemHrid,
-            enhancementLevel: item.enhancementLevel || 0,
-        }))
-        .sort((a, b) => a.itemLocationHrid.localeCompare(b.itemLocationHrid));
-
-    const food = [];
-    const drinks = [];
-    for (const consumable of loadout?.combatConsumables || []) {
-        if (!consumable?.itemHrid) continue;
-        const isDrink = clientObj?.itemDetailMap?.[consumable.itemHrid]?.categoryHrid === DRINK_CATEGORY;
-        (isDrink ? drinks : food).push({ itemHrid: consumable.itemHrid });
-    }
+    const { equipment: worn, food, drinks } = sharedItems(loadout, clientObj);
+    worn.sort((a, b) => a.itemLocationHrid.localeCompare(b.itemLocationHrid));
 
     const slotted = loadout?.equippedAbilities || [];
     const abilityLevels = {};
@@ -212,11 +203,12 @@ export function getStoredSharedLoadouts(characterId) {
  *     id Metz names "Group Loadout". The older ones are exported unmarked.
  */
 export function getSharedMetzLoadouts(characterId) {
-    return getStoredSharedLoadouts(characterId).map(
-        // eslint-disable-next-line no-unused-vars
-        ({ viewedAt, slotLoadoutId, ...loadout }, index) =>
-            index === 0 ? { ...loadout, id: GROUP_LOADOUT_ID, groupCombat: true } : loadout
-    );
+    return getStoredSharedLoadouts(characterId).map(toSharedMetzLoadout);
+}
+
+// eslint-disable-next-line no-unused-vars
+function toSharedMetzLoadout({ viewedAt, slotLoadoutId, ...loadout }, index) {
+    return index === 0 ? { ...loadout, id: GROUP_LOADOUT_ID, groupCombat: true } : loadout;
 }
 
 /**
@@ -292,7 +284,7 @@ export function withOwnGroupLoadout(saved, characterObj) {
     const current =
         viewing &&
         (selectedId == null || viewing.slotLoadoutId == null || String(viewing.slotLoadoutId) === String(selectedId));
-    return markGroupLoadout(saved, current ? getSharedMetzLoadouts(selfId)[0] : null, selectedId);
+    return markGroupLoadout(saved, current ? toSharedMetzLoadout(viewing, 0) : null, selectedId);
 }
 
 /**
@@ -419,11 +411,12 @@ export async function describeMetzImport() {
         });
     }
 
-    const ownLoadouts = withOwnGroupLoadout(getMetzLoadouts(selfId), characterObj);
+    const saved = getMetzLoadouts(selfId);
+    const ownLoadouts = withOwnGroupLoadout(saved, characterObj);
     return {
         self: {
             name: characterObj.character?.name || '',
-            loadoutCount: getMetzLoadouts(selfId).length,
+            loadoutCount: saved.length,
             groupLoadoutName: ownLoadouts.find((loadout) => loadout.groupCombat)?.name || null,
         },
         members,

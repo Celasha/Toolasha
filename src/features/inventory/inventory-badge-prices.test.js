@@ -55,6 +55,7 @@ describe('InventoryBadgePrices.renderBadgesForItem outlier warning icons', () =>
     test('updates an existing badge in place when re-rendered with the flag now set', () => {
         const itemElem = buildItemElem({ askPrice: 1000, priceOutlier: '0' });
         inventoryBadgePrices.renderBadgesForItem(itemElem);
+        const original = itemElem.querySelector('.mwi-badge-price-ask');
 
         itemElem.dataset.priceOutlier = '1';
         inventoryBadgePrices.renderBadgesForItem(itemElem);
@@ -63,13 +64,17 @@ describe('InventoryBadgePrices.renderBadgesForItem outlier warning icons', () =>
         expect(askBadge.textContent).toBe('K1000 ⚠');
         expect(askBadge.title).toBe('outlier-tooltip');
         expect(itemElem.querySelectorAll('.mwi-badge-price-ask').length).toBe(1);
+        expect(askBadge).toBe(original);
     });
 
-    test('flags bid independently of ask', () => {
-        const itemElem = buildItemElem({ askPrice: 1000, bidPrice: 900, priceOutlier: '1' });
+    test.each([0, 1000])('uses the shared outlier flag on bid and any visible ask (ask %i)', (askPrice) => {
+        const itemElem = buildItemElem({ askPrice, bidPrice: 900, priceOutlier: '1' });
         inventoryBadgePrices.renderBadgesForItem(itemElem);
 
         const bidBadge = itemElem.querySelector('.mwi-badge-price-bid');
         expect(bidBadge.textContent).toBe('K900 ⚠');
+        const askBadge = itemElem.querySelector('.mwi-badge-price-ask');
+        if (askPrice) expect(askBadge.textContent).toBe('K1000 ⚠');
+        else expect(askBadge).toBeNull();
     });
 });

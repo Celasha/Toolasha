@@ -74,6 +74,21 @@ describe('ActionCountdown', () => {
         actionCountdown.disable();
     });
 
+    test('duplicate enabled notifications share a subscription until disabled', () => {
+        actionCountdown.initialize();
+        const [, toggle] = configMock.onSettingChange.mock.calls[0];
+        toggle(true);
+        toggle(true);
+        expect(dataManagerMock.on).toHaveBeenCalledTimes(1);
+        expect(domObserverMock.onClass).toHaveBeenCalledTimes(1);
+        toggle(false);
+        expect(dataManagerMock.off).toHaveBeenCalledWith(...dataManagerMock.on.mock.calls[0]);
+        expect(domObserverMock.onClass.mock.results[0].value).toHaveBeenCalledOnce();
+        toggle(true);
+        expect(dataManagerMock.on).toHaveBeenCalledTimes(2);
+        actionCountdown.disable();
+    });
+
     test('parses the total duration from its own remaining / total rendering', () => {
         const { span, textEl } = makeProgressElements('4.5s / 10.0s');
         actionCountdown.textEl = textEl;

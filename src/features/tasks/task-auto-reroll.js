@@ -12,28 +12,19 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import storage from '../../core/storage.js';
 import { t } from '../../core/i18n.js';
-import { getRerollQuest, watchTaskCards } from './task-card-pass.js';
+import { getRerollQuest, processTaskCards, watchTaskCards } from './task-card-pass.js';
+import { getCharacterScopedKey, addTaskConfigButton, attachTaskBackdrop } from './task-card-controls.js';
 import { repaintTaskCard, setAutoRerollRule } from './task-card-visual-state.js';
 import {
     TASK_SKILL_TYPES,
     getActionSkillType,
     countActionsBySkillType,
     getTaskTypeLabel,
+    getRerollTargets,
 } from './task-skill-groups.js';
-import { getActionName, getMonsterName } from '../../utils/game-i18n.js';
 
 const STORAGE_KEY_PREFIX = 'taskAutoRerollHrids';
 const SKILL_STORAGE_KEY_PREFIX = 'taskAutoRerollSkillTypes';
-
-function getStorageKey() {
-    const charId = dataManager.getCurrentCharacterId() || 'default';
-    return `${STORAGE_KEY_PREFIX}_${charId}`;
-}
-
-function getSkillStorageKey() {
-    const charId = dataManager.getCurrentCharacterId() || 'default';
-    return `${SKILL_STORAGE_KEY_PREFIX}_${charId}`;
-}
 
 class TaskAutoReroll {
     constructor() {
@@ -49,10 +40,10 @@ class TaskAutoReroll {
 
         this.isInitialized = true;
 
-        const saved = await storage.getJSON(getStorageKey(), 'settings', []);
+        const saved = await storage.getJSON(getCharacterScopedKey(STORAGE_KEY_PREFIX), 'settings', []);
         this.autoRerollHrids = new Set(saved);
 
-        const savedSkills = await storage.getJSON(getSkillStorageKey(), 'settings', []);
+        const savedSkills = await storage.getJSON(getCharacterScopedKey(SKILL_STORAGE_KEY_PREFIX), 'settings', []);
         this.autoRerollSkillTypes = new Set(savedSkills);
 
         this.unregisterHandlers.push(watchTaskCards('TaskAutoReroll', this));
@@ -64,31 +55,14 @@ class TaskAutoReroll {
     }
 
     _processAllCards() {
-        const cards = document.querySelectorAll('[class*="RandomTask_randomTask"]');
-        const pass = new Map();
-        for (const card of cards) {
-            this._processTaskCard(card, pass);
-        }
+        processTaskCards(this);
     }
 
     _injectConfigButton(panel) {
-        const parent = panel.parentElement;
-        if (!parent || parent.querySelector('.mwi-task-autoreroll-btn')) return;
-
-        const btn = document.createElement('span');
-        btn.className = 'mwi-task-autoreroll-btn';
-        btn.textContent = '\u{1F3AF}';
-        btn.title = t('taskAutoReroll.configTooltip');
-        btn.style.cssText = 'cursor:pointer; font-size:16px; margin-left:6px; opacity:0.7; transition:opacity 0.1s;';
-        btn.addEventListener('mouseover', () => {
-            btn.style.opacity = '1';
-        });
-        btn.addEventListener('mouseout', () => {
-            btn.style.opacity = '0.7';
-        });
-        btn.addEventListener('click', () => this.openConfigPopup());
-
-        parent.appendChild(btn);
+        const btn = addTaskConfigButton(panel, 'mwi-task-autoreroll-btn', t('taskAutoReroll.configTooltip'), () =>
+            this.openConfigPopup()
+        );
+        if (btn) btn.textContent = '🎯';
     }
 
     /**
@@ -147,69 +121,33 @@ class TaskAutoReroll {
     }
 
     async _save() {
-        await storage.setJSON(getStorageKey(), Array.from(this.autoRerollHrids), 'settings', true);
+        await storage.setJSON(
+            getCharacterScopedKey(STORAGE_KEY_PREFIX),
+            Array.from(this.autoRerollHrids),
+            'settings',
+            true
+        );
     }
 
     async _saveSkillTypes() {
-        await storage.setJSON(getSkillStorageKey(), Array.from(this.autoRerollSkillTypes), 'settings', true);
+        await storage.setJSON(
+            getCharacterScopedKey(SKILL_STORAGE_KEY_PREFIX),
+            Array.from(this.autoRerollSkillTypes),
+            'settings',
+            true
+        );
     }
 
     openConfigPopup() {
-        const existing = document.getElementById('mwi-task-autoreroll-popup');
-        if (existing) {
-            existing.remove();
+        if (this.closeConfigPopup) {
+            this.closeConfigPopup();
             return;
         }
 
         const gameData = dataManager.getInitClientData();
         if (!gameData) return;
 
-        const items = [];
-        const zoneMonsters = {};
-
-        for (const [hrid, action] of Object.entries(gameData.actionDetailMap || {})) {
-            if (action.type === '/action_types/combat') {
-                const monsterHrids = new Set();
-                const fightInfo = action.combatZoneInfo?.fightInfo;
-                if (fightInfo) {
-                    for (const spawn of fightInfo.randomSpawnInfo?.spawns || []) {
-                        if (spawn.combatMonsterHrid) monsterHrids.add(spawn.combatMonsterHrid);
-                    }
-                    for (const spawn of fightInfo.bossSpawns || []) {
-                        if (spawn.combatMonsterHrid) monsterHrids.add(spawn.combatMonsterHrid);
-                    }
-                }
-                const dungeonInfo = action.combatZoneInfo?.dungeonInfo;
-                if (dungeonInfo) {
-                    for (const wave of Object.values(dungeonInfo.fixedSpawnsMap || {})) {
-                        for (const spawn of wave) {
-                            if (spawn.combatMonsterHrid) monsterHrids.add(spawn.combatMonsterHrid);
-                        }
-                    }
-                    for (const spawnInfo of Object.values(dungeonInfo.randomSpawnInfoMap || {})) {
-                        for (const spawn of spawnInfo.spawns || []) {
-                            if (spawn.combatMonsterHrid) monsterHrids.add(spawn.combatMonsterHrid);
-                        }
-                    }
-                }
-                if (monsterHrids.size > 1) {
-                    zoneMonsters[hrid] = [...monsterHrids];
-                    items.push({ hrid, name: getActionName(hrid, action.name), type: 'zone', isZone: true });
-                }
-                continue;
-            }
-            items.push({
-                hrid,
-                name: getActionName(hrid, action.name),
-                type: action.type?.split('/').pop() || 'other',
-            });
-        }
-
-        for (const [hrid, monster] of Object.entries(gameData.combatMonsterDetailMap || {})) {
-            items.push({ hrid, name: getMonsterName(hrid, monster.name), type: 'combat' });
-        }
-
-        items.sort((a, b) => a.name.localeCompare(b.name));
+        const { items, zoneMonsters } = getRerollTargets(gameData);
 
         const popup = document.createElement('div');
         popup.id = 'mwi-task-autoreroll-popup';
@@ -266,7 +204,7 @@ class TaskAutoReroll {
         `;
         searchDiv.appendChild(searchInput);
 
-        // Skill bulk-select bar \u2014 "select all <Skill>" toggles, live against current game data
+        // Skill bulk-select bar — "select all <Skill>" toggles, live against current game data
         const skillCounts = countActionsBySkillType(gameData);
         const skillBar = document.createElement('div');
         skillBar.style.cssText = 'display:flex; flex-wrap:wrap; gap:4px; padding:0 14px 8px; flex-shrink:0;';
@@ -391,21 +329,15 @@ class TaskAutoReroll {
         renderList('');
         searchInput.focus();
 
-        popup.querySelector('#mwi-task-autoreroll-close').addEventListener('click', () => {
-            popup.remove();
-            backdrop.remove();
+        this.closeConfigPopup = attachTaskBackdrop(popup, '#mwi-task-autoreroll-close', () => {
+            clearTimeout(searchTimeout);
+            this.closeConfigPopup = null;
         });
-
-        const backdrop = document.createElement('div');
-        backdrop.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; z-index:99998;';
-        backdrop.addEventListener('click', () => {
-            popup.remove();
-            backdrop.remove();
-        });
-        document.body.appendChild(backdrop);
     }
 
     disable() {
+        this.closeConfigPopup?.();
+        document.querySelectorAll('.mwi-task-autoreroll-btn').forEach((btn) => btn.remove());
         for (const unregister of this.unregisterHandlers) {
             unregister();
         }

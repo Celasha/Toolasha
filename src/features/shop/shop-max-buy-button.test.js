@@ -95,20 +95,35 @@ function buildModal(disabled = false) {
 }
 
 describe('ShopMaxBuyButton', () => {
+    function mountTaskModal() {
+        shopMaxBuyButton.initialize();
+        const container = buildModal();
+        const { callback } = observerRegistrations.find((r) => r.classNames === 'TasksPanel_inputContainer');
+        callback(container);
+        return {
+            container,
+            callback,
+            input: container.querySelector('input'),
+            max: container.querySelector('.toolasha-shop-max-buy-button'),
+        };
+    }
+
+    const taskConfig = { costStyle: 'icon', modalContentClass: 'TasksPanel_modalContent' };
+
     beforeEach(() => {
+        shopMaxBuyButton.disable();
         vi.clearAllMocks();
+        mockSetReactInputValue.mockReset();
+        mockResolveCostLines.mockReset();
         observerRegistrations.length = 0;
         settingValues.shop_maxBuyButton = true;
         document.body.innerHTML = '';
-        shopMaxBuyButton.disable();
-        globalThis.requestAnimationFrame = vi.fn((cb) => {
-            cb();
-            return 1;
-        });
+        vi.useFakeTimers();
     });
 
     afterEach(() => {
         shopMaxBuyButton.disable();
+        vi.useRealTimers();
     });
 
     test('registers an observer for each of the 4 buy-dialog panels', () => {
@@ -134,11 +149,7 @@ describe('ShopMaxBuyButton', () => {
     });
 
     test('injects exactly one Max button next to the input, after the Input_inputContainer wrapper', () => {
-        shopMaxBuyButton.initialize();
-        const container = buildModal();
-
-        const tasksRegistration = observerRegistrations.find((r) => r.classNames === 'TasksPanel_inputContainer');
-        tasksRegistration.callback(container);
+        const { container } = mountTaskModal();
 
         const buttons = container.querySelectorAll('.toolasha-shop-max-buy-button');
         expect(buttons).toHaveLength(1);
@@ -146,69 +157,58 @@ describe('ShopMaxBuyButton', () => {
     });
 
     test('is idempotent: calling the observer callback twice does not duplicate the button', () => {
-        shopMaxBuyButton.initialize();
-        const container = buildModal();
-        const tasksRegistration = observerRegistrations.find((r) => r.classNames === 'TasksPanel_inputContainer');
-
-        tasksRegistration.callback(container);
-        tasksRegistration.callback(container);
+        const { container, callback } = mountTaskModal();
+        callback(container);
 
         expect(container.querySelectorAll('.toolasha-shop-max-buy-button')).toHaveLength(1);
     });
 
     test('clicking Max fills the computed candidate when Buy stays enabled', async () => {
-        mockResolveCostLines.mockReturnValue([{ itemHrid: '/items/task_token', perUnitAmount: 50 }]);
+        const costs = [{ itemHrid: '/items/task_token', perUnitAmount: 50 }];
+        mockResolveCostLines.mockReturnValue(costs);
         mockComputeMaxAffordable.mockReturnValue(4);
 
-        shopMaxBuyButton.initialize();
-        const container = buildModal(false);
-        const tasksRegistration = observerRegistrations.find((r) => r.classNames === 'TasksPanel_inputContainer');
-        tasksRegistration.callback(container);
+        const { container, input, max } = mountTaskModal();
+        max.click();
+        await vi.runAllTimersAsync();
 
-        container.querySelector('.toolasha-shop-max-buy-button').click();
-        await Promise.resolve();
-        await Promise.resolve();
-
-        expect(mockSetReactInputValue).toHaveBeenCalledWith(expect.anything(), 4, { focus: false });
-        expect(mockSetReactInputValue).toHaveBeenCalledTimes(1);
+        expect(mockResolveCostLines).toHaveBeenCalledWith(container, 'icon');
+        expect(mockComputeMaxAffordable).toHaveBeenCalledWith(costs);
+        expect(mockSetReactInputValue).toHaveBeenCalledExactlyOnceWith(input, 4, { focus: false });
     });
 
     test('does nothing when computeMaxAffordable returns null (cannot afford even 1)', async () => {
         mockResolveCostLines.mockReturnValue([{ itemHrid: '/items/task_token', perUnitAmount: 999 }]);
         mockComputeMaxAffordable.mockReturnValue(null);
 
-        shopMaxBuyButton.initialize();
-        const container = buildModal(false);
-        const tasksRegistration = observerRegistrations.find((r) => r.classNames === 'TasksPanel_inputContainer');
-        tasksRegistration.callback(container);
-
-        container.querySelector('.toolasha-shop-max-buy-button').click();
-        await Promise.resolve();
+        const { max } = mountTaskModal();
+        max.click();
+        await vi.runAllTimersAsync();
+        expect(mockComputeMaxAffordable).toHaveBeenCalledWith([{ itemHrid: '/items/task_token', perUnitAmount: 999 }]);
 
         expect(mockSetReactInputValue).not.toHaveBeenCalled();
     });
 
-    test('binary-searches down to the largest quantity that leaves Buy enabled when the candidate is rejected', async () => {
+    test('searches for the largest accepted quantity using only the Buy button in this modal', async () => {
         mockComputeMaxAffordable.mockReturnValue(10);
 
-        const container = buildModal(false);
-        const input = container.querySelector('input[type="number"]');
+        const { input, max } = mountTaskModal();
         const buyButton = document.querySelector('button[class*="Button_success"]');
         const disabledThreshold = 6;
+        const decoy = buyButton.cloneNode(true);
+        decoy.disabled = true;
+        Object.defineProperty(decoy, 'offsetParent', { value: document.body });
+        document.body.prepend(decoy);
 
         mockSetReactInputValue.mockImplementation((targetInput, value) => {
             targetInput.value = String(value);
             buyButton.disabled = value > disabledThreshold;
         });
 
-        await shopMaxBuyButton.handleMaxClick(container, input, {
-            costStyle: 'icon',
-            modalContentClass: 'TasksPanel_modalContent',
-        });
-
-        const finalCalls = mockSetReactInputValue.mock.calls;
-        const lastValue = finalCalls[finalCalls.length - 1][1];
-        expect(lastValue).toBe(disabledThreshold);
+        max.click();
+        await vi.runAllTimersAsync();
+        expect(mockSetReactInputValue).toHaveBeenNthCalledWith(1, input, 10, { focus: false });
+        expect(mockSetReactInputValue).toHaveBeenLastCalledWith(input, disabledThreshold, { focus: false });
         expect(buyButton.disabled).toBe(false);
     });
 
@@ -230,48 +230,21 @@ describe('ShopMaxBuyButton', () => {
         const styleId = mockAddStyles.mock.calls[0][1];
 
         shopMaxBuyButton.disable();
-        expect(mockRemoveStyles).toHaveBeenCalledWith(styleId);
-    });
-
-    test('does not let a same-styled decoy button entirely outside the modal content root affect the result', async () => {
-        mockComputeMaxAffordable.mockReturnValue(4);
-        const container = buildModal(false); // the real Buy button is enabled
-        const input = container.querySelector('input[type="number"]');
-
-        // Decoy: a DISABLED Button_success button living entirely outside TasksPanel_modalContent
-        // (e.g. some other dialog's button mounted elsewhere on the page). If this were
-        // erroneously consulted instead of the real button, it would trigger an unnecessary
-        // binary search instead of stopping immediately.
-        const decoy = document.createElement('button');
-        decoy.className = 'Button_button__1Fe9z Button_success__6d6kU';
-        decoy.disabled = true;
-        Object.defineProperty(decoy, 'offsetParent', { value: document.body, configurable: true });
-        document.body.appendChild(decoy);
-
-        await shopMaxBuyButton.handleMaxClick(container, input, {
-            costStyle: 'icon',
-            modalContentClass: 'TasksPanel_modalContent',
-        });
-
-        expect(mockSetReactInputValue).toHaveBeenCalledWith(expect.anything(), 4, { focus: false });
-        expect(mockSetReactInputValue).toHaveBeenCalledTimes(1);
+        expect(mockRemoveStyles).toHaveBeenCalledExactlyOnceWith(styleId);
     });
 
     test('degrades to fill-only (no binary search) when zero visible Buy buttons are found in scope', async () => {
         mockComputeMaxAffordable.mockReturnValue(4);
-        const container = buildModal(false);
+        const container = buildModal(true);
         const input = container.querySelector('input[type="number"]');
         const buyButton = document.querySelector('button[class*="Button_success"]');
         // Not visible per the offsetParent filter.
         Object.defineProperty(buyButton, 'offsetParent', { value: null, configurable: true });
 
-        await shopMaxBuyButton.handleMaxClick(container, input, {
-            costStyle: 'icon',
-            modalContentClass: 'TasksPanel_modalContent',
-        });
-
-        expect(mockSetReactInputValue).toHaveBeenCalledTimes(1);
-        expect(mockSetReactInputValue).toHaveBeenCalledWith(expect.anything(), 4, { focus: false });
+        const result = shopMaxBuyButton.handleMaxClick(container, input, taskConfig);
+        await vi.runAllTimersAsync();
+        await result;
+        expect(mockSetReactInputValue).toHaveBeenCalledExactlyOnceWith(input, 4, { focus: false });
     });
 
     test('degrades to fill-only (no binary search) when multiple visible Buy buttons are found in scope', async () => {
@@ -281,16 +254,14 @@ describe('ShopMaxBuyButton', () => {
 
         const secondButton = document.createElement('button');
         secondButton.className = 'Button_button__1Fe9z Button_success__6d6kU';
+        secondButton.disabled = true;
         Object.defineProperty(secondButton, 'offsetParent', { value: document.body, configurable: true });
         document.querySelector('[class*="TasksPanel_modalContent"]').appendChild(secondButton);
 
-        await shopMaxBuyButton.handleMaxClick(container, input, {
-            costStyle: 'icon',
-            modalContentClass: 'TasksPanel_modalContent',
-        });
-
-        expect(mockSetReactInputValue).toHaveBeenCalledTimes(1);
-        expect(mockSetReactInputValue).toHaveBeenCalledWith(expect.anything(), 4, { focus: false });
+        const result = shopMaxBuyButton.handleMaxClick(container, input, taskConfig);
+        await vi.runAllTimersAsync();
+        await result;
+        expect(mockSetReactInputValue).toHaveBeenCalledExactlyOnceWith(input, 4, { focus: false });
     });
 });
 
@@ -313,6 +284,7 @@ describe('ShopMaxBuyButton.resolveUnitCostLines', () => {
             costStyle: 'icon',
         });
 
+        expect(mockResolveCommunityBuffCostLines).toHaveBeenCalledWith(container);
         expect(result).toBe(lines);
         expect(mockResolveCostLines).not.toHaveBeenCalled();
     });
@@ -329,6 +301,7 @@ describe('ShopMaxBuyButton.resolveUnitCostLines', () => {
             costStyle: 'icon',
         });
 
+        expect(mockResolveCostLines).toHaveBeenCalledWith(container, 'icon');
         expect(mockNormalizeCostLinesToUnit).toHaveBeenCalledWith(pageLines, 10);
         expect(result).toBe(unitLines);
     });
@@ -339,6 +312,7 @@ describe('ShopMaxBuyButton.resolveUnitCostLines', () => {
 
         const result = shopMaxBuyButton.resolveUnitCostLines(container, input, { key: 'tasks', costStyle: 'icon' });
 
+        expect(mockResolveCostLines).toHaveBeenCalledWith(container, 'icon');
         expect(result).toBe(lines);
         expect(mockResolveCommunityBuffCostLines).not.toHaveBeenCalled();
     });

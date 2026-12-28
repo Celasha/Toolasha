@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+import { runInNewContext } from 'node:vm';
 
 import {
     runFixedOutcomeTrials,
@@ -6,11 +7,69 @@ import {
     runBatch,
     buildChunkTasks,
     mergeRuinChunks,
+    simulateRuinAsync,
 } from './risk-of-ruin-worker-manager.js';
 import { createSeededRng } from './risk-of-ruin-engine.js';
 
+// Execute the emitted Blob with a single worker so the seeded walk is directly comparable.
+vi.mock('./worker-pool.js', () => ({
+    default: class {
+        constructor(blob) {
+            this.blob = blob;
+        }
+        async initialize() {
+            this.worker = {};
+            runInNewContext(await this.blob.text(), { self: this.worker });
+        }
+        getStats() {
+            return { poolSize: 1 };
+        }
+        executeAll(tasks) {
+            return tasks.map((data, taskId) => {
+                let reply;
+                this.worker.postMessage = (message) => {
+                    reply = message;
+                };
+                this.worker.onmessage({ data: { taskId, data } });
+                expect(reply.taskId).toBe(taskId);
+                expect(reply.error).toBeUndefined();
+                return reply.result;
+            });
+        }
+    },
+}));
+
+test.each([
+    {
+        type: 'fixedOutcome',
+        targetActionCount: 5,
+        outcomeDistribution: [
+            { prob: 0.25, net: 1 },
+            { prob: 0.75, net: -1 },
+        ],
+    },
+    {
+        type: 'levelWalk',
+        startLevel: 0,
+        targetLevel: 2,
+        perLevelOutcomeDistributions: [
+            [{ prob: 1, nextLevel: 1, net: -1 }],
+            [
+                { prob: 0.5, nextLevel: 2, net: -1 },
+                { prob: 0.5, nextLevel: 0, net: -2 },
+            ],
+        ],
+    },
+])('serialized $type walk matches the seeded module', async (scenario) => {
+    const model = { ...scenario, startingBalance: 3, trials: 50, maxSteps: 6, rngSeed: 29 };
+    const expected = runBatch(model);
+    expect(expected.ruinCount).toBeGreaterThan(0);
+    expect(expected.ruinCount).toBeLessThan(model.trials);
+    expect(await simulateRuinAsync(model)).toEqual(mergeRuinChunks([expected]));
+});
+
 describe('runFixedOutcomeTrials', () => {
-    test('matches the exact two-barrier gambler-ruin probability (cross-checks the main engine)', () => {
+    test('matches the exact probability of ruin by the sixth action', () => {
         const winProb = 0.6;
         const startingBalance = 4;
         const target = 6; // action count, since fixedOutcome walks a step count, not a balance barrier
@@ -25,10 +84,7 @@ describe('runFixedOutcomeTrials', () => {
             rng
         );
 
-        // Exact ruin probability via DP over (step, balance) alive-mass, absorbing at balance
-        // <= 0. A naive bitmask enumeration over all 2^6 win/loss sequences overcounts early-
-        // ruin paths (it double-counts "irrelevant" trailing flips that never actually happen
-        // once the walk is absorbed), so this DP is the correct hand-checkable reference.
+        // Carry only surviving probability mass into the next step.
         let alive = new Map([[startingBalance, 1]]);
         let exactRuin = 0;
         for (let step = 0; step < target; step++) {
@@ -143,10 +199,11 @@ describe('runBatch', () => {
 
 describe('buildChunkTasks', () => {
     test('splits trials evenly across the pool with a distinct rngSeed per chunk', () => {
-        const tasks = buildChunkTasks({ trials: 100, rngSeed: 1 }, 4);
+        const tasks = buildChunkTasks({ trials: 100, rngSeed: 29 }, 4);
         expect(tasks).toHaveLength(4);
         expect(tasks.map((t) => t.model.trials)).toEqual([25, 25, 25, 25]);
         const seeds = tasks.map((t) => t.model.rngSeed);
+        expect(seeds[0]).toBe(29);
         expect(new Set(seeds).size).toBe(4);
     });
 
@@ -165,7 +222,7 @@ describe('buildChunkTasks', () => {
 describe('mergeRuinChunks', () => {
     test('sums counts and merges the ruin-step histogram index-wise', () => {
         const merged = mergeRuinChunks([
-            { ruinCount: 3, trials: 10, totalRuinSteps: 9, undecidedCount: 1, ruinStepCounts: [, 2, 1] },
+            { ruinCount: 3, trials: 10, totalRuinSteps: 4, undecidedCount: 1, ruinStepCounts: [, 2, 1] },
             { ruinCount: 2, trials: 10, totalRuinSteps: 4, undecidedCount: 0, ruinStepCounts: [, 1, , 1] },
         ]);
 
@@ -173,7 +230,7 @@ describe('mergeRuinChunks', () => {
         expect(merged.trials).toBe(20);
         expect(merged.undecidedCount).toBe(1);
         expect(merged.ruinProbability).toBe(0.25);
-        expect(merged.meanStepsToRuin).toBe((9 + 4) / 5);
+        expect(merged.meanStepsToRuin).toBe((4 + 4) / 5);
         expect(merged.ruinStepCounts[1]).toBe(3);
         expect(merged.ruinStepCounts[2]).toBe(1);
         expect(merged.ruinStepCounts[3]).toBe(1);

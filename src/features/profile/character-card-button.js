@@ -24,7 +24,6 @@ function convertCombatConsumablesToSlots(combatConsumables, clientData) {
     combatConsumables.forEach((consumable) => {
         const itemHrid = consumable.itemHrid;
 
-        // Check if it's a drink
         const isDrink =
             itemHrid.includes('coffee') ||
             itemHrid.includes('tea') ||
@@ -37,10 +36,6 @@ function convertCombatConsumablesToSlots(combatConsumables, clientData) {
         }
     });
 
-    // Pad to 4 slots (3 used + 1 null)
-    while (foodSlots.length < 4) foodSlots.push(null);
-    while (drinkSlots.length < 4) drinkSlots.push(null);
-
     return {
         actionTypeFoodSlotsMap: {
             '/action_types/combat': foodSlots,
@@ -51,6 +46,18 @@ function convertCombatConsumablesToSlots(combatConsumables, clientData) {
     };
 }
 
+async function openCharacterCard(characterData, clientData, consumablesData, scoreInput, logContext = '') {
+    let combatScore = null;
+    try {
+        const result = await calculateCombatScore(scoreInput);
+        combatScore = result?.total || null;
+    } catch (error) {
+        console.warn(`[CharacterCardButton] Failed to calculate combat score${logContext}:`, error);
+    }
+    const url = buildCharacterSheetLink(null, undefined, characterData, clientData, consumablesData, combatScore);
+    window.open(url, '_blank');
+}
+
 /**
  * Handle View Card button click - opens character sheet in new tab
  * @param {Object} profileData - Profile data from WebSocket (profile_shared event)
@@ -59,24 +66,13 @@ export async function handleViewCardClick(profileData) {
     try {
         const clientData = dataManager.getInitClientData();
 
-        // Determine if viewing own profile or someone else's
-        let characterData = null;
-
-        // If we have profile data from profile_shared event, use it (other player)
-        if (profileData?.profile) {
-            characterData = profileData.profile;
-        }
-        // Otherwise use own character data from dataManager
-        else {
-            characterData = dataManager.characterData;
-        }
+        const characterData = profileData?.profile || dataManager.characterData;
 
         if (!characterData) {
             console.error('[CharacterCardButton] No character data available');
             return;
         }
 
-        // Determine consumables data source
         let consumablesData = null;
 
         // If viewing own profile, use own character data (has actionTypeFoodSlotsMap/actionTypeDrinkSlotsMap)
@@ -85,35 +81,11 @@ export async function handleViewCardClick(profileData) {
         }
         // If viewing other player, check if they have combatConsumables (only visible in party)
         else if (characterData.combatConsumables && characterData.combatConsumables.length > 0) {
-            // Convert combatConsumables array to expected format
             consumablesData = convertCombatConsumablesToSlots(characterData.combatConsumables, clientData);
         }
         // Otherwise leave consumables empty (can't see other player's consumables outside party)
 
-        // Find the profile modal for fallback
-        const _modal = document.querySelector('.SharableProfile_modal__2OmCQ');
-
-        // Calculate combat score
-        let combatScore = null;
-        try {
-            const scoreResult = await calculateCombatScore(profileData || { profile: characterData });
-            combatScore = scoreResult?.total || null;
-        } catch (error) {
-            console.warn('[CharacterCardButton] Failed to calculate combat score:', error);
-        }
-
-        // Build character sheet link using cached data (preferred) or DOM fallback
-        const url = buildCharacterSheetLink(
-            _modal,
-            'https://tib-san.gitlab.io/mwi-character-sheet/',
-            characterData,
-            clientData,
-            consumablesData,
-            combatScore
-        );
-
-        // Open in new tab
-        window.open(url, '_blank');
+        await openCharacterCard(characterData, clientData, consumablesData, profileData || { profile: characterData });
     } catch (error) {
         console.error('[CharacterCardButton] Failed to open character card:', error);
     }
@@ -199,25 +171,13 @@ export async function handleViewCardFromSnapshot(snapshotName) {
             characterItems: undefined,
         };
 
-        // Calculate combat score using snapshot equipment
-        let combatScore = null;
-        try {
-            const scoreResult = await calculateCombatScore({ profile: syntheticCharacterData });
-            combatScore = scoreResult?.total || null;
-        } catch (error) {
-            console.warn('[CharacterCardButton] Failed to calculate combat score for snapshot:', error);
-        }
-
-        const url = buildCharacterSheetLink(
-            null,
-            'https://tib-san.gitlab.io/mwi-character-sheet/',
+        await openCharacterCard(
             syntheticCharacterData,
             clientData,
             consumablesData,
-            combatScore
+            { profile: syntheticCharacterData },
+            ' for snapshot'
         );
-
-        window.open(url, '_blank');
     } catch (error) {
         console.error('[CharacterCardButton] Failed to open character card from snapshot:', error);
     }
@@ -234,7 +194,7 @@ class CharacterCardButton {
     }
 
     /**
-     * Setup settings listeners for color changes
+     * Follow the character card setting. The score panel owns button colors.
      */
     setupSettingListener() {
         config.onSettingChange('characterCard', (value) => {
@@ -242,12 +202,6 @@ class CharacterCardButton {
                 this.initialize();
             } else {
                 this.disable();
-            }
-        });
-
-        config.onSettingChange('color_accent', () => {
-            if (this.isInitialized) {
-                this.refresh();
             }
         });
     }

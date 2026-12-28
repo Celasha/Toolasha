@@ -5,6 +5,12 @@
  * upgrade advisor.
  */
 
+import {
+    BREAKPOINTS_BACK,
+    BREAKPOINTS_DEFAULT,
+    BREAKPOINTS_JEWELRY,
+    BREAKPOINTS_REFINED,
+} from '../../utils/enhancement-breakpoints.js';
 import dataManager from '../../core/data-manager.js';
 import { calculateDirectEnhancementCost } from '../enhancement/tooltip-enhancement.js';
 import {
@@ -20,6 +26,23 @@ import { resolveItemPrice } from '../../utils/profit-helpers.js';
 import { getHouseRoomForActionType } from '../../utils/house-efficiency.js';
 
 export { getSkillActionsForDisplay, calculateSkillPerformance, findOptimalTeas, resolveActiveAlchemyItemContext };
+
+export const SKILL_NAMES = [
+    'Milking',
+    'Foraging',
+    'Woodcutting',
+    'Cheesesmithing',
+    'Crafting',
+    'Tailoring',
+    'Cooking',
+    'Brewing',
+    'Alchemy',
+];
+
+export const SKILL_TOOL_LOCATION = Object.fromEntries(
+    SKILL_NAMES.map((name) => [name, `/item_locations/${name.toLowerCase()}_tool`])
+);
+const toolSlots = Object.entries(SKILL_TOOL_LOCATION);
 
 // Equipment type → item location mapping (two_hand maps to main_hand slot)
 const EQUIPMENT_TYPE_TO_LOCATION = {
@@ -38,37 +61,16 @@ const EQUIPMENT_TYPE_TO_LOCATION = {
     '/equipment_types/earrings': '/item_locations/earrings',
     '/equipment_types/ring': '/item_locations/ring',
     '/equipment_types/charm': '/item_locations/charm',
-    // Skill-specific tool slots
-    '/equipment_types/milking_tool': '/item_locations/milking_tool',
-    '/equipment_types/foraging_tool': '/item_locations/foraging_tool',
-    '/equipment_types/woodcutting_tool': '/item_locations/woodcutting_tool',
-    '/equipment_types/cheesesmithing_tool': '/item_locations/cheesesmithing_tool',
-    '/equipment_types/crafting_tool': '/item_locations/crafting_tool',
-    '/equipment_types/tailoring_tool': '/item_locations/tailoring_tool',
-    '/equipment_types/cooking_tool': '/item_locations/cooking_tool',
-    '/equipment_types/brewing_tool': '/item_locations/brewing_tool',
-    '/equipment_types/alchemy_tool': '/item_locations/alchemy_tool',
+    ...Object.fromEntries(
+        toolSlots.map(([name, location]) => [`/equipment_types/${name.toLowerCase()}_tool`, location])
+    ),
 };
-
-// Enhancement breakpoints — same as combat upgrade advisor
-const BREAKPOINTS_DEFAULT = [7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-const BREAKPOINTS_JEWELRY = [5, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-const BREAKPOINTS_BACK = [3, 5, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-const BREAKPOINTS_REFINED = [10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 
 const JEWELRY_LOCATIONS = new Set(['/item_locations/neck', '/item_locations/ring', '/item_locations/earrings']);
 
 export const SKILLING_LOCATIONS = [
     // Skill-specific tools (shown first)
-    '/item_locations/milking_tool',
-    '/item_locations/foraging_tool',
-    '/item_locations/woodcutting_tool',
-    '/item_locations/cheesesmithing_tool',
-    '/item_locations/crafting_tool',
-    '/item_locations/tailoring_tool',
-    '/item_locations/cooking_tool',
-    '/item_locations/brewing_tool',
-    '/item_locations/alchemy_tool',
+    ...Object.values(SKILL_TOOL_LOCATION),
     // General equipment slots
     '/item_locations/main_hand',
     '/item_locations/off_hand',
@@ -87,15 +89,7 @@ export const SKILLING_LOCATIONS = [
 ];
 
 export const SLOT_DISPLAY_NAMES = {
-    '/item_locations/milking_tool': 'Milking Tool',
-    '/item_locations/foraging_tool': 'Foraging Tool',
-    '/item_locations/woodcutting_tool': 'Woodcutting Tool',
-    '/item_locations/cheesesmithing_tool': 'Cheesesmithing Tool',
-    '/item_locations/crafting_tool': 'Crafting Tool',
-    '/item_locations/tailoring_tool': 'Tailoring Tool',
-    '/item_locations/cooking_tool': 'Cooking Tool',
-    '/item_locations/brewing_tool': 'Brewing Tool',
-    '/item_locations/alchemy_tool': 'Alchemy Tool',
+    ...Object.fromEntries(toolSlots.map(([name, location]) => [location, `${name} Tool`])),
     '/item_locations/main_hand': 'Main Hand',
     '/item_locations/off_hand': 'Off Hand',
     '/item_locations/head': 'Head',
@@ -112,31 +106,7 @@ export const SLOT_DISPLAY_NAMES = {
     '/item_locations/charm': 'Charm',
 };
 
-export const SKILL_TOOL_LOCATION = {
-    Milking: '/item_locations/milking_tool',
-    Foraging: '/item_locations/foraging_tool',
-    Woodcutting: '/item_locations/woodcutting_tool',
-    Cheesesmithing: '/item_locations/cheesesmithing_tool',
-    Crafting: '/item_locations/crafting_tool',
-    Tailoring: '/item_locations/tailoring_tool',
-    Cooking: '/item_locations/cooking_tool',
-    Brewing: '/item_locations/brewing_tool',
-    Alchemy: '/item_locations/alchemy_tool',
-};
-
 const GATHERING_SKILLS = new Set(['milking', 'foraging', 'woodcutting']);
-
-export const SKILL_NAMES = [
-    'Milking',
-    'Foraging',
-    'Woodcutting',
-    'Cheesesmithing',
-    'Crafting',
-    'Tailoring',
-    'Cooking',
-    'Brewing',
-    'Alchemy',
-];
 
 /**
  * Get the player's current level for a skill.
@@ -163,15 +133,15 @@ function getBreakpoints(locationHrid, itemHrid) {
 }
 
 /**
- * Build a map of all player skill levels, with the target skill overridden.
- * @param {string} skillName
- * @param {number} overrideLevel
+ * Build a map of player skill levels, optionally overriding the target skill.
+ * @param {string} [skillName]
+ * @param {number} [overrideLevel]
  * @returns {Map<string, number>}
  */
 function buildPlayerLevelMap(skillName, overrideLevel) {
     const skills = dataManager.getSkills() || [];
     const map = new Map(skills.map((s) => [s.skillHrid, s.level]));
-    map.set(`/skills/${skillName.toLowerCase()}`, overrideLevel);
+    if (skillName !== undefined) map.set(`/skills/${skillName.toLowerCase()}`, overrideLevel);
     return map;
 }
 
@@ -191,7 +161,7 @@ function meetsLevelRequirements(itemDetail, playerLevels) {
 }
 
 /**
- * FAIL C / OPT-27: a candidate with an unresolved required price (hasMissingPrice) is an
+ * OPT-27: a candidate with an unresolved required price (hasMissingPrice) is an
  * incomplete Gold number, not a verified exact one - it must never beat a complete candidate no
  * matter how favorable its raw score looks. Only when every candidate seen so far is incomplete
  * does a higher incomplete score still win (there's no complete alternative to prefer instead).
@@ -330,8 +300,7 @@ export function getItemsForSlot(locationHrid, skillName) {
     const gameData = dataManager.getInitClientData();
     if (!gameData?.itemDetailMap) return [];
 
-    const skills = dataManager.getSkills() || [];
-    const playerLevels = new Map(skills.map((s) => [s.skillHrid, s.level]));
+    const playerLevels = buildPlayerLevelMap();
     const relevantStats = getRelevantStatsForSkill(skillName);
 
     const result = [];
@@ -354,6 +323,18 @@ export function getItemsForSlot(locationHrid, skillName) {
     return result.sort((a, b) => b.itemLevel - a.itemLevel || a.name.localeCompare(b.name));
 }
 
+function sortedItemOptions(include) {
+    const gameData = dataManager.getInitClientData();
+    if (!gameData?.itemDetailMap) return [];
+
+    const result = [];
+    for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
+        if (!include(detail)) continue;
+        result.push({ hrid, name: detail.name });
+    }
+    return result.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /**
  * Every item the player can run through Alchemy, for the Optimizer's manual item-basis picker.
  * Unlike getRepresentativeAlchemyItemHrid (tea-optimizer.js, an internal scoring fallback), this
@@ -363,15 +344,7 @@ export function getItemsForSlot(locationHrid, skillName) {
  * @returns {Array<{hrid: string, name: string}>} Sorted by name
  */
 export function getAlchemyItemOptions() {
-    const gameData = dataManager.getInitClientData();
-    if (!gameData?.itemDetailMap) return [];
-
-    const result = [];
-    for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-        if (!detail.alchemyDetail) continue;
-        result.push({ hrid, name: detail.name });
-    }
-    return result.sort((a, b) => a.name.localeCompare(b.name));
+    return sortedItemOptions((detail) => detail.alchemyDetail);
 }
 
 /**
@@ -408,7 +381,6 @@ const SKILLING_BUFF_TYPES = new Set([
     '/buff_types/processing',
     '/buff_types/artisan',
     '/buff_types/gourmet',
-    '/buff_types/action_level',
     '/buff_types/alchemy_success',
 ]);
 
@@ -417,47 +389,21 @@ const SKILLING_BUFF_TYPES = new Set([
  * @returns {Array<{ hrid, name }>} Sorted by name
  */
 export function getSkillDrinkItems() {
-    const gameData = dataManager.getInitClientData();
-    if (!gameData?.itemDetailMap) return [];
-
-    const result = [];
-    for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-        if (!detail.consumableDetail?.buffs?.length) continue;
-        const hasSkillBuff = detail.consumableDetail.buffs.some(
-            (b) => SKILLING_BUFF_TYPES.has(b.typeHrid) || b.typeHrid?.endsWith('_level')
+    return sortedItemOptions((detail) => {
+        const buffs = detail.consumableDetail?.buffs;
+        return (
+            buffs?.length && buffs.some((b) => SKILLING_BUFF_TYPES.has(b.typeHrid) || b.typeHrid?.endsWith('_level'))
         );
-        if (!hasSkillBuff) continue;
-        result.push({ hrid, name: detail.name });
-    }
-
-    return result.sort((a, b) => a.name.localeCompare(b.name));
+    });
 }
 
-/**
- * Optimize a skill for the given player level and selected actions.
- * Equipment is always scored for XP (efficiency/speed benefit both goals equally).
- * Returns per-slot progression plus tea results for both XP and Gold goals.
- *
- * @param {string} skillName
- * @param {number} playerLevel
- * @param {Set<string>|null} selectedActionHrids - HRIDs of actions to score against, or null for all
- * @param {{equipment: Map, drinks: string[]}|null} [compareLoadout] - When provided, BASELINE is
- *   the full loadout (equipment + its drinks) and every CANDIDATE is an exact copy of that same
- *   loadout with only the one slot under test replaced - never an otherwise-empty Map. When null
- *   (no Compare loadout selected), preserves the original empty-baseline/no-drinks behavior.
- * @param {{actionType: string, itemHrid: string, enhancementLevel: number}|null} [alchemyItemOverride] -
- *   Alchemy only: a manually chosen item/action-type to price Gold/XP against, overriding
- *   auto-detection of the player's live queued action (see resolveActiveAlchemyItemContext).
- *   Ignored for every other skill.
- * @returns {Object|null}
- */
 /**
  * Cost to move into a recommended item at a given enhancement level, netted against selling
  * whatever currently occupies that slot (mirrors the Combat Sim Upgrade Advisor's tier-upgrade
  * cost convention: buy target - sell current). With no current item (empty-baseline mode), this
  * is simply the full buy price.
  *
- * Two refinements over a plain market-only lookup:
+ * Refinements over a plain market-only lookup:
  * - An enhancement-level upgrade of the SAME item, when there's no market listing at the target
  *   level, falls back to a real materials-cost estimate (calculateDirectEnhancementCost - the
  *   same primitive Combat Sim's own Upgrade Advisor already uses for this) instead of reporting
@@ -495,7 +441,7 @@ function calculateSlotUpgradeCost(itemHrid, enhancementLevel, currentEquipped, i
         return { cost: 0, costIsIncomplete: true, isOutlier: false };
     }
 
-    if (buyResolved.missing && currentEquipped?.itemHrid !== itemHrid) {
+    if (buyResolved.missing) {
         const baseResolved = resolveItemPrice(itemHrid, { side: 'buy', enhancementLevel: 0 });
         if (!baseResolved.missing) {
             const enhancementResult = calculateDirectEnhancementCost(
@@ -612,19 +558,8 @@ export function getHouseRoomCandidate(
     } = calculateHouseRoomUpgradeCost(houseRoomHrid, targetLevel, gameData);
     const roomLevelOverride = { hrid: houseRoomHrid, level: targetLevel };
 
-    const xpResult = scoreEquipmentSetup(
+    const { xp: xpResult, gold: goldResult } = scoreBothGoals(
         skillName,
-        'xp',
-        compareEquipment,
-        playerLevel,
-        selectedActionHrids,
-        teaHridsForRound,
-        alchemyContext,
-        roomLevelOverride
-    );
-    const goldResult = scoreEquipmentSetup(
-        skillName,
-        'gold',
         compareEquipment,
         playerLevel,
         selectedActionHrids,
@@ -650,7 +585,7 @@ export function getHouseRoomCandidate(
 /**
  * Run one full per-slot equipment optimization pass, holding the given tea combination fixed for
  * every candidate score. With no Compare loadout, a narrow Drink-Concentration joint re-check
- * (see FAIL B below) may still raise a candidate's score via its own best tea search - but with a
+ * (see OPT-25 below) may still raise a candidate's score via its own best tea search - but with a
  * Compare loadout active, that joint re-check is disabled entirely (see allowJointTeaRecheck):
  * the TLA-024 one-slot-replacement invariant ("holding everything else - including its own real
  * drinks - constant") must hold for every candidate, not just non-DC ones.
@@ -717,7 +652,7 @@ function runEquipmentSlotRound(
                 let candidateIsOutlier = candidateResult.isOutlier || false;
                 let candidateTeaHrids = teaHridsForRound;
 
-                // FAIL B / OPT-25: Drink Concentration only pays off once a DC-amplified tea is
+                // OPT-25: Drink Concentration only pays off once a DC-amplified tea is
                 // actually active, so scoring this candidate against the round's fixed tea
                 // assumption can systematically undervalue it (e.g. it loses under no-tea/an
                 // unrelated tea, but a jointly-chosen tea would make it win). Narrowly re-check
@@ -738,12 +673,9 @@ function runEquipmentSlotRound(
                     if (!cache.has(effectiveLevel)) {
                         const equipment = new Map(compareEquipment);
                         equipment.set(locationHrid, { itemHrid: candidate.hrid, enhancementLevel: effectiveLevel });
-                        const result = findOptimalTeas(
+                        const result = searchTeas(
                             skillName,
                             goal,
-                            null,
-                            null,
-                            null,
                             alchemyContext,
                             equipment,
                             selectedActionHrids,
@@ -780,11 +712,11 @@ function runEquipmentSlotRound(
 
             progression.push({
                 breakpoint: bp,
-                enhancementLevel: bestItem ? bestEffectiveLevel : bp,
+                enhancementLevel: bestEffectiveLevel,
                 itemHrid: bestItem?.hrid ?? null,
                 itemName: bestItem?.name ?? null,
                 score: bestScore,
-                // FAIL C / OPT-27: whether this breakpoint's winning score rests on an unresolved
+                // OPT-27: whether this breakpoint's winning score rests on an unresolved
                 // required price - an incomplete number, not a verified exact one. Always false
                 // for XP-goal skills (XP never touches market prices).
                 hasMissingPrice: bestHasMissingPrice,
@@ -816,6 +748,61 @@ function runEquipmentSlotRound(
     return { slots, optimalEquipmentAtMax };
 }
 
+function scoreBothGoals(
+    skillName,
+    equipment,
+    playerLevel,
+    selectedActionHrids,
+    drinks,
+    alchemyContext,
+    roomLevelOverride
+) {
+    const score = (goal) =>
+        scoreEquipmentSetup(
+            skillName,
+            goal,
+            equipment,
+            playerLevel,
+            selectedActionHrids,
+            drinks,
+            alchemyContext,
+            roomLevelOverride
+        );
+    return { xp: score('xp'), gold: score('gold') };
+}
+
+function searchTeas(skillName, goal, alchemyContext, equipment, selectedActionHrids, playerLevel) {
+    return findOptimalTeas(
+        skillName,
+        goal,
+        null,
+        null,
+        null,
+        alchemyContext,
+        equipment,
+        selectedActionHrids,
+        playerLevel
+    );
+}
+
+/**
+ * Optimize a skill for the given player level and selected actions.
+ * Equipment is scored for Gold when gathering and XP for production.
+ * Returns per-slot progression plus tea results for both XP and Gold goals.
+ *
+ * @param {string} skillName
+ * @param {number} playerLevel
+ * @param {Set<string>|null} selectedActionHrids - HRIDs of actions to score against, or null for all
+ * @param {{equipment: Map, drinks: string[]}|null} [compareLoadout] - When provided, BASELINE is
+ *   the full loadout (equipment + its drinks) and every CANDIDATE is an exact copy of that same
+ *   loadout with only the one slot under test replaced - never an otherwise-empty Map. When null
+ *   (no Compare loadout selected), preserves the original empty-baseline/no-drinks behavior.
+ * @param {{actionType: string, itemHrid: string, enhancementLevel: number}|null} [alchemyItemOverride] -
+ *   Alchemy only: a manually chosen item/action-type to price Gold/XP against, overriding
+ *   auto-detection of the player's live queued action (see resolveActiveAlchemyItemContext).
+ *   Ignored for every other skill.
+ * @returns {Object|null}
+ */
 export function optimizeSkill(
     skillName,
     playerLevel,
@@ -842,18 +829,8 @@ export function optimizeSkill(
     const alchemyContext =
         skillName.toLowerCase() === 'alchemy' ? alchemyItemOverride || resolveActiveAlchemyItemContext() : null;
 
-    const xpBaselineResult = scoreEquipmentSetup(
+    const { xp: xpBaselineResult, gold: goldBaselineResult } = scoreBothGoals(
         skillName,
-        'xp',
-        compareEquipment,
-        playerLevel,
-        selectedActionHrids,
-        compareDrinks,
-        alchemyContext
-    );
-    const goldBaselineResult = scoreEquipmentSetup(
-        skillName,
-        'gold',
         compareEquipment,
         playerLevel,
         selectedActionHrids,
@@ -866,17 +843,13 @@ export function optimizeSkill(
     const baselineHasMissingPrice =
         goal === 'xp' ? xpBaselineResult.hasMissingPrice : goldBaselineResult.hasMissingPrice;
 
-    // FAIL B / OPT-25: equipment and tea choices can interact - e.g. Guzzling Pouch's Drink
+    // OPT-25: equipment and tea choices can interact - e.g. Guzzling Pouch's Drink
     // Concentration stat only pays off once the tea combo that benefits from it is actually in
     // play, so a single equipment-then-tea pass can permanently miss it (the pouch loses when
     // scored with no tea, and equipment is never revisited after tea search runs). This alternates
     // a full per-slot equipment pass (holding tea fixed) with a full tea search (holding equipment
     // fixed) for a few rounds, feeding each round's tea winner into the next equipment pass. This
-    // is coordinate ascent, not exhaustive search: each pass fully re-optimizes its own dimension
-    // against the other's current fixed choice, which can surface genuine equipment<->tea
-    // interactions, but it proves only a local joint equilibrium (neither side can unilaterally
-    // improve further) - never a certified global optimum over the full equipment x tea
-    // combination space, which is combinatorially far too large to search exhaustively here.
+    // can expose interactions but the round limit does not guarantee convergence.
     // (runEquipmentSlotRound additionally jointly re-checks Drink-Concentration candidates
     // specifically against their own best tea when there's no Compare loadout - see
     // allowJointTeaRecheck below - so this loop isn't the only defense against a pouch-style
@@ -931,12 +904,9 @@ export function optimizeSkill(
             break;
         }
 
-        teaResult = findOptimalTeas(
+        teaResult = searchTeas(
             skillName,
             goal,
-            null,
-            null,
-            null,
             alchemyContext,
             optimalEquipmentAtMax,
             selectedActionHrids,
@@ -992,12 +962,9 @@ export function optimizeSkill(
         });
     }
 
-    const otherTeaResult = findOptimalTeas(
+    const otherTeaResult = searchTeas(
         skillName,
         otherGoal,
-        null,
-        null,
-        null,
         alchemyContext,
         optimalEquipmentAtMax,
         selectedActionHrids,
@@ -1006,8 +973,8 @@ export function optimizeSkill(
     const xpTeaResult = goal === 'xp' ? teaResult : otherTeaResult;
     const goldTeaResult = goal === 'gold' ? teaResult : otherTeaResult;
 
-    // Same equipment + final winning tea combo every equipment slot above was scored against -
-    // only the house room's level differs for this one extra recommendation.
+    // Price the room against the comparison equipment and the final tea recommendation.
+    // The last equipment pass may have used different drinks.
     const houseRoomCandidate = getHouseRoomCandidate(
         skillName,
         playerLevel,

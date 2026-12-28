@@ -14,8 +14,7 @@ export function findActionInput(panel) {
         return null;
     }
 
-    const inputField = inputContainer.querySelector('input');
-    return inputField || null;
+    return inputContainer.querySelector('input');
 }
 
 /**
@@ -35,28 +34,22 @@ export function findActionInput(panel) {
 export function attachInputListeners(panel, input, updateCallback, options = {}) {
     const { clickDelay = 50 } = options;
 
-    // Handler for keyup and input events
     const updateHandler = () => {
         updateCallback(input.value);
     };
 
     // Handler for panel clicks (with delay to allow React updates)
     const panelClickHandler = (event) => {
-        // Skip if click is on the input box itself
         if (event.target === input) {
             return;
         }
-        setTimeout(() => {
-            updateCallback(input.value);
-        }, clickDelay);
+        setTimeout(updateHandler, clickDelay);
     };
 
-    // Attach all listeners
     input.addEventListener('keyup', updateHandler);
     input.addEventListener('input', updateHandler);
     panel.addEventListener('click', panelClickHandler);
 
-    // Return cleanup function
     return () => {
         input.removeEventListener('keyup', updateHandler);
         input.removeEventListener('input', updateHandler);
@@ -83,7 +76,7 @@ export function performInitialUpdate(input, updateCallback) {
  * value. For data events (e.g. dataManager's 'actions_updated') that invalidate a panel's
  * queue-aware calculation without the input itself changing, so the visible display doesn't
  * wait for an incidental click/edit/remount to catch up.
- * @param {Function} updateCallback - (panel, value) => void, same shape passed to attachInputListeners
+ * @param {Function} updateCallback - (panel, value) => void
  */
 export function refreshActionPanels(updateCallback) {
     const panels = document.querySelectorAll('[class*="SkillActionDetail_skillActionDetail"]');

@@ -10,17 +10,16 @@ import domObserver from '../../core/dom-observer.js';
 import { addStyles, removeStyles } from '../../utils/dom.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 
-const EVENTS_OF_INTEREST = [
-    'onClick',
-    'onContextMenu',
-    'onDoubleClick',
-    'onMouseEnter',
-    'onMouseLeave',
-    'onMouseOver',
-    'onMouseOut',
-    'onMouseDown',
-    'onMouseUp',
-];
+const EVENT_HANDLERS = {
+    click: ['onClick'],
+    contextmenu: ['onContextMenu'],
+    dblclick: ['onDoubleClick'],
+    mousedown: ['onMouseDown'],
+    mouseup: ['onMouseUp'],
+    mouseover: ['onMouseEnter', 'onMouseOver'],
+    mouseout: ['onMouseLeave', 'onMouseOut'],
+};
+const EVENTS_OF_INTEREST = Object.values(EVENT_HANDLERS).flat();
 
 const STYLE_ID = 'mwi-chat-history-extender-css';
 const CSS = `
@@ -67,8 +66,8 @@ class ChatTabHandler {
         this.bufferEl.className = 'mwi-history-buffer';
         this.container.insertBefore(this.bufferEl, this.container.firstChild);
 
-        const events = ['click', 'contextmenu', 'dblclick', 'mousedown', 'mouseup', 'mouseover', 'mouseout'];
-        events.forEach((evt) => this.bufferEl.addEventListener(evt, this._handleEmulatedEvent.bind(this), true));
+        const handleEvent = this._handleEmulatedEvent.bind(this);
+        for (const event of Object.keys(EVENT_HANDLERS)) this.bufferEl.addEventListener(event, handleEvent, true);
 
         this.observer = new MutationObserver(this._onMutation.bind(this));
         this.observer.observe(this.container, { childList: true });
@@ -129,26 +128,8 @@ class ChatTabHandler {
         const handlers = this.interactions.get(row)?.[targetEl.dataset.mwiUid];
         if (!handlers) return;
 
-        const eventMap = {
-            click: 'onClick',
-            contextmenu: 'onContextMenu',
-            dblclick: 'onDoubleClick',
-            mousedown: 'onMouseDown',
-            mouseup: 'onMouseUp',
-            mouseover: 'onMouseOver',
-            mouseout: 'onMouseOut',
-        };
-
-        let reactEventName = eventMap[e.type];
-
-        if (e.type === 'mouseover') {
-            reactEventName = handlers.onMouseEnter ? 'onMouseEnter' : 'onMouseOver';
-        }
-        if (e.type === 'mouseout') {
-            reactEventName = handlers.onMouseLeave ? 'onMouseLeave' : 'onMouseOut';
-        }
-
-        const handler = handlers[reactEventName];
+        const [primary, fallback] = EVENT_HANDLERS[e.type];
+        const handler = handlers[primary] || handlers[fallback];
         if (typeof handler !== 'function') return;
 
         const fakeEvent = {
@@ -232,7 +213,7 @@ class ChatTabHandler {
 class ChatHistoryExtender {
     constructor() {
         this.isInitialized = false;
-        this.unregisterHandlers = [];
+        this.unregisterObserver = null;
         this.timerRegistry = createTimerRegistry();
         this.tabHandlers = new Map();
     }
@@ -267,8 +248,7 @@ class ChatHistoryExtender {
         };
 
         // Watch for new chat tab containers
-        const unregister = domObserver.onClass('ChatHistoryExtender', 'ChatHistory_chatHistory', attachHandler);
-        this.unregisterHandlers.push(unregister);
+        this.unregisterObserver = domObserver.onClass('ChatHistoryExtender', 'ChatHistory_chatHistory', attachHandler);
 
         // Attach to any already-open containers
         document.querySelectorAll('[class*="ChatHistory_chatHistory"]').forEach(attachHandler);
@@ -282,8 +262,8 @@ class ChatHistoryExtender {
             handler.destroy();
         }
         this.tabHandlers.clear();
-        this.unregisterHandlers.forEach((unregister) => unregister());
-        this.unregisterHandlers = [];
+        this.unregisterObserver?.();
+        this.unregisterObserver = null;
         this.timerRegistry.clearAll();
         removeStyles(STYLE_ID);
         this.isInitialized = false;

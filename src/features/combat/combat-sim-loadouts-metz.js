@@ -25,8 +25,6 @@ const PUBLISH_DEBOUNCE_MS = 2000;
 const timerRegistry = createTimerRegistry();
 let publishTimeout = null;
 let lastPublished = null;
-let updateListener = null;
-let talismanListener = null;
 
 const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 const finiteOrNull = (value) => (Number.isFinite(Number(value)) ? Number(value) : null);
@@ -66,12 +64,11 @@ function cleanEquipment(list) {
 function cleanAbilities(list, abilityLevels) {
     const rows = (Array.isArray(list) ? list : [])
         .filter((ability) => isObject(ability) && ability.abilityHrid)
-        .map((ability, index) => ({
+        .map((ability) => ({
             hrid: String(ability.abilityHrid),
             slot: finiteOrNull(ability.slot) ?? Number.MAX_SAFE_INTEGER,
-            index,
         }))
-        .sort((a, b) => a.slot - b.slot || a.index - b.index);
+        .sort((a, b) => a.slot - b.slot);
 
     const abilities = [];
     const seen = new Set();
@@ -115,16 +112,15 @@ function triggersFor(map, hrid) {
  */
 export function buildMetzLoadouts(snapshots, abilityLevels = {}, characterTalismans = []) {
     const combat = (Array.isArray(snapshots) ? snapshots : [])
-        .map((snapshot, index) => ({ snapshot, index }))
-        .filter(({ snapshot }) => isObject(snapshot) && snapshot.actionTypeHrid === COMBAT_ACTION_TYPE)
+        .filter((snapshot) => isObject(snapshot) && snapshot.actionTypeHrid === COMBAT_ACTION_TYPE)
         .sort(
             (a, b) =>
-                (finiteOrNull(a.snapshot.ordinal) ?? Number.MAX_SAFE_INTEGER) -
-                    (finiteOrNull(b.snapshot.ordinal) ?? Number.MAX_SAFE_INTEGER) || a.index - b.index
+                (finiteOrNull(a.ordinal) ?? Number.MAX_SAFE_INTEGER) -
+                (finiteOrNull(b.ordinal) ?? Number.MAX_SAFE_INTEGER)
         );
 
     const loadouts = [];
-    for (const { snapshot } of combat) {
+    for (const snapshot of combat) {
         const equipment = cleanEquipment(snapshot.equipment);
         const abilities = cleanAbilities(snapshot.abilities, abilityLevels);
         if (!equipment.length && !abilities.length) continue;
@@ -214,23 +210,15 @@ function schedulePublish() {
  */
 export function startMetzLoadoutPublisher() {
     stopMetzLoadoutPublisher();
-    updateListener = () => schedulePublish();
-    loadoutState.onUpdate(updateListener);
-    // A talisman rerolled or replaced changes what a saved loadout holds without changing the loadout
-    talismanListener = () => schedulePublish();
-    dataManager.on('talismans_updated', talismanListener);
+    loadoutState.onUpdate(schedulePublish);
+    // Rerolling a talisman changes the export without editing the saved loadout.
+    dataManager.on('talismans_updated', schedulePublish);
     schedulePublish();
 }
 
 export function stopMetzLoadoutPublisher() {
-    if (updateListener) {
-        loadoutState.offUpdate(updateListener);
-        updateListener = null;
-    }
-    if (talismanListener) {
-        dataManager.off('talismans_updated', talismanListener);
-        talismanListener = null;
-    }
+    loadoutState.offUpdate(schedulePublish);
+    dataManager.off('talismans_updated', schedulePublish);
     timerRegistry.clearAll();
     publishTimeout = null;
     lastPublished = null;

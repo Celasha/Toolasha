@@ -18,10 +18,9 @@ const TASK_TOKEN_HRID = '/items/task_token';
  * @param {string} itemHrid - Item HRID
  * @param {number} enhancementLevel - Enhancement level
  * @param {'sell'|'buy'} side - 'sell' for a gained item, 'buy' for a consumed item
- * @param {Object|null} itemDetails - dataManager.getItemDetails(itemHrid) result
  * @returns {{value: number, source: string, isOutlier: boolean}|null} Resolved unit value or null if unavailable
  */
-function resolveUnitValue(itemHrid, enhancementLevel, side, itemDetails) {
+function resolveUnitValue(itemHrid, enhancementLevel, side) {
     if (itemHrid === TASK_TOKEN_HRID) {
         const tokenData = calculateTaskTokenValue();
         if (tokenData.error || !(tokenData.tokenValue > 0)) return null;
@@ -32,7 +31,7 @@ function resolveUnitValue(itemHrid, enhancementLevel, side, itemDetails) {
         const resolved = expectedValueCalculator.resolveSellSideValue(itemHrid, enhancementLevel);
         if (!resolved) return null;
         const value =
-            resolved.needsTax && itemDetails?.isTradable !== false
+            resolved.needsTax && dataManager.getItemDetails(itemHrid)?.isTradable !== false
                 ? calculatePriceAfterTax(resolved.value, MARKET_TAX)
                 : resolved.value;
         return { value, source: resolved.source, isOutlier: resolved.isOutlier || false };
@@ -55,7 +54,6 @@ function resolveUnitValue(itemHrid, enhancementLevel, side, itemDetails) {
 export function calculateOfflineEconomics({ offlineItems, currentTimestamp, lastOfflineTime }) {
     let revenue = 0;
     let cost = 0;
-    let isPartial = false;
     let hasOutlierPrices = false;
     const unvaluedItems = [];
     const lines = [];
@@ -67,11 +65,9 @@ export function calculateOfflineEconomics({ offlineItems, currentTimestamp, last
 
         const side = offlineCount > 0 ? 'sell' : 'buy';
         const quantity = Math.abs(offlineCount);
-        const itemDetails = dataManager.getItemDetails(itemHrid);
 
-        const resolved = resolveUnitValue(itemHrid, enhancementLevel, side, itemDetails);
+        const resolved = resolveUnitValue(itemHrid, enhancementLevel, side);
         if (!resolved) {
-            isPartial = true;
             unvaluedItems.push({ itemHrid, enhancementLevel, offlineCount });
             continue;
         }
@@ -110,7 +106,7 @@ export function calculateOfflineEconomics({ offlineItems, currentTimestamp, last
         costPerDay: perDay(cost),
         profitPerDay: perDay(profit),
         durationSeconds,
-        isPartial,
+        isPartial: unvaluedItems.length > 0,
         hasOutlierPrices,
         unvaluedItems,
         lines,

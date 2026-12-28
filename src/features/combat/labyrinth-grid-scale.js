@@ -20,7 +20,6 @@ export const MAX_SCALE = 2;
 export const SCALE_STEP = 0.25;
 
 let domObserverUnregister = null;
-let settingHandler = null;
 
 /**
  * Clamp a stored value to a supported scale step.
@@ -103,31 +102,22 @@ export function injectControl(chargeLeft) {
 }
 
 export function initialize() {
-    if (!config.getSetting(CONTROL_SETTING)) {
+    if (domObserverUnregister || !config.getSetting(CONTROL_SETTING)) {
         return;
     }
 
     applyScale(getScale());
 
-    settingHandler = () => updateControls();
-    config.onSettingChange(SCALE_SETTING, settingHandler);
-
-    domObserverUnregister = domObserver.onClass('LabyrinthGridScale', 'LabyrinthPanel_chargeLeft', (el) =>
-        injectControl(el)
-    );
-
-    document.querySelectorAll('[class*="LabyrinthPanel_chargeLeft"]').forEach((el) => injectControl(el));
+    config.onSettingChange(SCALE_SETTING, updateControls);
+    domObserverUnregister = domObserver.onClass('LabyrinthGridScale', 'LabyrinthPanel_chargeLeft', injectControl);
+    document.querySelectorAll('[class*="LabyrinthPanel_chargeLeft"]').forEach(injectControl);
 }
 
 export function cleanup() {
     if (domObserverUnregister) {
         domObserverUnregister();
         domObserverUnregister = null;
-    }
-
-    if (settingHandler) {
-        config.offSettingChange(SCALE_SETTING, settingHandler);
-        settingHandler = null;
+        config.offSettingChange(SCALE_SETTING, updateControls);
     }
 
     removeStyles(STYLE_ID);

@@ -5,13 +5,14 @@
  * Experience Formula (Skilling):
  * Final XP = Base XP × (1 + Wisdom) × (1 + Charm Experience)
  *
- * Where Wisdom and Charm Experience are ADDITIVE
+ * Contributions add within each group. The two groups multiply.
  */
 
 import dataManager from '../core/data-manager.js';
 import { getEnhancementMultiplier } from './enhancement-multipliers.js';
 import { resolveActionContext } from './action-context.js';
 import { combineExperienceMultiplier } from './experience-multiplier.js';
+import { sumHouseLevels } from './house-levels.js';
 
 /**
  * Parse equipment wisdom bonus (skillingExperience stat)
@@ -20,37 +21,22 @@ import { combineExperienceMultiplier } from './experience-multiplier.js';
  * @returns {Object} {total: number, breakdown: Array} Total wisdom and item breakdown
  */
 export function parseEquipmentWisdom(equipment, itemDetailMap) {
-    let totalWisdom = 0;
+    return equipmentExperience(equipment, itemDetailMap, 'skillingExperience');
+}
+
+function equipmentExperience(equipment, itemDetailMap, stat) {
+    let total = 0;
     const breakdown = [];
-
-    for (const [_slot, item] of equipment) {
-        const itemDetails = itemDetailMap[item.itemHrid];
-        if (!itemDetails?.equipmentDetail) continue;
-
-        const noncombatStats = itemDetails.equipmentDetail.noncombatStats || {};
-
-        // Get base skillingExperience
-        const baseWisdom = noncombatStats.skillingExperience || 0;
-        if (baseWisdom === 0) continue;
-
+    for (const [, item] of equipment) {
+        const details = itemDetailMap[item.itemHrid];
+        const base = details?.equipmentDetail?.noncombatStats?.[stat] || 0;
+        if (base === 0) continue;
         const enhancementLevel = item.enhancementLevel || 0;
-        const multiplier = getEnhancementMultiplier(itemDetails, enhancementLevel);
-        const itemWisdom = baseWisdom * multiplier * 100;
-        totalWisdom += itemWisdom;
-
-        // Add to breakdown
-        breakdown.push({
-            name: itemDetails.name,
-            itemHrid: item.itemHrid,
-            value: itemWisdom,
-            enhancementLevel: enhancementLevel,
-        });
+        const value = base * getEnhancementMultiplier(details, enhancementLevel) * 100;
+        total += value;
+        breakdown.push({ name: details.name, itemHrid: item.itemHrid, value, enhancementLevel });
     }
-
-    return {
-        total: totalWisdom,
-        breakdown: breakdown,
-    };
+    return { total, breakdown };
 }
 
 /**
@@ -61,41 +47,8 @@ export function parseEquipmentWisdom(equipment, itemDetailMap) {
  * @returns {Object} {total: number, breakdown: Array} Total charm XP and item breakdown
  */
 export function parseCharmExperience(equipment, skillHrid, itemDetailMap) {
-    let totalCharmXP = 0;
-    const breakdown = [];
-
-    // Convert skill HRID to stat name (e.g., "/skills/foraging" → "foragingExperience")
     const skillName = skillHrid.replace('/skills/', '');
-    const statName = `${skillName}Experience`;
-
-    for (const [_slot, item] of equipment) {
-        const itemDetails = itemDetailMap[item.itemHrid];
-        if (!itemDetails?.equipmentDetail) continue;
-
-        const noncombatStats = itemDetails.equipmentDetail.noncombatStats || {};
-
-        // Get base charm experience
-        const baseCharmXP = noncombatStats[statName] || 0;
-        if (baseCharmXP === 0) continue;
-
-        const enhancementLevel = item.enhancementLevel || 0;
-        const multiplier = getEnhancementMultiplier(itemDetails, enhancementLevel);
-        const itemCharmXP = baseCharmXP * multiplier * 100;
-        totalCharmXP += itemCharmXP;
-
-        // Add to breakdown
-        breakdown.push({
-            name: itemDetails.name,
-            itemHrid: item.itemHrid,
-            value: itemCharmXP,
-            enhancementLevel: enhancementLevel,
-        });
-    }
-
-    return {
-        total: totalCharmXP,
-        breakdown: breakdown,
-    };
+    return equipmentExperience(equipment, itemDetailMap, skillName + 'Experience');
 }
 
 /**
@@ -107,25 +60,7 @@ export function parseCharmExperience(equipment, skillHrid, itemDetailMap) {
  * @returns {number} Total wisdom from house rooms (e.g., 0.4 for 8 total levels)
  */
 export function parseHouseRoomWisdom(roomLevelOverride = null) {
-    const houseRooms = dataManager.getHouseRooms();
-
-    // Sum all house room levels, substituting the override's level for its one matching room.
-    let totalLevels = 0;
-    let overrideApplied = false;
-    if (houseRooms) {
-        for (const [hrid, room] of houseRooms) {
-            if (roomLevelOverride?.hrid === hrid) {
-                totalLevels += roomLevelOverride.level;
-                overrideApplied = true;
-            } else {
-                totalLevels += room.level || 0;
-            }
-        }
-    }
-    if (roomLevelOverride && !overrideApplied) totalLevels += roomLevelOverride.level;
-
-    // Formula: totalLevels × 0.05% per level
-    return totalLevels * 0.05;
+    return sumHouseLevels(dataManager.getHouseRooms(), roomLevelOverride) * 0.05;
 }
 
 /**
@@ -253,7 +188,6 @@ export function calculateExperienceMultiplier(skillHrid, actionTypeHrid, scenari
         personalWisdom +
         guildWisdom;
 
-    // Parse charm experience (skill-specific) - now returns object with total and breakdown
     const charmData = parseCharmExperience(equipment, skillHrid, itemDetailMap);
     const charmExperience = charmData.total;
 

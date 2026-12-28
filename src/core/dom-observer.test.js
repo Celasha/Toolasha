@@ -25,20 +25,15 @@ describe('DOMObserver debounce', () => {
     });
 
     test('retains O(1) state under 100,000 continuous events', () => {
-        const nodes = [];
-        for (let i = 0; i < 100000; i++) {
-            nodes.push({ id: i });
-        }
+        const callback = vi.fn();
+        const handler = { name: 'test-handler', debounce: true, debounceDelay: 50, callback };
+        for (let id = 0; id < 100000; id++) domObserver.debouncedCallback(handler, { id }, {});
 
-        const handler = { name: 'test-handler', debounce: true, debounceDelay: 50 };
-
-        for (const node of nodes) {
-            domObserver.debouncedCallback(handler, node, {});
-        }
-
-        // Only one entry retained, not 100,000
-        expect(domObserver.debouncedLatest.size).toBe(1);
-        expect(domObserver.debounceTimers.size).toBe(1);
+        expect(domObserver.getStats().pendingCallbacks).toBe(1);
+        expect(vi.getTimerCount()).toBe(1);
+        vi.runAllTimers();
+        expect(callback).toHaveBeenCalledExactlyOnceWith({ id: 99999 }, {});
+        expect(domObserver.getStats().pendingCallbacks).toBe(0);
     });
 
     test('callback receives the latest node when timer fires', () => {
@@ -49,33 +44,35 @@ describe('DOMObserver debounce', () => {
         const last = { id: 'last' };
 
         domObserver.debouncedCallback(handler, first, { type: 'childList' });
-        domObserver.debouncedCallback(handler, last, { type: 'childList' });
+        const lastMutation = { type: 'childList', target: last };
+        domObserver.debouncedCallback(handler, last, lastMutation);
 
         vi.runAllTimers();
 
         expect(callback).toHaveBeenCalledTimes(1);
-        expect(callback).toHaveBeenCalledWith(last, { type: 'childList' });
+        expect(callback.mock.calls[0][0]).toBe(last);
+        expect(callback.mock.calls[0][1]).toBe(lastMutation);
     });
 
-    test('two handlers maintain independent latest values', () => {
+    test.each(['handler-a', 'handler-b'])('handler-a and %s keep independent debounce state', (name) => {
         const cbA = vi.fn();
         const cbB = vi.fn();
         const handlerA = { name: 'handler-a', debounce: true, debounceDelay: 50, callback: cbA };
-        const handlerB = { name: 'handler-b', debounce: true, debounceDelay: 50, callback: cbB };
+        const handlerB = { name, debounce: true, debounceDelay: 50, callback: cbB };
 
         const nodeA = { id: 'a' };
         const nodeB = { id: 'b' };
 
         domObserver.debouncedCallback(handlerA, nodeA, {});
         domObserver.debouncedCallback(handlerB, nodeB, {});
-
+        expect(domObserver.getStats().pendingCallbacks).toBe(2);
         vi.runAllTimers();
 
         expect(cbA).toHaveBeenCalledWith(nodeA, {});
         expect(cbB).toHaveBeenCalledWith(nodeB, {});
     });
 
-    test('unregistering before timer fires cancels callback and clears state', async () => {
+    test('unregistering before timer fires cancels callback and clears state', () => {
         const callback = vi.fn();
         const node = { id: 'x' };
 
@@ -90,26 +87,7 @@ describe('DOMObserver debounce', () => {
         vi.runAllTimers();
 
         expect(callback).not.toHaveBeenCalled();
-        expect(domObserver.debouncedLatest.has(handler)).toBe(false);
-        expect(domObserver.debounceTimers.has(handler)).toBe(false);
-    });
-
-    test('same-named handlers maintain independent debounce state', () => {
-        const cbA = vi.fn();
-        const cbB = vi.fn();
-        const handlerA = { name: 'shared-name', debounce: true, debounceDelay: 50, callback: cbA };
-        const handlerB = { name: 'shared-name', debounce: true, debounceDelay: 50, callback: cbB };
-
-        domObserver.debouncedCallback(handlerA, { id: 'a' }, {});
-        domObserver.debouncedCallback(handlerB, { id: 'b' }, {});
-
-        expect(domObserver.debounceTimers.size).toBe(2);
-        expect(domObserver.debouncedLatest.size).toBe(2);
-
-        vi.runAllTimers();
-
-        expect(cbA).toHaveBeenCalledWith({ id: 'a' }, {});
-        expect(cbB).toHaveBeenCalledWith({ id: 'b' }, {});
+        expect(domObserver.getStats().pendingCallbacks).toBe(0);
     });
 
     test('stop() clears all pending debounce state', () => {
@@ -121,8 +99,11 @@ describe('DOMObserver debounce', () => {
 
         domObserver.stop();
 
-        expect(domObserver.debounceTimers.size).toBe(0);
-        expect(domObserver.debouncedLatest.size).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(domObserver.getStats().pendingCallbacks).toBe(0);
+        vi.runAllTimers();
+        expect(handlerA.callback).not.toHaveBeenCalled();
+        expect(handlerB.callback).not.toHaveBeenCalled();
     });
 });
 
@@ -145,12 +126,55 @@ describe('DOMObserver readiness lifecycle (TLA-025 reopen)', () => {
         const callback = vi.fn();
         const unregister = domObserver.onReady('late-body-catch-up', callback);
 
-        // Do not depend on mutation delivery: readiness is a distinct lifecycle signal.
+        expect(callback).not.toHaveBeenCalled();
         domObserver.start();
 
         expect(domObserver.isObserving).toBe(true);
         expect(callback).toHaveBeenCalledTimes(1);
         unregister();
+    });
+
+    test('stop cancels a single pending body retry and restart attaches once', () => {
+        const body = document.body;
+        const callback = vi.fn();
+        domObserver.onReady('delayed', callback);
+        body.remove();
+        try {
+            domObserver.start();
+            domObserver.start();
+            vi.advanceTimersByTime(20);
+            expect(vi.getTimerCount()).toBe(1);
+            expect(callback).not.toHaveBeenCalled();
+            domObserver.stop();
+            expect(vi.getTimerCount()).toBe(0);
+            document.documentElement.append(body);
+            vi.advanceTimersByTime(10);
+            expect(callback).not.toHaveBeenCalled();
+            body.remove();
+            domObserver.start();
+        } finally {
+            document.documentElement.append(body);
+        }
+        vi.advanceTimersByTime(10);
+        expect(callback).toHaveBeenCalledOnce();
+        expect(domObserver.isObserving).toBe(true);
+    });
+
+    test('isolates errors during startup and immediate catch-up', async () => {
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const failure = new Error('observer callback');
+            domObserver.onReady('early', () => {
+                throw failure;
+            });
+            domObserver.start();
+            domObserver.onReady('late', () => Promise.reject(failure));
+            await Promise.resolve();
+            expect(report).toHaveBeenCalledWith(expect.stringContaining('early'), failure);
+            expect(report).toHaveBeenCalledWith(expect.stringContaining('late'), failure);
+        } finally {
+            report.mockRestore();
+        }
     });
 
     test('onReady registered after observer is active catches up immediately and unregisters cleanly', () => {
@@ -217,7 +241,6 @@ describe('DOMObserver handler filter', () => {
         wanted.className = 'wanted';
         const other = document.createElement('div');
         document.body.append(wanted, other);
-        await flush();
         await flush();
 
         expect(callback).toHaveBeenCalledTimes(1);

@@ -25,8 +25,15 @@ import {
 } from './settings-schema.js';
 import zhPack from '../locales/zh.js';
 
-// Byte-exact copy of the pre-change English default (schema L1940-1958).
-// Keep in sync manually; the factory's 'en' branch must stay equal to this.
+test('player color settings agree with the chart fallback palette', async () => {
+    const { PLAYER_PALETTE } = await import('../features/combat-live/combat-live-chart.js');
+    const defaults = Object.values(settingsGroups.colors.settings)
+        .filter(({ id }) => id.startsWith('color_player_'))
+        .map((setting) => setting.default);
+    expect(PLAYER_PALETTE).toEqual(defaults);
+});
+
+// Migration compares serialized content, including property order.
 const LEGACY_ENGLISH_CHAT_TEMPLATE = [
     { type: 'text', value: 'Combat Stats: ' },
     { type: 'variable', key: '{duration}', label: 'Duration' },
@@ -55,7 +62,7 @@ describe('buildCombatStatsChatTemplate', () => {
     });
 
     test("'en' output is byte-equal to the legacy English default", () => {
-        expect(buildCombatStatsChatTemplate('en')).toEqual(LEGACY_ENGLISH_CHAT_TEMPLATE);
+        expect(JSON.stringify(buildCombatStatsChatTemplate('en'))).toBe(JSON.stringify(LEGACY_ENGLISH_CHAT_TEMPLATE));
     });
 
     test("'zh' output uses Chinese text segments", () => {

@@ -28,35 +28,36 @@ vi.mock('../../api/marketplace.js', () => ({
 vi.mock('../../core/websocket.js', () => ({
     default: {
         on: vi.fn((messageType, handler) => {
-            mocks.capturedHandler = handler;
+            if (messageType === 'battle_unit_fetched') mocks.capturedHandler = handler;
         }),
         off: vi.fn(),
     },
 }));
 
 vi.mock('../../utils/market-data.js', () => ({
-    getItemPrices: (...args) => mocks.getItemPrices(...args),
+    getItemPrices: mocks.getItemPrices,
 }));
 
 vi.mock('../../core/data-manager.js', () => ({
     default: {
-        getItemDetails: (...args) => mocks.getItemDetails(...args),
+        getItemDetails: mocks.getItemDetails,
     },
 }));
 
 vi.mock('../market/expected-value-calculator.js', () => ({
     default: {
-        getCachedValue: (...args) => mocks.getCachedValue(...args),
-        calculateSingleContainer: (...args) => mocks.calculateSingleContainer(...args),
+        getCachedValue: mocks.getCachedValue,
+        calculateSingleContainer: mocks.calculateSingleContainer,
     },
 }));
 
+import marketAPI from '../../api/marketplace.js';
 import combatSummary from './combat-summary.js';
 import { formatLargeNumber } from '../../utils/formatters.js';
 
 function battlePanelDom() {
     document.body.innerHTML = `
-        <div class="BattlePanel_combatInfo_abc">Combat Duration: 1h 0m 0s. Battles: 11. Deaths: 0.</div>
+        <div class="BattlePanel_combatInfo_abc">Combat Duration: 2h 0m 0s. Battles: 11. Deaths: 0.</div>
         <div>
             <div class="BattlePanel_gainedExp_abc"></div>
         </div>
@@ -122,6 +123,14 @@ describe('CombatSummary - outlier guard propagation', () => {
     });
 
     test('coins never trigger the outlier guard (face value, no market lookup)', async () => {
+        let release;
+        marketAPI.isLoaded.mockReturnValueOnce(false);
+        marketAPI.fetch.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    release = resolve;
+                })
+        );
         battlePanelDom();
         combatSummary.initialize();
 
@@ -131,11 +140,14 @@ describe('CombatSummary - outlier guard propagation', () => {
                 totalSkillExperienceMap: {},
             },
         });
+        expect(document.querySelector('#mwi-combat-revenue')).toBeNull();
+        release({});
         await flushMicrotasks();
 
         expect(mocks.getItemPrices).not.toHaveBeenCalled();
-        const revenueDiv = document.querySelector('#mwi-combat-revenue');
-        expect(revenueDiv.innerHTML).not.toContain('⚠');
+        expect(document.querySelector('#mwi-combat-revenue').textContent).toBe('Total revenue: 1.00K / 1.00K');
+        expect(document.querySelector('#mwi-combat-revenue-hour').textContent).toBe('Revenue/hour: 500 / 500');
+        expect(document.querySelector('#mwi-combat-revenue-day').textContent).toBe('Revenue/day: 12.00K / 12.00K');
     });
 
     test('values openable containers by expected value instead of market price', async () => {
@@ -191,6 +203,6 @@ describe('CombatSummary - outlier guard propagation', () => {
 
         expect(mocks.getItemPrices).not.toHaveBeenCalled();
         const revenueDiv = document.querySelector('#mwi-combat-revenue');
-        expect(revenueDiv.textContent).toContain(formatLargeNumber(0));
+        expect(revenueDiv.textContent).toBe('Total revenue: 0 / 0');
     });
 });

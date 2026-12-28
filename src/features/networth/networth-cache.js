@@ -88,9 +88,7 @@ class NetworthCache {
         const key = this.generateKey(itemHrid, enhancementLevel);
 
         // Delete if exists (to update position)
-        if (this.cache.has(key)) {
-            this.cache.delete(key);
-        }
+        this.cache.delete(key);
 
         // Add to end
         this.cache.set(key, cost);
@@ -112,7 +110,7 @@ class NetworthCache {
 
     /**
      * Get cache statistics
-     * @returns {Object} {size, maxSize, hitRate}
+     * @returns {Object} {size, maxSize, marketDataHash}
      */
     getStats() {
         return {

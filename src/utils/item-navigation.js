@@ -37,28 +37,18 @@ export function findActionForItem(itemHrid) {
 
     const itemSlug = itemHrid.split('/').pop();
 
-    // First pass: Look for production actions (outputItems)
-    const productionMatches = [];
-    for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-        if (action.outputItems?.some((item) => item.itemHrid === itemHrid)) {
-            productionMatches.push(actionHrid);
+    const actions = Object.entries(gameData.actionDetailMap);
+    for (const [field, type] of [
+        ['outputItems', 'production'],
+        ['dropTable', 'gathering'],
+    ]) {
+        let first = null;
+        for (const [actionHrid, action] of actions) {
+            if (!action[field]?.some((item) => item.itemHrid === itemHrid)) continue;
+            if (actionHrid.split('/').pop() === itemSlug) return { actionHrid, type };
+            first ??= actionHrid;
         }
-    }
-    if (productionMatches.length > 0) {
-        const exact = productionMatches.find((a) => a.split('/').pop() === itemSlug);
-        return { actionHrid: exact || productionMatches[0], type: 'production' };
-    }
-
-    // Second pass: Look for gathering actions (dropTable)
-    const gatheringMatches = [];
-    for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-        if (action.dropTable?.some((drop) => drop.itemHrid === itemHrid)) {
-            gatheringMatches.push(actionHrid);
-        }
-    }
-    if (gatheringMatches.length > 0) {
-        const exact = gatheringMatches.find((a) => a.split('/').pop() === itemSlug);
-        return { actionHrid: exact || gatheringMatches[0], type: 'gathering' };
+        if (first !== null) return { actionHrid: first, type };
     }
 
     return null;
@@ -96,25 +86,21 @@ export function navigateToItem(itemHrid) {
 }
 
 /**
- * Setup Alt+click handler on an element
- * @param {HTMLElement} element - Element to attach handler to
- * @param {string} itemHrid - Item HRID to navigate to when Alt+clicked
+ * The return tabs and task rows need a component with action navigation.
+ * Marketplace navigation can be exposed by a different node.
+ * @returns {Object|null}
  */
-export function setupAltClickNavigation(element, itemHrid) {
-    if (!element || !itemHrid) {
-        return;
+export function findActionNavigator() {
+    const root = document.getElementById('root');
+    const rootFiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
+    if (!rootFiber) return null;
+
+    const stack = [rootFiber];
+    while (stack.length > 0) {
+        const fiber = stack.pop();
+        if (typeof fiber?.stateNode?.handleGoToAction === 'function') return fiber.stateNode;
+        if (fiber?.sibling) stack.push(fiber.sibling);
+        if (fiber?.child) stack.push(fiber.child);
     }
-
-    element.addEventListener('click', (event) => {
-        // Check for Alt/Option key (same key, different labels on Mac/Windows)
-        if (event.altKey) {
-            event.preventDefault();
-            event.stopPropagation();
-            navigateToItem(itemHrid);
-        }
-    });
-
-    // Add visual hint that Alt+click is available
-    element.style.cursor = 'pointer';
-    element.setAttribute('title', element.getAttribute('title') + ' (Alt+click to navigate)');
+    return null;
 }

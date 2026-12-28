@@ -107,12 +107,6 @@ class LootLogHistory {
         await this._save(deduped);
         return removedCount;
     }
-
-    async clearHistory() {
-        const key = this._getKey();
-        if (!key) return;
-        await storage.delete(key, STORE_NAME);
-    }
 }
 
 const lootLogHistory = new LootLogHistory();

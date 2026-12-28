@@ -8,7 +8,7 @@ import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import webSocketHook from '../../core/websocket.js';
 import { t } from '../../core/i18n.js';
-import { watchProfileOverview } from './profile-overview.js';
+import { waitForProfileOverview, watchProfileOverview } from './profile-overview.js';
 
 const ICON_ID = 'mwi-elite-achievement-reminder-icon';
 const ELITE_TIER_HRID = '/achievement_tiers/elite';
@@ -114,13 +114,8 @@ class EliteAchievementReminder {
      * Wait for the profile panel to appear in the DOM
      * @returns {Promise<Element|null>} Profile panel element or null if timeout
      */
-    async waitForProfilePanel(generation = this.profileGeneration) {
-        for (let i = 0; i < 20 && generation === this.profileGeneration; i++) {
-            const panel = document.querySelector('div.SharableProfile_overviewTab__W4dCV');
-            if (panel) return panel;
-            await new Promise((resolve) => setTimeout(resolve, 100));
-        }
-        return null;
+    waitForProfilePanel(generation = this.profileGeneration) {
+        return waitForProfileOverview(() => generation === this.profileGeneration);
     }
 
     /**

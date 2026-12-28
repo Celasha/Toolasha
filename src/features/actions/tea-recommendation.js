@@ -1,6 +1,6 @@
 /**
  * Tea Recommendation UI
- * Adds XP and Gold buttons to skill pages that show optimal tea combinations
+ * Compares optimal teas for XP, gold, or both on skill pages.
  */
 
 import config from '../../core/config.js';
@@ -164,34 +164,20 @@ class TeaRecommendation {
         // Wait for action filter to initialize (it tracks the title element)
         await actionFilter.initialize();
 
-        // Observe for skill panel labels (includes "Consumables" label)
-        const unregisterLabelObserver = domObserver.onClass(
-            'TeaRecommendation-Label',
-            'GatheringProductionSkillPanel_label',
-            (labelElement) => {
-                this.checkAndInjectButtons(labelElement);
-            }
+        const checkLabel = (label) => this.checkAndInjectButtons(label);
+        this.unregisterHandlers.push(
+            domObserver.onClass(
+                'TeaRecommendation-Label',
+                ['GatheringProductionSkillPanel_label', 'AlchemyPanel_label'],
+                checkLabel
+            )
         );
-
-        // Observe for alchemy panel labels (different class from other skills)
-        const unregisterAlchemyLabelObserver = domObserver.onClass(
-            'TeaRecommendation-AlchemyLabel',
-            'AlchemyPanel_label',
-            (labelElement) => {
-                this.checkAndInjectButtons(labelElement);
-            }
-        );
-
-        this.unregisterHandlers.push(unregisterLabelObserver);
-        this.unregisterHandlers.push(unregisterAlchemyLabelObserver);
 
         // Check if consumables label already exists (both skill panel and alchemy panel variants)
         const existingLabels = document.querySelectorAll(
             '[class*="GatheringProductionSkillPanel_label"], [class*="AlchemyPanel_label"]'
         );
-        existingLabels.forEach((label) => {
-            this.checkAndInjectButtons(label);
-        });
+        existingLabels.forEach(checkLabel);
     }
 
     /**
@@ -335,7 +321,14 @@ class TeaRecommendation {
             return;
         }
 
-        // Create popup container
+        const popup = this.createPopup(false);
+        this.buildPopupContent(popup, result, goal, skillName, locationTab, null, alchemyContext, skillKey);
+
+        this.mountPopup(popup, anchorButton);
+    }
+
+    /** Create a single result panel or the wider two-column comparison. */
+    createPopup(both) {
         const popup = document.createElement('div');
         popup.className = 'mwi-tea-recommendation-popup';
         popup.style.cssText = `
@@ -345,15 +338,16 @@ class TeaRecommendation {
             border: 1px solid ${config.COLOR_BORDER};
             border-radius: 8px;
             padding: 16px;
-            min-width: 280px;
-            max-width: 350px;
+            min-width: ${both ? 320 : 280}px;
+            max-width: ${both ? 420 : 350}px;
             box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
             cursor: default;
         `;
+        return popup;
+    }
 
-        this.buildPopupContent(popup, result, goal, skillName, locationTab, null, alchemyContext, skillKey);
-
-        // Position popup relative to button
+    /** Place the panel near the button and ignore the click that opened it. */
+    mountPopup(popup, anchorButton) {
         document.body.appendChild(popup);
         const buttonRect = anchorButton.getBoundingClientRect();
         const popupRect = popup.getBoundingClientRect();
@@ -373,18 +367,15 @@ class TeaRecommendation {
 
         this.currentPopup = popup;
 
-        // Close on click outside
-        const closeHandler = (e) => {
-            if (!popup.contains(e.target) && e.target !== anchorButton && e.target.isConnected) {
+        const closeHandler = (event) => {
+            // A drilldown can replace its own click target before the event reaches document.
+            if (event.target.isConnected && !popup.contains(event.target) && event.target !== anchorButton) {
                 this.closePopup();
-                document.removeEventListener('click', closeHandler);
             }
         };
-        // Delay to prevent immediate close
-        setTimeout(() => {
-            document.addEventListener('click', closeHandler);
-            this.closeHandlerCleanup = () => document.removeEventListener('click', closeHandler);
-        }, 100);
+        const timer = setTimeout(() => document.addEventListener('click', closeHandler), 100);
+        this.timerRegistry.registerTimeout(timer);
+        this.closeHandlerCleanup = () => document.removeEventListener('click', closeHandler);
     }
 
     /**
@@ -409,6 +400,7 @@ class TeaRecommendation {
         alchemyContext = null,
         skillKey = null
     ) {
+        this.dragCleanup?.();
         popup.innerHTML = '';
         // `skillName` is the game-localized display name (kept for UI labels); optimizer calls
         // must use the normalized lowercase English key.
@@ -416,39 +408,11 @@ class TeaRecommendation {
 
         const goalLabel = goal === 'xp' ? t('teaRecommendation.xpButtonLabel') : t('teaRecommendation.goldButtonLabel');
 
-        // Header (draggable)
-        const header = document.createElement('div');
-        header.style.cssText = `
-            font-size: 14px;
-            font-weight: 600;
-            color: #fff;
-            margin-bottom: 12px;
-            padding-bottom: 8px;
-            border-bottom: 1px solid ${config.COLOR_BORDER};
-            cursor: grab;
-            user-select: none;
-        `;
-        header.title = t('teaRecommendation.dragToMoveTooltip');
-        if (drilldownAction) {
-            header.textContent = t('teaRecommendation.headerTitle', {
-                goalLabel,
-                target: drilldownAction,
-                dcPercent: 0,
-            });
-        } else if (alchemyContext) {
-            const dcPercent = result.drinkConcentration ? formatFixed(result.drinkConcentration * 100, 2) : 0;
-            header.textContent = t('teaRecommendation.headerTitle', {
-                goalLabel,
-                target: getAlchemyTargetLabel(alchemyContext),
-                dcPercent,
-            });
-        } else {
-            const displayName = locationTab || skillName;
-            const dcPercent = result.drinkConcentration ? formatFixed(result.drinkConcentration * 100, 2) : 0;
-            header.textContent = t('teaRecommendation.headerTitle', { goalLabel, target: displayName, dcPercent });
-        }
-        popup.appendChild(header);
-        this.dragCleanup = this.makeDraggable(popup, header);
+        const target =
+            drilldownAction || (alchemyContext ? getAlchemyTargetLabel(alchemyContext) : locationTab || skillName);
+        const dcPercent =
+            !drilldownAction && result.drinkConcentration ? formatFixed(result.drinkConcentration * 100, 2) : 0;
+        this.appendHeader(popup, t('teaRecommendation.headerTitle', { goalLabel, target, dcPercent }));
 
         // Optimal teas list (or "no valid combinations" warning when constraints eliminate all combos)
         if (!result.optimal) {
@@ -514,7 +478,7 @@ class TeaRecommendation {
 
         const avgValue = result.optimal ? formatKMB(result.optimal.avgScore) : '0';
         const avgValueOutlierIcon = result.optimal ? buildOutlierPriceWarningIcon(result.optimal.hasOutlierPrice) : '';
-        const profitableCount = result.profitableActionsCount || result.actionsEvaluated;
+        const profitableCount = result.profitableActionsCount ?? result.actionsEvaluated;
         const excludedCount = result.excludedActions?.length || 0;
 
         stats.innerHTML = `
@@ -538,10 +502,7 @@ class TeaRecommendation {
             `;
             backLink.textContent = t('teaRecommendation.backToAllActionsLabel', { skillName });
             backLink.addEventListener('click', () => {
-                const allResult = findOptimalTeas(key, goal, locationTab, null, null, alchemyContext);
-                if (!allResult.error && allResult.optimal) {
-                    this.buildPopupContent(popup, allResult, goal, skillName, locationTab, null, alchemyContext, key);
-                }
+                this._rerunWithConstraints(popup, goal, skillName, locationTab, null, alchemyContext, key);
             });
             stats.querySelector('div:last-child').appendChild(backLink);
         } else {
@@ -614,26 +575,15 @@ class TeaRecommendation {
                     actionRow.style.background = '';
                 });
                 actionRow.addEventListener('click', () => {
-                    const drillResult = findOptimalTeas(
-                        key,
+                    this._rerunWithConstraints(
+                        popup,
                         goal,
+                        skillName,
                         locationTab,
                         actionData.action,
-                        null,
-                        alchemyContext
+                        alchemyContext,
+                        key
                     );
-                    if (!drillResult.error && drillResult.optimal) {
-                        this.buildPopupContent(
-                            popup,
-                            drillResult,
-                            goal,
-                            skillName,
-                            locationTab,
-                            actionData.action,
-                            alchemyContext,
-                            key
-                        );
-                    }
                 });
             }
 
@@ -735,78 +685,43 @@ class TeaRecommendation {
                 border-radius: 4px;
             `;
 
-            // Header row
-            const headerRow = document.createElement('div');
-            headerRow.style.cssText = `
-                display: grid;
-                grid-template-columns: 1fr auto auto auto;
-                gap: 8px;
-                font-size: 10px;
-                color: rgba(255, 255, 255, 0.4);
-                padding-bottom: 4px;
-                border-bottom: 1px solid rgba(255, 255, 255, 0.15);
-                margin-bottom: 4px;
-            `;
-            [
-                { text: t('teaRecommendation.costColTea'), align: 'left' },
-                { text: t('teaRecommendation.costColUnitsPerHour'), align: 'right' },
-                { text: t('teaRecommendation.costColUnitCost'), align: 'right' },
-                { text: t('teaRecommendation.costColCostPerHour'), align: 'right' },
-            ].forEach(({ text, align }) => {
-                const cell = document.createElement('span');
-                cell.textContent = text;
-                cell.style.textAlign = align;
-                headerRow.appendChild(cell);
-            });
-            costDetail.appendChild(headerRow);
-
-            // Per-tea rows
-            for (const tea of costData.breakdown) {
+            const appendRow = (values, style, highlightCost = true) => {
                 const row = document.createElement('div');
-                row.style.cssText = `
-                    display: grid;
-                    grid-template-columns: 1fr auto auto auto;
-                    gap: 8px;
-                    font-size: 11px;
-                    padding: 2px 0;
-                    color: rgba(255, 255, 255, 0.7);
-                `;
-                const cells = [
-                    { text: getItemName(tea.hrid, tea.name), align: 'left' },
-                    { text: formatFixed(tea.unitsPerHour, 1), align: 'right' },
-                    { text: formatKMB(tea.unitPrice), align: 'right' },
-                    { text: formatKMB(tea.costPerHour), align: 'right', color: config.COLOR_GOLD },
-                ];
-                for (const { text, align, color } of cells) {
+                row.style.cssText = `display:grid; grid-template-columns:1fr auto auto auto; gap:8px; font-size:11px; ${style}`;
+                values.forEach((text, i) => {
                     const cell = document.createElement('span');
                     cell.textContent = text;
-                    cell.style.textAlign = align;
-                    if (color) cell.style.color = color;
+                    cell.style.textAlign = i === 0 ? 'left' : 'right';
+                    if (highlightCost && i === 3) cell.style.color = config.COLOR_GOLD;
                     row.appendChild(cell);
-                }
+                });
                 costDetail.appendChild(row);
+            };
+            appendRow(
+                [
+                    t('teaRecommendation.costColTea'),
+                    t('teaRecommendation.costColUnitsPerHour'),
+                    t('teaRecommendation.costColUnitCost'),
+                    t('teaRecommendation.costColCostPerHour'),
+                ],
+                'font-size:10px; color:rgba(255,255,255,0.4); padding-bottom:4px; border-bottom:1px solid rgba(255,255,255,0.15); margin-bottom:4px;',
+                false
+            );
+            for (const tea of costData.breakdown) {
+                appendRow(
+                    [
+                        getItemName(tea.hrid, tea.name),
+                        formatFixed(tea.unitsPerHour, 1),
+                        formatKMB(tea.unitPrice),
+                        formatKMB(tea.costPerHour),
+                    ],
+                    'padding:2px 0; color:rgba(255,255,255,0.7);'
+                );
             }
-
-            // Total row
-            const totalRow = document.createElement('div');
-            totalRow.style.cssText = `
-                display: grid;
-                grid-template-columns: 1fr auto auto auto;
-                gap: 8px;
-                font-size: 11px;
-                padding-top: 4px;
-                margin-top: 4px;
-                border-top: 1px solid rgba(255, 255, 255, 0.15);
-                color: rgba(255, 255, 255, 0.5);
-            `;
-            [t('guildCreditValue.totalRowLabel'), '', '', formatKMB(costData.total)].forEach((text, i) => {
-                const cell = document.createElement('span');
-                cell.textContent = text;
-                cell.style.textAlign = i === 0 ? 'left' : 'right';
-                if (i === 3) cell.style.color = config.COLOR_GOLD;
-                totalRow.appendChild(cell);
-            });
-            costDetail.appendChild(totalRow);
+            appendRow(
+                [t('guildCreditValue.totalRowLabel'), '', '', formatKMB(costData.total)],
+                'padding-top:4px; margin-top:4px; border-top:1px solid rgba(255,255,255,0.15); color:rgba(255,255,255,0.5);'
+            );
 
             costToggle.addEventListener('click', () => {
                 const isHidden = costDetail.style.display === 'none';
@@ -912,54 +827,53 @@ class TeaRecommendation {
             const btnContainer = document.createElement('div');
             btnContainer.style.cssText = 'display:flex; gap:4px;';
 
-            // Pin button ⊕
-            const pinBtn = document.createElement('button');
-            pinBtn.textContent = '⊕';
-            pinBtn.title = isPinned ? t('teaRecommendation.removePinTooltip') : t('teaRecommendation.pinTooltip');
-            pinBtn.style.cssText = `
-                background: transparent;
-                border: 1px solid ${isPinned ? config.COLOR_GOLD : 'rgba(255,255,255,0.2)'};
-                color: ${isPinned ? config.COLOR_GOLD : 'rgba(255,255,255,0.4)'};
-                border-radius: 3px;
-                padding: 1px 5px;
-                font-size: 11px;
-                cursor: pointer;
-            `;
-            pinBtn.addEventListener('click', () => {
-                if (isPinned) {
-                    this.pinnedTeas.delete(hrid);
-                } else {
-                    this.pinnedTeas.add(hrid);
-                    this.bannedTeas.delete(hrid);
-                }
-                this._rerunWithConstraints(popup, goal, skillName, locationTab, drilldownAction, alchemyContext, key);
-            });
-
-            // Ban button ⊘
-            const banBtn = document.createElement('button');
-            banBtn.textContent = '⊘';
-            banBtn.title = isBanned ? t('teaRecommendation.removeBanTooltip') : t('teaRecommendation.banTooltip');
-            banBtn.style.cssText = `
-                background: transparent;
-                border: 1px solid ${isBanned ? config.COLOR_LOSS : 'rgba(255,255,255,0.2)'};
-                color: ${isBanned ? config.COLOR_LOSS : 'rgba(255,255,255,0.4)'};
-                border-radius: 3px;
-                padding: 1px 5px;
-                font-size: 11px;
-                cursor: pointer;
-            `;
-            banBtn.addEventListener('click', () => {
-                if (isBanned) {
-                    this.bannedTeas.delete(hrid);
-                } else {
-                    this.bannedTeas.add(hrid);
-                    this.pinnedTeas.delete(hrid);
-                }
-                this._rerunWithConstraints(popup, goal, skillName, locationTab, drilldownAction, alchemyContext, key);
-            });
-
-            btnContainer.appendChild(pinBtn);
-            btnContainer.appendChild(banBtn);
+            const addToggle = (symbol, title, color, selected, opposite) => {
+                const active = selected.has(hrid);
+                const button = document.createElement('button');
+                button.textContent = symbol;
+                button.title = title;
+                button.style.cssText = `
+                    background: transparent;
+                    border: 1px solid ${active ? color : 'rgba(255,255,255,0.2)'};
+                    color: ${active ? color : 'rgba(255,255,255,0.4)'};
+                    border-radius: 3px;
+                    padding: 1px 5px;
+                    font-size: 11px;
+                    cursor: pointer;
+                `;
+                button.addEventListener('click', () => {
+                    if (active) {
+                        selected.delete(hrid);
+                    } else {
+                        selected.add(hrid);
+                        opposite.delete(hrid);
+                    }
+                    this._rerunWithConstraints(
+                        popup,
+                        goal,
+                        skillName,
+                        locationTab,
+                        drilldownAction,
+                        alchemyContext,
+                        key
+                    );
+                });
+                btnContainer.appendChild(button);
+            };
+            addToggle(
+                '⊕',
+                isPinned ? t('teaRecommendation.removePinTooltip') : t('teaRecommendation.pinTooltip'),
+                config.COLOR_GOLD,
+                this.pinnedTeas,
+                this.bannedTeas
+            );
+            addToggle(
+                '⊘',
+                isBanned ? t('teaRecommendation.removeBanTooltip') : t('teaRecommendation.banTooltip'),
+                config.COLOR_LOSS,
+                this.bannedTeas,
+                this.pinnedTeas
+            );
             row.appendChild(teaLabel);
             row.appendChild(btnContainer);
             constraintSection.appendChild(row);
@@ -967,7 +881,30 @@ class TeaRecommendation {
 
         popup.appendChild(constraintSection);
 
-        // Close button
+        this.appendCloseButton(popup);
+    }
+
+    /** The draggable header is replaced when switching between actions. */
+    appendHeader(popup, title) {
+        const header = document.createElement('div');
+        header.style.cssText = `
+            font-size: 14px;
+            font-weight: 600;
+            color: #fff;
+            margin-bottom: 12px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid ${config.COLOR_BORDER};
+            cursor: grab;
+            user-select: none;
+        `;
+        header.title = t('teaRecommendation.dragToMoveTooltip');
+        header.textContent = title;
+        popup.appendChild(header);
+        this.dragCleanup = this.makeDraggable(popup, header);
+    }
+
+    /** Add the close control after each content rebuild. */
+    appendCloseButton(popup) {
         const closeBtn = document.createElement('button');
         closeBtn.style.cssText = `
             position: absolute;
@@ -1004,40 +941,10 @@ class TeaRecommendation {
             return;
         }
 
-        // Create popup
-        const popup = document.createElement('div');
-        popup.className = 'mwi-tea-recommendation-popup';
-        popup.style.cssText = `
-            position: absolute;
-            z-index: 10000;
-            background: #1a1a1a;
-            border: 1px solid ${config.COLOR_BORDER};
-            border-radius: 8px;
-            padding: 16px;
-            min-width: 320px;
-            max-width: 420px;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
-            cursor: default;
-        `;
-
+        const popup = this.createPopup(true);
         // Header
         const displayName = alchemyContext ? getAlchemyTargetLabel(alchemyContext) : locationTab || skillName;
-        const header = document.createElement('div');
-        header.style.cssText = `
-            font-size: 14px;
-            font-weight: 600;
-            color: #fff;
-            margin-bottom: 12px;
-            padding-bottom: 8px;
-            border-bottom: 1px solid ${config.COLOR_BORDER};
-            cursor: grab;
-            user-select: none;
-        `;
-        header.textContent = t('teaRecommendation.optimalTeasForHeader', { target: displayName });
-        header.title = t('teaRecommendation.dragToMoveTooltip');
-        popup.appendChild(header);
-
-        this.dragCleanup = this.makeDraggable(popup, header);
+        this.appendHeader(popup, t('teaRecommendation.optimalTeasForHeader', { target: displayName }));
 
         // Two-column container
         const columns = document.createElement('div');
@@ -1046,124 +953,38 @@ class TeaRecommendation {
             gap: 16px;
         `;
 
-        // XP Column
-        if (!xpResult.error && xpResult.optimal) {
-            const xpCol = document.createElement('div');
-            xpCol.style.cssText = 'flex: 1;';
-
-            const xpHeader = document.createElement('div');
-            xpHeader.style.cssText = `
-                font-size: 12px;
-                font-weight: 600;
-                color: ${config.COLOR_INFO};
-                margin-bottom: 8px;
-            `;
-            xpHeader.textContent = t('teaRecommendation.ratePerHourLabel', {
-                goalLabel: t('teaRecommendation.xpButtonLabel'),
-                value: formatKMB(xpResult.optimal.avgScore),
+        for (const [goal, result, goalLabel, color] of [
+            ['xp', xpResult, t('teaRecommendation.xpButtonLabel'), config.COLOR_INFO],
+            ['gold', goldResult, t('teaRecommendation.goldButtonLabel'), config.COLOR_PROFIT],
+        ]) {
+            if (result.error || !result.optimal) continue;
+            const column = document.createElement('div');
+            column.style.flex = '1';
+            const header = document.createElement('div');
+            header.style.cssText = `font-size: 12px; font-weight: 600; color: ${color}; margin-bottom: 8px;`;
+            header.textContent = t('teaRecommendation.ratePerHourLabel', {
+                goalLabel,
+                value: formatKMB(result.optimal.avgScore),
             });
-            xpCol.appendChild(xpHeader);
-
-            for (const tea of xpResult.optimal.teas) {
-                const teaRow = document.createElement('div');
-                teaRow.style.cssText = `
-                    font-size: 11px;
-                    color: rgba(255, 255, 255, 0.8);
-                    padding: 2px 0;
-                `;
-                teaRow.textContent = getItemName(tea.hrid, tea.name);
-                xpCol.appendChild(teaRow);
+            if (goal === 'gold' && result.optimal.hasOutlierPrice) {
+                header.textContent += ' ⚠';
+                header.title = t('marketData.outlierPriceWarningTooltip');
             }
+            column.appendChild(header);
 
-            columns.appendChild(xpCol);
-        }
-
-        // Gold Column
-        if (!goldResult.error && goldResult.optimal) {
-            const goldCol = document.createElement('div');
-            goldCol.style.cssText = 'flex: 1;';
-
-            const goldHeader = document.createElement('div');
-            goldHeader.style.cssText = `
-                font-size: 12px;
-                font-weight: 600;
-                color: ${config.COLOR_PROFIT};
-                margin-bottom: 8px;
-            `;
-            goldHeader.textContent =
-                t('teaRecommendation.ratePerHourLabel', {
-                    goalLabel: t('teaRecommendation.goldButtonLabel'),
-                    value: formatKMB(goldResult.optimal.avgScore),
-                }) + (goldResult.optimal.hasOutlierPrice ? ' ⚠' : '');
-            if (goldResult.optimal.hasOutlierPrice) {
-                goldHeader.title = t('marketData.outlierPriceWarningTooltip');
+            for (const tea of result.optimal.teas) {
+                const row = document.createElement('div');
+                row.style.cssText = 'font-size: 11px; color: rgba(255, 255, 255, 0.8); padding: 2px 0;';
+                row.textContent = getItemName(tea.hrid, tea.name);
+                column.appendChild(row);
             }
-            goldCol.appendChild(goldHeader);
-
-            for (const tea of goldResult.optimal.teas) {
-                const teaRow = document.createElement('div');
-                teaRow.style.cssText = `
-                    font-size: 11px;
-                    color: rgba(255, 255, 255, 0.8);
-                    padding: 2px 0;
-                `;
-                teaRow.textContent = getItemName(tea.hrid, tea.name);
-                goldCol.appendChild(teaRow);
-            }
-
-            columns.appendChild(goldCol);
+            columns.appendChild(column);
         }
 
         popup.appendChild(columns);
 
-        // Close button
-        const closeBtn = document.createElement('button');
-        closeBtn.style.cssText = `
-            position: absolute;
-            top: 8px;
-            right: 8px;
-            background: transparent;
-            border: none;
-            color: rgba(255, 255, 255, 0.5);
-            font-size: 16px;
-            cursor: pointer;
-            padding: 4px;
-            line-height: 1;
-        `;
-        closeBtn.innerHTML = '&times;';
-        closeBtn.addEventListener('click', () => this.closePopup());
-        popup.appendChild(closeBtn);
-
-        // Position popup
-        document.body.appendChild(popup);
-        const buttonRect = anchorButton.getBoundingClientRect();
-        const popupRect = popup.getBoundingClientRect();
-
-        let top = buttonRect.bottom + 8;
-        let left = buttonRect.left;
-
-        if (left + popupRect.width > window.innerWidth - 16) {
-            left = window.innerWidth - popupRect.width - 16;
-        }
-        if (top + popupRect.height > window.innerHeight - 16) {
-            top = buttonRect.top - popupRect.height - 8;
-        }
-
-        popup.style.top = `${top}px`;
-        popup.style.left = `${left}px`;
-
-        this.currentPopup = popup;
-
-        // Close on click outside
-        const closeHandler = (e) => {
-            if (!popup.contains(e.target) && e.target !== anchorButton) {
-                this.closePopup();
-                document.removeEventListener('click', closeHandler);
-            }
-        };
-        setTimeout(() => {
-            document.addEventListener('click', closeHandler);
-        }, 100);
+        this.appendCloseButton(popup);
+        this.mountPopup(popup, anchorButton);
     }
 
     /**
@@ -1231,6 +1052,7 @@ class TeaRecommendation {
      * Close the current popup
      */
     closePopup() {
+        this.timerRegistry.clearAll();
         if (this.closeHandlerCleanup) {
             this.closeHandlerCleanup();
             this.closeHandlerCleanup = null;
@@ -1279,17 +1101,14 @@ class TeaRecommendation {
             element.style.top = `${initialY + dy}px`;
         };
 
+        const suppressClick = (event) => event.stopPropagation();
         const onMouseUp = () => {
             if (isDragging) {
                 isDragging = false;
                 handle.style.cursor = 'grab';
                 // Suppress the click event that follows drag
                 if (hasDragged) {
-                    const suppressClick = (e) => {
-                        e.stopPropagation();
-                        document.removeEventListener('click', suppressClick, true);
-                    };
-                    document.addEventListener('click', suppressClick, true);
+                    document.addEventListener('click', suppressClick, { capture: true, once: true });
                 }
             }
         };
@@ -1298,6 +1117,7 @@ class TeaRecommendation {
         document.addEventListener('mouseup', onMouseUp);
 
         return () => {
+            document.removeEventListener('click', suppressClick, true);
             document.removeEventListener('mousemove', onMouseMove);
             document.removeEventListener('mouseup', onMouseUp);
         };
@@ -1308,7 +1128,6 @@ class TeaRecommendation {
      */
     disable() {
         this.closePopup();
-        this.timerRegistry.clearAll();
 
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];

@@ -18,9 +18,12 @@ import {
 } from '../../utils/game-lookups.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
-/**
- * ViewActionButton class manages action button in Item Dictionary
- */
+// The icon sprite is locale-independent. Fall back to the translated name if needed.
+function getActionItemHrid(scope, itemName) {
+    const useEl = scope.querySelector('svg use');
+    const itemHrid = getItemHridFromIconHref(useEl?.getAttribute('href')) || getItemHridFromName(itemName);
+    return itemHrid && findActionForItem(itemHrid) ? itemHrid : null;
+}
 class ViewActionButton {
     constructor() {
         this.unregisterHandlers = [];
@@ -47,7 +50,6 @@ class ViewActionButton {
             this.injectTimeout = setTimeout(() => {
                 this.injectButton(titleElem);
             }, 50);
-            this.timerRegistry.registerTimeout(this.injectTimeout);
         });
         this.unregisterHandlers.push(unregister);
 
@@ -75,14 +77,8 @@ class ViewActionButton {
         if (!nameEl) return;
 
         const itemName = nameEl.textContent.trim();
-        // Resolve via the popup's own icon sprite href first - locale-independent, unlike the
-        // translated item name text used as a fallback below.
-        const useEl = actionMenu.querySelector('svg use');
-        const itemHrid = getItemHridFromIconHref(useEl?.getAttribute('href')) || getItemHridFromName(itemName);
+        const itemHrid = getActionItemHrid(actionMenu, itemName);
         if (!itemHrid) return;
-
-        const actionInfo = findActionForItem(itemHrid);
-        if (!actionInfo) return;
 
         const btn = document.createElement('button');
         btn.textContent = t('viewActionButton.buttonLabel');
@@ -97,7 +93,7 @@ class ViewActionButton {
         btn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            this.pendingActionCount = this._extractRequiredCount(actionMenu, itemHrid, itemName);
+            this.pendingActionCount = this._extractRequiredCount(itemHrid, itemName);
             navigateToItem(itemHrid);
             this._fillActionCountAfterNavigation();
         });
@@ -110,31 +106,19 @@ class ViewActionButton {
      * @param {HTMLElement} titleElem - The modal title element
      */
     injectButton(titleElem) {
-        // Remove any existing button first
+        const parent = titleElem.parentElement;
+        if (!parent) return;
         const existingButton = document.querySelector('.mwi-view-action-button');
         if (existingButton) {
             existingButton.remove();
         }
 
-        // Get item name from title
         const itemName = titleElem.textContent.trim();
 
-        // Resolve via the modal's own icon sprite href first - locale-independent, unlike the
-        // translated title text used as a fallback below.
         const modalScope = titleElem.closest('[class*="ItemDictionary_modalContent"]') || document;
-        const useEl = modalScope.querySelector('svg use');
-        const itemHrid = getItemHridFromIconHref(useEl?.getAttribute('href')) || getItemHridFromName(itemName);
+        const itemHrid = getActionItemHrid(modalScope, itemName);
         if (!itemHrid) return;
 
-        // Check if this item has an associated action
-        const actionInfo = findActionForItem(itemHrid);
-
-        // If no action found, don't show button
-        if (!actionInfo) {
-            return;
-        }
-
-        // Create the action button
         const actionButton = document.createElement('button');
         actionButton.className = 'mwi-view-action-button';
         actionButton.textContent = t('viewActionButton.buttonLabel');
@@ -151,7 +135,6 @@ class ViewActionButton {
             transition: all 0.2s;
         `;
 
-        // Add hover effect
         actionButton.addEventListener('mouseenter', () => {
             actionButton.style.background = '#3a3a3a';
             actionButton.style.borderColor = '#666';
@@ -161,7 +144,6 @@ class ViewActionButton {
             actionButton.style.borderColor = '#555';
         });
 
-        // Add click handler
         actionButton.addEventListener('click', (event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -171,7 +153,6 @@ class ViewActionButton {
             let dictionaryCloseButton = null;
 
             if (dictionaryTitle) {
-                // Navigate up to find the Modal_modal container
                 const modal = dictionaryTitle.closest('[class*="Modal_modal"]');
                 if (modal) {
                     dictionaryCloseButton = modal.querySelector('[class*="Modal_closeButton"]');
@@ -200,12 +181,8 @@ class ViewActionButton {
             }, 150);
         });
 
-        // Insert button after the title
-        titleElem.parentNode.insertBefore(actionButton, titleElem.nextSibling);
-
-        // Adjust title parent to be flexbox
-        const parent = titleElem.parentNode;
-        if (parent && !parent.style.display) {
+        parent.insertBefore(actionButton, titleElem.nextSibling);
+        if (!parent.style.display) {
             parent.style.cssText = `
                 display: flex;
                 align-items: center;
@@ -216,12 +193,12 @@ class ViewActionButton {
     }
 
     /**
-     * Extract the required craft count by finding the item in the main page DOM
-     * (not the tooltip portal) and reading the "X / Y" sibling quantity text.
+     * Calculate the missing craft count from game data or the main page's quantity text.
+     * @param {string} itemHrid - Item identifier
      * @param {string} itemName - Display name of the item (e.g. "Reptile Leather")
      * @returns {number|null}
      */
-    _extractRequiredCount(actionMenu, itemHrid, itemName) {
+    _extractRequiredCount(itemHrid, itemName) {
         // Primary: calculate from game data using the same logic as Missing Mats button
         const count = this._calcMissingFromGameData(itemHrid);
         if (count !== null) return count;
@@ -238,7 +215,7 @@ class ViewActionButton {
             const parent = itemContainer.parentElement;
             if (!parent) continue;
 
-            const children = [...parent.children].filter((c) => c !== itemContainer && !c.contains(itemContainer));
+            const children = [...parent.children].filter((c) => c !== itemContainer);
             for (let i = 0; i < children.length; i++) {
                 const haveText = normalizeGameNumbers(children[i].textContent.trim());
                 const needText = normalizeGameNumbers(children[i + 1]?.textContent.trim());
@@ -248,7 +225,7 @@ class ViewActionButton {
                 if (haveMatch && needMatch) {
                     const have = parseFloat(haveText);
                     const need = parseFloat(needMatch[1]);
-                    if (!isNaN(have) && !isNaN(need) && need > 0) {
+                    if (need > 0) {
                         const missing = Math.ceil(need - have);
                         return missing > 0 ? missing : null;
                     }
@@ -330,7 +307,6 @@ class ViewActionButton {
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
 
-        // Remove all injected buttons
         document.querySelectorAll('.mwi-view-action-button').forEach((elem) => elem.remove());
         document.querySelectorAll('.mwi-view-action-popup-button').forEach((elem) => elem.remove());
 

@@ -73,12 +73,15 @@ describe('attribute - lower-bound leaf provenance (TLA-041C / LB-01..03, LB-10, 
 
         expect(category.complete).toBe(true);
         expect(category.unpricedCount).toBe(0);
-        expect(category.breakdown.every((leaf) => leaf.complete)).toBe(true);
+        expect(category.breakdown.map(({ name, complete }) => [name, complete])).toEqual([
+            ['A', true],
+            ['B', true],
+        ]);
     });
 
-    test('LB-11: a zero/negative cost never renders as a deceptive numeric 0 - it is N/A', () => {
+    test.each([0, -1])('LB-11: a nonpositive cost of %i renders as N/A', (cost) => {
         const category = emptyCategory();
-        attribute(category, { name: 'Free Item', cost: 0, complete: true });
+        attribute(category, { name: 'Free Item', cost, complete: true });
 
         expect(category.breakdown[0].value).toBeNull();
         expect(category.score).toBe(0);
@@ -122,12 +125,22 @@ describe('mergeCategory', () => {
         attribute(category, { name: 'Small', cost: 10_000_000, complete: true });
         attribute(category, { name: 'Unpriced', cost: null, complete: false });
         attribute(category, { name: 'Large', cost: 300_000_000, complete: true });
+        attribute(category, { name: 'Also unpriced', cost: null, complete: false });
+        attribute(category, { name: 'Rounded', cost: 1, complete: true });
 
         const merged = mergeCategory([category]);
-        expect(merged.breakdown.map((leaf) => leaf.name)).toEqual(['Large', 'Small', 'Unpriced']);
+        expect(merged.breakdown.map((leaf) => leaf.name)).toEqual([
+            'Large',
+            'Small',
+            'Rounded',
+            'Unpriced',
+            'Also unpriced',
+        ]);
     });
 
     test('an empty parts list returns a fresh empty category', () => {
-        expect(mergeCategory([])).toEqual(emptyCategory());
+        const result = mergeCategory([]);
+        expect(result).toEqual(emptyCategory());
+        expect(result.breakdown).not.toBe(mergeCategory([]).breakdown);
     });
 });

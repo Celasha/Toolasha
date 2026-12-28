@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createDeferred } from '../../../test-support/deferred.js';
 
 function emptyAggregate() {
     return {
@@ -58,20 +59,16 @@ vi.mock('../../../core/data-manager.js', () => ({
 vi.mock('../../../core/dom-observer.js', () => ({
     default: {
         onClass: vi.fn((_name, classNames, callback) => {
-            mocks.domObserverRegistrations.push({ classNames, callback });
-            return vi.fn();
+            const registration = { classNames, callback };
+            mocks.domObserverRegistrations.push(registration);
+            return () => {
+                mocks.domObserverRegistrations = mocks.domObserverRegistrations.filter((r) => r !== registration);
+            };
         }),
     },
 }));
 
-vi.mock('./openable-analytics-modal-injector.js', async () => {
-    const actual = await vi.importActual('./openable-analytics-modal-injector.js');
-    return {
-        default: { initialize: vi.fn(), cleanup: vi.fn() },
-        formatLuckPercent: actual.formatLuckPercent,
-        luckColor: actual.luckColor,
-    };
-});
+vi.mock('./openable-analytics-modal-injector.js', () => ({ default: { initialize: vi.fn(), cleanup: vi.fn() } }));
 
 vi.mock('./openable-analytics-import-parsers.js', () => ({
     detectImportSource: vi.fn(),
@@ -105,8 +102,18 @@ vi.mock('./openable-analytics-data-collector.js', () => ({
         }),
         importContainers: vi.fn(async () => mocks.importContainersResult),
         removeImport: vi.fn(async () => mocks.removeImportResult),
-        resetContainer: vi.fn(async () => mocks.resetContainerResult),
-        resetAll: vi.fn(async () => mocks.resetAllResult),
+        resetContainer: vi.fn(async (hrid) => {
+            mocks.knownContainers = mocks.knownContainers.filter((id) => id !== hrid);
+            mocks.sessionContainers = mocks.sessionContainers.filter((id) => id !== hrid);
+            mocks.stateChangeCallbacks.forEach((callback) => callback());
+            return mocks.resetContainerResult;
+        }),
+        resetAll: vi.fn(async () => {
+            mocks.knownContainers = [];
+            mocks.sessionContainers = [];
+            mocks.stateChangeCallbacks.forEach((callback) => callback());
+            return mocks.resetAllResult;
+        }),
     },
 }));
 
@@ -267,14 +274,16 @@ describe('persistent Inventory panel entry point (OA-RUNTIME-1)', () => {
 
         expect(popup()).not.toBeNull();
         expect(popup().querySelectorAll('details[open]')).toHaveLength(0);
+        expect(accordionRow('/items/chest')).toBeDefined();
     });
 
     test('cleanup unregisters the observer so a later re-initialize does not double-register', () => {
         openableAnalyticsUI.cleanup();
-        mocks.domObserverRegistrations = [];
+        expect(mocks.domObserverRegistrations).toHaveLength(0);
         openableAnalyticsUI.initialize();
 
         expect(filterContainerCallbacks()).toHaveLength(1);
+        expect(networthRowCallbacks()).toHaveLength(1);
     });
 });
 
@@ -331,7 +340,11 @@ describe('Net Worth icon row entry point', () => {
         expect(row.querySelectorAll(`.${NETWORTH_BUTTON_CLASS}`)).toHaveLength(1);
     });
 
-    test('without a Net Worth row, the filter row remains the entry point (fails closed, not silently missing)', () => {
+    test('falls back on a new filter row once the preferred Net Worth row disappears', () => {
+        const row = networthRow();
+        networthRowCallbacks().forEach((cb) => cb(row));
+        expect(row.querySelector('.' + NETWORTH_BUTTON_CLASS)).not.toBeNull();
+        row.remove();
         const filterContainer = document.createElement('div');
         document.body.appendChild(filterContainer);
         filterContainerCallbacks().forEach((cb) => cb(filterContainer));
@@ -357,6 +370,7 @@ describe('Net Worth icon row entry point', () => {
 
         expect(popup()).not.toBeNull();
         expect(popup().querySelectorAll('details[open]')).toHaveLength(0);
+        expect(accordionRow('/items/chest')).toBeDefined();
     });
 });
 
@@ -395,23 +409,27 @@ describe('PR667-FINAL-1: Inventory button lifecycle', () => {
 
         const buttons = filterContainer.querySelectorAll(`.${INVENTORY_BUTTON_CLASS}`);
         expect(buttons).toHaveLength(1);
-        expect(() => buttons[0].onclick()).not.toThrow();
+        buttons[0].click();
+        expect(accordionRow('/items/chest')).toBeDefined();
     });
 });
 
 describe('View Analytics entry point (section 9)', () => {
-    test('opens Lifetime with the requested container expanded and brought into view', () => {
-        openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
-
-        const row = accordionRow('/items/chest');
-        expect(row.open).toBe(true);
-    });
-
-    test('does not default to Session', () => {
-        openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
-
-        const lifetimeButton = [...popup().querySelectorAll('button')].find((b) => b.textContent === 'Lifetime');
-        expect(lifetimeButton.style.background).not.toBe('#2a2a2a');
+    test('the injected View Analytics action opens Lifetime and scrolls the requested row into view', async () => {
+        const { default: injector } = await import('./openable-analytics-modal-injector.js');
+        const previous = Element.prototype.scrollIntoView;
+        const scroll = vi.fn();
+        Element.prototype.scrollIntoView = scroll;
+        try {
+            injector.initialize.mock.lastCall[0].onViewAnalytics('/items/chest');
+            const row = accordionRow('/items/chest');
+            expect(row.open).toBe(true);
+            expect(scroll.mock.contexts).toEqual([row]);
+            expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+        } finally {
+            if (previous) Element.prototype.scrollIntoView = previous;
+            else delete Element.prototype.scrollIntoView;
+        }
     });
 });
 
@@ -433,6 +451,8 @@ describe('Session vs Lifetime scope (section 9)', () => {
         openableAnalyticsUI.setScope('session');
 
         expect(popup().querySelectorAll('details[open]')).toHaveLength(0);
+        openableAnalyticsUI.setScope('lifetime');
+        expect(accordionRow('/items/chest').open).toBe(false);
     });
 
     test('switching scope preserves the expanded selection if the container exists in both', () => {
@@ -440,8 +460,13 @@ describe('Session vs Lifetime scope (section 9)', () => {
         mocks.knownContainers = ['/items/chest'];
         openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
 
+        expect(accordionRow('/items/chest').querySelector('summary').textContent).toContain('×6');
+        openableAnalyticsDataCollector.getSessionAggregate.mockReturnValueOnce({
+            ...emptyAggregate(),
+            containersOpened: 2,
+        });
         openableAnalyticsUI.setScope('session');
-
+        expect(accordionRow('/items/chest').querySelector('summary').textContent).toContain('×2');
         expect(accordionRow('/items/chest').open).toBe(true);
     });
 });
@@ -455,9 +480,17 @@ describe('character-wide Luck summary', () => {
         mocks.knownContainers = ['/items/chest', '/items/crate'];
     });
 
-    test('shows the total, the Luck and the sigma line across containers', () => {
+    test('supplies each container aggregate and shows total Luck and sigma', async () => {
+        const { calculateCharacterLuck } = await import('./openable-analytics-character.js');
+        mocks.aggregates['/items/crate'] = { ...emptyAggregate(), containersOpened: 10 };
         openableAnalyticsUI.showPopup();
 
+        expect(calculateCharacterLuck).toHaveBeenCalledWith(
+            mocks.knownContainers.map((containerHrid) => ({
+                containerHrid,
+                aggregate: mocks.aggregates[containerHrid],
+            }))
+        );
         expect(summary().textContent).toContain('All containers');
         expect(summary().textContent).toContain('+500');
         expect(summary().textContent).toContain('+2.00σ');
@@ -501,7 +534,7 @@ describe('one-open accordion behavior (section 9)', () => {
     test('expanding a second row collapses the first', () => {
         openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
 
-        openableAnalyticsUI.toggleContainer('/items/crate');
+        accordionRow('/items/crate').querySelector('summary').click();
 
         expect(accordionRow('/items/chest').open).toBe(false);
         expect(accordionRow('/items/crate').open).toBe(true);
@@ -510,7 +543,7 @@ describe('one-open accordion behavior (section 9)', () => {
     test('clicking an already-expanded row collapses it and clears selection', () => {
         openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
 
-        openableAnalyticsUI.toggleContainer('/items/chest');
+        accordionRow('/items/chest').querySelector('summary').click();
 
         expect(accordionRow('/items/chest').open).toBe(false);
         expect(openableAnalyticsUI.expandedContainer).toBeNull();
@@ -547,7 +580,12 @@ describe('unrelated live update safety (section 9)', () => {
     test('a state-change notification refreshes content without stealing the current selection', () => {
         openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
 
+        expect(mocks.stateChangeCallbacks).toHaveLength(1);
+        openableAnalyticsUI.popupBody.scrollTop = 135;
+        mocks.aggregates['/items/chest'].containersOpened = 12;
         mocks.stateChangeCallbacks.forEach((cb) => cb());
+        expect(accordionRow('/items/chest').querySelector('summary').textContent).toContain('×12');
+        expect(openableAnalyticsUI.popupBody.scrollTop).toBe(135);
 
         expect(accordionRow('/items/chest').open).toBe(true);
     });
@@ -555,9 +593,16 @@ describe('unrelated live update safety (section 9)', () => {
     test('does not refresh (or throw) when the popup is not mounted', () => {
         openableAnalyticsUI.closePopup();
 
-        expect(() => mocks.stateChangeCallbacks.forEach((cb) => cb())).not.toThrow();
+        expect(mocks.stateChangeCallbacks).toHaveLength(1);
+        mocks.stateChangeCallbacks[0]();
+        expect(popup()).toBeNull();
+        expect(openableAnalyticsDataCollector.getKnownContainers).not.toHaveBeenCalled();
     });
 });
+
+function detailValue(row, label) {
+    return [...row.querySelectorAll('div')].find((el) => el.textContent === label).nextElementSibling.textContent;
+}
 
 describe('Actual/Expected/Luck detail contract (section 10)', () => {
     test('does not repeat Tracked opening events / Containers opened / Partial-data rows from the old dashboard', () => {
@@ -565,6 +610,7 @@ describe('Actual/Expected/Luck detail contract (section 10)', () => {
 
         expect(popup().textContent).not.toContain('Tracked opening events');
         expect(popup().textContent).not.toContain('Partial-data events');
+        expect(popup().textContent).not.toContain('Containers opened');
     });
 
     test('shows Actual [Partial] and Luck as an unavailable dash when Actual is incomplete', () => {
@@ -576,6 +622,9 @@ describe('Actual/Expected/Luck detail contract (section 10)', () => {
         openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
 
         expect(popup().textContent).toContain('[Partial]');
+        const row = accordionRow('/items/chest');
+        expect(detailValue(row, 'Luck ⓘ')).toBe('—');
+        expect(row.querySelector('summary').lastElementChild.textContent).toBe('—');
     });
 
     test('complete Expected of exactly zero still shows an absolute Luck value, omitting only the percent', () => {
@@ -590,7 +639,8 @@ describe('Actual/Expected/Luck detail contract (section 10)', () => {
         openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
 
         const row = accordionRow('/items/chest');
-        expect(row.textContent).toContain('+500');
+        expect(detailValue(row, 'Luck ⓘ')).toBe('+500');
+        expect(row.querySelector('summary').lastElementChild.textContent).toBe('+500');
         expect(row.textContent).not.toContain('%');
     });
 });
@@ -657,7 +707,7 @@ describe('Entry key cost / Net profit (dungeon chests)', () => {
         expect(row.textContent).toContain('Net profit');
         // profit = actualValueTotal (489000) - openingCost (60000) = 429000
         // netProfit = profit - entryKeyCost (9000) = 420000
-        expect(row.textContent).toContain('9.00K');
+        expect(detailValue(row, 'Entry key cost')).toBe('9.00K');
         expect(row.textContent).toContain('+420.00K');
     });
 
@@ -709,8 +759,7 @@ describe('Loot table (section 11)', () => {
         };
         openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
 
-        expect(accordionRow('/items/chest').textContent).toContain('—');
-        expect(accordionRow('/items/chest').textContent).not.toContain('N/A');
+        expect(accordionRow('/items/chest').querySelector('tr:last-child td:last-child').textContent).toBe('—');
     });
 });
 
@@ -724,8 +773,7 @@ describe('Manage Data (section 14)', () => {
     test('lists each import source with a Remove Import action', () => {
         mocks.importSourceKeys = ['import:edible'];
         openableAnalyticsUI.showPopup();
-        openableAnalyticsUI.manageDataOpen = true;
-        openableAnalyticsUI.renderBody();
+        popup().querySelector('.toolasha-openable-analytics-manage-data summary').click();
 
         expect(popup().textContent).toContain('Edible Tools');
         expect(popup().textContent).toContain('Remove Import');
@@ -736,11 +784,15 @@ describe('Manage Data (section 14)', () => {
 
         expect(popup().textContent).not.toMatch(/Delete .* Data/);
 
-        openableAnalyticsUI.toggleContainer('/items/chest');
+        accordionRow('/items/chest').querySelector('summary').click();
         expect(popup().textContent).toMatch(/Delete .* Data/);
     });
 
     test('removeImport keeps the popup open and shows a status message', async () => {
+        openableAnalyticsDataCollector.removeImport.mockImplementationOnce(async () => {
+            mocks.importSourceKeys = [];
+            return true;
+        });
         mocks.importSourceKeys = ['import:edible'];
         openableAnalyticsUI.showPopup();
         openableAnalyticsUI.manageDataOpen = true;
@@ -750,6 +802,8 @@ describe('Manage Data (section 14)', () => {
 
         expect(popup()).not.toBeNull();
         expect(openableAnalyticsDataCollector.removeImport).toHaveBeenCalledWith('import:edible');
+        expect(popup().textContent).toContain('Removed Edible Tools import.');
+        expect(popup().textContent).not.toContain('Remove Import');
     });
 
     test('Delete All uses native confirm() and does not silently close the popup', async () => {
@@ -760,7 +814,8 @@ describe('Manage Data (section 14)', () => {
 
         expect(confirmSpy).toHaveBeenCalled();
         expect(popup()).not.toBeNull();
-        confirmSpy.mockRestore();
+        expect(openableAnalyticsDataCollector.resetAll).toHaveBeenCalledOnce();
+        expect(accordionRow('/items/chest')).toBeUndefined();
     });
 
     test('Delete All does nothing when confirm() is declined', async () => {
@@ -772,6 +827,7 @@ describe('Manage Data (section 14)', () => {
     });
 });
 
+afterEach(() => vi.restoreAllMocks());
 describe('PR667-FINAL-2: destructive reset failure visibility', () => {
     test('resetContainer() returning false produces a visible failure state', async () => {
         mocks.resetContainerResult = false;
@@ -779,7 +835,8 @@ describe('PR667-FINAL-2: destructive reset failure visibility', () => {
         openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
 
         await openableAnalyticsUI.handleDeleteContainer('/items/chest');
-
+        expect(openableAnalyticsDataCollector.resetContainer).toHaveBeenCalledWith('/items/chest');
+        expect(accordionRow('/items/chest')).toBeUndefined();
         expect(popup().textContent).toContain('Could not save this deletion');
     });
 
@@ -801,6 +858,8 @@ describe('PR667-FINAL-2: destructive reset failure visibility', () => {
 
         await openableAnalyticsUI.handleDeleteContainer('/items/chest');
 
+        expect(openableAnalyticsDataCollector.resetContainer).toHaveBeenCalledWith('/items/chest');
+        expect(accordionRow('/items/chest')).toBeUndefined();
         expect(popup().textContent).not.toContain('Could not save this deletion');
     });
 
@@ -812,41 +871,22 @@ describe('PR667-FINAL-2: destructive reset failure visibility', () => {
 
         await openableAnalyticsUI.handleDeleteAll();
 
+        expect(openableAnalyticsDataCollector.resetAll).toHaveBeenCalledOnce();
+        expect(accordionRow('/items/chest')).toBeUndefined();
         expect(popup().textContent).not.toContain('Could not save this deletion');
     });
 
     test('closing the popup during a failed async container delete does not recreate/reopen it', async () => {
-        let resolvePersist;
-        mocks.resetContainerResult = false;
-        openableAnalyticsDataCollector.resetContainer.mockReturnValueOnce(
-            new Promise((resolve) => {
-                resolvePersist = resolve;
-            })
-        );
+        const saving = createDeferred();
+        openableAnalyticsDataCollector.resetContainer.mockReturnValueOnce(saving.promise);
         vi.spyOn(window, 'confirm').mockReturnValue(true);
         openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
 
         const pending = openableAnalyticsUI.handleDeleteContainer('/items/chest');
+        expect(openableAnalyticsDataCollector.resetContainer).toHaveBeenCalledWith('/items/chest');
+        expect(accordionRow('/items/chest').querySelector('button').disabled).toBe(true);
         openableAnalyticsUI.closePopup();
-        resolvePersist(false);
-        await pending;
-
-        expect(popup()).toBeNull();
-    });
-
-    test('closing the popup during a failed async Delete All does not recreate/reopen it', async () => {
-        let resolvePersist;
-        openableAnalyticsDataCollector.resetAll.mockReturnValueOnce(
-            new Promise((resolve) => {
-                resolvePersist = resolve;
-            })
-        );
-        vi.spyOn(window, 'confirm').mockReturnValue(true);
-        openableAnalyticsUI.showPopup();
-
-        const pending = openableAnalyticsUI.handleDeleteAll();
-        openableAnalyticsUI.closePopup();
-        resolvePersist(false);
+        saving.resolve(false);
         await pending;
 
         expect(popup()).toBeNull();
@@ -855,7 +895,6 @@ describe('PR667-FINAL-2: destructive reset failure visibility', () => {
 
 describe('PR667-FINAL-3: Edible ownership mismatch is shown in the UI, not only Combat Suite', () => {
     test('an Edible import with ownerMismatch: true shows the same warning wording as Combat Suite', () => {
-        detectImportSource.mockReturnValue({ source: 'edible' });
         parseEdibleExport.mockReturnValue({
             status: 'ready',
             containers: [{ containerHrid: '/items/chest', containerCount: 5, itemTotals: {} }],
@@ -874,42 +913,39 @@ describe('PR667-FINAL-3: Edible ownership mismatch is shown in the UI, not only 
 });
 
 describe('async mutation safety (section 24)', () => {
-    test('a mutation handler cannot resurrect the popup if it was closed during the await', async () => {
-        let resolvePersist;
-        openableAnalyticsDataCollector.resetAll.mockReturnValueOnce(
-            new Promise((resolve) => {
-                resolvePersist = resolve;
-            })
-        );
+    test.each([true, false])('Delete All cannot resurrect a closed popup after resolving %s', async (persisted) => {
+        const saving = createDeferred();
+        openableAnalyticsDataCollector.resetAll.mockReturnValueOnce(saving.promise);
         openableAnalyticsUI.showPopup();
         vi.spyOn(window, 'confirm').mockReturnValue(true);
 
         const pending = openableAnalyticsUI.handleDeleteAll();
+        expect(openableAnalyticsDataCollector.resetAll).toHaveBeenCalledOnce();
         openableAnalyticsUI.closePopup();
-        resolvePersist(true);
+        saving.resolve(persisted);
         await pending;
 
         expect(popup()).toBeNull();
     });
 
     test('handleConfirmImport does not reopen a closed popup after its await', async () => {
-        let resolvePersist;
-        openableAnalyticsDataCollector.importContainers.mockReturnValueOnce(
-            new Promise((resolve) => {
-                resolvePersist = resolve;
-            })
-        );
+        const saving = createDeferred();
+        openableAnalyticsDataCollector.importContainers.mockReturnValueOnce(saving.promise);
         openableAnalyticsUI.showPopup();
         openableAnalyticsUI.pendingImport = {
-            source: 'edible',
+            totalOpenings: 1,
             prefixedSource: 'import:edible',
             containers: [{ containerHrid: '/items/chest', containerCount: 1, itemTotals: {} }],
             warnings: [],
         };
 
         const pending = openableAnalyticsUI.handleConfirmImport();
+        expect(openableAnalyticsDataCollector.importContainers).toHaveBeenCalledWith(
+            'import:edible',
+            expect.any(Array)
+        );
         openableAnalyticsUI.closePopup();
-        resolvePersist({ persisted: true });
+        saving.resolve({ persisted: true });
         await pending;
 
         expect(popup()).toBeNull();
@@ -927,56 +963,26 @@ describe('import auto-detect and preflight (sections 16, 21)', () => {
         expect(popup().textContent).toContain('Not a supported format.');
     });
 
-    test('a detected, ready-to-import source shows Import (not Replace) when the source is new', () => {
+    test.each([
+        ['Import', false, false],
+        ['Replace Import…', true, false],
+        ['Import', false, true],
+    ])('offers %s and checks overlap (same source %s, live %s)', (action, same, live) => {
         detectImportSource.mockReturnValue({ source: 'mwi-combat-suite' });
         parseCombatSuiteExport.mockReturnValue({
             status: 'ready',
             containers: [{ containerHrid: '/items/chest', containerCount: 5, itemTotals: {} }],
             warnings: [],
         });
-        mocks.importSourceKeys = [];
+        mocks.importSourceKeys = same ? ['import:mwi-combat-suite'] : [];
+        mocks.importedContainerHrids['import:mwi-combat-suite'] = new Set(['/items/chest']);
+        mocks.aggregates['/items/chest'] = { ...emptyAggregate(), eventsCount: live ? 3 : 0 };
         openableAnalyticsUI.showPopup();
-        openableAnalyticsUI.manageDataOpen = true;
-        openableAnalyticsUI.renderBody();
-
+        popup().querySelector('.toolasha-openable-analytics-manage-data summary').click();
         openableAnalyticsUI.beginImport('{"chests":{}}');
-
-        expect(popup().textContent).toContain('Import');
-        expect(popup().textContent).not.toContain('Replace Import');
-    });
-
-    test('re-importing an existing source shows Replace Import wording', () => {
-        detectImportSource.mockReturnValue({ source: 'mwi-combat-suite' });
-        parseCombatSuiteExport.mockReturnValue({
-            status: 'ready',
-            containers: [{ containerHrid: '/items/chest', containerCount: 5, itemTotals: {} }],
-            warnings: [],
-        });
-        mocks.importSourceKeys = ['import:mwi-combat-suite'];
-        openableAnalyticsUI.showPopup();
-        openableAnalyticsUI.manageDataOpen = true;
-        openableAnalyticsUI.renderBody();
-
-        openableAnalyticsUI.beginImport('{"chests":{}}');
-
-        expect(popup().textContent).toContain('Replace Import');
-    });
-
-    test('an overlapping container against live history shows the overlap warning, not a silent auto-dedupe', () => {
-        detectImportSource.mockReturnValue({ source: 'mwi-combat-suite' });
-        parseCombatSuiteExport.mockReturnValue({
-            status: 'ready',
-            containers: [{ containerHrid: '/items/chest', containerCount: 5, itemTotals: {} }],
-            warnings: [],
-        });
-        mocks.aggregates['/items/chest'] = { ...emptyAggregate(), eventsCount: 3 };
-        openableAnalyticsUI.showPopup();
-        openableAnalyticsUI.manageDataOpen = true;
-        openableAnalyticsUI.renderBody();
-
-        openableAnalyticsUI.beginImport('{"chests":{}}');
-
-        expect(popup().textContent).toContain('cannot be reliably deduplicated');
+        const control = [...popup().querySelectorAll('button')].find((button) => button.textContent === action);
+        expect(control.disabled).toBe(false);
+        expect(popup().textContent.includes('cannot be reliably deduplicated')).toBe(live);
     });
 
     test('a valid-empty export shows a no-op status message', () => {
@@ -996,14 +1002,19 @@ describe('import auto-detect and preflight (sections 16, 21)', () => {
         expect(popup().textContent).toContain('Existing import was not changed');
     });
 
-    test('FileReader failure shows an inline error without destroying other pending state', () => {
-        openableAnalyticsUI.showPopup();
-        openableAnalyticsUI.manageDataOpen = true;
-        openableAnalyticsUI.renderBody();
-
-        openableAnalyticsUI.pendingImport = { errorMessage: 'Could not read the selected file.' };
-        openableAnalyticsUI.renderBody();
-
+    test('FileReader failure shows an inline error and leaves the expanded container intact', () => {
+        openableAnalyticsUI.showPopup({ containerHrid: '/items/chest' });
+        popup().querySelector('.toolasha-openable-analytics-manage-data summary').click();
+        const input = popup().querySelector('input[type="file"]');
+        const file = new File(['{}'], 'import.json');
+        Object.defineProperty(input, 'files', { value: [file] });
+        const read = vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function () {
+            this.dispatchEvent(new Event('error'));
+        });
+        input.dispatchEvent(new Event('change'));
+        expect(read).toHaveBeenCalledWith(file);
+        expect(accordionRow('/items/chest').open).toBe(true);
+        expect(openableAnalyticsDataCollector.importContainers).not.toHaveBeenCalled();
         expect(popup().textContent).toContain('Could not read the selected file.');
     });
 });
@@ -1016,6 +1027,8 @@ describe('character lifecycle (section 8)', () => {
         openableAnalyticsUI.cleanup();
 
         expect(popup()).toBeNull();
+        expect(mocks.domObserverRegistrations).toHaveLength(0);
+        expect(mocks.stateChangeCallbacks).toHaveLength(0);
     });
 
     test('a stale onStateChange callback from before cleanup cannot refresh/reopen after cleanup', () => {

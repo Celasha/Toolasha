@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('../../core/data-manager.js', () => ({
     default: { getMarketListings: vi.fn(() => []), on: vi.fn(), off: vi.fn() },
@@ -112,10 +112,19 @@ describe('ListingPriceDisplay - outlier guard propagation (Top Order Price)', ()
 });
 
 describe('ListingPriceDisplay - redraw after an order book visit', () => {
+    afterEach(() => {
+        listingPriceDisplay.disable();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+        document.body.replaceChildren();
+    });
+
     test('redraws the mounted My Listings table even with Top Order Age off', () => {
         vi.useFakeTimers();
         document.body.innerHTML = '<table class="MarketplacePanel_myListingsTable__x mwi-listing-prices-set"></table>';
-        const updateTable = vi.spyOn(listingPriceDisplay, 'updateTable').mockImplementation(() => {});
+        const updateTable = vi.spyOn(listingPriceDisplay, 'updateTable').mockImplementation((table) => {
+            expect(table.classList.contains('mwi-listing-prices-set')).toBe(false);
+        });
 
         listingPriceDisplay.setupWebSocketListeners();
         const [, handler] = dataManager.on.mock.calls.find(([event]) => event === 'market_item_order_books_updated');
@@ -123,7 +132,5 @@ describe('ListingPriceDisplay - redraw after an order book visit', () => {
         vi.runAllTimers();
 
         expect(updateTable).toHaveBeenCalledWith(document.querySelector('table'));
-        updateTable.mockRestore();
-        vi.useRealTimers();
     });
 });

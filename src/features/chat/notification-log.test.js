@@ -1,8 +1,7 @@
 /**
  * Tests for the Notification Log feature: infoNotification.* capture, persistence cap, and
  * character-scoped storage. Tab-cloning DOM injection is exercised via _ensureTabInjected using a
- * minimal DOM fixture, but detailed MUI clone shape is left to manual verification (per this
- * repo's chat feature files, none of which have DOM-injection test coverage today).
+ * minimal DOM fixture. The full MUI clone shape still requires manual verification.
  */
 
 /* @vitest-environment jsdom */
@@ -32,9 +31,9 @@ vi.mock('../../core/dom-observer.js', () => ({
 
 vi.mock('../../core/storage.js', () => ({
     default: {
-        getJSON: vi.fn(async (key, _area, defaultValue) => storageData[key] ?? defaultValue),
+        getJSON: vi.fn(async (key, _area, defaultValue) => structuredClone(storageData[key] ?? defaultValue)),
         setJSON: vi.fn(async (key, value) => {
-            storageData[key] = value;
+            storageData[key] = structuredClone(value);
         }),
     },
 }));
@@ -65,26 +64,28 @@ function buildChatDom() {
     return document.querySelector('.Chat_tabsComponentContainer__abc');
 }
 
-describe('NotificationLog - capture and persistence', () => {
-    beforeEach(async () => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockReturnValue(true);
-        config.getSettingValue.mockReturnValue(100);
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-        const webSocketHook = (await import('../../core/websocket.js')).default;
-        webSocketHook.on.mockClear();
-        webSocketHook.off.mockClear();
-    });
+let feature;
+beforeEach(async () => {
+    vi.resetModules();
+    vi.resetAllMocks();
+    Object.keys(storageData).forEach((k) => delete storageData[k]);
+    const { NotificationLog } = await import('./notification-log.js');
+    feature = new NotificationLog();
+});
 
+afterEach(() => {
+    feature.disable();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    document.body.replaceChildren();
+});
+
+describe('NotificationLog - capture and persistence', () => {
     test('captures an info message and persists it under a character-scoped key', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
-        await feature._onInfoMessage({
+        feature._onInfoMessage({
             message: 'infoNotification.soldItem',
             variables: [
                 { data: '1', name: 'count' },
@@ -107,25 +108,20 @@ describe('NotificationLog - capture and persistence', () => {
                 })
         );
 
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
+        buildChatDom();
         await feature.initialize();
 
         feature._onInfoMessage({ message: 'infoNotification.soldItem', variables: [] });
 
-        // The in-memory capture must be immediate, regardless of how long the (still-pending,
-        // debounced) storage write takes to actually flush.
         expect(feature.entries).toHaveLength(1);
-
+        expect(feature.listEl.querySelectorAll('.mwi-notiflog-row')).toHaveLength(1);
         releaseWrite(true);
     });
 
     test('a message with no "message" field is ignored, not stored as a blank entry', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
-        await feature._onInfoMessage({ variables: [] });
+        feature._onInfoMessage({ variables: [] });
 
         expect(feature.entries).toHaveLength(0);
     });
@@ -134,13 +130,11 @@ describe('NotificationLog - capture and persistence', () => {
         const config = (await import('../../core/config.js')).default;
         config.getSettingValue.mockReturnValue(2);
 
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
-        await feature._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
-        await feature._onInfoMessage({ message: 'infoNotification.partyDisbanded', variables: [] });
-        await feature._onInfoMessage({ message: 'infoNotification.partyLeft', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.partyDisbanded', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.partyLeft', variables: [] });
 
         expect(feature.entries).toHaveLength(2);
         // Newest-first: the most recent two survive, the oldest (partyCreated) is dropped.
@@ -154,16 +148,16 @@ describe('NotificationLog - capture and persistence', () => {
         const dataManager = (await import('../../core/data-manager.js')).default;
         dataManager.getCurrentCharacterId.mockReturnValue('111111');
 
-        const { NotificationLog } = await import('./notification-log.js');
-        const charOne = new NotificationLog();
-        await charOne.initialize();
-        await charOne._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
+        await feature.initialize();
+        feature._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
+        feature.disable();
 
         dataManager.getCurrentCharacterId.mockReturnValue('222222');
+        const { NotificationLog } = await import('./notification-log.js');
         const charTwo = new NotificationLog();
         await charTwo.initialize();
-
         expect(charTwo.entries).toHaveLength(0);
+        charTwo.disable();
     });
 
     test('a switch during initial reads keeps one listener and only new mentions', async () => {
@@ -177,8 +171,6 @@ describe('NotificationLog - capture and persistence', () => {
                     release = resolve;
                 })
         );
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         const first = feature.initialize();
         feature.logMention({ text: 'old' });
         feature.disable();
@@ -196,7 +188,7 @@ describe('NotificationLog - capture and persistence', () => {
 
         expect(webSocketHook.on).toHaveBeenCalledOnce();
         expect(feature.entries.map((entry) => entry.text)).toEqual(['newest', 'new']);
-        expect(storageData.notificationLog_entries_222222).toBe(feature.entries);
+        expect(storageData.notificationLog_entries_222222).toEqual(feature.entries);
         expect(storageData.notificationLog_entries_111111).toEqual([
             expect.objectContaining({ text: 'old', type: 'mention' }),
             { message: 'old' },
@@ -209,8 +201,6 @@ describe('NotificationLog - capture and persistence', () => {
         config.getSetting.mockReturnValue(false);
         const webSocketHook = (await import('../../core/websocket.js')).default;
 
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         expect(webSocketHook.on).not.toHaveBeenCalled();
@@ -219,19 +209,7 @@ describe('NotificationLog - capture and persistence', () => {
 });
 
 describe('NotificationLog - display filtering', () => {
-    beforeEach(async () => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockReturnValue(true);
-        config.getSettingValue.mockReturnValue(100);
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-    });
-
     test('a hidden burst at the cap only builds the new rows and never measures layout', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         buildChatDom();
         await feature.initialize();
         const create = vi.spyOn(feature, '_createRow');
@@ -251,13 +229,11 @@ describe('NotificationLog - display filtering', () => {
     });
 
     test('eviction respects filters, including a lower cap and a transition through the empty state', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
         const config = (await import('../../core/config.js')).default;
         let limit = 3;
         config.getSettingValue.mockImplementation((key, fallback) =>
             key === 'notificationLog_maxEntries' ? limit : fallback
         );
-        const feature = new NotificationLog();
         buildChatDom();
         await feature.initialize();
         feature.activeFilters.delete('trading');
@@ -278,8 +254,6 @@ describe('NotificationLog - display filtering', () => {
     });
 
     test('game language variants invalidate existing notification rows', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         buildChatDom();
         const original = window.localStorage.getItem('i18nextLng');
         try {
@@ -298,13 +272,11 @@ describe('NotificationLog - display filtering', () => {
     });
 
     test('a changed date format still refreshes retained rows and an active reader stays scrolled up', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
         const config = (await import('../../core/config.js')).default;
         let format = 'MM-DD';
         config.getSettingValue.mockImplementation((key, fallback) =>
             key === 'market_listingDateFormat' ? format : fallback
         );
-        const feature = new NotificationLog();
         buildChatDom();
         await feature.initialize();
         feature._addEntry({ message: 'infoNotification.partyCreated', timestamp: new Date(2026, 3, 19).getTime() });
@@ -323,55 +295,31 @@ describe('NotificationLog - display filtering', () => {
     });
 
     test('unchecking a category hides matching entries but leaves them in storage', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
         feature._ensureTabInjected(container);
 
-        await feature._onInfoMessage({ message: 'infoNotification.soldItem', variables: [] });
-        await feature._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.soldItem', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
 
         expect(feature.listEl.querySelectorAll('.mwi-notiflog-row')).toHaveLength(2);
-
-        feature.activeFilters.delete('trading');
-        feature._renderList();
-
-        expect(feature.listEl.querySelectorAll('.mwi-notiflog-row')).toHaveLength(1);
-        // Storage still holds both - filtering must never delete data.
-        expect(feature.entries).toHaveLength(2);
-    });
-
-    test('toggling a filter checkbox persists the new filter set, character-scoped', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
-        await feature.initialize();
-
-        const container = buildChatDom();
-        feature._ensureTabInjected(container);
 
         const tradingCheckbox = Array.from(feature.panel.querySelectorAll('.mwi-notiflog-filter'))
             .find((label) => label.textContent.includes('Trading'))
             ?.querySelector('input');
-
-        tradingCheckbox.checked = false;
-        tradingCheckbox.dispatchEvent(new Event('change'));
-
+        tradingCheckbox.click();
+        expect(feature.listEl.querySelectorAll('.mwi-notiflog-row')).toHaveLength(1);
+        // Storage still holds both - filtering must never delete data.
+        expect(feature.entries).toHaveLength(2);
         expect(storageData['notificationLog_filters_111111']).toBeDefined();
         expect(storageData['notificationLog_filters_111111']).not.toContain('trading');
+        expect(storageData.notificationLog_entries_111111).toEqual(feature.entries);
     });
 });
 
 describe('NotificationLog - manual deletion', () => {
     beforeEach(async () => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockReturnValue(true);
-        config.getSettingValue.mockReturnValue(100);
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
         vi.stubGlobal(
             'confirm',
             vi.fn(() => true)
@@ -379,8 +327,6 @@ describe('NotificationLog - manual deletion', () => {
     });
 
     test("clicking a row's X button removes only that entry and persists the change", async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
@@ -397,12 +343,10 @@ describe('NotificationLog - manual deletion', () => {
         expect(feature.entries).toHaveLength(1);
         // partyCreated (the newer entry) should be the survivor.
         expect(feature.entries[0].message).toBe('infoNotification.partyCreated');
-        expect(storageData['notificationLog_entries_111111']).toHaveLength(1);
+        expect(storageData.notificationLog_entries_111111).toEqual(feature.entries);
     });
 
     test('Clear All prompts for confirmation and, if confirmed, deletes everything', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
@@ -427,8 +371,6 @@ describe('NotificationLog - manual deletion', () => {
             vi.fn(() => false)
         );
 
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
@@ -443,8 +385,6 @@ describe('NotificationLog - manual deletion', () => {
     });
 
     test('Clear All with no entries does not show a confirmation prompt', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
@@ -459,19 +399,7 @@ describe('NotificationLog - manual deletion', () => {
 });
 
 describe('NotificationLog - @mentions (logMention)', () => {
-    beforeEach(async () => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockReturnValue(true);
-        config.getSettingValue.mockReturnValue(100);
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-    });
-
     test('logMention adds a formatted entry distinct from infoNotification entries', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         feature.logMention({
@@ -494,8 +422,6 @@ describe('NotificationLog - @mentions (logMention)', () => {
     });
 
     test('a mention is rendered with the sender, channel, and message text', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
@@ -514,13 +440,6 @@ describe('NotificationLog - @mentions (logMention)', () => {
     });
 
     test('a mention channel is translated at render time via the game i18n bridge', async () => {
-        const gameI18n = await import('../../utils/game-i18n.js');
-        gameI18n.translateGameName.mockImplementation((namespace, hrid, fallback = '') =>
-            namespace === 'chatChannelTypeNames' ? '中文' : fallback
-        );
-
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
@@ -535,6 +454,12 @@ describe('NotificationLog - @mentions (logMention)', () => {
             timestamp: 1000,
         });
 
+        expect(feature.listEl.textContent).toContain('/chat_channel_types/chinese');
+        const gameI18n = await import('../../utils/game-i18n.js');
+        gameI18n.translateGameName.mockImplementation((namespace, hrid, fallback = '') =>
+            namespace === 'chatChannelTypeNames' && hrid === '/chat_channel_types/chinese' ? '中文' : fallback
+        );
+        feature._renderList();
         const rowText = feature.listEl.querySelector('.mwi-notiflog-row-text').textContent;
         expect(rowText).toBe('Mentioned by Someone in the 中文 channel: hey @You check this out');
     });
@@ -543,12 +468,10 @@ describe('NotificationLog - @mentions (logMention)', () => {
         const config = (await import('../../core/config.js')).default;
         config.getSettingValue.mockReturnValue(2);
 
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         feature.logMention({ channel: 'c', channelName: 'C', sName: 'A', text: 'first', timestamp: 1 });
-        await feature._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
         feature.logMention({ channel: 'c', channelName: 'C', sName: 'B', text: 'second', timestamp: 2 });
 
         expect(feature.entries).toHaveLength(2);
@@ -557,28 +480,28 @@ describe('NotificationLog - @mentions (logMention)', () => {
     });
 
     test('unchecking the Mentions filter hides mention rows but leaves them in storage', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
         feature._ensureTabInjected(container);
 
         feature.logMention({ channel: 'c', channelName: 'C', sName: 'A', text: 'hi', timestamp: 1 });
-        await feature._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
 
         expect(feature.listEl.querySelectorAll('.mwi-notiflog-row')).toHaveLength(2);
 
-        feature.activeFilters.delete('mentions');
-        feature._renderList();
+        const mentionsCheckbox = Array.from(feature.panel.querySelectorAll('.mwi-notiflog-filter'))
+            .find((label) => label.textContent.includes('Mentions'))
+            ?.querySelector('input');
+        mentionsCheckbox.click();
+        expect(storageData.notificationLog_filters_111111).not.toContain('mentions');
+        expect(storageData.notificationLog_entries_111111).toEqual(feature.entries);
 
         expect(feature.listEl.querySelectorAll('.mwi-notiflog-row')).toHaveLength(1);
         expect(feature.entries).toHaveLength(2);
     });
 
     test('a "Mentions" filter checkbox is offered in the filter bar', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
@@ -594,8 +517,6 @@ describe('NotificationLog - @mentions (logMention)', () => {
         const config = (await import('../../core/config.js')).default;
         config.getSetting.mockReturnValue(false);
 
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         feature.logMention({ channel: 'c', channelName: 'C', sName: 'A', text: 'hi', timestamp: 1 });
@@ -604,19 +525,13 @@ describe('NotificationLog - @mentions (logMention)', () => {
     });
 
     test("a mention's X button removes only that entry", async () => {
-        vi.stubGlobal(
-            'confirm',
-            vi.fn(() => true)
-        );
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
         feature._ensureTabInjected(container);
 
         feature.logMention({ channel: 'c', channelName: 'C', sName: 'A', text: 'hi', timestamp: 1 });
-        await feature._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.partyCreated', variables: [] });
         expect(feature.entries).toHaveLength(2);
 
         // Display order is oldest-at-top; row 0 is the mention (logged first).
@@ -629,19 +544,7 @@ describe('NotificationLog - @mentions (logMention)', () => {
 });
 
 describe('NotificationLog - tab activation', () => {
-    beforeEach(async () => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockReturnValue(true);
-        config.getSettingValue.mockReturnValue(100);
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-    });
-
     test('clicking the injected tab activates it and adds the active class to the chat panel root', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
@@ -654,8 +557,6 @@ describe('NotificationLog - tab activation', () => {
     });
 
     test('clicking a native game tab deactivates our tab and removes the active class', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
 
         const container = buildChatDom();
@@ -672,31 +573,15 @@ describe('NotificationLog - tab activation', () => {
 });
 
 describe('NotificationLog - timestamp date and age-color ramp (#774)', () => {
-    beforeEach(async () => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockReturnValue(true);
-        config.getSettingValue.mockReturnValue(100);
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-    });
-
-    afterEach(() => {
-        vi.useRealTimers();
-    });
-
     test("today's entry renders the date alongside the time and the most prominent color", async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date(2026, 9, 15, 14, 0, 0));
 
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
         const container = buildChatDom();
         feature._ensureTabInjected(container);
 
-        await feature._onInfoMessage({ message: 'infoNotification.soldItem', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.soldItem', variables: [] });
 
         const timeSpan = feature.listEl.querySelector('.mwi-notiflog-time');
         expect(timeSpan.textContent).toContain('10-15'); // date is now always present
@@ -708,8 +593,6 @@ describe('NotificationLog - timestamp date and age-color ramp (#774)', () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date(2026, 9, 15, 14, 0, 0));
 
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
         const container = buildChatDom();
         feature._ensureTabInjected(container);
@@ -729,8 +612,6 @@ describe('NotificationLog - timestamp date and age-color ramp (#774)', () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date(2026, 9, 15, 14, 0, 0));
 
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
         const container = buildChatDom();
         feature._ensureTabInjected(container);
@@ -749,24 +630,20 @@ describe('NotificationLog - timestamp date and age-color ramp (#774)', () => {
         });
 
         const spans = feature.listEl.querySelectorAll('.mwi-notiflog-time');
-        const colors = Array.from(spans).map((s) => s.style.color);
-        // Oldest-first display order: 2-days-ago row, then yesterday row.
-        expect(new Set(colors).size).toBe(2);
-        expect(colors).not.toContain('rgb(255, 166, 87)');
-        expect(colors).not.toContain('rgb(139, 148, 158)');
+        const colors = new Map(Array.from(spans, (span) => [Number(span.dataset.ts), span.style.color]));
+        expect(colors.get(new Date(2026, 9, 14, 9).getTime())).toBe('rgb(255, 192, 138)');
+        expect(colors.get(new Date(2026, 9, 13, 9).getTime())).toBe('rgb(255, 224, 189)');
     });
 
     test('_activateTab starts a periodic refresh that advances a color as time passes, without a new entry arriving', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date(2026, 9, 15, 23, 59, 0));
 
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
         const container = buildChatDom();
         feature._ensureTabInjected(container);
 
-        await feature._onInfoMessage({ message: 'infoNotification.soldItem', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.soldItem', variables: [] });
         feature._activateTab();
 
         const timeSpan = feature.listEl.querySelector('.mwi-notiflog-time');
@@ -782,8 +659,6 @@ describe('NotificationLog - timestamp date and age-color ramp (#774)', () => {
     test('age refresh skips same-day scans and catches up after a hidden midnight', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date(2026, 9, 15, 14));
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         buildChatDom();
         await feature.initialize();
         feature._onInfoMessage({ message: 'infoNotification.partyCreated' });
@@ -801,54 +676,41 @@ describe('NotificationLog - timestamp date and age-color ramp (#774)', () => {
 
     test('_deactivateTab stops the periodic refresh so it does not keep running while the tab is hidden', async () => {
         vi.useFakeTimers();
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
         const container = buildChatDom();
         feature._ensureTabInjected(container);
 
         feature._activateTab();
-        expect(feature._ageRefreshInterval).not.toBeNull();
+        const refresh = feature._ageRefreshInterval;
+        expect(refresh).not.toBeNull();
+        const clearSpy = vi.spyOn(globalThis, 'clearInterval');
         feature._deactivateTab();
+        expect(clearSpy).toHaveBeenCalledWith(refresh);
         expect(feature._ageRefreshInterval).toBeNull();
     });
 
     test('disable() clears the periodic refresh timer', async () => {
         vi.useFakeTimers();
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
         const container = buildChatDom();
         feature._ensureTabInjected(container);
 
         feature._activateTab();
+        const refresh = feature._ageRefreshInterval;
+        expect(refresh).not.toBeNull();
         const clearSpy = vi.spyOn(globalThis, 'clearInterval');
         feature.disable();
-
-        expect(clearSpy).toHaveBeenCalled();
-        clearSpy.mockRestore();
+        expect(clearSpy).toHaveBeenCalledWith(refresh);
     });
 });
 
 describe('NotificationLog - category badges (#774 follow-up)', () => {
-    beforeEach(async () => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockReturnValue(true);
-        config.getSettingValue.mockReturnValue(100);
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-    });
-
     test('a trading entry renders a badge labeled "Trading" in the mapped accent color', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
         const container = buildChatDom();
         feature._ensureTabInjected(container);
 
-        await feature._onInfoMessage({ message: 'infoNotification.soldItem', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.soldItem', variables: [] });
 
         const badge = feature.listEl.querySelector('.mwi-notiflog-badge');
         expect(badge.textContent).toBe('Trading');
@@ -856,8 +718,6 @@ describe('NotificationLog - category badges (#774 follow-up)', () => {
     });
 
     test('a mention entry renders the "Mentions" badge in its mapped color', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
         const container = buildChatDom();
         feature._ensureTabInjected(container);
@@ -876,14 +736,12 @@ describe('NotificationLog - category badges (#774 follow-up)', () => {
     });
 
     test('a category with no explicit color mapping falls back to the neutral/system tone', async () => {
-        const { NotificationLog } = await import('./notification-log.js');
-        const feature = new NotificationLog();
         await feature.initialize();
         const container = buildChatDom();
         feature._ensureTabInjected(container);
 
         // 'houseConstructed' maps to the 'house' category, which has no explicit badge color.
-        await feature._onInfoMessage({ message: 'infoNotification.houseConstructed', variables: [] });
+        feature._onInfoMessage({ message: 'infoNotification.houseConstructed', variables: [] });
 
         const badge = feature.listEl.querySelector('.mwi-notiflog-badge');
         expect(badge.style.color).toBe('rgb(139, 148, 158)'); // #8b949e, same as the age-ramp default

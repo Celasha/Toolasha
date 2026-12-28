@@ -36,12 +36,20 @@ import {
     sanitizeSkillLoadoutAssignments,
 } from './lab-sim-loadout-resolution.js';
 
+import {
+    ACCENT,
+    ACCENT_BORDER,
+    ACCENT_BG,
+    ACCENT_BTN_BG,
+    ACCENT_BTN_BORDER,
+    tabStyle,
+    progressBar,
+    populatePlayerOptions,
+    setupResize,
+} from './sim-panel-controls.js';
+import { trackPanelDrag } from '../../utils/panel-drag.js';
+
 const PANEL_ID = 'mwi-lab-sim-panel';
-const ACCENT = '#4a9eff';
-const ACCENT_BORDER = 'rgba(74, 158, 255, 0.5)';
-const ACCENT_BG = 'rgba(74, 158, 255, 0.12)';
-const ACCENT_BTN_BG = 'rgba(74, 158, 255, 0.2)';
-const ACCENT_BTN_BORDER = 'rgba(74, 158, 255, 0.4)';
 
 /**
  * @param {number} seconds
@@ -54,6 +62,108 @@ function formatElapsed(seconds) {
     return `${m}m ${s}s`;
 }
 
+const LAB_TABS = [
+    ['configure', () => t('labSim.tabConfigure')],
+    ['maxlevel', () => t('labSim.tabMaxLevel')],
+    ['upgrade', () => t('labSim.tabUpgrade')],
+    ['skilling', () => t('labSim.tabSkilling')],
+];
+
+function labSkills() {
+    return [
+        {
+            hrid: '/skills/woodcutting',
+            label: t('labSim.skillWoodcutting'),
+            actionType: '/action_types/woodcutting',
+        },
+        { hrid: '/skills/foraging', label: t('labSim.skillForaging'), actionType: '/action_types/foraging' },
+        { hrid: '/skills/milking', label: t('labSim.skillMilking'), actionType: '/action_types/milking' },
+        { hrid: '/skills/cooking', label: t('labSim.skillCooking'), actionType: '/action_types/cooking' },
+        { hrid: '/skills/brewing', label: t('labSim.skillBrewing'), actionType: '/action_types/brewing' },
+        {
+            hrid: '/skills/cheesesmithing',
+            label: t('labSim.skillCheesesmithing'),
+            actionType: '/action_types/cheesesmithing',
+        },
+        { hrid: '/skills/crafting', label: t('labSim.skillCrafting'), actionType: '/action_types/crafting' },
+        { hrid: '/skills/tailoring', label: t('labSim.skillTailoring'), actionType: '/action_types/tailoring' },
+        { hrid: '/skills/alchemy', label: t('labSim.skillAlchemy'), actionType: '/action_types/alchemy' },
+        { hrid: '/skills/enhancing', label: t('labSim.skillEnhancing'), actionType: '/action_types/enhancing' },
+    ];
+}
+
+function crateSelectors(prefix) {
+    const crateSelectStyle =
+        'background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:3px 6px; font-size:12px;';
+    const selector = (type, label) => `
+            <label style="color:#888;">${label}</label>
+            <select id="${prefix}-${type}" style="${crateSelectStyle}">
+                <option value="">${t('labSim.crateNone')}</option>
+                <option value="/items/basic_${type}_crate">${t('labSim.crateBasic')}</option>
+                <option value="/items/advanced_${type}_crate">${t('labSim.crateAdvanced')}</option>
+                <option value="/items/expert_${type}_crate" selected>${t('labSim.crateExpert')}</option>
+            </select>`;
+    return (
+        selector('tea', t('labSim.teaLabel')) +
+        selector('coffee', t('labSim.coffeeLabel')) +
+        selector('food', t('labSim.foodLabel'))
+    );
+}
+
+function selectedCrates(panel, prefix) {
+    return ['tea', 'coffee', 'food'].map((type) => panel?.querySelector(`#${prefix}-${type}`)?.value).filter(Boolean);
+}
+
+function updateProgress(panel, prefix, { current, total, description }) {
+    const fill = panel.querySelector(`#${prefix}-progress-fill`);
+    const text = panel.querySelector(`#${prefix}-progress-text`);
+    if (fill) fill.style.width = `${Math.round((current / total) * 100)}%`;
+    if (text) text.textContent = t('labSim.progressCurrentTotalDesc', { current, total, description });
+}
+
+const thStyle =
+    'text-align:right; padding:4px; color:#888; border-bottom:1px solid #333; cursor:pointer; user-select:none;';
+const thLeftStyle =
+    'text-align:left; padding:4px; color:#888; border-bottom:1px solid #333; cursor:pointer; user-select:none;';
+const tdStyle = 'padding:3px 4px; text-align:right;';
+const sortRows = (rows, key, dir) => {
+    rows.sort((a, b) => {
+        const av = a[key],
+            bv = b[key];
+        if (typeof av === 'string') return dir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
+        return dir === 'asc' ? av - bv : bv - av;
+    });
+};
+
+const arrow = (dir) => (dir === 'asc' ? ' \u25B2' : ' \u25BC');
+
+function upgradeHeader(sortState, table) {
+    const s = sortState[table];
+    return (label, key, align) => {
+        const style = align === 'left' ? thLeftStyle : thStyle;
+        const ind = s.key === key ? arrow(s.dir) : '';
+        return `<th data-sort-key="${key}" data-table="${table}" style="${style}">${label}${ind}</th>`;
+    };
+}
+
+function bindSort(container, sortState, renderAll) {
+    // Each run replaces the data and handler on this dedicated results container.
+    container.onclick = (e) => {
+        const th = e.target.closest('th[data-sort-key]');
+        if (!th) return;
+        const table = th.dataset.table;
+        const key = th.dataset.sortKey;
+        const state = sortState[table];
+        if (state.key === key) {
+            state.dir = state.dir === 'desc' ? 'asc' : 'desc';
+        } else {
+            state.key = key;
+            state.dir = key === 'desc' ? 'asc' : 'desc';
+        }
+        renderAll();
+    };
+}
+
 class LabSimUI {
     constructor() {
         this.panel = null;
@@ -62,11 +172,6 @@ class LabSimUI {
         this.isRunning = false;
         this.isDragging = false;
         this.dragOffset = { x: 0, y: 0 };
-        this.elapsedTimer = null;
-        this._activeTab = 'configure';
-        this._maxLevel = null;
-        this._labyFindMaxMode = false;
-        this._labyResults = null;
         this._upgradeAborted = false;
         this._skillingAborted = false;
         this._skillLoadouts = {};
@@ -125,26 +230,10 @@ class LabSimUI {
         const tabBar = document.createElement('div');
         tabBar.id = 'mwi-labsim-tabbar';
         tabBar.style.cssText = 'display:flex; gap:0; padding:0; flex-shrink:0; border-bottom:1px solid #222;';
-        const tabStyle = (active) => `
-            flex: 1;
-            padding: 7px 0;
-            text-align: center;
-            font-size: 12px;
-            font-weight: 600;
-            cursor: pointer;
-            border: none;
-            font-family: inherit;
-            transition: all 0.1s;
-            background: ${active ? ACCENT_BG : 'transparent'};
-            color: ${active ? ACCENT : '#888'};
-            border-bottom: 2px solid ${active ? ACCENT : 'transparent'};
-        `;
-        tabBar.innerHTML = `
-            <button id="mwi-labsim-tab-configure" style="${tabStyle(true)}">${t('labSim.tabConfigure')}</button>
-            <button id="mwi-labsim-tab-maxlevel" style="${tabStyle(false)}">${t('labSim.tabMaxLevel')}</button>
-            <button id="mwi-labsim-tab-upgrade" style="${tabStyle(false)}">${t('labSim.tabUpgrade')}</button>
-            <button id="mwi-labsim-tab-skilling" style="${tabStyle(false)}">${t('labSim.tabSkilling')}</button>
-        `;
+        tabBar.innerHTML = LAB_TABS.map(
+            ([key, label]) =>
+                `<button id="mwi-labsim-tab-${key}" style="${tabStyle(key === 'configure')}">${label()}</button>`
+        ).join('');
 
         const selectStyle =
             'background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:3px 6px; font-size:12px; flex:1; min-width:0;';
@@ -180,31 +269,7 @@ class LabSimUI {
             flex-shrink: 0;
             font-size: 12px;
         `;
-        const crateSelectStyle =
-            'background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:3px 6px; font-size:12px;';
-        crateRow.innerHTML = `
-            <label style="color:#888;">${t('labSim.teaLabel')}</label>
-            <select id="mwi-labsim-tea" style="${crateSelectStyle}">
-                <option value="">${t('labSim.crateNone')}</option>
-                <option value="/items/basic_tea_crate">${t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_tea_crate">${t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_tea_crate" selected>${t('labSim.crateExpert')}</option>
-            </select>
-            <label style="color:#888;">${t('labSim.coffeeLabel')}</label>
-            <select id="mwi-labsim-coffee" style="${crateSelectStyle}">
-                <option value="">${t('labSim.crateNone')}</option>
-                <option value="/items/basic_coffee_crate">${t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_coffee_crate">${t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_coffee_crate" selected>${t('labSim.crateExpert')}</option>
-            </select>
-            <label style="color:#888;">${t('labSim.foodLabel')}</label>
-            <select id="mwi-labsim-food" style="${crateSelectStyle}">
-                <option value="">${t('labSim.crateNone')}</option>
-                <option value="/items/basic_food_crate">${t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_food_crate">${t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_food_crate" selected>${t('labSim.crateExpert')}</option>
-            </select>
-        `;
+        crateRow.innerHTML = crateSelectors('mwi-labsim');
 
         const editorArea = document.createElement('div');
         editorArea.id = 'mwi-labsim-editor';
@@ -278,10 +343,7 @@ class LabSimUI {
         maxLevelProgress.style.cssText = 'display:none; padding:6px 14px; flex-shrink:0;';
         maxLevelProgress.innerHTML = `
             <div style="display:flex; align-items:center; gap:8px;">
-                <div style="flex:1; background:#1a1a2e; border-radius:4px; height:18px; overflow:hidden; position:relative; border:1px solid #333;">
-                    <div id="mwi-labsim-progress-fill" style="height:100%; width:0%; background:linear-gradient(90deg, ${ACCENT_BTN_BG}, ${ACCENT}); border-radius:3px; transition:width 0.2s ease;"></div>
-                    <span id="mwi-labsim-progress-text" style="position:absolute; top:0; left:0; right:0; text-align:center; font-size:11px; line-height:18px; color:#e0e0e0; font-weight:600;">0%</span>
-                </div>
+                ${progressBar('mwi-labsim-progress', '0%')}
                 <button id="mwi-labsim-stop" style="
                     background:rgba(255,80,80,0.2); color:#f44; border:1px solid rgba(255,80,80,0.4);
                     border-radius:4px; padding:2px 10px; font-size:11px; cursor:pointer; font-weight:600;">${t('labSim.stopButton')}</button>
@@ -338,10 +400,7 @@ class LabSimUI {
         upgradeProgress.style.cssText = 'display:none; padding:6px 14px; flex-shrink:0;';
         upgradeProgress.innerHTML = `
             <div style="display:flex; align-items:center; gap:8px;">
-                <div style="flex:1; background:#1a1a2e; border-radius:4px; height:18px; overflow:hidden; position:relative; border:1px solid #333;">
-                    <div id="mwi-labsim-upgrade-progress-fill" style="height:100%; width:0%; background:linear-gradient(90deg, ${ACCENT_BTN_BG}, ${ACCENT}); border-radius:3px; transition:width 0.2s ease;"></div>
-                    <span id="mwi-labsim-upgrade-progress-text" style="position:absolute; top:0; left:0; right:0; text-align:center; font-size:11px; line-height:18px; color:#e0e0e0; font-weight:600;">0 / 0</span>
-                </div>
+                ${progressBar('mwi-labsim-upgrade-progress', '0 / 0')}
             </div>
         `;
 
@@ -406,16 +465,9 @@ class LabSimUI {
                 font-family:inherit;
                 margin-left:auto;">
                 <option value="">${t('labSim.allSkillsOption')}</option>
-                <option value="/skills/woodcutting">${t('labSim.skillWoodcutting')}</option>
-                <option value="/skills/foraging">${t('labSim.skillForaging')}</option>
-                <option value="/skills/milking">${t('labSim.skillMilking')}</option>
-                <option value="/skills/cooking">${t('labSim.skillCooking')}</option>
-                <option value="/skills/brewing">${t('labSim.skillBrewing')}</option>
-                <option value="/skills/cheesesmithing">${t('labSim.skillCheesesmithing')}</option>
-                <option value="/skills/crafting">${t('labSim.skillCrafting')}</option>
-                <option value="/skills/tailoring">${t('labSim.skillTailoring')}</option>
-                <option value="/skills/alchemy">${t('labSim.skillAlchemy')}</option>
-                <option value="/skills/enhancing">${t('labSim.skillEnhancing')}</option>
+                ${labSkills()
+                    .map((skill) => `<option value="${skill.hrid}">${skill.label}</option>`)
+                    .join('')}
             </select>
         `;
 
@@ -424,29 +476,7 @@ class LabSimUI {
             display: flex; align-items: center; gap: 10px;
             padding: 6px 14px; border-bottom: 1px solid #222; flex-shrink: 0; font-size: 12px;
         `;
-        skillingCrateRow.innerHTML = `
-            <label style="color:#888;">${t('labSim.teaLabel')}</label>
-            <select id="mwi-labsim-skilling-tea" style="${crateSelectStyle}">
-                <option value="">${t('labSim.crateNone')}</option>
-                <option value="/items/basic_tea_crate">${t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_tea_crate">${t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_tea_crate" selected>${t('labSim.crateExpert')}</option>
-            </select>
-            <label style="color:#888;">${t('labSim.coffeeLabel')}</label>
-            <select id="mwi-labsim-skilling-coffee" style="${crateSelectStyle}">
-                <option value="">${t('labSim.crateNone')}</option>
-                <option value="/items/basic_coffee_crate">${t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_coffee_crate">${t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_coffee_crate" selected>${t('labSim.crateExpert')}</option>
-            </select>
-            <label style="color:#888;">${t('labSim.foodLabel')}</label>
-            <select id="mwi-labsim-skilling-food" style="${crateSelectStyle}">
-                <option value="">${t('labSim.crateNone')}</option>
-                <option value="/items/basic_food_crate">${t('labSim.crateBasic')}</option>
-                <option value="/items/advanced_food_crate">${t('labSim.crateAdvanced')}</option>
-                <option value="/items/expert_food_crate" selected>${t('labSim.crateExpert')}</option>
-            </select>
-        `;
+        skillingCrateRow.innerHTML = crateSelectors('mwi-labsim-skilling');
 
         const skillingLoadoutArea = document.createElement('div');
         skillingLoadoutArea.id = 'mwi-labsim-skilling-loadouts';
@@ -465,10 +495,7 @@ class LabSimUI {
         skillingProgress.style.cssText = 'display:none; padding:6px 14px; flex-shrink:0;';
         skillingProgress.innerHTML = `
             <div style="display:flex; align-items:center; gap:8px;">
-                <div style="flex:1; background:#1a1a2e; border-radius:4px; height:18px; overflow:hidden; position:relative; border:1px solid #333;">
-                    <div id="mwi-labsim-skilling-progress-fill" style="height:100%; width:0%; background:linear-gradient(90deg, ${ACCENT_BTN_BG}, ${ACCENT}); border-radius:3px; transition:width 0.2s ease;"></div>
-                    <span id="mwi-labsim-skilling-progress-text" style="position:absolute; top:0; left:0; right:0; text-align:center; font-size:11px; line-height:18px; color:#e0e0e0; font-weight:600;">0 / 0</span>
-                </div>
+                ${progressBar('mwi-labsim-skilling-progress', '0 / 0')}
             </div>
         `;
 
@@ -512,7 +539,7 @@ class LabSimUI {
             z-index: 1;
         `;
         this.panel.appendChild(resizeHandle);
-        this._setupResize(resizeHandle);
+        this._disposeResize = setupResize(this.panel, resizeHandle);
 
         document.body.appendChild(this.panel);
         registerFloatingPanel(this.panel);
@@ -524,16 +551,9 @@ class LabSimUI {
         this.panel.addEventListener('mousedown', () => bringPanelToFront(this.panel));
 
         // Tab switching
-        this.panel
-            .querySelector('#mwi-labsim-tab-configure')
-            .addEventListener('click', () => this._switchTab('configure'));
-        this.panel
-            .querySelector('#mwi-labsim-tab-maxlevel')
-            .addEventListener('click', () => this._switchTab('maxlevel'));
-        this.panel.querySelector('#mwi-labsim-tab-upgrade').addEventListener('click', () => this._switchTab('upgrade'));
-        this.panel
-            .querySelector('#mwi-labsim-tab-skilling')
-            .addEventListener('click', () => this._switchTab('skilling'));
+        for (const [key] of LAB_TABS) {
+            this.panel.querySelector('#mwi-labsim-tab-' + key).addEventListener('click', () => this._switchTab(key));
+        }
 
         // Configure listeners
         this.panel.querySelector('#mwi-labsim-monster').addEventListener('change', (e) => {
@@ -549,7 +569,6 @@ class LabSimUI {
             this.panel.querySelector('#mwi-labsim-progress').style.display = 'none';
         });
         this.panel.querySelector('#mwi-labsim-findmax').addEventListener('change', (e) => {
-            this._labyFindMaxMode = e.target.checked;
             const levelInput = this.panel.querySelector('#mwi-labsim-level');
             levelInput.disabled = e.target.checked;
             levelInput.style.opacity = e.target.checked ? '0.4' : '1';
@@ -606,13 +625,6 @@ class LabSimUI {
             .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
             .join('');
         const loadoutId = dataManager.characterData?.characterSetting?.[`labyrinthLoadout${pascal}`];
-        if (!loadoutId) {
-            // Native setting has no saved loadout for this monster: Current Gear is the
-            // explicit configuration. Never carry the previous monster's loadout forward.
-            this._editor.applyLoadoutByName('');
-            return;
-        }
-
         // Preserve the native configured loadout identity even when it is currently
         // unavailable or the referenced saved loadout was deleted. SimEditor marks that
         // selection as blocking so combat calculations cannot run the previous DTO while
@@ -627,21 +639,9 @@ class LabSimUI {
         const select = this.panel?.querySelector('#mwi-labsim-upgrade-player');
         if (!select) return;
 
-        const playerInfo = this._editor?.getPlayerInfo() || [];
-        select.innerHTML = '';
-        playerInfo.forEach((p, i) => {
-            const option = document.createElement('option');
-            option.value = i;
-            option.textContent = p.name || t('labSim.playerFallbackName', { index: i + 1 });
-            select.appendChild(option);
-        });
-
-        if (playerInfo.length === 0) {
-            const option = document.createElement('option');
-            option.value = 0;
-            option.textContent = t('labSim.playerFallbackName', { index: 1 });
-            select.appendChild(option);
-        }
+        populatePlayerOptions(select, this._editor?.getPlayerInfo() || [], (index) =>
+            t('labSim.playerFallbackName', { index })
+        );
     }
 
     /** @private */
@@ -710,54 +710,18 @@ class LabSimUI {
      * @returns {string[]}
      */
     getSelectedCrates() {
-        const crates = [];
-        const teaHrid = this.panel?.querySelector('#mwi-labsim-tea')?.value;
-        const coffeeHrid = this.panel?.querySelector('#mwi-labsim-coffee')?.value;
-        const foodHrid = this.panel?.querySelector('#mwi-labsim-food')?.value;
-        if (teaHrid) crates.push(teaHrid);
-        if (coffeeHrid) crates.push(coffeeHrid);
-        if (foodHrid) crates.push(foodHrid);
-        return crates;
+        return selectedCrates(this.panel, 'mwi-labsim');
     }
 
     /** @private */
     _switchTab(tab) {
-        this._activeTab = tab;
-        const configureContent = this.panel.querySelector('#mwi-labsim-configure-content');
-        const maxLevelContent = this.panel.querySelector('#mwi-labsim-maxlevel-content');
-        const upgradeContent = this.panel.querySelector('#mwi-labsim-upgrade-content');
-        const skillingContent = this.panel.querySelector('#mwi-labsim-skilling-content');
-        const tabConfigure = this.panel.querySelector('#mwi-labsim-tab-configure');
-        const tabMaxLevel = this.panel.querySelector('#mwi-labsim-tab-maxlevel');
-        const tabUpgrade = this.panel.querySelector('#mwi-labsim-tab-upgrade');
-        const tabSkilling = this.panel.querySelector('#mwi-labsim-tab-skilling');
-
-        const activeStyle = `flex:1; padding:7px 0; text-align:center; font-size:12px; font-weight:600; cursor:pointer; border:none; font-family:inherit; transition:all 0.1s; background:${ACCENT_BG}; color:${ACCENT}; border-bottom:2px solid ${ACCENT};`;
-        const inactiveStyle =
-            'flex:1; padding:7px 0; text-align:center; font-size:12px; font-weight:600; cursor:pointer; border:none; font-family:inherit; transition:all 0.1s; background:transparent; color:#888; border-bottom:2px solid transparent;';
-
-        configureContent.style.display = 'none';
-        maxLevelContent.style.display = 'none';
-        upgradeContent.style.display = 'none';
-        skillingContent.style.display = 'none';
-        tabConfigure.style.cssText = inactiveStyle;
-        tabMaxLevel.style.cssText = inactiveStyle;
-        tabUpgrade.style.cssText = inactiveStyle;
-        tabSkilling.style.cssText = inactiveStyle;
-
-        if (tab === 'configure') {
-            configureContent.style.display = 'flex';
-            tabConfigure.style.cssText = activeStyle;
-        } else if (tab === 'maxlevel') {
-            maxLevelContent.style.display = 'flex';
-            tabMaxLevel.style.cssText = activeStyle;
-        } else if (tab === 'upgrade') {
-            upgradeContent.style.display = 'flex';
-            tabUpgrade.style.cssText = activeStyle;
-            this._populateUpgradePlayerSelector();
-        } else if (tab === 'skilling') {
-            skillingContent.style.display = 'flex';
-            tabSkilling.style.cssText = activeStyle;
+        for (const [key] of LAB_TABS) {
+            const active = tab === key;
+            this.panel.querySelector(`#mwi-labsim-${key}-content`).style.display = active ? 'flex' : 'none';
+            this.panel.querySelector('#mwi-labsim-tab-' + key).style.cssText = tabStyle(active);
+        }
+        if (tab === 'upgrade') this._populateUpgradePlayerSelector();
+        else if (tab === 'skilling') {
             if (!this._skillingEditor.isInitialized()) {
                 this._skillingEditor.initEditor().then(() => this._renderSkillLoadoutTable());
             } else {
@@ -848,7 +812,7 @@ class LabSimUI {
         const simStartTime = Date.now();
 
         try {
-            if (this._labyFindMaxMode) {
+            if (this.panel.querySelector('#mwi-labsim-findmax').checked) {
                 const threshold =
                     Math.min(
                         100,
@@ -878,7 +842,6 @@ class LabSimUI {
                     }
                 );
 
-                this._maxLevel = maxResult.maxLevel;
                 const levelInput = this.panel.querySelector('#mwi-labsim-level');
                 if (levelInput) levelInput.value = maxResult.maxLevel;
 
@@ -915,8 +878,6 @@ class LabSimUI {
             runBtn.style.opacity = '1';
             runBtn.style.cursor = 'pointer';
             progressContainer.style.display = 'none';
-            clearInterval(this.elapsedTimer);
-            this.elapsedTimer = null;
         }
     }
 
@@ -1055,6 +1016,7 @@ class LabSimUI {
         const runBtn = this.panel.querySelector('#mwi-labsim-upgrade-run');
         const stopBtn = this.panel.querySelector('#mwi-labsim-upgrade-stop');
         progressEl.style.display = 'block';
+        resultsEl.onclick = null;
         resultsEl.innerHTML = '';
         runBtn.style.display = 'none';
         stopBtn.style.display = 'inline-block';
@@ -1073,12 +1035,8 @@ class LabSimUI {
                     labyrinthCombatBuffs,
                     upgradeMode: 'equipment',
                 },
-                ({ current, total, description }) => {
-                    if (this._upgradeAborted) return;
-                    const fill = this.panel.querySelector('#mwi-labsim-upgrade-progress-fill');
-                    const text = this.panel.querySelector('#mwi-labsim-upgrade-progress-text');
-                    if (fill) fill.style.width = `${Math.round((current / total) * 100)}%`;
-                    if (text) text.textContent = t('labSim.progressCurrentTotalDesc', { current, total, description });
+                (progress) => {
+                    if (!this._upgradeAborted) updateProgress(this.panel, 'mwi-labsim-upgrade', progress);
                 },
                 { abortSignal: () => this._upgradeAborted }
             );
@@ -1098,6 +1056,7 @@ class LabSimUI {
 
     /** @private */
     _renderUpgradeResults(analysisResult, container) {
+        container.onclick = null;
         const results = analysisResult?.results;
         if (!results || !results.length) {
             container.innerHTML = `<div style="color:#888; font-size:12px; padding:20px 0; text-align:center;">${t('labSim.noUpgradeCandidates')}</div>`;
@@ -1107,21 +1066,12 @@ class LabSimUI {
 
         const tokenResults = results.filter((r) => r.costType === 'token');
         const goldResults = results.filter((r) => r.costType === 'gold');
-        const thStyle =
-            'text-align:right; padding:4px; color:#888; border-bottom:1px solid #333; cursor:pointer; user-select:none;';
-        const thLeftStyle =
-            'text-align:left; padding:4px; color:#888; border-bottom:1px solid #333; cursor:pointer; user-select:none;';
-        const tdStyle = 'padding:3px 4px; text-align:right;';
 
         // Pre-compute row data for sorting
         const tokenRows = tokenResults.map((r) => {
             let rateVal, deltaVal, rateStr;
 
-            if (r.metricType === 'clearRate') {
-                rateVal = (r.clearRate || 0) * 100;
-                deltaVal = (r.clearRateDelta || 0) * 100;
-                rateStr = formatFixed(rateVal, 1) + '%';
-            } else if (r.metricType === 'experience') {
+            if (r.metricType === 'experience') {
                 rateVal = 0;
                 deltaVal = r.xpDeltaPct || 0;
                 rateStr = t('labSim.xpAbbreviation');
@@ -1176,24 +1126,8 @@ class LabSimUI {
         // Sort state
         const sortState = { token: { key: 'tokensPerPct', dir: 'asc' }, gold: { key: 'goldPerPct', dir: 'asc' } };
 
-        const sortRows = (rows, key, dir) => {
-            rows.sort((a, b) => {
-                const av = a[key],
-                    bv = b[key];
-                if (typeof av === 'string') return dir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
-                return dir === 'asc' ? av - bv : bv - av;
-            });
-        };
-
-        const arrow = (dir) => (dir === 'asc' ? ' \u25B2' : ' \u25BC');
-
         const renderTokenTable = () => {
-            const s = sortState.token;
-            const th = (label, key, align) => {
-                const style = align === 'left' ? thLeftStyle : thStyle;
-                const ind = s.key === key ? arrow(s.dir) : '';
-                return `<th data-sort-key="${key}" data-table="token" style="${style}">${label}${ind}</th>`;
-            };
+            const th = upgradeHeader(sortState, 'token');
 
             let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${t('labSim.tokenUpgradesHeader')}</div>`;
             html += '<table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:12px;">';
@@ -1219,12 +1153,7 @@ class LabSimUI {
         };
 
         const renderGoldTable = () => {
-            const s = sortState.gold;
-            const th = (label, key, align) => {
-                const style = align === 'left' ? thLeftStyle : thStyle;
-                const ind = s.key === key ? arrow(s.dir) : '';
-                return `<th data-sort-key="${key}" data-table="gold" style="${style}">${label}${ind}</th>`;
-            };
+            const th = upgradeHeader(sortState, 'gold');
 
             let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${t('labSim.goldUpgradesHeader')}</div>`;
             html += '<table style="width:100%; border-collapse:collapse; font-size:11px;">';
@@ -1260,34 +1189,14 @@ class LabSimUI {
 
         renderAll();
 
-        container.addEventListener('click', (e) => {
-            const th = e.target.closest('th[data-sort-key]');
-            if (!th) return;
-            const table = th.dataset.table;
-            const key = th.dataset.sortKey;
-            const state = sortState[table];
-            if (state.key === key) {
-                state.dir = state.dir === 'desc' ? 'asc' : 'desc';
-            } else {
-                state.key = key;
-                state.dir = key === 'desc' ? 'asc' : 'desc';
-            }
-            renderAll();
-        });
+        bindSort(container, sortState, renderAll);
 
         this._setStatus(t('labSim.statusUpgradeCandidatesAnalyzed', { count: results.length }));
     }
 
     /** @private */
     _getSkillingCrates() {
-        const crates = [];
-        const tea = this.panel?.querySelector('#mwi-labsim-skilling-tea')?.value;
-        const coffee = this.panel?.querySelector('#mwi-labsim-skilling-coffee')?.value;
-        const food = this.panel?.querySelector('#mwi-labsim-skilling-food')?.value;
-        if (tea) crates.push(tea);
-        if (coffee) crates.push(coffee);
-        if (food) crates.push(food);
-        return crates;
+        return selectedCrates(this.panel, 'mwi-labsim-skilling');
     }
 
     /** @private */
@@ -1302,26 +1211,7 @@ class LabSimUI {
         );
         const allSkillsSnapshots = allSnapshots.filter((s) => !s.actionTypeHrid);
 
-        const skills = [
-            {
-                hrid: '/skills/woodcutting',
-                label: t('labSim.skillWoodcutting'),
-                actionType: '/action_types/woodcutting',
-            },
-            { hrid: '/skills/foraging', label: t('labSim.skillForaging'), actionType: '/action_types/foraging' },
-            { hrid: '/skills/milking', label: t('labSim.skillMilking'), actionType: '/action_types/milking' },
-            { hrid: '/skills/cooking', label: t('labSim.skillCooking'), actionType: '/action_types/cooking' },
-            { hrid: '/skills/brewing', label: t('labSim.skillBrewing'), actionType: '/action_types/brewing' },
-            {
-                hrid: '/skills/cheesesmithing',
-                label: t('labSim.skillCheesesmithing'),
-                actionType: '/action_types/cheesesmithing',
-            },
-            { hrid: '/skills/crafting', label: t('labSim.skillCrafting'), actionType: '/action_types/crafting' },
-            { hrid: '/skills/tailoring', label: t('labSim.skillTailoring'), actionType: '/action_types/tailoring' },
-            { hrid: '/skills/alchemy', label: t('labSim.skillAlchemy'), actionType: '/action_types/alchemy' },
-            { hrid: '/skills/enhancing', label: t('labSim.skillEnhancing'), actionType: '/action_types/enhancing' },
-        ];
+        const skills = labSkills();
 
         // Load persisted overrides once
         if (!this._skillLoadoutsLoaded) {
@@ -1422,7 +1312,7 @@ class LabSimUI {
     /**
      * Build per-skill equipment map from loadout assignments.
      * @param {Object} gameData
-     * @returns {Object} { '/skills/woodcutting': { '/equipment_types/...': { hrid, enhancementLevel } }, ... }
+     * @returns {{equipmentMap: Object, unavailableSelections:Array<Object>}} Per-skill equipment and unresolved loadout names
      */
     _buildSkillEquipmentMap(gameData) {
         return buildSkillEquipmentResolution(this._skillLoadouts, gameData?.itemDetailMap || {}, (name) =>
@@ -1432,34 +1322,9 @@ class LabSimUI {
 
     /** @private */
     _onSkillingCalculate() {
-        const roomLevel = parseInt(this.panel.querySelector('#mwi-labsim-skilling-level')?.value) || 100;
-        const gameData = buildGameDataPayload();
-        if (!gameData) {
-            this._setStatus(t('labSim.statusNoGameData'));
-            return;
-        }
-
-        const editedDTOs = this._skillingEditor?.getEditedDTOs();
-        if (!editedDTOs) {
-            this._setStatus(t('labSim.statusNoCharacterDataWaitEditor'));
-            return;
-        }
-
-        const selfHrid = this._skillingEditor.getSelfHrid();
-        const dto = editedDTOs[selfHrid] || Object.values(editedDTOs)[0];
-        if (!dto) {
-            this._setStatus(t('labSim.statusNoPlayerData'));
-            return;
-        }
-
-        const crateHrids = this._getSkillingCrates();
-        const { equipmentMap: skillEquipmentMap, unavailableSelections } = this._buildSkillEquipmentMap(gameData);
-        if (unavailableSelections.length > 0) {
-            const names = [...new Set(unavailableSelections.map((entry) => entry.loadoutName))].join(', ');
-            this._setStatus(t('labSim.statusSkillingLoadoutUnavailable', { names }));
-            this._renderSkillLoadoutTable();
-            return;
-        }
+        const inputs = this._skillingInputs();
+        if (!inputs) return;
+        const { roomLevel, dto, crateHrids, gameData, skillEquipmentMap } = inputs;
         const results = computeSkillingClearRatesFromEditor(roomLevel, dto, crateHrids, gameData, skillEquipmentMap);
         this._renderSkillingClearResults(results, roomLevel);
     }
@@ -1469,6 +1334,7 @@ class LabSimUI {
         const container = this.panel?.querySelector('#mwi-labsim-skilling-results');
         if (!container) return;
 
+        container.onclick = null;
         const avgClearRate = results.reduce((s, r) => s + (r.clearChance || 0), 0) / results.length;
 
         const thStyle = 'text-align:right; padding:4px; color:#888; border-bottom:1px solid #333; font-size:10px;';
@@ -1513,7 +1379,7 @@ class LabSimUI {
     }
 
     /** @private */
-    async _onSkillingUpgradeAnalyze() {
+    _skillingInputs() {
         const roomLevel = parseInt(this.panel.querySelector('#mwi-labsim-skilling-level')?.value) || 100;
         const gameData = buildGameDataPayload();
         if (!gameData) {
@@ -1542,6 +1408,14 @@ class LabSimUI {
             this._renderSkillLoadoutTable();
             return;
         }
+        return { roomLevel, dto, crateHrids, gameData, skillEquipmentMap };
+    }
+
+    /** @private */
+    async _onSkillingUpgradeAnalyze() {
+        const inputs = this._skillingInputs();
+        if (!inputs) return;
+        const { roomLevel, dto, crateHrids, skillEquipmentMap } = inputs;
         const targetSkill = this.panel.querySelector('#mwi-labsim-skilling-filter')?.value || null;
 
         const progressEl = this.panel.querySelector('#mwi-labsim-skilling-progress');
@@ -1550,6 +1424,7 @@ class LabSimUI {
         const upgradeBtn = this.panel.querySelector('#mwi-labsim-skilling-upgrade');
         const stopBtn = this.panel.querySelector('#mwi-labsim-skilling-stop');
         progressEl.style.display = 'block';
+        resultsEl.onclick = null;
         resultsEl.innerHTML = '';
         calcBtn.style.display = 'none';
         upgradeBtn.style.display = 'none';
@@ -1559,12 +1434,8 @@ class LabSimUI {
         try {
             const analysisResult = runSkillingUpgradeAnalysis(
                 { editorDTO: dto, roomLevel, crateHrids, skillEquipmentMap, targetSkill },
-                ({ current, total, description }) => {
-                    if (this._skillingAborted) return;
-                    const fill = this.panel.querySelector('#mwi-labsim-skilling-progress-fill');
-                    const text = this.panel.querySelector('#mwi-labsim-skilling-progress-text');
-                    if (fill) fill.style.width = `${Math.round((current / total) * 100)}%`;
-                    if (text) text.textContent = t('labSim.progressCurrentTotalDesc', { current, total, description });
+                (progress) => {
+                    if (!this._skillingAborted) updateProgress(this.panel, 'mwi-labsim-skilling', progress);
                 },
                 { abortSignal: () => this._skillingAborted }
             );
@@ -1583,6 +1454,7 @@ class LabSimUI {
 
     /** @private */
     _renderSkillingUpgradeResults(analysisResult, container) {
+        container.onclick = null;
         const results = analysisResult?.results;
         if (!results || !results.length) {
             container.innerHTML = `<div style="color:#888; font-size:12px; padding:20px 0; text-align:center;">${t('labSim.noUpgradeCandidates')}</div>`;
@@ -1593,11 +1465,6 @@ class LabSimUI {
         const baseline = analysisResult.baseline;
         const tokenResults = results.filter((r) => r.costType === 'token');
         const goldResults = results.filter((r) => r.costType === 'gold');
-        const thStyle =
-            'text-align:right; padding:4px; color:#888; border-bottom:1px solid #333; cursor:pointer; user-select:none;';
-        const thLeftStyle =
-            'text-align:left; padding:4px; color:#888; border-bottom:1px solid #333; cursor:pointer; user-select:none;';
-        const tdStyle = 'padding:3px 4px; text-align:right;';
 
         const tokenRows = tokenResults.map((r) => {
             const clearRate = (r.clearRate || 0) * 100;
@@ -1643,24 +1510,8 @@ class LabSimUI {
 
         const sortState = { token: { key: 'tokensPerPct', dir: 'asc' }, gold: { key: 'goldPerPct', dir: 'asc' } };
 
-        const sortRows = (rows, key, dir) => {
-            rows.sort((a, b) => {
-                const av = a[key],
-                    bv = b[key];
-                if (typeof av === 'string') return dir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
-                return dir === 'asc' ? av - bv : bv - av;
-            });
-        };
-
-        const arrow = (dir) => (dir === 'asc' ? ' \u25B2' : ' \u25BC');
-
         const renderTokenTable = () => {
-            const s = sortState.token;
-            const th = (label, key, align) => {
-                const style = align === 'left' ? thLeftStyle : thStyle;
-                const ind = s.key === key ? arrow(s.dir) : '';
-                return `<th data-sort-key="${key}" data-table="token" style="${style}">${label}${ind}</th>`;
-            };
+            const th = upgradeHeader(sortState, 'token');
 
             let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${t('labSim.tokenUpgradesHeader')}</div>`;
             html += '<table style="width:100%; border-collapse:collapse; font-size:11px; margin-bottom:12px;">';
@@ -1686,12 +1537,7 @@ class LabSimUI {
         };
 
         const renderGoldTable = () => {
-            const s = sortState.gold;
-            const th = (label, key, align) => {
-                const style = align === 'left' ? thLeftStyle : thStyle;
-                const ind = s.key === key ? arrow(s.dir) : '';
-                return `<th data-sort-key="${key}" data-table="gold" style="${style}">${label}${ind}</th>`;
-            };
+            const th = upgradeHeader(sortState, 'gold');
 
             let html = `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:4px;">${t('labSim.equipmentUpgradesHeader')}</div>`;
             html += '<table style="width:100%; border-collapse:collapse; font-size:11px;">';
@@ -1729,20 +1575,7 @@ class LabSimUI {
 
         renderAll();
 
-        container.addEventListener('click', (e) => {
-            const th = e.target.closest('th[data-sort-key]');
-            if (!th) return;
-            const table = th.dataset.table;
-            const key = th.dataset.sortKey;
-            const state = sortState[table];
-            if (state.key === key) {
-                state.dir = state.dir === 'desc' ? 'asc' : 'desc';
-            } else {
-                state.key = key;
-                state.dir = key === 'desc' ? 'asc' : 'desc';
-            }
-            renderAll();
-        });
+        bindSort(container, sortState, renderAll);
 
         this._setStatus(t('labSim.statusSkillingUpgradeCandidatesAnalyzed', { count: results.length }));
     }
@@ -1764,10 +1597,10 @@ class LabSimUI {
     }
 
     destroy() {
-        if (this.elapsedTimer) {
-            clearInterval(this.elapsedTimer);
-            this.elapsedTimer = null;
-        }
+        this._stopDrag?.();
+        this._stopDrag = null;
+        this._disposeResize?.();
+        this._disposeResize = null;
         if (this.panel) {
             unregisterFloatingPanel(this.panel);
             this.panel.remove();
@@ -1776,61 +1609,18 @@ class LabSimUI {
         this.isRunning = false;
         if (this._editor) this._editor.reset();
         if (this._skillingEditor) this._skillingEditor.reset();
-        this._maxLevel = null;
-        this._labyResults = null;
     }
 
     /** @private */
     _setupDrag(handle) {
         handle.addEventListener('mousedown', (e) => {
             if (e.target.tagName === 'BUTTON') return;
+            this._stopDrag?.();
             this.isDragging = true;
             handle.style.cursor = 'grabbing';
             const rect = this.panel.getBoundingClientRect();
             this.dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-
-            const onMove = (e2) => {
-                if (!this.isDragging) return;
-                this.panel.style.left = `${e2.clientX - this.dragOffset.x}px`;
-                this.panel.style.top = `${e2.clientY - this.dragOffset.y}px`;
-                this.panel.style.right = 'auto';
-            };
-
-            const onUp = () => {
-                this.isDragging = false;
-                handle.style.cursor = 'grab';
-                document.removeEventListener('mousemove', onMove);
-                document.removeEventListener('mouseup', onUp);
-            };
-
-            document.addEventListener('mousemove', onMove);
-            document.addEventListener('mouseup', onUp);
-        });
-    }
-
-    /** @private */
-    _setupResize(handle) {
-        handle.addEventListener('mousedown', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const startX = e.clientX;
-            const startY = e.clientY;
-            const startWidth = this.panel.offsetWidth;
-            const startHeight = this.panel.offsetHeight;
-            bringPanelToFront(this.panel);
-
-            const onMove = (ev) => {
-                const newWidth = Math.max(400, startWidth + (ev.clientX - startX));
-                const newHeight = Math.max(300, startHeight + (ev.clientY - startY));
-                this.panel.style.width = `${newWidth}px`;
-                this.panel.style.height = `${newHeight}px`;
-            };
-            const onUp = () => {
-                document.removeEventListener('mousemove', onMove);
-                document.removeEventListener('mouseup', onUp);
-            };
-            document.addEventListener('mousemove', onMove);
-            document.addEventListener('mouseup', onUp);
+            this._stopDrag = trackPanelDrag(this, handle);
         });
     }
 }

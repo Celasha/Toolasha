@@ -18,15 +18,6 @@ import domObserver from '../core/dom-observer.js';
  * @returns {Function} Unregister function
  *
  * @example
- * // Before (20 lines)
- * this.processedDivs = new WeakSet();
- * this.unregister = domObserver.onClass('MyFeature', 'selector', (elem) => {
- *     if (this.processedDivs.has(elem)) return;
- *     this.processedDivs.add(elem);
- *     // do work
- * });
- *
- * // After (5 lines)
  * this.unregister = createSingletonObserver('MyFeature', 'selector', (elem) => {
  *     // do work (processed flag automatic)
  * });
@@ -42,10 +33,8 @@ export function createSingletonObserver(name, classNames, handler, options = {})
                 return;
             }
 
-            // Mark as processed
             processedElements.add(element);
 
-            // Call user handler
             handler(element);
         },
         options
@@ -66,15 +55,6 @@ export function createSingletonObserver(name, classNames, handler, options = {})
  * @returns {Function} Unregister function (also calls all cleanup functions)
  *
  * @example
- * // Before (15 lines)
- * this.trackedElements = new Map();
- * this.unregister = domObserver.onClass('MyFeature', 'selector', (elem) => {
- *     if (this.trackedElements.has(elem)) return;
- *     const cleanup = attachListeners(...);
- *     this.trackedElements.set(elem, cleanup);
- * });
- *
- * // After (5 lines)
  * this.unregister = createTrackedObserver('MyFeature', 'selector', (elem) => {
  *     return attachListeners(...); // Return cleanup function
  * });
@@ -86,37 +66,26 @@ export function createTrackedObserver(name, classNames, handler, options = {}) {
         name,
         classNames,
         (element) => {
-            // Skip if already tracked
             if (trackedElements.has(element)) {
                 return;
             }
 
-            // Call user handler and store cleanup function
             const cleanup = handler(element);
-            if (cleanup && typeof cleanup === 'function') {
-                trackedElements.set(element, cleanup);
-            } else {
-                // Mark as tracked even if no cleanup function returned
-                trackedElements.set(element, null);
-            }
+            // An element stays tracked even when the handler provides no cleanup.
+            trackedElements.set(element, typeof cleanup === 'function' ? cleanup : null);
         },
         options
     );
 
-    // Return enhanced unregister that also calls all cleanup functions
     return () => {
-        // Call all cleanup functions
-        for (const [_element, cleanup] of trackedElements.entries()) {
-            if (cleanup && typeof cleanup === 'function') {
-                try {
-                    cleanup();
-                } catch (error) {
-                    console.error(`[DOM Observer Helpers] Cleanup error for ${name}:`, error);
-                }
+        for (const cleanup of trackedElements.values()) {
+            try {
+                cleanup?.();
+            } catch (error) {
+                console.error(`[DOM Observer Helpers] Cleanup error for ${name}:`, error);
             }
         }
 
-        // Clear tracked elements
         trackedElements.clear();
 
         unregister();
@@ -133,18 +102,6 @@ export function createTrackedObserver(name, classNames, handler, options = {}) {
  * @returns {Function} Unwatch function (disconnects observer)
  *
  * @example
- * // Before (25 lines)
- * let observer = null;
- * const cleanup = () => {
- *     if (observer) {
- *         observer.disconnect();
- *         observer = null;
- *     }
- * };
- * observer = new MutationObserver(() => { ... });
- * observer.observe(element, { childList: true });
- *
- * // After (5 lines)
  * const unwatch = createMutationWatcher(element, () => {
  *     // callback
  * }, { childList: true });
@@ -155,7 +112,6 @@ export function createMutationWatcher(element, callback, options = null) {
         return () => {}; // Return no-op unwatch function
     }
 
-    // Default options
     const observerOptions = options || {
         childList: true,
         subtree: true,
@@ -167,15 +123,14 @@ export function createMutationWatcher(element, callback, options = null) {
 
     observer.observe(element, observerOptions);
 
-    // Return unwatch function
     return () => {
         observer.disconnect();
     };
 }
 
 /**
- * Create a persistent display helper
- * Handles cleanup and re-creation of DOM elements on re-render
+ * Attempt display creation once per observed container, even if creation fails.
+ * The caller owns any display cleanup.
  *
  * @param {string} name - Helper name for debugging
  * @param {string|string[]} classNames - Class name(s) to watch for

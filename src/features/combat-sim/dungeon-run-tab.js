@@ -203,5 +203,3 @@ export function createDungeonTab({ getZones, getGameData, getDefaultDropQuantity
 
     return { element, refresh: render };
 }
-
-export default createDungeonTab;

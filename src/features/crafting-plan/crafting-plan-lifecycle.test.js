@@ -131,6 +131,7 @@ function buildActionPanel() {
 
 beforeEach(() => {
     vi.useFakeTimers();
+    vi.clearAllMocks();
     capturedPanelCallback = null;
     race.callOrder = [];
     race.marketListingsSelected = false; // retained "My Listings" at workflow start
@@ -218,21 +219,24 @@ test('one observer keeps multiple plans before late profit displays and stops af
 });
 
 describe('Crafting Plan — Buy Missing Materials initialization/cleanup race (TLA-033)', () => {
-    test('survives a retained "My Listings" native state and arms the observer only after its own navigation', async () => {
+    test('arms the observer after navigation even if the native panel has not switched yet', async () => {
+        const tabs = await import('../../utils/marketplace-tabs.js');
+        tabs.navigateToMarketplace.mockImplementationOnce(() => {
+            race.callOrder.push('navigateToMarketplace');
+            return true;
+        });
         renderAndClickBuyButton();
 
         await vi.advanceTimersByTimeAsync(250);
-        await Promise.resolve();
 
         expect(race.callOrder).toEqual(['navigateToMarketplace', 'setupMarketplaceCleanupObserver']);
-        expect(race.selectedAtObserverInstall).toBe(true);
+        expect(race.selectedAtObserverInstall).toBe(false);
         expect(marketplaceSession.getActive()?.owner).toBe(MARKETPLACE_OWNER.CRAFTING_PLAN);
     });
 
     test('a genuine My Listings exit after activation still ends the session promptly', async () => {
         renderAndClickBuyButton();
         await vi.advanceTimersByTimeAsync(250);
-        await Promise.resolve();
 
         expect(marketplaceSession.getActive()?.owner).toBe(MARKETPLACE_OWNER.CRAFTING_PLAN);
         expect(race.capturedOnTabsGone).toBeTypeOf('function');
@@ -252,7 +256,6 @@ describe('Crafting Plan — Buy Missing Materials initialization/cleanup race (T
 
         renderAndClickBuyButton();
         await vi.advanceTimersByTimeAsync(250);
-        await Promise.resolve();
 
         expect(race.callOrder).toEqual(['navigateToMarketplace']);
         expect(marketplaceSession.getActive()).toBeNull();
@@ -260,16 +263,13 @@ describe('Crafting Plan — Buy Missing Materials initialization/cleanup race (T
 });
 
 describe('Crafting Plan — buy-side pricing mode resolution', () => {
-    test('resolves profitCalc_pricingMode to a concrete ask/bid string before calling the calculator', () => {
-        // config.getSettingValue is mocked to return 'hybrid' for every key, including
-        // profitCalc_pricingMode — a raw compound value, never a valid ask/bid/average mode.
-        // getItemPrice would silently default to ask if this ever reached it unresolved; this
-        // proves the display layer resolves it (via market-data.js's real getPricingMode) first.
+    test.each([
+        ['hybrid', 'ask'],
+        ['patientBuy', 'bid'],
+    ])('resolves %s to the buy-side %s before planning', async (setting, expected) => {
+        const { default: config } = await import('../../core/config.js');
+        config.getSettingValue.mockImplementation((key) => (key === 'profitCalc_pricingMode' ? setting : 'hybrid'));
         renderAndClickBuyButton();
-
-        expect(mockComputeBestCraftingPlan).toHaveBeenCalled();
-        const mode = mockComputeBestCraftingPlan.mock.calls[0][2];
-        expect(mode).toBe('ask');
-        expect(mode).not.toBe('hybrid');
+        expect(mockComputeBestCraftingPlan.mock.calls[0][2]).toBe(expected);
     });
 });

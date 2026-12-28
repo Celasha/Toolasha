@@ -1,7 +1,12 @@
 /* @vitest-environment jsdom */
 
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+import dataManager from '../../core/data-manager.js';
+import * as runner from './combat-sim-runner.js';
+import labyrinthClearRate from '../combat/labyrinth-clear-rate.js';
 import {
+    runLabyrinthUpgradeAnalysis,
+    runSkillingUpgradeAnalysis,
     generateCandidates,
     computeGoldPerImprovement,
     applyCandidateToDTO,
@@ -41,11 +46,20 @@ describe('computeGoldPerImprovement - non-combat house rooms never rank on DPS/E
 
     test('a combat-relevant candidate (default) computes real gold-per values for every metric', () => {
         const goldPer = computeGoldPerImprovement(1_000_000, deltas);
-        expect(goldPer.dps).not.toBe(Infinity);
-        expect(goldPer.encounters).not.toBe(Infinity);
-        expect(goldPer.deaths).not.toBe(Infinity);
-        expect(goldPer.xp).not.toBe(Infinity);
-        expect(goldPer.profit).not.toBe(Infinity);
+        expect(goldPer).toEqual({
+            dps: expect.closeTo(1e6 / 28),
+            xp: expect.closeTo(1e6 / 25),
+            profit: expect.closeTo(1e6 / 31),
+            encounters: expect.closeTo(1e6 / 23),
+            deaths: expect.closeTo(1e6 / 121),
+        });
+        expect(computeGoldPerImprovement(100, { dps: 0, xp: -1, profit: 0, encounters: -2, deaths: 3 })).toEqual({
+            dps: Infinity,
+            xp: Infinity,
+            profit: Infinity,
+            encounters: Infinity,
+            deaths: Infinity,
+        });
     });
 
     test('a non-combat-relevant candidate forces dps/encounters/deaths to Infinity ("no effect"), leaving xp/profit real', () => {
@@ -53,8 +67,8 @@ describe('computeGoldPerImprovement - non-combat house rooms never rank on DPS/E
         expect(goldPer.dps).toBe(Infinity);
         expect(goldPer.encounters).toBe(Infinity);
         expect(goldPer.deaths).toBe(Infinity);
-        expect(goldPer.xp).not.toBe(Infinity);
-        expect(goldPer.profit).not.toBe(Infinity);
+        expect(goldPer.xp).toBeCloseTo(1e6 / 25);
+        expect(goldPer.profit).toBeCloseTo(1e6 / 31);
     });
 });
 
@@ -79,7 +93,9 @@ describe('applyCandidateToDTO - one canonical candidate-application helper (CSIM
 
     test('a same-ability level-up candidate preserves the real current trigger array', () => {
         const dto = baseDto();
-        const originalTriggers = dto.abilities[0].triggers;
+        dto.abilities[1] = { hrid: '/abilities/other', level: 7, triggers: [] };
+        const expected = structuredClone(dto);
+        expected.abilities[0].level = 10;
 
         applyCandidateToDTO(dto, {
             slot: 'ability_0',
@@ -88,15 +104,7 @@ describe('applyCandidateToDTO - one canonical candidate-application helper (CSIM
             upgradeLevel: 10,
         });
 
-        expect(dto.abilities[0].level).toBe(10);
-        expect(dto.abilities[0].triggers).toEqual(originalTriggers);
-        expect(dto.abilities[0]).not.toBe(undefined);
-        // Everything else is identical except level.
-        expect({ ...dto.abilities[0], level: 5 }).toEqual({
-            hrid: '/abilities/smash',
-            level: 5,
-            triggers: originalTriggers,
-        });
+        expect(dto).toEqual(expected);
     });
 
     test('an ability swap (different ability) legitimately starts with null triggers', () => {
@@ -121,16 +129,16 @@ describe('applyCandidateToDTO - one canonical candidate-application helper (CSIM
 
     test('a plain equipment candidate writes only the target slot', () => {
         const dto = baseDto();
+        dto.equipment['/equipment_types/head'] = { hrid: '/items/hat', enhancementLevel: 7 };
+        const expected = structuredClone(dto);
+        expected.equipment['/equipment_types/two_hand'] = { hrid: '/items/legendary_sword', enhancementLevel: 10 };
         applyCandidateToDTO(dto, {
             slot: '/equipment_types/two_hand',
             type: 'equipment',
             upgradeHrid: '/items/legendary_sword',
             upgradeLevel: 10,
         });
-        expect(dto.equipment['/equipment_types/two_hand']).toEqual({
-            hrid: '/items/legendary_sword',
-            enhancementLevel: 10,
-        });
+        expect(dto).toEqual(expected);
     });
 
     test('a cross_slot candidate (two_hand -> main_hand + off_hand) clears and adds every slot exactly', () => {
@@ -189,6 +197,12 @@ describe('generateCandidates - ability_swap mode prunes provably-wasted candidat
                 name: 'Smash',
                 isSpecialAbility: false,
                 cooldownDuration: 5_000_000_000,
+                abilityEffects: [{ combatStyleHrid: '/combat_styles/magic' }],
+            },
+            '/abilities/ice': {
+                name: 'Ice',
+                isSpecialAbility: false,
+                cooldownDuration: 5e9,
                 abilityEffects: [{ combatStyleHrid: '/combat_styles/magic' }],
             },
             '/abilities/fireball': {
@@ -278,6 +292,7 @@ describe('generateCandidates - ability_swap mode prunes provably-wasted candidat
         const dto = basePlayerDTO([null, { hrid: '/abilities/smash', level: 10 }, null, null, null]);
         const candidates = generateCandidates(dto, gameData, 'ability_swap', 0, 'increment', false, 1);
         const suggestedHrids = candidates.map((c) => c.upgradeHrid);
+        expect(suggestedHrids).toContain('/abilities/fireball');
         expect(suggestedHrids).not.toContain('/abilities/provoke');
         expect(suggestedHrids).not.toContain('/abilities/taunt');
         expect(suggestedHrids).not.toContain('/abilities/revive');
@@ -304,6 +319,7 @@ describe('generateCandidates - ability_swap mode prunes provably-wasted candidat
         ]);
         const candidates = generateCandidates(dto, gameData, 'ability_swap', 0, 'increment', false, 1);
         const slot1Suggestions = candidates.filter((c) => c.slot === 'ability_1').map((c) => c.upgradeHrid);
+        expect(slot1Suggestions).toContain('/abilities/ice');
         expect(slot1Suggestions).not.toContain('/abilities/fireball');
     });
 
@@ -326,6 +342,7 @@ describe('generateCandidates - ability_swap mode prunes provably-wasted candidat
         const dto = basePlayerDTO([null, { hrid: '/abilities/smash', level: 10 }, null, null, null]);
         const candidates = generateCandidates(dto, gameData, 'ability_swap', 0, 'increment', false, 1);
         const suggestedHrids = candidates.map((c) => c.upgradeHrid);
+        expect(suggestedHrids).toContain('/abilities/fireball');
         expect(suggestedHrids).not.toContain('/abilities/spike_shell');
         expect(suggestedHrids).not.toContain('/abilities/retribution');
         expect(suggestedHrids).not.toContain('/abilities/invincible');
@@ -381,22 +398,57 @@ describe('computeOtherWisdomMultiplier - marginal Wisdom base excludes only Lab 
     });
 
     test('Community EXP contributes to the base multiplier alongside MooPass', () => {
-        const withMooPassOnly = computeOtherWisdomMultiplier(minimalPlayerDTO({ hasMooPass: true }), gameData, {});
         const withBoth = computeOtherWisdomMultiplier(minimalPlayerDTO({ hasMooPass: true }), gameData, {
             comExp: 5,
         });
-        expect(withBoth).toBeGreaterThan(withMooPassOnly);
+        expect(withBoth).toBeCloseTo(0.27, 9);
     });
 
-    test('a player already at +30% other Wisdom produces a materially smaller marginal Lab Experience delta than computing it in isolation', () => {
-        // Reproduces the ticket's own worked example: Lab 5%->6% marginal gain should be
-        // smaller with +30% other Wisdom already active than the naive isolated calculation.
-        const otherWisdom = 0.3;
-        const isolatedDelta = (1.06 / 1.05 - 1) * 100;
-        const withOtherWisdomDelta = ((1 + otherWisdom + 0.06) / (1 + otherWisdom + 0.05) - 1) * 100;
+    test('Lab Experience 5 to 6 measures marginal gain on top of other Wisdom', async () => {
+        const previous = dataManager.characterData;
+        try {
+            dataManager.characterData = { characterInfo: { labyrinthExperienceLevel: 5 } };
+            vi.spyOn(dataManager, 'getInitClientData').mockReturnValue({
+                ...gameData,
+                actionDetailMap: {},
+                itemDetailMap: {},
+            });
+            vi.spyOn(runner, 'runLabyrinthSimulation').mockResolvedValue({ encounters: 1, labyAttemptCount: 2 });
+            const experienceGain = async (comExp) => {
+                const { results } = await runLabyrinthUpgradeAnalysis({
+                    playerDTOs: [minimalPlayerDTO()],
+                    playerIndex: 0,
+                    communityBuffs: { comExp },
+                    upgradeMode: 'house',
+                });
+                return results.find((row) => row.metricType === 'experience').xpDeltaPct;
+            };
+            expect(await experienceGain(0)).toBeCloseTo(0.95238, 5);
+            expect(await experienceGain(21)).toBeCloseTo(0.74074, 5);
+        } finally {
+            dataManager.characterData = previous;
+            vi.restoreAllMocks();
+        }
+    });
 
-        expect(withOtherWisdomDelta).toBeLessThan(isolatedDelta);
-        expect(withOtherWisdomDelta).toBeCloseTo(0.741, 2);
-        expect(isolatedDelta).toBeCloseTo(0.952, 2);
+    test('a missing token map starts at zero and each suggestion edits only its own skill inputs', () => {
+        const editorDTO = minimalPlayerDTO();
+        const original = structuredClone(editorDTO);
+        try {
+            vi.spyOn(dataManager, 'getInitClientData').mockReturnValue({ ...gameData, itemDetailMap: {} });
+            const metrics = vi.spyOn(labyrinthClearRate, 'getSkillingMetricsFromOverrides').mockReturnValue({});
+            vi.spyOn(labyrinthClearRate, 'computeSkillingClearWithParams').mockReturnValue({ clearChance: 0.5 });
+            const { results } = runSkillingUpgradeAnalysis({
+                editorDTO,
+                roomLevel: 20,
+                crateHrids: [],
+                targetSkill: '/skills/woodcutting',
+            });
+            expect(results).toHaveLength(4);
+            expect(metrics.mock.calls.map(([skill]) => skill)).toEqual(Array(5).fill('woodcutting'));
+            expect(editorDTO).toEqual(original);
+        } finally {
+            vi.restoreAllMocks();
+        }
     });
 });

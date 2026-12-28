@@ -25,7 +25,9 @@ vi.mock('../../core/config.js', () => ({
 vi.mock('../../core/data-manager.js', () => ({
     default: {
         on: vi.fn((event, handler) => dataManagerHandlers.set(event, handler)),
-        off: vi.fn((event) => dataManagerHandlers.delete(event)),
+        off: vi.fn((event, handler) => {
+            if (dataManagerHandlers.get(event) === handler) dataManagerHandlers.delete(event);
+        }),
         getSkills: vi.fn(),
     },
 }));
@@ -111,8 +113,7 @@ describe('CombatLevelProgress', () => {
     });
 
     test('renders an exact-integer raw value with one decimal (N.0), never as a bare integer', () => {
-        // stamina+intelligence+attack+defense+max(melee,ranged,magic) with all levels at 1 except
-        // attack -> raw = 0.1*(1+1+1+1+1) + 0.5*1 = 0.5 + 0.5 = 1.0 exactly
+        // All seven contributing skill levels are one.
         dataManager.getSkills.mockReturnValue([
             skill('/skills/stamina', 1),
             skill('/skills/intelligence', 1),
@@ -129,6 +130,8 @@ describe('CombatLevelProgress', () => {
     });
 
     test('finds the Combat row via the stable aria-label icon anchor, not the sub-skill rows', () => {
+        const combat = document.querySelector('[aria-label="navigationBar.combat"]').parentElement;
+        combat.parentElement.appendChild(combat);
         dataManager.getSkills.mockReturnValue(makeFullSkillSet());
         feature.initialize();
 
@@ -154,14 +157,6 @@ describe('CombatLevelProgress', () => {
         expect(document.querySelector('.mwi-combat-level-precise')).toBeNull();
     });
 
-    test('a missing level/XP table no longer prevents display - only whole skill levels are needed', () => {
-        // No getInitClientData mock at all - the calculation must not depend on it.
-        dataManager.getSkills.mockReturnValue(makeFullSkillSet());
-        feature.initialize();
-
-        expect(document.querySelector('.mwi-combat-level-precise')).not.toBeNull();
-    });
-
     test('recomputes when dataManager reports a skill/XP update, not on a timer', () => {
         const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
         dataManager.getSkills.mockReturnValue(makeFullSkillSet());
@@ -183,6 +178,7 @@ describe('CombatLevelProgress', () => {
 
         const levelSpan = document.querySelector('[class*="NavigationBar_level"]');
         expect(levelSpan.firstChild.nodeValue).toBe('5'); // untouched by re-render, only re-read
+        expect(levelSpan.querySelector('.mwi-combat-level-precise').textContent).toBe('.8');
 
         setIntervalSpy.mockRestore();
     });
@@ -192,7 +188,12 @@ describe('CombatLevelProgress', () => {
         feature.initialize();
         const companion = document.querySelector('.mwi-combat-level-precise');
         const observer = new MutationObserver(() => {});
-        observer.observe(companion, { childList: true, attributes: true, characterData: true, subtree: true });
+        observer.observe(companion.parentElement, {
+            childList: true,
+            attributes: true,
+            characterData: true,
+            subtree: true,
+        });
         dataManagerHandlers.get('action_completed')();
         dataManagerHandlers.get('skills_updated')();
         const records = observer.takeRecords();
@@ -205,6 +206,11 @@ describe('CombatLevelProgress', () => {
         feature.initialize();
         expect(document.querySelector('.mwi-combat-level-precise')).not.toBeNull();
 
+        expect([...dataManagerHandlers.keys()].sort()).toEqual([
+            'action_completed',
+            'character_initialized',
+            'skills_updated',
+        ]);
         feature.disable();
 
         expect(document.querySelector('.mwi-combat-level-precise')).toBeNull();

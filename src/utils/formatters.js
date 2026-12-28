@@ -1,6 +1,6 @@
 /**
  * Formatting Utilities
- * Pure functions for formatting numbers and time
+ * Format numbers and time using locale and display preferences.
  */
 
 import config from '../core/config.js';
@@ -59,10 +59,8 @@ export function numberFormatter(num, digits = 0) {
         return null;
     }
 
-    // Round to specified decimal places
     const rounded = digits > 0 ? num.toFixed(digits) : Math.round(num);
 
-    // Format with thousand separators
     return formatWithSeparator(rounded);
 }
 
@@ -73,9 +71,9 @@ export function numberFormatter(num, digits = 0) {
  *
  * @example
  * timeReadable(3661) // "1h 01m 01s"
- * timeReadable(90000) // "1 day"
+ * timeReadable(90000) // "1 day 1h"
  * timeReadable(31536000) // "1 year"
- * timeReadable(100000000) // "3 years 2 months 3 days"
+ * timeReadable(100000000) // "3 years 2 months 2 days"
  */
 export function timeReadable(sec) {
     // For times >= 1 year, show in years/months/days
@@ -87,8 +85,7 @@ export function timeReadable(sec) {
         const remainingAfterMonths = remainingAfterYears - months * 2592000;
         const days = Math.floor(remainingAfterMonths / 86400);
 
-        const parts = [];
-        if (years > 0) parts.push(i18n.t('timeUnits.years', { n: years }));
+        const parts = [i18n.t('timeUnits.years', { n: years })];
         if (months > 0) parts.push(i18n.t('timeUnits.months', { n: months }));
         if (days > 0) parts.push(i18n.t('timeUnits.days', { n: days }));
 
@@ -103,15 +100,13 @@ export function timeReadable(sec) {
         const remainingAfterHours = remainingAfterDays - hours * 3600;
         const minutes = Math.floor(remainingAfterHours / 60);
 
-        const parts = [];
-        if (days > 0) parts.push(i18n.t('timeUnits.days', { n: days }));
+        const parts = [i18n.t('timeUnits.days', { n: days })];
         if (hours > 0) parts.push(i18n.t('timeUnits.hoursShort', { n: hours }));
         if (minutes > 0) parts.push(i18n.t('timeUnits.minutesShort', { n: minutes }));
 
         return parts.join(i18n.t('timeUnits.separator'));
     }
 
-    // For times < 1 day, show as HH:MM:SS
     const d = new Date(Math.round(sec * 1000));
     function pad(i) {
         return ('0' + i).slice(-2);
@@ -172,7 +167,7 @@ export function timeReadableCompact(sec) {
 /**
  * Format a number with thousand separators based on locale
  * @param {number} num - The number to format
- * @param {number} [decimals] - Fixed number of decimal places (omit for locale default, integers)
+ * @param {number} [decimals] - Fixed decimal places, or the locale default when omitted
  * @returns {string} Formatted number with separators
  *
  * @example
@@ -214,15 +209,13 @@ export function formatKMB(num, decimals = 1) {
     const absNum = Math.abs(num);
     const sign = num < 0 ? '-' : '';
 
-    if (absNum >= 1e9) {
-        return sign + formatFixed(absNum / 1e9, decimals) + 'B';
-    } else if (absNum >= 1e6) {
-        return sign + formatFixed(absNum / 1e6, decimals) + 'M';
-    } else if (absNum >= 1e3) {
-        return sign + formatFixed(absNum / 1e3, decimals) + 'K';
-    } else {
-        return sign + absNum.toFixed(0);
-    }
+    return sign + (absNum >= 1000 ? formatScaledKMB(absNum, decimals) : absNum.toFixed(0));
+}
+
+function formatScaledKMB(absNum, decimals) {
+    if (absNum < 1e6) return formatFixed(absNum / 1e3, decimals) + 'K';
+    if (absNum < 1e9) return formatFixed(absNum / 1e6, decimals) + 'M';
+    return formatFixed(absNum / 1e9, decimals) + 'B';
 }
 
 /**
@@ -267,56 +260,34 @@ export function formatKMB3Digits(num) {
     const absNum = Math.abs(num);
     const sign = num < 0 ? '-' : '';
 
-    if (absNum >= 1e9) {
-        const value = absNum / 1e9;
-        // Round to 2 decimals first to check actual display value
-        const rounded = parseFloat(value.toFixed(2));
-        let decimals = 2;
-        if (rounded >= 100) decimals = 0;
-        else if (rounded >= 10) decimals = 1;
-        return sign + formatFixed(value, decimals) + 'B';
-    } else if (absNum >= 1e6) {
-        const value = absNum / 1e6;
-        const rounded = parseFloat(value.toFixed(2));
-        if (rounded >= 1000) {
-            // Promote to B (e.g., 999999999 -> 1.00B not 1000M)
-            return sign + formatFixed(value / 1000, 2) + 'B';
-        }
-        let decimals = 2;
-        if (rounded >= 100) decimals = 0;
-        else if (rounded >= 10) decimals = 1;
-        return sign + formatFixed(value, decimals) + 'M';
-    } else if (absNum >= 1e3) {
-        const value = absNum / 1e3;
-        const rounded = parseFloat(value.toFixed(2));
-        if (rounded >= 1000) {
-            // Promote to M (e.g., 999999 -> 1.00M not 1000K)
-            return sign + formatFixed(value / 1000, 2) + 'M';
-        }
-        let decimals = 2;
-        if (rounded >= 100) decimals = 0;
-        else if (rounded >= 10) decimals = 1;
-        return sign + formatFixed(value, decimals) + 'K';
-    } else {
-        return sign + Math.floor(absNum).toString();
-    }
+    if (absNum >= 1e9) return sign + formatThreeDigits(absNum / 1e9, 'B');
+    if (absNum >= 1e6) return sign + formatThreeDigits(absNum / 1e6, 'M', 'B');
+    if (absNum >= 1e3) return sign + formatThreeDigits(absNum / 1e3, 'K', 'M');
+    return sign + Math.floor(absNum).toString();
+}
+
+function formatThreeDigits(value, suffix, nextSuffix) {
+    // Use the rounded display value for precision and promotion. Billions are the last unit.
+    const rounded = parseFloat(value.toFixed(2));
+    if (nextSuffix && rounded >= 1000) return formatFixed(value / 1000, 2) + nextSuffix;
+    const decimals = rounded >= 100 ? 0 : rounded >= 10 ? 1 : 2;
+    return formatFixed(value, decimals) + suffix;
 }
 
 /**
- * Format numbers using game-style coin notation (4-digit maximum display)
+ * Format game-style coins with up to four digits before each unit promotion.
  * @param {number} num - The number to format
  * @returns {string} Formatted number (e.g., "999", "1,000", "10K", "9,999K", "10M")
  *
  * Game formatting rules (4-digit bounded notation):
  * - 0-999: Raw number (no formatting)
- * - 1,000-9,999: Comma format
+ * - 1,000-9,999: Locale grouping
  * - 10,000-9,999,999: K suffix (10K to 9,999K)
  * - 10,000,000-9,999,999,999: M suffix (10M to 9,999M)
  * - 10,000,000,000-9,999,999,999,999: B suffix (10B to 9,999B)
  * - 10,000,000,000,000+: T suffix (10T+)
  *
- * Key rule: Display never exceeds 4 numeric digits. When a 5th digit is needed,
- * promote to the next unit (K→M→B→T).
+ * Trillions are the last unit and may have more than four digits.
  *
  * @example
  * coinFormatter(999) // "999"
@@ -340,32 +311,16 @@ export function coinFormatter(num) {
     if (absNum < 1000) {
         return sign + Math.floor(absNum).toString();
     }
-    // 1,000-9,999: comma format
-    if (absNum < 10000) {
-        return sign + formatWithSeparator(Math.floor(absNum));
-    }
-    // 10K-9,999K (10,000 to 9,999,999)
-    if (absNum < 10000000) {
-        const val = Math.floor(absNum / 1000);
-        const formatted = val >= 1000 ? formatWithSeparator(val) : val;
-        return sign + formatted + 'K';
-    }
-    // 10M-9,999M (10,000,000 to 9,999,999,999)
-    if (absNum < 10000000000) {
-        const val = Math.floor(absNum / 1000000);
-        const formatted = val >= 1000 ? formatWithSeparator(val) : val;
-        return sign + formatted + 'M';
-    }
-    // 10B-9,999B (10,000,000,000 to 9,999,999,999,999)
-    if (absNum < 10000000000000) {
-        const val = Math.floor(absNum / 1000000000);
-        const formatted = val >= 1000 ? formatWithSeparator(val) : val;
-        return sign + formatted + 'B';
-    }
-    // 10T+ (10,000,000,000,000+)
-    const val = Math.floor(absNum / 1000000000000);
-    const formatted = val >= 1000 ? formatWithSeparator(val) : val;
-    return sign + formatted + 'T';
+    if (absNum < 1e4) return sign + formatWithSeparator(Math.floor(absNum));
+    if (absNum < 1e7) return sign + scaledCoins(absNum / 1e3, 'K');
+    if (absNum < 1e10) return sign + scaledCoins(absNum / 1e6, 'M');
+    if (absNum < 1e13) return sign + scaledCoins(absNum / 1e9, 'B');
+    return sign + scaledCoins(absNum / 1e12, 'T');
+}
+
+function scaledCoins(amount, suffix) {
+    const whole = Math.floor(amount);
+    return (whole >= 1000 ? formatWithSeparator(whole) : whole) + suffix;
 }
 
 /**
@@ -422,16 +377,7 @@ export function networthFormatter(num) {
     if (absNum < 1000) {
         return sign + Math.floor(absNum).toString();
     }
-    // 1,000-999,999: K with 2 decimals
-    if (absNum < 1000000) {
-        return sign + formatFixed(absNum / 1000, 2) + 'K';
-    }
-    // 1M-999,999,999: M with 2 decimals
-    if (absNum < 1000000000) {
-        return sign + formatFixed(absNum / 1000000, 2) + 'M';
-    }
-    // 1B+: B with 2 decimals
-    return sign + formatFixed(absNum / 1000000000, 2) + 'B';
+    return sign + formatScaledKMB(absNum, 2);
 }
 
 /**
@@ -473,14 +419,9 @@ export function formatPercentage(value, decimals = 1) {
  * formatCurrency(1234, {style: 'networth'}) // "1.23K"
  */
 export function formatCurrency(amount, options = {}) {
-    const style = options.style || 'game';
-    const decimals = options.decimals !== undefined ? options.decimals : 1;
-
-    switch (style) {
-        case 'game':
-            return coinFormatter(amount);
+    switch (options.style) {
         case 'compact':
-            return formatKMB(amount, decimals);
+            return formatKMB(amount, options.decimals);
         case 'networth':
             return networthFormatter(amount);
         case 'full':
@@ -502,16 +443,14 @@ export function formatCurrency(amount, options = {}) {
  * formatCompactNumber(2300000) // "2.3M"
  * formatCompactNumber(1234567890) // "1.2B"
  */
-export function formatCompactNumber(value, decimals = 1) {
-    return formatKMB(value, decimals);
-}
+export { formatKMB as formatCompactNumber };
 
 /**
  * Format large numbers with threshold-based abbreviation.
  * Keeps full comma-separated digits until the number exceeds 4 display digits,
  * then abbreviates with the configured precision.
  * @param {number} num - The number to format
- * @param {number} decimals - Number of decimal places (default: user setting)
+ * @param {number} [decimals=1] - Decimal places for abbreviated amounts
  * @returns {string} Formatted number (e.g., "9,999" or "10.0K" or "1.25M")
  *
  * @example
@@ -531,22 +470,7 @@ export function formatThreshold(num, decimals = 1) {
         return sign + formatWithSeparator(Math.round(absNum));
     }
 
-    return sign + _abbreviate(absNum, decimals);
-}
-
-/**
- * Internal: abbreviate a positive number with K/M/B suffix.
- * @private
- */
-function _abbreviate(absNum, decimals) {
-    if (absNum >= 1e9) {
-        return formatFixed(absNum / 1e9, decimals) + 'B';
-    } else if (absNum >= 1e6) {
-        return formatFixed(absNum / 1e6, decimals) + 'M';
-    } else if (absNum >= 1e3) {
-        return formatFixed(absNum / 1e3, decimals) + 'K';
-    }
-    return absNum.toFixed(0);
+    return formatKMB(num, decimals);
 }
 
 /**

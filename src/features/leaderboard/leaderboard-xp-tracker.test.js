@@ -49,7 +49,8 @@ test('duplicate or regressive updates do not rewrite the entire history', () => 
 
 test('overlapping initialization and a stale storage read leave only the new listener', async () => {
     let resolve;
-    storage.get.mockImplementationOnce(() => new Promise((done) => (resolve = done))).mockResolvedValueOnce({});
+    const latest = { milking_Player: [{ t: now, xp: 42 }] };
+    storage.get.mockImplementationOnce(() => new Promise((done) => (resolve = done))).mockResolvedValueOnce(latest);
     const first = tracker.initialize();
     const duplicate = tracker.initialize();
     expect(storage.get).toHaveBeenCalledTimes(1);
@@ -57,7 +58,7 @@ test('overlapping initialization and a stale storage read leave only the new lis
     await tracker.initialize();
     resolve({ old: [] });
     await Promise.all([first, duplicate]);
-    expect(tracker.playerXPHistory).toEqual({});
+    expect(tracker.playerXPHistory).toEqual(latest);
     expect(webSocketHook.on).toHaveBeenCalledTimes(1);
     tracker.disable();
     expect(webSocketHook.off).toHaveBeenCalledWith('leaderboard_updated', webSocketHook.on.mock.calls[0][1]);

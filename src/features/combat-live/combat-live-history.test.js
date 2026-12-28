@@ -3,9 +3,11 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ saved: [] }));
 vi.mock('../../core/storage.js', () => ({
     default: {
-        get: vi.fn(async (_key, _store, fallback) => (mocks.saved === undefined ? fallback : mocks.saved)),
+        get: vi.fn(async (_key, _store, fallback) =>
+            mocks.saved === undefined ? fallback : structuredClone(mocks.saved)
+        ),
         set: vi.fn(async (_key, value) => {
-            mocks.saved = value;
+            mocks.saved = structuredClone(value);
         }),
     },
 }));
@@ -23,7 +25,10 @@ const summary = (overrides = {}) => ({
 
 describe('slimSummary', () => {
     test('drops the live chart data and copies the rest', () => {
-        const slim = slimSummary(summary());
+        const source = summary({ graph: { lines: [] } });
+        const slim = slimSummary(source);
+        source.dealt[0].damage = 0;
+        expect(slim.graph).toBeUndefined();
 
         expect(slim.chart).toBeUndefined();
         expect(slim.charts).toBeUndefined();
@@ -44,7 +49,9 @@ describe('CombatLiveHistory', () => {
         await history.archive(summary(), 2000);
 
         expect(history.list().map((entry) => entry.date)).toEqual([2000, 1000]);
-        expect(mocks.saved).toHaveLength(2);
+        const reloaded = new CombatLiveHistory();
+        await reloaded.load();
+        expect(reloaded.list()).toEqual(history.list());
     });
 
     test('ignores a short session or one that dealt nothing', async () => {
@@ -60,8 +67,8 @@ describe('CombatLiveHistory', () => {
         for (let i = 2; i < 2 + MAX_PLAIN + 3; i++) await history.archive(summary(), i);
 
         const dates = history.list().map((entry) => entry.date);
-        expect(history.list().filter((entry) => !entry.favorite)).toHaveLength(MAX_PLAIN);
-        expect(dates).toContain(1);
+        expect(dates).toEqual([...Array.from({ length: MAX_PLAIN }, (_, i) => MAX_PLAIN + 4 - i), 1]);
+        expect(history.list().at(-1).favorite).toBe(true);
     });
 
     test('caps the stars too', async () => {
@@ -70,7 +77,12 @@ describe('CombatLiveHistory', () => {
             await history.toggleFavorite(entry.id);
         }
 
-        expect(history.list().filter((entry) => entry.favorite)).toHaveLength(MAX_FAVORITES);
+        expect(
+            history
+                .list()
+                .filter((entry) => entry.favorite)
+                .map((entry) => entry.date)
+        ).toEqual(Array.from({ length: MAX_FAVORITES }, (_, i) => MAX_FAVORITES + 2 - i));
     });
 
     test('renames, and clearing keeps the starred ones', async () => {

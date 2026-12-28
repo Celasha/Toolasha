@@ -29,18 +29,18 @@ describe('SimResult.recordMonsterKill - kill-time-context drop accounting (CSIM-
     test('a buff active for only part of the run produces a kill-weighted average, not the final snapshot', () => {
         const simResult = new SimResult(makeZone(), 1);
 
-        // 5 kills at base rate (multiplier 1.0), then a +100% drop buff kicks in for 5 more kills (multiplier 2.0)
         const baselinePlayer = makePlayer('player1', 0);
-        const boostedPlayer = makePlayer('player1', 1.0);
-        for (let i = 0; i < 5; i++) simResult.recordMonsterKill('/monsters/bear', [baselinePlayer]);
-        for (let i = 0; i < 5; i++) simResult.recordMonsterKill('/monsters/bear', [boostedPlayer]);
-
+        const boostedPlayer = makePlayer('player1', 1, 0.5, 0.25);
+        simResult.recordMonsterKill('/monsters/bear', [baselinePlayer]);
+        simResult.recordMonsterKill('/monsters/bear', [boostedPlayer]);
+        simResult.recordMonsterKill('/monsters/bear', [boostedPlayer]);
         const context = simResult.killDropContext['/monsters/bear'];
-        const avgMultiplier = context.byPlayer.player1.sumDropRateMultiplier / context.killCount;
-
-        // Average of 5x1.0 + 5x2.0 over 10 kills = 1.5, not the final snapshot's 2.0.
-        expect(avgMultiplier).toBeCloseTo(1.5);
-        expect(avgMultiplier).not.toBeCloseTo(2.0);
+        expect(context.killCount).toBe(3);
+        expect(context.byPlayer.player1).toEqual({
+            sumDropRateMultiplier: 5,
+            sumRareFindMultiplier: 4,
+            sumCombatDropQuantity: 0.5,
+        });
     });
 
     test('kills of different monsters are tracked independently', () => {
@@ -75,11 +75,12 @@ describe('SimResult.recordDungeonCompletion - kill-time-context for dungeon rewa
         const boostedPlayer = makePlayer('player1', 0, 0, 1.0);
 
         simResult.recordDungeonCompletion([baselinePlayer]);
+        simResult.recordDungeonCompletion([baselinePlayer]);
         simResult.recordDungeonCompletion([boostedPlayer]);
 
         const context = simResult.dungeonCompletionDropContext;
-        const avg = context.byPlayer.player1.sumCombatDropQuantity / context.count;
-        expect(avg).toBeCloseTo(0.5);
+        expect(context.count).toBe(3);
+        expect(context.byPlayer.player1.sumCombatDropQuantity).toBe(1);
     });
 });
 
@@ -91,6 +92,7 @@ describe('SimResult.addDungeonCompletionDuration (TLA-039 HZN)', () => {
         simResult.addDungeonCompletionDuration(6_000_000_000);
 
         expect(simResult.totalDungeonCompletionDuration).toBe(10_000_000_000);
+        expect(simResult.dungeonsCompleted).toBe(0);
     });
 
     test('starts at zero for a fresh result', () => {
@@ -146,6 +148,7 @@ describe('SimResult.addAttack - totalDamageDealt accounting, no exact-damage his
     test('addAttack tolerates unused target/ability arguments (kept for call-site compatibility) without touching unrelated result fields', () => {
         const simResult = new SimResult(makeZone(), 1);
         simResult.addAttack(makeUnit('player1'), makeUnit('/monsters/bear'), 'retaliation', 5);
+        expect(simResult.totalDamageDealt).toEqual({ player1: 5 });
 
         expect(simResult.deaths).toEqual({});
         expect(simResult.experienceGained).toEqual({});

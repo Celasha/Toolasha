@@ -118,6 +118,7 @@ describe('getKeyPrice', () => {
 
         expect(getKeyPrice(KEY_HRID)).toBe(250);
         // Cheapest mode must never fall back to a flat market lookup.
+        expect(mockGetItemPriceOutlierInfo).not.toHaveBeenCalled();
         expect(mockGetPrice).not.toHaveBeenCalled();
     });
 

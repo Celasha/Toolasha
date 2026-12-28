@@ -10,10 +10,9 @@ import { t } from '../../core/i18n.js';
 import domObserver from '../../core/dom-observer.js';
 import { formatKMB } from '../../utils/formatters.js';
 import { getAllSpecialCurrencyShopEntries } from '../../utils/special-currency-shop.js';
-import { DUNGEON_TOKEN_HRIDS } from '../../utils/token-valuation.js';
+import { DUNGEON_TOKEN_HRIDS, LABYRINTH_TOKEN_HRID } from '../../utils/token-valuation.js';
 import { getBestEntryByCurrency, getShopRowValue } from './shop-token-values-logic.js';
 
-const LABYRINTH_TOKEN_HRID = '/items/labyrinth_token';
 const TASK_TOKEN_HRID = '/items/task_token';
 const VALUE_CLASS = 'mwi-shop-token-value';
 const OBSERVER_NAME = 'ShopTokenValues';
@@ -67,8 +66,8 @@ class ShopTokenValues {
      * @returns {string|null} Item HRID from the tile's icon sprite
      */
     extractItemHrid(tile) {
-        const href =
-            tile.querySelector('use')?.getAttribute('href') || tile.querySelector('use')?.getAttribute('xlink:href');
+        const use = tile.querySelector('use');
+        const href = use?.getAttribute('href') || use?.getAttribute('xlink:href');
         const slug = href?.split('#')[1];
         return slug ? `/items/${slug}` : null;
     }
@@ -99,7 +98,8 @@ class ShopTokenValues {
         const currencies = new Set(dungeonTiles.length ? DUNGEON_TOKEN_HRIDS : []);
         if (labyrinthTiles.length) currencies.add(LABYRINTH_TOKEN_HRID);
         if (taskTiles.length) currencies.add(TASK_TOKEN_HRID);
-        const bestByCurrency = getBestEntryByCurrency(currencies, entries);
+        const rows = new Map();
+        const bestByCurrency = getBestEntryByCurrency(currencies, entries, rows);
 
         dungeonTiles.forEach((tile) => {
             const itemHrid = this.extractItemHrid(tile);
@@ -108,30 +108,24 @@ class ShopTokenValues {
             const entry = entries.find(
                 (e) => e.itemHrid === itemHrid && e.tokenCost === cost && DUNGEON_TOKEN_HRIDS.has(e.currencyHrid)
             );
-            this.renderTile(tile, entry, bestByCurrency);
+            this.renderTile(tile, entry, bestByCurrency, rows.get(entry));
         });
 
-        labyrinthTiles.forEach((tile) => {
-            const itemHrid = this.extractItemHrid(tile);
-            const entry = entries.find((e) => e.itemHrid === itemHrid && e.currencyHrid === LABYRINTH_TOKEN_HRID);
-            this.renderTile(tile, entry, bestByCurrency);
-        });
-
-        // Upgrade tiles share the grid but have no shop entry, so they match nothing and stay bare
-        taskTiles.forEach((tile) => {
-            const itemHrid = this.extractItemHrid(tile);
-            const entry = entries.find((e) => e.itemHrid === itemHrid && e.currencyHrid === TASK_TOKEN_HRID);
-            this.renderTile(tile, entry, bestByCurrency);
-        });
+        // Task upgrades share the grid but have no matching entry.
+        for (const [tiles, currency] of [
+            [labyrinthTiles, LABYRINTH_TOKEN_HRID],
+            [taskTiles, TASK_TOKEN_HRID],
+        ]) {
+            for (const tile of tiles) {
+                const itemHrid = this.extractItemHrid(tile);
+                const entry = entries.find((e) => e.itemHrid === itemHrid && e.currencyHrid === currency);
+                this.renderTile(tile, entry, bestByCurrency, rows.get(entry));
+            }
+        }
     }
 
-    renderTile(tile, entry, bestByCurrency) {
+    renderTile(tile, entry, bestByCurrency, row = entry && getShopRowValue(entry)) {
         const existing = tile.querySelector(`.${VALUE_CLASS}`);
-        if (!entry) {
-            existing?.remove();
-            return;
-        }
-        const row = getShopRowValue(entry);
         if (!row) {
             existing?.remove();
             return;

@@ -6,6 +6,7 @@
 
 import dataManager from '../core/data-manager.js';
 import { calculateQueuedMaterialsForAction } from './material-calculator.js';
+import { materialRow } from './material-row.js';
 
 /**
  * Split an inventory item hash ("{characterId}::{location}::{itemHrid}::{level}").
@@ -26,23 +27,28 @@ export function parseInventoryItemHash(itemHash) {
  * @returns {number} Items consumed per action (at least 1)
  */
 export function getAlchemyItemsPerAction(itemHrid) {
-    const bulk = Number(dataManager.getItemDetails(itemHrid)?.alchemyDetail?.bulkMultiplier);
+    return bulkMultiplier(dataManager.getItemDetails(itemHrid));
+}
+
+function bulkMultiplier(details) {
+    const bulk = Number(details?.alchemyDetail?.bulkMultiplier);
     return Number.isFinite(bulk) && bulk >= 1 ? bulk : 1;
 }
 
 /**
  * Items already reserved by finite queued Alchemy actions on the same unenhanced item.
  * @param {string} itemHrid - Item HRID
+ * @param {number} bulk - Items consumed per action
  * @returns {number} Reserved item count
  */
-function calculateQueuedAlchemyItems(itemHrid) {
+function calculateQueuedAlchemyItems(itemHrid, bulk) {
     let reserved = 0;
     for (const queued of dataManager.getCurrentActions() || []) {
         if (!queued.hasMaxCount || !queued.primaryItemHash) continue;
         const parsed = parseInventoryItemHash(queued.primaryItemHash);
         if (!parsed || parsed.itemHrid !== itemHrid || parsed.enhancementLevel !== 0) continue;
         const remaining = (queued.maxCount ?? 0) - (queued.currentCount ?? 0);
-        if (remaining > 0) reserved += remaining * getAlchemyItemsPerAction(itemHrid);
+        if (remaining > 0) reserved += remaining * bulk;
     }
     return reserved;
 }
@@ -61,45 +67,18 @@ export function calculateAlchemyMaterialRequirements(itemHrid, numActions, accou
     const itemDetails = dataManager.getItemDetails(itemHrid);
     if (!itemDetails || !(numActions > 0)) return [];
 
-    const required = numActions * getAlchemyItemsPerAction(itemHrid);
-    const have = (dataManager.getInventory() || [])
-        .filter((item) => item.itemHrid === itemHrid && !item.enhancementLevel)
-        .reduce((sum, item) => sum + (item.count || 0), 0);
+    const bulk = bulkMultiplier(itemDetails);
+    const inventory = dataManager.getInventory() || [];
     const queued = accountForQueue
-        ? (calculateQueuedMaterialsForAction(null).get(itemHrid) || 0) + calculateQueuedAlchemyItems(itemHrid)
+        ? (calculateQueuedMaterialsForAction(null).get(itemHrid) || 0) + calculateQueuedAlchemyItems(itemHrid, bulk)
         : 0;
-    const available = Math.max(0, have - queued);
-
-    const materials = [
-        {
-            itemHrid,
-            itemName: itemDetails.name,
-            required,
-            have,
-            queued,
-            available,
-            missing: Math.max(0, required - available),
-            isTradeable: itemDetails.isTradable === true,
-            isUpgradeItem: false,
-        },
-    ];
+    const materials = [materialRow(inventory, itemHrid, itemDetails, numActions * bulk, { queued })];
 
     const catalystDetails = catalyst?.catalystHrid ? dataManager.getItemDetails(catalyst.catalystHrid) : null;
     if (catalystDetails && catalyst.successRate > 0) {
         const catalystRequired = Math.ceil(numActions * catalyst.successRate);
-        const catalystHave = (dataManager.getInventory() || [])
-            .filter((item) => item.itemHrid === catalyst.catalystHrid && !item.enhancementLevel)
-            .reduce((sum, item) => sum + (item.count || 0), 0);
         materials.push({
-            itemHrid: catalyst.catalystHrid,
-            itemName: catalystDetails.name,
-            required: catalystRequired,
-            have: catalystHave,
-            queued: 0,
-            available: catalystHave,
-            missing: Math.max(0, catalystRequired - catalystHave),
-            isTradeable: catalystDetails.isTradable === true,
-            isUpgradeItem: false,
+            ...materialRow(inventory, catalyst.catalystHrid, catalystDetails, catalystRequired),
             isEstimate: true,
         });
     }

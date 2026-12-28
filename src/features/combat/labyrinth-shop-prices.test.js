@@ -21,7 +21,7 @@ vi.mock('../../core/dom-observer.js', () => ({
 }));
 
 vi.mock('../../utils/market-data.js', () => ({
-    getItemPrices: (...args) => mocks.getItemPrices(...args),
+    getItemPrices: mocks.getItemPrices,
 }));
 
 import labyrinthShopPrices from './labyrinth-shop-prices.js';
@@ -61,8 +61,9 @@ describe('LabyrinthShopPrices - outlier guard propagation', () => {
 
         const askSpan = itemEl.querySelector('.mwi-lsp-ask');
         const bidSpan = itemEl.querySelector('.mwi-lsp-bid');
-        expect(askSpan.textContent).toContain('⚠');
-        expect(bidSpan.textContent).not.toContain('⚠');
+        expect(mocks.getItemPrices).toHaveBeenCalledWith('/items/gold_ore');
+        expect(askSpan.textContent).toBe('100 ⚠');
+        expect(bidSpan.textContent).toBe('90');
         // Bare text, never HTML markup, in a textContent-only context.
         expect(askSpan.innerHTML).not.toContain('<span');
     });
@@ -96,8 +97,8 @@ describe('LabyrinthShopPrices - outlier guard propagation', () => {
 
         labyrinthShopPrices.refreshAll();
 
-        expect(itemEl.querySelector('.mwi-lsp-ask').textContent).not.toContain('⚠');
-        expect(itemEl.querySelector('.mwi-lsp-bid').textContent).toContain('⚠');
+        expect(itemEl.querySelector('.mwi-lsp-ask').textContent).toBe('100');
+        expect(itemEl.querySelector('.mwi-lsp-bid').textContent).toBe('90 ⚠');
     });
 
     test('does not flag either price when neither was substituted', () => {
@@ -116,10 +117,11 @@ describe('LabyrinthShopPrices - outlier guard propagation', () => {
         labyrinthShopPrices.refreshAll();
         expect(itemEl.querySelector('.mwi-lsp-ask').textContent).not.toContain('⚠');
 
-        mocks.getItemPrices.mockReturnValue({ ask: 100, bid: 90, askOutlier: true, bidOutlier: false });
+        mocks.getItemPrices.mockReturnValue({ ask: 133, bid: 117, askOutlier: true, bidOutlier: false });
         labyrinthShopPrices.refreshAll();
 
-        expect(itemEl.querySelector('.mwi-lsp-ask').textContent).toContain('⚠');
+        expect(itemEl.querySelector('.mwi-lsp-ask').textContent).toBe('133 ⚠');
+        expect(itemEl.querySelector('.mwi-lsp-bid').textContent).toBe('117');
         // Still exactly one injected price element, not a duplicate.
         expect(itemEl.querySelectorAll('.mwi-labyrinth-shop-price').length).toBe(1);
     });

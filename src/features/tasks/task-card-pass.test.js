@@ -36,7 +36,7 @@ test('reroll pass scans each host once and clicks always use the current quest',
     expect(getRerollQuest(b)).toBeNull();
 });
 
-test('new card bursts share one timer and pass, and cleanup cancels delayed work', () => {
+test('new card bursts share one timer and pass, and cleanup cancels delayed work', async () => {
     vi.useFakeTimers();
     const feature = { _processTaskCard: vi.fn(), _processAllCards: vi.fn() };
     const cleanup = watchTaskCards('Test', feature);
@@ -48,13 +48,16 @@ test('new card bursts share one timer and pass, and cleanup cancels delayed work
     document.body.lastChild.remove();
     vi.advanceTimersByTime(150);
     expect(feature._processTaskCard).toHaveBeenCalledTimes(29);
+    expect(feature._processTaskCard.mock.calls[0][1]).toBeInstanceOf(Map);
     expect(new Set(feature._processTaskCard.mock.calls.map((call) => call[1])).size).toBe(1);
     refresh();
     refresh();
-    vi.advanceTimersByTime(300);
+    await vi.advanceTimersByTimeAsync(300);
     expect(feature._processAllCards).toHaveBeenCalledOnce();
     refresh();
+    expect(vi.getTimerCount()).toBe(1);
     cleanup();
+    expect(vi.getTimerCount()).toBe(0);
     vi.runAllTimers();
     expect(feature._processAllCards).toHaveBeenCalledOnce();
     expect(webSocketHook.off).toHaveBeenCalledWith('quests_updated', refresh);

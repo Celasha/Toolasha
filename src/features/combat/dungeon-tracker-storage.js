@@ -8,7 +8,7 @@ import dataManager from '../../core/data-manager.js';
 
 const TIERS = [0, 1, 2];
 
-// Hardcoded max waves for each dungeon (fallback if maxCount is 0)
+// Fallback for dungeons whose game data omits maxWaves or reports zero.
 const DUNGEON_MAX_WAVES = {
     '/actions/combat/chimerical_den': 50,
     '/actions/combat/sinister_circus': 60,
@@ -128,10 +128,8 @@ class DungeonTrackerStorage {
      * @returns {Promise<Array>} Run history
      */
     async getRunHistory(dungeonHrid, tier, limit = 0) {
-        // Get all runs from unified storage
         const allRuns = await this._readRuns();
 
-        // Filter by dungeon HRID and tier
         const runs = allRuns.filter((r) => r.dungeonHrid === dungeonHrid && r.tier === tier);
 
         if (limit > 0 && runs.length > limit) {
@@ -257,12 +255,6 @@ class DungeonTrackerStorage {
      */
     async getPersonalBest(dungeonHrid, tier) {
         const runs = await this.getRunHistory(dungeonHrid, tier);
-
-        if (runs.length === 0) {
-            return null;
-        }
-
-        // Find fastest run
         return runs.reduce((best, run) => {
             if (!best || run.totalTime < best.totalTime) {
                 return run;
@@ -279,10 +271,8 @@ class DungeonTrackerStorage {
      * @returns {Promise<boolean>} Success status
      */
     async deleteRun(dungeonHrid, tier, runIndex) {
-        // Get all runs from unified storage
         const allRuns = await this._readRuns();
 
-        // Filter to this dungeon+tier
         const dungeonRuns = allRuns.filter((r) => r.dungeonHrid === dungeonHrid && r.tier === tier);
 
         if (runIndex < 0 || runIndex >= dungeonRuns.length) {
@@ -290,7 +280,6 @@ class DungeonTrackerStorage {
             return false;
         }
 
-        // Find the run to delete in the full array
         const runToDelete = dungeonRuns[runIndex];
         const indexInAllRuns = allRuns.findIndex(
             (r) =>
@@ -304,10 +293,8 @@ class DungeonTrackerStorage {
             return false;
         }
 
-        // Remove the run
         allRuns.splice(indexInAllRuns, 1);
 
-        // Save updated list
         return this._writeRuns(allRuns);
     }
 
@@ -318,13 +305,10 @@ class DungeonTrackerStorage {
      * @returns {Promise<boolean>} Success status
      */
     async clearHistory(dungeonHrid, tier) {
-        // Get all runs from unified storage
         const allRuns = await this._readRuns();
 
-        // Filter OUT the runs we want to delete
         const filteredRuns = allRuns.filter((r) => !(r.dungeonHrid === dungeonHrid && r.tier === tier));
 
-        // Save back the filtered list
         return this._writeRuns(filteredRuns);
     }
 
@@ -335,7 +319,6 @@ class DungeonTrackerStorage {
     async getAllDungeonStats() {
         const results = [];
 
-        // Get all dungeon actions from game data
         const initData = dataManager.getInitClientData();
         if (!initData?.actionDetailMap) {
             return results;
@@ -346,7 +329,6 @@ class DungeonTrackerStorage {
             .filter(([hrid, details]) => hrid.startsWith('/actions/combat/') && details.maxCount !== undefined)
             .map(([hrid]) => hrid);
 
-        // Check each dungeon+tier combination
         for (const dungeonHrid of dungeonHrids) {
             for (const tier of TIERS) {
                 const runs = await this.getRunHistory(dungeonHrid, tier);
@@ -375,12 +357,12 @@ class DungeonTrackerStorage {
     }
 
     /**
-     * Save a team-based run (from backfill)
+     * Save a live or backfilled team run
      * @param {string} teamKey - Team key (sorted player names)
      * @param {Object} run - Run data
      * @param {string} run.timestamp - Run start timestamp (ISO string)
      * @param {number} run.duration - Run duration (ms)
-     * @param {string} run.dungeonName - Dungeon name (from Phase 2)
+     * @param {string} run.dungeonName - Dungeon name
      * @param {string} [run.result] - 'success' | 'fail' | 'cancel'. Defaults to 'success'.
      * @param {number} [run.wavesCompleted] - Waves completed before the run ended.
      * @param {boolean} [run.validated] - Whether duration is anchored to a real server-side
@@ -391,10 +373,8 @@ class DungeonTrackerStorage {
      * @returns {Promise<boolean>} Success status
      */
     async saveTeamRun(teamKey, run) {
-        // Get all runs from unified storage
         const allRuns = await this._readRuns();
 
-        // Parse incoming timestamp
         const newTimestamp = new Date(run.timestamp).getTime();
 
         // Check for duplicates (same time window, team, and duration)
@@ -411,7 +391,6 @@ class DungeonTrackerStorage {
         });
 
         if (!isDuplicate) {
-            // Create unified format run
             const team = teamKey.split(',').sort();
             const unifiedRun = {
                 timestamp: run.timestamp,
@@ -434,7 +413,6 @@ class DungeonTrackerStorage {
             // Add to front of list (most recent first)
             allRuns.unshift(unifiedRun);
 
-            // Save to unified storage
             await this._writeRuns(allRuns);
 
             return true;
@@ -516,7 +494,7 @@ class DungeonTrackerStorage {
                     outlierIndices.add(index);
                     console.warn(
                         `[DungeonTrackerStorage] Scrubbing outlier run: ${groupKey} ` +
-                            `duration=${Math.round(duration)}s median=${Math.round(median)}s threshold=${Math.round(threshold)}s`
+                            `duration=${Math.round(duration)}ms median=${Math.round(median)}ms threshold=${Math.round(threshold)}ms`
                     );
                 }
             }
@@ -559,10 +537,8 @@ class DungeonTrackerStorage {
      *   avgTimePerAttempt, failCount, totalAttempts}
      */
     async getAllTeamStats() {
-        // Get all runs from unified storage
         const allRuns = await this._readRuns();
 
-        // Group by teamKey
         const teamGroups = {};
         for (const run of allRuns) {
             if (!run.teamKey) continue; // Skip solo runs (no team)
@@ -573,7 +549,6 @@ class DungeonTrackerStorage {
             teamGroups[run.teamKey].push(run);
         }
 
-        // Calculate stats for each team
         const results = [];
         for (const [teamKey, allAttempts] of Object.entries(teamGroups)) {
             // Same hibernation-reliability split as getStatsByName - see comment there.

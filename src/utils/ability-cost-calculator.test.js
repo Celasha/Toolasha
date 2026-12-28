@@ -27,6 +27,7 @@ vi.mock('./market-data.js', () => ({
     getItemPriceOutlierInfo: vi.fn(() => ({ value: mocks.askPrice, isOutlier: mocks.askPriceIsOutlier })),
 }));
 
+import { getItemPriceOutlierInfo, getItemPrices } from './market-data.js';
 import {
     calculateAbilityCost,
     calculateAbilityLevelUpCost,
@@ -55,14 +56,8 @@ describe('calculateAbilityCost / calculateAbilityLevelUpCost - integer book coun
     test('calculateAbilityLevelUpCost rounds a fractional book requirement up to the next whole book', () => {
         // Non-starter ability: xpPerBook = 500. targetXp - currentXp should not divide evenly.
         const { cost } = calculateAbilityLevelUpCost('/abilities/speed_aura', 5, 600, 10);
-        const targetXp = mocks.levelExperienceTable[10];
-        const xpNeeded = targetXp - 600;
-        const exactBooks = xpNeeded / 500;
-        expect(Number.isInteger(exactBooks)).toBe(false);
-
-        const weightedPrice = (mocks.prices.ask + mocks.prices.bid) / 2;
-        const expectedBooks = Math.ceil(xpNeeded / 500);
-        expect(cost).toBeCloseTo(expectedBooks * weightedPrice);
+        expect(cost).toBe(1800); // 770 XP requires two 500-XP books
+        expect(getItemPrices).toHaveBeenCalledWith('/items/speed_aura', 0);
     });
 
     test('calculateAbilityLevelUpCost with live XP progress costs less than treating currentLevel as freshly dinged (0 progress)', () => {
@@ -81,38 +76,28 @@ describe('calculateAbilityCost / calculateAbilityLevelUpCost - integer book coun
             targetLevel
         );
 
-        expect(costWithProgress).toBeLessThan(costFromFloor);
+        expect([costFromFloor, costWithProgress]).toEqual([1800, 900]);
     });
 
     test('calculateAbilityCost (from level 0) always returns an integer book count times price', () => {
         const { cost } = calculateAbilityCost('/abilities/speed_aura', 7);
-        const targetXp = mocks.levelExperienceTable[7];
-        const weightedPrice = (mocks.prices.ask + mocks.prices.bid) / 2;
-        const expectedBooks = Math.ceil(targetXp / 500) + 1;
-        expect(cost).toBeCloseTo(expectedBooks * weightedPrice);
+        expect(cost).toBe(2700);
     });
 
     test('a starter ability uses 50 XP per book instead of 500', () => {
         const { cost } = calculateAbilityLevelUpCost('/abilities/fireball', 0, 0, 3);
-        const targetXp = mocks.levelExperienceTable[3];
-        const weightedPrice = (mocks.prices.ask + mocks.prices.bid) / 2;
-        const expectedBooks = Math.ceil(targetXp / 50) + 1;
-        expect(cost).toBeCloseTo(expectedBooks * weightedPrice);
+        expect(cost).toBe(9000);
     });
 
     test('unlearned ability (level 0) requires the +1 unlock book', () => {
         const { cost: withUnlock } = calculateAbilityLevelUpCost('/abilities/speed_aura', 0, 0, 5);
         const { cost: withoutUnlock } = calculateAbilityLevelUpCost('/abilities/speed_aura', 1, 0, 5);
-        const weightedPrice = (mocks.prices.ask + mocks.prices.bid) / 2;
-        expect(withUnlock - withoutUnlock).toBeCloseTo(weightedPrice);
+        expect(withUnlock - withoutUnlock).toBe(900);
     });
 
     test('exactly at the level threshold with zero progress still returns an integer book count', () => {
         const { cost } = calculateAbilityLevelUpCost('/abilities/speed_aura', 5, mocks.levelExperienceTable[5], 6);
-        const targetXp = mocks.levelExperienceTable[6];
-        const xpNeeded = targetXp - mocks.levelExperienceTable[5];
-        const weightedPrice = (mocks.prices.ask + mocks.prices.bid) / 2;
-        expect(cost).toBeCloseTo(Math.ceil(xpNeeded / 500) * weightedPrice);
+        expect(cost).toBe(900);
     });
 
     test('flags isOutlier when the book price was substituted by the outlier guard', () => {
@@ -137,6 +122,7 @@ describe('calculateAbilityBookCostDataDriven - data-driven XP/book, Ask-only (TL
 
     test('F-11: 125 XP/book, target 1001 XP, Ask 10,000/book -> 10 books = 100,000', () => {
         const result = calculateAbilityBookCostDataDriven('/abilities/speed_aura', 1);
+        expect(getItemPriceOutlierInfo).toHaveBeenCalledWith('/items/speed_aura', { mode: 'ask' });
         expect(result).toEqual({ cost: 100000, complete: true, isOutlier: false });
     });
 

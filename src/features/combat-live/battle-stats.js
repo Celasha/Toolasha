@@ -9,11 +9,10 @@
  * Who dealt it: the game's developer confirmed one battle_updated is one combat event with one
  * attacker, and the attacker is the unit whose attack counter rose. So every monster hit in a
  * message is credited to the one player who acted in it, under the ability that player had prepared
- * beforehand (or auto attack). When nobody acted the damage has no attacker in the message:
- *   - a monster acted in the same message  -> reflected (thorns, retribution)
- *   - nobody acted                          -> damage over time
- * Alone, those two are still yours (nobody else can have caused them), so they are credited to you
- * under their own labels. In a party they stay unattributed rather than being pinned on someone.
+ * beforehand (or auto attack). Without a player attack, a monster attack suggests reflection.
+ * A single struck player or sole known reflector among those struck can identify its source.
+ * Without any attack, only a single active damage-over-time owner gets credit. Other hits go to the solo
+ * player or remain unattributed in a party.
  * A message where several players acted at once is unclear and is also left unattributed.
  *
  * Time base: seconds with combat messages flowing. A gap longer than SESSION_GAP_MS (tab asleep,
@@ -21,7 +20,7 @@
  */
 
 import { SIDE_MONSTER, SIDE_PLAYER } from './battle-event-tracker.js';
-import { DamageHistory, HISTORY_BUCKET_MS, smoothSeries } from './damage-history.js';
+import { DamageHistory, HISTORY_BUCKET_MS, SMOOTH_BUCKETS, smoothSeries } from './damage-history.js';
 
 const SESSION_GAP_MS = 5000;
 
@@ -32,7 +31,7 @@ export const TAPE_WINDOW_MS = 60000;
 const RECENT_HIT_MAX = 600;
 // "Current DPS" is the damage dealt in this trailing window: long enough that one big hit or the quiet
 // seconds between waves do not swing it, the same smoothing the DPS line uses
-export const PACE_WINDOW_MS = 16000;
+export const PACE_WINDOW_MS = HISTORY_BUCKET_MS * SMOOTH_BUCKETS;
 
 // Keys for the damage "source" rows besides real ability hrids
 export const SOURCE_AUTO = 'auto';
@@ -346,7 +345,7 @@ export class BattleStats {
             amount: hit.amount,
             crit: Boolean(hit.crit) && !hit.miss,
             miss: Boolean(hit.miss),
-            player: source.bucket ? null : source.player,
+            player: source.player,
         }));
         for (const hit of hits) {
             if (source.bucket) {
@@ -452,18 +451,12 @@ export class BattleStats {
 
         if (event.type === 'damage') {
             const hits = event.hits ?? 1;
-            monster.damage += event.amount;
+            addDamage(monster, event);
             this.waveDamage.set(event.index, (this.waveDamage.get(event.index) || 0) + event.amount);
-            monster.hits += hits;
             this.partyDamage += event.amount;
             this.partyHits += hits;
-            if (event.miss) {
-                monster.misses += hits;
-                this.partyMisses += hits;
-            } else if (event.crit) {
-                monster.crits += 1;
-                this.partyCrits += 1;
-            }
+            if (event.miss) this.partyMisses += hits;
+            else if (event.crit) this.partyCrits += 1;
         } else if (event.type === 'heal') {
             monster.healed += event.amount;
         } else if (event.type === 'death') {
@@ -492,11 +485,7 @@ export class BattleStats {
 
         switch (event.type) {
             case 'damage': {
-                const hits = event.hits ?? 1;
-                player.damage += event.amount;
-                player.hits += hits;
-                if (event.miss) player.misses += hits;
-                else if (event.crit) player.crits += 1;
+                addDamage(player, event);
                 break;
             }
             case 'heal':

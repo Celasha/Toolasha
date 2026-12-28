@@ -23,7 +23,7 @@ import { MARKET_TAX } from '../../../utils/profit-constants.js';
 function valueGainedItemStack(itemHrid, enhancementLevel, count) {
     const resolved = expectedValueCalculator.resolveSellSideValue(
         itemHrid,
-        enhancementLevel || 0,
+        enhancementLevel,
         openableValuationOptions()
     );
     if (!resolved) {
@@ -34,7 +34,7 @@ function valueGainedItemStack(itemHrid, enhancementLevel, count) {
     // real game data omits entirely for untradeable items.
     const perUnit = resolved.needsTax ? calculatePriceAfterTax(resolved.value, MARKET_TAX) : resolved.value;
 
-    return { value: perUnit * (count || 0), resolved: true, valueSource: describeValueSource(resolved) };
+    return { value: perUnit * count, resolved: true, valueSource: describeValueSource(resolved) };
 }
 
 const DERIVED_SOURCES = new Set(['shopRedemption', 'specialCurrency', 'dungeonToken']);
@@ -74,13 +74,15 @@ export function calculateActualValue(gainedItems) {
 
     for (const item of gainedItems || []) {
         if (!item?.itemHrid) continue;
-        const { value, resolved, valueSource } = valueGainedItemStack(item.itemHrid, item.enhancementLevel, item.count);
+        const enhancementLevel = item.enhancementLevel || 0;
+        const count = item.count || 0;
+        const { value, resolved, valueSource } = valueGainedItemStack(item.itemHrid, enhancementLevel, count);
         total += value;
         if (!resolved) complete = false;
         breakdown.push({
             itemHrid: item.itemHrid,
-            enhancementLevel: item.enhancementLevel || 0,
-            count: item.count || 0,
+            enhancementLevel,
+            count,
             value,
             resolved,
             ...(valueSource ? { valueSource } : {}),
@@ -124,7 +126,7 @@ export function calculateExpectedValueForOpening(containerHrid, containerCount) 
     // `hasPriceData: false`. Checking `hasPriceData` on only the rows that survived into
     // `ev.drops` can therefore falsely prove completeness. Compare against every drop the raw
     // table itself considers active (a positive drop rate) before trusting the breakdown.
-    const activeRawDrops = dropTable.filter((drop) => (drop?.dropRate || 0) > 0);
+    const activeRawDrops = dropTable.filter((drop) => drop?.dropRate > 0);
     const complete =
         Array.isArray(ev.drops) &&
         ev.drops.length === activeRawDrops.length &&
@@ -162,11 +164,8 @@ export function calculateLuck(
 
 /**
  * Build a fully normalized opening record from already-extracted opening data. This is the
- * shared seam for both the live `loot_opened` WebSocket path and any future historical-import
- * adapter (e.g. Edible Tools / MWI Combat Suite data) - a future importer only needs to map its
- * own data into this same `{containerHrid, containerCount, gainedItems, grantedBuffs, timestamp,
- * characterId, source}` shape and call this function, without needing to know about
- * `loot_opened` at all.
+ * shared valuation for live events and imported aggregates. Imports go through
+ * buildImportedAggregateRecord and are stored as separate snapshots.
  * @param {Object} input
  * @param {string} input.containerHrid
  * @param {number} input.containerCount
@@ -174,7 +173,7 @@ export function calculateLuck(
  * @param {Array} [input.grantedBuffs]
  * @param {number} input.timestamp
  * @param {string} input.characterId
- * @param {string} [input.source] - Provenance tag, e.g. 'loot_opened' or a future 'import:*'
+ * @param {string} [input.source] - Provenance tag, e.g. 'loot_opened' or 'import:edible'
  * @param {boolean} [input.sourceDataComplete] - False when the caller already knows part of its
  *      own source data could not be resolved (e.g. an import parser that had to drop an unmatched
  *      gained-item name) - keeps that upstream gap from silently looking like a complete Actual.
@@ -190,19 +189,16 @@ export function buildOpeningRecord({
     source = 'loot_opened',
     sourceDataComplete = true,
 }) {
-    const normalizedGainedItems = (gainedItems || [])
-        .filter((item) => item?.itemHrid)
-        .map((item) => ({
-            itemHrid: item.itemHrid,
-            enhancementLevel: item.enhancementLevel || 0,
-            count: item.count || 0,
-        }));
-
     const {
         value: actualValue,
         complete: actualValueComplete,
         breakdown: actualValueBreakdown,
-    } = calculateActualValue(normalizedGainedItems);
+    } = calculateActualValue(gainedItems);
+    const normalizedGainedItems = actualValueBreakdown.map(({ itemHrid, enhancementLevel, count }) => ({
+        itemHrid,
+        enhancementLevel,
+        count,
+    }));
     const effectiveActualComplete = actualValueComplete && sourceDataComplete;
     const {
         value: expectedValue,

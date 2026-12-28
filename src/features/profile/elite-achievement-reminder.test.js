@@ -15,9 +15,6 @@ const { fakeWebSocketHook, settingValues, mockGetInitClientData } = vi.hoisted((
             off: (event, handler) => {
                 listeners.get(event)?.delete(handler);
             },
-            emit: (event, data) => {
-                for (const handler of Array.from(listeners.get(event) || [])) handler(data);
-            },
             listenerCount: (event) => listeners.get(event)?.size || 0,
         },
     };
@@ -82,7 +79,7 @@ function buildProfileModal() {
                 </div>
             </div>
         </div>
-        <div class="Chat_chatInputContainer__1"><input value="" /></div>
+        <form class="Chat_chatInputContainer__1"><input value="" /></form>
     `;
 }
 
@@ -149,10 +146,17 @@ describe('elite-achievement-reminder — icon injection', () => {
         const profileData = buildProfileData([{ achievementHrid: '/achievements/elite_a', isCompleted: false }]);
         await eliteAchievementReminder.handleProfileShared(profileData);
 
+        const chatInput = document.querySelector('.Chat_chatInputContainer__1 input');
+        const update = vi.fn();
+        const submit = vi.fn();
+        chatInput.form.addEventListener('input', update);
+        chatInput.form.addEventListener('keydown', submit);
+        chatInput.form.addEventListener('submit', submit);
         const icon = document.querySelector('#mwi-elite-achievement-reminder-icon');
         icon.dispatchEvent(new Event('click', { bubbles: true }));
-
-        const chatInput = document.querySelector('.Chat_chatInputContainer__1 input');
+        expect(update).toHaveBeenCalledOnce();
+        expect(document.activeElement).toBe(chatInput);
+        expect(submit).not.toHaveBeenCalled();
         expect(chatInput.value).toBe('/w siuuuuuuuuu Be Elite. Do your Elite achievements.');
     });
 
@@ -187,7 +191,9 @@ describe('elite-achievement-reminder — icon injection', () => {
 
     test('initialize -> disable -> initialize registers exactly one profile_shared listener', () => {
         eliteAchievementReminder.initialize();
+        expect(fakeWebSocketHook.listenerCount('profile_shared')).toBe(1);
         eliteAchievementReminder.disable();
+        expect(fakeWebSocketHook.listenerCount('profile_shared')).toBe(0);
         eliteAchievementReminder.initialize();
 
         expect(fakeWebSocketHook.listenerCount('profile_shared')).toBe(1);

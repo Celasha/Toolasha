@@ -48,7 +48,9 @@ test('refreshes after 30 seconds of continuous updates and after 500 ms of quiet
     expect(calculateNetworth).toHaveBeenCalledTimes(2);
 
     onItemsUpdated();
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(calculateNetworth).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
     expect(calculateNetworth).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(calculateNetworth).toHaveBeenCalledTimes(3);

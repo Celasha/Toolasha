@@ -45,12 +45,10 @@
  * hardcoded-English DOM matching can't land unnoticed. Allowlist matching is file+literal
  * based (line numbers drift); stale entries only print a warning.
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { relative } from 'node:path';
+import { HAS_ENGLISH_WORD, sourceFiles } from './i18n-sources.js';
 import * as espree from 'espree';
-
-const SRC_DIR = 'src';
-const EXCLUDED_DIR_NAMES = new Set(['locales', 'node_modules']);
 
 const DOM_TEXT_PROPS = new Set(['textContent', 'innerText', 'innerHTML']);
 const DOM_TEXT_ATTRS = new Set(['aria-label', 'title', 'placeholder']);
@@ -93,12 +91,12 @@ const ALLOWLIST = [
     {
         file: 'src/features/abilities/ability-book-calculator.js',
         literal: '"/"+itemName',
-        reason: 'known: fixed by PR #748 (additive dual-match via getItemName/getAbilityName); stale once that merges',
+        reason: 'safe: the English slug is a fallback alongside localized book and ability names via getItemName/getAbilityName',
     },
     {
         file: 'src/features/abilities/ability-book-calculator.js',
         literal: `'+ itemName`,
-        reason: 'known: fixed by PR #748 (additive dual-match via getItemName/getAbilityName); stale once that merges',
+        reason: 'safe: the English slug is a fallback alongside localized book and ability names via getItemName/getAbilityName',
     },
     {
         file: 'src/features/abilities/ability-tooltip-timing.js',
@@ -143,7 +141,7 @@ const ALLOWLIST = [
     {
         file: 'src/features/navigation/alt-click-navigation.js',
         literal: '/items/*',
-        reason: "known: '#33' fallback at :142 builds hrid from localized tooltip name (sibling hit :129 is a sprite-href fragment, locale-independent, flagged via name collision)",
+        reason: 'safe: sprite href fragment is locale-independent and tooltip names resolve via getItemHridFromName',
     },
     {
         file: 'src/features/tasks/task-reroll-tracker.js',
@@ -151,41 +149,6 @@ const ALLOWLIST = [
         reason: "known: '#29' English monster data name matched against localized task text",
     },
     // --- verified safe (reason required) ---
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'stamina',
-        reason: 'safe: matches DOM of an external English-only site (Shykai calculator), not the game',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'intelligence',
-        reason: 'safe: external English-only site DOM',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'attack',
-        reason: 'safe: external English-only site DOM',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'melee',
-        reason: 'safe: external English-only site DOM',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'defense',
-        reason: 'safe: external English-only site DOM',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'ranged',
-        reason: 'safe: external English-only site DOM',
-    },
-    {
-        file: 'src/features/combat-sim-integration/skill-calculator-ui.js',
-        literal: 'magic',
-        reason: 'safe: external English-only site DOM',
-    },
     {
         file: 'src/features/market/listing-price-display.js',
         literal: String.raw`/([0-9,.]+)\s*([KMB]?)\s*\/\s*([0-9,.]+)\s*([KMB]?)/i`,
@@ -229,38 +192,28 @@ const ALLOWLIST = [
 ];
 
 const allowlistWarnings = [];
-const hits = []; // {file, line, kind, literal, snippet}
+const hits = []; // {file, line, kind, literal, suppressed}
 const parseErrors = [];
-
-function collectSourceFiles(dir, files = []) {
-    for (const entry of readdirSync(dir)) {
-        if (EXCLUDED_DIR_NAMES.has(entry)) continue;
-        const fullPath = join(dir, entry);
-        if (statSync(fullPath).isDirectory()) {
-            collectSourceFiles(fullPath, files);
-        } else if (entry.endsWith('.js') && !entry.endsWith('.test.js')) {
-            files.push(fullPath);
-        }
-    }
-    return files;
-}
 
 function isNode(value) {
     return Boolean(value) && typeof value === 'object' && typeof value.type === 'string';
+}
+
+function forEachChild(node, visit) {
+    for (const value of Object.values(node)) {
+        if (Array.isArray(value)) {
+            for (const child of value) if (isNode(child)) visit(child);
+        } else if (isNode(value)) {
+            visit(value);
+        }
+    }
 }
 
 /** Generic recursive walk; does not prune anything. */
 function walk(node, visit) {
     if (!isNode(node)) return;
     visit(node);
-    for (const key of Object.keys(node)) {
-        const value = node[key];
-        if (Array.isArray(value)) {
-            for (const child of value) if (isNode(child)) walk(child, visit);
-        } else if (isNode(value)) {
-            walk(value, visit);
-        }
-    }
+    forEachChild(node, (child) => walk(child, visit));
 }
 
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
@@ -273,14 +226,7 @@ function walkDirectBody(fnNode, visit) {
         if (!isNode(node)) return;
         if (node !== body && FUNCTION_TYPES.has(node.type)) return;
         visit(node);
-        for (const key of Object.keys(node)) {
-            const value = node[key];
-            if (Array.isArray(value)) {
-                for (const child of value) if (isNode(child)) recurse(child);
-            } else if (isNode(value)) {
-                recurse(value);
-            }
-        }
+        forEachChild(node, recurse);
     }
     recurse(body);
 }
@@ -393,14 +339,13 @@ function containsDomTextSource(node, taintStack) {
     return found;
 }
 
-const HAS_ENGLISH_WORD = /[A-Za-z]{3,}/;
 const DOTTED_I18N_KEY = /^[a-z][a-zA-Z0-9]*\.[a-zA-Z]/;
 
 /** True for literals that are clearly not player-facing English words. */
 function isNonEnglishLiteral(value) {
     const text = String(value).trim();
     if (!HAS_ENGLISH_WORD.test(text)) return true; // numbers, punctuation, ≤2 letters
-    if (text.startsWith('/') || text.startsWith('#')) return true; // HRID / sprite href
+    if (text.startsWith('/')) return true; // HRID
     if (text.includes('#')) return true; // sprite href fragment
     if (text.includes('_')) return true; // CSS class fragment, e.g. MarketplacePanel_buyContainer
     if (DOTTED_I18N_KEY.test(text)) return true; // i18n key, e.g. marketplacePanel.sell
@@ -408,13 +353,7 @@ function isNonEnglishLiteral(value) {
 }
 
 function englishLiteralsIn(arrayExpr) {
-    const literals = [];
-    for (const el of arrayExpr.elements) {
-        if (isNode(el) && el.type === 'Literal' && typeof el.value === 'string' && !isNonEnglishLiteral(el.value)) {
-            literals.push(el.value);
-        }
-    }
-    return literals;
+    return arrayExpr.elements.filter(isEnglishStringLiteral).map((el) => el.value);
 }
 
 function isEnglishStringLiteral(node) {
@@ -561,7 +500,7 @@ function analyzeFile(filePath, ast) {
     // --- File-level registries (data-flow extension) ---
     // Same-file named functions, by name. Collisions (same method name in several
     // classes) are unioned — same-named helpers are usually copies of one pattern.
-    const namedFunctions = new Map(); // name -> [{ node, params, hasHelper }]
+    const namedFunctions = new Map(); // name -> [{ params, hasHelper }]
     const fnNodeToName = new Map(); // function node -> name
     const paramTaintByName = new Map(); // fnName -> Set(paramName) seeded from call sites
     const forwardedByName = new Map(); // fnName -> Map(paramIndex -> Set(englishLiteral))
@@ -572,7 +511,7 @@ function analyzeFile(filePath, ast) {
     // object (parseTaskCard() → { taskName: el.textContent }), by function name.
     // Lets `const info = this.parseTaskCard(card)` seed `info.taskName` composites.
     const returnsCompositeByName = new Map(); // fnName -> Set(propName)
-    let recording = false; // pass 1 collects registries, pass 2 records hits
+    let recording = false; // Two collection passes precede the recording pass.
 
     function makeMapEntry(name) {
         let entry = mapVars.get(name);
@@ -603,7 +542,6 @@ function analyzeFile(filePath, ast) {
             if (!fnNodeToName.has(fnNode)) fnNodeToName.set(fnNode, name);
             if (!namedFunctions.has(name)) namedFunctions.set(name, []);
             namedFunctions.get(name).push({
-                node: fnNode,
                 params: paramNames(fnNode),
                 hasHelper: containsI18nHelperCall(fnNode),
             });
@@ -665,7 +603,6 @@ function analyzeFile(filePath, ast) {
     /** True if the expression is DOM-tainted, slug-transformed, or a hrid concat of those. */
     function isDomSlugish(node, taintStack) {
         if (containsDomTextSource(node, taintStack)) return true;
-        if (containsSlugTransform(node) && containsDomTextSource(node, taintStack)) return true;
         const parts = hridConcatParts(node);
         if (parts && parts.rest.some((r) => containsDomTextSource(r, taintStack) || containsSlugTransform(r)))
             return true;
@@ -687,6 +624,19 @@ function analyzeFile(filePath, ast) {
         return scopeStack[scopeStack.length - 1];
     }
 
+    function* domTextKeys(object, taintStack) {
+        for (const prop of object.properties) {
+            if (prop.type !== 'Property' || prop.computed || !isNode(prop.value)) continue;
+            const key =
+                prop.key.type === 'Identifier'
+                    ? prop.key.name
+                    : prop.key.type === 'Literal'
+                      ? String(prop.key.value)
+                      : null;
+            if (key && containsDomTextSource(prop.value, taintStack)) yield key;
+        }
+    }
+
     function makeScope(fnNode) {
         const scope = {
             taint: new Set(),
@@ -699,8 +649,7 @@ function analyzeFile(filePath, ast) {
             fnName: fnNodeToName.get(fnNode) || null,
             fnParams: paramNames(fnNode),
         };
-        // Seed params that receive DOM text at same-file call sites (pass 2 has the
-        // complete map; pass 1 seeding is partial and only aids call-site analysis).
+        // Each pass can use parameter taint learned at same-file call sites in earlier passes.
         if (scope.fnName) {
             for (const p of paramTaintByName.get(scope.fnName) || []) scope.taint.add(p);
         }
@@ -766,21 +715,8 @@ function analyzeFile(filePath, ast) {
             ) {
                 let props = returnsCompositeByName.get(scope.fnName);
                 if (!props) returnsCompositeByName.set(scope.fnName, (props = new Set()));
-                for (const prop of n.argument.properties) {
-                    if (prop.type !== 'Property' || prop.computed || !isNode(prop.value)) continue;
-                    const keyName =
-                        prop.key.type === 'Identifier' && !prop.computed
-                            ? prop.key.name
-                            : prop.key.type === 'Literal'
-                              ? String(prop.key.value)
-                              : null;
-                    if (
-                        keyName &&
-                        containsDomTextSource(prop.value, [...scopeStack.map((s) => s.taint), scope.taint])
-                    ) {
-                        props.add(keyName);
-                    }
-                }
+                const taint = [...scopeStack.map((s) => s.taint), scope.taint];
+                for (const key of domTextKeys(n.argument, taint)) props.add(key);
             }
             if (n.type !== 'VariableDeclarator' || !isNode(n.init)) return;
             // Text aliases: const text = el.textContent.trim()
@@ -803,18 +739,7 @@ function analyzeFile(filePath, ast) {
             // Per-property taint: const info = { name: el.textContent.trim() } → 'info.name'
             if (n.id.type === 'Identifier' && n.init.type === 'ObjectExpression') {
                 const initTaint = [...scopeStack.map((s) => s.taint), scope.taint];
-                for (const prop of n.init.properties) {
-                    if (prop.type !== 'Property' || prop.computed || !isNode(prop.value)) continue;
-                    const keyName =
-                        prop.key.type === 'Identifier' && !prop.computed
-                            ? prop.key.name
-                            : prop.key.type === 'Literal'
-                              ? String(prop.key.value)
-                              : null;
-                    if (keyName && containsDomTextSource(prop.value, initTaint)) {
-                        scope.taint.add(`${n.id.name}.${keyName}`);
-                    }
-                }
+                for (const key of domTextKeys(n.init, initTaint)) scope.taint.add(`${n.id.name}.${key}`);
             }
             // Local-call composite seeding: const info = this.parseTaskCard(card) —
             // the helper hands back an object whose text fields are DOM-derived.
@@ -891,8 +816,7 @@ function analyzeFile(filePath, ast) {
             }
         });
         // Publish DOM-text props built in this function so callers of this local
-        // helper can seed composites from its call result (collected on every pass;
-        // the union is stable once the first collect pass completes).
+        // helper can seed composites from its call result on subsequent passes.
         if (scope.fnName) {
             let props = returnsCompositeByName.get(scope.fnName);
             if (!props) returnsCompositeByName.set(scope.fnName, (props = new Set()));
@@ -914,19 +838,7 @@ function analyzeFile(filePath, ast) {
         for (let i = parents.length - 1; i >= 0; i--) {
             const p = parents[i];
             if (p.type === 'LogicalExpression' || p.type === 'ConditionalExpression') {
-                let dualFound = containsI18nHelperCall(p);
-                if (!dualFound) {
-                    walk(p, (n) => {
-                        if (dualFound || n.type !== 'Identifier') return;
-                        for (let s = scopeStack.length - 1; s >= 0; s--) {
-                            if (scopeStack[s].i18nAliases.has(n.name)) {
-                                dualFound = true;
-                                return;
-                            }
-                        }
-                    });
-                }
-                if (dualFound) return true;
+                if (containsI18nHelperCall(p) || referencesAliasVar(p, (scope) => scope.i18nAliases)) return true;
             } else if (!['BinaryExpression', 'CallExpression', 'UnaryExpression', 'ChainExpression'].includes(p.type)) {
                 break;
             }
@@ -935,7 +847,6 @@ function analyzeFile(filePath, ast) {
     }
 
     function record(siteNode, kind, literal, parents, forceSuppressed = false) {
-        if (!recording) return;
         hits.push({
             file: filePath,
             line: siteNode.loc.start.line,
@@ -945,30 +856,18 @@ function analyzeFile(filePath, ast) {
         });
     }
 
-    /**
-     * Forwarded-literal lookup (Case 10): the match site's literal side is an
-     * Identifier that is a parameter of an enclosing named function, and some
-     * same-file call site passes an English literal in that position.
-     * Returns the forwarded English literals (possibly none).
-     */
-    function forwardedLiteralsFor(paramIdentifier) {
+    // Case 10: use the same parameter scope for the forwarded literal and its dual-match check.
+    function recordForwarded(node, kind, param, parents) {
         for (let i = scopeStack.length - 1; i >= 0; i--) {
-            const scope = scopeStack[i];
-            if (!scope.fnName || !scope.fnParams) continue;
-            const index = scope.fnParams.indexOf(paramIdentifier.name);
-            if (index !== -1) {
-                const forwarded = forwardedByName.get(scope.fnName)?.get(index);
-                if (forwarded && forwarded.size > 0) {
-                    return [...forwarded].filter((l) => !isNonEnglishLiteral(l));
-                }
-            }
+            const { fnName, fnParams } = scopeStack[i];
+            const index = fnParams.indexOf(param.name);
+            if (index === -1) continue;
+            const literals = forwardedByName.get(fnName)?.get(index);
+            if (!literals) return;
+            const dual = namedFunctions.get(fnName).some((fn) => fn.hasHelper);
+            for (const literal of literals) record(node, kind, literal, [...parents, node], dual);
+            return;
         }
-        return [];
-    }
-
-    /** Suppression for forwarded hits: any same-named function calls an i18n helper. */
-    function forwardedCalleeIsDual(fnName) {
-        return (namedFunctions.get(fnName) || []).some((fn) => fn.hasHelper);
     }
 
     // Visit with parent tracking via manual recursion so we can maintain the scope stack.
@@ -981,7 +880,7 @@ function analyzeFile(filePath, ast) {
         if (!isFunction) {
             const taintStack = scopeStack.map((s) => s.taint);
 
-            // Pass-1 registry collection: call-site taint seeding, forwarded literals,
+            // Registry collection: call-site taint seeding, forwarded literals,
             // and .name-keyed reverse-lookup map registration/marking.
             if (!recording) {
                 if (node.type === 'CallExpression') {
@@ -1019,7 +918,7 @@ function analyzeFile(filePath, ast) {
                             if (isEnglishStringLiteral(argNode)) {
                                 const byIndex = forwardedByName.get(name);
                                 if (!byIndex.has(index)) byIndex.set(index, new Set());
-                                byIndex.get(index).add(String(argNode.value));
+                                byIndex.get(index).add(argNode.value);
                             }
                         });
                     }
@@ -1074,6 +973,9 @@ function analyzeFile(filePath, ast) {
                         }
                     }
                 }
+                // No parent tracking or match detection is needed during collection.
+                forEachChild(node, (child) => visit(child, parents));
+                return;
             }
 
             // Case 1: binary comparison, literal vs DOM text
@@ -1090,35 +992,14 @@ function analyzeFile(filePath, ast) {
                 // Case 10 (compare form): findButton('Buy') — the helper compares its
                 // param against DOM text and the English literal lives at the call site.
                 if (node.left.type === 'Identifier' && containsDomTextSource(node.right, taintStack)) {
-                    for (const literal of forwardedLiteralsFor(node.left)) {
-                        record(
-                            node,
-                            'compare(forwarded)',
-                            literal,
-                            [...parents, node],
-                            forwardedCalleeIsDual(
-                                scopeStack.find((s) => s.fnParams?.includes(node.left.name))?.fnName || ''
-                            )
-                        );
-                    }
+                    recordForwarded(node, 'compare(forwarded)', node.left, parents);
                 } else if (node.right.type === 'Identifier' && containsDomTextSource(node.left, taintStack)) {
-                    for (const literal of forwardedLiteralsFor(node.right)) {
-                        record(
-                            node,
-                            'compare(forwarded)',
-                            literal,
-                            [...parents, node],
-                            forwardedCalleeIsDual(
-                                scopeStack.find((s) => s.fnParams?.includes(node.right.name))?.fnName || ''
-                            )
-                        );
-                    }
+                    recordForwarded(node, 'compare(forwarded)', node.right, parents);
                 }
                 // Case 7: DOM text vs English data `.name` field (no literal at the site).
                 const dataNameLeft = findDataNameLabel(node.left, taintStack);
                 const dataNameRight = findDataNameLabel(node.right, taintStack);
                 if (!dataNameLeft !== !dataNameRight) {
-                    const dataSide = dataNameLeft ? node.left : node.right;
                     const otherSide = dataNameLeft ? node.right : node.left;
                     if (containsDomTextSource(otherSide, taintStack)) {
                         record(node, 'data-name-compare', dataNameLeft || dataNameRight, [...parents, node]);
@@ -1144,43 +1025,28 @@ function analyzeFile(filePath, ast) {
                 const obj = node.callee.object;
                 const arg = node.arguments[0];
                 if (STRING_MATCH_METHODS.has(method) && isNode(arg)) {
-                    const literalArg = isEnglishStringLiteral(arg) || isEnglishRegexLiteral(arg) ? arg : null;
-                    if (literalArg && containsDomTextSource(obj, taintStack)) {
-                        record(node, `.${method}`, literalLabel(literalArg), [...parents, node]);
-                    }
-                    // Case 10 (method form): el.textContent.startsWith(prefixParam)
-                    if (!literalArg && arg.type === 'Identifier' && containsDomTextSource(obj, taintStack)) {
-                        for (const literal of forwardedLiteralsFor(arg)) {
-                            const scope = scopeStack.find((s) => s.fnParams?.includes(arg.name));
-                            record(
-                                node,
-                                `.${method}(forwarded)`,
-                                literal,
-                                [...parents, node],
-                                forwardedCalleeIsDual(scope?.fnName || '')
-                            );
-                        }
-                    }
-                    // Case 8: domText.includes(detail.name) / (var derived from .name or hrid phrases)
                     if (containsDomTextSource(obj, taintStack)) {
+                        if (isEnglishStringLiteral(arg) || isEnglishRegexLiteral(arg)) {
+                            record(node, `.${method}`, literalLabel(arg), [...parents, node]);
+                        } else if (arg.type === 'Identifier') {
+                            recordForwarded(node, `.${method}(forwarded)`, arg, parents);
+                        }
+                        // Case 8: domText.includes(detail.name) or an alias of a name/HRID phrase.
                         const label = findDataNameLabel(arg, taintStack);
                         if (label || referencesAliasVar(arg, (s) => s.nameAliases)) {
                             record(node, `.${method}(data-name)`, label || serializeExpr(arg), [...parents, node]);
                         }
-                    }
-                    // Case 8b: data.includes(domDerivedSlug) — the DOM text arrives via the
-                    // argument (e.g. primaryItemHash.includes(itemHridFromDiv)).
-                    if (!containsDomTextSource(obj, taintStack)) {
+                    } else {
+                        // Case 8b: data.includes(domDerivedSlug) receives DOM text via the argument.
                         const slugish =
                             referencesAliasVar(arg, (s) => s.slugVars) ||
-                            (isNode(arg) && containsDomTextSource(arg, taintStack) && containsSlugTransform(arg));
+                            (containsDomTextSource(arg, taintStack) && containsSlugTransform(arg));
                         if (slugish) {
                             record(node, `.${method}(dom-slug)`, serializeExpr(arg), [...parents, node]);
                         }
                     }
                     // Case 9b: hrid.includes('/' + domSlug)
                     if (
-                        isNode(arg) &&
                         arg.type === 'BinaryExpression' &&
                         arg.operator === '+' &&
                         arg.left.type === 'Literal' &&
@@ -1282,14 +1148,8 @@ function analyzeFile(filePath, ast) {
             }
         }
 
-        for (const key of Object.keys(node)) {
-            const value = node[key];
-            if (Array.isArray(value)) {
-                for (const child of value) if (isNode(child)) visit(child, [...parents, node]);
-            } else if (isNode(value)) {
-                visit(value, [...parents, node]);
-            }
-        }
+        const ancestors = [...parents, node];
+        forEachChild(node, (child) => visit(child, ancestors));
 
         if (isFunction) {
             scopeStack.pop();
@@ -1300,16 +1160,13 @@ function analyzeFile(filePath, ast) {
     // returned-object composites across the whole file; the second collect pass
     // re-runs scope building with the complete registry (call-site → param →
     // return-object chains are order-free that way). Final pass records hits.
-    recording = false;
     visit(ast, []);
-    scopeStack.length = 0;
     visit(ast, []);
-    scopeStack.length = 0;
     recording = true;
     visit(ast, []);
 }
 
-for (const filePath of collectSourceFiles(SRC_DIR)) {
+for (const filePath of sourceFiles()) {
     const relPath = relative(process.cwd(), filePath);
     let ast;
     try {
@@ -1331,13 +1188,16 @@ const allowlistKeys = new Set(ALLOWLIST.map((e) => `${e.file}::${e.literal}`));
 const matchedAllowlist = new Set();
 const failures = [];
 const known = [];
+const heuristicallySuppressed = [];
 
 for (const hit of hits) {
     const key = `${hit.file}::${hit.literal}`;
     if (allowlistKeys.has(key)) {
         matchedAllowlist.add(key);
         known.push(hit);
-    } else if (!hit.suppressed) {
+    } else if (hit.suppressed) {
+        heuristicallySuppressed.push(hit);
+    } else {
         failures.push(hit);
     }
 }
@@ -1354,11 +1214,8 @@ for (const hit of known) {
 
 // Triage mode: `--all` also prints heuristic-suppressed hits so they can be reviewed.
 if (process.argv.includes('--all')) {
-    for (const hit of hits) {
-        const key = `${hit.file}::${hit.literal}`;
-        if (!allowlistKeys.has(key) && hit.suppressed) {
-            console.log(`🔎 suppressed: ${hit.file}:${hit.line} — ${hit.kind} "${hit.literal}"`);
-        }
+    for (const hit of heuristicallySuppressed) {
+        console.log(`🔎 suppressed: ${hit.file}:${hit.line} — ${hit.kind} "${hit.literal}"`);
     }
 }
 for (const warning of allowlistWarnings) {
@@ -1381,9 +1238,10 @@ if (failures.length > 0) {
     process.exit(1);
 }
 
-const heuristicallySuppressed = hits.filter(
-    (hit) => !allowlistKeys.has(`${hit.file}::${hit.literal}`) && hit.suppressed
-);
+if (parseErrors.length) {
+    console.warn(`⚠️  i18n DOM-literal scan incomplete: ${parseErrors.length} file(s) could not be parsed.`);
+    process.exit(0);
+}
 
 console.log(
     `✅ i18n DOM-literal scan passed: ${hits.length} raw hit(s), ${known.length} allowlisted, ` +

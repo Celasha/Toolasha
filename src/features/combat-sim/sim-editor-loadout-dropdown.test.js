@@ -9,7 +9,11 @@ vi.mock('./combat-sim-adapter.js', () => ({
     buildGameDataPayload: vi.fn(() => ({})),
     buildAllPlayerDTOs: vi.fn(),
     parseShykaiImport: vi.fn(),
-    applyLoadoutSnapshotToDTO: vi.fn(),
+    applyLoadoutSnapshotToDTO: vi.fn((dto, name) => {
+        if (!mocks.snapshots.some((item) => item.name === name && item.isUsableForCalculation)) return false;
+        dto.attackLevel = 25;
+        return true;
+    }),
     COMBAT_SHRINE_HRIDS: [
         '/guild_shrines/force',
         '/guild_shrines/tempo',
@@ -25,27 +29,11 @@ vi.mock('../../core/loadout-state.js', () => ({
     },
 }));
 
+import { minimalDto } from './sim-editor-test-fixtures.js';
 import { SimEditor } from './sim-editor.js';
 
 function snapshot(name, { usable = true, actionTypeHrid = '/action_types/combat' } = {}) {
     return { name, isUsableForCalculation: usable, actionTypeHrid };
-}
-
-function minimalDto() {
-    return {
-        equipment: {},
-        abilities: [],
-        food: [],
-        drinks: [],
-        houseRooms: {},
-        staminaLevel: 1,
-        intelligenceLevel: 1,
-        attackLevel: 1,
-        meleeLevel: 1,
-        defenseLevel: 1,
-        rangedLevel: 1,
-        magicLevel: 1,
-    };
 }
 
 function editorWithMount() {
@@ -133,14 +121,14 @@ describe('TLA-023: Combat Sim Loadout dropdown lists unavailable loadouts', () =
     test('a loadout becoming usable again after the missing item is restored becomes selectable again', () => {
         mocks.snapshots = [snapshot('Melee', { usable: false })];
         const editor = editorWithMount();
-        editor._unavailableLoadoutName = 'Melee';
-        editor.renderEditor();
+        expect(editor.applyLoadoutByName('Melee')).toBe(false);
+        expect(editor.getUnavailableLoadoutName()).toBe('Melee');
         expect(optionsOf(editor).find((o) => o.value === 'Melee').disabled).toBe(true);
 
         mocks.snapshots = [snapshot('Melee', { usable: true })];
-        editor._unavailableLoadoutName = '';
-        editor._selectedLoadoutName = 'Melee';
-        editor.renderEditor();
+        expect(editor.applyLoadoutByName('Melee')).toBe(true);
+        expect(editor.getUnavailableLoadoutName()).toBe('');
+        expect(editor._editedDTOs.player1.attackLevel).toBe(25);
 
         const option = optionsOf(editor).find((o) => o.value === 'Melee');
         expect(option.disabled).toBe(false);
@@ -183,5 +171,14 @@ describe('TLA-023: Combat Sim Loadout dropdown lists unavailable loadouts', () =
 
         const option = optionsOf(editor).find((o) => o.value === 'Nature Mage / Heal');
         expect(option.disabled).toBe(true);
+        mocks.snapshots = [snapshot('Melee')];
+        editor.renderEditor();
+        const select = selectEl(editor);
+        select.value = 'Melee';
+        mocks.snapshots = [];
+        select.dispatchEvent(new Event('change'));
+        expect(editor._editedDTOs.player1.attackLevel).toBe(1);
+        expect(editor.getSelectedLoadoutName()).toBe('');
+        expect(editor._loadoutStatusMessage).toContain('Melee');
     });
 });

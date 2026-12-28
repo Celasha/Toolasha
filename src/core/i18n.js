@@ -12,7 +12,6 @@ import en from '../locales/en.js';
 import zh from '../locales/zh.js';
 
 const LOCALE_TABLES = { en, zh };
-const SUPPORTED_LOCALES = ['en', 'zh'];
 const DEFAULT_LOCALE = 'en';
 
 class I18n {
@@ -21,20 +20,16 @@ class I18n {
      * @returns {'en'|'zh'}
      */
     getLocale() {
-        let raw = null;
+        let raw;
         try {
             raw = window.localStorage.getItem('i18nextLng');
         } catch {
-            raw = null;
+            return DEFAULT_LOCALE;
         }
 
-        if (!raw) return DEFAULT_LOCALE;
-
-        const normalized = raw.toLowerCase();
         // MWI ships both zh (Simplified) and zh-TW (Traditional); Toolasha only has Simplified
         // strings for now, so any zh* variant maps to 'zh' rather than falling back to English.
-        if (normalized.startsWith('zh')) return 'zh';
-        return SUPPORTED_LOCALES.includes(normalized) ? normalized : DEFAULT_LOCALE;
+        return raw?.toLowerCase().startsWith('zh') ? 'zh' : DEFAULT_LOCALE;
     }
 
     /**

@@ -25,7 +25,6 @@ import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 const STYLE = {
     colors: {
         primary: '#00ffe7',
-        background: 'rgba(5, 5, 15, 0.95)',
         border: 'rgba(0, 255, 234, 0.4)',
         textPrimary: '#e0f7ff',
         textSecondary: '#9b9bff',
@@ -36,13 +35,10 @@ const STYLE = {
         gold: '#FFD700',
     },
     borderRadius: {
-        small: '4px',
         medium: '8px',
-        large: '12px',
     },
     transitions: {
         fast: 'all 0.15s ease',
-        medium: 'all 0.25s ease',
     },
 };
 
@@ -82,8 +78,7 @@ class EnhancementUI {
         this.panelRemovalObserver = null;
         this.settingChangeHandlers = [];
         this.isOnEnhancingScreen = false;
-        this.isCollapsed = false; // Track collapsed state
-        this.updateInterval = null;
+        this.isCollapsed = false;
         this.timerRegistry = createTimerRegistry();
         this.dragHandle = null;
         this.dragMouseDownHandler = null;
@@ -98,26 +93,21 @@ class EnhancementUI {
         this.createFloatingUI();
         this.updateUI();
 
-        // Set up screen observer for visibility control
         this.setupScreenObserver();
 
         // Attempts already schedule a full update. Only the clock and XP rate change between them.
-        this.updateInterval = setInterval(() => this.updateClock(), 1000);
-        this.timerRegistry.registerInterval(this.updateInterval);
+        this.timerRegistry.registerInterval(setInterval(() => this.updateClock(), 1000));
     }
 
     /**
      * Set up screen observer to detect Enhancing screen using centralized observer
      */
     setupScreenObserver() {
-        // Check if main feature is enabled
         const trackerEnabled = config.getSetting('enhancementTracker');
 
         if (!trackerEnabled) {
-            // Main feature disabled, hide tracker
             this.hide();
         } else {
-            // Check if setting is enabled (default to false if undefined)
             const showOnlyOnEnhancingScreen = config.getSetting('enhancementTracker_showOnlyOnEnhancingScreen');
 
             if (showOnlyOnEnhancingScreen !== true) {
@@ -125,22 +115,20 @@ class EnhancementUI {
                 this.isOnEnhancingScreen = true;
                 this.show();
             } else {
-                // Setting enabled, check current screen
                 this.checkEnhancingScreen();
                 this.updateVisibility();
             }
         }
 
-        // Register with centralized DOM observer for enhancing panel detection
+        const attachPanel = (panel) => {
+            this.isOnEnhancingScreen = true;
+            this.updateVisibility();
+            this.setupPanelRemovalObserver(panel);
+        };
         this.unregisterScreenObserver = domObserver.onClass(
             'EnhancementUI-ScreenDetection',
             'EnhancingPanel_enhancingPanel',
-            (panel) => {
-                this.isOnEnhancingScreen = true;
-                this.updateVisibility();
-                // Setup removal observer when panel appears
-                this.setupPanelRemovalObserver(panel);
-            },
+            attachPanel,
             { debounce: false }
         );
 
@@ -149,18 +137,13 @@ class EnhancementUI {
 
         // Check if panel already exists and setup removal observer
         const existingPanel = document.querySelector('[class*="EnhancingPanel_enhancingPanel"]');
-        if (existingPanel) {
-            this.isOnEnhancingScreen = true;
-            this.updateVisibility();
-            this.setupPanelRemovalObserver(existingPanel);
-        }
+        if (existingPanel) attachPanel(existingPanel);
     }
 
     /**
      * Setup listeners for setting changes (replaces polling)
      */
     setupSettingChangeListeners() {
-        // Listen for main tracker toggle
         const onTrackerChange = (enabled) => {
             if (!enabled) {
                 this.hide();
@@ -171,7 +154,6 @@ class EnhancementUI {
         config.onSettingChange('enhancementTracker', onTrackerChange);
         this.settingChangeHandlers.push({ key: 'enhancementTracker', handler: onTrackerChange });
 
-        // Listen for "show only on enhancing screen" toggle
         const onScreenSettingChange = (enabled) => {
             if (enabled !== true) {
                 // Setting disabled - always show (if main tracker enabled)
@@ -194,7 +176,6 @@ class EnhancementUI {
      * @param {HTMLElement} panel - The enhancing panel element
      */
     setupPanelRemovalObserver(panel) {
-        // Disconnect existing observer if any
         if (this.panelRemovalObserver) {
             this.panelRemovalObserver.disconnect();
         }
@@ -204,7 +185,6 @@ class EnhancementUI {
         const mainPanel = subPanelContainer?.parentElement;
 
         if (!mainPanel || !mainPanel.className?.includes?.('MainPanel_mainPanel')) {
-            // Fallback: find by class
             const fallbackMainPanel = document.querySelector('[class*="MainPanel_mainPanel"]');
             if (!fallbackMainPanel) {
                 return;
@@ -222,20 +202,17 @@ class EnhancementUI {
     observeMainPanelForNavigation(mainPanel) {
         this.panelRemovalObserver = new MutationObserver((mutations) => {
             for (const mutation of mutations) {
-                if (mutation.type === 'childList' && mutation.removedNodes.length > 0) {
-                    for (const node of mutation.removedNodes) {
-                        // Check if subPanelContainer was removed (contains the enhancing panel)
-                        if (
-                            node.nodeType === Node.ELEMENT_NODE &&
-                            node.className?.includes?.('MainPanel_subPanelContainer')
-                        ) {
-                            // Check if EnhancingPanel was inside the removed container
-                            const hadEnhancingPanel = node.querySelector('[class*="EnhancingPanel_enhancingPanel"]');
-                            if (hadEnhancingPanel) {
-                                this.isOnEnhancingScreen = false;
-                                this.updateVisibility();
-                                return;
-                            }
+                for (const node of mutation.removedNodes) {
+                    // Check if subPanelContainer was removed (contains the enhancing panel)
+                    if (
+                        node.nodeType === Node.ELEMENT_NODE &&
+                        node.className?.includes?.('MainPanel_subPanelContainer')
+                    ) {
+                        const hadEnhancingPanel = node.querySelector('[class*="EnhancingPanel_enhancingPanel"]');
+                        if (hadEnhancingPanel) {
+                            this.isOnEnhancingScreen = false;
+                            this.updateVisibility();
+                            return;
                         }
                     }
                 }
@@ -267,12 +244,9 @@ class EnhancementUI {
         const trackerEnabled = config.getSetting('enhancementTracker');
         const showOnlyOnEnhancingScreen = config.getSetting('enhancementTracker_showOnlyOnEnhancingScreen');
 
-        // If main tracker is disabled, always hide
         if (!trackerEnabled) {
             this.hide();
-        } else if (showOnlyOnEnhancingScreen !== true) {
-            this.show();
-        } else if (this.isOnEnhancingScreen) {
+        } else if (showOnlyOnEnhancingScreen !== true || this.isOnEnhancingScreen) {
             this.show();
         } else {
             this.hide();
@@ -282,8 +256,7 @@ class EnhancementUI {
     /**
      * Get currently viewed session
      */
-    getCurrentSession() {
-        const sessions = Object.values(enhancementTracker.getAllSessions());
+    getCurrentSession(sessions = Object.values(enhancementTracker.getAllSessions())) {
         if (sessions.length === 0) return null;
 
         // Default to latest session on first load
@@ -291,7 +264,6 @@ class EnhancementUI {
             this.currentViewingIndex = sessions.length - 1;
         }
 
-        // Ensure index is valid
         if (this.currentViewingIndex >= sessions.length) {
             this.currentViewingIndex = sessions.length - 1;
         }
@@ -323,7 +295,6 @@ class EnhancementUI {
             return this.floatingUI;
         }
 
-        // Main container
         this.floatingUI = document.createElement('div');
         this.floatingUI.id = 'enhancementFloatingUI';
         Object.assign(this.floatingUI.style, {
@@ -347,11 +318,9 @@ class EnhancementUI {
             transition: 'width 0.2s ease',
         });
 
-        // Create header
         const header = this.createHeader();
         this.floatingUI.appendChild(header);
 
-        // Create content area
         const content = document.createElement('div');
         content.id = 'enhancementPanelContent';
         content.style.padding = '15px';
@@ -362,10 +331,8 @@ class EnhancementUI {
         content.style.opacity = '1';
         this.floatingUI.appendChild(content);
 
-        // Make draggable
         this.makeDraggable(header);
 
-        // Add to page
         document.body.appendChild(this.floatingUI);
         registerFloatingPanel(this.floatingUI);
 
@@ -412,7 +379,6 @@ class EnhancementUI {
         titleContainer.appendChild(title);
         titleContainer.appendChild(sessionCounter);
 
-        // Navigation container
         const navContainer = document.createElement('div');
         Object.assign(navContainer.style, {
             display: 'flex',
@@ -422,16 +388,12 @@ class EnhancementUI {
             flexShrink: '0',
         });
 
-        // Previous session button
         const prevButton = this.createNavButton('◀', () => this.navigateSession(-1));
 
-        // Next session button
         const nextButton = this.createNavButton('▶', () => this.navigateSession(1));
 
-        // Collapse button
         const collapseButton = this.createCollapseButton();
 
-        // Clear sessions button
         const clearButton = this.createClearButton();
 
         navContainer.appendChild(prevButton);
@@ -449,6 +411,12 @@ class EnhancementUI {
      * Create navigation button
      */
     createNavButton(text, onClick) {
+        const button = this._createHeaderButton(text);
+        button.addEventListener('click', onClick);
+        return button;
+    }
+
+    _createHeaderButton(text, danger = false) {
         const button = document.createElement('button');
         button.textContent = text;
         Object.assign(button.style, {
@@ -463,14 +431,13 @@ class EnhancementUI {
         });
 
         button.addEventListener('mouseover', () => {
-            button.style.color = STYLE.colors.accent;
-            button.style.background = 'rgba(255, 0, 212, 0.1)';
+            button.style.color = danger ? STYLE.colors.danger : STYLE.colors.accent;
+            button.style.background = danger ? 'rgba(255, 0, 0, 0.1)' : 'rgba(255, 0, 212, 0.1)';
         });
         button.addEventListener('mouseout', () => {
             button.style.color = STYLE.colors.textPrimary;
             button.style.background = 'none';
         });
-        button.addEventListener('click', onClick);
 
         return button;
     }
@@ -479,29 +446,9 @@ class EnhancementUI {
      * Create clear sessions button
      */
     createClearButton() {
-        const button = document.createElement('button');
-        button.innerHTML = '🗑️';
+        const button = this._createHeaderButton('🗑️', true);
+        button.style.marginLeft = '5px';
         button.title = t('enhancementUi.clearAllSessionsTooltip');
-        Object.assign(button.style, {
-            background: 'none',
-            border: 'none',
-            color: STYLE.colors.textPrimary,
-            cursor: 'pointer',
-            fontSize: '14px',
-            padding: '2px 8px',
-            borderRadius: '3px',
-            transition: STYLE.transitions.fast,
-            marginLeft: '5px',
-        });
-
-        button.addEventListener('mouseover', () => {
-            button.style.color = STYLE.colors.danger;
-            button.style.background = 'rgba(255, 0, 0, 0.1)';
-        });
-        button.addEventListener('mouseout', () => {
-            button.style.color = STYLE.colors.textPrimary;
-            button.style.background = 'none';
-        });
         button.addEventListener('click', (e) => {
             e.stopPropagation();
             if (confirm(t('enhancementUi.clearAllSessionsConfirm'))) {
@@ -516,29 +463,9 @@ class EnhancementUI {
      * Create collapse button
      */
     createCollapseButton() {
-        const button = document.createElement('button');
+        const button = this._createHeaderButton('▼');
         button.id = 'enhancementCollapseButton';
-        button.innerHTML = '▼';
         button.title = t('enhancementUi.collapsePanelTooltip');
-        Object.assign(button.style, {
-            background: 'none',
-            border: 'none',
-            color: STYLE.colors.textPrimary,
-            cursor: 'pointer',
-            fontSize: '14px',
-            padding: '2px 8px',
-            borderRadius: '3px',
-            transition: STYLE.transitions.fast,
-        });
-
-        button.addEventListener('mouseover', () => {
-            button.style.color = STYLE.colors.accent;
-            button.style.background = 'rgba(255, 0, 212, 0.1)';
-        });
-        button.addEventListener('mouseout', () => {
-            button.style.color = STYLE.colors.textPrimary;
-            button.style.background = 'none';
-        });
         button.addEventListener('click', (e) => {
             e.stopPropagation();
             this.toggleCollapse();
@@ -559,7 +486,6 @@ class EnhancementUI {
                 const newLeft = event.clientX - offsetX;
                 const newTop = event.clientY - offsetY;
 
-                // Use absolute positioning during drag
                 this.floatingUI.style.left = `${newLeft}px`;
                 this.floatingUI.style.right = 'auto';
                 this.floatingUI.style.top = `${newTop}px`;
@@ -609,7 +535,6 @@ class EnhancementUI {
         const button = document.getElementById('enhancementCollapseButton');
 
         if (this.isCollapsed) {
-            // Collapsed state
             content.style.maxHeight = '0px';
             content.style.opacity = '0';
             content.style.padding = '0 15px';
@@ -623,7 +548,6 @@ class EnhancementUI {
             }, 200);
             this.timerRegistry.registerTimeout(summaryTimeout);
         } else {
-            // Expanded state
             this.hideCollapsedSummary();
             content.style.maxHeight = '600px';
             content.style.opacity = '1';
@@ -642,12 +566,10 @@ class EnhancementUI {
         if (!this.isCollapsed) return;
 
         const session = this.getCurrentSession();
-        const sessions = Object.values(enhancementTracker.getAllSessions());
 
-        // Remove any existing summary
         this.hideCollapsedSummary();
 
-        if (sessions.length === 0 || !session) return;
+        if (!session) return;
 
         const gameData = dataManager.getInitClientData();
         const itemDetails = gameData?.itemDetailMap?.[session.itemHrid];
@@ -713,7 +635,6 @@ class EnhancementUI {
         this.currentViewingIndex = 0;
         this.updateUI();
 
-        // Hide collapsed summary if shown
         if (this.isCollapsed) {
             this.hideCollapsedSummary();
         }
@@ -746,14 +667,11 @@ class EnhancementUI {
 
         // Resolve current session index before updating counter
         // (getCurrentSession resolves the -1 sentinel to the latest index)
-        const session = this.getCurrentSession();
-
-        // Update session counter
-        this.updateSessionCounter();
-
         const sessions = Object.values(enhancementTracker.getAllSessions());
+        const session = this.getCurrentSession(sessions);
 
-        // No sessions
+        this.updateSessionCounter(sessions);
+
         if (sessions.length === 0) {
             content.innerHTML = `
                 <div style="text-align: center; padding: 40px 20px; color: ${STYLE.colors.textSecondary};">
@@ -773,7 +691,6 @@ class EnhancementUI {
         const detailsElement = document.getElementById(detailsId);
         const wasExpanded = detailsElement && detailsElement.style.display !== 'none';
 
-        // Build UI content
         content.innerHTML = this.generateSessionHTML(session);
 
         // Restore expanded state after updating
@@ -784,7 +701,6 @@ class EnhancementUI {
             }
         }
 
-        // Update collapsed summary if in collapsed state
         if (this.isCollapsed) {
             this.showCollapsedSummary();
         }
@@ -793,11 +709,10 @@ class EnhancementUI {
     /**
      * Update session counter in header
      */
-    updateSessionCounter() {
+    updateSessionCounter(sessions = Object.values(enhancementTracker.getAllSessions())) {
         const counter = document.getElementById('enhancementSessionCounter');
         if (!counter) return;
 
-        const sessions = Object.values(enhancementTracker.getAllSessions());
         if (sessions.length === 0) {
             counter.textContent = '';
         } else {
@@ -838,7 +753,6 @@ class EnhancementUI {
         const itemDetails = gameData?.itemDetailMap?.[session.itemHrid];
         const itemName = getItemName(session.itemHrid, itemDetails?.name || t('enhancementUi.unknownItemFallback'));
 
-        // Calculate stats
         const totalAttempts = session.totalAttempts;
         const totalSuccess = session.totalSuccesses;
         const totalFailure = session.totalFailures;
@@ -847,14 +761,12 @@ class EnhancementUI {
         const duration = getSessionDuration(session);
         const durationText = this.formatDuration(duration);
 
-        // Status display
         const statusColor = session.state === SessionState.COMPLETED ? STYLE.colors.success : STYLE.colors.accent;
         const statusText =
             session.state === SessionState.COMPLETED
                 ? t('enhancementUi.statusCompleted')
                 : t('enhancementUi.statusInProgress');
 
-        // Build HTML
         let html = `
             <div style="margin-bottom: 10px; font-size: 13px;">
                 <div style="display: flex; justify-content: space-between;">
@@ -876,10 +788,8 @@ class EnhancementUI {
             </div>
         `;
 
-        // Per-level table
         html += this.generateLevelTable(session);
 
-        // Summary stats
         html += `
             <div style="margin-top: 8px;">
                 <div style="font-size: 13px;">
@@ -891,7 +801,6 @@ class EnhancementUI {
                 </div>
             </div>`;
 
-        // Predictions (if available)
         if (session.predictions) {
             const predictions = session.predictions;
             const expAtt = predictions.expectedAttempts || 0;
@@ -903,7 +812,6 @@ class EnhancementUI {
             const rawAttFactor = expAtt > 0 ? totalAttempts / expAtt : null;
             const rawProtFactor = expProt > 0 ? actualProt / expProt : null;
 
-            // Format with appropriate precision (more decimals for small values)
             const formatFactor = (val) => {
                 if (val === null) return null;
                 if (val < 0.01) return formatFixed(val, 3);
@@ -973,7 +881,6 @@ class EnhancementUI {
             `;
         }
 
-        // Material costs
         html += this.generateMaterialCostsHTML(session);
 
         return html;
@@ -983,10 +890,9 @@ class EnhancementUI {
      * Generate per-level breakdown table
      */
     generateLevelTable(session) {
-        // Get all levels with attempts
         const levelSet = new Set(Object.keys(session.attemptsPerLevel).map(Number));
 
-        // Always include the current level (even if no attempts yet)
+        // Include a positive current level before the first attempt there.
         if (session.currentLevel > 0) {
             levelSet.add(session.currentLevel);
         }
@@ -1057,7 +963,6 @@ class EnhancementUI {
      * Generate material costs HTML (expandable)
      */
     generateMaterialCostsHTML(session) {
-        // Check if there are any costs to display
         const hasMaterials = session.materialCosts && Object.keys(session.materialCosts).length > 0;
         const hasCoins = session.coinCost > 0;
         const hasProtection = session.protectionCost > 0;
@@ -1073,7 +978,6 @@ class EnhancementUI {
 
         let html = '<div style="margin-top: 12px; font-size: 13px;">';
 
-        // Collapsible header
         html += `
             <div style="display: flex; justify-content: space-between; cursor: pointer; font-weight: bold; padding: 5px 0;"
                  onclick="document.getElementById('${detailsId}').style.display = document.getElementById('${detailsId}').style.display === 'none' ? 'block' : 'none'">
@@ -1085,7 +989,6 @@ class EnhancementUI {
         // Expandable details section (hidden by default)
         html += `<div id="${detailsId}" style="display: none; margin-left: 10px; margin-top: 5px;">`;
 
-        // Material costs
         if (hasMaterials) {
             html +=
                 '<div style="margin-bottom: 8px; padding: 5px; background: rgba(0, 255, 234, 0.05); border-radius: 4px;">';
@@ -1106,7 +1009,6 @@ class EnhancementUI {
             html += '</div>';
         }
 
-        // Coin costs
         if (hasCoins) {
             html += `
                 <div style="display: flex; justify-content: space-between; margin-top: 2px; padding: 5px; background: rgba(0, 255, 234, 0.05); border-radius: 4px;">
@@ -1116,7 +1018,6 @@ class EnhancementUI {
             `;
         }
 
-        // Protection costs
         if (hasProtection) {
             const protectionItemName = session.protectionItemHrid
                 ? getItemName(
@@ -1141,7 +1042,7 @@ class EnhancementUI {
     }
 
     /**
-     * Format number with commas
+     * Format a whole number using the configured display style.
      */
     formatNumber(num) {
         return formatLargeNumber(Math.floor(num));
@@ -1185,47 +1086,24 @@ class EnhancementUI {
     }
 
     /**
-     * Toggle UI visibility
-     */
-    toggle() {
-        if (this.floatingUI) {
-            const isVisible = this.floatingUI.style.display !== 'none';
-            if (isVisible) {
-                this.hide();
-            } else {
-                this.show();
-            }
-        }
-    }
-
-    /**
      * Cleanup all UI resources
      */
     cleanup() {
-        // Clear any pending update debounces
         if (this.updateDebounce) {
             clearTimeout(this.updateDebounce);
             this.updateDebounce = null;
         }
 
-        // Disconnect panel removal observer
         if (this.panelRemovalObserver) {
             this.panelRemovalObserver.disconnect();
             this.panelRemovalObserver = null;
         }
 
-        // Unregister setting change listeners
         for (const { key, handler } of this.settingChangeHandlers) {
             config.offSettingChange(key, handler);
         }
         this.settingChangeHandlers = [];
 
-        if (this.updateInterval) {
-            clearInterval(this.updateInterval);
-            this.updateInterval = null;
-        }
-
-        // Unregister DOM observer
         if (this.unregisterScreenObserver) {
             this.unregisterScreenObserver();
             this.unregisterScreenObserver = null;
@@ -1250,14 +1128,12 @@ class EnhancementUI {
 
         this.timerRegistry.clearAll();
 
-        // Remove floating UI from DOM
         if (this.floatingUI && this.floatingUI.parentNode) {
             unregisterFloatingPanel(this.floatingUI);
             this.floatingUI.parentNode.removeChild(this.floatingUI);
             this.floatingUI = null;
         }
 
-        // Reset state
         this.isOnEnhancingScreen = false;
         this.isCollapsed = false;
         this.currentViewingIndex = 0;

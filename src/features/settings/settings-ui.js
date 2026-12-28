@@ -10,6 +10,7 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import {
     settingsGroups,
+    getSettingDefinition,
     resolveSettingDefault,
     resolveTemplateItems,
     resolveTemplateVariableLabel,
@@ -70,9 +71,17 @@ export function clampToInputRange(value, min, max) {
     const lower = min === '' || min == null ? NaN : Number(min);
     const upper = max === '' || max == null ? NaN : Number(max);
     let result = value;
-    if (!Number.isNaN(lower) && result < lower) result = lower;
-    if (!Number.isNaN(upper) && result > upper) result = upper;
+    if (result < lower) result = lower;
+    if (result > upper) result = upper;
     return result;
+}
+
+function getGearInputs(settingId) {
+    return {
+        enabledEl: document.getElementById(`${settingId}_enabled`),
+        tierEl: document.getElementById(`${settingId}_tier`),
+        levelEl: document.getElementById(`${settingId}_level`),
+    };
 }
 
 class SettingsUI {
@@ -95,22 +104,18 @@ class SettingsUI {
      * Initialize the settings UI
      */
     async initialize() {
-        // Inject CSS styles (check if already injected)
         if (!document.getElementById('toolasha-settings-styles')) {
             this.injectStyles();
         }
 
-        // Load custom price overrides cache
         await initCustomPriceOverrides();
 
         // Load current settings
         this.currentSettings = await settingsStorage.loadSettings();
 
-        // Load collapsed groups state
         const savedCollapsed = await storage.get(COLLAPSED_GROUPS_KEY, 'settings', []);
         this.collapsedGroups = new Set(Array.isArray(savedCollapsed) ? savedCollapsed : []);
 
-        // Set up handler for character switching (ONLY if not already registered)
         if (!this.characterSwitchHandler) {
             this.characterSwitchHandler = () => {
                 this.handleCharacterSwitch();
@@ -118,7 +123,6 @@ class SettingsUI {
             dataManager.on('character_initialized', this.characterSwitchHandler);
         }
 
-        // Wait for game's settings panel to load
         this.observeSettingsPanel();
     }
 
@@ -164,7 +168,7 @@ class SettingsUI {
         this.injection = null;
 
         // Intentionally does NOT call config.clearSettingsCache() here. This method runs from
-        // the character_initialized listener (see initialize() below), independently of and
+        // the character_initialized listener (see initialize()), independently of and
         // unsynchronized with feature-registry.js's authoritative character-switch lifecycle,
         // which owns clearing the cache on character_switching and reloading it on
         // character_switched. A second, uncoordinated clearSettingsCache() call from this path
@@ -249,7 +253,6 @@ class SettingsUI {
      * Inject Toolasha settings tab into game's settings panel
      */
     async injectSettingsTab() {
-        // Guard against concurrent injection
         if (this.injection) return;
         const request = {};
         this.injection = request;
@@ -325,32 +328,24 @@ class SettingsUI {
         panel.setAttribute('role', 'tabpanel');
         panel.style.display = 'none';
 
-        // Create settings card
         const card = document.createElement('div');
         card.className = 'toolasha-settings-card';
         card.id = 'toolasha-settings-content';
 
-        // Support line, above everything else
         this.addSupportNotice(card);
 
-        // Add search box
         this.addSearchBox(card);
 
-        // Add Iron Cow mode toggle banner
         this.addIronCowToggle(card);
 
-        // Generate settings from config
         this.generateSettings(card);
 
-        // Add utility buttons
         this.addUtilityButtons(card);
 
-        // Add refresh notice
         this.addRefreshNotice(card);
 
         panel.appendChild(card);
 
-        // Add change listener
         card.addEventListener('change', (e) => this.handleSettingChange(e));
 
         // Add click listener for template edit buttons
@@ -380,12 +375,10 @@ class SettingsUI {
      */
     generateSettings(container) {
         for (const [groupKey, group] of Object.entries(settingsGroups)) {
-            // Create collapsible group container
             const groupContainer = document.createElement('div');
             groupContainer.className = 'toolasha-settings-group';
             groupContainer.dataset.group = groupKey;
 
-            // Add section header with collapse toggle
             const header = document.createElement('h3');
             header.className = 'toolasha-settings-group-header';
             header.innerHTML = `
@@ -393,10 +386,8 @@ class SettingsUI {
                 <span class="icon">${group.icon}</span>
                 ${t(`settingsSchema.groups.${groupKey}.title`)}
             `;
-            // Bind toggleGroup method to this instance
             header.addEventListener('click', this.toggleGroup.bind(this, groupContainer));
 
-            // Create content container for this group
             const content = document.createElement('div');
             content.className = 'toolasha-settings-group-content';
 
@@ -410,7 +401,6 @@ class SettingsUI {
                 content.appendChild(summary);
             }
 
-            // Add settings in this group
             for (const [settingId, settingDef] of Object.entries(group.settings)) {
                 if (settingDef.hidden) continue;
                 const settingEl = this.createSettingElement(settingId, settingDef);
@@ -473,10 +463,6 @@ class SettingsUI {
     }
 
     /**
-     * Setup collapse icons for parent settings (settings that have dependents)
-     * @param {HTMLElement} container - Settings container
-     */
-    /**
      * Toggle group collapse/expand
      * @param {HTMLElement} groupContainer - Group container element
      */
@@ -503,12 +489,10 @@ class SettingsUI {
         div.dataset.settingId = settingId;
         div.dataset.type = settingDef.type || 'checkbox';
 
-        // Add not-implemented class for red text
         if (settingDef.notImplemented) {
             div.classList.add('not-implemented');
         }
 
-        // Create label container
         const labelContainer = document.createElement('div');
         labelContainer.className = 'toolasha-setting-label-container';
         labelContainer.style.display = 'flex';
@@ -516,12 +500,10 @@ class SettingsUI {
         labelContainer.style.flex = '1';
         labelContainer.style.gap = '6px';
 
-        // Create label
         const label = document.createElement('span');
         label.className = 'toolasha-setting-label';
         label.textContent = t(`settingsSchema.settings.${settingId}.label`);
 
-        // Add help text if present
         if (settingDef.help) {
             const help = document.createElement('span');
             help.className = 'toolasha-setting-help';
@@ -531,7 +513,6 @@ class SettingsUI {
 
         labelContainer.appendChild(label);
 
-        // Create input
         const inputHTML = this.generateSettingInput(settingId, settingDef);
         const inputContainer = document.createElement('div');
         inputContainer.className = 'toolasha-setting-input';
@@ -564,18 +545,17 @@ class SettingsUI {
             case 'text': {
                 let value = currentSetting?.value ?? settingDef.default ?? '';
                 // Migrate old template array format (previously type:'template') to plain string
-                if (Array.isArray(value)) {
-                    value = value.map((item) => (item.type === 'variable' ? item.key : (item.value ?? ''))).join('');
-                } else if (typeof value === 'string' && value.startsWith('[')) {
+                const items =
+                    Array.isArray(value) || (typeof value === 'string' && value.startsWith('['))
+                        ? resolveTemplateItems(value)
+                        : null;
+                if (items) {
                     try {
-                        const arr = JSON.parse(value);
-                        if (Array.isArray(arr)) {
-                            value = arr
-                                .map((item) => (item.type === 'variable' ? item.key : (item.value ?? '')))
-                                .join('');
-                        }
+                        value = items
+                            .map((item) => (item.type === 'variable' ? item.key : (item.value ?? '')))
+                            .join('');
                     } catch {
-                        /* leave as-is */
+                        // A malformed legacy template may still be editable as plain text.
                     }
                 }
                 const hasVars = settingDef.templateVariables?.length > 0;
@@ -592,18 +572,7 @@ class SettingsUI {
                         ${input}
                         <button type="button"
                             class="toolasha-text-vars-btn"
-                            data-setting-id="${settingId}"
-                            style="
-                                background: #4a7c59;
-                                border: 1px solid #5a8c69;
-                                border-radius: 4px;
-                                padding: 6px 12px;
-                                color: #e0e0e0;
-                                cursor: pointer;
-                                font-size: 13px;
-                                white-space: nowrap;
-                                flex-shrink: 0;
-                            ">
+                            data-setting-id="${settingId}">
                             ${t('settings.editTemplateButton')}
                         </button>
                     </div>
@@ -627,18 +596,7 @@ class SettingsUI {
                         value="${escapedValue}">
                     <button type="button"
                         class="toolasha-template-edit-btn"
-                        data-setting-id="${settingId}"
-                        style="
-                            background: #4a7c59;
-                            border: 1px solid #5a8c69;
-                            border-radius: 4px;
-                            padding: 6px 12px;
-                            color: #e0e0e0;
-                            cursor: pointer;
-                            font-size: 13px;
-                            white-space: nowrap;
-                            transition: all 0.2s;
-                        ">
+                        data-setting-id="${settingId}">
                         ${t('settings.editTemplateButton')}
                     </button>
                 `;
@@ -767,18 +725,7 @@ class SettingsUI {
                         value="">
                     <button type="button"
                         class="toolasha-custom-price-edit-btn"
-                        data-setting-id="${settingId}"
-                        style="
-                            background: #4a7c59;
-                            border: 1px solid #5a8c69;
-                            border-radius: 4px;
-                            padding: 6px 12px;
-                            color: #e0e0e0;
-                            cursor: pointer;
-                            font-size: 13px;
-                            white-space: nowrap;
-                            transition: all 0.2s;
-                        ">
+                        data-setting-id="${settingId}">
                         ${t('settings.manageOverridesButton', { count })}
                     </button>
                 `;
@@ -791,17 +738,7 @@ class SettingsUI {
                     <div style="display:flex; align-items:center; gap:8px;">
                         <button type="button"
                             class="toolasha-scroll-defaults-btn"
-                            data-setting-id="${settingId}"
-                            style="
-                                background: #4a7c59;
-                                border: 1px solid #5a8c69;
-                                border-radius: 4px;
-                                padding: 4px 10px;
-                                color: #e0e0e0;
-                                cursor: pointer;
-                                font-size: 12px;
-                                white-space: nowrap;
-                            ">
+                            data-setting-id="${settingId}">
                             ${btnLabel}
                         </button>
                         <input type="checkbox"
@@ -865,7 +802,6 @@ class SettingsUI {
             align-items: center;
         `;
 
-        // Search input
         const searchInput = document.createElement('input');
         searchInput.type = 'text';
         searchInput.className = 'toolasha-search-input';
@@ -880,7 +816,6 @@ class SettingsUI {
             font-size: 14px;
         `;
 
-        // Clear button
         const clearButton = document.createElement('button');
         clearButton.textContent = t('settings.clearButton');
         clearButton.className = 'toolasha-search-clear';
@@ -893,19 +828,15 @@ class SettingsUI {
             cursor: pointer;
             font-size: 14px;
         `;
-        clearButton.style.display = 'none'; // Hidden by default
+        clearButton.style.display = 'none';
 
-        // Filter function
         const filterSettings = (query) => {
             const lowerQuery = query.toLowerCase().trim();
 
-            // If query is empty, show everything
             if (!lowerQuery) {
-                // Show all settings
                 document.querySelectorAll('.toolasha-setting').forEach((setting) => {
                     setting.style.display = 'flex';
                 });
-                // Show all groups
                 document.querySelectorAll('.toolasha-settings-group').forEach((group) => {
                     group.style.display = 'block';
                 });
@@ -915,14 +846,14 @@ class SettingsUI {
 
             clearButton.style.display = 'block';
 
-            // Filter settings
             document.querySelectorAll('.toolasha-settings-group').forEach((group) => {
                 let visibleCount = 0;
 
                 group.querySelectorAll('.toolasha-setting').forEach((setting) => {
-                    const label = setting.querySelector('.toolasha-setting-label')?.textContent || '';
-                    const help = setting.querySelector('.toolasha-setting-help')?.textContent || '';
-                    const searchText = (label + ' ' + help).toLowerCase();
+                    const label = setting.querySelector('.toolasha-setting-label');
+                    const searchText = Array.from(label?.childNodes ?? [], (node) => node.textContent)
+                        .join(' ')
+                        .toLowerCase();
 
                     if (searchText.includes(lowerQuery)) {
                         setting.style.display = 'flex';
@@ -932,7 +863,6 @@ class SettingsUI {
                     }
                 });
 
-                // Hide group if no visible settings
                 if (visibleCount === 0) {
                     group.style.display = 'none';
                 } else {
@@ -941,12 +871,10 @@ class SettingsUI {
             });
         };
 
-        // Input event listener
         searchInput.addEventListener('input', (e) => {
             filterSettings(e.target.value);
         });
 
-        // Clear button event listener
         clearButton.addEventListener('click', () => {
             searchInput.value = '';
             filterSettings('');
@@ -966,48 +894,29 @@ class SettingsUI {
         const buttonsDiv = document.createElement('div');
         buttonsDiv.className = 'toolasha-utility-buttons';
 
-        // Sync button (at top - most important)
-        const syncBtn = document.createElement('button');
-        syncBtn.textContent = t('settings.copySettingsToOthersButton');
-        syncBtn.className = 'toolasha-utility-button toolasha-sync-button';
-        syncBtn.addEventListener('click', () => this.handleSync());
+        function addButton(label, onClick, extraClass) {
+            const button = document.createElement('button');
+            button.textContent = label;
+            button.className = 'toolasha-utility-button';
+            if (extraClass) button.classList.add(extraClass);
+            button.addEventListener('click', onClick);
+            buttonsDiv.appendChild(button);
+            return button;
+        }
 
-        // Fetch Latest Prices button
-        const fetchPricesBtn = document.createElement('button');
-        fetchPricesBtn.textContent = t('settings.fetchPricesButton');
-        fetchPricesBtn.className = 'toolasha-utility-button toolasha-fetch-prices-button';
-        fetchPricesBtn.addEventListener('click', () => this.handleFetchPrices(fetchPricesBtn));
-
-        // Reset button
-        const resetBtn = document.createElement('button');
-        resetBtn.textContent = t('settings.resetButton');
-        resetBtn.className = 'toolasha-utility-button';
-        resetBtn.addEventListener('click', () => this.handleReset());
-
-        // Export button
-        const exportBtn = document.createElement('button');
-        exportBtn.textContent = t('settings.exportButton');
-        exportBtn.className = 'toolasha-utility-button';
-        exportBtn.addEventListener('click', () => this.handleExport());
-
-        // Import button
-        const importBtn = document.createElement('button');
-        importBtn.textContent = t('settings.importButton');
-        importBtn.className = 'toolasha-utility-button';
-        importBtn.addEventListener('click', () => this.handleImport());
-
-        // All Off button
-        const allOffBtn = document.createElement('button');
-        allOffBtn.textContent = t('settings.allOffButton');
-        allOffBtn.className = 'toolasha-utility-button';
-        allOffBtn.addEventListener('click', () => this.handleAllOff(restoreBtn));
-
-        // Restore button (only shown when an All Off snapshot exists)
-        const restoreBtn = document.createElement('button');
-        restoreBtn.textContent = t('settings.restoreButton');
-        restoreBtn.className = 'toolasha-utility-button';
+        addButton(t('settings.copySettingsToOthersButton'), () => this.handleSync(), 'toolasha-sync-button');
+        addButton(
+            t('settings.fetchPricesButton'),
+            (event) => this.handleFetchPrices(event.currentTarget),
+            'toolasha-fetch-prices-button'
+        );
+        addButton(t('settings.allOffButton'), () => this.handleAllOff(restoreBtn));
+        const restoreBtn = addButton(t('settings.restoreButton'), () => this.handleRestore(restoreBtn));
         restoreBtn.style.display = 'none';
-        restoreBtn.addEventListener('click', () => this.handleRestore(restoreBtn));
+        addButton(t('settings.resetButton'), () => this.handleReset());
+        addButton(t('settings.exportButton'), () => this.handleExport());
+        addButton(t('settings.importButton'), () => this.handleImport());
+        addButton(t('settings.pformanceButton'), () => pformancePanel.show());
 
         // Show restore immediately if a snapshot already exists from a prior All Off
         this._getAllOffSnapshotKey().then((key) =>
@@ -1015,20 +924,6 @@ class SettingsUI {
                 if (snap) restoreBtn.style.display = '';
             })
         );
-
-        buttonsDiv.appendChild(syncBtn);
-        buttonsDiv.appendChild(fetchPricesBtn);
-        buttonsDiv.appendChild(allOffBtn);
-        buttonsDiv.appendChild(restoreBtn);
-        buttonsDiv.appendChild(resetBtn);
-        buttonsDiv.appendChild(exportBtn);
-        buttonsDiv.appendChild(importBtn);
-
-        const pformanceBtn = document.createElement('button');
-        pformanceBtn.textContent = t('settings.pformanceButton');
-        pformanceBtn.className = 'toolasha-utility-button';
-        pformanceBtn.addEventListener('click', () => pformancePanel.show());
-        buttonsDiv.appendChild(pformanceBtn);
 
         container.appendChild(buttonsDiv);
     }
@@ -1053,7 +948,6 @@ class SettingsUI {
      */
     setupTabSwitching(tabButton, tabPanel, existingTabs, tabPanelsContainer) {
         const switchToTab = (targetButton, targetPanel) => {
-            // Hide all panels
             const allPanels = tabPanelsContainer.querySelectorAll('[class*="TabPanel_tabPanel"]');
             allPanels.forEach((panel) => {
                 panel.style.display = 'none';
@@ -1069,14 +963,12 @@ class SettingsUI {
                 btn.classList.remove('Mui-selected');
             });
 
-            // Activate target
             targetButton.setAttribute('aria-selected', 'true');
             targetButton.setAttribute('tabindex', '0');
             targetButton.classList.add('Mui-selected');
             targetPanel.style.display = 'block';
             targetPanel.classList.remove('TabPanel_hidden__26UM3');
 
-            // Update title
             const titleEl = document.querySelector('[class*="SettingsPanel_title"]');
             if (titleEl) {
                 if (targetButton.id === 'toolasha-settings-tab') {
@@ -1139,9 +1031,7 @@ class SettingsUI {
             settingId = settingEl?.dataset.settingId;
             if (!settingId) return;
 
-            const enabledEl = document.getElementById(`${settingId}_enabled`);
-            const tierEl = document.getElementById(`${settingId}_tier`);
-            const levelEl = document.getElementById(`${settingId}_level`);
+            const { enabledEl, tierEl, levelEl } = getGearInputs(settingId);
 
             const value = {
                 enabled: enabledEl?.checked ?? true,
@@ -1154,12 +1044,11 @@ class SettingsUI {
             const checkedMeansAuto = container?.dataset.checkedMeansAuto === 'true';
             const inputsDisabled = checkedMeansAuto ? value.enabled : !value.enabled;
             const style = inputsDisabled ? 'opacity:0.4; pointer-events:none;' : '';
-            if (tierEl)
-                tierEl.style.cssText =
-                    tierEl.style.cssText.replace(/opacity:[^;]*;?\s*pointer-events:[^;]*;?/g, '') + style;
-            if (levelEl)
-                levelEl.style.cssText =
-                    levelEl.style.cssText.replace(/opacity:[^;]*;?\s*pointer-events:[^;]*;?/g, '') + style;
+            for (const input of [tierEl, levelEl]) {
+                if (input)
+                    input.style.cssText =
+                        input.style.cssText.replace(/opacity:[^;]*;?\s*pointer-events:[^;]*;?/g, '') + style;
+            }
 
             await settingsStorage.setSetting(settingId, value);
             if (!this.currentSettings[settingId]) this.currentSettings[settingId] = {};
@@ -1171,7 +1060,6 @@ class SettingsUI {
 
         let value;
 
-        // Get value based on type
         if (isCheckboxType) {
             value = input.checked;
         } else if (type === 'number' || type === 'slider') {
@@ -1182,7 +1070,6 @@ class SettingsUI {
                 value = clampToInputRange(value, input.min, input.max);
                 input.value = String(value);
             }
-            // Update the slider value display if it's a slider
             if (type === 'slider') {
                 const valueDisplay = document.getElementById(`${settingId}_value`);
                 if (valueDisplay) {
@@ -1191,7 +1078,6 @@ class SettingsUI {
             }
         } else if (type === 'color') {
             value = input.value;
-            // Update the text display
             const textInput = document.getElementById(`${settingId}_text`);
             if (textInput) {
                 textInput.value = value;
@@ -1200,7 +1086,6 @@ class SettingsUI {
             value = input.value;
         }
 
-        // Save to storage
         await settingsStorage.setSetting(settingId, value);
 
         // Update local cache immediately
@@ -1220,7 +1105,6 @@ class SettingsUI {
             this.config.setSettingValue(settingId, value);
         }
 
-        // Apply color settings immediately if this is a color setting
         if (type === 'color') {
             this.config.applyColorSettings();
         }
@@ -1236,11 +1120,9 @@ class SettingsUI {
                 } else {
                     this.restoreEnhanceSimSavedValues();
                 }
-                this.updateEnhanceSimSummary();
             }
         }
 
-        // Update enhancement sim summary if any enhance setting changed
         if (settingId.startsWith('enhanceSim_')) {
             this.updateEnhanceSimSummary();
         }
@@ -1260,9 +1142,7 @@ class SettingsUI {
         for (const [settingId, value] of Object.entries(detected)) {
             if (value && typeof value === 'object' && 'enabled' in value) {
                 // Compound gear setting
-                const enabledEl = document.getElementById(`${settingId}_enabled`);
-                const tierEl = document.getElementById(`${settingId}_tier`);
-                const levelEl = document.getElementById(`${settingId}_level`);
+                const { enabledEl, tierEl, levelEl } = getGearInputs(settingId);
 
                 // Save current state
                 this._enhanceSimSavedValues[settingId] = {
@@ -1300,9 +1180,7 @@ class SettingsUI {
         for (const [settingId, saved] of Object.entries(this._enhanceSimSavedValues)) {
             if (saved && typeof saved === 'object' && 'enabled' in saved) {
                 // Compound gear setting
-                const enabledEl = document.getElementById(`${settingId}_enabled`);
-                const tierEl = document.getElementById(`${settingId}_tier`);
-                const levelEl = document.getElementById(`${settingId}_level`);
+                const { enabledEl, tierEl, levelEl } = getGearInputs(settingId);
 
                 if (enabledEl) enabledEl.checked = saved.enabled;
                 if (tierEl) tierEl.value = saved.tier;
@@ -1441,11 +1319,8 @@ class SettingsUI {
 
         copyBtn.addEventListener('click', async () => {
             const selected = checkboxes.filter((cb) => cb.isConnected && cb.checked).map((cb) => cb.value);
-            if (selected.length === 0) {
-                close();
-                return;
-            }
             close();
+            if (selected.length === 0) return;
             const result = await this.config.syncSettingsToAllCharacters(selected);
             if (result.success) {
                 alert(t('settings.syncSuccessAlert', { count: result.count }));
@@ -1460,13 +1335,12 @@ class SettingsUI {
      * @param {HTMLElement} button - Button element for state updates
      */
     async handleFetchPrices(button) {
-        // Disable button and show loading state
         const originalText = button.textContent;
         button.disabled = true;
         button.textContent = t('settings.fetchingStatus');
+        let succeeded = false;
 
         try {
-            // Clear cache and fetch fresh data
             const result = await marketAPI.clearCacheAndRefetch();
 
             if (result) {
@@ -1475,47 +1349,31 @@ class SettingsUI {
                     table.classList.remove('mwi-listing-prices-set');
                 });
 
-                // Show success state
                 button.textContent = t('settings.updatedStatus');
                 button.style.backgroundColor = '#00ff00';
                 button.style.color = '#000';
-
-                // Reset button after 2 seconds
-                const resetSuccessTimeout = setTimeout(() => {
-                    button.textContent = originalText;
-                    button.style.backgroundColor = '';
-                    button.style.color = '';
-                    button.disabled = false;
-                }, 2000);
-                this.timerRegistry.registerTimeout(resetSuccessTimeout);
+                succeeded = true;
             } else {
-                // Failed - show error state
                 button.textContent = t('settings.failedStatus');
                 button.style.backgroundColor = '#ff0000';
-
-                // Reset button after 3 seconds
-                const resetFailureTimeout = setTimeout(() => {
-                    button.textContent = originalText;
-                    button.style.backgroundColor = '';
-                    button.disabled = false;
-                }, 3000);
-                this.timerRegistry.registerTimeout(resetFailureTimeout);
             }
         } catch (error) {
             console.error('[SettingsUI] Fetch prices failed:', error);
 
-            // Show error state
             button.textContent = t('settings.errorStatus');
             button.style.backgroundColor = '#ff0000';
+        }
 
-            // Reset button after 3 seconds
-            const resetErrorTimeout = setTimeout(() => {
+        const resetTimeout = setTimeout(
+            () => {
                 button.textContent = originalText;
                 button.style.backgroundColor = '';
+                if (succeeded) button.style.color = '';
                 button.disabled = false;
-            }, 3000);
-            this.timerRegistry.registerTimeout(resetErrorTimeout);
-        }
+            },
+            succeeded ? 2000 : 3000
+        );
+        this.timerRegistry.registerTimeout(resetTimeout);
     }
 
     /**
@@ -1539,7 +1397,6 @@ class SettingsUI {
     async handleExport() {
         const json = await settingsStorage.exportSettings();
 
-        // Create download
         const blob = new Blob([json], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -1819,7 +1676,7 @@ class SettingsUI {
         }
 
         const input = document.getElementById(settingId);
-        let currentValue = resolveSettingDefault(setting);
+        let currentValue = resolveTemplateItems(resolveSettingDefault(setting)) ?? [];
 
         // Hidden input holds a JSON string of items. Try the single-encoded
         // shape first; fall back to one unwrap for pages rendered before the
@@ -1835,15 +1692,9 @@ class SettingsUI {
             }
         }
 
-        // Ensure currentValue is an array
-        if (!Array.isArray(currentValue)) {
-            currentValue = resolveSettingDefault(setting) || [];
-        }
-
         // Deep clone to avoid mutating original
         const templateItems = JSON.parse(JSON.stringify(currentValue));
 
-        // Create overlay
         const overlay = document.createElement('div');
         overlay.className = 'toolasha-template-editor-overlay';
         overlay.style.cssText = `
@@ -1859,7 +1710,6 @@ class SettingsUI {
             justify-content: center;
         `;
 
-        // Create modal
         const modal = document.createElement('div');
         modal.className = 'toolasha-template-editor-modal';
         modal.style.cssText = `
@@ -1897,7 +1747,6 @@ class SettingsUI {
             ">×</button>
         `;
 
-        // Template list section
         const listSection = document.createElement('div');
         listSection.style.cssText = 'margin-bottom: 20px;';
         listSection.innerHTML = `<h4 style="margin: 0 0 10px 0; color: #e0e0e0;">${t('settings.templateItemsHeader')}</h4>`;
@@ -1925,7 +1774,6 @@ class SettingsUI {
         renderList();
         listSection.appendChild(listContainer);
 
-        // Available variables section
         const variablesSection = document.createElement('div');
         variablesSection.style.cssText = 'margin-bottom: 20px;';
         variablesSection.innerHTML = `<h4 style="margin: 0 0 10px 0; color: #e0e0e0;">${t('settings.addVariableHeader')}</h4>`;
@@ -1942,24 +1790,7 @@ class SettingsUI {
             chip.type = 'button';
             chip.textContent = '+ ' + resolveTemplateVariableLabel(setting, variable);
             chip.title = resolveTemplateVariableDescription(setting, variable);
-            chip.style.cssText = `
-                background: #2a2a2a;
-                border: 1px solid #4a4a4a;
-                border-radius: 4px;
-                padding: 6px 12px;
-                color: #e0e0e0;
-                cursor: pointer;
-                font-size: 13px;
-                transition: all 0.2s;
-            `;
-            chip.onmouseover = () => {
-                chip.style.background = '#3a3a3a';
-                chip.style.borderColor = '#5a5a5a';
-            };
-            chip.onmouseout = () => {
-                chip.style.background = '#2a2a2a';
-                chip.style.borderColor = '#4a4a4a';
-            };
+            chip.className = 'toolasha-template-chip';
             chip.onclick = () => {
                 templateItems.push({
                     type: 'variable',
@@ -1971,28 +1802,10 @@ class SettingsUI {
             variablesContainer.appendChild(chip);
         }
 
-        // Add text button
         const addTextBtn = document.createElement('button');
         addTextBtn.type = 'button';
         addTextBtn.textContent = t('settings.addTextButton');
-        addTextBtn.style.cssText = `
-            background: #2a2a2a;
-            border: 1px solid #4a4a4a;
-            border-radius: 4px;
-            padding: 6px 12px;
-            color: #e0e0e0;
-            cursor: pointer;
-            font-size: 13px;
-            transition: all 0.2s;
-        `;
-        addTextBtn.onmouseover = () => {
-            addTextBtn.style.background = '#3a3a3a';
-            addTextBtn.style.borderColor = '#5a5a5a';
-        };
-        addTextBtn.onmouseout = () => {
-            addTextBtn.style.background = '#2a2a2a';
-            addTextBtn.style.borderColor = '#4a4a4a';
-        };
+        addTextBtn.className = 'toolasha-template-chip';
         addTextBtn.onclick = () => {
             const text = prompt(t('settings.enterTextPrompt'));
             if (text !== null && text !== '') {
@@ -2007,14 +1820,8 @@ class SettingsUI {
         variablesContainer.appendChild(addTextBtn);
         variablesSection.appendChild(variablesContainer);
 
-        // Buttons
         const buttonsSection = document.createElement('div');
-        buttonsSection.style.cssText = `
-            display: flex;
-            gap: 10px;
-            justify-content: space-between;
-            margin-top: 20px;
-        `;
+        buttonsSection.className = 'toolasha-editor-footer';
 
         // Restore to Default button (left side)
         const restoreBtn = document.createElement('button');
@@ -2031,7 +1838,6 @@ class SettingsUI {
         `;
         restoreBtn.onclick = () => {
             if (confirm(t('settings.resetTemplateConfirm'))) {
-                // Reset to default
                 templateItems.length = 0;
                 const defaultTemplate = resolveSettingDefault(setting) || [];
                 templateItems.push(...JSON.parse(JSON.stringify(defaultTemplate)));
@@ -2039,41 +1845,23 @@ class SettingsUI {
             }
         };
 
-        // Right side buttons container
         const rightButtons = document.createElement('div');
-        rightButtons.style.cssText = 'display: flex; gap: 10px;';
+        rightButtons.className = 'toolasha-editor-actions';
 
         const cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.textContent = t('settings.cancelButton');
-        cancelBtn.style.cssText = `
-            background: #2a2a2a;
-            border: 1px solid #4a4a4a;
-            border-radius: 4px;
-            padding: 8px 16px;
-            color: #e0e0e0;
-            cursor: pointer;
-            font-size: 14px;
-        `;
+        cancelBtn.className = 'toolasha-editor-cancel';
         cancelBtn.onclick = () => overlay.remove();
 
         const saveBtn = document.createElement('button');
         saveBtn.type = 'button';
         saveBtn.textContent = t('settings.saveButton');
-        saveBtn.style.cssText = `
-            background: #4a7c59;
-            border: 1px solid #5a8c69;
-            border-radius: 4px;
-            padding: 8px 16px;
-            color: #e0e0e0;
-            cursor: pointer;
-            font-size: 14px;
-        `;
+        saveBtn.className = 'toolasha-editor-save';
         saveBtn.onclick = () => {
             const input = document.getElementById(settingId);
             if (input) {
                 input.value = JSON.stringify(templateItems);
-                // Trigger change event
                 input.dispatchEvent(new Event('change', { bubbles: true }));
             }
             overlay.remove();
@@ -2085,24 +1873,20 @@ class SettingsUI {
         buttonsSection.appendChild(restoreBtn);
         buttonsSection.appendChild(rightButtons);
 
-        // Assemble modal
         modal.appendChild(header);
         modal.appendChild(listSection);
         modal.appendChild(variablesSection);
         modal.appendChild(buttonsSection);
         overlay.appendChild(modal);
 
-        // Close button handler
         header.querySelector('.toolasha-template-close-btn').onclick = () => overlay.remove();
 
-        // Close on overlay click
         overlay.onclick = (e) => {
             if (e.target === overlay) {
                 overlay.remove();
             }
         };
 
-        // Add to page
         document.body.appendChild(overlay);
     }
 
@@ -2137,10 +1921,8 @@ class SettingsUI {
             return svg;
         };
 
-        // Working copy of overrides
         const workingOverrides = JSON.parse(JSON.stringify(overrides));
 
-        // Create overlay
         const overlay = document.createElement('div');
         overlay.style.cssText = `
             position: fixed;
@@ -2155,7 +1937,6 @@ class SettingsUI {
             justify-content: center;
         `;
 
-        // Create modal
         const modal = document.createElement('div');
         modal.style.cssText = `
             background: #1a1a1a;
@@ -2192,7 +1973,6 @@ class SettingsUI {
             ">&times;</button>
         `;
 
-        // Help text
         const helpText = document.createElement('div');
         helpText.style.cssText = `
             color: #888;
@@ -2202,7 +1982,6 @@ class SettingsUI {
         `;
         helpText.textContent = t('settings.customPriceOverridesHelp');
 
-        // Search section
         const searchSection = document.createElement('div');
         searchSection.style.cssText = `
             display: flex;
@@ -2253,7 +2032,6 @@ class SettingsUI {
         searchWrapper.appendChild(searchInput);
         searchWrapper.appendChild(dropdown);
 
-        // Enhancement level input
         const enhWrapper = document.createElement('div');
         const enhLabel = document.createElement('div');
         enhLabel.style.cssText = 'font-size: 11px; color: #888; margin-bottom: 4px;';
@@ -2278,7 +2056,6 @@ class SettingsUI {
         enhWrapper.appendChild(enhLabel);
         enhWrapper.appendChild(enhInput);
 
-        // Add button
         const addBtnWrapper = document.createElement('div');
         addBtnWrapper.style.cssText = 'padding-top: 15px;';
 
@@ -2305,7 +2082,6 @@ class SettingsUI {
         // Selected item tracker (object to avoid no-loop-func lint warning)
         const selection = { itemHrid: null };
 
-        // Search functionality
         searchInput.addEventListener('input', () => {
             const query = searchInput.value.toLowerCase().trim();
             if (query.length < 2) {
@@ -2365,7 +2141,6 @@ class SettingsUI {
             }
         });
 
-        // Override table
         const tableContainer = document.createElement('div');
         tableContainer.style.cssText = `
             background: #2a2a2a;
@@ -2388,7 +2163,6 @@ class SettingsUI {
                 return;
             }
 
-            // Table header
             const headerRow = document.createElement('div');
             headerRow.style.cssText = `
                 display: flex;
@@ -2425,7 +2199,6 @@ class SettingsUI {
                     gap: 8px;
                 `;
 
-                // Item name with icon
                 const nameDiv = document.createElement('div');
                 nameDiv.style.cssText =
                     'flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 6px;';
@@ -2435,13 +2208,13 @@ class SettingsUI {
                 nameSpan.textContent = itemName + enhSuffix;
                 nameDiv.appendChild(nameSpan);
 
-                // Buy price input
-                const buyInput = document.createElement('input');
-                buyInput.type = 'number';
-                buyInput.min = '0';
-                buyInput.placeholder = '--';
-                buyInput.value = override.buy ?? '';
-                buyInput.style.cssText = `
+                const createPriceInput = (side) => {
+                    const input = document.createElement('input');
+                    input.type = 'number';
+                    input.min = '0';
+                    input.placeholder = '--';
+                    input.value = override[side] ?? '';
+                    input.style.cssText = `
                     width: 80px;
                     padding: 4px 6px;
                     background: #1a1a1a;
@@ -2451,50 +2224,24 @@ class SettingsUI {
                     font-size: 13px;
                     text-align: right;
                 `;
-                buyInput.addEventListener('change', () => {
-                    const val = buyInput.value.trim();
-                    if (val === '') {
-                        delete workingOverrides[key].buy;
-                    } else {
-                        workingOverrides[key].buy = Number(val);
-                    }
-                    // If both empty, remove the entry
-                    if (!workingOverrides[key].buy && !workingOverrides[key].sell) {
-                        delete workingOverrides[key];
-                        renderTable();
-                    }
-                });
+                    input.addEventListener('change', () => {
+                        const val = input.value.trim();
+                        if (val === '') {
+                            delete workingOverrides[key][side];
+                        } else {
+                            workingOverrides[key][side] = Number(val);
+                        }
+                        // If both empty, remove the entry
+                        if (!workingOverrides[key].buy && !workingOverrides[key].sell) {
+                            delete workingOverrides[key];
+                            renderTable();
+                        }
+                    });
+                    return input;
+                };
+                const buyInput = createPriceInput('buy');
+                const sellInput = createPriceInput('sell');
 
-                // Sell price input
-                const sellInput = document.createElement('input');
-                sellInput.type = 'number';
-                sellInput.min = '0';
-                sellInput.placeholder = '--';
-                sellInput.value = override.sell ?? '';
-                sellInput.style.cssText = `
-                    width: 80px;
-                    padding: 4px 6px;
-                    background: #1a1a1a;
-                    color: #e0e0e0;
-                    border: 1px solid #4a4a4a;
-                    border-radius: 3px;
-                    font-size: 13px;
-                    text-align: right;
-                `;
-                sellInput.addEventListener('change', () => {
-                    const val = sellInput.value.trim();
-                    if (val === '') {
-                        delete workingOverrides[key].sell;
-                    } else {
-                        workingOverrides[key].sell = Number(val);
-                    }
-                    if (!workingOverrides[key].buy && !workingOverrides[key].sell) {
-                        delete workingOverrides[key];
-                        renderTable();
-                    }
-                });
-
-                // Remove button
                 const removeBtn = document.createElement('button');
                 removeBtn.type = 'button';
                 removeBtn.textContent = '\u00d7';
@@ -2528,7 +2275,6 @@ class SettingsUI {
 
         renderTable();
 
-        // Add button handler
         addBtn.addEventListener('click', () => {
             if (!selection.itemHrid) {
                 // Try exact match from search text
@@ -2550,7 +2296,6 @@ class SettingsUI {
                 workingOverrides[key] = {};
             }
 
-            // Reset search
             searchInput.value = '';
             enhInput.value = '0';
             selection.itemHrid = null;
@@ -2559,14 +2304,8 @@ class SettingsUI {
             renderTable();
         });
 
-        // Buttons section
         const buttonsSection = document.createElement('div');
-        buttonsSection.style.cssText = `
-            display: flex;
-            gap: 10px;
-            justify-content: space-between;
-            margin-top: 20px;
-        `;
+        buttonsSection.className = 'toolasha-editor-footer';
 
         const clearAllBtn = document.createElement('button');
         clearAllBtn.type = 'button';
@@ -2590,34 +2329,18 @@ class SettingsUI {
         });
 
         const rightButtons = document.createElement('div');
-        rightButtons.style.cssText = 'display: flex; gap: 10px;';
+        rightButtons.className = 'toolasha-editor-actions';
 
         const cancelBtn = document.createElement('button');
         cancelBtn.type = 'button';
         cancelBtn.textContent = t('settings.cancelButton');
-        cancelBtn.style.cssText = `
-            background: #2a2a2a;
-            border: 1px solid #4a4a4a;
-            border-radius: 4px;
-            padding: 8px 16px;
-            color: #e0e0e0;
-            cursor: pointer;
-            font-size: 14px;
-        `;
+        cancelBtn.className = 'toolasha-editor-cancel';
         cancelBtn.addEventListener('click', () => overlay.remove());
 
         const saveBtn = document.createElement('button');
         saveBtn.type = 'button';
         saveBtn.textContent = t('settings.saveButton');
-        saveBtn.style.cssText = `
-            background: #4a7c59;
-            border: 1px solid #5a8c69;
-            border-radius: 4px;
-            padding: 8px 16px;
-            color: #e0e0e0;
-            cursor: pointer;
-            font-size: 14px;
-        `;
+        saveBtn.className = 'toolasha-editor-save';
         saveBtn.addEventListener('click', async () => {
             // Determine what to add, update, and remove
             const currentOverrides = getCustomPriceOverrides();
@@ -2641,7 +2364,6 @@ class SettingsUI {
                 );
             }
 
-            // Update the button text
             const btn = document.querySelector('.toolasha-custom-price-edit-btn');
             if (btn) {
                 const count = Object.keys(workingOverrides).length;
@@ -2657,7 +2379,6 @@ class SettingsUI {
         buttonsSection.appendChild(clearAllBtn);
         buttonsSection.appendChild(rightButtons);
 
-        // Assemble modal
         modal.appendChild(header);
         modal.appendChild(helpText);
         modal.appendChild(searchSection);
@@ -2665,7 +2386,6 @@ class SettingsUI {
         modal.appendChild(buttonsSection);
         overlay.appendChild(modal);
 
-        // Close handlers
         header.querySelector('.toolasha-cpo-close-btn').addEventListener('click', () => overlay.remove());
         overlay.addEventListener('click', (e) => {
             if (e.target === overlay) {
@@ -2687,7 +2407,6 @@ class SettingsUI {
     createTemplateListItem(item, index, items, renderList, settingDef) {
         const itemEl = document.createElement('div');
         itemEl.draggable = true;
-        itemEl.dataset.index = index;
         itemEl.style.cssText = `
             background: #1a1a1a;
             border: 1px solid #4a4a4a;
@@ -2701,7 +2420,6 @@ class SettingsUI {
             transition: all 0.2s;
         `;
 
-        // Drag handle
         const dragHandle = document.createElement('span');
         dragHandle.textContent = '⋮⋮';
         dragHandle.style.cssText = `
@@ -2710,7 +2428,6 @@ class SettingsUI {
             cursor: move;
         `;
 
-        // Content
         const content = document.createElement('div');
         content.style.cssText = 'flex: 1; color: #e0e0e0; font-size: 13px;';
 
@@ -2718,7 +2435,6 @@ class SettingsUI {
             const displayLabel = resolveTemplateVariableLabel(settingDef, item);
             content.innerHTML = `<strong style="color: #4a9eff;">${displayLabel}</strong> <span style="color: #666; font-family: monospace;">${item.key}</span>`;
         } else {
-            // Editable text
             const textInput = document.createElement('input');
             textInput.type = 'text';
             textInput.value = item.value;
@@ -2737,7 +2453,6 @@ class SettingsUI {
             content.appendChild(textInput);
         }
 
-        // Delete button
         const deleteBtn = document.createElement('button');
         deleteBtn.type = 'button';
         deleteBtn.textContent = '×';
@@ -2764,7 +2479,6 @@ class SettingsUI {
             renderList();
         };
 
-        // Drag events
         itemEl.ondragstart = (e) => {
             e.dataTransfer.effectAllowed = 'move';
             e.dataTransfer.setData('text/plain', index);
@@ -2793,9 +2507,7 @@ class SettingsUI {
             const dropIndex = index;
 
             if (dragIndex !== dropIndex) {
-                // Remove from old position
                 const [movedItem] = items.splice(dragIndex, 1);
-                // Insert at new position
                 items.splice(dropIndex, 0, movedItem);
                 renderList();
             }
@@ -2824,8 +2536,6 @@ class SettingsUI {
             margin: 0 0 12px 0;
             padding: 10px 14px;
             border-radius: 6px;
-            border: 1px solid ${enabled ? '#7c5c20' : '#3a3a3a'};
-            background: ${enabled ? '#2a1e0a' : '#1e1e1e'};
             cursor: default;
         `;
 
@@ -2837,17 +2547,23 @@ class SettingsUI {
         textBlock.style.cssText = 'flex: 1; min-width: 0;';
 
         const title = document.createElement('div');
-        title.style.cssText = `font-weight: 700; font-size: 14px; color: ${enabled ? '#d4900a' : '#c0c0c0'};`;
+        title.style.cssText = 'font-weight: 700; font-size: 14px;';
         title.textContent = t('settings.ironCowTitle');
 
         const desc = document.createElement('div');
         desc.style.cssText = 'font-size: 12px; color: #888; margin-top: 2px;';
-        desc.innerHTML = enabled ? t('settings.ironCowDescActive') : t('settings.ironCowDescInactive');
+
+        const updateAppearance = (active) => {
+            wrapper.style.border = `1px solid ${active ? '#7c5c20' : '#3a3a3a'}`;
+            wrapper.style.background = active ? '#2a1e0a' : '#1e1e1e';
+            title.style.color = active ? '#d4900a' : '#c0c0c0';
+            desc.innerHTML = active ? t('settings.ironCowDescActive') : t('settings.ironCowDescInactive');
+        };
+        updateAppearance(enabled);
 
         textBlock.appendChild(title);
         textBlock.appendChild(desc);
 
-        // Toggle switch
         const label = document.createElement('label');
         label.style.cssText =
             'display: flex; align-items: center; gap: 0; cursor: pointer; flex-shrink: 0; margin-top: 2px;';
@@ -2866,7 +2582,7 @@ class SettingsUI {
             } else {
                 await ironCowMode.disable();
             }
-            this._refreshIronCowToggleAppearance(wrapper, enabling);
+            updateAppearance(enabling);
             this._syncIronCowSettingInputs();
             this.applyDisabledByState();
         });
@@ -2878,24 +2594,6 @@ class SettingsUI {
         wrapper.appendChild(label);
 
         container.appendChild(wrapper);
-    }
-
-    /**
-     * Update the Iron Cow toggle banner appearance without re-creating it.
-     * @param {HTMLElement} wrapper - The banner wrapper element
-     * @param {boolean} enabled - Whether Iron Cow is now active
-     */
-    _refreshIronCowToggleAppearance(wrapper, enabled) {
-        wrapper.style.border = `1px solid ${enabled ? '#7c5c20' : '#3a3a3a'}`;
-        wrapper.style.background = enabled ? '#2a1e0a' : '#1e1e1e';
-
-        const title = wrapper.querySelector('div > div:first-child');
-        if (title) title.style.color = enabled ? '#d4900a' : '#c0c0c0';
-
-        const desc = wrapper.querySelector('div > div:last-child');
-        if (desc) {
-            desc.innerHTML = enabled ? t('settings.ironCowDescActive') : t('settings.ironCowDescInactive');
-        }
     }
 
     /**
@@ -2922,12 +2620,7 @@ class SettingsUI {
      * @returns {Object|null} Setting definition
      */
     findSettingDef(settingId) {
-        for (const group of Object.values(settingsGroups)) {
-            if (group.settings[settingId]) {
-                return group.settings[settingId];
-            }
-        }
-        return null;
+        return getSettingDefinition(settingId);
     }
 
     /**
@@ -2935,15 +2628,12 @@ class SettingsUI {
      * Unregisters event listeners and removes all DOM elements
      */
     cleanup() {
-        // Clean up DOM elements first
         this.cleanupDOM();
 
         if (this.characterSwitchHandler) {
             dataManager.off('character_initialized', this.characterSwitchHandler);
             this.characterSwitchHandler = null;
         }
-
-        this.timerRegistry.clearAll();
     }
 }
 

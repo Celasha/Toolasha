@@ -15,6 +15,7 @@ import { describe, test, expect, vi } from 'vitest';
 const itemDetailMap = {
     '/items/abyssal_essence': { hrid: '/items/abyssal_essence', categoryHrid: '/item_categories/resource' },
     '/items/flax': { hrid: '/items/flax', categoryHrid: '/item_categories/resource' },
+    '/items/tea_essence': { hrid: '/items/tea_essence', categoryHrid: '/item_categories/drink' },
 };
 
 vi.mock('../../core/data-manager.js', () => ({
@@ -49,10 +50,12 @@ describe('containerHasEssenceItem (BUG #21)', () => {
         expect(containerHasEssenceItem(container)).toBe(false);
     });
 
-    test('returns false when the icon href does not resolve to a known item', () => {
-        const container = containerWithIcon('unknown_item');
-        expect(containerHasEssenceItem(container)).toBe(false);
-    });
+    test.each(['unknown_item', 'unknown_essence', 'tea_essence'])(
+        'rejects an unknown or non-resource icon %s',
+        (name) => {
+            expect(containerHasEssenceItem(containerWithIcon(name))).toBe(false);
+        }
+    );
 
     test('returns false for a container with no icons', () => {
         expect(containerHasEssenceItem(document.createElement('div'))).toBe(false);

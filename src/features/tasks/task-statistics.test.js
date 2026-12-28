@@ -26,7 +26,30 @@ vi.mock('../../core/i18n.js', () => {
     return { default: { t }, t };
 });
 
-vi.mock('../../core/data-manager.js', () => ({ default: { characterQuests: [] } }));
+vi.mock('../../core/data-manager.js', () => ({
+    default: {
+        characterData: {
+            characterInfo: {
+                taskSlotCap: 6,
+                unreadTaskCount: 1,
+                taskCooldownHours: 8,
+                lastTaskTimestamp: '2025-01-01T00:00:00Z',
+            },
+        },
+        characterQuests: [
+            {
+                category: '/quest_category/random_task',
+                status: '/quest_status/in_progress',
+                actionHrid: '/actions/foraging/berry',
+                goalCount: 10,
+                currentCount: 3,
+            },
+        ],
+        getInitClientData: () => ({
+            actionDetailMap: { '/actions/foraging/berry': { name: 'Berry', type: '/action_types/foraging' } },
+        }),
+    },
+}));
 vi.mock('../../core/dom-observer.js', () => ({ default: { onClass: vi.fn(() => () => {}) } }));
 vi.mock('../../api/marketplace.js', () => ({ default: { isLoaded: vi.fn(() => true), fetch: vi.fn() } }));
 vi.mock('./task-profit-calculator.js', () => ({
@@ -85,10 +108,9 @@ describe('TaskStatistics.createZoneProgressSection', () => {
     });
 
     test('renders one row per zone with the zone name as the label', () => {
-        const section = taskStatistics.createZoneProgressSection([makeZone()], '#ffffff');
+        const section = taskStatistics.createZoneProgressSection([makeZone(), makeZone({ zoneName: 'Zone B' })]);
         const rows = section.querySelectorAll('div > span:first-child');
-        expect(rows).toHaveLength(1);
-        expect(rows[0].textContent).toBe('Zone A');
+        expect(Array.from(rows, (row) => row.textContent)).toEqual(['Zone A', 'Zone B']);
     });
 
     test('row value carries the fights/time/bottleneck data via the locale key params', () => {
@@ -97,6 +119,8 @@ describe('TaskStatistics.createZoneProgressSection', () => {
         expect(valueSpan.textContent).toContain('taskStatistics.zoneProgressRowValue');
         expect(valueSpan.textContent).toContain('"fights":"120"');
         expect(valueSpan.textContent).toContain('"bottleneckName":"Dragon"');
+        expect(valueSpan.textContent).toContain('timeUnits.hms');
+        expect(valueSpan.textContent).toContain('\\"h\\":2');
     });
 
     test('shows ??? when the zone can never be cleared with current gear (Infinity hours/fights)', () => {
@@ -122,7 +146,9 @@ describe('TaskStatistics.createZoneProgressSection', () => {
 
         const section = taskStatistics.createZoneProgressSection([makeZone()], '#ffffff');
         const row = section.children[1]; // children[0] is the section title
-        row.onclick();
+        overlay.appendChild(section);
+        row.click();
+        expect(overlay.isConnected).toBe(false);
 
         expect(taskStatistics.overlay).toBe(null);
         expect(handleGoToAction).toHaveBeenCalledWith('/actions/combat/zone_a', 120);
@@ -130,7 +156,10 @@ describe('TaskStatistics.createZoneProgressSection', () => {
         root.remove();
     });
 
-    test('row with a planet anchor prefers handleGoToMonster and converts boss counts', () => {
+    test.each([
+        [{ monsterHrid: '/monsters/eye_boss', isBoss: true, battlesPerBoss: 8 }, 120, 15],
+        [{ monsterHrid: '/monsters/unique_spawn', isBoss: false, battlesPerBoss: 1 }, 77, 77],
+    ])('navigates to the anchor and closes the active popup (%j)', (anchor, fightsNeeded, count) => {
         const overlay = document.createElement('div');
         document.body.appendChild(overlay);
         taskStatistics.overlay = overlay;
@@ -144,25 +173,11 @@ describe('TaskStatistics.createZoneProgressSection', () => {
         };
         document.body.appendChild(root);
 
-        const section = taskStatistics.createZoneProgressSection(
-            [
-                makeZone({
-                    fightsNeeded: 120,
-                    anchor: { monsterHrid: '/monsters/eye_boss', isBoss: true, battlesPerBoss: 10 },
-                }),
-                makeZone({
-                    fightsNeeded: 77,
-                    anchor: { monsterHrid: '/monsters/unique_spawn', isBoss: false, battlesPerBoss: 1 },
-                }),
-            ],
-            '#ffffff'
-        );
-        const bossRow = section.children[1];
-        const spawnRow = section.children[2];
-        bossRow.onclick();
-        expect(handleGoToMonster).toHaveBeenLastCalledWith('/monsters/eye_boss', 12);
-        spawnRow.onclick();
-        expect(handleGoToMonster).toHaveBeenLastCalledWith('/monsters/unique_spawn', 77);
+        const section = taskStatistics.createZoneProgressSection([makeZone({ anchor, fightsNeeded })]);
+        overlay.appendChild(section);
+        section.children[1].click();
+        expect(overlay.isConnected).toBe(false);
+        expect(handleGoToMonster).toHaveBeenCalledExactlyOnceWith(anchor.monsterHrid, count);
         expect(handleGoToAction).not.toHaveBeenCalled();
 
         root.remove();
@@ -181,8 +196,8 @@ describe('TaskStatistics progressive popup', () => {
             taskTokens: 500,
             purpleGift: 100,
         });
-        taskProfitCalculator.calculateTaskProfit.mockResolvedValue(null);
-        calculateTaskCompletionSeconds.mockReturnValue(null);
+        taskProfitCalculator.calculateTaskProfit.mockResolvedValue({ action: { totalProfit: 321 } });
+        calculateTaskCompletionSeconds.mockReturnValue(3600);
         mockComputeAllZoneProgress.mockResolvedValue([]);
         taskStatistics.overlay = null;
         taskStatistics.popupGeneration = 0;
@@ -223,6 +238,7 @@ describe('TaskStatistics progressive popup', () => {
         const opening = taskStatistics.showPopup();
         const overflowSection = taskStatistics.sections.overflow;
         expect(overflowSection.textContent).toContain('taskStatistics.taskSlotsHeader');
+        expect(overflowSection.textContent).toContain('2 / 6');
         expect(overflowSection.textContent).not.toContain('taskStatistics.computingPlaceholder');
         await opening;
     });
@@ -234,6 +250,10 @@ describe('TaskStatistics progressive popup', () => {
         expect(taskStatistics.sections.rewards.textContent).not.toContain('taskStatistics.computingPlaceholder');
         expect(taskStatistics.sections.actionProfit.textContent).not.toContain('taskStatistics.computingPlaceholder');
         expect(taskStatistics.sections.completionTime.textContent).not.toContain('taskStatistics.computingPlaceholder');
+        expect(taskStatistics.sections.actionProfit.textContent).toContain('Berry');
+        expect(taskStatistics.sections.actionProfit.textContent).toContain('321');
+        expect(taskStatistics.sections.completionTime.textContent).toContain('Berry');
+        expect(taskStatistics.sections.completionTime.textContent).toContain('timeUnits.hms');
     });
 
     test('zone progress section fills on result and is removed when result is empty', async () => {
@@ -253,12 +273,13 @@ describe('TaskStatistics progressive popup', () => {
         const first = taskStatistics.showPopup();
         const firstGeneration = taskStatistics.popupGeneration;
         taskStatistics.closePopup();
+        expect(taskStatistics.sections).toEqual({});
 
         mockComputeAllZoneProgress.mockResolvedValue(makeZoneProgress());
         await taskStatistics.showPopup();
         const secondSectionHtml = taskStatistics.sections.zoneProgress.innerHTML;
 
-        resolveFirst(makeZoneProgress());
+        resolveFirst([{ ...makeZoneProgress()[0], zoneName: 'Stale zone' }]);
         await first;
 
         expect(taskStatistics.popupGeneration).toBeGreaterThan(firstGeneration);
@@ -269,7 +290,7 @@ describe('TaskStatistics progressive popup', () => {
         marketAPI.isLoaded.mockReturnValue(false);
         marketAPI.fetch.mockRejectedValue(new Error('network down'));
 
-        await expect(taskStatistics.showPopup()).resolves.not.toThrow();
+        await taskStatistics.showPopup();
         expect(taskStatistics.sections.rewards.textContent).toContain('taskStatistics.computeFailedMessage');
         expect(taskStatistics.sections.actionProfit.textContent).toContain('taskStatistics.computeFailedMessage');
         expect(taskStatistics.sections.completionTime.textContent).toContain('taskStatistics.computeFailedMessage');
@@ -287,20 +308,10 @@ describe('TaskStatistics progressive popup', () => {
 });
 
 describe('TaskStatistics combat row hiding', () => {
-    beforeEach(() => {
-        taskStatistics.overlay = null;
-    });
-
-    afterEach(() => {
-        taskStatistics.closePopup();
-    });
-
     function detail(overrides = {}) {
         return {
             name: 'Forage',
             isCombat: false,
-            coinReward: 100,
-            tokenReward: 5,
             actionProfit: 500,
             completionSeconds: 3600,
             goalCount: 10,
@@ -311,10 +322,6 @@ describe('TaskStatistics combat row hiding', () => {
 
     function rewards(taskDetails) {
         return {
-            totalCoins: 0,
-            totalTokens: 0,
-            tokenValue: 10,
-            rewardValue: { error: false, total: 0, breakdown: { tokenValue: 10 }, taskTokens: 0, purpleGift: 0 },
             totalActionProfit: 500,
             totalCompletionSeconds: 3600,
             combinedTotal: 500,
@@ -328,7 +335,7 @@ describe('TaskStatistics combat row hiding', () => {
 
     test('action profit header carries the not-applicable suffix and combat rows are hidden', () => {
         const section = taskStatistics.createActionProfitSection(
-            rewards([detail(), detail({ name: 'Dragon', isCombat: true, actionProfit: null })])
+            rewards([detail({ actionProfit: null }), detail({ name: 'Dragon', isCombat: true })])
         );
         expect(section.children[0].textContent).toBe(
             'taskStatistics.actionProfitHeadertaskStatistics.combatNotApplicableLabel'
@@ -340,8 +347,7 @@ describe('TaskStatistics combat row hiding', () => {
 
     test('completion time hides combat rows too', () => {
         const section = taskStatistics.createCompletionTimeSection(
-            rewards([detail(), detail({ name: 'Dragon', isCombat: true, completionSeconds: null })]),
-            '#ffffff'
+            rewards([detail({ completionSeconds: null }), detail({ name: 'Dragon', isCombat: true })])
         );
         const labels = rowLabels(section);
         expect(labels).toContain('Forage');
@@ -353,8 +359,7 @@ describe('TaskStatistics combat row hiding', () => {
             rewards([detail({ name: 'D', isCombat: true, actionProfit: null })])
         );
         const timeSection = taskStatistics.createCompletionTimeSection(
-            rewards([detail({ name: 'D', isCombat: true, completionSeconds: null })]),
-            '#ffffff'
+            rewards([detail({ name: 'D', isCombat: true, completionSeconds: null })])
         );
         expect(profitSection.children).toHaveLength(1);
         expect(timeSection.children).toHaveLength(1);

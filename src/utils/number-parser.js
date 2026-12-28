@@ -21,7 +21,6 @@ export function parseItemCount(text, defaultValue = 1) {
         return defaultValue;
     }
 
-    // Convert to string and normalize
     text = String(text).toLowerCase().trim();
 
     // Extract number from common patterns like "x5", "Amount: 1000"
@@ -50,28 +49,22 @@ export function parseItemCount(text, defaultValue = 1) {
         const lastPeriod = text.lastIndexOf('.');
         const lastComma = text.lastIndexOf(',');
         if (lastPeriod > lastComma) {
-            // Period is decimal: remove commas as thousands separators
             text = text.replace(/,/g, '');
         } else {
-            // Comma is decimal: remove periods as thousands separators, replace comma with period
             text = text.replace(/\./g, '').replace(',', '.');
         }
     } else if (hasComma) {
-        // Only commas: thousands separator if followed by exactly 3 digits at end, else decimal
         if (/,\d{3}$/.test(text)) {
             text = text.replace(/,/g, '');
         } else {
             text = text.replace(',', '.');
         }
     } else if (hasPeriod) {
-        // Only periods: thousands separator if followed by exactly 3 digits at end, else decimal
         if (/\.\d{3}$/.test(text)) {
             text = text.replace(/\./g, '');
         }
-        // else leave as-is (valid decimal like "1.5")
     }
 
-    // Remove remaining whitespace separators
     text = text.replace(/\s/g, '');
 
     // Handle K/M/B/T suffixes (must end with the suffix letter)

@@ -23,6 +23,7 @@ const BASE_ENHANCING_TIME = 8;
 const UPGRADE_STEP = 0.01;
 const UPGRADE_SUCCESS_STEP = 0.005;
 const BASE_SKILLING_SUCCESS = 0.7;
+
 const BADGE_CLASS = 'mwi-labyrinth-clear';
 const GRID_BADGE_CLASS = 'mwi-labyrinth-grid-clear';
 const GRID_BADGE_STYLE_ID = 'mwi-labyrinth-grid-clear-style';
@@ -121,6 +122,32 @@ const AUTOMATION_ROW_CSS = `
 }
 `;
 
+function nonnegativeInteger(value) {
+    return Math.max(0, Math.floor(Number(value) || 0));
+}
+
+function unavailableLoadout() {
+    return {
+        clearChance: 0,
+        expectedSeconds: Infinity,
+        error: t('labyrinthClearRate.errorLoadoutUnavailable'),
+    };
+}
+
+function thresholdRoomLevel(effectiveLevel, skipThreshold) {
+    return Math.floor(effectiveLevel + skipThreshold - 1);
+}
+
+function findRoom(rooms, field, hrid) {
+    if (!rooms) return null;
+    for (const row of rooms) {
+        for (const cell of row) {
+            if (cell && cell[field] === hrid) return cell;
+        }
+    }
+    return null;
+}
+
 /**
  * 95% Wilson score interval for a win rate.
  * @param {number} wins
@@ -138,8 +165,7 @@ function wilsonInterval(wins, attempts) {
 }
 
 /**
- * Whether a combat sim result is already clearly above or below the target clear rate, so
- * running it longer cannot change which side of the target it lands on.
+ * Whether the current confidence interval lies on one side of the target clear rate.
  * @param {{wins?: number, attempts?: number}} result
  * @param {number} targetRate - 0..1
  * @returns {boolean}
@@ -151,8 +177,8 @@ function isClearRateDecisive(result, targetRate) {
 }
 
 /**
- * Whether a result is clearly inside or outside the max expected time, so running it longer
- * cannot change which side it lands on. Always true when there is no limit.
+ * Whether the current time estimate is far enough from the limit to stop sampling.
+ * Always true when there is no limit.
  * @param {{expectedSeconds?: number}} result
  * @param {number} maxSeconds - 0 for no limit
  * @returns {boolean}
@@ -187,8 +213,7 @@ function formatClearTimeInput(seconds) {
 }
 
 /**
- * Whether the clear chance is already known tightly enough (95% interval half-width within
- * PRECISION_HALF_WIDTH) that more attempts would not visibly change the badge.
+ * Whether the estimated 95% interval half-width is within PRECISION_HALF_WIDTH.
  * @param {{wins?: number, attempts?: number}} result
  * @returns {boolean}
  */
@@ -351,13 +376,11 @@ class LabyrinthClearRate {
         this.unregisterHandlers.forEach((fn) => fn());
         this.unregisterHandlers = [];
 
-        document.querySelectorAll(`.${BADGE_CLASS}`).forEach((el) => el.remove());
-        document.querySelectorAll(`.${GRID_BADGE_CLASS}`).forEach((el) => el.remove());
-        document.querySelectorAll(`.${RECOMMEND_CLASS}`).forEach((el) => el.remove());
-        document.querySelectorAll(`.${OFFSET_INPUT_CLASS}`).forEach((el) => el.remove());
-        document.querySelectorAll(`.${RECOMMEND_CONTROLS_CLASS}`).forEach((el) => el.remove());
-        document.querySelectorAll(`.${RECOMMEND_CONTROLS_SENTINEL_CLASS}`).forEach((el) => el.remove());
-        document.querySelectorAll(`.${LIVE_PROGRESS_CLASS}`).forEach((el) => el.remove());
+        document
+            .querySelectorAll(
+                `.${BADGE_CLASS}, .${GRID_BADGE_CLASS}, .${RECOMMEND_CLASS}, .${OFFSET_INPUT_CLASS}, .${RECOMMEND_CONTROLS_CLASS}, .${RECOMMEND_CONTROLS_SENTINEL_CLASS}`
+            )
+            .forEach((el) => el.remove());
 
         this.roomData = null;
         this.loadoutRevision += 1;
@@ -387,10 +410,10 @@ class LabyrinthClearRate {
         if (!info) return { speed: 0, efficiency: 0, success: 0, doubleProgress: 0 };
 
         return {
-            speed: Math.max(0, Math.floor(Number(info.labyrinthSkillActionSpeedLevel) || 0)),
-            efficiency: Math.max(0, Math.floor(Number(info.labyrinthSkillingEfficiencyLevel) || 0)),
-            success: Math.max(0, Math.floor(Number(info.labyrinthSkillingSuccessLevel) || 0)),
-            doubleProgress: Math.max(0, Math.floor(Number(info.labyrinthSkillingDoubleProgressLevel) || 0)),
+            speed: nonnegativeInteger(info.labyrinthSkillActionSpeedLevel),
+            efficiency: nonnegativeInteger(info.labyrinthSkillingEfficiencyLevel),
+            success: nonnegativeInteger(info.labyrinthSkillingSuccessLevel),
+            doubleProgress: nonnegativeInteger(info.labyrinthSkillingDoubleProgressLevel),
         };
     }
 
@@ -475,7 +498,6 @@ class LabyrinthClearRate {
 
     /**
      * Compute equipment noncombat stat buffs from a loadout snapshot's equipment.
-     * Replicates the reference's buildLoadoutNoncombatStatTotals + buildSkillingEquipmentBuffsFromTotals.
      * @param {number} loadoutId - Loadout ID
      * @param {string} skillId - e.g. "milking"
      * @returns {Array} Array of buff-like objects with typeHrid and flatBoost/ratioBoost
@@ -579,14 +601,16 @@ class LabyrinthClearRate {
             charData.mooPassActionTypeBuffsMap?.[actionTypeHrid],
         ];
 
-        for (const buffs of buffSources) {
-            if (!Array.isArray(buffs)) continue;
+        const applyBuffs = (buffs) => {
             for (const buff of buffs) {
                 if (!buff?.typeHrid) continue;
                 const amount = (buff.flatBoost || 0) + (buff.ratioBoost || 0);
                 if (amount === 0) continue;
                 this.applyBuff(metrics, buff.typeHrid, amount, skillLevelType, skillSuccessType, skillId);
             }
+        };
+        for (const buffs of buffSources) {
+            if (Array.isArray(buffs)) applyBuffs(buffs);
         }
 
         // Challenge stats from worn gear are not sent as buffs, only as noncombat stats. A loadout
@@ -597,13 +621,7 @@ class LabyrinthClearRate {
             metrics.doubleProgressBonus += stats.skillingChallengeDoubleProgress || 0;
         }
 
-        const crateBuffs = this.getCrateBuffs();
-        for (const buff of crateBuffs) {
-            if (!buff?.typeHrid) continue;
-            const amount = (buff.flatBoost || 0) + (buff.ratioBoost || 0);
-            if (amount === 0) continue;
-            this.applyBuff(metrics, buff.typeHrid, amount, skillLevelType, skillSuccessType, skillId);
-        }
+        applyBuffs(this.getCrateBuffs());
 
         const upgrades = this.getLabyrinthUpgrades();
         metrics.actionSpeedBonus += upgrades.speed * UPGRADE_STEP;
@@ -644,55 +662,13 @@ class LabyrinthClearRate {
         const skillId = skillHrid.replace('/skills/', '');
         const actionTypeHrid = `/action_types/${skillId}`;
         const metrics = this.getSkillingMetrics(skillId, actionTypeHrid);
-        if (!metrics) {
-            return {
-                clearChance: 0,
-                expectedSeconds: Infinity,
-                error: t('labyrinthClearRate.errorLoadoutUnavailable'),
-            };
-        }
+        if (!metrics) return unavailableLoadout();
 
         const skills = dataManager.getSkills();
         const skill = skills?.find((s) => s.skillHrid === skillHrid);
         const baseLevel = skill?.level || 1;
 
-        const effectiveLevel = baseLevel + metrics.skillLevelBonus;
-        const levelDelta = effectiveLevel - roomLevel;
-        const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-        const successChance = Math.min(
-            1,
-            Math.max(0.05, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus))
-        );
-        const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus + (metrics.gatheringBonus || 0)));
-
-        const workPower = effectiveLevel * (1 + metrics.efficiencyBonus);
-        const progressPerSuccess = Math.max(0, Math.floor(workPower));
-        const targetProgress = roomLevel * 10;
-
-        const actionSeconds = BASE_SKILLING_TIME / Math.max(0.05, 1 + metrics.actionSpeedBonus);
-        const attempts = Math.max(1, Math.floor(ROOM_DURATION / actionSeconds));
-
-        const clearStats = this.computeNonEnhancingClearStats(
-            attempts,
-            successChance,
-            doubleChance,
-            progressPerSuccess,
-            targetProgress
-        );
-        const result = this.buildResult(clearStats, actionSeconds);
-        result.type = 'skilling';
-        result.effectiveLevel = effectiveLevel;
-        result.baseLevel = baseLevel;
-        result.successChance = successChance;
-        result.doubleChance = doubleChance;
-        result.attempts = attempts;
-        result.actionSeconds = actionSeconds;
-        result.workPower = workPower;
-        result.progressPerSuccess = progressPerSuccess;
-        result.targetProgress = targetProgress;
-        result.roomLevel = roomLevel;
-        result.xpPerRoom = roomLevel * 50;
-        return result;
+        return this.computeSkillingClearWithParams(metrics, baseLevel, roomLevel);
     }
 
     /**
@@ -702,44 +678,13 @@ class LabyrinthClearRate {
         const skillId = 'enhancing';
         const actionTypeHrid = '/action_types/enhancing';
         const metrics = this.getSkillingMetrics(skillId, actionTypeHrid);
-        if (!metrics) {
-            return {
-                clearChance: 0,
-                expectedSeconds: Infinity,
-                error: t('labyrinthClearRate.errorLoadoutUnavailable'),
-            };
-        }
+        if (!metrics) return unavailableLoadout();
 
         const skills = dataManager.getSkills();
         const skill = skills?.find((s) => s.skillHrid === '/skills/enhancing');
         const baseLevel = skill?.level || 1;
 
-        const effectiveLevel = baseLevel + metrics.skillLevelBonus;
-        const levelDelta = effectiveLevel - roomLevel;
-        const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-        const successChance = Math.min(
-            1,
-            Math.max(0.05, BASE_SKILLING_SUCCESS * (1 + levelBonus + metrics.successBonus))
-        );
-        const doubleChance = Math.min(1, Math.max(0, metrics.doubleProgressBonus));
-
-        const actionSeconds = BASE_ENHANCING_TIME / Math.max(0.05, 1 + metrics.actionSpeedBonus);
-        const attempts = Math.max(1, Math.floor(ROOM_DURATION / actionSeconds));
-        const targetLevel = 5;
-
-        const clearStats = this.computeEnhancingClearStats(attempts, successChance, doubleChance, targetLevel);
-        const result = this.buildResult(clearStats, actionSeconds);
-        result.type = 'enhancing';
-        result.effectiveLevel = effectiveLevel;
-        result.baseLevel = baseLevel;
-        result.successChance = successChance;
-        result.doubleChance = doubleChance;
-        result.attempts = attempts;
-        result.actionSeconds = actionSeconds;
-        result.targetLevel = targetLevel;
-        result.roomLevel = roomLevel;
-        result.xpPerRoom = roomLevel * 50;
-        return result;
+        return this.computeEnhancingClearWithParams(metrics, baseLevel, roomLevel);
     }
 
     buildResult(clearStats, actionSeconds) {
@@ -951,7 +896,7 @@ class LabyrinthClearRate {
     getTargetRoomLevel(skillHrid) {
         const effectiveLevel = this.getEffectiveLevel(skillHrid);
         const skipThreshold = this.getSkipThreshold(skillHrid);
-        return Math.max(0, Math.floor(effectiveLevel + skipThreshold - 1));
+        return Math.max(0, thresholdRoomLevel(effectiveLevel, skipThreshold));
     }
 
     /**
@@ -985,7 +930,7 @@ class LabyrinthClearRate {
 
         const skipThreshold = this.getCombatSkipThreshold(monsterHrid);
         const effectiveCombatLevel = this.getPlayerEffectiveCombatLevel();
-        return Math.max(0, Math.floor(effectiveCombatLevel + skipThreshold - 1));
+        return Math.max(0, thresholdRoomLevel(effectiveCombatLevel, skipThreshold));
     }
 
     /**
@@ -1034,7 +979,7 @@ class LabyrinthClearRate {
             ['labyrinthCriticalRateLevel', 'critical_rate', '/buff_types/critical_rate', 'flatBoost'],
         ];
         for (const [infoKey, uniqueKey, typeHrid, valueKey] of defs) {
-            const level = Math.max(0, Math.floor(Number(info[infoKey]) || 0));
+            const level = nonnegativeInteger(info[infoKey]);
             if (level <= 0) continue;
             const buff = {
                 uniqueHrid: `/buff_uniques/labyrinth_upgrade_${uniqueKey}`,
@@ -1066,9 +1011,6 @@ class LabyrinthClearRate {
     }
 
     /**
-     * Build cache key for a combat sim result
-     */
-    /**
      * Attempts per room from the Labyrinth sim attempts setting, used by tile badges and as the
      * Recommend default.
      * @returns {number}
@@ -1078,6 +1020,9 @@ class LabyrinthClearRate {
         return attempts >= MIN_SIM_ATTEMPTS && attempts <= MAX_SIM_ATTEMPTS ? attempts : DEFAULT_SIM_ATTEMPTS;
     }
 
+    /**
+     * Build cache key for a combat sim result
+     */
     buildCombatCacheKey(monsterHrid, roomLevel, maxAttempts = this.getConfiguredSimAttempts()) {
         const loadoutId = this.getLabyrinthLoadoutId(monsterHrid);
         const crateHrids = this.getCrateHrids();
@@ -1090,7 +1035,7 @@ class LabyrinthClearRate {
 
     /**
      * Queue a simulation task behind every previously queued one, so only one
-     * runLabyrinthSimulation() call from this feature is ever in flight at a time. See the
+     * runLabyrinthAttempts() call from this feature is ever in flight at a time. See the
      * constructor comment for why this matters: combat-sim-runner.js cancels any in-flight run
      * whenever a new one starts, and this feature has two independent async loops that both hit
      * that same call.
@@ -1098,7 +1043,7 @@ class LabyrinthClearRate {
      * @returns {Promise<Object>}
      */
     runSimSerialized(taskFn) {
-        const run = this._simChain.then(taskFn, taskFn);
+        const run = this._simChain.then(taskFn);
         this._simChain = run.then(
             () => undefined,
             () => undefined
@@ -1121,13 +1066,7 @@ class LabyrinthClearRate {
         const loadoutRevision = this.loadoutRevision;
         const loadoutId = this.getLabyrinthLoadoutId(monsterHrid);
         const dto = this.buildLabyrinthPlayerDTO(loadoutId);
-        if (!dto) {
-            return {
-                clearChance: 0,
-                expectedSeconds: Infinity,
-                error: t('labyrinthClearRate.errorLoadoutUnavailable'),
-            };
-        }
+        if (!dto) return unavailableLoadout();
 
         const gameData = buildGameDataPayload();
         const crateHrids = this.getCrateHrids();
@@ -1245,9 +1184,7 @@ class LabyrinthClearRate {
      * @returns {boolean}
      */
     meetsRecommendTarget(result, targetRate) {
-        if (!(result.clearChance >= targetRate)) return false;
-        const maxSeconds = this._recommendMaxSeconds;
-        return !(maxSeconds > 0) || result.expectedSeconds <= maxSeconds;
+        return this.getMissedLimit(result, targetRate) === null;
     }
 
     /**
@@ -1291,7 +1228,7 @@ class LabyrinthClearRate {
 
         while (low <= high) {
             const mid = Math.floor((low + high) / 2);
-            const roomLevel = Math.floor(effectiveLevel + mid - 1);
+            const roomLevel = thresholdRoomLevel(effectiveLevel, mid);
             if (roomLevel <= 0) {
                 low = mid + 1;
                 continue;
@@ -1299,11 +1236,12 @@ class LabyrinthClearRate {
             const result = isEnhancing
                 ? this.computeEnhancingClear(roomLevel)
                 : this.computeSkillingClear(skillHrid, roomLevel);
-            if (this.meetsRecommendTarget(result, targetRate)) {
+            const missed = this.getMissedLimit(result, targetRate);
+            if (missed === null) {
                 bestThreshold = mid;
                 low = mid + 1;
             } else {
-                missedAt.set(mid, this.getMissedLimit(result, targetRate));
+                missedAt.set(mid, missed);
                 high = mid - 1;
             }
         }
@@ -1323,17 +1261,18 @@ class LabyrinthClearRate {
 
         while (low <= high) {
             const mid = Math.floor((low + high) / 2);
-            const roomLevel = Math.floor(effectiveCombatLevel + mid - 1);
+            const roomLevel = thresholdRoomLevel(effectiveCombatLevel, mid);
             if (roomLevel <= 0) {
                 low = mid + 1;
                 continue;
             }
             const result = await this.computeRecommendProbe(monsterHrid, roomLevel, targetRate, maxAttempts);
-            if (this.meetsRecommendTarget(result, targetRate)) {
+            const missed = this.getMissedLimit(result, targetRate);
+            if (missed === null) {
                 bestThreshold = mid;
                 low = mid + 1;
             } else {
-                missedAt.set(mid, this.getMissedLimit(result, targetRate));
+                missedAt.set(mid, missed);
                 high = mid - 1;
             }
         }
@@ -1392,8 +1331,6 @@ class LabyrinthClearRate {
             const roomHrid = this.extractRoomHrid(cell);
             if (!roomHrid) continue;
             const isSkill = roomHrid.startsWith('/skills/');
-            const isMonster = roomHrid.startsWith('/monsters/');
-            if (!isSkill && !isMonster) continue;
             rooms.push({ roomHrid, isSkill });
         }
 
@@ -1674,9 +1611,7 @@ class LabyrinthClearRate {
     /**
      * Apply the next mismatched room's recommended skip threshold: forwards a click to that
      * room's real Edit button, then writes the recommended value into the game's own input. The
-     * recommend controls (including this button) stay pinned to the top of the panel while
-     * scrolling (see _bindRecommendControlsScroll()) so the user can scroll down to the row and
-     * click its real Save button themselves - never automated.
+     * native Save button moves next to the controls so the player can click it there.
      *
      * The Save click itself can never be automated (TLA-062): live instrumentation confirmed the
      * game's own client tags a scripted click's resulting request with `isAuto: true`, which the
@@ -1812,11 +1747,8 @@ class LabyrinthClearRate {
 
         const container = document.createElement('div');
         container.className = RECOMMEND_CONTROLS_CLASS;
-        // Normal flow by default (same spot it originally rendered, right above the table). A
-        // scroll listener set up in _bindRecommendControlsScroll() below switches this to
-        // position:fixed only once the real scrolling ancestor has scrolled it out of view, so it
-        // stays reachable while scrolling down through the room list to reach each row's real
-        // Edit/Save buttons. Plain CSS `position: sticky` doesn't work here: the nearest
+        // Poll the controls' position to keep them visible while scrolling through rooms.
+        // Plain CSS position: sticky doesn't work here: the nearest
         // overflow:auto ancestor (LabyrinthPanel_automationTab) never actually overflows itself, so
         // sticky binds to its permanently-zero scroll offset instead of the real scrolling ancestor
         // (TabPanel_tabPanel) one level further out - confirmed via a captured DOM/layout snapshot.
@@ -2017,13 +1949,13 @@ class LabyrinthClearRate {
         const fallbackMs = (isEnhancing ? BASE_ENHANCING_TIME : BASE_SKILLING_TIME) * 1000;
         const actionTimeMs = Math.max(1, Number(progress.actionTimeMs) || fallbackMs);
         const totalAttempts = Math.max(0, Math.floor((ROOM_DURATION * 1000) / actionTimeMs));
-        const actionCounter = Math.max(0, Math.floor(Number(progress.actionCounter) || 0));
+        const actionCounter = nonnegativeInteger(progress.actionCounter);
         const attemptsLeft = Math.max(0, totalAttempts - actionCounter);
 
         if (isEnhancing) {
-            const targetLevel = Math.max(0, Math.floor(Number(progress.targetLevel) || 0));
+            const targetLevel = nonnegativeInteger(progress.targetLevel);
             if (targetLevel <= 0) return null;
-            const currentLevel = Math.max(0, Math.floor(Number(progress.currentEnhLevel) || 0));
+            const currentLevel = nonnegativeInteger(progress.currentEnhLevel);
             const clearStats = this.computeEnhancingClearStats(
                 attemptsLeft,
                 successChance,
@@ -2045,7 +1977,7 @@ class LabyrinthClearRate {
         }
 
         const progressPerAction = Math.max(0, Number(progress.progressPerAction) || 0);
-        const progressPerSuccess = Math.max(0, Math.floor(progressPerAction));
+        const progressPerSuccess = Math.floor(progressPerAction);
         const targetWorkValue = Math.max(0, Number(progress.targetWorkValue) || 0);
         if (targetWorkValue <= 0) return null;
 
@@ -2157,15 +2089,7 @@ class LabyrinthClearRate {
     }
 
     findRoomByMonsterHrid(monsterHrid) {
-        if (!this.roomData) return null;
-        for (const row of this.roomData) {
-            for (const cell of row) {
-                if (cell && cell.monsterHrid === monsterHrid) {
-                    return cell;
-                }
-            }
-        }
-        return null;
+        return findRoom(this.roomData, 'monsterHrid', monsterHrid);
     }
 
     /**
@@ -2197,8 +2121,6 @@ class LabyrinthClearRate {
             if (!roomHrid) continue;
 
             const isSkill = roomHrid.startsWith('/skills/');
-            const isMonster = roomHrid.startsWith('/monsters/');
-            if (!isSkill && !isMonster) continue;
 
             if (isSkill) {
                 let roomLevel = null;
@@ -2211,18 +2133,17 @@ class LabyrinthClearRate {
                 if (!roomLevel) {
                     roomLevel = this.getTargetRoomLevel(roomHrid);
                 }
-                if (!roomLevel || roomLevel <= 0) continue;
+                if (!(roomLevel > 0)) continue;
 
                 const isEnhancing = roomHrid === '/skills/enhancing';
                 const result = isEnhancing
                     ? this.computeEnhancingClear(roomLevel)
                     : this.computeSkillingClear(roomHrid, roomLevel);
 
-                if (!result) continue;
                 this.appendBadge(cell, result, roomLevel);
             } else {
                 const roomLevel = this.getCombatRoomLevel(roomHrid);
-                if (!roomLevel || roomLevel <= 0) continue;
+                if (!(roomLevel > 0)) continue;
 
                 const cached = this.getCachedCombatResult(roomHrid, roomLevel);
                 if (cached) {
@@ -2340,14 +2261,13 @@ class LabyrinthClearRate {
             if (!room || room.isCleared) continue;
 
             const roomLevel = Number(room.recommendedLevel || 0);
-            if (!roomLevel || roomLevel <= 0) continue;
+            if (!(roomLevel > 0)) continue;
 
             if (room.skillHrid) {
                 const isEnhancing = room.skillHrid === '/skills/enhancing';
                 const result = isEnhancing
                     ? this.computeEnhancingClear(roomLevel)
                     : this.computeSkillingClear(room.skillHrid, roomLevel);
-                if (!result) continue;
                 this.appendGridBadge(cell, result, roomLevel);
             } else if (room.monsterHrid) {
                 const cached = this.getCachedCombatResult(room.monsterHrid, roomLevel);
@@ -2444,19 +2364,11 @@ class LabyrinthClearRate {
      * Find a room in cached roomData matching the extracted HRID
      */
     findRoomByHrid(skillHrid) {
-        if (!this.roomData) return null;
-        for (const row of this.roomData) {
-            for (const cell of row) {
-                if (cell && cell.skillHrid === skillHrid) {
-                    return cell;
-                }
-            }
-        }
-        return null;
+        return findRoom(this.roomData, 'skillHrid', skillHrid);
     }
 
     /**
-     * Extract skill HRID from a skip threshold cell's row
+     * Extract the skill or monster HRID from a skip threshold cell's row
      */
     extractRoomHrid(cell) {
         try {

@@ -15,8 +15,6 @@ vi.mock('../core/dom-observer.js', () => ({
 
 const { installMarketplaceTab } = await import('./marketplace-tab-host.js');
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 function mountMarketplace({ hidden = false } = {}) {
     document.body.insertAdjacentHTML(
         'beforeend',
@@ -31,7 +29,7 @@ function mountMarketplace({ hidden = false } = {}) {
             </div>
         </div>`
     );
-    return document.querySelector('.MuiTabs-flexContainer');
+    return document.body.lastElementChild.querySelector('.MuiTabs-flexContainer');
 }
 
 const labels = () => [...document.querySelectorAll('[role="tab"]')].map((el) => el.textContent.trim());
@@ -53,6 +51,7 @@ describe('installMarketplaceTab', () => {
     }
 
     beforeEach(() => {
+        vi.useFakeTimers();
         document.body.innerHTML = '';
         hosts = [];
         mocks.unregister.mockClear();
@@ -60,6 +59,7 @@ describe('installMarketplaceTab', () => {
 
     afterEach(() => {
         hosts.forEach((host) => host.stop());
+        vi.useRealTimers();
     });
 
     test('adds a native-looking tab to the marketplace tab bar', () => {
@@ -124,7 +124,7 @@ describe('installMarketplaceTab', () => {
         expect(document.querySelector('[data-mwi-test-tab]')).toBeNull();
 
         mountMarketplace();
-        await sleep(400);
+        await vi.advanceTimersByTimeAsync(400);
 
         expect(document.querySelector('[data-mwi-test-tab]')).not.toBeNull();
     });
@@ -140,7 +140,7 @@ describe('installMarketplaceTab', () => {
         expect(recheck).not.toHaveBeenCalled();
 
         mountMarketplace();
-        await sleep(250);
+        await vi.advanceTimersByTimeAsync(250);
         recheck.mockClear();
         other.style.width = '10px';
         other.firstElementChild.remove();
@@ -155,11 +155,11 @@ describe('installMarketplaceTab', () => {
         const host = install();
         expect(host.tab).toBeNull();
         shell.className = 'MarketplacePanel_marketplacePanel__late';
-        await sleep(250);
+        await vi.advanceTimersByTimeAsync(250);
         expect(host.tab?.isConnected).toBe(true);
 
         host.tab.remove();
-        await sleep(250);
+        await vi.advanceTimersByTimeAsync(250);
         expect(host.tab?.isConnected).toBe(true);
     });
 
@@ -180,20 +180,24 @@ describe('installMarketplaceTab', () => {
 
         document.body.innerHTML = '';
         mountMarketplace();
-        await sleep(400);
+        await vi.advanceTimersByTimeAsync(400);
 
         expect(document.querySelectorAll('[data-mwi-test-tab]')).toHaveLength(1);
     });
 
     test('also installs into the visible marketplace when it was first put into a hidden one', async () => {
-        mountMarketplace({ hidden: true });
+        const hidden = mountMarketplace({ hidden: true });
         const host = install();
         const hiddenTab = host.tab;
+        expect(hiddenTab.parentElement).toBe(hidden);
 
         const visible = mountMarketplace();
-        await sleep(400);
+        await vi.advanceTimersByTimeAsync(400);
 
-        expect(visible.querySelector('[data-mwi-test-tab]')).not.toBeNull();
+        expect(visible).not.toBe(hidden);
+        expect(host.tab.parentElement).toBe(visible);
+        expect(host.tab.isConnected).toBe(true);
+        expect(visible.closest('[style="display:none"]')).toBeNull();
         expect(hiddenTab).not.toBe(host.tab);
     });
 
@@ -209,24 +213,26 @@ describe('installMarketplaceTab', () => {
 
         // Healthy: a page change does not call it again
         document.body.appendChild(document.createElement('div'));
-        await sleep(400);
+        await vi.advanceTimersByTimeAsync(400);
         expect(onEnsure).toHaveBeenCalledTimes(1);
 
         // Unhealthy: the next page change repairs it
         healthy = false;
         document.body.appendChild(document.createElement('div'));
-        await sleep(400);
+        await vi.advanceTimersByTimeAsync(400);
         expect(onEnsure.mock.calls.length).toBeGreaterThan(1);
     });
 
     test('stop removes the tab, unregisters, cancels a pending recheck and calls onStop', async () => {
         const onStop = vi.fn();
-        const host = install({ onStop });
-        document.body.appendChild(document.createElement('div'));
         mountMarketplace();
-
+        const host = install({ onStop });
+        expect(host.tab.isConnected).toBe(true);
+        await Promise.resolve();
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
         host.stop();
-        await sleep(400);
+        expect(vi.getTimerCount()).toBe(0);
+        await vi.advanceTimersByTimeAsync(400);
 
         expect(document.querySelector('[data-mwi-test-tab]')).toBeNull();
         expect(mocks.unregister).toHaveBeenCalled();

@@ -16,8 +16,6 @@ const LEVEL_EXPERIENCE_TABLE = [0, 0, 100, 250, 450, 700, 1000, 1350, 1750, 2200
 
 function buildLevelContext() {
     return {
-        skillHrid: '/skills/milking',
-        skill: { level: 3, experience: 250 },
         currentLevel: 3,
         currentXP: 250,
         levelExperienceTable: LEVEL_EXPERIENCE_TABLE,
@@ -27,7 +25,7 @@ function buildLevelContext() {
     };
 }
 
-function buildSection(feature, numberInput) {
+function buildSection(feature, numberInput, panel) {
     const actionDetails = {
         hrid: '/actions/milking/cow',
         experienceGain: { skillHrid: '/skills/milking', value: 10 },
@@ -38,7 +36,8 @@ function buildSection(feature, numberInput) {
         {}, // gameData
         numberInput,
         0, // totalEfficiency
-        buildLevelContext()
+        buildLevelContext(),
+        panel
     );
     document.body.appendChild(section);
     return section;
@@ -57,11 +56,11 @@ describe('QuickInputButtons.createLevelProgressSection — reverse quantity-to-l
         const section = buildSection(feature, numberInput);
         const targetLevelResult = section.querySelector('#mwi-target-level-result');
 
-        numberInput.value = '20';
+        numberInput.value = '45';
         numberInput.dispatchEvent(new Event('input', { bubbles: true }));
 
-        expect(targetLevelResult.textContent).toContain('20 actions');
-        expect(targetLevelResult.textContent).toMatch(/Level \d+/);
+        expect(targetLevelResult.textContent).toContain('45 actions');
+        expect(targetLevelResult.textContent).toContain('Level 5');
     });
 
     test('does not write back into the target-level input (one-directional per field, not a feedback loop)', () => {
@@ -71,12 +70,11 @@ describe('QuickInputButtons.createLevelProgressSection — reverse quantity-to-l
 
         const section = buildSection(feature, numberInput);
         const targetLevelInput = section.querySelector('#mwi-target-level-input');
-        const originalTargetLevelValue = targetLevelInput.value;
 
-        numberInput.value = '20';
+        numberInput.value = '45';
         numberInput.dispatchEvent(new Event('input', { bubbles: true }));
 
-        expect(targetLevelInput.value).toBe(originalTargetLevelValue);
+        expect(targetLevelInput.value).toBe('4');
     });
 
     test('an empty or invalid quantity leaves the existing displayed result untouched', () => {
@@ -98,7 +96,6 @@ describe('QuickInputButtons.createLevelProgressSection — reverse quantity-to-l
         const feature = new QuickInputButtons();
         const numberInput = document.createElement('input');
         numberInput.type = 'number';
-        numberInput._valueTracker = undefined; // no React tracker attached in this fixture
 
         const section = buildSection(feature, numberInput);
         const targetLevelInput = section.querySelector('#mwi-target-level-input');
@@ -107,8 +104,8 @@ describe('QuickInputButtons.createLevelProgressSection — reverse quantity-to-l
         targetLevelInput.value = '6';
         targetLevelInput.dispatchEvent(new Event('input', { bubbles: true }));
 
-        expect(targetLevelResult.textContent).toContain('actions');
-        expect(numberInput.value).not.toBe('');
+        expect(targetLevelResult.textContent).toContain('76 actions');
+        expect(numberInput.value).toBe('76');
     });
 });
 
@@ -173,14 +170,28 @@ describe('QuickInputButtons — per-panel listener tracking (memory leak fix)', 
         expect(unregister2).toHaveBeenCalledTimes(1);
     });
 
-    test('disable() clears all tracked panel state', () => {
+    test('disable releases listeners on the surviving queue input and leaves unrelated controls alone', () => {
         const feature = new QuickInputButtons();
         const panel = document.createElement('div');
-        feature._trackPanelUnregister(panel, vi.fn());
+        panel.innerHTML =
+            '<input type="number"><div data-mwi-quick-inputs></div><div class="mwi-collapsible-section"><button class="mwi-quick-input-btn"></button></div>';
+        document.body.appendChild(panel);
+        const numberInput = panel.querySelector('input');
+        const result = buildSection(feature, numberInput, panel).querySelector('#mwi-target-level-result');
+
+        numberInput.value = '45';
+        numberInput.dispatchEvent(new Event('input'));
+        expect(result.textContent).toContain('45 actions');
 
         feature.disable();
 
+        numberInput.value = '12';
+        numberInput.dispatchEvent(new Event('input'));
+        numberInput.dispatchEvent(new Event('change'));
+        expect(result.textContent).toContain('45 actions');
         expect(feature.panelUnregisters.size).toBe(0);
+        expect(panel.querySelector('[data-mwi-quick-inputs]')).toBeNull();
+        expect(panel.querySelector('.mwi-collapsible-section .mwi-quick-input-btn')).not.toBeNull();
     });
 });
 

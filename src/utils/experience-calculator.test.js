@@ -42,6 +42,7 @@ describe('calculateLevelFromActions', () => {
             TABLE
         );
 
+        expect(forward).toEqual({ actionsNeeded: 32, timeNeeded: 87 });
         expect(reverse.finalLevel).toBe(targetLevel);
         expect(reverse.finalXP).toBe(TABLE[targetLevel]);
         expect(reverse.timeElapsed).toBe(forward.timeNeeded);
@@ -66,11 +67,7 @@ describe('calculateLevelFromActions', () => {
             TABLE
         );
 
-        expect(result.finalLevel).toBe(currentLevel);
-        expect(result.xpGained).toBeGreaterThan(0);
-        expect(result.finalXP).toBeLessThan(TABLE[currentLevel + 1]);
-        expect(result.percentToNext).toBeGreaterThan(0);
-        expect(result.percentToNext).toBeLessThan(100);
+        expect(result).toEqual({ finalLevel: 3, finalXP: 300, xpGained: 50, percentToNext: 25, timeElapsed: 10 });
     });
 
     test('an action budget spanning multiple levels advances through all of them', () => {
@@ -90,8 +87,7 @@ describe('calculateLevelFromActions', () => {
             TABLE
         );
 
-        expect(result.finalLevel).toBeGreaterThan(currentLevel);
-        expect(result.finalLevel).toBeLessThanOrEqual(10);
+        expect(result).toEqual({ finalLevel: 10, finalXP: 2700, xpGained: 2600, percentToNext: 100, timeElapsed: 8 });
     });
 
     test('zero actions makes no progress', () => {

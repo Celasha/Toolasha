@@ -8,6 +8,7 @@
 import dataManager from '../../core/data-manager.js';
 import storage from '../../core/storage.js';
 import { COMBAT_SHRINE_HRIDS, getCombatGuildBuffHridForShrine } from '../../utils/combat-constants.js';
+import { sortCombatAbilities } from '../../utils/combat-abilities.js';
 
 /**
  * Build the Shykai/Szerra "guildCombatBuffLevels" object ({force, tempo, spirit, rarity,
@@ -61,6 +62,16 @@ function buildPartyGuildCombatBuffLevels(clientObj, profile) {
     return levels;
 }
 
+function readGmSnapshot(key, fallback = null) {
+    if (typeof GM_getValue === 'undefined') return fallback;
+    try {
+        const raw = GM_getValue(key, null);
+        return raw ? JSON.parse(raw) : fallback;
+    } catch {
+        return fallback;
+    }
+}
+
 /**
  * Get character data from dataManager (in-memory, always current).
  * Falls back to GM storage when running on the Shykai page (dataManager is empty cross-domain).
@@ -70,14 +81,8 @@ export function getCharacterData() {
     const data = dataManager.characterData;
     if (data) return data;
     // Cross-domain fallback: read from GM storage (saved by game page)
-    if (typeof GM_getValue !== 'undefined') {
-        try {
-            const raw = GM_getValue('toolasha_init_character_data', null);
-            if (raw) return JSON.parse(raw);
-        } catch {
-            /* ignore */
-        }
-    }
+    const saved = readGmSnapshot('toolasha_init_character_data');
+    if (saved !== null) return saved;
     console.error('[Combat Sim Export] No character data found. Please refresh game page.');
     return null;
 }
@@ -89,15 +94,7 @@ export function getCharacterData() {
  */
 export function getBattleData() {
     if (dataManager.battleData) return dataManager.battleData;
-    if (typeof GM_getValue !== 'undefined') {
-        try {
-            const raw = GM_getValue('toolasha_new_battle', null);
-            if (raw) return JSON.parse(raw);
-        } catch {
-            /* ignore */
-        }
-    }
-    return null;
+    return readGmSnapshot('toolasha_new_battle');
 }
 
 /**
@@ -108,15 +105,7 @@ export function getBattleData() {
 export function getClientData() {
     const data = dataManager.getInitClientData();
     if (data) return data;
-    if (typeof GM_getValue !== 'undefined') {
-        try {
-            const raw = GM_getValue('toolasha_init_client_data', null);
-            if (raw) return JSON.parse(raw);
-        } catch {
-            /* ignore */
-        }
-    }
-    return null;
+    return readGmSnapshot('toolasha_init_client_data');
 }
 
 /**
@@ -133,24 +122,14 @@ export async function getProfileList() {
         }
     }
     // Cross-domain fallback: read from GM storage (saved by game page)
-    if (typeof GM_getValue !== 'undefined') {
-        try {
-            const raw = GM_getValue('toolasha_profile_list', null);
-            if (raw) return JSON.parse(raw);
-        } catch {
-            /* ignore */
-        }
-    }
-    return [];
+    return readGmSnapshot('toolasha_profile_list', []);
 }
 
-/**
- * Construct player export object from own character data
- * @param {Object} characterObj - Character data from init_character_data
- * @param {Object} clientObj - Client data (optional)
- * @returns {Object} Player export object
- */
-export function constructSelfPlayer(characterObj, clientObj) {
+function exportEquipment(item, itemLocationHrid) {
+    return { itemLocationHrid, itemHrid: item.itemHrid, enhancementLevel: item.enhancementLevel || 0 };
+}
+
+function createPlayer() {
     const playerObj = {
         player: {
             attackLevel: 1,
@@ -168,8 +147,65 @@ export function constructSelfPlayer(characterObj, clientObj) {
         triggerMap: {},
         houseRooms: {},
     };
+    for (let i = 0; i < 3; i++) {
+        playerObj.food['/action_types/combat'][i] = { itemHrid: '' };
+        playerObj.drinks['/action_types/combat'][i] = { itemHrid: '' };
+    }
+    for (let i = 0; i < 5; i++) {
+        playerObj.abilities[i] = { abilityHrid: '', level: 1 };
+    }
+    return playerObj;
+}
 
-    // Extract combat skill levels
+function packAbilities(slots, orderedCombatAbilities, abilityDetails) {
+    let normalAbilityIndex = 1;
+
+    for (let i = 0; i < orderedCombatAbilities.length; i++) {
+        const ability = orderedCombatAbilities[i];
+        if (!ability?.abilityHrid) continue;
+
+        let isSpecial;
+        if (abilityDetails) {
+            isSpecial = abilityDetails[ability.abilityHrid]?.isSpecialAbility || false;
+        } else {
+            // Cross-domain fallback: treat first entry as special when kit is full-sized
+            isSpecial = i === 0 && orderedCombatAbilities.length >= 4;
+        }
+
+        if (isSpecial) {
+            slots[0] = { abilityHrid: ability.abilityHrid, level: ability.level || 1 };
+        } else if (normalAbilityIndex < 5) {
+            slots[normalAbilityIndex++] = {
+                abilityHrid: ability.abilityHrid,
+                level: ability.level || 1,
+            };
+        }
+    }
+}
+
+function addHouseAndAchievements(playerObj, character) {
+    for (const house of Object.values(character?.characterHouseRoomMap || {})) {
+        playerObj.houseRooms[house.houseRoomHrid] = house.level;
+    }
+
+    playerObj.achievements = {};
+    if (character?.characterAchievements) {
+        for (const achievement of character.characterAchievements) {
+            if (achievement.achievementHrid && achievement.isCompleted) {
+                playerObj.achievements[achievement.achievementHrid] = true;
+            }
+        }
+    }
+}
+
+/**
+ * Construct player export object from own character data
+ * @param {Object} characterObj - Character data from init_character_data
+ * @param {Object} clientObj - Client data (optional)
+ * @returns {Object} Player export object
+ */
+export function constructSelfPlayer(characterObj, clientObj) {
+    const playerObj = createPlayer();
     for (const skill of characterObj.characterSkills || []) {
         const skillName = skill.skillHrid.split('/').pop();
         if (skillName && playerObj.player[skillName + 'Level'] !== undefined) {
@@ -183,64 +219,31 @@ export function constructSelfPlayer(characterObj, clientObj) {
     const equipmentMap = dataManager.characterEquipment;
     if (equipmentMap && equipmentMap.size > 0) {
         for (const [locationHrid, item] of equipmentMap) {
-            playerObj.player.equipment.push({
-                itemLocationHrid: locationHrid,
-                itemHrid: item.itemHrid,
-                enhancementLevel: item.enhancementLevel || 0,
-            });
+            playerObj.player.equipment.push(exportEquipment(item, locationHrid));
         }
     } else if (Array.isArray(characterObj.characterItems)) {
         // Fallback: array format (cross-domain or Map not yet populated)
         for (const item of characterObj.characterItems) {
             if (item.itemLocationHrid && !item.itemLocationHrid.includes('/item_locations/inventory')) {
-                playerObj.player.equipment.push({
-                    itemLocationHrid: item.itemLocationHrid,
-                    itemHrid: item.itemHrid,
-                    enhancementLevel: item.enhancementLevel || 0,
-                });
+                playerObj.player.equipment.push(exportEquipment(item, item.itemLocationHrid));
             }
         }
     } else if (characterObj.characterEquipment) {
         // Fallback: object format (cross-domain Shykai page)
         for (const key in characterObj.characterEquipment) {
             const item = characterObj.characterEquipment[key];
-            playerObj.player.equipment.push({
-                itemLocationHrid: item.itemLocationHrid,
-                itemHrid: item.itemHrid,
-                enhancementLevel: item.enhancementLevel || 0,
-            });
+            playerObj.player.equipment.push(exportEquipment(item, item.itemLocationHrid));
         }
     }
 
-    // Initialize food and drink slots
-    for (let i = 0; i < 3; i++) {
-        playerObj.food['/action_types/combat'][i] = { itemHrid: '' };
-        playerObj.drinks['/action_types/combat'][i] = { itemHrid: '' };
-    }
-
-    // Extract food slots
-    const foodSlots = characterObj.actionTypeFoodSlotsMap?.['/action_types/combat'];
-    if (Array.isArray(foodSlots)) {
-        foodSlots.forEach((item, i) => {
-            if (i < 3 && item?.itemHrid) {
-                playerObj.food['/action_types/combat'][i] = { itemHrid: item.itemHrid };
-            }
+    for (const [type, slots] of [
+        ['food', characterObj.actionTypeFoodSlotsMap?.['/action_types/combat']],
+        ['drinks', characterObj.actionTypeDrinkSlotsMap?.['/action_types/combat']],
+    ]) {
+        if (!Array.isArray(slots)) continue;
+        slots.forEach((item, i) => {
+            if (i < 3 && item?.itemHrid) playerObj[type]['/action_types/combat'][i] = { itemHrid: item.itemHrid };
         });
-    }
-
-    // Extract drink slots
-    const drinkSlots = characterObj.actionTypeDrinkSlotsMap?.['/action_types/combat'];
-    if (Array.isArray(drinkSlots)) {
-        drinkSlots.forEach((item, i) => {
-            if (i < 3 && item?.itemHrid) {
-                playerObj.drinks['/action_types/combat'][i] = { itemHrid: item.itemHrid };
-            }
-        });
-    }
-
-    // Initialize abilities (5 slots)
-    for (let i = 0; i < 5; i++) {
-        playerObj.abilities[i] = { abilityHrid: '', level: 1 };
     }
 
     // Extract equipped abilities from combatUnit.combatAbilities (the live equipped state).
@@ -252,63 +255,19 @@ export function constructSelfPlayer(characterObj, clientObj) {
     // own export script - without this, normal slots 1-4 would be ordered however the game
     // happened to send combatUnit.combatAbilities, which is not guaranteed to be slot order.
     const combatAbilities = characterObj.combatUnit?.combatAbilities || [];
-    const hasDetailMap = !!clientObj?.abilityDetailMap;
     const slotNumberByHrid = {};
     for (const ability of characterObj.characterAbilities || []) {
         if (ability?.abilityHrid) slotNumberByHrid[ability.abilityHrid] = ability.slotNumber;
     }
-    const orderedCombatAbilities = [...combatAbilities].sort((a, b) => {
-        const slotA = slotNumberByHrid[a?.abilityHrid];
-        const slotB = slotNumberByHrid[b?.abilityHrid];
-        if (slotA == null || slotB == null) return 0;
-        return slotA - slotB;
-    });
-    let normalAbilityIndex = 1;
+    const orderedCombatAbilities = sortCombatAbilities(combatAbilities, slotNumberByHrid);
+    packAbilities(playerObj.abilities, orderedCombatAbilities, clientObj?.abilityDetailMap);
 
-    for (let i = 0; i < orderedCombatAbilities.length; i++) {
-        const ability = orderedCombatAbilities[i];
-        if (!ability?.abilityHrid) continue;
-
-        let isSpecial;
-        if (hasDetailMap) {
-            isSpecial = clientObj.abilityDetailMap[ability.abilityHrid]?.isSpecialAbility || false;
-        } else {
-            // Cross-domain fallback: treat first entry as special when kit is full-sized
-            isSpecial = i === 0 && orderedCombatAbilities.length >= 4;
-        }
-
-        if (isSpecial) {
-            playerObj.abilities[0] = { abilityHrid: ability.abilityHrid, level: ability.level || 1 };
-        } else if (normalAbilityIndex < 5) {
-            playerObj.abilities[normalAbilityIndex++] = {
-                abilityHrid: ability.abilityHrid,
-                level: ability.level || 1,
-            };
-        }
-    }
-
-    // Extract trigger maps
     playerObj.triggerMap = {
         ...(characterObj.abilityCombatTriggersMap || {}),
         ...(characterObj.consumableCombatTriggersMap || {}),
     };
 
-    // Extract house room levels
-    for (const house of Object.values(characterObj.characterHouseRoomMap || {})) {
-        playerObj.houseRooms[house.houseRoomHrid] = house.level;
-    }
-
-    // Extract completed achievements
-    playerObj.achievements = {};
-    if (characterObj.characterAchievements) {
-        for (const achievement of characterObj.characterAchievements) {
-            if (achievement.achievementHrid && achievement.isCompleted) {
-                playerObj.achievements[achievement.achievementHrid] = true;
-            }
-        }
-    }
-
-    // Extract Guild Shrine levels
+    addHouseAndAchievements(playerObj, characterObj);
     playerObj.guildCombatBuffLevels = buildSelfGuildCombatBuffLevels(clientObj, characterObj);
 
     return playerObj;
@@ -322,25 +281,7 @@ export function constructSelfPlayer(characterObj, clientObj) {
  * @returns {Object} Player export object
  */
 export function constructPartyPlayer(profile, clientObj, battleObj) {
-    const playerObj = {
-        player: {
-            attackLevel: 1,
-            magicLevel: 1,
-            meleeLevel: 1,
-            rangedLevel: 1,
-            defenseLevel: 1,
-            staminaLevel: 1,
-            intelligenceLevel: 1,
-            equipment: [],
-        },
-        food: { '/action_types/combat': [] },
-        drinks: { '/action_types/combat': [] },
-        abilities: [],
-        triggerMap: {},
-        houseRooms: {},
-    };
-
-    // Extract skill levels from profile
+    const playerObj = createPlayer();
     for (const skill of profile.profile?.characterSkills || []) {
         const skillName = skill.skillHrid?.split('/').pop();
         if (skillName && playerObj.player[skillName + 'Level'] !== undefined) {
@@ -348,22 +289,11 @@ export function constructPartyPlayer(profile, clientObj, battleObj) {
         }
     }
 
-    // Extract equipment from profile
     if (profile.profile?.wearableItemMap) {
         for (const key in profile.profile.wearableItemMap) {
             const item = profile.profile.wearableItemMap[key];
-            playerObj.player.equipment.push({
-                itemLocationHrid: item.itemLocationHrid,
-                itemHrid: item.itemHrid,
-                enhancementLevel: item.enhancementLevel || 0,
-            });
+            playerObj.player.equipment.push(exportEquipment(item, item.itemLocationHrid));
         }
-    }
-
-    // Initialize food and drink slots
-    for (let i = 0; i < 3; i++) {
-        playerObj.food['/action_types/combat'][i] = { itemHrid: '' };
-        playerObj.drinks['/action_types/combat'][i] = { itemHrid: '' };
     }
 
     // Get consumables from battle data if available
@@ -372,60 +302,25 @@ export function constructPartyPlayer(profile, clientObj, battleObj) {
         battlePlayer = battleObj.players.find((p) => p.character?.id === profile.characterID);
     }
 
-    if (battlePlayer?.combatConsumables) {
-        let foodIndex = 0;
-        let drinkIndex = 0;
+    // Without battle data, profile trigger keys identify the equipped consumables.
+    const consumables = battlePlayer?.combatConsumables
+        ? battlePlayer.combatConsumables.map((item) => item.itemHrid)
+        : Object.keys(profile.profile?.consumableCombatTriggersMap || {});
+    let foodIndex = 0;
+    let drinkIndex = 0;
+    consumables.forEach((itemHrid) => {
+        const isDrink =
+            itemHrid.includes('/drinks/') ||
+            itemHrid.includes('coffee') ||
+            clientObj?.itemDetailMap?.[itemHrid]?.categoryHrid === '/item_categories/drink';
 
-        // Intelligently separate food and drinks
-        battlePlayer.combatConsumables.forEach((consumable) => {
-            const itemHrid = consumable.itemHrid;
-
-            // Check if it's a drink
-            const isDrink =
-                itemHrid.includes('/drinks/') ||
-                itemHrid.includes('coffee') ||
-                clientObj?.itemDetailMap?.[itemHrid]?.categoryHrid === '/item_categories/drink';
-
-            if (isDrink && drinkIndex < 3) {
-                playerObj.drinks['/action_types/combat'][drinkIndex++] = { itemHrid: itemHrid };
-            } else if (!isDrink && foodIndex < 3) {
-                playerObj.food['/action_types/combat'][foodIndex++] = { itemHrid: itemHrid };
-            }
-        });
-    } else {
-        // Fallback: Get consumables from profile trigger map (for non-party members)
-        // The keys of consumableCombatTriggersMap are the equipped consumable HRIDs
-        const consumableHrids = Object.keys(profile.profile?.consumableCombatTriggersMap || {});
-
-        if (consumableHrids.length > 0) {
-            let foodIndex = 0;
-            let drinkIndex = 0;
-
-            consumableHrids.forEach((itemHrid) => {
-                // Check if it's a drink
-                const isDrink =
-                    itemHrid.includes('/drinks/') ||
-                    itemHrid.includes('coffee') ||
-                    clientObj?.itemDetailMap?.[itemHrid]?.categoryHrid === '/item_categories/drink';
-
-                if (isDrink && drinkIndex < 3) {
-                    playerObj.drinks['/action_types/combat'][drinkIndex++] = { itemHrid: itemHrid };
-                } else if (!isDrink && foodIndex < 3) {
-                    playerObj.food['/action_types/combat'][foodIndex++] = { itemHrid: itemHrid };
-                }
-            });
+        if (isDrink && drinkIndex < 3) {
+            playerObj.drinks['/action_types/combat'][drinkIndex++] = { itemHrid };
+        } else if (!isDrink && foodIndex < 3) {
+            playerObj.food['/action_types/combat'][foodIndex++] = { itemHrid };
         }
-    }
+    });
 
-    // Initialize abilities (5 slots)
-    for (let i = 0; i < 5; i++) {
-        playerObj.abilities[i] = { abilityHrid: '', level: 1 };
-    }
-
-    // Extract equipped abilities from profile.
-    // When abilityDetailMap is available (game page), use isSpecialAbility for precise detection.
-    // On Shykai (cross-domain, no clientObj), fall back to the convention that equippedAbilities[0]
-    // is the special/aura ability when 4 or more abilities are present.
     // Sort by slotNumber first (each row carries its own, unlike combatUnit.combatAbilities above)
     // so normal-slot order matches the game's actual slot assignment, not raw message order.
     const equippedAbilities = [...(profile.profile?.equippedAbilities || [])].sort((a, b) => {
@@ -434,29 +329,7 @@ export function constructPartyPlayer(profile, clientObj, battleObj) {
         if (slotA == null || slotB == null) return 0;
         return slotA - slotB;
     });
-    const hasProfileDetailMap = !!clientObj?.abilityDetailMap;
-    let profileNormalIndex = 1;
-
-    for (let i = 0; i < equippedAbilities.length; i++) {
-        const ability = equippedAbilities[i];
-        if (!ability?.abilityHrid) continue;
-
-        let isSpecial;
-        if (hasProfileDetailMap) {
-            isSpecial = clientObj.abilityDetailMap[ability.abilityHrid]?.isSpecialAbility || false;
-        } else {
-            isSpecial = i === 0 && equippedAbilities.length >= 4;
-        }
-
-        if (isSpecial) {
-            playerObj.abilities[0] = { abilityHrid: ability.abilityHrid, level: ability.level || 1 };
-        } else if (profileNormalIndex < 5) {
-            playerObj.abilities[profileNormalIndex++] = {
-                abilityHrid: ability.abilityHrid,
-                level: ability.level || 1,
-            };
-        }
-    }
+    packAbilities(playerObj.abilities, equippedAbilities, clientObj?.abilityDetailMap);
 
     // Extract trigger maps (prefer battle data, fallback to profile)
     playerObj.triggerMap = {
@@ -464,24 +337,7 @@ export function constructPartyPlayer(profile, clientObj, battleObj) {
         ...(battlePlayer?.consumableCombatTriggersMap || profile.profile?.consumableCombatTriggersMap || {}),
     };
 
-    // Extract house room levels from profile
-    if (profile.profile?.characterHouseRoomMap) {
-        for (const house of Object.values(profile.profile.characterHouseRoomMap)) {
-            playerObj.houseRooms[house.houseRoomHrid] = house.level;
-        }
-    }
-
-    // Extract completed achievements from profile
-    playerObj.achievements = {};
-    if (profile.profile?.characterAchievements) {
-        for (const achievement of profile.profile.characterAchievements) {
-            if (achievement.achievementHrid && achievement.isCompleted) {
-                playerObj.achievements[achievement.achievementHrid] = true;
-            }
-        }
-    }
-
-    // Extract Guild Shrine levels from profile
+    addHouseAndAchievements(playerObj, profile.profile);
     playerObj.guildCombatBuffLevels = buildPartyGuildCombatBuffLevels(clientObj, profile);
 
     return playerObj;
@@ -516,7 +372,6 @@ export async function constructExportObject(externalProfileId = null, singlePlay
             return null; // Profile not in cache
         }
 
-        // Construct the player object
         const playerObj = constructPartyPlayer(profile, clientObj, battleObj);
 
         // If single-player format requested, return player object directly
@@ -540,7 +395,6 @@ export async function constructExportObject(externalProfileId = null, singlePlay
         const exportObj = {};
         exportObj[1] = JSON.stringify(playerObj);
 
-        // Fill other slots with blanks
         for (let i = 2; i <= 5; i++) {
             exportObj[i] = BLANK;
         }
@@ -556,7 +410,6 @@ export async function constructExportObject(externalProfileId = null, singlePlay
         };
     }
 
-    // Export YOUR data (solo or party) - existing logic below
     const exportObj = {};
     for (let i = 1; i <= 5; i++) {
         exportObj[i] = BLANK;
@@ -570,7 +423,6 @@ export async function constructExportObject(externalProfileId = null, singlePlay
     let isParty = false;
     let yourSlotIndex = 1; // Track which slot contains YOUR data (for party mode)
 
-    // Check if in party
     const hasParty = characterObj.partyInfo?.partySlotMap;
 
     if (!hasParty) {
@@ -592,8 +444,7 @@ export async function constructExportObject(externalProfileId = null, singlePlay
         for (const member of Object.values(characterObj.partyInfo.partySlotMap)) {
             if (member.characterID) {
                 if (member.characterID === characterObj.character.id) {
-                    // This is you
-                    yourSlotIndex = slotIndex; // Remember your slot
+                    yourSlotIndex = slotIndex;
                     exportObj[slotIndex] = JSON.stringify(constructSelfPlayer(characterObj, clientObj));
                     playerIDs[slotIndex - 1] = characterObj.character.name;
                     importedPlayerPositions[slotIndex - 1] = true;
@@ -630,14 +481,10 @@ export async function constructExportObject(externalProfileId = null, singlePlay
 
     // If single-player format requested, return just the player object
     if (singlePlayerFormat && exportObj[yourSlotIndex]) {
-        // Always use yourSlotIndex — defaults to 1 for solo, set to actual slot in any party size
-        const slotToExport = yourSlotIndex;
-
-        // Parse the player JSON string back to an object
-        const playerObj = JSON.parse(exportObj[slotToExport]);
+        const playerObj = JSON.parse(exportObj[yourSlotIndex]);
 
         // Add required fields for solo format
-        playerObj.name = playerIDs[slotToExport - 1];
+        playerObj.name = playerIDs[yourSlotIndex - 1];
         playerObj.zone = zone;
 
         return {

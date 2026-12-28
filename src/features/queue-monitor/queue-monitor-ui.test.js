@@ -75,6 +75,8 @@ describe('QueueMonitorUI lifecycle', () => {
         expect(mocks.on).toHaveBeenCalledTimes(1);
         expect(ui.isInitialized).toBe(true);
         expect(ui.isInitializing).toBe(false);
+        expect(ui.collapsed).toBe(false);
+        ui.disable();
     });
 
     test('skips collapsed ticks, refreshes on expansion and keeps unchanged rows and their click listeners', async () => {
@@ -90,7 +92,9 @@ describe('QueueMonitorUI lifecycle', () => {
         ui.panel.querySelector('#toolasha-qm-toggle').click();
         const row = ui.bodyEl.querySelector('[data-char-id]');
         expect(row.textContent).toContain('Other');
+        queueSnapshot.getOtherCharacterSnapshots.mockClear();
         await vi.advanceTimersByTimeAsync(30000);
+        expect(queueSnapshot.getOtherCharacterSnapshots).toHaveBeenCalledOnce();
         expect(ui.bodyEl.querySelector('[data-char-id]')).toBe(row);
         row.click();
         expect(ui.bodyEl.textContent).toContain('▾');
@@ -127,6 +131,10 @@ describe('QueueMonitorUI lifecycle', () => {
         updateSpy.mockClear();
 
         const initHandler = mocks.on.mock.calls[0][1];
+        initHandler();
+        await vi.advanceTimersByTimeAsync(500);
+        expect(updateSpy).toHaveBeenCalledOnce();
+        updateSpy.mockClear();
         initHandler();
         ui.disable();
         await vi.advanceTimersByTimeAsync(500);

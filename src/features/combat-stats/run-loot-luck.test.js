@@ -1,39 +1,4 @@
-import { describe, expect, test, vi } from 'vitest';
-
-// The real adapter pulls in marketplace/websocket modules that are not set up in this test, so it
-// is mocked with the same drop formula (not a stub): the point of these tests is the run math.
-vi.mock('../combat-sim/combat-sim-adapter.js', () => ({
-    calculateExpectedDrops: (simResult, gameData) => {
-        const totals = new Map();
-        const tier = simResult.difficultyTier || 0;
-        const dropRate = simResult.dropRateMultiplier.player1 || 1;
-        const rareFind = simResult.rareFindMultiplier.player1 || 1;
-        const quantity = simResult.combatDropQuantity.player1 || 0;
-        const levelGap = simResult.debuffOnLevelGap.player1 || 0;
-        for (const [hrid, kills] of Object.entries(simResult.deaths)) {
-            const monster = gameData.combatMonsterDetailMap[hrid];
-            for (const drop of monster?.dropTable || []) {
-                const rate = Math.min(1, (1 + 0.1 * tier) * drop.dropRate * dropRate);
-                const avg = (drop.minCount + drop.maxCount) / 2;
-                totals.set(
-                    drop.itemHrid,
-                    (totals.get(drop.itemHrid) || 0) +
-                        (kills * rate * avg * (1 + levelGap) * (1 + quantity)) / simResult.numberOfPlayers
-                );
-            }
-            for (const drop of monster?.rareDropTable || []) {
-                const avg = (drop.minCount + (drop.maxCount ?? drop.minCount)) / 2;
-                totals.set(
-                    drop.itemHrid,
-                    (totals.get(drop.itemHrid) || 0) +
-                        (kills * drop.dropRate * rareFind * avg * (1 + levelGap) * (1 + quantity)) /
-                            simResult.numberOfPlayers
-                );
-            }
-        }
-        return totals;
-    },
-}));
+import { describe, expect, test } from 'vitest';
 
 import {
     expectedSpawnsPerWave,
@@ -169,7 +134,8 @@ describe('dropVarianceUnits', () => {
             gameData,
             modifiers: { rareFindMultiplier: 2 },
         });
-        expect(boosted.get('/items/whisker')).toBeGreaterThan(base.get('/items/whisker'));
+        expect(base.get('/items/whisker')).toBeCloseTo(9.9);
+        expect(boosted.get('/items/whisker')).toBeCloseTo(19.6);
     });
 });
 
@@ -179,7 +145,12 @@ describe('buildRunLootData', () => {
     };
     const gameData = {
         combatMonsterDetailMap: {
-            '/monsters/rat': { dropTable: [{ itemHrid: '/items/tail', dropRate: 0.5, minCount: 1, maxCount: 1 }] },
+            '/monsters/rat': {
+                dropTable: [
+                    { itemHrid: '/items/tail', dropRate: 0.5, minCount: 1, maxCount: 1, minDifficultyTier: 0 },
+                    { itemHrid: '/items/rare_tail', dropRate: 1, minCount: 1, maxCount: 1, minDifficultyTier: 1 },
+                ],
+            },
         },
     };
     const snapshot = {
@@ -193,6 +164,7 @@ describe('buildRunLootData', () => {
     test('expects waves x per-wave composition x drop rate and carries the run window through', () => {
         const data = buildRunLootData(snapshot, gameData, fightInfo);
         expect(data.expectedDropsMap.get('/items/tail')).toBeCloseTo(100);
+        expect(data.expectedDropsMap.has('/items/rare_tail')).toBe(false);
         expect(data.sampleSize).toBe(200);
         expect(data.elapsedSeconds).toBe(7200);
         expect(data.actualLoot).toEqual(snapshot.actualLoot);
@@ -217,6 +189,10 @@ describe('z-score', () => {
     test('classification boundaries', () => {
         expect(classifyLuck(0.9)).toBe('normal');
         expect(classifyLuck(-0.9)).toBe('normal');
+        expect(classifyLuck(1)).toBe('lucky');
+        expect(classifyLuck(-1)).toBe('unlucky');
+        expect(classifyLuck(NaN)).toBeNull();
+        expect(classifyLuck(Infinity)).toBeNull();
         expect(classifyLuck(1.5)).toBe('lucky');
         expect(classifyLuck(2)).toBe('veryLucky');
         expect(classifyLuck(-1.5)).toBe('unlucky');

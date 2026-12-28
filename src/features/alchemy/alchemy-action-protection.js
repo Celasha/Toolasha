@@ -25,15 +25,17 @@ const ENHANCED_ONLY_KEY_PREFIX = 'alchemyProtectedEnhancedOnly';
 const LOCKDOWN_MS = 3000;
 const CONFIRM_WINDOW_MS = 3000;
 
-function getStorageKey() {
-    const charId = dataManager.getCurrentCharacterId() || 'default';
-    return `${STORAGE_KEY_PREFIX}_${charId}`;
+// Enhanced-only settings keep a separate prefix so older versions can read protected categories.
+function getStorageKey(prefix) {
+    return `${prefix}_${dataManager.getCurrentCharacterId() || 'default'}`;
 }
 
-// Kept apart from the protected categories so older versions can still read those
-function getEnhancedOnlyStorageKey() {
-    const charId = dataManager.getCurrentCharacterId() || 'default';
-    return `${ENHANCED_ONLY_KEY_PREFIX}_${charId}`;
+function loadCategories(map, saved) {
+    for (const [type, categories] of Object.entries(saved)) map.set(type, new Set(categories));
+}
+
+function serializeCategories(map) {
+    return Object.fromEntries(Array.from(map, ([type, categories]) => [type, [...categories]]));
 }
 
 const DEFAULT_PROTECTION = {
@@ -51,7 +53,6 @@ class AlchemyActionProtection {
         this.unregisterHandlers = [];
         this.confirmTimer = null;
         this.lockdownTimer = null;
-        this._updatingGold = false;
     }
 
     async initialize() {
@@ -60,22 +61,12 @@ class AlchemyActionProtection {
 
         this.isInitialized = true;
 
-        const saved = await storage.getJSON(getStorageKey(), 'settings', null);
-        if (saved) {
-            for (const [type, categories] of Object.entries(saved)) {
-                this.protectedMap.set(type, new Set(categories));
-            }
-        } else {
-            for (const [type, categories] of Object.entries(DEFAULT_PROTECTION)) {
-                this.protectedMap.set(type, new Set(categories));
-            }
-            await this._saveProtection(true);
-        }
+        const saved = await storage.getJSON(getStorageKey(STORAGE_KEY_PREFIX), 'settings', null);
+        loadCategories(this.protectedMap, saved || DEFAULT_PROTECTION);
+        if (!saved) await this._saveProtection(true);
 
-        const enhancedOnly = await storage.getJSON(getEnhancedOnlyStorageKey(), 'settings', null);
-        for (const [type, categories] of Object.entries(enhancedOnly || {})) {
-            this.enhancedOnlyMap.set(type, new Set(categories));
-        }
+        const enhancedOnly = await storage.getJSON(getStorageKey(ENHANCED_ONLY_KEY_PREFIX), 'settings', null);
+        loadCategories(this.enhancedOnlyMap, enhancedOnly || {});
 
         this._setupClickInterceptor();
         this._setupShieldButton();
@@ -189,7 +180,6 @@ class AlchemyActionProtection {
         });
         btn.addEventListener('click', () => this.openConfigPopup());
 
-        // Pin icon
         const pinIcon = document.createElement('div');
         pinIcon.className = 'mwi-alchemy-pin';
         pinIcon.innerHTML = '\u{1F4CC}';
@@ -197,15 +187,19 @@ class AlchemyActionProtection {
             'cursor:pointer; font-size:16px; transition:all 0.2s; text-align:center; filter: grayscale(100%) brightness(0.7); display:none;';
         pinIcon.title = t('alchemyActionProtection.pinActionTooltip');
 
+        const getPinKey = () => {
+            const type = this._getAlchemyType();
+            const item = this._getSelectedItemHrid();
+            return type && item ? `/actions/alchemy/${type}|${item}` : null;
+        };
+
         const updatePinIcon = () => {
-            const alchemyType = this._getAlchemyType();
-            const itemHrid = this._getSelectedItemHrid();
-            if (!alchemyType || !itemHrid) {
+            const compositeKey = getPinKey();
+            if (!compositeKey) {
                 pinIcon.style.display = 'none';
                 return;
             }
             pinIcon.style.display = 'block';
-            const compositeKey = `/actions/alchemy/${alchemyType}|${itemHrid}`;
             const isPinned = actionPanelSort.isPinned(compositeKey);
             if (isPinned) {
                 pinIcon.style.filter = 'grayscale(0%) brightness(1.2) drop-shadow(0 0 3px rgba(255, 100, 0, 0.8))';
@@ -219,21 +213,13 @@ class AlchemyActionProtection {
         };
 
         pinIcon.addEventListener('mouseenter', () => {
-            const alchemyType = this._getAlchemyType();
-            const itemHrid = this._getSelectedItemHrid();
-            if (alchemyType && itemHrid) {
-                const compositeKey = `/actions/alchemy/${alchemyType}|${itemHrid}`;
-                if (!actionPanelSort.isPinned(compositeKey)) {
-                    pinIcon.style.filter = 'grayscale(50%) brightness(1)';
-                }
-            }
+            const key = getPinKey();
+            if (key && !actionPanelSort.isPinned(key)) pinIcon.style.filter = 'grayscale(50%) brightness(1)';
         });
         pinIcon.addEventListener('mouseleave', updatePinIcon);
         pinIcon.addEventListener('click', async () => {
-            const alchemyType = this._getAlchemyType();
-            const itemHrid = this._getSelectedItemHrid();
-            if (!alchemyType || !itemHrid) return;
-            const compositeKey = `/actions/alchemy/${alchemyType}|${itemHrid}`;
+            const compositeKey = getPinKey();
+            if (!compositeKey) return;
             await actionPanelSort.togglePin(compositeKey);
             updatePinIcon();
         });
@@ -252,7 +238,10 @@ class AlchemyActionProtection {
         updateVisibility();
 
         if (tabContainer) {
-            const observer = new MutationObserver(updateVisibility);
+            const observer = new MutationObserver(() => {
+                updateVisibility();
+                this._updateGoldSummary(alchemyComponent);
+            });
             observer.observe(tabContainer, { attributes: true, subtree: true, attributeFilter: ['aria-selected'] });
             this.unregisterHandlers.push(() => observer.disconnect());
         }
@@ -275,23 +264,11 @@ class AlchemyActionProtection {
         alchemyComponent.addEventListener('input', onInputChange);
         this.unregisterHandlers.push(() => alchemyComponent.removeEventListener('input', onInputChange));
 
-        // Also update gold summary on tab changes
-        if (tabContainer) {
-            const tabGoldObserver = new MutationObserver(() => this._updateGoldSummary(alchemyComponent));
-            tabGoldObserver.observe(tabContainer, {
-                attributes: true,
-                subtree: true,
-                attributeFilter: ['aria-selected'],
-            });
-            this.unregisterHandlers.push(() => tabGoldObserver.disconnect());
-        }
-
         // Update gold summary on inventory changes
         const onItemsUpdated = () => this._updateGoldSummary(alchemyComponent);
         dataManager.on('items_updated', onItemsUpdated);
         this.unregisterHandlers.push(() => dataManager.off('items_updated', onItemsUpdated));
 
-        // Initial update
         this._updateGoldSummary(alchemyComponent);
     }
 
@@ -347,17 +324,6 @@ class AlchemyActionProtection {
     }
 
     _updateGoldSummary(alchemyComponent) {
-        if (this._updatingGold) return;
-        this._updatingGold = true;
-
-        try {
-            this._doUpdateGoldSummary(alchemyComponent);
-        } finally {
-            this._updatingGold = false;
-        }
-    }
-
-    _doUpdateGoldSummary(alchemyComponent) {
         let summaryDiv = alchemyComponent.querySelector('.mwi-alchemy-gold-summary');
 
         const alchemyType = this._getAlchemyType();
@@ -407,7 +373,7 @@ class AlchemyActionProtection {
 
         const maxFromItems = Math.ceil(itemCount / bulkMultiplier);
 
-        if (!isNaN(inputValue) && inputValue > 0) {
+        if (inputValue > 0) {
             totalActions = Math.min(inputValue, maxFromItems);
             label = formatLargeNumber(totalActions);
         } else if (activeAction?.hasMaxCount) {
@@ -480,7 +446,7 @@ class AlchemyActionProtection {
         if (existing) existing.remove();
     }
 
-    async openConfigPopup() {
+    openConfigPopup() {
         if (document.getElementById('mwi-alchemy-protection-popup')) {
             this._closePopup();
             return;
@@ -523,10 +489,9 @@ class AlchemyActionProtection {
         desc.textContent = t('alchemyActionProtection.popupDescription');
         popup.appendChild(desc);
 
-        const alchemyTypes = ['coinify', 'decompose', 'transmute'];
         const categories = this._getAlchemizableCategories();
 
-        for (const type of alchemyTypes) {
+        for (const type of Object.keys(ALCHEMY_TYPE_LABEL_KEYS)) {
             const typeCats = categories[type];
             if (!typeCats || typeCats.length === 0) continue;
 
@@ -535,7 +500,7 @@ class AlchemyActionProtection {
 
             const typeHeader = document.createElement('div');
             typeHeader.style.cssText = 'font-weight:bold; margin-bottom:6px; text-transform:capitalize; color:#ddd;';
-            typeHeader.textContent = ALCHEMY_TYPE_LABEL_KEYS[type] ? t(ALCHEMY_TYPE_LABEL_KEYS[type]) : type;
+            typeHeader.textContent = t(ALCHEMY_TYPE_LABEL_KEYS[type]);
             section.appendChild(typeHeader);
 
             const protectedSet = this.protectedMap.get(type) || new Set();
@@ -603,7 +568,6 @@ class AlchemyActionProtection {
             popup.appendChild(section);
         }
 
-        // Click outside to close
         const backdrop = document.createElement('div');
         backdrop.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; z-index:100000;';
         backdrop.addEventListener('click', () => this._closePopup());
@@ -665,19 +629,20 @@ class AlchemyActionProtection {
     }
 
     async _saveProtection(immediate = false) {
-        const obj = {};
-        for (const [type, set] of this.protectedMap) {
-            obj[type] = [...set];
-        }
-        await storage.setJSON(getStorageKey(), obj, 'settings', immediate);
+        await storage.setJSON(
+            getStorageKey(STORAGE_KEY_PREFIX),
+            serializeCategories(this.protectedMap),
+            'settings',
+            immediate
+        );
     }
 
     async _saveEnhancedOnly() {
-        const obj = {};
-        for (const [type, set] of this.enhancedOnlyMap) {
-            obj[type] = [...set];
-        }
-        await storage.setJSON(getEnhancedOnlyStorageKey(), obj, 'settings');
+        await storage.setJSON(
+            getStorageKey(ENHANCED_ONLY_KEY_PREFIX),
+            serializeCategories(this.enhancedOnlyMap),
+            'settings'
+        );
     }
 
     disable() {

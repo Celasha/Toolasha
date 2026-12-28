@@ -26,22 +26,11 @@ describe('recordSuccess - Blessed tea tracking', () => {
         const session = createSession('/items/sword', 'Sword', 0, 5, 0);
 
         recordSuccess(session, 0, 2, true);
-
+        expect(session.totalAttempts).toBe(1);
         expect(session.totalSuccesses).toBe(1);
         expect(session.totalBlessed).toBe(1);
         expect(session.attemptsPerLevel[0].success).toBe(1);
         expect(session.attemptsPerLevel[0].blessed).toBe(1);
-    });
-
-    test('Blessed is never counted as an additional success or attempt on top of the success', () => {
-        const session = createSession('/items/sword', 'Sword', 0, 5, 0);
-
-        recordSuccess(session, 0, 2, true);
-
-        // totalAttempts/totalSuccesses must match a plain success exactly - Blessed only
-        // annotates it via a separate counter, never adds a second attempt/success.
-        expect(session.totalAttempts).toBe(1);
-        expect(session.totalSuccesses).toBe(1);
     });
 
     test('a failure increments neither Blessed nor success', () => {
@@ -162,17 +151,25 @@ describe('Enhancing Luck: actual vs. expected successes', () => {
         expect(luck.luckPercent).toBeCloseTo(-100, 5);
     });
 
-    test('an attempt with no expectedChance (null) still counts toward success/fail totals but not luck', () => {
+    test('missing chances contribute no expected successes in a mixed session', () => {
         const session = createSession('/items/sword', 'Sword', 0, 5, 0);
 
         recordSuccess(session, 0, 1, false, null);
 
         expect(session.attemptsPerLevel[0].success).toBe(1);
         expect(getLevelEnhancingLuck(session, 0)).toBeNull();
+        recordFailure(session, 0, 0, 0.5);
+        expect(getLevelEnhancingLuck(session, 0)).toEqual({
+            luckPercent: 100,
+            actualSuccesses: 1,
+            expectedSuccesses: 0.5,
+        });
     });
 
     test('a level with zero recorded expected chance returns null rather than dividing by zero', () => {
         const session = createSession('/items/sword', 'Sword', 0, 5, 0);
+        recordFailure(session, 0, 0, 0);
+        expect(session.attemptsPerLevel[0].fail).toBe(1);
         expect(getLevelEnhancingLuck(session, 0)).toBeNull();
     });
 

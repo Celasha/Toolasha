@@ -2,10 +2,8 @@ import { describe, test, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../../core/data-manager.js', () => ({
     default: {
-        getItemDetails: vi.fn(() => ({ isTradable: true })),
-        getInitClientData: vi.fn(() => ({
-            openableLootDropMap: { '/items/chest': [{ itemHrid: '/items/coin', dropRate: 0.9 }] },
-        })),
+        getItemDetails: vi.fn(),
+        getInitClientData: vi.fn(),
     },
 }));
 vi.mock('../../../core/config.js', () => ({
@@ -34,6 +32,8 @@ const {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    config.getSetting.mockReturnValue(true);
+    config.getSettingValue.mockImplementation((key, fallback) => fallback);
     dataManager.getItemDetails.mockReturnValue({ isTradable: true });
     dataManager.getInitClientData.mockReturnValue({
         openableLootDropMap: { '/items/chest': [{ itemHrid: '/items/coin', dropRate: 0.9 }] },
@@ -172,7 +172,8 @@ describe('calculateExpectedValueForOpening', () => {
     test('returns unavailable (not zero) when the EV calculator has no model for the item', () => {
         expectedValueCalculator.calculateExpectedValue.mockReturnValue(null);
 
-        const { value, available } = calculateExpectedValueForOpening('/items/seal_of_rare_find', 1);
+        const { value, available } = calculateExpectedValueForOpening('/items/chest', 1);
+        expect(expectedValueCalculator.calculateExpectedValue).toHaveBeenCalledOnce();
 
         expect(value).toBeNull();
         expect(available).toBe(false);
@@ -192,8 +193,8 @@ describe('calculateExpectedValueForOpening', () => {
         expect(expectedValueCalculator.calculateExpectedValue).not.toHaveBeenCalled();
     });
 
-    test('returns unavailable when containerCount is zero or missing', () => {
-        const { value, available } = calculateExpectedValueForOpening('/items/chest', 0);
+    test.each([0, -1, undefined])('returns unavailable for invalid container count %s', (count) => {
+        const { value, available } = calculateExpectedValueForOpening('/items/chest', count);
 
         expect(value).toBeNull();
         expect(available).toBe(false);
@@ -201,6 +202,14 @@ describe('calculateExpectedValueForOpening', () => {
     });
 
     test('EV-3: marks Expected partial (never Luck-complete) when one modeled drop could not be priced', () => {
+        dataManager.getInitClientData.mockReturnValue({
+            openableLootDropMap: {
+                '/items/chest': [
+                    { itemHrid: '/items/coin', dropRate: 0.9 },
+                    { itemHrid: '/items/mystery', dropRate: 0.1 },
+                ],
+            },
+        });
         expectedValueCalculator.calculateExpectedValue.mockReturnValue({
             expectedValue: 500,
             drops: [
@@ -257,11 +266,14 @@ describe('calculateExpectedValueForOpening', () => {
         expect(complete).toBe(false);
     });
 
+    test('an empty drop table has no expected value model', () => {
+        dataManager.getInitClientData.mockReturnValue({ openableLootDropMap: { '/items/chest': [] } });
+        expect(calculateExpectedValueForOpening('/items/chest', 1).available).toBe(false);
+        expect(expectedValueCalculator.calculateExpectedValue).not.toHaveBeenCalled();
+    });
+
     test('section 4: complete Expected of exactly zero is still a valid absolute value, not missing', () => {
         expectedValueCalculator.calculateExpectedValue.mockReturnValue({ expectedValue: 0, drops: [] });
-        dataManager.getInitClientData.mockReturnValue({ openableLootDropMap: { '/items/chest': [] } });
-        // An empty-but-present drop table (0 active raw drops) still counts as a real monetary
-        // model with a legitimately zero EV - distinct from no dropTable entry at all.
         dataManager.getInitClientData.mockReturnValue({
             openableLootDropMap: { '/items/chest': [{ itemHrid: '/items/coin', dropRate: 0 }] },
         });
@@ -325,10 +337,9 @@ describe('calculateLuck', () => {
     });
 
     test('EV-4: returns a real Luck value when both Actual and Expected are fully complete', () => {
-        const { luckValue, luckPercent } = calculateLuck(1500, 1000, true, true, true);
-
+        const { luckValue, luckPercent } = calculateLuck(2500, 2000, true, true, true);
         expect(luckValue).toBe(500);
-        expect(luckPercent).toBe(50);
+        expect(luckPercent).toBe(25);
     });
 });
 
@@ -372,6 +383,8 @@ describe('buildOpeningRecord', () => {
     });
 
     test('persists event-time pricing mode metadata for stable historical valuation', () => {
+        const modes = { profitCalc_pricingMode: 'conservative', profitCalc_keyPricingMode: 'bid' };
+        config.getSettingValue.mockImplementation((key, fallback) => modes[key] ?? fallback);
         expectedValueCalculator.calculateExpectedValue.mockReturnValue({ expectedValue: 100 });
         expectedValueCalculator.resolveSellSideValue.mockReturnValue({ value: 10, needsTax: false });
 
@@ -383,8 +396,8 @@ describe('buildOpeningRecord', () => {
             characterId: 'char1',
         });
 
-        expect(record.pricingMode).toBe('hybrid');
-        expect(record.keyPricingMode).toBe('ask');
+        expect(record.pricingMode).toBe('conservative');
+        expect(record.keyPricingMode).toBe('bid');
         expect(record.source).toBe('loot_opened');
         expect(record.timestamp).toBe(456);
         expect(record.characterId).toBe('char1');
@@ -407,7 +420,10 @@ describe('buildOpeningRecord', () => {
     });
 
     test('EV-2 / OA-7: a partial Actual (one unpriced gained item) makes Luck N/A even though Expected is available', () => {
-        expectedValueCalculator.calculateExpectedValue.mockReturnValue({ expectedValue: 100 });
+        expectedValueCalculator.calculateExpectedValue.mockReturnValue({
+            expectedValue: 100,
+            drops: [{ itemHrid: '/items/coin', hasPriceData: true }],
+        });
         expectedValueCalculator.resolveSellSideValue.mockReturnValueOnce(null);
 
         const record = buildOpeningRecord({
@@ -420,6 +436,7 @@ describe('buildOpeningRecord', () => {
 
         expect(record.actualValueComplete).toBe(false);
         expect(record.expectedValueAvailable).toBe(true);
+        expect(record.expectedValueComplete).toBe(true);
         expect(record.luckValue).toBeNull();
         expect(record.luckPercent).toBeNull();
     });
@@ -446,17 +463,22 @@ describe('buildOpeningRecord', () => {
     });
 
     test('OA-9: sourceDataComplete=false (e.g. an import that dropped an unmatched item) forces Actual partial and Luck N/A', () => {
-        expectedValueCalculator.calculateExpectedValue.mockReturnValue({ expectedValue: 100 });
+        expectedValueCalculator.calculateExpectedValue.mockReturnValue({
+            expectedValue: 100,
+            drops: [{ itemHrid: '/items/coin', hasPriceData: true }],
+        });
         expectedValueCalculator.resolveSellSideValue.mockReturnValue({ value: 10, needsTax: false });
 
-        const record = buildOpeningRecord({
+        const input = {
             containerHrid: '/items/chest',
             containerCount: 1,
             gainedItems: [{ itemHrid: '/items/x', enhancementLevel: 0, count: 1 }],
             timestamp: 1,
             characterId: 'char1',
-            sourceDataComplete: false,
-        });
+        };
+        const record = buildOpeningRecord({ ...input, sourceDataComplete: false });
+        expect(record.expectedValueComplete).toBe(true);
+        expect(buildOpeningRecord(input).luckValue).toBe(-90);
 
         // Every gained item it does know about was priced, but the source told us it dropped
         // an unresolved one - Actual must still be reported as partial.
@@ -493,7 +515,7 @@ describe('buildImportedAggregateRecord', () => {
         expect(record.source).toBe('import:mwi-combat-suite');
     });
 
-    test('never trusts the import source’s own valuation - recomputes from raw counts', () => {
+    test('retains incomplete actual pricing when an imported item cannot be valued', () => {
         expectedValueCalculator.calculateExpectedValue.mockReturnValue(null);
         expectedValueCalculator.resolveSellSideValue.mockReturnValue(null);
 
@@ -512,18 +534,23 @@ describe('buildImportedAggregateRecord', () => {
     });
 
     test('IMPORT-3 / OA-9: propagates sourceDataComplete: false through to the built record', () => {
-        expectedValueCalculator.calculateExpectedValue.mockReturnValue({ expectedValue: 100 });
+        expectedValueCalculator.calculateExpectedValue.mockReturnValue({
+            expectedValue: 100,
+            drops: [{ itemHrid: '/items/coin', hasPriceData: true }],
+        });
         expectedValueCalculator.resolveSellSideValue.mockReturnValue({ value: 1, needsTax: false });
 
-        const record = buildImportedAggregateRecord({
+        const input = {
             containerHrid: '/items/chest',
             containerCount: 10,
             itemTotals: { '/items/coin': 100 },
             timestamp: 333,
             characterId: 'char1',
             source: 'import:edible',
-            sourceDataComplete: false,
-        });
+        };
+        const record = buildImportedAggregateRecord({ ...input, sourceDataComplete: false });
+        expect(record.expectedValueComplete).toBe(true);
+        expect(buildImportedAggregateRecord(input).luckValue).toBe(-900);
 
         expect(record.actualValueComplete).toBe(false);
         expect(record.luckValue).toBeNull();
@@ -531,7 +558,17 @@ describe('buildImportedAggregateRecord', () => {
 });
 
 describe('opt-in indirect pricing (allowIndirect)', () => {
-    test('passes allowIndirect to both resolveSellSideValue and calculateExpectedValue', () => {
+    test.each([
+        [true, true],
+        [true, false],
+        [false, true],
+        [false, false],
+    ])('passes indirect=%s and otherSide=%s independently to both price sources', (allowIndirect, allowOtherSide) => {
+        const settings = {
+            openableAnalytics_valueUntradeables: allowIndirect,
+            expectedValue_otherSideFallback: allowOtherSide,
+        };
+        config.getSetting.mockImplementation((key) => settings[key]);
         expectedValueCalculator.resolveSellSideValue.mockReturnValue({ value: 10, needsTax: false });
         expectedValueCalculator.calculateExpectedValue.mockReturnValue({ expectedValue: 100, drops: [] });
 
@@ -543,40 +580,9 @@ describe('opt-in indirect pricing (allowIndirect)', () => {
             timestamp: 0,
             characterId: 'char-a',
         });
-
-        expect(expectedValueCalculator.resolveSellSideValue).toHaveBeenCalledWith('/items/x', 0, {
-            allowIndirect: true,
-            allowOtherSide: true,
-        });
-        expect(expectedValueCalculator.calculateExpectedValue).toHaveBeenCalledWith('/items/chest', {
-            allowIndirect: true,
-            allowOtherSide: true,
-        });
-    });
-
-    test('turning off the untradeable-valuation setting passes allowIndirect: false everywhere', () => {
-        config.getSetting.mockReturnValue(false);
-        expectedValueCalculator.resolveSellSideValue.mockReturnValue(null);
-        expectedValueCalculator.calculateExpectedValue.mockReturnValue({ expectedValue: 100, drops: [] });
-
-        buildOpeningRecord({
-            containerHrid: '/items/chest',
-            containerCount: 1,
-            gainedItems: [{ itemHrid: '/items/cape', enhancementLevel: 0, count: 1 }],
-            grantedBuffs: [],
-            timestamp: 0,
-            characterId: 'char-a',
-        });
-
-        expect(expectedValueCalculator.resolveSellSideValue).toHaveBeenCalledWith('/items/cape', 0, {
-            allowIndirect: false,
-            allowOtherSide: false,
-        });
-        expect(expectedValueCalculator.calculateExpectedValue).toHaveBeenCalledWith('/items/chest', {
-            allowIndirect: false,
-            allowOtherSide: false,
-        });
-        config.getSetting.mockReturnValue(true);
+        const options = { allowIndirect, allowOtherSide };
+        expect(expectedValueCalculator.resolveSellSideValue).toHaveBeenCalledWith('/items/x', 0, options);
+        expect(expectedValueCalculator.calculateExpectedValue).toHaveBeenCalledWith('/items/chest', options);
     });
 
     test('a shop-redeemable gain (seal) keeps Actual complete and produces a real Luck value', () => {

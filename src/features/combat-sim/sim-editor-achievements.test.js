@@ -19,6 +19,7 @@ vi.mock('../../core/loadout-state.js', () => ({
     },
 }));
 
+import { minimalDto } from './sim-editor-test-fixtures.js';
 import { SimEditor } from './sim-editor.js';
 import Achievement from './engine/achievement.js';
 import { setGameData } from './engine/game-data.js';
@@ -84,25 +85,6 @@ function gameData() {
     };
 }
 
-function minimalDto(characterAchievements = []) {
-    return {
-        equipment: {},
-        abilities: [],
-        food: [],
-        drinks: [],
-        houseRooms: {},
-        shrineLevels: {},
-        staminaLevel: 1,
-        intelligenceLevel: 1,
-        attackLevel: 1,
-        meleeLevel: 1,
-        defenseLevel: 1,
-        rangedLevel: 1,
-        magicLevel: 1,
-        characterAchievements,
-    };
-}
-
 function editorWithPlayers(playerAchievements) {
     const editorEl = document.createElement('div');
     const editor = new SimEditor({ editorEl });
@@ -110,8 +92,8 @@ function editorWithPlayers(playerAchievements) {
     editor._originalDTOs = {};
     editor._editedPlayerInfo = [];
     for (const [hrid, achievements] of Object.entries(playerAchievements)) {
-        editor._editedDTOs[hrid] = minimalDto(structuredClone(achievements));
-        editor._originalDTOs[hrid] = minimalDto(structuredClone(achievements));
+        editor._editedDTOs[hrid] = minimalDto({ characterAchievements: achievements, shrineLevels: {} });
+        editor._originalDTOs[hrid] = minimalDto({ characterAchievements: achievements, shrineLevels: {} });
         editor._editedPlayerInfo.push({ hrid, name: hrid });
     }
     editor._activeEditPlayer = Object.keys(playerAchievements)[0] || null;
@@ -250,12 +232,11 @@ describe('TLA-046: Combat Simulator Achievement what-if modes', () => {
         editor.setAchievementMode('player1', 'custom');
         editor.toggleCustomAchievementCompletion('player1', '/achievements/dmg_a', true);
 
-        editor._activeEditPlayer = 'player2';
-        editor.renderEditor();
+        editor._editorEl.querySelector('[data-edit-tab="player2"]').click();
+        expect(editor._activeEditPlayer).toBe('player2');
         expect(editor.getAchievementMode('player2')).toBe('current');
-
-        editor._activeEditPlayer = 'player1';
-        editor.renderEditor();
+        editor._editorEl.querySelector('[data-edit-tab="player1"]').click();
+        expect(editor._activeEditPlayer).toBe('player1');
         expect(editor.getAchievementMode('player1')).toBe('custom');
         const resolved = editor._editedDTOs.player1.characterAchievements;
         expect(resolved.find((a) => a.achievementHrid === '/achievements/dmg_a').isCompleted).toBe(true);
@@ -267,6 +248,7 @@ describe('TLA-046: Combat Simulator Achievement what-if modes', () => {
         editor._editedDTOs.player1.equipment = { '/equipment_types/head': { hrid: '/items/x', enhancementLevel: 5 } };
 
         editor.applyLoadoutByName('');
+        expect(editor._editedDTOs.player1.equipment).toEqual({});
 
         expect(editor.getAchievementMode('player1')).toBe('none');
         expect(editor._editedDTOs.player1.characterAchievements).toEqual([]);
@@ -279,9 +261,11 @@ describe('TLA-046: Combat Simulator Achievement what-if modes', () => {
         editor.toggleCustomAchievementCompletion('player2', '/achievements/dmg_a', false);
         editor.renderEditor();
 
-        const resetBtn = editor._editorEl.querySelector('#mwi-csim-reset');
-        resetBtn.dispatchEvent(new Event('click'));
-
+        editor._editedDTOs.player1.attackLevel = 100;
+        editor._editedDTOs.player2.attackLevel = 90;
+        editor._editorEl.querySelector('#mwi-csim-reset').click();
+        expect(editor._editedDTOs.player1.attackLevel).toBe(1);
+        expect(editor._editedDTOs.player2.attackLevel).toBe(1);
         expect(editor._editedDTOs.player1.characterAchievements).toEqual([]);
         expect(
             editor._editedDTOs.player2.characterAchievements.find((a) => a.achievementHrid === '/achievements/dmg_a')
@@ -291,7 +275,10 @@ describe('TLA-046: Combat Simulator Achievement what-if modes', () => {
 
     test('TLA046-15: imported/external DTOs initialize Current from their own supplied evidence', () => {
         const editor = new SimEditor({ editorEl: document.createElement('div') });
-        editor.openWithExternalDTO(minimalDto(FULL_BLAZING), 'Imported Player');
+        editor.openWithExternalDTO(
+            minimalDto({ characterAchievements: FULL_BLAZING, shrineLevels: {} }),
+            'Imported Player'
+        );
 
         expect(editor.getAchievementMode('player1')).toBe('current');
         expect(editor._editedDTOs.player1.characterAchievements).toEqual(FULL_BLAZING);
@@ -329,6 +316,8 @@ describe('TLA-046: Combat Simulator Achievement what-if modes', () => {
             achievementHrid: '/achievements/unknown',
             isCompleted: true,
         });
+        setGameData(gameData());
+        expect(new Achievement(resolved).buffs).toEqual([]);
     });
 
     test('TLA046-18: a non-skilling editor (Combat Sim or Lab Sim combat context) renders the Achievements control', () => {
@@ -342,14 +331,16 @@ describe('TLA-046: Combat Simulator Achievement what-if modes', () => {
     test('TLA046-18b: a skilling-mode editor never renders or applies the Achievements control', () => {
         const editorEl = document.createElement('div');
         const editor = new SimEditor({ editorEl, skillingMode: true });
-        editor._editedDTOs = { player1: minimalDto(FULL_BLAZING) };
-        editor._originalDTOs = { player1: minimalDto(FULL_BLAZING) };
+        editor._editedDTOs = { player1: minimalDto({ characterAchievements: FULL_BLAZING, shrineLevels: {} }) };
+        editor._originalDTOs = { player1: minimalDto({ characterAchievements: FULL_BLAZING, shrineLevels: {} }) };
         editor._editedPlayerInfo = [{ hrid: 'player1', name: 'Player 1' }];
         editor._activeEditPlayer = 'player1';
         editor._editorInitialized = true;
 
         editor.renderEditor();
-
+        const before = structuredClone(editor._editedDTOs);
+        editor.renderEditor();
+        expect(editor._editedDTOs).toEqual(before);
         expect(editor._editorEl.querySelector('[data-achievement-mode]')).toBeNull();
     });
 
@@ -375,7 +366,11 @@ describe('TLA-046: Combat Simulator Achievement what-if modes', () => {
 
         expect(editor._editorEl.innerHTML).toContain('1 / 2');
         const checkboxes = editor._editorEl.querySelectorAll('[data-achievement-hrid]');
-        expect(checkboxes.length).toBeGreaterThanOrEqual(3);
+        expect(Array.from(checkboxes, (checkbox) => checkbox.dataset.achievementHrid).sort()).toEqual([
+            '/achievements/dmg_a',
+            '/achievements/dmg_b',
+            '/achievements/wis_a',
+        ]);
     });
 
     test('checking an achievement checkbox in the DOM toggles simulated completion', () => {

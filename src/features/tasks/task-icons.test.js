@@ -41,7 +41,9 @@ it('runs one icon pass before paint and drops pending work across cleanup', asyn
     const render = vi.spyOn(taskIcons, 'processAllTaskCards').mockImplementation(() => {});
     vi.spyOn(taskIcons, 'fetchAndInjectMonsterSprite').mockResolvedValue();
     try {
-        taskIcons.watchTaskCards();
+        const { default: dataManager } = await import('../../core/data-manager.js');
+        taskIcons.initialize();
+        const switchHandler = dataManager.on.mock.lastCall[1];
         await Promise.resolve();
         render.mockClear();
         const added = observer.onClass.mock.calls.find(([name]) => name === 'TaskIcons-Task')[2];
@@ -50,9 +52,41 @@ it('runs one icon pass before paint and drops pending work across cleanup', asyn
         expect(render).toHaveBeenCalledTimes(1);
         added();
         taskIcons.cleanup();
+        expect(dataManager.off).toHaveBeenCalledWith('character_switching', switchHandler);
+        document.dispatchEvent(new Event('mwi-task-icon-filter-changed'));
         await Promise.resolve();
         expect(render).toHaveBeenCalledTimes(1);
     } finally {
         vi.restoreAllMocks();
+    }
+});
+
+it('counts matching dungeons once and supports standalone dungeon drawing for known monsters', async () => {
+    const card = document.createElement('div');
+    const monsterHrid = '/monsters/fly';
+    const spawn = { combatMonsterHrid: monsterHrid };
+    const fixedSpawnsMap = { 1: [spawn] };
+    const randomSpawnInfoMap = { 1: { spawns: [spawn] } };
+    const dungeon = (dungeonInfo) => ({ combatZoneInfo: { isDungeon: true, dungeonInfo } });
+    taskIcons.actionsByHrid = new Map([
+        ['/actions/combat/a', dungeon({ randomSpawnInfoMap, fixedSpawnsMap })],
+        ['/actions/combat/b', dungeon({ fixedSpawnsMap })],
+    ]);
+    taskIcons.monstersByHrid = new Map([[monsterHrid, {}]]);
+    const draw = vi.spyOn(taskIcons, 'addIconOverlay').mockResolvedValue();
+    try {
+        expect(taskIcons.countDungeonsForMonster(monsterHrid)).toBe(2);
+        expect(taskIcons.countDungeonsForMonster('/monsters/unknown')).toBe(0);
+        await taskIcons.addDungeonIcons(card, monsterHrid, 25);
+        expect(draw.mock.calls).toEqual([
+            [card, 'a', 'dungeon', '50%', '25%'],
+            [card, 'b', 'dungeon', '25%', '25%'],
+        ]);
+        taskIcons.monstersByHrid.clear();
+        await taskIcons.addDungeonIcons(card, monsterHrid, 25);
+        expect(draw).toHaveBeenCalledTimes(2);
+    } finally {
+        taskIcons.cleanup();
+        draw.mockRestore();
     }
 });

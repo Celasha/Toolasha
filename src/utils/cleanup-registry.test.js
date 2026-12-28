@@ -8,6 +8,8 @@ describe('createCleanupRegistry — per-registration unregister', () => {
         const registry = createCleanupRegistry();
         const target = document.createElement('div');
         const handler = vi.fn();
+        const other = vi.fn();
+        registry.registerListener(target, 'click', other);
 
         const unregister = registry.registerListener(target, 'click', handler);
         target.dispatchEvent(new Event('click'));
@@ -16,6 +18,10 @@ describe('createCleanupRegistry — per-registration unregister', () => {
         unregister();
         target.dispatchEvent(new Event('click'));
         expect(handler).toHaveBeenCalledTimes(1);
+        expect(other).toHaveBeenCalledTimes(2);
+        registry.cleanupAll();
+        target.dispatchEvent(new Event('click'));
+        expect(other).toHaveBeenCalledTimes(2);
     });
 
     test('registerObserver returns an unregister that disconnects only that observer', () => {
@@ -53,26 +59,31 @@ describe('createCleanupRegistry — per-registration unregister', () => {
         expect(cleanupB).toHaveBeenCalledTimes(1);
     });
 
-    test('registerTimeout/registerInterval unregister clears only that timer', () => {
+    test.each(['registerTimeout', 'registerInterval'])('%s unregister clears only its timer', (method) => {
         vi.useFakeTimers();
-        const registry = createCleanupRegistry();
-        const fnA = vi.fn();
-        const fnB = vi.fn();
+        try {
+            const registry = createCleanupRegistry();
+            const fnA = vi.fn();
+            const fnB = vi.fn();
 
-        const timeoutA = setTimeout(fnA, 1000);
-        const timeoutB = setTimeout(fnB, 1000);
-        registry.registerTimeout(timeoutA);
-        const unregisterB = registry.registerTimeout(timeoutB);
+            const timer = method === 'registerInterval' ? setInterval : setTimeout;
+            registry[method](timer(fnA, 1000));
+            const unregisterB = registry[method](timer(fnB, 1000));
 
-        unregisterB();
-        vi.advanceTimersByTime(1000);
+            unregisterB();
+            vi.advanceTimersByTime(1000);
 
-        expect(fnA).toHaveBeenCalledTimes(1);
-        expect(fnB).not.toHaveBeenCalled();
-        vi.useRealTimers();
+            expect(fnA).toHaveBeenCalledTimes(1);
+            expect(fnB).not.toHaveBeenCalled();
+            registry.cleanupAll();
+            vi.advanceTimersByTime(1000);
+            expect(fnA).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
-    test('calling an unregister function after cleanupAll is a safe no-op', () => {
+    test('unregister after cleanupAll disconnects the observer again', () => {
         const registry = createCleanupRegistry();
         const observer = { disconnect: vi.fn() };
         const unregister = registry.registerObserver(observer);

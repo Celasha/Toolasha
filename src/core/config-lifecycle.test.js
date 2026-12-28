@@ -34,6 +34,27 @@ beforeEach(() => {
 });
 
 describe('Config settings reload lifecycle', () => {
+    test('feature updates wait for the pending settings write', async () => {
+        const { default: config } = await import('./config.js');
+        const { default: storage } = await import('./settings-storage.js');
+        config.features = { sample: { settingKey: 'sample' } };
+        config.settingsMap = { sample: { isTrue: true } };
+        let finish;
+        storage.saveSettings.mockReturnValueOnce(
+            new Promise((resolve) => {
+                finish = resolve;
+            })
+        );
+        const done = vi.fn();
+        const update = config.setFeatureEnabled('sample', false).then(done);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(storage.saveSettings).toHaveBeenCalledWith({ sample: { isTrue: false } });
+        expect(done).not.toHaveBeenCalled();
+        finish();
+        await update;
+        expect(done).toHaveBeenCalledOnce();
+    });
+
     test('notifies changed settings during a normal load', async () => {
         const { default: config } = await import('./config.js');
         const callback = vi.fn();

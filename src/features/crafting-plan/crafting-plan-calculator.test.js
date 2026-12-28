@@ -18,11 +18,7 @@ const {
         mockGetItemPriceOutlierInfo: vi.fn((hrid, opts) => ({ value: getItemPrice(hrid, opts), isOutlier: false })),
         mockGetShopCoinCost: vi.fn(() => 0),
         mockParseArtisanBonus: vi.fn(),
-        mockCalculateTotalRequired: vi.fn((basePerAction, artisanBonus, numActions, artisanMode) => {
-            const materialsPerAction = basePerAction * (1 - artisanBonus);
-            if (artisanMode === 'worst-case') return Math.ceil(materialsPerAction) * numActions;
-            return Math.ceil(materialsPerAction * numActions);
-        }),
+        mockCalculateTotalRequired: vi.fn(),
         mockGetArtisanMaterialMode: vi.fn(() => 'expected'),
     };
 });
@@ -47,10 +43,13 @@ vi.mock('../../utils/tea-parser.js', () => ({
 }));
 vi.mock('../../utils/action-calculator.js', () => ({ calculateActionStats: vi.fn() }));
 vi.mock('../../utils/efficiency.js', () => ({ calculateEfficiencyMultiplier: vi.fn(() => 1) }));
-vi.mock('../../utils/material-calculator.js', () => ({
-    calculateTotalRequired: mockCalculateTotalRequired,
-    getArtisanMaterialMode: mockGetArtisanMaterialMode,
-}));
+vi.mock('../../utils/material-calculator.js', async (importOriginal) => {
+    const { calculateTotalRequired } = await importOriginal();
+    return {
+        calculateTotalRequired: mockCalculateTotalRequired.mockImplementation(calculateTotalRequired),
+        getArtisanMaterialMode: mockGetArtisanMaterialMode,
+    };
+});
 
 import { computeBestCraftingPlan } from './crafting-plan-calculator.js';
 
@@ -68,11 +67,6 @@ function setGameData(actionDetailMap, itemDetailMap) {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    mockCalculateTotalRequired.mockImplementation((basePerAction, artisanBonus, numActions, artisanMode) => {
-        const materialsPerAction = basePerAction * (1 - artisanBonus);
-        if (artisanMode === 'worst-case') return Math.ceil(materialsPerAction) * numActions;
-        return Math.ceil(materialsPerAction * numActions);
-    });
     mockGetItemPrice.mockReturnValue(100);
 });
 
@@ -112,6 +106,27 @@ describe('artisan-mode-aware material quantities (16 leather, 10% artisan bonus)
         const plan = computeBestCraftingPlan(BOOTS, 1, 'ask');
         expect(plan.children[0]).toMatchObject({ itemHrid: LEATHER, quantity: 15 });
     });
+    test('hybrid pools material reductions starting at 100 actions', () => {
+        mockGetArtisanMaterialMode.mockReturnValue('hybrid');
+        expect(computeBestCraftingPlan(BOOTS, 99).children[0].quantity).toBe(1485);
+        expect(computeBestCraftingPlan(BOOTS, 100).children[0].quantity).toBe(1440);
+    });
+});
+
+test('a recursive recipe terminates with a buy leaf when rebuilding the memoized plan', () => {
+    setGameData(
+        {
+            [BOOTS_ACTION]: {
+                type: '/action_types/tailoring',
+                outputItems: [{ itemHrid: BOOTS, count: 1 }],
+                inputItems: [{ itemHrid: BOOTS, count: 1 }],
+            },
+        },
+        { [BOOTS]: { name: 'Boots', isTradable: true } }
+    );
+    mockParseArtisanBonus.mockReturnValue(0);
+    const plan = computeBestCraftingPlan(BOOTS, 2, 'ask', new Set(), new Map(), 0, undefined, true);
+    expect(plan.children).toMatchObject([{ itemHrid: BOOTS, quantity: 2, strategy: 'buy', children: [] }]);
 });
 
 describe('memo-hit reconstruction applies the same artisan mode as a fresh computation', () => {

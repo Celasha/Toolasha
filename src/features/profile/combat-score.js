@@ -26,12 +26,13 @@ import { getClientData, getProfileList } from '../combat/combat-sim-export.js';
 import { constructMilkonomyExport } from '../combat/milkonomy-export.js';
 import { handleViewCardClick, handleViewCardFromSnapshot } from './character-card-button.js';
 import { buildPartyProfileRows } from './party-profile-status.js';
-import { watchProfileOverview } from './profile-overview.js';
+import { waitForProfileOverview, watchProfileOverview } from './profile-overview.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import loadoutState from '../../core/loadout-state.js';
 import combatSimUI from '../combat-sim/combat-sim-ui.js';
 import { buildPlayerDTOFromProfile, mapLoadoutAbilitiesToNativeSlots } from '../combat-sim/combat-sim-adapter.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
+import { findItemsSpriteUrl } from '../../utils/dom.js';
 
 // TLA-041C: stable desktop Score-panel geometry. The panel is a fixed border-box width in every
 // state (loading shell, final Score, own-profile loadout buttons visible/hidden, hidden equipment,
@@ -41,9 +42,80 @@ const SCORE_PANEL_DESKTOP_WIDTH = 280;
 const SCORE_PANEL_GAP = 8;
 const SCORE_PANEL_VIEWPORT_MARGIN = 10;
 
-/**
- * CombatScore class manages combat score display on profiles
- */
+function getProfileId(profile) {
+    return profile?.sharableCharacter?.id || profile?.characterSkills?.[0]?.characterID || profile?.character?.id;
+}
+
+function getPlayerName(profileData) {
+    return profileData?.profile?.sharableCharacter?.name || t('combatScore.playerFallbackName');
+}
+
+function attachButtonHover(button) {
+    button.addEventListener('mouseenter', () => {
+        button.style.opacity = '0.8';
+    });
+    button.addEventListener('mouseleave', () => {
+        button.style.opacity = '1';
+    });
+}
+
+function attachOptionHover(opt) {
+    opt.addEventListener('mouseenter', () => {
+        opt.style.background = 'rgba(255,255,255,0.1)';
+    });
+    opt.addEventListener('mouseleave', () => {
+        opt.style.background = '';
+    });
+}
+
+function bindLoadoutMenu(button, dropdown) {
+    button.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dropdown.style.display = dropdown.style.display === 'none' ? 'block' : 'none';
+    });
+    attachButtonHover(button);
+}
+
+function loadoutMenuHTML(wrapperId, buttonId, toggleId, dropdownId, label) {
+    return `<div id="${wrapperId}" style="position: relative; display: flex; gap: 4px;">
+                <button id="${buttonId}" style="
+                    padding: 8px 12px;
+                    background: ${config.COLOR_ACCENT};
+                    color: black;
+                    border: none;
+                    border-radius: 4px;
+                    cursor: pointer;
+                    font-weight: bold;
+                    font-size: 0.85rem;
+                    flex: 1;
+                ">${label}</button>
+                <button id="${toggleId}" style="
+                    padding: 8px 10px;
+                    background: ${config.COLOR_ACCENT};
+                    color: black;
+                    border: none;
+                    border-radius: 4px;
+                    cursor: pointer;
+                    font-weight: bold;
+                    font-size: 0.85rem;
+                    display: none;
+                ">▾</button>
+                <div id="${dropdownId}" style="
+                    display: none;
+                    position: absolute;
+                    top: 100%;
+                    left: 0;
+                    right: 0;
+                    background: rgba(30, 30, 30, 0.98);
+                    border: 1px solid #555;
+                    border-radius: 4px;
+                    z-index: 10001;
+                    margin-top: 2px;
+                    max-height: 160px;
+                    overflow-y: auto;
+                "></div>
+            </div>`;
+}
 class CombatScore {
     constructor() {
         this.isActive = false;
@@ -103,7 +175,6 @@ class CombatScore {
      * Initialize combat score feature
      */
     initialize() {
-        // Guard FIRST (before feature check)
         if (this.isInitialized) {
             return;
         }
@@ -114,7 +185,6 @@ class CombatScore {
             this.handleProfileShared(data);
         };
 
-        // Listen for profile_shared WebSocket messages
         webSocketHook.on('profile_shared', this.profileSharedHandler);
 
         this.loadoutSharedHandler = (data) => {
@@ -177,8 +247,7 @@ class CombatScore {
      * @param {Object} loadout - The loadout the window is showing
      */
     async handleLoadoutMetzExport(button, loadout) {
-        const originalText = button.textContent;
-        const originalBg = button.style.background;
+        const showStatus = this._captureButtonStatus(button);
         let label = t('combatScore.copiedStatus');
         let background = config.COLOR_PROFIT;
 
@@ -208,13 +277,22 @@ class CombatScore {
             background = config.COLOR_LOSS;
         }
 
-        button.textContent = label;
-        button.style.background = background;
-        const resetTimeout = setTimeout(() => {
-            button.textContent = originalText;
-            button.style.background = originalBg;
-        }, 3000);
-        this.timerRegistry.registerTimeout(resetTimeout);
+        showStatus(label, background);
+    }
+
+    // Capture the original label and color before export starts, including async failures.
+    _captureButtonStatus(button) {
+        const originalText = button.textContent;
+        const originalBg = button.style.background;
+        return (label, background) => {
+            button.textContent = label;
+            button.style.background = background;
+            const resetTimeout = setTimeout(() => {
+                button.textContent = originalText;
+                button.style.background = originalBg;
+            }, 3000);
+            this.timerRegistry.registerTimeout(resetTimeout);
+        };
     }
 
     /**
@@ -226,11 +304,7 @@ class CombatScore {
         // checks it before touching the DOM/panel, so a stale profile can never win a race.
         const generation = ++this.profileGeneration;
 
-        // Extract character ID from profile data
-        const characterId =
-            profileData.profile.sharableCharacter?.id ||
-            profileData.profile.characterSkills?.[0]?.characterID ||
-            profileData.profile.character?.id;
+        const characterId = getProfileId(profileData.profile);
 
         // Preserve the export-button lookup, but do not make it a visual-render prerequisite -
         // Score/panel work below must not wait on this write (TLA-041C).
@@ -240,7 +314,6 @@ class CombatScore {
 
         // Note: Memory cache is handled by websocket.js listener (don't duplicate here)
 
-        // Wait for profile panel to appear in DOM
         const profilePanel = await this.waitForProfilePanel(generation);
         if (generation !== this.profileGeneration) return;
         if (!profilePanel) {
@@ -278,15 +351,8 @@ class CombatScore {
      * Wait for profile panel to appear in DOM
      * @returns {Promise<Element|null>} Profile panel element or null if timeout
      */
-    async waitForProfilePanel(generation = this.profileGeneration) {
-        for (let i = 0; i < 20 && generation === this.profileGeneration; i++) {
-            const panel = document.querySelector('div.SharableProfile_overviewTab__W4dCV');
-            if (panel) {
-                return panel;
-            }
-            await new Promise((resolve) => setTimeout(resolve, 100));
-        }
-        return null;
+    waitForProfilePanel(generation = this.profileGeneration) {
+        return waitForProfileOverview(() => generation === this.profileGeneration);
     }
 
     /**
@@ -338,7 +404,7 @@ class CombatScore {
             ? ` <span title="${item.reason.replace(/"/g, '&quot;')}" style="cursor: help; opacity: 0.7;">ⓘ</span>`
             : '';
         if (item.value === null) return `${t('combatSimUi.notAvailableLabel')}${reasonInfo}`;
-        return `${item.value === null ? null : localizeDecimal(item.value)}${item.complete === false ? '+' : ''}${buildOutlierPriceWarningIcon(item.isOutlier)}${reasonInfo}`;
+        return `${localizeDecimal(item.value)}${item.complete === false ? '+' : ''}${buildOutlierPriceWarningIcon(item.isOutlier)}${reasonInfo}`;
     }
 
     /**
@@ -397,32 +463,32 @@ class CombatScore {
 
         return `
             <div style="cursor: pointer; font-weight: bold; margin-bottom: 8px; color: ${config.COLOR_PROFIT}; ${scoreVisibility}" id="mwi-score-toggle" title="${scoreTooltip}">
-                + ${t('combatScore.combatScoreLine', { value: `${numberFormatter(scoreData.total.toFixed(1))}${scoreData.complete === false ? '+' : ''}${buildOutlierPriceWarningIcon(scoreData.hasOutlierPrice)}` })}
+                <span class="mwi-score-expander">+</span> ${t('combatScore.combatScoreLine', { value: `${numberFormatter(scoreData.total.toFixed(1))}${scoreData.complete === false ? '+' : ''}${buildOutlierPriceWarningIcon(scoreData.hasOutlierPrice)}` })}
             </div>
             <div id="mwi-score-details" style="display: none; margin-left: 10px; color: ${config.COLOR_TEXT_PRIMARY};">
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-house-toggle">
-                    + ${t('combatScore.houseLine', { value: this.formatCategoryHeaderValue(scoreData.house, scoreData.houseComplete, { hasOutlierPrice: scoreData.houseHasOutlierPrice }) })}
+                    <span class="mwi-score-expander">+</span> ${t('combatScore.houseLine', { value: this.formatCategoryHeaderValue(scoreData.house, scoreData.houseComplete, { hasOutlierPrice: scoreData.houseHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-house-breakdown" style="display: none; margin-bottom: 6px;">
                     ${this.buildBreakdownHTML(scoreData.breakdown.houses)}
                 </div>
 
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-ability-toggle">
-                    + ${t('combatScore.abilityLine', { value: this.formatCategoryHeaderValue(scoreData.ability, scoreData.abilityComplete, { hasOutlierPrice: scoreData.abilityHasOutlierPrice }) })}
+                    <span class="mwi-score-expander">+</span> ${t('combatScore.abilityLine', { value: this.formatCategoryHeaderValue(scoreData.ability, scoreData.abilityComplete, { hasOutlierPrice: scoreData.abilityHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-ability-breakdown" style="display: none; margin-bottom: 6px;">
                     ${this.buildBreakdownHTML(scoreData.breakdown.abilities)}
                 </div>
 
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-equipment-toggle">
-                    + ${t('combatScore.equipmentLine', { value: this.formatCategoryHeaderValue(scoreData.equipment, scoreData.equipmentComplete, { hidden: scoreData.equipmentHidden && !scoreData.hasEquipmentData, hasOutlierPrice: scoreData.equipmentHasOutlierPrice }) })}
+                    <span class="mwi-score-expander">+</span> ${t('combatScore.equipmentLine', { value: this.formatCategoryHeaderValue(scoreData.equipment, scoreData.equipmentComplete, { hidden: scoreData.equipmentHidden && !scoreData.hasEquipmentData, hasOutlierPrice: scoreData.equipmentHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-equipment-breakdown" style="display: none; margin-bottom: 6px;">
                     ${this.buildBreakdownHTML(scoreData.breakdown.equipment)}
                 </div>
 
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-shrine-toggle">
-                    + ${t('combatScore.shrinesLine', { value: this.formatCategoryHeaderValue(scoreData.shrine || 0, scoreData.shrineComplete, { hasOutlierPrice: scoreData.shrineHasOutlierPrice }) })}
+                    <span class="mwi-score-expander">+</span> ${t('combatScore.shrinesLine', { value: this.formatCategoryHeaderValue(scoreData.shrine || 0, scoreData.shrineComplete, { hasOutlierPrice: scoreData.shrineHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-shrine-breakdown" style="display: none;">
                     ${this.buildBreakdownHTML(scoreData.breakdown.shrines)}
@@ -430,25 +496,25 @@ class CombatScore {
             </div>
 
             <div style="cursor: pointer; font-weight: bold; margin-top: 12px; margin-bottom: 8px; color: ${config.COLOR_PROFIT}; ${scoreVisibility}" id="mwi-skiller-score-toggle" title="${scoreTooltip}">
-                + ${t('combatScore.skillerScoreLine', { value: `${numberFormatter(scoreData.skillerTotal.toFixed(1))}${scoreData.skillerComplete === false ? '+' : ''}${buildOutlierPriceWarningIcon(scoreData.skillerHasOutlierPrice)}` })}
+                <span class="mwi-score-expander">+</span> ${t('combatScore.skillerScoreLine', { value: `${numberFormatter(scoreData.skillerTotal.toFixed(1))}${scoreData.skillerComplete === false ? '+' : ''}${buildOutlierPriceWarningIcon(scoreData.skillerHasOutlierPrice)}` })}
             </div>
             <div id="mwi-skiller-score-details" style="display: none; margin-left: 10px; color: ${config.COLOR_TEXT_PRIMARY};">
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-skiller-house-toggle">
-                    + ${t('combatScore.houseLine', { value: this.formatCategoryHeaderValue(scoreData.skillerHouse || 0, scoreData.skillerHouseComplete, { hasOutlierPrice: scoreData.skillerHouseHasOutlierPrice }) })}
+                    <span class="mwi-score-expander">+</span> ${t('combatScore.houseLine', { value: this.formatCategoryHeaderValue(scoreData.skillerHouse || 0, scoreData.skillerHouseComplete, { hasOutlierPrice: scoreData.skillerHouseHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-skiller-house-breakdown" style="display: none; margin-bottom: 6px;">
                     ${this.buildBreakdownHTML(scoreData.skillerBreakdown.houses)}
                 </div>
 
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-skiller-equipment-toggle">
-                    + ${t('combatScore.equipmentLine', { value: this.formatCategoryHeaderValue(scoreData.skillerEquipment, scoreData.skillerEquipmentComplete, { hidden: scoreData.equipmentHidden && !scoreData.hasEquipmentData, hasOutlierPrice: scoreData.skillerEquipmentHasOutlierPrice }) })}
+                    <span class="mwi-score-expander">+</span> ${t('combatScore.equipmentLine', { value: this.formatCategoryHeaderValue(scoreData.skillerEquipment, scoreData.skillerEquipmentComplete, { hidden: scoreData.equipmentHidden && !scoreData.hasEquipmentData, hasOutlierPrice: scoreData.skillerEquipmentHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-skiller-equipment-breakdown" style="display: none; margin-bottom: 6px;">
                     ${this.buildBreakdownHTML(scoreData.skillerBreakdown.equipment)}
                 </div>
 
                 <div style="cursor: pointer; margin-bottom: 4px;" id="mwi-skiller-shrine-toggle">
-                    + ${t('combatScore.shrinesLine', { value: this.formatCategoryHeaderValue(scoreData.skillerShrine || 0, scoreData.skillerShrineComplete, { hasOutlierPrice: scoreData.skillerShrineHasOutlierPrice }) })}
+                    <span class="mwi-score-expander">+</span> ${t('combatScore.shrinesLine', { value: this.formatCategoryHeaderValue(scoreData.skillerShrine || 0, scoreData.skillerShrineComplete, { hasOutlierPrice: scoreData.skillerShrineHasOutlierPrice }) })}
                 </div>
                 <div id="mwi-skiller-shrine-breakdown" style="display: none;">
                     ${this.buildBreakdownHTML(scoreData.skillerBreakdown.shrines)}
@@ -458,57 +524,31 @@ class CombatScore {
     }
 
     /**
-     * Build the Score panel's full inner HTML for one render pass. `scoreData === null` renders
-     * the loading shell (TLA-041C) - shared by `showScorePanel` (initial) and `updateScorePanel`
-     * (final), so both states are guaranteed to share the same header/button markup.
+     * Build the initial panel, with a loading shell when scoreData is null.
+     * Subsequent updates replace only the score sections.
      * @param {Object} profileData
      * @param {Object|null} scoreData
      * @returns {string}
      */
     buildPanelInnerHTML(profileData, scoreData) {
-        const playerName = profileData.profile?.sharableCharacter?.name || t('combatScore.playerFallbackName');
+        const playerName = getPlayerName(profileData);
 
-        // Build View Card button HTML (only if characterCard setting is enabled)
         const viewCardButtonHTML = config.getSetting('characterCard')
-            ? `<div id="mwi-view-card-wrapper" style="position: relative; display: flex; gap: 4px;">
-                <button id="mwi-character-card-btn" style="
-                    padding: 8px 12px;
-                    background: ${config.COLOR_ACCENT};
-                    color: black;
-                    border: none;
-                    border-radius: 4px;
-                    cursor: pointer;
-                    font-weight: bold;
-                    font-size: 0.85rem;
-                    flex: 1;
-                ">${t('combatScore.viewCardButton')}</button>
-                <button id="mwi-character-card-loadout-btn" style="
-                    padding: 8px 10px;
-                    background: ${config.COLOR_ACCENT};
-                    color: black;
-                    border: none;
-                    border-radius: 4px;
-                    cursor: pointer;
-                    font-weight: bold;
-                    font-size: 0.85rem;
-                    display: none;
-                ">▾</button>
-                <div id="mwi-loadout-dropdown" style="
-                    display: none;
-                    position: absolute;
-                    top: 100%;
-                    left: 0;
-                    right: 0;
-                    background: rgba(30, 30, 30, 0.98);
-                    border: 1px solid #555;
-                    border-radius: 4px;
-                    z-index: 10001;
-                    margin-top: 2px;
-                    max-height: 160px;
-                    overflow-y: auto;
-                "></div>
-            </div>`
+            ? loadoutMenuHTML(
+                  'mwi-view-card-wrapper',
+                  'mwi-character-card-btn',
+                  'mwi-character-card-loadout-btn',
+                  'mwi-loadout-dropdown',
+                  t('combatScore.viewCardButton')
+              )
             : '';
+        const metzMenuHTML = loadoutMenuHTML(
+            'mwi-metz-sim-wrapper',
+            'mwi-metz-sim-export-btn',
+            'mwi-metz-sim-loadout-btn',
+            'mwi-metz-sim-loadout-dropdown',
+            t('combatScore.metzSimExportButton')
+        );
 
         return `
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
@@ -523,44 +563,7 @@ class CombatScore {
             </div>
             <div class="mwi-score-sections">${this.buildScoreSectionsHTML(scoreData)}</div>
             <div id="mwi-button-container" style="margin-top: 12px; display: flex; flex-direction: column; gap: 6px;">
-                <div id="mwi-metz-sim-wrapper" style="position: relative; display: flex; gap: 4px;">
-                    <button id="mwi-metz-sim-export-btn" style="
-                        padding: 8px 12px;
-                        background: ${config.COLOR_ACCENT};
-                        color: black;
-                        border: none;
-                        border-radius: 4px;
-                        cursor: pointer;
-                        font-weight: bold;
-                        font-size: 0.85rem;
-                        flex: 1;
-                    ">${t('combatScore.metzSimExportButton')}</button>
-                    <button id="mwi-metz-sim-loadout-btn" style="
-                        padding: 8px 10px;
-                        background: ${config.COLOR_ACCENT};
-                        color: black;
-                        border: none;
-                        border-radius: 4px;
-                        cursor: pointer;
-                        font-weight: bold;
-                        font-size: 0.85rem;
-                        display: none;
-                    ">▾</button>
-                    <div id="mwi-metz-sim-loadout-dropdown" style="
-                        display: none;
-                        position: absolute;
-                        top: 100%;
-                        left: 0;
-                        right: 0;
-                        background: rgba(30, 30, 30, 0.98);
-                        border: 1px solid #555;
-                        border-radius: 4px;
-                        z-index: 10001;
-                        margin-top: 2px;
-                        max-height: 160px;
-                        overflow-y: auto;
-                    "></div>
-                </div>
+                ${metzMenuHTML}
                 <div id="mwi-metz-party-status" style="display: none; font-size: 0.75rem; line-height: 1.4;"></div>
                 <button id="mwi-sim-character-btn" style="
                     padding: 8px 12px;
@@ -628,9 +631,8 @@ class CombatScore {
         // run again for this panel (see updateScorePanel).
         this.positionPanel(panel, modalContainer);
 
-        // Set up event listeners
         this.setupPanelEvents(panel, profileData);
-        if (scoreData) this.setupScoreSectionEvents(panel, scoreData);
+        if (scoreData) this.setupScoreSectionEvents(panel);
         this.stopScoreWatch = watchProfileOverview(modalContainer, () => this.removeScorePanel());
 
         return panel;
@@ -640,7 +642,7 @@ class CombatScore {
     updateScorePanel(panel, scoreData) {
         const sections = panel.querySelector('.mwi-score-sections');
         sections.innerHTML = this.buildScoreSectionsHTML(scoreData);
-        this.setupScoreSectionEvents(sections, scoreData);
+        this.setupScoreSectionEvents(sections);
     }
 
     /** Release any document listeners and references to the previous score panel. */
@@ -653,8 +655,7 @@ class CombatScore {
         this.currentPanel?.remove();
         this.currentPanel = null;
         if (this.abilitiesAnchorObserver) {
-            this.abilitiesAnchorObserver.disconnect();
-            this.abilitiesAnchorObserver = null;
+            this._disconnectAbilitiesAnchor();
             this.anchorAbilitiesPanel(this.currentAbilitiesPanel);
         }
     }
@@ -696,165 +697,14 @@ class CombatScore {
     }
 
     /** Bind the expandable score details after they have been rendered. */
-    setupScoreSectionEvents(panel, scoreData) {
-        // Toggle main score details
-        const toggleBtn = panel.querySelector('#mwi-score-toggle');
-        const details = panel.querySelector('#mwi-score-details');
-        if (toggleBtn && details) {
-            toggleBtn.addEventListener('click', () => {
-                const isCollapsed = details.style.display === 'none';
-                details.style.display = isCollapsed ? 'block' : 'none';
-                toggleBtn.textContent =
-                    (isCollapsed ? '- ' : '+ ') +
-                    t('combatScore.combatScoreLine', {
-                        value: `${numberFormatter(scoreData.total.toFixed(1))}${scoreData.complete === false ? '+' : ''}${scoreData.hasOutlierPrice ? ' ⚠' : ''}`,
-                    });
-            });
-        }
-
-        // Toggle house breakdown
-        const houseToggle = panel.querySelector('#mwi-house-toggle');
-        const houseBreakdown = panel.querySelector('#mwi-house-breakdown');
-        if (houseToggle && houseBreakdown) {
-            houseToggle.addEventListener('click', () => {
-                const isCollapsed = houseBreakdown.style.display === 'none';
-                houseBreakdown.style.display = isCollapsed ? 'block' : 'none';
-                houseToggle.textContent =
-                    (isCollapsed ? '- ' : '+ ') +
-                    t('combatScore.houseLine', {
-                        value: this.formatCategoryHeaderValue(scoreData.house, scoreData.houseComplete, {
-                            hasOutlierPrice: scoreData.houseHasOutlierPrice,
-                        }),
-                    });
-            });
-        }
-
-        // Toggle ability breakdown
-        const abilityToggle = panel.querySelector('#mwi-ability-toggle');
-        const abilityBreakdown = panel.querySelector('#mwi-ability-breakdown');
-        if (abilityToggle && abilityBreakdown) {
-            abilityToggle.addEventListener('click', () => {
-                const isCollapsed = abilityBreakdown.style.display === 'none';
-                abilityBreakdown.style.display = isCollapsed ? 'block' : 'none';
-                abilityToggle.textContent =
-                    (isCollapsed ? '- ' : '+ ') +
-                    t('combatScore.abilityLine', {
-                        value: this.formatCategoryHeaderValue(scoreData.ability, scoreData.abilityComplete, {
-                            hasOutlierPrice: scoreData.abilityHasOutlierPrice,
-                        }),
-                    });
-            });
-        }
-
-        // Toggle equipment breakdown
-        const equipmentToggle = panel.querySelector('#mwi-equipment-toggle');
-        const equipmentBreakdown = panel.querySelector('#mwi-equipment-breakdown');
-        if (equipmentToggle && equipmentBreakdown) {
-            equipmentToggle.addEventListener('click', () => {
-                const isCollapsed = equipmentBreakdown.style.display === 'none';
-                equipmentBreakdown.style.display = isCollapsed ? 'block' : 'none';
-                equipmentToggle.innerHTML =
-                    (isCollapsed ? '- ' : '+ ') +
-                    t('combatScore.equipmentLine', {
-                        value: this.formatCategoryHeaderValue(scoreData.equipment, scoreData.equipmentComplete, {
-                            hidden: scoreData.equipmentHidden && !scoreData.hasEquipmentData,
-                            hasOutlierPrice: scoreData.equipmentHasOutlierPrice,
-                        }),
-                    });
-            });
-        }
-
-        // Toggle shrine breakdown (Combat)
-        const shrineToggle = panel.querySelector('#mwi-shrine-toggle');
-        const shrineBreakdown = panel.querySelector('#mwi-shrine-breakdown');
-        if (shrineToggle && shrineBreakdown) {
-            shrineToggle.addEventListener('click', () => {
-                const isCollapsed = shrineBreakdown.style.display === 'none';
-                shrineBreakdown.style.display = isCollapsed ? 'block' : 'none';
-                shrineToggle.textContent =
-                    (isCollapsed ? '- ' : '+ ') +
-                    t('combatScore.shrinesLine', {
-                        value: this.formatCategoryHeaderValue(scoreData.shrine || 0, scoreData.shrineComplete, {
-                            hasOutlierPrice: scoreData.shrineHasOutlierPrice,
-                        }),
-                    });
-            });
-        }
-
-        // Toggle skiller score details
-        const skillerScoreToggle = panel.querySelector('#mwi-skiller-score-toggle');
-        const skillerScoreDetails = panel.querySelector('#mwi-skiller-score-details');
-        if (skillerScoreToggle && skillerScoreDetails) {
-            skillerScoreToggle.addEventListener('click', () => {
-                const isCollapsed = skillerScoreDetails.style.display === 'none';
-                skillerScoreDetails.style.display = isCollapsed ? 'block' : 'none';
-                skillerScoreToggle.textContent =
-                    (isCollapsed ? '- ' : '+ ') +
-                    t('combatScore.skillerScoreLine', {
-                        value: `${numberFormatter(scoreData.skillerTotal.toFixed(1))}${scoreData.skillerComplete === false ? '+' : ''}${scoreData.skillerHasOutlierPrice ? ' ⚠' : ''}`,
-                    });
-            });
-        }
-
-        // Toggle skiller house breakdown
-        const skillerHouseToggle = panel.querySelector('#mwi-skiller-house-toggle');
-        const skillerHouseBreakdown = panel.querySelector('#mwi-skiller-house-breakdown');
-        if (skillerHouseToggle && skillerHouseBreakdown) {
-            skillerHouseToggle.addEventListener('click', () => {
-                const isCollapsed = skillerHouseBreakdown.style.display === 'none';
-                skillerHouseBreakdown.style.display = isCollapsed ? 'block' : 'none';
-                skillerHouseToggle.textContent =
-                    (isCollapsed ? '- ' : '+ ') +
-                    t('combatScore.houseLine', {
-                        value: this.formatCategoryHeaderValue(
-                            scoreData.skillerHouse || 0,
-                            scoreData.skillerHouseComplete,
-                            {
-                                hasOutlierPrice: scoreData.skillerHouseHasOutlierPrice,
-                            }
-                        ),
-                    });
-            });
-        }
-
-        // Toggle skiller equipment breakdown
-        const skillerEquipmentToggle = panel.querySelector('#mwi-skiller-equipment-toggle');
-        const skillerEquipmentBreakdown = panel.querySelector('#mwi-skiller-equipment-breakdown');
-        if (skillerEquipmentToggle && skillerEquipmentBreakdown) {
-            skillerEquipmentToggle.addEventListener('click', () => {
-                const isCollapsed = skillerEquipmentBreakdown.style.display === 'none';
-                skillerEquipmentBreakdown.style.display = isCollapsed ? 'block' : 'none';
-                skillerEquipmentToggle.innerHTML =
-                    (isCollapsed ? '- ' : '+ ') +
-                    t('combatScore.equipmentLine', {
-                        value: this.formatCategoryHeaderValue(
-                            scoreData.skillerEquipment,
-                            scoreData.skillerEquipmentComplete,
-                            {
-                                hidden: scoreData.equipmentHidden && !scoreData.hasEquipmentData,
-                                hasOutlierPrice: scoreData.skillerEquipmentHasOutlierPrice,
-                            }
-                        ),
-                    });
-            });
-        }
-
-        // Toggle skiller shrine breakdown
-        const skillerShrineToggle = panel.querySelector('#mwi-skiller-shrine-toggle');
-        const skillerShrineBreakdown = panel.querySelector('#mwi-skiller-shrine-breakdown');
-        if (skillerShrineToggle && skillerShrineBreakdown) {
-            skillerShrineToggle.addEventListener('click', () => {
-                const isCollapsed = skillerShrineBreakdown.style.display === 'none';
-                skillerShrineBreakdown.style.display = isCollapsed ? 'block' : 'none';
-                skillerShrineToggle.textContent =
-                    (isCollapsed ? '- ' : '+ ') +
-                    t('combatScore.shrinesLine', {
-                        value: this.formatCategoryHeaderValue(
-                            scoreData.skillerShrine || 0,
-                            scoreData.skillerShrineComplete,
-                            { hasOutlierPrice: scoreData.skillerShrineHasOutlierPrice }
-                        ),
-                    });
+    setupScoreSectionEvents(panel) {
+        for (const marker of panel.querySelectorAll('.mwi-score-expander')) {
+            const toggle = marker.parentElement;
+            const details = toggle.nextElementSibling;
+            toggle.addEventListener('click', () => {
+                const expand = details.style.display === 'none';
+                details.style.display = expand ? 'block' : 'none';
+                marker.textContent = expand ? '-' : '+';
             });
         }
     }
@@ -874,7 +724,6 @@ class CombatScore {
     setupPanelEvents(panel, profileData) {
         this.renderPartyProfileStatus(panel, profileData);
 
-        // Close button
         const closeBtn = panel.querySelector('#mwi-score-close-btn');
         if (closeBtn) {
             closeBtn.addEventListener('click', () => {
@@ -888,25 +737,19 @@ class CombatScore {
             });
         }
 
-        // Metz Sim Export button
         const metzSimBtn = panel.querySelector('#mwi-metz-sim-export-btn');
         if (metzSimBtn) {
             metzSimBtn.addEventListener('click', async () => {
                 await this.handleMetzSimExport(metzSimBtn);
             });
-            metzSimBtn.addEventListener('mouseenter', () => {
-                metzSimBtn.style.opacity = '0.8';
-            });
-            metzSimBtn.addEventListener('mouseleave', () => {
-                metzSimBtn.style.opacity = '1';
-            });
+            attachButtonHover(metzSimBtn);
         }
 
         // Sim Character button - opens combat sim UI with profile data
         const simCharBtn = panel.querySelector('#mwi-sim-character-btn');
         if (simCharBtn) {
             simCharBtn.addEventListener('click', () => {
-                const playerName = profileData?.profile?.sharableCharacter?.name || t('combatScore.playerFallbackName');
+                const playerName = getPlayerName(profileData);
                 const dto = buildPlayerDTOFromProfile(profileData);
                 if (!dto) {
                     simCharBtn.textContent = t('combatScore.noDataStatus');
@@ -920,19 +763,11 @@ class CombatScore {
                 }
                 combatSimUI.openWithExternalDTO(dto, playerName);
             });
-            simCharBtn.addEventListener('mouseenter', () => {
-                simCharBtn.style.opacity = '0.8';
-            });
-            simCharBtn.addEventListener('mouseleave', () => {
-                simCharBtn.style.opacity = '1';
-            });
+            attachButtonHover(simCharBtn);
         }
 
         // Both menus use the same resolved snapshots for this render.
-        const profileCharId =
-            profileData?.profile?.sharableCharacter?.id ||
-            profileData?.profile?.characterSkills?.[0]?.characterID ||
-            profileData?.profile?.character?.id;
+        const profileCharId = getProfileId(profileData?.profile);
         const isOwnCharacter = profileCharId != null && profileCharId === dataManager.getCurrentCharacterId();
         const snapshots = isOwnCharacter
             ? loadoutState.getAllSnapshots().filter((snapshot) => snapshot.isUsableForCalculation)
@@ -976,29 +811,14 @@ class CombatScore {
                         )
                         .join('');
 
-                    metzSimLoadoutBtn.addEventListener('click', (e) => {
-                        e.stopPropagation();
-                        metzSimLoadoutDropdown.style.display =
-                            metzSimLoadoutDropdown.style.display === 'none' ? 'block' : 'none';
-                    });
-                    metzSimLoadoutBtn.addEventListener('mouseenter', () => {
-                        metzSimLoadoutBtn.style.opacity = '0.8';
-                    });
-                    metzSimLoadoutBtn.addEventListener('mouseleave', () => {
-                        metzSimLoadoutBtn.style.opacity = '1';
-                    });
+                    bindLoadoutMenu(metzSimLoadoutBtn, metzSimLoadoutDropdown);
 
                     metzSimLoadoutDropdown.querySelectorAll('.mwi-metz-sim-loadout-option').forEach((opt) => {
                         opt.addEventListener('click', async () => {
                             metzSimLoadoutDropdown.style.display = 'none';
                             await this.handleMetzSimExportFromSnapshot(opt.dataset.name, metzSimBtn);
                         });
-                        opt.addEventListener('mouseenter', () => {
-                            opt.style.background = 'rgba(255,255,255,0.1)';
-                        });
-                        opt.addEventListener('mouseleave', () => {
-                            opt.style.background = '';
-                        });
+                        attachOptionHover(opt);
                     });
 
                     metzSimLoadoutDropdown.querySelectorAll('.mwi-metz-sim-party-export-option').forEach((opt) => {
@@ -1007,12 +827,7 @@ class CombatScore {
                             metzSimLoadoutDropdown.style.display = 'none';
                             this.showPartyExportPreview(opt.dataset.name, metzSimLoadoutBtn);
                         });
-                        opt.addEventListener('mouseenter', () => {
-                            opt.style.background = 'rgba(255,255,255,0.1)';
-                        });
-                        opt.addEventListener('mouseleave', () => {
-                            opt.style.background = '';
-                        });
+                        attachOptionHover(opt);
                     });
 
                     this.watchDropdown(metzSimLoadoutBtn, metzSimLoadoutDropdown);
@@ -1020,32 +835,20 @@ class CombatScore {
             }
         }
 
-        // Milkonomy Export button
         const milkonomyBtn = panel.querySelector('#mwi-milkonomy-export-btn');
         if (milkonomyBtn) {
             milkonomyBtn.addEventListener('click', async () => {
                 await this.handleMilkonomyExport(milkonomyBtn);
             });
-            milkonomyBtn.addEventListener('mouseenter', () => {
-                milkonomyBtn.style.opacity = '0.8';
-            });
-            milkonomyBtn.addEventListener('mouseleave', () => {
-                milkonomyBtn.style.opacity = '1';
-            });
+            attachButtonHover(milkonomyBtn);
         }
 
-        // View Card button
         const viewCardBtn = panel.querySelector('#mwi-character-card-btn');
         if (viewCardBtn) {
             viewCardBtn.addEventListener('click', () => {
                 handleViewCardClick(profileData);
             });
-            viewCardBtn.addEventListener('mouseenter', () => {
-                viewCardBtn.style.opacity = '0.8';
-            });
-            viewCardBtn.addEventListener('mouseleave', () => {
-                viewCardBtn.style.opacity = '1';
-            });
+            attachButtonHover(viewCardBtn);
         }
 
         // Loadout dropdown for own character only
@@ -1072,28 +875,14 @@ class CombatScore {
                         )
                         .join('');
 
-                    loadoutBtn.addEventListener('click', (e) => {
-                        e.stopPropagation();
-                        loadoutDropdown.style.display = loadoutDropdown.style.display === 'none' ? 'block' : 'none';
-                    });
-                    loadoutBtn.addEventListener('mouseenter', () => {
-                        loadoutBtn.style.opacity = '0.8';
-                    });
-                    loadoutBtn.addEventListener('mouseleave', () => {
-                        loadoutBtn.style.opacity = '1';
-                    });
+                    bindLoadoutMenu(loadoutBtn, loadoutDropdown);
 
                     loadoutDropdown.querySelectorAll('.mwi-loadout-option').forEach((opt) => {
                         opt.addEventListener('click', () => {
                             handleViewCardFromSnapshot(opt.dataset.name);
                             loadoutDropdown.style.display = 'none';
                         });
-                        opt.addEventListener('mouseenter', () => {
-                            opt.style.background = 'rgba(255,255,255,0.1)';
-                        });
-                        opt.addEventListener('mouseleave', () => {
-                            opt.style.background = '';
-                        });
+                        attachOptionHover(opt);
                     });
 
                     this.watchDropdown(loadoutBtn, loadoutDropdown);
@@ -1108,20 +897,16 @@ class CombatScore {
      * @param {Element} modalContainer - Modal container element
      */
     showAbilitiesTriggersPanel(profileData, modalContainer) {
-        // Remove existing abilities panel if any
         this.removeAbilitiesPanel();
 
-        // Build abilities and triggers HTML
         const abilitiesTriggersHTML = this.buildAbilitiesTriggersHTML(profileData);
 
-        // Don't show panel if no data
         if (!abilitiesTriggersHTML) {
             return;
         }
 
-        const playerName = profileData.profile?.sharableCharacter?.name || t('combatScore.playerFallbackName');
+        const playerName = getPlayerName(profileData);
 
-        // Create panel element
         const panel = document.createElement('div');
         panel.id = 'mwi-abilities-triggers-panel';
         panel.style.cssText = `
@@ -1140,7 +925,6 @@ class CombatScore {
             flex-direction: column;
         `;
 
-        // Create panel HTML
         panel.innerHTML = `
             <div id="mwi-abilities-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-shrink: 0; cursor: move; user-select: none;">
                 <div style="font-weight: bold; color: ${config.COLOR_ACCENT}; font-size: 0.9rem;">${t('combatScore.abilitiesTriggersPanelTitle', { playerName })}</div>
@@ -1173,13 +957,11 @@ class CombatScore {
         document.body.appendChild(panel);
         this.currentAbilitiesPanel = panel;
 
-        // Position panel below modal
+        // Apply the configured anchor after mounting so dimensions are available.
         this.positionAbilitiesPanel(panel, modalContainer);
 
-        // Set up event listeners
         this.setupAbilitiesPanelEvents(panel);
 
-        // Set up cleanup observer
         this.stopAbilitiesWatch = watchProfileOverview(modalContainer, () => this.removeAbilitiesPanel());
     }
 
@@ -1217,15 +999,17 @@ class CombatScore {
         this.stopAbilitiesWatch = null;
         this.stopAbilitiesDrag?.();
         this.stopAbilitiesDrag = null;
-        if (this.abilitiesAnchorObserver) {
-            this.abilitiesAnchorObserver.disconnect();
-            this.abilitiesAnchorObserver = null;
-        }
+        this._disconnectAbilitiesAnchor();
         if (this.currentAbilitiesPanel) {
             this.currentAbilitiesPanel.remove();
             this.currentAbilitiesPanel = null;
         }
         this.abilitiesModal = null;
+    }
+
+    _disconnectAbilitiesAnchor() {
+        this.abilitiesAnchorObserver?.disconnect();
+        this.abilitiesAnchorObserver = null;
     }
 
     /**
@@ -1275,10 +1059,7 @@ class CombatScore {
      * @param {Element} panel - Abilities panel element
      */
     watchScorePanelForAbilities(panel) {
-        if (this.abilitiesAnchorObserver) {
-            this.abilitiesAnchorObserver.disconnect();
-            this.abilitiesAnchorObserver = null;
-        }
+        this._disconnectAbilitiesAnchor();
 
         const scorePanel = this.currentPanel;
         if (typeof ResizeObserver === 'undefined' || !scorePanel) return;
@@ -1297,7 +1078,6 @@ class CombatScore {
      * @param {Element} panel - Abilities panel element
      */
     setupAbilitiesPanelEvents(panel) {
-        // Close button
         const closeBtn = panel.querySelector('#mwi-abilities-close-btn');
         if (closeBtn) {
             closeBtn.addEventListener('click', () => {
@@ -1315,7 +1095,6 @@ class CombatScore {
             });
         }
 
-        // Expand / collapse button
         const expandBtn = panel.querySelector('#mwi-abilities-expand-btn');
         const toggleBtn = panel.querySelector('#mwi-abilities-toggle');
         const details = panel.querySelector('#mwi-abilities-details');
@@ -1345,7 +1124,6 @@ class CombatScore {
             });
         }
 
-        // Toggle details
         if (toggleBtn && details) {
             toggleBtn.addEventListener('click', () => {
                 const isCollapsed = details.style.display === 'none';
@@ -1360,7 +1138,6 @@ class CombatScore {
             });
         }
 
-        // Drag to move
         const header = panel.querySelector('#mwi-abilities-header');
         if (header) {
             const dragOffset = { x: 0, y: 0 };
@@ -1431,8 +1208,7 @@ class CombatScore {
      * @param {Element} button - The main export button (for visual feedback)
      */
     async handleMetzSimExportFromSnapshot(snapshotName, button) {
-        const originalText = button.textContent;
-        const originalBg = button.style.background;
+        const showStatus = this._captureButtonStatus(button);
 
         try {
             const snapshot = loadoutState.getUsableSnapshotByName(snapshotName);
@@ -1444,13 +1220,7 @@ class CombatScore {
             // Base character (skills, house, achievements, triggers, hasMooPass) - own character only
             const character = await constructMetzCharacterExport(null);
             if (!character) {
-                button.textContent = t('combatScore.noDataStatus');
-                button.style.background = `${config.COLOR_LOSS}`;
-                const resetTimeout = setTimeout(() => {
-                    button.textContent = originalText;
-                    button.style.background = originalBg;
-                }, 3000);
-                this.timerRegistry.registerTimeout(resetTimeout);
+                showStatus(t('combatScore.noDataStatus'), config.COLOR_LOSS);
                 return;
             }
 
@@ -1458,22 +1228,10 @@ class CombatScore {
 
             await navigator.clipboard.writeText(JSON.stringify(overridden));
 
-            button.textContent = t('combatScore.copiedStatus');
-            button.style.background = `${config.COLOR_PROFIT}`;
-            const resetTimeout = setTimeout(() => {
-                button.textContent = originalText;
-                button.style.background = originalBg;
-            }, 3000);
-            this.timerRegistry.registerTimeout(resetTimeout);
+            showStatus(t('combatScore.copiedStatus'), config.COLOR_PROFIT);
         } catch (error) {
             console.error('[Combat Score] Metz Sim snapshot export failed:', error);
-            button.textContent = t('combatScore.failedStatus');
-            button.style.background = `${config.COLOR_LOSS}`;
-            const resetTimeout = setTimeout(() => {
-                button.textContent = originalText;
-                button.style.background = originalBg;
-            }, 3000);
-            this.timerRegistry.registerTimeout(resetTimeout);
+            showStatus(t('combatScore.failedStatus'), config.COLOR_LOSS);
         }
     }
 
@@ -1707,8 +1465,7 @@ class CombatScore {
      * @param {Element} button - The "Copy" button in the preview panel (for visual feedback)
      */
     async handleExportFullParty(snapshotName, button) {
-        const originalText = button.textContent;
-        const originalBg = button.style.background;
+        const showStatus = this._captureButtonStatus(button);
 
         try {
             const snapshot = loadoutState.getUsableSnapshotByName(snapshotName);
@@ -1719,13 +1476,7 @@ class CombatScore {
 
             const team = await constructMetzTeamExport(this.buildSnapshotOverride(snapshot));
             if (!team) {
-                button.textContent = t('combatScore.noDataStatus');
-                button.style.background = `${config.COLOR_LOSS}`;
-                const resetTimeout = setTimeout(() => {
-                    button.textContent = originalText;
-                    button.style.background = originalBg;
-                }, 3000);
-                this.timerRegistry.registerTimeout(resetTimeout);
+                showStatus(t('combatScore.noDataStatus'), config.COLOR_LOSS);
                 return;
             }
 
@@ -1739,13 +1490,7 @@ class CombatScore {
             this.timerRegistry.registerTimeout(resetTimeout);
         } catch (error) {
             console.error('[Combat Score] Export Full Party failed:', error);
-            button.textContent = t('combatScore.failedStatus');
-            button.style.background = `${config.COLOR_LOSS}`;
-            const resetTimeout = setTimeout(() => {
-                button.textContent = originalText;
-                button.style.background = originalBg;
-            }, 3000);
-            this.timerRegistry.registerTimeout(resetTimeout);
+            showStatus(t('combatScore.failedStatus'), config.COLOR_LOSS);
         }
     }
 
@@ -1754,8 +1499,7 @@ class CombatScore {
      * @param {Element} button - Button element
      */
     async handleMetzSimExport(button) {
-        const originalText = button.textContent;
-        const originalBg = button.style.background;
+        const showStatus = this._captureButtonStatus(button);
 
         try {
             // Get current profile ID (if viewing someone else's profile)
@@ -1763,34 +1507,16 @@ class CombatScore {
 
             const character = await constructMetzCharacterExport(currentProfileId);
             if (!character) {
-                button.textContent = t('combatScore.noDataStatus');
-                button.style.background = `${config.COLOR_LOSS}`;
-                const resetTimeout = setTimeout(() => {
-                    button.textContent = originalText;
-                    button.style.background = originalBg;
-                }, 3000);
-                this.timerRegistry.registerTimeout(resetTimeout);
+                showStatus(t('combatScore.noDataStatus'), config.COLOR_LOSS);
                 return;
             }
 
             await navigator.clipboard.writeText(JSON.stringify(character));
 
-            button.textContent = t('combatScore.copiedStatus');
-            button.style.background = `${config.COLOR_PROFIT}`;
-            const resetTimeout = setTimeout(() => {
-                button.textContent = originalText;
-                button.style.background = originalBg;
-            }, 3000);
-            this.timerRegistry.registerTimeout(resetTimeout);
+            showStatus(t('combatScore.copiedStatus'), config.COLOR_PROFIT);
         } catch (error) {
             console.error('[Combat Score] Metz Sim export failed:', error);
-            button.textContent = t('combatScore.failedStatus');
-            button.style.background = `${config.COLOR_LOSS}`;
-            const resetTimeout = setTimeout(() => {
-                button.textContent = originalText;
-                button.style.background = originalBg;
-            }, 3000);
-            this.timerRegistry.registerTimeout(resetTimeout);
+            showStatus(t('combatScore.failedStatus'), config.COLOR_LOSS);
         }
     }
 
@@ -1799,8 +1525,7 @@ class CombatScore {
      * @param {Element} button - Button element
      */
     async handleMilkonomyExport(button) {
-        const originalText = button.textContent;
-        const originalBg = button.style.background;
+        const showStatus = this._captureButtonStatus(button);
 
         try {
             // Get current profile ID (if viewing someone else's profile)
@@ -1809,35 +1534,17 @@ class CombatScore {
             // Get export data (pass profile ID if viewing external profile)
             const exportData = await constructMilkonomyExport(currentProfileId);
             if (!exportData) {
-                button.textContent = t('combatScore.noDataStatus');
-                button.style.background = '${config.COLOR_LOSS}';
-                const resetTimeout = setTimeout(() => {
-                    button.textContent = originalText;
-                    button.style.background = originalBg;
-                }, 3000);
-                this.timerRegistry.registerTimeout(resetTimeout);
+                showStatus(t('combatScore.noDataStatus'), config.COLOR_LOSS);
                 return;
             }
 
             const exportString = JSON.stringify(exportData);
             await navigator.clipboard.writeText(exportString);
 
-            button.textContent = t('combatScore.copiedStatus');
-            button.style.background = '${config.COLOR_PROFIT}';
-            const resetTimeout = setTimeout(() => {
-                button.textContent = originalText;
-                button.style.background = originalBg;
-            }, 3000);
-            this.timerRegistry.registerTimeout(resetTimeout);
+            showStatus(t('combatScore.copiedStatus'), config.COLOR_PROFIT);
         } catch (error) {
             console.error('[Combat Score] Milkonomy export failed:', error);
-            button.textContent = t('combatScore.failedStatus');
-            button.style.background = '${config.COLOR_LOSS}';
-            const resetTimeout = setTimeout(() => {
-                button.textContent = originalText;
-                button.style.background = originalBg;
-            }, 3000);
-            this.timerRegistry.registerTimeout(resetTimeout);
+            showStatus(t('combatScore.failedStatus'), config.COLOR_LOSS);
         }
     }
 
@@ -1847,13 +1554,11 @@ class CombatScore {
     refresh() {
         if (!this.currentPanel) return;
 
-        // Update title color
         const titleElem = this.currentPanel.querySelector('div[style*="font-weight: bold"]');
         if (titleElem) {
             titleElem.style.color = config.COLOR_ACCENT;
         }
 
-        // Update all panel buttons
         const buttons = this.currentPanel.querySelectorAll('#mwi-button-container button');
         buttons.forEach((button) => {
             button.style.background = config.COLOR_ACCENT;
@@ -1972,12 +1677,19 @@ class CombatScore {
      * @returns {string|null} Items sprite URL or null if not found
      */
     getItemsSpriteUrl() {
-        const itemIcon = document.querySelector('use[href*="items_sprite"]');
-        if (!itemIcon) {
-            return null;
-        }
-        const href = itemIcon.getAttribute('href');
-        return href ? href.split('#')[0] : null;
+        return findItemsSpriteUrl();
+    }
+
+    _triggerRow(sprite, hrid, triggers, label) {
+        const icon = hrid.split('/').pop();
+        return `
+                    <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
+                        <svg role="img" aria-label="${label}" style="width: 24px; height: 24px; flex-shrink: 0;">
+                            <use href="${sprite}#${icon}"></use>
+                        </svg>
+                        <span style="font-size: 0.75rem; color: #999; line-height: 1.3;">${this.formatTriggers(triggers)}</span>
+                    </div>
+                `;
     }
 
     /**
@@ -1998,31 +1710,22 @@ class CombatScore {
             return ''; // Don't show section if no data
         }
 
-        // Get sprite URLs
         const abilitiesSpriteUrl = this.getAbilitiesSpriteUrl();
         const itemsSpriteUrl = this.getItemsSpriteUrl();
 
         let html = '';
 
-        // Build abilities section
         if (abilities.length > 0 && abilitiesSpriteUrl) {
             for (const ability of abilities) {
-                const abilityIconId = ability.abilityHrid.split('/').pop();
-                const triggers = abilityTriggers[ability.abilityHrid];
-                const triggerText = triggers ? this.formatTriggers(triggers) : t('combatScore.noTriggerLabel');
-
-                html += `
-                    <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
-                        <svg role="img" aria-label="${t('combatScore.abilityAriaLabel')}" style="width: 24px; height: 24px; flex-shrink: 0;">
-                            <use href="${abilitiesSpriteUrl}#${abilityIconId}"></use>
-                        </svg>
-                        <span style="font-size: 0.75rem; color: #999; line-height: 1.3;">${triggerText}</span>
-                    </div>
-                `;
+                html += this._triggerRow(
+                    abilitiesSpriteUrl,
+                    ability.abilityHrid,
+                    abilityTriggers[ability.abilityHrid],
+                    t('combatScore.abilityAriaLabel')
+                );
             }
         }
 
-        // Build consumables section
         const consumableKeys = Object.keys(consumableTriggers);
         if (consumableKeys.length > 0 && itemsSpriteUrl) {
             if (abilities.length > 0) {
@@ -2030,18 +1733,12 @@ class CombatScore {
             }
 
             for (const itemHrid of consumableKeys) {
-                const itemIconId = itemHrid.split('/').pop();
-                const triggers = consumableTriggers[itemHrid];
-                const triggerText = triggers ? this.formatTriggers(triggers) : t('combatScore.noTriggerLabel');
-
-                html += `
-                    <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
-                        <svg role="img" aria-label="${t('combatScore.itemAriaLabel')}" style="width: 24px; height: 24px; flex-shrink: 0;">
-                            <use href="${itemsSpriteUrl}#${itemIconId}"></use>
-                        </svg>
-                        <span style="font-size: 0.75rem; color: #999; line-height: 1.3;">${triggerText}</span>
-                    </div>
-                `;
+                html += this._triggerRow(
+                    itemsSpriteUrl,
+                    itemHrid,
+                    consumableTriggers[itemHrid],
+                    t('combatScore.itemAriaLabel')
+                );
             }
         }
 

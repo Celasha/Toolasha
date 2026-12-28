@@ -51,6 +51,6 @@ in 22 files. ESLint and Prettier passed on the changed JavaScript.
    `queue-monitor/queue-snapshot.js:25,48,132` intentionally retains one switch listener, estimates
    finite actions on departure and loads snapshots sequentially. Changing visible countdowns still
    rebuild the small panel body every 30 seconds.
-4. **Standalone worker.** `src/workers/enhancement-calculator.worker.js:7,71,192` uses math.js matrix
-   inversion and a 1,000-entry cache. Static review found no direct runtime import. The generic
-   manager embeds a separate script (`src/utils/enhancement-worker-manager.js:12`).
+4. **Standalone worker.** At `7b0ab82c`, the standalone enhancement calculator worker and
+   its generic manager embedded separate implementations. Both were unreachable from the
+   production, development and library builds and have since been removed.

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-
+import { createDeferred } from '../../../test-support/deferred.js';
+import storage from '../../../core/storage.js';
 const disk = vi.hoisted(() => ({ data: {} }));
 
 vi.mock('../../../core/storage.js', () => ({
@@ -83,9 +84,10 @@ describe('WishlistStore', () => {
         await store.add('/items/b');
         const listener = vi.fn();
         store.onChange(listener);
-
+        storage.setJSON.mockClear();
         await store.reorder(['/items/a:0', '/items/b:0']);
 
+        expect(storage.setJSON).not.toHaveBeenCalled();
         expect(listener).not.toHaveBeenCalled();
     });
 
@@ -116,13 +118,16 @@ describe('WishlistStore', () => {
     });
 
     test('a load that finishes after a character switch is dropped', async () => {
-        disk.data['wishlist_slow'] = [{ itemHrid: '/items/slow', enhancementLevel: 0, addedAt: 1 }];
+        const pending = createDeferred();
+        storage.getJSON.mockReturnValueOnce(pending.promise);
+        disk.data.wishlist_fast = [{ itemHrid: '/items/fast', enhancementLevel: 0, addedAt: 2 }];
         const slow = store.load('slow');
         await store.load('fast');
+        pending.resolve([{ itemHrid: '/items/slow', enhancementLevel: 0, addedAt: 1 }]);
         await slow;
 
         expect(store.characterId).toBe('fast');
-        expect(store.getItems()).toEqual([]);
+        expect(store.getItems()).toEqual(disk.data.wishlist_fast);
     });
 
     test('does nothing without a loaded character', async () => {

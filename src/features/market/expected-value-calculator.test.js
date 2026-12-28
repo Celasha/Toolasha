@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { runInNewContext } from 'node:vm';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { calculateEVBatch as mockCalculateEVBatch } from '../../utils/ev-worker-manager.js';
 
 const {
     mockGetItemPrice,
@@ -13,7 +15,6 @@ const {
     mockGetCustomPrice,
     mockResolveShopRedemptionValue,
     mockResolveCurrencyValue,
-    mockCalculateEVBatch,
 } = vi.hoisted(() => {
     const getItemPrice = vi.fn();
     return {
@@ -27,7 +28,6 @@ const {
         mockGetCustomPrice: vi.fn(() => null),
         mockResolveShopRedemptionValue: vi.fn(),
         mockResolveCurrencyValue: vi.fn(),
-        mockCalculateEVBatch: vi.fn(),
     };
 });
 
@@ -35,8 +35,47 @@ vi.mock('../../utils/market-data.js', () => ({
     getItemPrice: mockGetItemPrice,
     getItemPriceOutlierInfo: mockGetItemPriceOutlierInfo,
 }));
-vi.mock('../../utils/ev-worker-manager.js', () => ({ calculateEVBatch: mockCalculateEVBatch }));
-vi.mock('../../utils/token-valuation.js', () => ({ calculateDungeonTokenValue: mockCalculateDungeonTokenValue }));
+vi.mock('../../utils/ev-worker-manager.js', async (importOriginal) => ({
+    calculateEVBatch: vi.fn((await importOriginal()).calculateEVBatch),
+}));
+
+// Run the actual inline EV worker with a single in-process queue in jsdom.
+vi.mock('../../utils/worker-pool.js', () => ({
+    default: class {
+        constructor(blob) {
+            this.blob = blob;
+        }
+        async initialize() {
+            const script = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(reader.error);
+                reader.readAsText(this.blob);
+            });
+            this.worker = {};
+            runInNewContext(script, { self: this.worker });
+        }
+        getStats() {
+            return { poolSize: 1 };
+        }
+        async executeAll(tasks) {
+            return tasks.map((data, taskId) => {
+                let response;
+                this.worker.postMessage = (message) => {
+                    response = message;
+                };
+                this.worker.onmessage({ data: { taskId, data } });
+                if (response.error) throw new Error(response.error);
+                return response.result;
+            });
+        }
+    },
+}));
+
+vi.mock('../../utils/token-valuation.js', async (importOriginal) => ({
+    ...(await importOriginal()),
+    calculateDungeonTokenValue: mockCalculateDungeonTokenValue,
+}));
 vi.mock('../../utils/shop-redemption-valuation.js', () => ({
     resolveShopRedemptionValue: mockResolveShopRedemptionValue,
     resolveCurrencyValue: mockResolveCurrencyValue,
@@ -51,17 +90,13 @@ vi.mock('../settings/custom-price-overrides.js', () => ({ getCustomPrice: mockGe
 
 import expectedValueCalculator from './expected-value-calculator.js';
 
-describe('resolveSellSideValue', () => {
-    beforeEach(() => {
-        mockGetItemPrice.mockReset();
-        mockCalculateDungeonTokenValue.mockReset();
-        mockGetSetting.mockReset().mockReturnValue(true);
-        mockGetCustomPrice.mockReset().mockReturnValue(null);
-        mockResolveShopRedemptionValue.mockReset();
-        mockResolveCurrencyValue.mockReset();
-        expectedValueCalculator.containerCache.clear();
-    });
+beforeEach(() => {
+    vi.resetAllMocks();
+    expectedValueCalculator.containerCache.clear();
+    expectedValueCalculator.isInitialized = false;
+});
 
+describe('resolveSellSideValue', () => {
     test('Coin resolves to face value 1, never taxed', () => {
         expect(expectedValueCalculator.resolveSellSideValue('/items/coin')).toEqual({
             value: 1,
@@ -93,7 +128,7 @@ describe('resolveSellSideValue', () => {
         expect(expectedValueCalculator.resolveSellSideValue('/items/cowbell')).toBeNull();
     });
 
-    test('dungeon tokens resolve via calculateDungeonTokenValue, never taxed', () => {
+    test('dungeon token valuation requires tax on the eventual sale', () => {
         mockCalculateDungeonTokenValue.mockReturnValue({ value: 42, isOutlier: false });
         const result = expectedValueCalculator.resolveSellSideValue('/items/chimerical_token');
         expect(mockCalculateDungeonTokenValue).toHaveBeenCalledWith(
@@ -152,11 +187,11 @@ describe('resolveSellSideValue', () => {
         expect(mockResolveShopRedemptionValue).not.toHaveBeenCalled();
     });
 
-    test('allowIndirect resolves an unpriced shop-redeemable item as shopRedemption, never taxed', () => {
+    test.each([true, false])('shop redemptions propagate isOutlier=%s without another tax', (isOutlier) => {
         mockGetItemPrice.mockReturnValue(null);
         mockResolveShopRedemptionValue.mockReturnValue({
             value: 30000,
-            isOutlier: false,
+            isOutlier,
             currencyHrid: '/items/labyrinth_token',
             tokenCost: 30,
             outputCount: 1,
@@ -168,30 +203,7 @@ describe('resolveSellSideValue', () => {
             value: 30000,
             source: 'shopRedemption',
             needsTax: false,
-            isOutlier: false,
-            currencyHrid: '/items/labyrinth_token',
-            tokenCost: 30,
-            outputCount: 1,
-        });
-    });
-
-    test('allowIndirect propagates the outlier flag from the redemption chain', () => {
-        mockGetItemPrice.mockReturnValue(null);
-        mockResolveShopRedemptionValue.mockReturnValue({
-            value: 30000,
-            isOutlier: true,
-            currencyHrid: '/items/labyrinth_token',
-            tokenCost: 30,
-            outputCount: 1,
-        });
-
-        expect(
-            expectedValueCalculator.resolveSellSideValue('/items/seal_of_efficiency', 0, { allowIndirect: true })
-        ).toEqual({
-            value: 30000,
-            source: 'shopRedemption',
-            needsTax: false,
-            isOutlier: true,
+            isOutlier,
             currencyHrid: '/items/labyrinth_token',
             tokenCost: 30,
             outputCount: 1,
@@ -309,24 +321,14 @@ describe('resolveSellSideValue', () => {
         });
     });
 
-    test('allowIndirect prices a dropped shop currency itself at its best tradeable redemption', () => {
+    test.each([true, false])('shop currencies propagate isOutlier=%s without another tax', (isOutlier) => {
         mockGetItemPrice.mockReturnValue(null);
         mockResolveShopRedemptionValue.mockReturnValue(null);
-        mockResolveCurrencyValue.mockReturnValue({ value: 6725, isOutlier: false });
+        mockResolveCurrencyValue.mockReturnValue({ value: 6725, isOutlier });
 
         expect(
             expectedValueCalculator.resolveSellSideValue('/items/labyrinth_token', 0, { allowIndirect: true })
-        ).toEqual({ value: 6725, source: 'specialCurrency', needsTax: false, isOutlier: false });
-    });
-
-    test('allowIndirect propagates the outlier flag from the currency valuation', () => {
-        mockGetItemPrice.mockReturnValue(null);
-        mockResolveShopRedemptionValue.mockReturnValue(null);
-        mockResolveCurrencyValue.mockReturnValue({ value: 6725, isOutlier: true });
-
-        expect(
-            expectedValueCalculator.resolveSellSideValue('/items/labyrinth_token', 0, { allowIndirect: true })
-        ).toEqual({ value: 6725, source: 'specialCurrency', needsTax: false, isOutlier: true });
+        ).toEqual({ value: 6725, source: 'specialCurrency', needsTax: false, isOutlier });
     });
 
     test('an unpriced non-currency item stays null when both indirect paths fail', () => {
@@ -398,13 +400,7 @@ describe('resolveSellSideValue', () => {
 
 describe('allowIndirect threading through the EV path', () => {
     beforeEach(() => {
-        mockGetItemPrice.mockReset().mockReturnValue(null);
-        mockGetInitClientData.mockReset();
-        mockGetItemDetails.mockReset();
-        mockGetCustomPrice.mockReset().mockReturnValue(null);
-        mockResolveShopRedemptionValue.mockReset();
-        mockResolveCurrencyValue.mockReset();
-        expectedValueCalculator.containerCache.clear();
+        mockGetItemPrice.mockReturnValue(null);
         expectedValueCalculator.isInitialized = true;
         mockGetItemDetails.mockImplementation((hrid) =>
             hrid === '/items/chest'
@@ -446,7 +442,7 @@ describe('allowIndirect threading through the EV path', () => {
         const ev = expectedValueCalculator.calculateExpectedValue('/items/chest', { allowIndirect: true });
 
         expect(ev.drops[0].hasPriceData).toBe(true);
-        // 1 * 1 * 30000, no tax - untradeable drops are never taxed
+        // The shop redemption value already accounts for tax.
         expect(ev.drops[0].expectedValue).toBe(30000);
         expect(ev.expectedValue).toBe(30000);
     });
@@ -490,14 +486,6 @@ describe('allowIndirect threading through the EV path', () => {
 });
 
 describe('resolveBuySideValue', () => {
-    beforeEach(() => {
-        mockGetItemPrice.mockReset();
-        mockCalculateDungeonTokenValue.mockReset();
-        mockGetSetting.mockReset().mockReturnValue(true);
-        mockGetCustomPrice.mockReset().mockReturnValue(null);
-        expectedValueCalculator.containerCache.clear();
-    });
-
     test('Coin resolves to face value 1', () => {
         expect(expectedValueCalculator.resolveBuySideValue('/items/coin')).toEqual({
             value: 1,
@@ -569,14 +557,6 @@ describe('resolveBuySideValue', () => {
 });
 
 describe('getDropPrice regression (must match resolveSellSideValue().value exactly)', () => {
-    beforeEach(() => {
-        mockGetItemPrice.mockReset();
-        mockCalculateDungeonTokenValue.mockReset();
-        mockGetSetting.mockReset().mockReturnValue(true);
-        mockGetCustomPrice.mockReset().mockReturnValue(null);
-        expectedValueCalculator.containerCache.clear();
-    });
-
     test('Coin', () => {
         expect(expectedValueCalculator.getDropPrice('/items/coin')).toBe(1);
     });
@@ -608,14 +588,6 @@ describe('getDropPrice regression (must match resolveSellSideValue().value exact
 });
 
 describe('getDropBreakdown (regression - tax application unchanged by the resolveSellSideValue extraction)', () => {
-    beforeEach(() => {
-        mockGetItemPrice.mockReset();
-        mockGetInitClientData.mockReset();
-        mockGetItemDetails.mockReset();
-        mockGetCustomPrice.mockReset().mockReturnValue(null);
-        expectedValueCalculator.containerCache.clear();
-    });
-
     test('applies market tax to tradeable drops but not to Coin', () => {
         mockGetInitClientData.mockReturnValue({
             openableLootDropMap: {
@@ -699,8 +671,6 @@ describe('getDropBreakdown (regression - tax application unchanged by the resolv
 
 describe('getContainerTax', () => {
     beforeEach(() => {
-        mockGetItemPrice.mockReset();
-        expectedValueCalculator.containerCache.clear();
         mockGetItemDetails.mockImplementation((hrid) => ({ name: hrid, isOpenable: false }));
         mockGetItemPrice.mockImplementation((hrid) => (hrid === '/items/cheese' ? 100 : null));
     });
@@ -711,6 +681,7 @@ describe('getContainerTax', () => {
                 '/items/test_chest': [
                     { itemHrid: '/items/coin', dropRate: 1, minCount: 100, maxCount: 100 },
                     { itemHrid: '/items/cheese', dropRate: 0.5, minCount: 10, maxCount: 10 },
+                    { itemHrid: '/items/unpriced', dropRate: 1, minCount: 1, maxCount: 1 },
                 ],
             },
         });
@@ -769,71 +740,35 @@ describe('getDropPriceInfo', () => {
 
 describe('calculateExpectedValue hasOutlierPrices aggregate', () => {
     beforeEach(() => {
-        mockGetItemPrice.mockReset();
-        mockGetItemPriceOutlierInfo.mockReset();
-        mockGetInitClientData.mockReset();
-        mockGetItemDetails.mockReset();
-        mockGetCustomPrice.mockReset().mockReturnValue(null);
-        expectedValueCalculator.containerCache.clear();
         expectedValueCalculator.isInitialized = true;
     });
 
-    test('flags hasOutlierPrices true when any drop price was substituted', () => {
-        mockGetInitClientData.mockReturnValue({
-            openableLootDropMap: {
-                '/items/test_chest': [{ itemHrid: '/items/cheese', dropRate: 1, minCount: 1, maxCount: 1 }],
-            },
-        });
-        mockGetItemDetails.mockImplementation((hrid) =>
-            hrid === '/items/test_chest'
-                ? { name: 'Test Chest', isOpenable: true }
-                : { name: 'Cheese', isTradable: true, isOpenable: false }
-        );
-        mockGetItemPriceOutlierInfo.mockReturnValue({ value: 100, isOutlier: true });
+    test.each([true, false])('reflects an interior drop with isOutlier=%s', (isOutlier) => {
+        const drops = ['/items/a', '/items/b', '/items/c'].map((itemHrid) => ({
+            itemHrid,
+            dropRate: 1,
+            minCount: 1,
+            maxCount: 1,
+        }));
+        mockGetInitClientData.mockReturnValue({ openableLootDropMap: { '/items/test_chest': drops } });
+        mockGetItemDetails.mockImplementation((hrid) => ({ name: hrid, isOpenable: hrid === '/items/test_chest' }));
+        mockGetItemPriceOutlierInfo.mockImplementation((hrid) => ({
+            value: 100,
+            isOutlier: hrid === '/items/b' && isOutlier,
+        }));
 
         const ev = expectedValueCalculator.calculateExpectedValue('/items/test_chest');
-
-        expect(ev.hasOutlierPrices).toBe(true);
-    });
-
-    test('flags hasOutlierPrices false when no drop price was substituted', () => {
-        mockGetInitClientData.mockReturnValue({
-            openableLootDropMap: {
-                '/items/test_chest': [{ itemHrid: '/items/cheese', dropRate: 1, minCount: 1, maxCount: 1 }],
-            },
-        });
-        mockGetItemDetails.mockImplementation((hrid) =>
-            hrid === '/items/test_chest'
-                ? { name: 'Test Chest', isOpenable: true }
-                : { name: 'Cheese', isTradable: true, isOpenable: false }
-        );
-        mockGetItemPriceOutlierInfo.mockReturnValue({ value: 100, isOutlier: false });
-
-        const ev = expectedValueCalculator.calculateExpectedValue('/items/test_chest');
-
-        expect(ev.hasOutlierPrices).toBe(false);
+        expect(ev.hasOutlierPrices).toBe(isOutlier);
     });
 });
 
 describe('worker-path price map', () => {
-    beforeEach(() => {
-        mockGetItemPrice.mockReset();
-        // Restore the delegating outlier-info wrapper - the hasOutlierPrices describe leaves a
-        // hardcoded {value, isOutlier} return on it, which would leak into every unpriced drop.
-        mockGetItemPriceOutlierInfo.mockReset();
-        mockCalculateDungeonTokenValue.mockReset();
-        mockGetSetting.mockReset().mockReturnValue(true);
-        mockGetCustomPrice.mockReset().mockReturnValue(null);
-        mockGetItemDetails.mockReset();
-        mockCalculateEVBatch.mockReset();
-        mockGetInitClientData.mockReset();
-        // Same leak-guard for the indirect-chain resolvers - earlier describes leave hardcoded
-        // returns on them inside test bodies.
-        mockResolveShopRedemptionValue.mockReset();
-        mockResolveCurrencyValue.mockReset();
-        expectedValueCalculator.containerCache.clear();
+    afterEach(() => {
+        // A failed worker silently falls back to the main thread in production.
+        for (const result of mockCalculateEVBatch.mock.settledResults) {
+            expect(result.type).toBe('fulfilled');
+        }
     });
-
     test('buildPriceMap carries the needsTax contract with the real omitted-field data shape', () => {
         const initData = {
             openableLootDropMap: {
@@ -863,7 +798,6 @@ describe('worker-path price map', () => {
             },
         });
         mockCalculateDungeonTokenValue.mockReturnValue({ value: 7, isOutlier: false });
-        mockCalculateEVBatch.mockResolvedValue([{ containerHrid: '/items/test_chest', ev: 7 }]);
 
         await expectedValueCalculator.calculateNestedContainers();
 
@@ -917,20 +851,6 @@ describe('worker-path price map', () => {
             const chestEv = opts && opts.containerValueLookup ? opts.containerValueLookup('/items/task_chest') : 0;
             return chestEv > 0 ? { value: chestEv / 100, isOutlier: false } : null;
         });
-        // Worker stub: the chest always nets 40000 from its gem; the gift recomputes from whatever
-        // token price this iteration's priceMap carries.
-        mockCalculateEVBatch.mockImplementation((containerData) =>
-            Promise.resolve(
-                containerData.map((c) => {
-                    if (c.containerHrid === '/items/task_chest') {
-                        return { containerHrid: c.containerHrid, ev: 40000 };
-                    }
-                    const tokenPrice = c.priceMap['/items/task_token'] ? c.priceMap['/items/task_token'].price : 0;
-                    return { containerHrid: c.containerHrid, ev: tokenPrice > 0 ? 0.1 * tokenPrice : 0 };
-                })
-            )
-        );
-
         await expectedValueCalculator.calculateNestedContainers();
 
         // Iteration 1 started from an empty cache: the token was still unpriced.
@@ -938,18 +858,16 @@ describe('worker-path price map', () => {
         const firstGift = firstPayload.find((c) => c.containerHrid === '/items/violet_gift');
         expect(firstGift.priceMap['/items/task_token']).toEqual({ price: null, needsTax: false });
 
-        // Fixed point: token = 40000 chest EV / 100 token cost = 400; gift = 10% of one token.
+        // The taxed gem nets 38,400 per chest. A 100-token chest gives 384 per token.
         const lastPayload = mockCalculateEVBatch.mock.calls[mockCalculateEVBatch.mock.calls.length - 1][0];
         const lastGift = lastPayload.find((c) => c.containerHrid === '/items/violet_gift');
-        expect(lastGift.priceMap['/items/task_token']).toEqual({ price: 400, needsTax: false });
-        expect(expectedValueCalculator.containerCache.get('/items/task_chest')).toBe(40000);
-        expect(expectedValueCalculator.containerCache.get('/items/violet_gift')).toBe(40);
+        expect(lastGift.priceMap['/items/task_token']).toEqual({ price: 384, needsTax: false });
+        expect(expectedValueCalculator.containerCache.get('/items/task_chest')).toBe(38400);
+        expect(expectedValueCalculator.containerCache.get('/items/violet_gift')).toBeCloseTo(38.4);
+        expect(expectedValueCalculator.calculateSingleContainer('/items/violet_gift')).toBeCloseTo(38.4);
     });
 
     test('worker path keeps non-chain containers at market-only cached EVs (no accidental repricing)', async () => {
-        // Invariance side of the review scope note: an unpriced drop with no shop-redemption or
-        // special-currency chain must keep contributing nothing to background-cached EVs, exactly
-        // as before allowIndirect was enabled on this path.
         mockGetInitClientData.mockReturnValue({
             openableLootDropMap: {
                 '/items/mixed_chest': [
@@ -961,29 +879,17 @@ describe('worker-path price map', () => {
         mockGetItemPrice.mockImplementation((hrid) => (hrid === '/items/cheese' ? 100 : null));
         mockResolveShopRedemptionValue.mockReturnValue(null);
         mockResolveCurrencyValue.mockReturnValue(null);
-        mockCalculateEVBatch.mockImplementation((containerData) =>
-            Promise.resolve(
-                containerData.map((c) => {
-                    const cheese = c.priceMap['/items/cheese'];
-                    return { containerHrid: c.containerHrid, ev: cheese && cheese.price > 0 ? cheese.price : 0 };
-                })
-            )
-        );
-
         await expectedValueCalculator.calculateNestedContainers();
 
         const payload = mockCalculateEVBatch.mock.calls[0][0];
         const mixedChest = payload.find((c) => c.containerHrid === '/items/mixed_chest');
         expect(mixedChest.priceMap['/items/mystery_junk']).toEqual({ price: null, needsTax: false });
         expect(mixedChest.priceMap['/items/cheese']).toEqual({ price: 100, needsTax: true });
-        expect(expectedValueCalculator.containerCache.get('/items/mixed_chest')).toBe(100);
+        expect(expectedValueCalculator.containerCache.get('/items/mixed_chest')).toBe(96);
+        expect(expectedValueCalculator.calculateSingleContainer('/items/mixed_chest')).toBe(96);
     });
 
-    test('worker path prices dropped shop-redemption items through the indirect chain (intentional scope change)', async () => {
-        // Intentional side of the review scope note: before this change the background paths left
-        // tier-1/2 drops unpriced (only the live Openable-Analytics display path priced them), so
-        // enabling allowIndirect here retroactively raises cached EVs for containers holding such
-        // drops. The PR body discloses this under "Consumer impact" - this test locks it in.
+    test('worker includes shop-redemption values in cached EVs', async () => {
         mockGetInitClientData.mockReturnValue({
             openableLootDropMap: {
                 '/items/loot_chest': [{ itemHrid: '/items/seal', dropRate: 0.5, minCount: 1, maxCount: 1 }],
@@ -992,15 +898,6 @@ describe('worker-path price map', () => {
         mockGetItemPrice.mockReturnValue(null);
         mockResolveShopRedemptionValue.mockReturnValue({ value: 300, isOutlier: false });
         mockResolveCurrencyValue.mockReturnValue(null);
-        mockCalculateEVBatch.mockImplementation((containerData) =>
-            Promise.resolve(
-                containerData.map((c) => {
-                    const seal = c.priceMap['/items/seal'];
-                    return { containerHrid: c.containerHrid, ev: seal && seal.price > 0 ? 0.5 * seal.price : 0 };
-                })
-            )
-        );
-
         await expectedValueCalculator.calculateNestedContainers();
 
         const payload = mockCalculateEVBatch.mock.calls[0][0];

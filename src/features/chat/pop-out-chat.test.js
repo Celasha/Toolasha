@@ -104,9 +104,10 @@ describe('Pop-out chat', () => {
                     { hrid: general, name: 'General' },
                     { hrid: trade, name: 'Trade' },
                 ],
-                messageBuffer: { [trade]: messages },
+                messageBuffer: { [general]: [{ sName: 'Sender', m: 'First history' }], [trade]: messages },
             });
             const list = win.document.querySelector('.pane-messages');
+            expect(list.textContent).toContain('First history');
             const height = vi.fn(() => 900);
             Object.defineProperty(list, 'scrollHeight', { get: height });
             const select = win.document.querySelector('.pane-channel-select');

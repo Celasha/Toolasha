@@ -77,21 +77,16 @@ class EstimatedListingAge {
 
         this.isInitialized = true;
 
-        // Load historical data from storage
         await this.loadHistoricalData();
 
-        // Load cached order books from storage
         await this.loadOrderBooksCache();
 
-        // Load initial listings from dataManager
         this.loadInitialListings();
 
-        // Setup WebSocket listeners to collect your listing IDs
         this.setupWebSocketListeners();
 
         // Display-only features: DOM observers for age columns
         if (config.getSetting('market_showEstimatedListingAge')) {
-            // Setup DOM observer for order book table
             this.setupObserver();
 
             // Setup DOM observer for My Listings table (expired detection)
@@ -114,7 +109,7 @@ class EstimatedListingAge {
             const stored = await storage.getJSON(this.storageKey, 'marketListings', []);
 
             // Load all historical data (no time-based filtering)
-            this.knownListings = stored.sort((a, b) => a.id - b.id);
+            this.knownListings = stored;
 
             // Add hardcoded seed listings for baseline estimation accuracy
             // These are anchor points from RWI script author's data
@@ -133,7 +128,6 @@ class EstimatedListingAge {
                 }
             }
 
-            // Re-sort after adding seeds
             this.knownListings.sort((a, b) => a.id - b.id);
         } catch (error) {
             console.error('[EstimatedListingAge] Failed to load historical data:', error);
@@ -184,12 +178,10 @@ class EstimatedListingAge {
      * Setup WebSocket listeners to collect your listing IDs and order book data
      */
     setupWebSocketListeners() {
-        // Handle initial character data
         const initHandler = (data) => {
             this._recordListings([], data.myMarketListings);
         };
 
-        // Handle listing updates
         const updateHandler = (data) => {
             // The history viewer will mark new listings as active.
             const newListings = data.newMarketListings?.map((listing) => ({ ...listing, _toolashaStatus: 'unknown' }));
@@ -239,19 +231,9 @@ class EstimatedListingAge {
                     for (const orderBook of orderBooksArray) {
                         if (!orderBook) continue;
 
-                        // Process asks
-                        if (orderBook.asks) {
-                            for (const listing of orderBook.asks) {
-                                if (!listing.createdTimestamp && listing.listingId) {
-                                    const estimatedTimestamp = this.estimateTimestamp(listing.listingId);
-                                    listing.createdTimestamp = new Date(estimatedTimestamp).toISOString();
-                                }
-                            }
-                        }
-
-                        // Process bids
-                        if (orderBook.bids) {
-                            for (const listing of orderBook.bids) {
+                        for (const side of [orderBook.asks, orderBook.bids]) {
+                            if (!side) continue;
+                            for (const listing of side) {
                                 if (!listing.createdTimestamp && listing.listingId) {
                                     const estimatedTimestamp = this.estimateTimestamp(listing.listingId);
                                     listing.createdTimestamp = new Date(estimatedTimestamp).toISOString();
@@ -271,32 +253,20 @@ class EstimatedListingAge {
 
                 // Update market API with fresh prices from order book
                 if (orderBooks) {
-                    // Handle both array and object format for orderBooks
+                    const updatePrice = (orderBook, enhancementLevel) => {
+                        if (!orderBook) return;
+                        const topAsk = orderBook.asks?.[0]?.price ?? null;
+                        const bids = orderBook.bids;
+                        const topBid = bids?.length > 0 ? bids[0].price : null;
+                        if (topAsk !== null || topBid !== null) {
+                            marketAPI.updatePrice(itemHrid, enhancementLevel, topAsk, topBid);
+                        }
+                    };
                     if (Array.isArray(orderBooks)) {
-                        // Enhancement level is the ARRAY INDEX
-                        orderBooks.forEach((orderBook, enhancementLevel) => {
-                            if (!orderBook) return; // Skip empty slots in sparse array
-                            const topAsk = orderBook.asks?.[0]?.price ?? null;
-                            const bids = orderBook.bids;
-                            const topBid = bids?.length > 0 ? bids[0].price : null;
-
-                            // Only update if we have at least one price
-                            if (topAsk !== null || topBid !== null) {
-                                marketAPI.updatePrice(itemHrid, enhancementLevel, topAsk, topBid);
-                            }
-                        });
+                        orderBooks.forEach(updatePrice);
                     } else {
-                        // Fallback: Handle object format { "0": {...}, "5": {...} }
-                        for (const [level, orderBook] of Object.entries(orderBooks)) {
-                            if (!orderBook) continue;
-                            const enhancementLevel = parseInt(level, 10);
-                            const topAsk = orderBook.asks?.[0]?.price ?? null;
-                            const bids = orderBook.bids;
-                            const topBid = bids?.length > 0 ? bids[0].price : null;
-
-                            if (topAsk !== null || topBid !== null) {
-                                marketAPI.updatePrice(itemHrid, enhancementLevel, topAsk, topBid);
-                            }
+                        for (const [level, book] of Object.entries(orderBooks)) {
+                            updatePrice(book, parseInt(level, 10));
                         }
                     }
                 }
@@ -442,7 +412,6 @@ class EstimatedListingAge {
      * Setup DOM observer to watch for order book table
      */
     setupObserver() {
-        // Observe the main order book container
         this.unregisterObserver = domObserver.onClass(
             'EstimatedListingAge',
             'MarketplacePanel_orderBooksContainer',
@@ -456,7 +425,6 @@ class EstimatedListingAge {
      * Setup DOM observer for My Listings table to detect expired listings
      */
     setupMyListingsObserver() {
-        // Watch for the My Listings table container
         this.unregisterMyListingsObserver = domObserver.onClass(
             'EstimatedListingAge_MyListings',
             'MarketplacePanel_myListingsTableContainer__2s6pm',
@@ -484,7 +452,6 @@ class EstimatedListingAge {
             try {
                 const allCells = row.querySelectorAll('td');
 
-                // Get status cell (first td)
                 const statusCell = allCells[0];
                 if (!statusCell) continue;
 
@@ -523,7 +490,6 @@ class EstimatedListingAge {
 
                 if (price === null) continue;
 
-                // Find matching listing in our stored data
                 const matchingListing = this.knownListings.find(
                     (listing) =>
                         listing.isSell === isSell &&
@@ -555,7 +521,6 @@ class EstimatedListingAge {
 
         if (!match) return null;
 
-        // Remove commas from number
         const value = parseFloat(match[1].replace(/,/g, ''));
         const suffix = match[2];
 
@@ -582,17 +547,14 @@ class EstimatedListingAge {
             return;
         }
 
-        // Find the buy and sell tables
         const tables = container.querySelectorAll('table');
 
         if (tables.length < 2) {
             return; // Need both buy and sell tables
         }
 
-        // Mark as processed
         container.classList.add('mwi-estimated-age-set');
 
-        // Process both tables
         tables.forEach((table) => {
             this.addAgeColumn(table);
         });
@@ -614,7 +576,6 @@ class EstimatedListingAge {
         thead.querySelectorAll('.mwi-estimated-age-header').forEach((el) => el.remove());
         tbody.querySelectorAll('.mwi-estimated-age-cell').forEach((el) => el.remove());
 
-        // Get current item and order book data
         const currentItemHrid = this.getCurrentItemHrid();
 
         if (!currentItemHrid || !this.orderBooksCache[currentItemHrid]) {
@@ -625,7 +586,6 @@ class EstimatedListingAge {
         // Support both old format (direct data) and new format ({data, lastUpdated})
         const orderBookData = cacheEntry.data || cacheEntry;
 
-        // Get current enhancement level being viewed
         const enhancementLevel = this.getCurrentEnhancementLevel();
 
         // Determine if this is buy or sell table (asks = sell, bids = buy)
@@ -633,7 +593,6 @@ class EstimatedListingAge {
             table.closest('[class*="orderBookTableContainer"]') ===
             table.closest('[class*="orderBooksContainer"]')?.children[0];
 
-        // Access orderBooks by enhancement level (orderBooks is an object, not array)
         // For non-equipment items, only level 0 exists
         // For equipment, there can be orderBooks[0], orderBooks[1], etc.
         const orderBookAtLevel = orderBookData.orderBooks?.[enhancementLevel];
@@ -645,7 +604,6 @@ class EstimatedListingAge {
 
         const listings = isSellTable ? orderBookAtLevel.asks || [] : orderBookAtLevel.bids || [];
 
-        // Add header
         const header = document.createElement('th');
         header.classList.add('mwi-estimated-age-header');
         header.textContent = t('estimatedListingAge.ageColumnHeader');
@@ -654,8 +612,9 @@ class EstimatedListingAge {
 
         // Track which of user's listings have been matched to prevent duplicates
         const usedListingIds = new Set();
+        let activeListingIds;
+        let allOrderBookIds;
 
-        // Add age cells to each row
         const rows = tbody.querySelectorAll('tr');
         let index = 0;
 
@@ -683,7 +642,6 @@ class EstimatedListingAge {
                 );
 
                 if (yourListing) {
-                    // Mark this listing as used
                     usedListingIds.add(yourListing.id);
 
                     // Exact timestamp for your listing
@@ -714,13 +672,10 @@ class EstimatedListingAge {
                     const price = this.parsePrice(priceText);
                     const quantity = this.parseQuantity(quantityText);
                     if (price === null) return;
-                    const activeListings = dataManager.getMarketListings();
-                    const activeListingIds = new Set(activeListings.map((l) => l.id));
-
-                    // Match from knownListings (filtering out already-used and top-20 listings)
-                    // Find ALL potential matches, then pick the newest one (highest ID)
-                    const allOrderBookIds = new Set(listings.map((l) => l.listingId));
-                    const potentialMatches = this.knownListings.filter((listing) => {
+                    // Only overflow rows need these indexes. Take the oldest unused match in DOM order.
+                    activeListingIds ??= new Set(dataManager.getMarketListings().map((l) => l.id));
+                    allOrderBookIds ??= new Set(listings.map((l) => l.listingId));
+                    const matchedListing = this.knownListings.find((listing) => {
                         if (usedListingIds.has(listing.id)) return false;
                         if (allOrderBookIds.has(listing.id)) return false; // Skip top 20
                         if (!activeListingIds.has(listing.id)) return false; // Only match active listings
@@ -731,9 +686,6 @@ class EstimatedListingAge {
                         const sideMatch = listing.isSell === isSellTable;
                         return itemMatch && priceMatch && qtyMatch && sideMatch;
                     });
-
-                    // Pick the first match (oldest ID) to preserve DOM order
-                    const matchedListing = potentialMatches.length > 0 ? potentialMatches[0] : null;
 
                     if (matchedListing) {
                         usedListingIds.add(matchedListing.id);
@@ -797,7 +749,6 @@ class EstimatedListingAge {
                     const quantity = this.parseQuantity(quantityText);
                     if (price === null) continue;
 
-                    // Find matching listing from YOUR listings
                     const matchedListing = this.knownListings.find((listing) => {
                         const priceMatch = Math.abs(listing.price - price) < 0.01;
                         const qtyMatch = listing.orderQuantity - listing.filledQuantity === quantity;
@@ -910,7 +861,6 @@ class EstimatedListingAge {
         const maxId = this.knownListings[this.knownListings.length - 1].id;
 
         let estimate;
-        // Check if ID is within known range
         if (listingId >= minId && listingId <= maxId) {
             estimate = this.linearInterpolation(listingId);
         } else {

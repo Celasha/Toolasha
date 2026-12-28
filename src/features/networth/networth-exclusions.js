@@ -86,6 +86,12 @@ export function isExcluded(type, value) {
     return byType.get(type)?.has(value) ?? false;
 }
 
+function commitExclusions(list) {
+    replaceCache(list);
+    // Persist in the background after updating the in-memory index.
+    storage.setJSON(cacheKey, list, 'settings');
+}
+
 /**
  * Add an exclusion if it does not already exist. Persists to storage.
  * @param {string} type
@@ -97,9 +103,7 @@ export async function addExclusion(type, value) {
     if (!list || list !== cache || cacheKey !== getStorageKey()) return;
     if (!isExcluded(type, value)) {
         list.push({ type, value });
-        replaceCache(list);
-        // Fire-and-forget: persist in background so the UI updates instantly
-        storage.setJSON(cacheKey, list, 'settings');
+        commitExclusions(list);
     }
 }
 
@@ -115,9 +119,7 @@ export async function removeExclusion(type, value) {
     const idx = list.findIndex((e) => e.type === type && e.value === value);
     if (idx !== -1) {
         list.splice(idx, 1);
-        replaceCache(list);
-        // Fire-and-forget: persist in background so the UI updates instantly
-        storage.setJSON(cacheKey, list, 'settings');
+        commitExclusions(list);
     }
 }
 

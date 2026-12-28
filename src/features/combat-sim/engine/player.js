@@ -1,10 +1,24 @@
 import Ability from './ability.js';
 import Achievement from './achievement.js';
-import CombatUnit from './combat-unit.js';
+import CombatUnit, { BASE_COMBAT_STATS } from './combat-unit.js';
 import Consumable from './consumable.js';
 import Equipment from './equipment.js';
 import HouseRoom from './house-room.js';
 import Shrine from './shrine.js';
+
+const PLAYER_COMBAT_STATS = [
+    ...BASE_COMBAT_STATS,
+    'staminaExperience',
+    'intelligenceExperience',
+    'attackExperience',
+    'defenseExperience',
+    'meleeExperience',
+    'rangedExperience',
+    'magicExperience',
+    'retaliation',
+    'maxHitpointsRatio',
+    'maxManapointsRatio',
+];
 
 class Player extends CombatUnit {
     equipment = {
@@ -74,22 +88,12 @@ class Player extends CombatUnit {
     }
 
     updateCombatDetails() {
-        if (this.equipment['/equipment_types/main_hand']) {
-            this.combatDetails.combatStats.combatStyleHrid =
-                this.equipment['/equipment_types/main_hand'].getCombatStyle();
-            this.combatDetails.combatStats.damageType = this.equipment['/equipment_types/main_hand'].getDamageType();
-            this.combatDetails.combatStats.attackInterval =
-                this.equipment['/equipment_types/main_hand'].getCombatStat('attackInterval');
-            this.combatDetails.combatStats.primaryTraining =
-                this.equipment['/equipment_types/main_hand'].getPrimaryTraining();
-        } else if (this.equipment['/equipment_types/two_hand']) {
-            this.combatDetails.combatStats.combatStyleHrid =
-                this.equipment['/equipment_types/two_hand'].getCombatStyle();
-            this.combatDetails.combatStats.damageType = this.equipment['/equipment_types/two_hand'].getDamageType();
-            this.combatDetails.combatStats.attackInterval =
-                this.equipment['/equipment_types/two_hand'].getCombatStat('attackInterval');
-            this.combatDetails.combatStats.primaryTraining =
-                this.equipment['/equipment_types/two_hand'].getPrimaryTraining();
+        const weapon = this.equipment['/equipment_types/main_hand'] || this.equipment['/equipment_types/two_hand'];
+        if (weapon) {
+            this.combatDetails.combatStats.combatStyleHrid = weapon.getCombatStyle();
+            this.combatDetails.combatStats.damageType = weapon.getDamageType();
+            this.combatDetails.combatStats.attackInterval = weapon.getCombatStat('attackInterval');
+            this.combatDetails.combatStats.primaryTraining = weapon.getPrimaryTraining();
         } else {
             this.combatDetails.combatStats.combatStyleHrid = '/combat_styles/smash';
             this.combatDetails.combatStats.damageType = '/damage_types/physical';
@@ -104,80 +108,7 @@ class Player extends CombatUnit {
         }
 
         const equipped = Object.values(this.equipment).filter((item) => item != null);
-        [
-            'stabAccuracy',
-            'slashAccuracy',
-            'smashAccuracy',
-            'rangedAccuracy',
-            'magicAccuracy',
-            'stabDamage',
-            'slashDamage',
-            'smashDamage',
-            'rangedDamage',
-            'magicDamage',
-            'defensiveDamage',
-            'taskDamage',
-            'physicalAmplify',
-            'waterAmplify',
-            'natureAmplify',
-            'fireAmplify',
-            'healingAmplify',
-            'stabEvasion',
-            'slashEvasion',
-            'smashEvasion',
-            'rangedEvasion',
-            'magicEvasion',
-            'armor',
-            'waterResistance',
-            'natureResistance',
-            'fireResistance',
-            'maxHitpoints',
-            'maxManapoints',
-            'lifeSteal',
-            'hpRegenPer10',
-            'mpRegenPer10',
-            'physicalThorns',
-            'elementalThorns',
-            'combatDropRate',
-            'combatRareFind',
-            'combatDropQuantity',
-            'combatExperience',
-            'criticalRate',
-            'criticalDamage',
-            'armorPenetration',
-            'waterPenetration',
-            'naturePenetration',
-            'firePenetration',
-            'abilityHaste',
-            'tenacity',
-            'manaLeech',
-            'castSpeed',
-            'threat',
-            'parry',
-            'mayhem',
-            'pierce',
-            'curse',
-            'fury',
-            'weaken',
-            'ripple',
-            'bloom',
-            'blaze',
-            'attackSpeed',
-            'foodHaste',
-            'drinkConcentration',
-            'autoAttackDamage',
-            'abilityDamage',
-            'staminaExperience',
-            'intelligenceExperience',
-            'attackExperience',
-            'defenseExperience',
-            'meleeExperience',
-            'rangedExperience',
-            'magicExperience',
-            'retaliation',
-            'maxHitpointsRatio',
-            'maxManapointsRatio',
-        ].forEach((stat) => {
+        PLAYER_COMBAT_STATS.forEach((stat) => {
             let total = 0;
             for (const item of equipped) total += item.getCombatStat(stat);
             this.combatDetails.combatStats[stat] = total;

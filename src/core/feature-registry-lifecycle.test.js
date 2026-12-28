@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createDeferred } from '../test-support/deferred.js';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 
@@ -40,12 +41,8 @@ vi.mock('./marketplace-session.js', () => ({
     },
 }));
 
-function createDeferred() {
-    let resolve;
-    const promise = new Promise((resolver) => {
-        resolve = resolver;
-    });
-    return { promise, resolve };
+function registerFeature(registry, featureModule, key, name, healthCheck) {
+    registry.replaceFeatures([{ key, name, module: featureModule, initialize: featureModule.initialize, healthCheck }]);
 }
 
 beforeEach(() => {
@@ -54,7 +51,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     mocks.handlers.clear();
     mocks.currentCharacterId = 'a';
-    mocks.loadSettings.mockImplementation(async () => {});
+    mocks.loadSettings.mockReset();
 });
 
 afterEach(() => {
@@ -69,14 +66,7 @@ describe('FeatureRegistry character-switch lifecycle ownership', () => {
             cleanup: vi.fn(),
         };
 
-        registry.replaceFeatures([
-            {
-                key: 'dungeonTrackerUI',
-                name: 'Dungeon Tracker UI',
-                module: featureModule,
-                initialize: featureModule.initialize,
-            },
-        ]);
+        registerFeature(registry, featureModule, 'dungeonTrackerUI', 'Dungeon Tracker UI');
         await registry.initializeFeatures();
         registry.setupCharacterSwitchHandler();
 
@@ -99,14 +89,7 @@ describe('FeatureRegistry character-switch lifecycle ownership', () => {
             cleanup: vi.fn(() => cleanupGate.promise),
         };
 
-        registry.replaceFeatures([
-            {
-                key: 'itemCountDisplay',
-                name: 'Item Count Display',
-                module: featureModule,
-                initialize: featureModule.initialize,
-            },
-        ]);
+        registerFeature(registry, featureModule, 'itemCountDisplay', 'Item Count Display');
         await registry.initializeFeatures();
         registry.setupCharacterSwitchHandler();
 
@@ -134,14 +117,7 @@ describe('FeatureRegistry character-switch lifecycle ownership', () => {
             cleanup: vi.fn(() => cleanupGate.promise),
         };
 
-        registry.replaceFeatures([
-            {
-                key: 'itemCountDisplay',
-                name: 'Item Count Display',
-                module: featureModule,
-                initialize: featureModule.initialize,
-            },
-        ]);
+        registerFeature(registry, featureModule, 'itemCountDisplay', 'Item Count Display');
         await registry.initializeFeatures();
         registry.setupCharacterSwitchHandler();
 
@@ -172,14 +148,7 @@ describe('FeatureRegistry character-switch lifecycle ownership', () => {
             cleanup: vi.fn(() => cleanupGate.promise),
         };
 
-        registry.replaceFeatures([
-            {
-                key: 'itemCountDisplay',
-                name: 'Item Count Display',
-                module: featureModule,
-                initialize: featureModule.initialize,
-            },
-        ]);
+        registerFeature(registry, featureModule, 'itemCountDisplay', 'Item Count Display');
         await registry.initializeFeatures();
         registry.setupCharacterSwitchHandler();
 
@@ -199,7 +168,7 @@ describe('FeatureRegistry character-switch lifecycle ownership', () => {
         expect(featureModule.initialize).toHaveBeenCalledTimes(2);
     });
 
-    test('abandons settings loaded for a character that becomes stale mid-load', async () => {
+    test('skips initialization when a character becomes stale mid-load', async () => {
         const registry = (await import('./feature-registry.js')).default;
         const firstLoadGate = createDeferred();
         const initializedFor = [];
@@ -207,16 +176,9 @@ describe('FeatureRegistry character-switch lifecycle ownership', () => {
             initialize: vi.fn(() => initializedFor.push(mocks.currentCharacterId)),
             cleanup: vi.fn(),
         };
-        mocks.loadSettings.mockImplementationOnce(() => firstLoadGate.promise).mockImplementationOnce(async () => {});
+        mocks.loadSettings.mockReturnValueOnce(firstLoadGate.promise);
 
-        registry.replaceFeatures([
-            {
-                key: 'itemCountDisplay',
-                name: 'Item Count Display',
-                module: featureModule,
-                initialize: featureModule.initialize,
-            },
-        ]);
+        registerFeature(registry, featureModule, 'itemCountDisplay', 'Item Count Display');
         await registry.initializeFeatures();
         registry.setupCharacterSwitchHandler();
 
@@ -237,6 +199,23 @@ describe('FeatureRegistry character-switch lifecycle ownership', () => {
         expect(mocks.loadSettings).toHaveBeenCalledTimes(2);
         expect(mocks.applyColorSettings).toHaveBeenCalledTimes(1);
         expect(initializedFor).toEqual(['a', 'a']);
+    });
+
+    test('a failed settings load leaves the next switch able to reinitialize', async () => {
+        const registry = (await import('./feature-registry.js')).default;
+        const feature = { initialize: vi.fn(), cleanup: vi.fn() };
+        registerFeature(registry, feature, 'sample', 'Sample');
+        registry.setupCharacterSwitchHandler();
+        mocks.loadSettings.mockRejectedValueOnce(new Error('load failed'));
+        await mocks.handlers.get('character_switched')({ newId: 'a' });
+        expect(feature.initialize).not.toHaveBeenCalled();
+
+        mocks.currentCharacterId = 'b';
+        await mocks.handlers.get('character_switching')({ oldId: 'a', newId: 'b' });
+        const switched = mocks.handlers.get('character_switched')({ newId: 'b' });
+        await vi.advanceTimersByTimeAsync(50);
+        await switched;
+        expect(feature.initialize).toHaveBeenCalledOnce();
     });
 
     test('dungeon modules do not own additional character_switching cleanup listeners', () => {
@@ -260,14 +239,7 @@ describe('FeatureRegistry character-switch lifecycle ownership', () => {
             cleanup: vi.fn(),
         };
 
-        registry.replaceFeatures([
-            {
-                key: 'slowFeature',
-                name: 'Slow Feature',
-                module: featureModule,
-                initialize: featureModule.initialize,
-            },
-        ]);
+        registerFeature(registry, featureModule, 'slowFeature', 'Slow Feature');
         registry.setupCharacterSwitchHandler();
 
         // initialize() is still pending - featureInstances must already know about this feature.
@@ -292,14 +264,7 @@ describe('FeatureRegistry character-switch lifecycle ownership', () => {
             cleanup: vi.fn(),
         };
 
-        registry.replaceFeatures([
-            {
-                key: 'concurrentFeature',
-                name: 'Concurrent Feature',
-                module: featureModule,
-                initialize: featureModule.initialize,
-            },
-        ]);
+        registerFeature(registry, featureModule, 'concurrentFeature', 'Concurrent Feature');
 
         // Ownership is claimed synchronously before the first await, so a second call made before
         // the first one yields must see the key already owned and skip it entirely.
@@ -312,77 +277,62 @@ describe('FeatureRegistry character-switch lifecycle ownership', () => {
         expect(featureModule.initialize).toHaveBeenCalledTimes(1);
     });
 
-    test('CA-55: a stale resolve from a cleaned-up initialize cannot overwrite ownership reclaimed by a later init pass', async () => {
-        const registry = (await import('./feature-registry.js')).default;
-        const firstGate = createDeferred();
-        const secondGate = createDeferred();
-        const firstInstance = { tag: 'first' };
-        const secondInstance = { tag: 'second' };
-        let callCount = 0;
-        const featureModule = {
-            initialize: vi.fn(() => {
-                callCount += 1;
-                return callCount === 1 ? firstGate.promise : secondGate.promise;
-            }),
-            cleanup: vi.fn(),
-        };
+    test.each(['resolve', 'reject'])(
+        'stale initialization cannot overwrite reclaimed ownership on %s',
+        async (settlement) => {
+            const registry = (await import('./feature-registry.js')).default;
+            const firstGate = createDeferred();
+            const secondGate = createDeferred();
+            const firstInstance = { tag: 'first' };
+            const secondInstance = { tag: 'second' };
+            let callCount = 0;
+            const featureModule = {
+                initialize: vi.fn(() => {
+                    callCount += 1;
+                    return callCount === 1 ? firstGate.promise : secondGate.promise;
+                }),
+                cleanup: vi.fn(),
+            };
 
-        registry.replaceFeatures([
-            {
-                key: 'raceFeature',
-                name: 'Race Feature',
-                module: featureModule,
-                initialize: featureModule.initialize,
-            },
-        ]);
-        registry.setupCharacterSwitchHandler();
+            registerFeature(registry, featureModule, 'raceFeature', 'Race Feature');
+            registry.setupCharacterSwitchHandler();
 
-        const firstInit = registry.initializeFeatures();
+            const firstInit = registry.initializeFeatures();
 
-        mocks.currentCharacterId = 'b';
-        mocks.handlers.get('character_switching')({ oldId: 'a', newId: 'b' });
-        // cleanupFeatures() ran synchronously above: it saw the provisional ownership token (the
-        // real instance never arrived yet), called module cleanup with `null`, and removed ownership.
-        expect(featureModule.cleanup).toHaveBeenCalledTimes(1);
-        expect(featureModule.cleanup).toHaveBeenLastCalledWith(null);
+            mocks.currentCharacterId = 'b';
+            mocks.handlers.get('character_switching')({ oldId: 'a', newId: 'b' });
+            // cleanupFeatures() ran synchronously above: it saw the provisional ownership token (the
+            // real instance never arrived yet), called module cleanup with `null`, and removed ownership.
+            expect(featureModule.cleanup).toHaveBeenCalledTimes(1);
+            expect(featureModule.cleanup).toHaveBeenLastCalledWith(null);
 
-        // A later init pass reclaims the now-empty key with a brand-new ownership token while the
-        // FIRST initialize() call is still pending.
-        const secondInit = registry.initializeFeatures();
-        expect(featureModule.initialize).toHaveBeenCalledTimes(2);
+            // A later init pass reclaims the now-empty key with a brand-new ownership token while the
+            // FIRST initialize() call is still pending.
+            const secondInit = registry.initializeFeatures();
+            expect(featureModule.initialize).toHaveBeenCalledTimes(2);
 
-        // The stale first call resolves after the second pass has already reclaimed ownership -
-        // it must not resurrect/overwrite the newer owner.
-        firstGate.resolve(firstInstance);
-        await firstInit;
+            if (settlement === 'reject') firstGate.reject(new Error('stale attempt'));
+            else firstGate.resolve(firstInstance);
+            await firstInit;
 
-        secondGate.resolve(secondInstance);
-        await secondInit;
+            secondGate.resolve(secondInstance);
+            await secondInit;
 
-        // Prove which instance actually ended up owning the slot by cleaning up again: it must be
-        // the second (current) instance, never the stale first instance the cleaned-up call
-        // resolved with.
-        mocks.currentCharacterId = 'a';
-        const switching = mocks.handlers.get('character_switching')({ oldId: 'b', newId: 'a' });
-        expect(featureModule.cleanup).toHaveBeenLastCalledWith(secondInstance);
-        await switching;
-    });
+            mocks.currentCharacterId = 'a';
+            const switching = mocks.handlers.get('character_switching')({ oldId: 'b', newId: 'a' });
+            expect(featureModule.cleanup).toHaveBeenLastCalledWith(secondInstance);
+            await switching;
+        }
+    );
 
-    test('CA-56: releasing provisional ownership on rejection only happens if this attempt still owns the key', async () => {
+    test('rejection releases the current claim so a later initialization can retry', async () => {
         const registry = (await import('./feature-registry.js')).default;
         const featureModule = {
             initialize: vi.fn(() => Promise.reject(new Error('boom'))),
             cleanup: vi.fn(),
         };
 
-        registry.replaceFeatures([
-            {
-                key: 'rejectingFeature',
-                name: 'Rejecting Feature',
-                module: featureModule,
-                initialize: featureModule.initialize,
-            },
-        ]);
+        registerFeature(registry, featureModule, 'rejectingFeature', 'Rejecting Feature');
 
         await registry.initializeFeatures();
         expect(featureModule.initialize).toHaveBeenCalledTimes(1);
@@ -406,15 +356,7 @@ describe('FeatureRegistry character-switch lifecycle ownership', () => {
             cleanup: vi.fn(),
         };
 
-        registry.replaceFeatures([
-            {
-                key: 'retryFeature',
-                name: 'Retry Feature',
-                module: featureModule,
-                initialize: featureModule.initialize,
-                healthCheck: () => true,
-            },
-        ]);
+        registerFeature(registry, featureModule, 'retryFeature', 'Retry Feature', () => true);
         registry.setupCharacterSwitchHandler();
 
         const retryPromise = registry.retryFailedFeatures([{ key: 'retryFeature' }]);

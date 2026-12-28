@@ -3,9 +3,8 @@
  *
  * Centralized functions for resolving display names to HRIDs, plus locale-independent
  * resolution via icon sprite references (see below) - prefer the sprite-based functions
- * over the name-based ones wherever a `<use>` element is reachable, since display names are
- * translated client-side and the name-based functions below only ever match the client's
- * English-language data, silently failing on any other game locale.
+ * over name-based matching where possible. Name lookups try translated and English
+ * display names before refined variants.
  */
 
 import dataManager from '../core/data-manager.js';
@@ -22,8 +21,22 @@ function lastHridSegment(hrid) {
     return hrid.slice(hrid.lastIndexOf('/') + 1);
 }
 
-let actionFragmentToHridMap = null;
-let skillFragmentToHridMap = null;
+const fragmentIndexes = new WeakMap();
+
+function lookupFragment(href, sprite, mapKey) {
+    if (!href || !href.includes(sprite)) return null;
+    const fragment = href.split('#')[1];
+    if (!fragment) return null;
+    const source = dataManager.getInitClientData()?.[mapKey];
+    if (!source) return null;
+    let index = fragmentIndexes.get(source);
+    if (!index) {
+        index = new Map();
+        for (const hrid of Object.keys(source)) index.set(lastHridSegment(hrid), hrid);
+        fragmentIndexes.set(source, index);
+    }
+    return index.get(fragment) || null;
+}
 let chatChannelNameToHridCache = null;
 let chatChannelNameToHridCacheSource = null;
 
@@ -35,19 +48,7 @@ let chatChannelNameToHridCacheSource = null;
  * @returns {string|null}
  */
 export function getActionHridFromIconHref(href) {
-    if (!href || !href.includes('actions_sprite')) return null;
-    const fragment = href.split('#')[1];
-    if (!fragment) return null;
-
-    if (!actionFragmentToHridMap) {
-        actionFragmentToHridMap = new Map();
-        const gameData = dataManager.getInitClientData();
-        for (const hrid of Object.keys(gameData?.actionDetailMap || {})) {
-            actionFragmentToHridMap.set(lastHridSegment(hrid), hrid);
-        }
-    }
-
-    return actionFragmentToHridMap.get(fragment) || null;
+    return lookupFragment(href, 'actions_sprite', 'actionDetailMap');
 }
 
 /**
@@ -58,26 +59,13 @@ export function getActionHridFromIconHref(href) {
  * @returns {string|null}
  */
 export function getSkillHridFromIconHref(href) {
-    if (!href || !href.includes('skills_sprite')) return null;
-    const fragment = href.split('#')[1];
-    if (!fragment) return null;
-
-    if (!skillFragmentToHridMap) {
-        skillFragmentToHridMap = new Map();
-        const gameData = dataManager.getInitClientData();
-        for (const hrid of Object.keys(gameData?.skillDetailMap || {})) {
-            skillFragmentToHridMap.set(lastHridSegment(hrid), hrid);
-        }
-    }
-
-    return skillFragmentToHridMap.get(fragment) || null;
+    return lookupFragment(href, 'skills_sprite', 'skillDetailMap');
 }
 
 /**
  * Resolve an item HRID from its icon sprite `<use>` href (e.g.
- * ".../items_sprite.<hash>.svg#redwood_log"), which is locale-independent - unlike items, the
- * href's fragment IS the full remaining hrid segment (items have no sub-category prefix like
- * actions/skills do), so no reverse map is needed - just validate it against itemDetailMap.
+ * ".../items_sprite.<hash>.svg#redwood_log"). The fragment follows /items/ directly,
+ * so validate the constructed HRID against itemDetailMap.
  * @param {string|null|undefined} href
  * @returns {string|null}
  */
@@ -124,26 +112,13 @@ function getRefinedNameVariants(name) {
  */
 export function getQuestFromTaskCard(taskCard, pass) {
     const goBtn = taskCard.querySelector('button.Button_success__6d6kU');
-    if (goBtn) {
-        let f = getReactFiberFromElement(goBtn, pass)?.return;
-        while (f) {
-            if (f.memoizedProps?.characterQuest && f.memoizedProps?.rerollRandomTaskHandler) {
-                return f.memoizedProps.characterQuest;
-            }
-            f = f.return;
-        }
-        return null;
-    }
-
-    const claimBtn = taskCard.querySelector('button.Button_button__1Fe9z.Button_buy__3s24l');
-    if (!claimBtn) return null;
-
-    let f = getReactFiberFromElement(claimBtn, pass)?.return;
-    while (f) {
-        if (f.memoizedProps?.characterQuest) {
-            return f.memoizedProps.characterQuest;
-        }
-        f = f.return;
+    const button = goBtn || taskCard.querySelector('button.Button_button__1Fe9z.Button_buy__3s24l');
+    if (!button) return null;
+    let fiber = getReactFiberFromElement(button, pass)?.return;
+    while (fiber) {
+        const props = fiber.memoizedProps;
+        if (props?.characterQuest && (!goBtn || props.rerollRandomTaskHandler)) return props.characterQuest;
+        fiber = fiber.return;
     }
     return null;
 }
@@ -155,29 +130,24 @@ export function getQuestFromTaskCard(taskCard, pass) {
  * @returns {string|null} Action HRID or null if not found
  */
 export function getActionHridFromName(actionName) {
-    const gameData = dataManager.getInitClientData();
-    if (!gameData?.actionDetailMap) {
+    return lookupDisplayName(actionName, dataManager.getInitClientData()?.actionDetailMap, getActionName);
+}
+
+function lookupDisplayName(name, details, translate) {
+    if (!details) return null;
+    const entries = Object.entries(details);
+    function match(candidate) {
+        for (const [hrid, detail] of entries) {
+            if (translate(hrid, detail.name) === candidate || detail.name === candidate) return hrid;
+        }
         return null;
     }
-
-    // Try exact match first (English or translated)
-    for (const [hrid, detail] of Object.entries(gameData.actionDetailMap)) {
-        const displayName = getActionName(hrid, detail.name);
-        if (displayName === actionName || detail.name === actionName) {
-            return hrid;
-        }
+    const exact = match(name);
+    if (exact !== null) return exact;
+    for (const variant of getRefinedNameVariants(name)) {
+        const hrid = match(variant);
+        if (hrid !== null) return hrid;
     }
-
-    // Try ★ ↔ (R) variants for refined items
-    for (const variant of getRefinedNameVariants(actionName)) {
-        for (const [hrid, detail] of Object.entries(gameData.actionDetailMap)) {
-            const displayName = getActionName(hrid, detail.name);
-            if (displayName === variant || detail.name === variant) {
-                return hrid;
-            }
-        }
-    }
-
     return null;
 }
 
@@ -188,30 +158,7 @@ export function getActionHridFromName(actionName) {
  * @returns {string|null} Item HRID or null if not found
  */
 export function getItemHridFromName(itemName) {
-    const gameData = dataManager.getInitClientData();
-    if (!gameData?.itemDetailMap) {
-        return null;
-    }
-
-    // Try exact match first (English or translated)
-    for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-        const displayName = getItemName(hrid, detail.name);
-        if (displayName === itemName || detail.name === itemName) {
-            return hrid;
-        }
-    }
-
-    // Try ★ ↔ (R) variants for refined items
-    for (const variant of getRefinedNameVariants(itemName)) {
-        for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-            const displayName = getItemName(hrid, detail.name);
-            if (displayName === variant || detail.name === variant) {
-                return hrid;
-            }
-        }
-    }
-
-    return null;
+    return lookupDisplayName(itemName, dataManager.getInitClientData()?.itemDetailMap, getItemName);
 }
 
 /**
@@ -297,7 +244,7 @@ function getDefeatDescriptionRegexes() {
     const translated = (placeholderIndex === -1 ? template : template.slice(0, placeholderIndex))
         .replace(/[-\s]+$/, '')
         .trim();
-    const labels = ['Defeat', translated || 'Defeat'].filter(Boolean);
+    const labels = translated && translated !== 'Defeat' ? ['Defeat', translated] : ['Defeat'];
     const escaped = labels.map((label) => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     defeatDescriptionRegexes = escaped.map((label) => new RegExp(`^${label}\\s*-\\s*(.+)$`, 'i'));
     return defeatDescriptionRegexes;

@@ -4,7 +4,7 @@
  * Detects when action panels appear and enhances them with:
  * - Gathering profit calculations (Foraging, Woodcutting, Milking)
  * - Production profit calculations (Brewing, Cooking, Crafting, Tailoring, Cheesesmithing)
- * - Other action panel enhancements (future)
+ * - Enhancement costs, XP and protection controls
  *
  * Automatically filters out combat action panels.
  */
@@ -28,27 +28,7 @@ import {
 import { translateGameName, getActionName } from '../../utils/game-i18n.js';
 import { getEnhancingParams } from '../../utils/enhancement-config.js';
 import { calculateEnhancementPath } from '../enhancement/tooltip-enhancement.js';
-
-/**
- * Action types for gathering skills (3 skills)
- */
-const GATHERING_TYPES = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-
-/**
- * Action types for production skills (5 skills)
- */
-const PRODUCTION_TYPES = [
-    '/action_types/brewing',
-    '/action_types/cooking',
-    '/action_types/cheesesmithing',
-    '/action_types/crafting',
-    '/action_types/tailoring',
-];
-
-/**
- * Action type for enhancing
- */
-const _ENHANCING_TYPE = '/action_types/enhancing';
+import { GATHERING_TYPES, PRODUCTION_TYPES } from '../../utils/profit-constants.js';
 
 /**
  * Debounced update tracker for enhancement calculations
@@ -102,7 +82,6 @@ let autoProtectTargetInputs = new WeakSet();
 let enhancingPanelWatchers = [];
 let itemsUpdatedHandler = null;
 let consumablesUpdatedHandler = null;
-let buffsUpdatedHandler = null; // Handler for the native live-buff family (TLA-028)
 
 /**
  * Trigger debounced enhancement stats update
@@ -126,22 +105,26 @@ function triggerEnhancementUpdate(panel, itemHrid) {
         }
     }, 150);
 
-    timerRegistry.registerTimeout(timeoutId);
     updateTimeouts.set(panel, timeoutId);
 }
 
 /**
  * CSS selectors for action panel detection
  */
+const MODAL_CLASS = 'Modal_modalContainer__3B80m';
+const ENHANCING_CLASS = 'SkillActionDetail_enhancingComponent__17bOx';
+const OUTPUT_CLASS = 'SkillActionDetail_enhancingOutput__VPHbY';
+const ITEM_NAME_CLASS = 'Item_name__2C42x';
+
 const SELECTORS = {
-    MODAL_CONTAINER: '.Modal_modalContainer__3B80m',
+    MODAL_CONTAINER: '.' + MODAL_CLASS,
     REGULAR_PANEL: 'div.SkillActionDetail_regularComponent__3oCgr',
-    ENHANCING_PANEL: 'div.SkillActionDetail_enhancingComponent__17bOx',
+    ENHANCING_PANEL: 'div.' + ENHANCING_CLASS,
     EXP_GAIN: 'div.SkillActionDetail_expGain__F5xHu',
     ACTION_NAME: 'div.SkillActionDetail_name__3erHV',
     DROP_TABLE: 'div.SkillActionDetail_dropTable__3ViVp',
-    ENHANCING_OUTPUT: 'div.SkillActionDetail_enhancingOutput__VPHbY', // Outputs container
-    ITEM_NAME: 'div.Item_name__2C42x', // Item name (without +1)
+    ENHANCING_OUTPUT: 'div.' + OUTPUT_CLASS,
+    ITEM_NAME: 'div.' + ITEM_NAME_CLASS,
 };
 
 /**
@@ -157,7 +140,6 @@ export function initActionPanelObserver() {
     // Listen for equipment and consumable changes to refresh enhancement calculator
     setupEnhancementRefreshListeners();
 
-    // Initialize action filter
     actionFilter.initialize();
 }
 
@@ -165,33 +147,26 @@ export function initActionPanelObserver() {
  * Set up MutationObserver to detect action panels
  */
 function setupMutationObserver() {
-    const unregisterModalObserver = domObserver.onClass(
-        'ActionPanelObserver-Modal',
-        'Modal_modalContainer__3B80m',
-        (modal) => {
-            const panel = modal.querySelector(SELECTORS.REGULAR_PANEL);
-            if (panel) {
-                handleActionPanel(panel);
-            }
+    const unregisterModalObserver = domObserver.onClass('ActionPanelObserver-Modal', MODAL_CLASS, (modal) => {
+        const panel = modal.querySelector(SELECTORS.REGULAR_PANEL);
+        if (panel) {
+            handleActionPanel(panel);
         }
-    );
+    });
 
     const unregisterEnhancingObserver = domObserver.onClass(
         'ActionPanelObserver-Enhancing',
-        'SkillActionDetail_enhancingComponent__17bOx',
+        ENHANCING_CLASS,
         (panel) => {
             handleEnhancingPanel(panel);
             registerEnhancingPanelWatcher(panel);
         }
     );
 
-    // NEW: Observe for skill action grid tiles (the clickable action tiles on gathering/production pages)
     const unregisterSkillActionObserver = domObserver.onClass(
         'ActionPanelObserver-SkillAction',
         'SkillAction_skillAction__1esCp',
-        (actionTile) => {
-            handleSkillActionTile(actionTile);
-        }
+        handleSkillActionTile
     );
 
     unregisterHandlers = [unregisterModalObserver, unregisterEnhancingObserver, unregisterSkillActionObserver];
@@ -202,43 +177,23 @@ function setupMutationObserver() {
  * Refreshes enhancement calculator and production/gathering profit panels when gear or teas change
  */
 function setupEnhancementRefreshListeners() {
-    // Listen for equipment changes (equipping/unequipping items) with debouncing
-    if (!itemsUpdatedHandler) {
-        itemsUpdatedHandler = () => {
-            clearTimeout(itemsUpdatedDebounceTimer);
-            itemsUpdatedDebounceTimer = setTimeout(() => {
-                refreshEnhancementCalculator();
-                refreshProfitPanel();
-            }, DEBOUNCE_DELAY);
-        };
-        dataManager.on('items_updated', itemsUpdatedHandler);
-    }
-
-    // Listen for consumable changes (drinking teas) with debouncing
-    if (!consumablesUpdatedHandler) {
-        consumablesUpdatedHandler = () => {
-            clearTimeout(consumablesUpdatedDebounceTimer);
-            consumablesUpdatedDebounceTimer = setTimeout(() => {
-                refreshEnhancementCalculator();
-                refreshProfitPanel();
-            }, DEBOUNCE_DELAY);
-        };
-        dataManager.on('consumables_updated', consumablesUpdatedHandler);
-    }
-
-    // House/achievement/MooPass/community/consumable/equipment/personal/guild buff changes
-    // (TLA-028) don't fire items_updated/consumables_updated - success/speed/rare-find/XP
-    // breakdowns in the enhancement calculator and action-panel profit all depend on this state.
-    if (!buffsUpdatedHandler) {
-        buffsUpdatedHandler = () => {
-            clearTimeout(itemsUpdatedDebounceTimer);
-            itemsUpdatedDebounceTimer = setTimeout(() => {
-                refreshEnhancementCalculator();
-                refreshProfitPanel();
-            }, DEBOUNCE_DELAY);
-        };
-        dataManager.on('buffs_updated', buffsUpdatedHandler);
-    }
+    if (itemsUpdatedHandler) return;
+    const refresh = () => {
+        refreshEnhancementCalculator();
+        refreshProfitPanel();
+    };
+    itemsUpdatedHandler = () => {
+        clearTimeout(itemsUpdatedDebounceTimer);
+        itemsUpdatedDebounceTimer = setTimeout(refresh, DEBOUNCE_DELAY);
+    };
+    consumablesUpdatedHandler = () => {
+        clearTimeout(consumablesUpdatedDebounceTimer);
+        consumablesUpdatedDebounceTimer = setTimeout(refresh, DEBOUNCE_DELAY);
+    };
+    // Live buffs can change enhancement and profit rates without an inventory change.
+    dataManager.on('buffs_updated', itemsUpdatedHandler);
+    dataManager.on('items_updated', itemsUpdatedHandler);
+    dataManager.on('consumables_updated', consumablesUpdatedHandler);
 }
 
 /**
@@ -246,12 +201,11 @@ function setupEnhancementRefreshListeners() {
  */
 function refreshEnhancementCalculator() {
     const panel = document.querySelector(SELECTORS.ENHANCING_PANEL);
-    if (!panel) return; // Not on enhancing panel, skip
+    if (!panel) return;
 
     const itemHrid = panel.dataset.mwiItemHrid;
-    if (!itemHrid) return; // No item detected yet, skip
+    if (!itemHrid) return;
 
-    // Trigger debounced update
     triggerEnhancementUpdate(panel, itemHrid);
 }
 
@@ -302,7 +256,6 @@ function registerEnhancingPanelWatcher(panel) {
             childList: true,
             subtree: true,
             attributes: true,
-            attributeOldValue: true,
         }
     );
 
@@ -335,7 +288,7 @@ function handleEnhancingPanelMutations(panel, mutations) {
                 if (addedNode.nodeType !== Node.ELEMENT_NODE) return;
 
                 if (
-                    addedNode.classList?.contains('SkillActionDetail_enhancingOutput__VPHbY') ||
+                    addedNode.classList?.contains(OUTPUT_CLASS) ||
                     (addedNode.querySelector && addedNode.querySelector(SELECTORS.ENHANCING_OUTPUT))
                 ) {
                     handleEnhancingPanel(panel);
@@ -343,7 +296,7 @@ function handleEnhancingPanelMutations(panel, mutations) {
 
                 if (
                     addedNode.classList?.contains('SkillActionDetail_item__2vEAz') ||
-                    addedNode.classList?.contains('Item_name__2C42x')
+                    addedNode.classList?.contains(ITEM_NAME_CLASS)
                 ) {
                     handleEnhancingPanel(panel);
                 }
@@ -516,6 +469,20 @@ function isEnhanceTabActive(panel) {
     return true;
 }
 
+function findLevelInput(panel, labels) {
+    const label = Array.from(panel.querySelectorAll('*')).find(
+        (el) => !el.children.length && labels.has(el.textContent.trim())
+    );
+    return label?.parentElement?.querySelector('input[type="number"], input[type="text"]');
+}
+
+function setLevelInput(input, value) {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(input, String(value));
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
 /**
  * Fill the Protect From Level input with the optimal value for the current item and target level.
  * @param {HTMLElement} panel
@@ -525,10 +492,7 @@ function autoFillProtectFrom(panel, itemHrid) {
     const protectionItemHrid = getProtectionItemFromUI(panel);
     if (!protectionItemHrid) return;
 
-    const targetLabels = Array.from(panel.querySelectorAll('*')).filter(
-        (el) => getTargetLevelLabels().has(el.textContent.trim()) && el.children.length === 0
-    );
-    const targetInput = targetLabels[0]?.parentElement?.querySelector('input[type="number"], input[type="text"]');
+    const targetInput = findLevelInput(panel, getTargetLevelLabels());
     const targetLevel = targetInput ? parseInt(targetInput.value, 10) : 0;
     if (!targetLevel || targetLevel < 1) return;
 
@@ -538,17 +502,9 @@ function autoFillProtectFrom(panel, itemHrid) {
 
     const optimalProtectFrom = pathResult.optimalStrategy.protectFrom;
 
-    const protectLabels = Array.from(panel.querySelectorAll('*')).filter(
-        (el) => getProtectFromLevelLabels().has(el.textContent.trim()) && el.children.length === 0
-    );
-    const protectInput = protectLabels[0]?.parentElement?.querySelector('input[type="number"], input[type="text"]');
-    if (!protectInput) return;
-
-    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-    if (protectInput.value === optimalProtectFrom.toString()) return;
-    nativeSetter.call(protectInput, optimalProtectFrom.toString());
-    protectInput.dispatchEvent(new Event('input', { bubbles: true }));
-    protectInput.dispatchEvent(new Event('change', { bubbles: true }));
+    const protectInput = findLevelInput(panel, getProtectFromLevelLabels());
+    if (!protectInput || protectInput.value === optimalProtectFrom.toString()) return;
+    setLevelInput(protectInput, optimalProtectFrom);
 }
 
 /**
@@ -603,7 +559,6 @@ async function handleEnhancingPanel(panel) {
     // Set up tab click listeners (only once per panel)
     if (!panel.dataset.mwiTabListenersAdded) {
         setupTabClickListeners(panel);
-        panel.dataset.mwiTabListenersAdded = 'true';
     }
 
     // Only show calculator on "Enhance" tab, not "Current Action" tab
@@ -668,21 +623,8 @@ async function handleEnhancingPanel(panel) {
     if (panel.dataset.mwiAutoTargetFilledFor !== itemHrid) {
         const autoTargetLevel = config.getSettingValue('enhanceSim_autoTargetLevel', 0);
         if (autoTargetLevel >= 1 && autoTargetLevel <= 20) {
-            const labels = Array.from(panel.querySelectorAll('*')).filter(
-                (el) => getTargetLevelLabels().has(el.textContent.trim()) && el.children.length === 0
-            );
-            if (labels.length > 0) {
-                const input = labels[0].parentElement?.querySelector('input[type="number"], input[type="text"]');
-                if (input) {
-                    const nativeSetter = Object.getOwnPropertyDescriptor(
-                        window.HTMLInputElement.prototype,
-                        'value'
-                    ).set;
-                    nativeSetter.call(input, autoTargetLevel.toString());
-                    input.dispatchEvent(new Event('input', { bubbles: true }));
-                    input.dispatchEvent(new Event('change', { bubbles: true }));
-                }
-            }
+            const input = findLevelInput(panel, getTargetLevelLabels());
+            if (input) setLevelInput(input, autoTargetLevel);
         }
         panel.dataset.mwiAutoTargetFilledFor = itemHrid;
     }
@@ -702,10 +644,8 @@ async function handleEnhancingPanel(panel) {
         return;
     }
 
-    // Display enhancement stats using the item HRID directly
     await displayEnhancementStats(panel, itemHrid);
 
-    // Set up observers for Target Level and Protect From Level inputs
     setupInputObservers(panel);
 
     // Re-trigger auto-fill when target level changes. Inputs can remount, so bind per element.
@@ -748,9 +688,8 @@ function setupTabClickListeners(panel) {
         return; // Can't find tabs, skip listener setup
     }
 
-    // Add click listeners to both tabs
     tabButtons.forEach((button) => {
-        button.addEventListener('click', async () => {
+        button.addEventListener('click', () => {
             // Small delay to let the tab change take effect
             const tabTimeout = setTimeout(async () => {
                 const isEnhanceActive = isEnhanceTabActive(panel);
@@ -772,6 +711,7 @@ function setupTabClickListeners(panel) {
             timerRegistry.registerTimeout(tabTimeout);
         });
     });
+    panel.dataset.mwiTabListenersAdded = 'true';
 }
 
 /**
@@ -780,10 +720,7 @@ function setupTabClickListeners(panel) {
  * @param {HTMLElement} panel - Enhancing panel element
  */
 function setupTargetAutoProtectListener(panel) {
-    const targetLabels = Array.from(panel.querySelectorAll('*')).filter(
-        (el) => getTargetLevelLabels().has(el.textContent.trim()) && el.children.length === 0
-    );
-    const targetInput = targetLabels[0]?.parentElement?.querySelector('input[type="number"], input[type="text"]');
+    const targetInput = findLevelInput(panel, getTargetLevelLabels());
     if (!targetInput || autoProtectTargetInputs.has(targetInput)) return;
 
     autoProtectTargetInputs.add(targetInput);
@@ -820,10 +757,8 @@ function addInputListener(input, panel) {
  * @param {HTMLElement} panel - Enhancing panel element
  */
 function setupInputObservers(panel) {
-    // Find all input elements in the panel
     const inputs = panel.querySelectorAll('input[type="number"], input[type="text"]');
 
-    // Add listeners to all existing inputs
     inputs.forEach((input) => {
         addInputListener(input, panel);
     });
@@ -834,7 +769,6 @@ function setupInputObservers(panel) {
  * Disconnects MutationObserver and clears pending timeouts
  */
 export function disablePanelObserver() {
-    // Unregister dom observers
     unregisterHandlers.forEach((unregister) => unregister());
     unregisterHandlers = [];
 
@@ -856,20 +790,19 @@ export function disablePanelObserver() {
 
     timerRegistry.clearAll();
 
-    // Remove dataManager event listeners
+    clearTimeout(itemsUpdatedDebounceTimer);
+    clearTimeout(consumablesUpdatedDebounceTimer);
+    itemsUpdatedDebounceTimer = null;
+    consumablesUpdatedDebounceTimer = null;
     if (itemsUpdatedHandler) {
         dataManager.off('items_updated', itemsUpdatedHandler);
+        dataManager.off('buffs_updated', itemsUpdatedHandler);
         itemsUpdatedHandler = null;
     }
     if (consumablesUpdatedHandler) {
         dataManager.off('consumables_updated', consumablesUpdatedHandler);
         consumablesUpdatedHandler = null;
     }
-    if (buffsUpdatedHandler) {
-        dataManager.off('buffs_updated', buffsUpdatedHandler);
-        buffsUpdatedHandler = null;
-    }
 
-    // Cleanup action filter
     actionFilter.cleanup();
 }

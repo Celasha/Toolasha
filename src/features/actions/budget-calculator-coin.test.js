@@ -16,16 +16,16 @@ vi.mock('../../core/dom-observer.js', () => ({
     default: { onClass: vi.fn(() => vi.fn()) },
 }));
 vi.mock('../../core/data-manager.js', () => ({
-    default: { getInitClientData: (...args) => mocks.getInitClientData(...args) },
+    default: { getInitClientData: mocks.getInitClientData },
 }));
 vi.mock('../../utils/material-calculator.js', () => ({
-    calculateMaterialRequirements: (...args) => mocks.calculateMaterialRequirements(...args),
+    calculateMaterialRequirements: mocks.calculateMaterialRequirements,
 }));
 vi.mock('../../utils/market-data.js', () => ({
-    getItemPriceOutlierInfo: (...args) => mocks.getItemPriceOutlierInfo(...args),
+    getItemPriceOutlierInfo: mocks.getItemPriceOutlierInfo,
 }));
 vi.mock('../../utils/react-input.js', () => ({
-    setReactInputValue: (...args) => mocks.setReactInputValue(...args),
+    setReactInputValue: mocks.setReactInputValue,
 }));
 vi.mock('../../utils/game-lookups.js', () => ({
     getActionHridFromName: vi.fn(),

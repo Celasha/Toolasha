@@ -34,7 +34,6 @@ const currentTabs = [];
 
 let cleanupObserver = null;
 let nativeTabExitCleanup = null;
-let inventoryUpdateHandler = null;
 let currentItemHrid = null;
 let tooltipObserverUnregister = null;
 let contextMenuHandler = null;
@@ -42,17 +41,13 @@ let isActive = false;
 let sellQueueSessionId = null;
 let sellQueueReadyPromise = null;
 
-/**
- * Get total inventory count for an item hrid.
- * @param {string} itemHrid
- * @returns {number}
- */
-function getInventoryCount(itemHrid) {
-    const inventory = dataManager.getInventory();
-    if (!inventory) return 0;
-    return inventory
-        .filter((i) => i.itemHrid === itemHrid && i.itemLocationHrid === '/item_locations/inventory')
-        .reduce((sum, i) => sum + (i.count || 0), 0);
+function inventoryCounts() {
+    const counts = new Map();
+    for (const item of dataManager.getInventory() || []) {
+        if (item.itemLocationHrid !== '/item_locations/inventory') continue;
+        counts.set(item.itemHrid, (counts.get(item.itemHrid) || 0) + (item.count || 0));
+    }
+    return counts;
 }
 
 /**
@@ -98,8 +93,9 @@ function injectTabs(tabsContainer = getVisibleMarketplaceTabContainer(), session
     nativeTabExitCleanup?.();
     nativeTabExitCleanup = watchNativeTabExit(tabsContainer, () => marketplaceSession.end(sessionId));
 
+    const counts = inventoryCounts();
     for (const entry of queue) {
-        const count = getInventoryCount(entry.itemHrid);
+        const count = counts.get(entry.itemHrid) ?? 0;
         const material = {
             itemHrid: entry.itemHrid,
             itemName: entry.itemName,
@@ -155,58 +151,46 @@ function updateTabsOnInventoryChange() {
             `[data-mwi-custom-tab][data-mwi-tab-owner="${MARKETPLACE_OWNER.SELL_QUEUE}"][data-item-hrid]`
         )
     );
-    const counts = new Map(queue.map((entry) => [entry.itemHrid, getInventoryCount(entry.itemHrid)]));
-    const toRemove = queue.filter((entry) => counts.get(entry.itemHrid) === 0).map((entry) => entry.itemHrid);
+    const counts = inventoryCounts();
+    const entries = new Map(queue.map((entry) => [entry.itemHrid, entry]));
+    const sold = new Set(
+        queue.filter((entry) => (counts.get(entry.itemHrid) ?? 0) === 0).map((entry) => entry.itemHrid)
+    );
 
-    connectedTabs.forEach((tab) => {
+    for (const tab of connectedTabs) {
         const itemHrid = tab.getAttribute('data-item-hrid');
-        const entry = queue.find((candidate) => candidate.itemHrid === itemHrid);
-        if (!entry) return;
+        if (sold.has(itemHrid)) {
+            tab.remove();
+            continue;
+        }
+        const entry = entries.get(itemHrid);
+        if (!entry) continue;
 
         const badgeSpan = tab.querySelector('[class*="TabsComponent_badge"]');
-        if (badgeSpan) badgeSpan.innerHTML = buildBadgeHtml(entry.itemHrid, entry.itemName, counts.get(itemHrid) || 0);
-    });
+        if (badgeSpan) badgeSpan.innerHTML = buildBadgeHtml(itemHrid, entry.itemName, counts.get(itemHrid) || 0);
+    }
 
-    for (const hrid of toRemove) {
-        const idx = queue.findIndex((e) => e.itemHrid === hrid);
-        if (idx !== -1) queue.splice(idx, 1);
-
-        // Remove both the currently connected tab and any detached pre-remount
-        // references retained in currentTabs.
-        document
-            .querySelectorAll(
-                `[data-mwi-custom-tab][data-mwi-tab-owner="${MARKETPLACE_OWNER.SELL_QUEUE}"]` +
-                    `[data-item-hrid="${hrid}"]`
-            )
-            .forEach((tab) => tab.remove());
-        for (let tabIndex = currentTabs.length - 1; tabIndex >= 0; tabIndex -= 1) {
-            if (currentTabs[tabIndex].getAttribute('data-item-hrid') !== hrid) continue;
-            currentTabs[tabIndex].remove();
-            currentTabs.splice(tabIndex, 1);
+    if (sold.size) {
+        for (let i = queue.length - 1; i >= 0; i--) {
+            if (sold.has(queue[i].itemHrid)) queue.splice(i, 1);
+        }
+        // currentTabs may still reference detached nodes from before a remount.
+        for (let i = currentTabs.length - 1; i >= 0; i--) {
+            const tab = currentTabs[i];
+            if (!sold.has(tab.getAttribute('data-item-hrid'))) continue;
+            if (tab.parentNode) tab.remove();
+            currentTabs.splice(i, 1);
         }
     }
 
     // After removing sold-out tabs, navigate to the first remaining queued item
-    if (toRemove.length > 0 && queue.length > 0) {
+    if (sold.size > 0 && queue.length > 0) {
         if (!navigateToMarketplace(queue[0].itemHrid, 0) && sellQueueSessionId !== null) {
             marketplaceSession.end(sellQueueSessionId);
         }
     } else if (queue.length === 0 && sellQueueSessionId !== null) {
         marketplaceSession.end(sellQueueSessionId);
     }
-}
-
-/**
- * Set up listener to update tabs when inventory changes.
- */
-function setupInventoryListener() {
-    if (inventoryUpdateHandler) {
-        dataManager.off('items_updated', inventoryUpdateHandler);
-    }
-    inventoryUpdateHandler = () => {
-        updateTabsOnInventoryChange();
-    };
-    dataManager.on('items_updated', inventoryUpdateHandler);
 }
 
 /**
@@ -219,10 +203,7 @@ function teardownSellQueueMarketplaceSession() {
     removeMaterialTabsForOwner(MARKETPLACE_OWNER.SELL_QUEUE);
     currentTabs.length = 0;
     queue.length = 0;
-    if (inventoryUpdateHandler) {
-        dataManager.off('items_updated', inventoryUpdateHandler);
-        inventoryUpdateHandler = null;
-    }
+    dataManager.off('items_updated', updateTabsOnInventoryChange);
     if (cleanupObserver) {
         cleanupObserver();
         cleanupObserver = null;
@@ -274,7 +255,7 @@ function setupSellQueueCleanupObserver(sessionId) {
             marketplaceSession.end(sessionId);
         },
     });
-    setupInventoryListener();
+    dataManager.on('items_updated', updateTabsOnInventoryChange);
 }
 
 /**
@@ -284,7 +265,7 @@ function setupSellQueueCleanupObserver(sessionId) {
  */
 async function addToQueue(itemHrid, itemName) {
     if (queue.some((entry) => entry.itemHrid === itemHrid)) return;
-    if (getInventoryCount(itemHrid) <= 0) return;
+    if ((inventoryCounts().get(itemHrid) ?? 0) <= 0) return;
 
     const isFirstItem = queue.length === 0;
     queue.push({ itemHrid, itemName });
@@ -304,7 +285,7 @@ async function addToQueue(itemHrid, itemName) {
         const ready = await pendingReady;
         if (sellQueueReadyPromise === pendingReady) sellQueueReadyPromise = null;
         if (!ready || !marketplaceSession.isActive(capturedSessionId)) {
-            if (marketplaceSession.isActive(capturedSessionId)) marketplaceSession.end(capturedSessionId);
+            marketplaceSession.end(capturedSessionId);
             return;
         }
     }
@@ -325,7 +306,7 @@ async function addToQueue(itemHrid, itemName) {
         !queue.some((entry) => entry.itemHrid === itemHrid) ||
         !navigateToMarketplace(itemHrid, 0)
     ) {
-        if (marketplaceSession.isActive(capturedSessionId)) marketplaceSession.end(capturedSessionId);
+        marketplaceSession.end(capturedSessionId);
         return;
     }
 
@@ -383,9 +364,7 @@ function initialize() {
     if (isActive) return;
     if (!config.getSetting('sellQueue')) return;
 
-    tooltipObserverUnregister = domObserver.onClass('SellQueue-Tooltip', 'MuiTooltip-popper', (el) =>
-        handleTooltipAppear(el)
-    );
+    tooltipObserverUnregister = domObserver.onClass('SellQueue-Tooltip', 'MuiTooltip-popper', handleTooltipAppear);
 
     contextMenuHandler = async (event) => {
         if (!event.shiftKey) return;

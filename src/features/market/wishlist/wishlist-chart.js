@@ -22,6 +22,10 @@ const MODAL_ID = 'mwi-wishlist-chart-modal';
 const LIVE_COLOR = '#4ade80';
 const ESTIMATED_COLOR = '#f59e0b';
 
+function chartPoint([x, y, estimated]) {
+    return { x, y, estimated: estimated === 1 };
+}
+
 /**
  * Turn a recorded series into chart points for a time range.
  * @param {Array<Array<number>>} series - [t, price, estimated] points, oldest first
@@ -32,9 +36,7 @@ const ESTIMATED_COLOR = '#f59e0b';
  */
 export function buildChartPoints(series, { rangeMs = Infinity, now = Date.now() } = {}) {
     const cutoff = rangeMs === Infinity ? 0 : now - rangeMs;
-    return series
-        .filter((point) => point[0] >= cutoff)
-        .map((point) => ({ x: point[0], y: point[1], estimated: point[2] === 1 }));
+    return series.filter((point) => point[0] >= cutoff).map(chartPoint);
 }
 
 /**
@@ -64,7 +66,6 @@ class WishlistChart {
         this.escHandler = null;
         this.outsideClickHandler = null;
         this.outsideClickTimer = null;
-        this.item = null;
         this.series = [];
         this.range = 'all';
     }
@@ -190,19 +191,17 @@ class WishlistChart {
      */
     renderChart() {
         if (!this.modal) return;
-        if (this.chartInstance) {
-            this.chartInstance.destroy();
-            this.chartInstance = null;
-        }
+        this._destroyChart();
 
         const now = Date.now();
         const rangeMs = RANGE_MS[this.range];
-        const inRange = this.series.filter((point) => rangeMs === Infinity || point[0] >= now - rangeMs);
+        const cutoff = rangeMs === Infinity ? 0 : now - rangeMs;
+        const inRange = this.series.filter((point) => point[0] >= cutoff);
         this.renderStats(inRange);
 
-        const canvasContainer = this.modal.querySelector('.mwi-wishlist-chart-canvas').parentElement;
+        const canvas = this.modal.querySelector('.mwi-wishlist-chart-canvas');
+        const canvasContainer = canvas.parentElement;
         canvasContainer.querySelector('.mwi-wishlist-chart-message')?.remove();
-        const canvas = canvasContainer.querySelector('canvas');
 
         const message = (key) => {
             canvas.style.display = 'none';
@@ -223,7 +222,8 @@ class WishlistChart {
         }
         canvas.style.display = '';
 
-        const points = buildChartPoints(this.series, { rangeMs, now });
+        const points = inRange.map(chartPoint);
+        const pointColor = (ctx) => (ctx.raw?.estimated ? ESTIMATED_COLOR : LIVE_COLOR);
         const shortRange = inRange[inRange.length - 1][0] - inRange[0][0] <= 48 * 60 * 60 * 1000;
         const estimatedLabel = t('marketWishlist.estimatedPoint');
 
@@ -238,8 +238,8 @@ class WishlistChart {
                         borderWidth: 2,
                         pointRadius: points.length > 120 ? 0 : 3,
                         pointHoverRadius: 5,
-                        pointBackgroundColor: (ctx) => (ctx.raw?.estimated ? ESTIMATED_COLOR : LIVE_COLOR),
-                        pointBorderColor: (ctx) => (ctx.raw?.estimated ? ESTIMATED_COLOR : LIVE_COLOR),
+                        pointBackgroundColor: pointColor,
+                        pointBorderColor: pointColor,
                         segment: {
                             borderDash: (ctx) =>
                                 points[ctx.p1DataIndex].x - points[ctx.p0DataIndex].x > GAP_THRESHOLD_MS
@@ -329,11 +329,13 @@ class WishlistChart {
         );
     }
 
+    _destroyChart() {
+        this.chartInstance?.destroy();
+        this.chartInstance = null;
+    }
+
     close() {
-        if (this.chartInstance) {
-            this.chartInstance.destroy();
-            this.chartInstance = null;
-        }
+        this._destroyChart();
         if (this.escHandler) {
             document.removeEventListener('keydown', this.escHandler);
             this.escHandler = null;

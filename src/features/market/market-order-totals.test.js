@@ -17,6 +17,7 @@ vi.mock('../../core/data-manager.js', () => ({
                 isSell: true,
                 status: '/market_listing_status/active',
                 orderQuantity: 10,
+                unclaimedCoinCount: 37,
                 filledQuantity: 0,
                 price: 100,
                 itemHrid: '/items/apple',
@@ -53,23 +54,32 @@ describe('market order totals - Brynless Mode', () => {
         expect(el.textContent).not.toContain('🏷');
         expect(el.textContent).toContain('marketOrderTotals.buyOrdersLabel');
         expect(el.textContent).toContain('marketOrderTotals.sellOrdersLabel');
-        expect(el.textContent).toMatch(/1(\.0)?K/);
+        expect(el.children[0].lastElementChild.textContent).toMatch(/^1(\.0)?K$/);
+        expect(el.children[1].lastElementChild.textContent).toBe('960');
+        expect(el.children[2].lastElementChild.textContent).toBe('37');
         expect(el.textContent).toContain('💰');
     });
 });
 
-describe('market order totals - narrow header', () => {
-    test('wraps within its header column instead of spilling over the game queue box', () => {
-        const el = render();
-        expect(el.style.flexWrap).toBe('wrap');
-        expect(el.style.whiteSpace).toBe('nowrap');
-    });
+test('recovers a late or replaced header with exactly one calculation per insertion', () => {
+    document.body.replaceChildren();
+    const feature = new MarketOrderTotals();
+    const totals = vi.spyOn(feature, 'calculateTotals');
+    feature.updateDisplay();
+    expect(totals).not.toHaveBeenCalled();
+    for (const count of [1, 2]) {
+        document.body.innerHTML = '<div class="Header_totalLevel__x"></div>';
+        feature.updateDisplay();
+        expect(totals).toHaveBeenCalledTimes(count);
+        expect(feature.displayElement.isConnected).toBe(true);
+    }
 });
 
 describe('market order totals - header height', () => {
-    test('takes one row of height even when it wraps, so the header and the page below never move', () => {
+    test('wraps inside a single row without moving the page', () => {
         const el = render();
         expect(el.style.flexWrap).toBe('wrap');
+        expect(el.style.whiteSpace).toBe('nowrap');
         expect(el.style.height).toBe('20px');
         expect(el.style.overflow).toBe('visible');
         expect(el.style.alignContent).toBe('flex-start');

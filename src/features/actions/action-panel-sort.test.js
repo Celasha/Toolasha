@@ -34,6 +34,11 @@ function makePanel(container) {
     return panel;
 }
 
+function expectOrder(container, ...panels) {
+    expect(container.children).toHaveLength(panels.length);
+    panels.forEach((panel, index) => expect(container.children[index]).toBe(panel));
+}
+
 describe('Action Panel Sort - craftable mode', () => {
     let container;
 
@@ -62,7 +67,7 @@ describe('Action Panel Sort - craftable mode', () => {
         actionPanelSort.setSortMode('craftable');
         actionPanelSort.sortPanelsByProfit();
 
-        expect(Array.from(container.children)).toEqual([high, mid, low]);
+        expectOrder(container, high, mid, low);
     });
 
     test('sorts panels with no craftable count (e.g. gathering actions) to the bottom', () => {
@@ -77,12 +82,12 @@ describe('Action Panel Sort - craftable mode', () => {
         actionPanelSort.setSortMode('craftable');
         actionPanelSort.sortPanelsByProfit();
 
-        expect(Array.from(container.children)).toEqual([production, gathering]);
+        expectOrder(container, production, gathering);
     });
 
     test('pinned actions still sort before everything else, even with a lower craftable count', () => {
-        const pinned = makePanel(container);
         const unpinned = makePanel(container);
+        const pinned = makePanel(container);
 
         actionPanelSort.registerPanel(pinned, '/actions/pinned');
         actionPanelSort.updateMaxProduceable(pinned, 1);
@@ -93,7 +98,7 @@ describe('Action Panel Sort - craftable mode', () => {
             actionPanelSort.setSortMode('craftable');
             actionPanelSort.sortPanelsByProfit();
 
-            expect(Array.from(container.children)).toEqual([pinned, unpinned]);
+            expectOrder(container, pinned, unpinned);
         });
     });
 
@@ -108,13 +113,13 @@ describe('Action Panel Sort - craftable mode', () => {
 
         actionPanelSort.setSortMode('craftable');
         actionPanelSort.sortPanelsByProfit();
-        expect(Array.from(container.children)).toEqual([high, low]);
+        expectOrder(container, high, low);
 
         const appendSpy = vi.spyOn(container, 'appendChild');
         actionPanelSort.sortPanelsByProfit();
 
         expect(appendSpy).not.toHaveBeenCalled();
-        expect(Array.from(container.children)).toEqual([high, low]);
+        expectOrder(container, high, low);
     });
 
     test('still reorders when an unregistered element trails the sorted panels', () => {
@@ -131,6 +136,6 @@ describe('Action Panel Sort - craftable mode', () => {
         actionPanelSort.sortPanelsByProfit();
 
         // Registered panels are moved to the end, so the trailer ends up first
-        expect(Array.from(container.children)).toEqual([trailer, high, low]);
+        expectOrder(container, trailer, high, low);
     });
 });

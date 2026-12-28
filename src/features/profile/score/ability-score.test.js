@@ -11,16 +11,17 @@ describe('calculateAbilityScore (TLA-041)', () => {
 
         const profileData = {
             profile: {
+                characterAbilities: [{ abilityHrid: '/abilities/another', level: 4 }],
                 equippedAbilities: [
                     { abilityHrid: '/abilities/fireball', level: 5 },
-                    { abilityHrid: '/abilities/speed_aura', level: 0 }, // unequipped
+                    { abilityHrid: '/abilities/speed_aura', level: 0 }, // zero level
                     { abilityHrid: null, level: 3 }, // malformed, skipped
                 ],
             },
         };
 
         const result = calculateAbilityScore(profileData);
-        expect(calculateAbilityBookCostDataDriven).toHaveBeenCalledTimes(1);
+        expect(calculateAbilityBookCostDataDriven).toHaveBeenCalledExactlyOnceWith('/abilities/fireball', 5);
         expect(result.score).toBeCloseTo(3);
         expect(result.breakdown).toEqual([
             { name: 'Fireball 5', value: '3.0', complete: true, reason: null, isOutlier: false },
@@ -38,6 +39,12 @@ describe('calculateAbilityScore (TLA-041)', () => {
     });
 
     test('missing profile data does not throw', () => {
-        expect(() => calculateAbilityScore({})).not.toThrow();
+        expect(calculateAbilityScore({})).toEqual({
+            score: 0,
+            complete: true,
+            unpricedCount: 0,
+            hasOutlierPrice: false,
+            breakdown: [],
+        });
     });
 });

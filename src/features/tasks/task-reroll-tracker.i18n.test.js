@@ -101,10 +101,10 @@ describe('TaskRerollTracker locale-aware task matching (#29)', () => {
     });
 
     test('EN monster task: English data name still matches (no regression)', () => {
-        monsterDetailMap['/monsters/boar'] = { name: 'Boar' };
+        monsterDetailMap['/monsters/boar'] = { name: 'Wild Hog' };
         taskRerollTracker.taskRerollData.set(101, { goalCount: 25, monsterHrid: '/monsters/boar' });
 
-        const card = makeTaskCard('Defeat 25 Boar', 'Progress: 0/25');
+        const card = makeTaskCard('Defeat 25 Wild Hog', 'Progress: 0/25');
 
         expect(taskRerollTracker.getTaskIdFromElement(card)).toBe(101);
     });
@@ -118,13 +118,14 @@ describe('TaskRerollTracker locale-aware task matching (#29)', () => {
     });
 
     test('ZH action task: description with the localized action name matches via action details', () => {
-        actionDetailsMap['/actions/gathering/fishing'] = { name: 'Fishing' };
+        actionDetailsMap['/actions/gathering/fishing'] = { name: 'Angling' };
         translations['actionNames:/actions/gathering/fishing'] = '钓鱼';
         taskRerollTracker.taskRerollData.set(102, { goalCount: 50, actionHrid: '/actions/gathering/fishing' });
 
         const card = makeTaskCard('完成 50 次钓鱼', '进度：0/50');
 
         expect(taskRerollTracker.getTaskIdFromElement(card)).toBe(102);
+        expect(taskRerollTracker.getTaskIdFromElement(makeTaskCard('Angling', 'Progress: 0/50'))).toBe(102);
     });
 
     test('ZH action task without action details: translated name resolves from the HRID slug fallback', () => {

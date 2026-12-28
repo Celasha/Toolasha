@@ -128,23 +128,17 @@ export function buildHouseBuffsForSkill(editorHouseRooms, actionTypeHrid, houseR
         const roomDetail = houseRoomDetailMap[hrid];
         if (!roomDetail) continue;
 
-        if (Array.isArray(roomDetail.actionBuffs) && roomDetail.usableInActionTypeMap?.[actionTypeHrid]) {
-            for (const buff of roomDetail.actionBuffs) {
+        const addBuffs = (entries) => {
+            if (!Array.isArray(entries)) return;
+            for (const buff of entries) {
                 const flatBoost = (buff.flatBoostLevelBonus || 0) * level;
                 const ratioBoost = (buff.ratioBoostLevelBonus || 0) * level;
                 if (flatBoost === 0 && ratioBoost === 0) continue;
                 buffs.push({ typeHrid: buff.typeHrid, flatBoost, ratioBoost });
             }
-        }
-
-        if (Array.isArray(roomDetail.globalBuffs)) {
-            for (const buff of roomDetail.globalBuffs) {
-                const flatBoost = (buff.flatBoostLevelBonus || 0) * level;
-                const ratioBoost = (buff.ratioBoostLevelBonus || 0) * level;
-                if (flatBoost === 0 && ratioBoost === 0) continue;
-                buffs.push({ typeHrid: buff.typeHrid, flatBoost, ratioBoost });
-            }
-        }
+        };
+        if (roomDetail.usableInActionTypeMap?.[actionTypeHrid]) addBuffs(roomDetail.actionBuffs);
+        addBuffs(roomDetail.globalBuffs);
     }
 
     return buffs;

@@ -41,7 +41,8 @@ describe('simulateRuin', () => {
         });
 
         expect(Math.abs(result.ruinProbability - exactRuinProbability)).toBeLessThan(0.01);
-        expect(result.ruinCount + result.undecidedCount).toBeLessThanOrEqual(result.trials);
+        expect(result.undecidedCount).toBe(0);
+        expect(result.ruinStepCounts.reduce((a, b) => a + b, 0)).toBe(result.ruinCount);
         expect(result.meanStepsToRuin).toBeGreaterThan(0);
     });
 
@@ -66,7 +67,9 @@ describe('simulateRuin', () => {
             rngSeed: 7,
         };
 
-        expect(simulateRuin(options).ruinProbability).toBe(simulateRuin(options).ruinProbability);
+        const result = simulateRuin(options);
+        expect(simulateRuin(options)).toEqual(result);
+        expect(simulateRuin({ ...options, rngSeed: 8 }).ruinStepCounts).not.toEqual(result.ruinStepCounts);
     });
 });
 
@@ -81,6 +84,14 @@ describe('createSeededRng / drawFromDistribution', () => {
             expect(a).toBeGreaterThanOrEqual(0);
             expect(a).toBeLessThan(1);
         }
+    });
+
+    test('preserves the seeded sequence and falls back to the last entry on uncovered tails', () => {
+        const rng = createSeededRng(123);
+        expect([rng(), rng(), rng()]).toEqual([0.7872516233474016, 0.1785435655619949, 0.49531551403924823]);
+        const last = { prob: 0.01 };
+        expect(drawFromDistribution([{ prob: 0.5 }, last], () => 0.999)).toBe(last);
+        expect(drawFromDistribution([], rng)).toBeUndefined();
     });
 
     test('draws respect the given probabilities over many samples', () => {
@@ -103,16 +114,18 @@ describe('wilsonConfidenceInterval', () => {
         const large = wilsonConfidenceInterval(500, 1000);
         const small = wilsonConfidenceInterval(5, 10);
 
-        expect(large.low).toBeLessThan(0.5);
-        expect(large.high).toBeGreaterThan(0.5);
+        expect(large.low).toBeCloseTo(0.46907, 5);
+        expect(large.high).toBeCloseTo(0.53093, 5);
         expect(small.high - small.low).toBeGreaterThan(large.high - large.low);
     });
 
     test('clamps to [0, 1] at the extremes', () => {
         const allSuccess = wilsonConfidenceInterval(1000, 1000);
-        expect(allSuccess.high).toBeLessThanOrEqual(1);
+        expect(allSuccess.high).toBeCloseTo(1, 10);
+        expect(allSuccess.low).toBeCloseTo(0.996173, 6);
         const allFailure = wilsonConfidenceInterval(0, 1000);
-        expect(allFailure.low).toBeGreaterThanOrEqual(0);
+        expect(allFailure.low).toBeCloseTo(0, 10);
+        expect(allFailure.high).toBeCloseTo(0.003827, 6);
     });
 });
 

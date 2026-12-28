@@ -1,14 +1,7 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ profiles: [], character: null }));
 
-vi.mock('../combat-sim/combat-sim-adapter.js', () => ({
-    mapLoadoutAbilitiesToNativeSlots: vi.fn((abilities, _detail, map) => {
-        const slots = [null, null, null, null, null];
-        for (const ability of abilities) slots[ability.slot - 1] = map(ability);
-        return slots;
-    }),
-}));
 vi.mock('../../core/i18n.js', () => ({ t: vi.fn((key, params) => `${key}:${params?.when ?? ''}`) }));
 vi.mock('./combat-sim-export.js', () => ({
     getProfileList: vi.fn(async () => mocks.profiles),
@@ -24,9 +17,11 @@ vi.mock('./combat-sim-export.js', () => ({
     })),
 }));
 
-const { buildSharedMetzLoadout, getSharedLoadoutCharacterId, saveSharedLoadoutForMetz, getStoredSharedLoadouts } =
-    await import('./combat-shared-loadout-metz.js');
 const {
+    buildSharedMetzLoadout,
+    getSharedLoadoutCharacterId,
+    saveSharedLoadoutForMetz,
+    getStoredSharedLoadouts,
     getPartyLoadoutId,
     isOwnSharedLoadout,
     withOwnGroupLoadout,
@@ -141,7 +136,10 @@ describe('buildOverrideFromSharedLoadout', () => {
     const override = buildOverrideFromSharedLoadout(loadout, clientObj);
 
     test('keeps worn gear with its location and puts abilities in their native slots', () => {
-        expect(override.equipment).toHaveLength(2);
+        expect(override.equipment.map((item) => item.itemLocationHrid)).toEqual([
+            '/item_locations/back',
+            '/item_locations/two_hand',
+        ]);
         expect(override.abilities.map((a) => a?.abilityHrid ?? null)).toEqual([
             '/abilities/insanity',
             null,
@@ -160,8 +158,11 @@ describe('buildOverrideFromSharedLoadout', () => {
 
 describe('findSharedLoadoutProfile', () => {
     test('finds the cached profile by character id, null without one', async () => {
-        mocks.profiles = [{ characterID: 28656, characterName: 'Tester' }];
-        expect((await findSharedLoadoutProfile(loadout)).characterName).toBe('Tester');
+        mocks.profiles = [
+            { characterID: 99, characterName: 'Tester' },
+            { characterID: 28656, characterName: 'Renamed' },
+        ];
+        expect((await findSharedLoadoutProfile(loadout)).characterName).toBe('Renamed');
         mocks.profiles = [];
         expect(await findSharedLoadoutProfile(loadout)).toBeNull();
     });
@@ -174,14 +175,23 @@ describe('getSharedLoadoutCharacterId', () => {
     });
 });
 
-describe('stored shared loadouts', () => {
-    let gm;
-    beforeEach(() => {
-        gm = {};
-        globalThis.GM_getValue = vi.fn((key, fallback) => gm[key] ?? fallback);
-        globalThis.GM_setValue = vi.fn((key, value) => {
+beforeEach(() => {
+    const gm = {};
+    vi.stubGlobal(
+        'GM_getValue',
+        vi.fn((key, fallback) => gm[key] ?? fallback)
+    );
+    vi.stubGlobal(
+        'GM_setValue',
+        vi.fn((key, value) => {
             gm[key] = value;
-        });
+        })
+    );
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('stored shared loadouts', () => {
+    beforeEach(() => {
         mocks.profiles = [{ characterID: 28656, characterName: 'Tester', timestamp: Date.now() }];
         mocks.character = null;
     });
@@ -222,8 +232,13 @@ describe('stored shared loadouts', () => {
 
     test('can be cleared for one character', async () => {
         await saveSharedLoadoutForMetz(loadout);
+        mocks.profiles.push({ characterID: 99, characterName: 'Other', timestamp: Date.now() });
+        const other = structuredClone(loadout);
+        for (const item of Object.values(other.wearableItemMap)) item.characterID = 99;
+        await saveSharedLoadoutForMetz(other);
         clearSharedLoadouts(28656);
         expect(getStoredSharedLoadouts(28656)).toEqual([]);
+        expect(getStoredSharedLoadouts(99)).toHaveLength(1);
     });
 
     test('says when it cannot be written', async () => {
@@ -248,7 +263,6 @@ describe('stored shared loadouts', () => {
 });
 
 describe('group combat loadout', () => {
-    let gm;
     const party = (selfSlotId, teammateSlotId) => ({
         character: { id: 28656, name: 'Tester' },
         partyInfo: {
@@ -279,11 +293,6 @@ describe('group combat loadout', () => {
     });
 
     beforeEach(() => {
-        gm = {};
-        globalThis.GM_getValue = vi.fn((key, fallback) => gm[key] ?? fallback);
-        globalThis.GM_setValue = vi.fn((key, value) => {
-            gm[key] = value;
-        });
         mocks.profiles = [{ characterID: 99, characterName: 'Mate', timestamp: Date.now() }];
         mocks.character = party(500, 600);
     });
@@ -395,5 +404,9 @@ describe('group combat loadout', () => {
     test('describes which of your loadouts is the group one', async () => {
         const details = await describeMetzImport();
         expect(details.self.groupLoadoutName).toBeNull();
+        await saveSharedLoadoutForMetz(viewed(20));
+        const withViewing = await describeMetzImport();
+        expect(withViewing.self.groupLoadoutName).toContain('sharedLoadoutsMetz.loadoutName');
+        expect(withViewing.self.loadoutCount).toBe(0);
     });
 });

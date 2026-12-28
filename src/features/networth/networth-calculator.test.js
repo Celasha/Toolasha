@@ -86,16 +86,19 @@ vi.mock('./networth-cache.js', () => ({
     },
 }));
 vi.mock('../../utils/ability-cost-calculator.js', () => ({
-    calculateAbilityCost: vi.fn(() => ({ cost: 0, isOutlier: false })),
+    calculateAbilityCost: vi.fn((_hrid, level) => ({ cost: level * 100, isOutlier: false })),
 }));
-vi.mock('../../utils/house-cost-calculator.js', () => ({ calculateHouseBuildCost: vi.fn(() => 0) }));
+vi.mock('../../utils/house-cost-calculator.js', () => ({
+    calculateHouseBuildCost: vi.fn(() => ({ cost: 345, isOutlier: true })),
+}));
 vi.mock('../enhancement/tooltip-enhancement.js', () => ({ calculateEnhancementPath: mockCalculateEnhancementPath }));
 vi.mock('../../utils/enhancement-config.js', () => ({ getEnhancingParams: vi.fn(() => ({})) }));
 vi.mock('../enhancement/untradable-cape-value.js', () => ({ getUntradableCapeValue: mockGetUntradableCapeValue }));
 vi.mock('../tasks/task-profit-calculator.js', () => ({ calculateTaskTokenValue: vi.fn(() => null) }));
 const mockCalculateLabyrinthItemValue = vi.hoisted(() => vi.fn());
-vi.mock('../../utils/token-valuation.js', () => ({
-    calculateDungeonTokenValue: vi.fn(() => 0),
+vi.mock('../../utils/token-valuation.js', async (importOriginal) => ({
+    DUNGEON_TOKEN_HRIDS: (await importOriginal()).DUNGEON_TOKEN_HRIDS,
+    calculateDungeonTokenValue: vi.fn(() => ({ value: 123, isOutlier: false })),
     calculateLabyrinthItemValue: mockCalculateLabyrinthItemValue,
     LABYRINTH_VALUED_HRIDS: new Set(['/items/labyrinth_token', '/items/seal_of_damage']),
 }));
@@ -113,7 +116,10 @@ vi.mock('../../utils/profit-constants.js', () => ({
     COWBELL_BAG_HRID: '/items/bag_of_10_cowbells',
     COWBELL_BAG_TAX: 0.18,
 }));
+import networthCache from './networth-cache.js';
+import { calculateDungeonTokenValue } from '../../utils/token-valuation.js';
 import {
+    calculateAllHousesCost,
     calculateAllGuildShrinesCost,
     buildGuildBuffDisplayName,
     calculateNetworth,
@@ -127,9 +133,22 @@ const CREDIT_BROWN = '/items/brown_guild_credit';
 const CREDIT_WHITE = '/items/white_guild_credit';
 const CONVERSION_ITEM = '/items/coal';
 
-function buffDetail({ shrineHrid, isCombat, levelCosts }) {
-    return { shrineHrid, isCombat, levelCosts };
+function creditConversionItems() {
+    return {
+        [CONVERSION_ITEM]: {
+            guildCreditConversions: [{ creditItemHrid: CREDIT_BROWN, itemCount: 1, creditCount: 10 }],
+        },
+    };
 }
+
+test('applies cost records from house levels and dungeon token conversions', async () => {
+    mockGetInitClientData.mockReturnValue({ houseRoomDetailMap: { '/house_rooms/kitchen': { name: 'Kitchen' } } });
+    const houses = calculateAllHousesCost({ '/house_rooms/kitchen': { level: 1 } });
+    expect(houses.totalCost).toBe(345);
+    expect(houses.breakdown[0]).toMatchObject({ cost: 345, isOutlier: true });
+    expect(await calculateItemValue({ itemHrid: '/items/pirate_token', count: 2 })).toBe(246);
+    expect(calculateDungeonTokenValue).toHaveBeenCalledWith('/items/pirate_token', 'profitCalc_pricingMode', null);
+});
 
 describe('buildGuildBuffDisplayName', () => {
     test('formats known shrine + combat buff', () => {
@@ -169,7 +188,7 @@ describe('calculateAllGuildShrinesCost', () => {
     test('skips buffs at level 0 (not purchased)', () => {
         mockGetInitClientData.mockReturnValue({
             guildBuffDetailMap: {
-                [FORCE_COMBAT]: buffDetail({ shrineHrid: '/guild_shrines/force', isCombat: true, levelCosts: {} }),
+                [FORCE_COMBAT]: { shrineHrid: '/guild_shrines/force', isCombat: true, levelCosts: {} },
             },
             itemDetailMap: {},
         });
@@ -182,7 +201,7 @@ describe('calculateAllGuildShrinesCost', () => {
     test('prices only the Guild Credit portion of each level, ignoring Guild Token cost entirely', () => {
         mockGetInitClientData.mockReturnValue({
             guildBuffDetailMap: {
-                [FORCE_COMBAT]: buffDetail({
+                [FORCE_COMBAT]: {
                     shrineHrid: '/guild_shrines/force',
                     isCombat: true,
                     levelCosts: {
@@ -191,13 +210,9 @@ describe('calculateAllGuildShrinesCost', () => {
                             creditCosts: [{ itemHrid: CREDIT_BROWN, count: 2000 }],
                         },
                     },
-                }),
-            },
-            itemDetailMap: {
-                [CONVERSION_ITEM]: {
-                    guildCreditConversions: [{ creditItemHrid: CREDIT_BROWN, itemCount: 1, creditCount: 10 }],
                 },
             },
+            itemDetailMap: creditConversionItems(),
         });
         mockGetCharacterGuildBuffLevel.mockImplementation((hrid) => (hrid === FORCE_COMBAT ? 1 : 0));
         // 1 coal -> 10 brown credits, priced at ask 50 -> 5 gold/credit
@@ -218,20 +233,16 @@ describe('calculateAllGuildShrinesCost', () => {
     test('sums costs across multiple levels for a single buff', () => {
         mockGetInitClientData.mockReturnValue({
             guildBuffDetailMap: {
-                [FORCE_COMBAT]: buffDetail({
+                [FORCE_COMBAT]: {
                     shrineHrid: '/guild_shrines/force',
                     isCombat: true,
                     levelCosts: {
                         1: { guildTokenCost: 400, creditCosts: [{ itemHrid: CREDIT_BROWN, count: 2000 }] },
                         2: { guildTokenCost: 800, creditCosts: [{ itemHrid: CREDIT_BROWN, count: 6000 }] },
                     },
-                }),
-            },
-            itemDetailMap: {
-                [CONVERSION_ITEM]: {
-                    guildCreditConversions: [{ creditItemHrid: CREDIT_BROWN, itemCount: 1, creditCount: 10 }],
                 },
             },
+            itemDetailMap: creditConversionItems(),
         });
         mockGetCharacterGuildBuffLevel.mockReturnValue(2);
         mockGetItemPrice.mockImplementation((hrid, opts) => {
@@ -250,13 +261,13 @@ describe('calculateAllGuildShrinesCost', () => {
     test('a credit item with no priced conversion contributes zero without throwing', () => {
         mockGetInitClientData.mockReturnValue({
             guildBuffDetailMap: {
-                [FORCE_COMBAT]: buffDetail({
+                [FORCE_COMBAT]: {
                     shrineHrid: '/guild_shrines/force',
                     isCombat: true,
                     levelCosts: {
                         1: { guildTokenCost: 400, creditCosts: [{ itemHrid: CREDIT_WHITE, count: 2000 }] },
                     },
-                }),
+                },
             },
             itemDetailMap: {}, // no conversion items at all -> cheapestPerCredit map is empty
         });
@@ -272,19 +283,15 @@ describe('calculateAllGuildShrinesCost', () => {
         mockGetSettingValue.mockReturnValue('bid');
         mockGetInitClientData.mockReturnValue({
             guildBuffDetailMap: {
-                [FORCE_COMBAT]: buffDetail({
+                [FORCE_COMBAT]: {
                     shrineHrid: '/guild_shrines/force',
                     isCombat: true,
                     levelCosts: {
                         1: { guildTokenCost: 400, creditCosts: [{ itemHrid: CREDIT_BROWN, count: 100 }] },
                     },
-                }),
-            },
-            itemDetailMap: {
-                [CONVERSION_ITEM]: {
-                    guildCreditConversions: [{ creditItemHrid: CREDIT_BROWN, itemCount: 1, creditCount: 10 }],
                 },
             },
+            itemDetailMap: creditConversionItems(),
         });
         mockGetCharacterGuildBuffLevel.mockReturnValue(1);
         mockGetItemPrice.mockImplementation((hrid, opts) => {
@@ -303,22 +310,18 @@ describe('calculateAllGuildShrinesCost', () => {
     test('aggregates multiple purchased buffs and sorts breakdown by cost descending', () => {
         mockGetInitClientData.mockReturnValue({
             guildBuffDetailMap: {
-                [FORCE_COMBAT]: buffDetail({
+                [FORCE_COMBAT]: {
                     shrineHrid: '/guild_shrines/force',
                     isCombat: true,
                     levelCosts: { 1: { creditCosts: [{ itemHrid: CREDIT_BROWN, count: 1000 }] } },
-                }),
-                [RARITY_COMBAT]: buffDetail({
+                },
+                [RARITY_COMBAT]: {
                     shrineHrid: '/guild_shrines/rarity',
                     isCombat: true,
                     levelCosts: { 1: { creditCosts: [{ itemHrid: CREDIT_BROWN, count: 5000 }] } },
-                }),
-            },
-            itemDetailMap: {
-                [CONVERSION_ITEM]: {
-                    guildCreditConversions: [{ creditItemHrid: CREDIT_BROWN, itemCount: 1, creditCount: 10 }],
                 },
             },
+            itemDetailMap: creditConversionItems(),
         });
         mockGetCharacterGuildBuffLevel.mockReturnValue(1);
         mockGetItemPrice.mockImplementation((hrid, opts) => (opts?.mode === 'ask' ? 10 : null));
@@ -408,6 +411,32 @@ describe('calculateNetworth - exclusions (TLA-037)', () => {
         mockGetAllSnapshots.mockReturnValue([]);
     });
 
+    test('excludes individual rooms and abilities without losing equipped or other partitions', async () => {
+        const data = gameData([]);
+        data.characterHouseRoomMap = { '/house_rooms/kitchen': { level: 1 } };
+        data.characterAbilities = [
+            { abilityHrid: '/abilities/first', level: 2 },
+            { abilityHrid: '/abilities/second', level: 3 },
+            { abilityHrid: '/abilities/other', level: 1 },
+        ];
+        data.abilityCombatTriggersMap = { '/abilities/first': {}, '/abilities/second': {} };
+        mockGetCombinedData.mockReturnValue(data);
+        mockGetInitClientData.mockReturnValue({ houseRoomDetailMap: { '/house_rooms/kitchen': { name: 'Kitchen' } } });
+        setExclusions([
+            { type: 'houseRoom', value: '/house_rooms/kitchen' },
+            { type: 'ability', value: '/abilities/second' },
+        ]);
+        const result = await calculateNetworth();
+        expect(result.fixedAssets.houses).toEqual({ totalCost: 0, breakdown: [] });
+        expect(result.fixedAssets.abilities).toMatchObject({
+            totalCost: 300,
+            equippedCost: 200,
+            equippedBreakdown: [{ hrid: '/abilities/first' }],
+            otherBreakdown: [{ hrid: '/abilities/other' }],
+        });
+        expect(result.excluded.total).toBe(645);
+        expect(result.totalNetworth).toBe(300);
+    });
     test('indexes recipes once per action map and keeps primary prefetch separate from byproduct pricing', async () => {
         const data = gameData([item('/items/result', { count: 2 }), item('/items/other'), item('/items/sword')]);
         const readRecipe = vi.fn(() => ({
@@ -429,10 +458,14 @@ describe('calculateNetworth - exclusions (TLA-037)', () => {
         };
         mockGetInitClientData.mockReturnValue(data);
         mockGetCombinedData.mockReturnValue(data);
-        getItemPrices.mockReturnValueOnce({ ask: 10 }).mockReturnValueOnce({ ask: 20 });
+        let quote = 10;
+        getItemPrices.mockImplementation((hrid) => (hrid === '/items/input' ? { ask: quote } : null));
 
         expect((await calculateNetworth()).totalNetworth).toBe(1046);
+        quote = 20;
         expect((await calculateNetworth()).totalNetworth).toBe(1091);
+        expect(getItemPrices).toHaveBeenCalledWith('/items/input', 0);
+        getItemPrices.mockReset();
         expect(readRecipe).toHaveBeenCalledTimes(1);
         expect(getEnhancingParams).not.toHaveBeenCalled();
         const fetched = mockGetPricesBatch.mock.calls[0][0].map((entry) => entry.itemHrid);
@@ -541,9 +574,12 @@ describe('calculateNetworth - exclusions (TLA-037)', () => {
     test('NWX-13: same HRID at a different enhancement level still follows identity-based exclusion', async () => {
         mockGetCombinedData.mockReturnValue(gameData([item('/items/sword', { enhancementLevel: 5 })]));
         setExclusions([{ type: 'loadout', value: 'Ranged' }]);
-        mockGetAllSnapshots.mockReturnValue([loadoutSnapshot('Ranged', [{ itemHrid: '/items/sword' }])]);
+        mockGetAllSnapshots.mockReturnValue([
+            loadoutSnapshot('Ranged', [{ itemHrid: '/items/sword', enhancementLevel: 2 }]),
+        ]);
         const result = await calculateNetworth();
         expect(result.currentAssets.inventory.value).toBe(0);
+        expect(result.excluded.items).toMatchObject([{ type: 'loadout', value: 'Ranged', amount: 1000 }]);
     });
 
     test('NWX-14: item + loadout overlap removes value once', async () => {
@@ -589,11 +625,18 @@ describe('calculateNetworth - exclusions (TLA-037)', () => {
 
     test('NWX-17: removing one overlapping loadout leaves shared identity excluded via the other', async () => {
         mockGetCombinedData.mockReturnValue(gameData([item('/items/sword')]));
-        setExclusions([{ type: 'loadout', value: 'Melee' }]);
+        setExclusions([
+            { type: 'loadout', value: 'Ranged' },
+            { type: 'loadout', value: 'Melee' },
+        ]);
         mockGetAllSnapshots.mockReturnValue([
             loadoutSnapshot('Ranged', [{ itemHrid: '/items/sword' }]),
             loadoutSnapshot('Melee', [{ itemHrid: '/items/sword' }]),
         ]);
+        expect((await calculateNetworth()).excluded.items).toMatchObject([
+            { type: 'loadout', value: 'Ranged', amount: 1000 },
+        ]);
+        setExclusions([{ type: 'loadout', value: 'Melee' }]);
         const result = await calculateNetworth();
         expect(result.excluded.total).toBe(1000);
         expect(result.excluded.items[0]).toMatchObject({ type: 'loadout', value: 'Melee' });
@@ -625,7 +668,7 @@ describe('calculateNetworth - exclusions (TLA-037)', () => {
     test('NWX-20: a price flagged by the outlier guard is marked isOutlier on its breakdown entry, unflagged items are not', async () => {
         mockCheckOutlier.mockImplementation((itemHrid, _level, rawValue) => {
             if (itemHrid === '/items/sword') {
-                return { value: 1000, isOutlier: true };
+                return { value: 750, isOutlier: true };
             }
             return { value: rawValue, isOutlier: false };
         });
@@ -635,7 +678,8 @@ describe('calculateNetworth - exclusions (TLA-037)', () => {
 
         const swordEntry = result.currentAssets.inventory.breakdown.find((b) => b.itemHrid === '/items/sword');
         const shieldEntry = result.currentAssets.inventory.breakdown.find((b) => b.itemHrid === '/items/shield');
-        expect(swordEntry.isOutlier).toBe(true);
+        expect(swordEntry).toMatchObject({ value: 750, isOutlier: true });
+        expect(result.totalNetworth).toBe(1250);
         expect(shieldEntry.isOutlier).toBe(false);
     });
 });
@@ -720,11 +764,14 @@ describe('calculateItemValue - guild credits', () => {
         mockGetSettingValue.mockReturnValue('ask');
         mockGetInitClientData.mockReturnValue({
             itemDetailMap: {
+                '/items/expensive': {
+                    guildCreditConversions: [{ creditItemHrid: CREDIT, itemCount: 1, creditCount: 1 }],
+                },
                 '/items/coal': { guildCreditConversions: [{ creditItemHrid: CREDIT, itemCount: 10, creditCount: 1 }] },
             },
         });
         mockGetItemPrice.mockImplementation((hrid, opts) =>
-            hrid === '/items/coal' ? (opts?.mode === 'bid' ? 40 : 100) : 0
+            hrid === '/items/coal' ? (opts?.mode === 'bid' ? 40 : 100) : 2000
         );
     });
 
@@ -804,7 +851,7 @@ describe('calculateNetworth - Guild Credit table reuse', () => {
             { itemHrid: '/items/coin', count: 100, itemLocationHrid: '/item_locations/inventory' },
         ];
         gameData.myMarketListings = [];
-        await calculateNetworth();
+        expect((await calculateNetworth()).totalNetworth).toBe(100);
         expect(mockGetMarketPriceCacheKey).not.toHaveBeenCalled();
         expect(mockGetItemPrice).not.toHaveBeenCalled();
     });
@@ -931,7 +978,9 @@ describe('calculateNetworth - market listings', () => {
             current = false;
             return [swordStats, shieldStats];
         });
-        await calculateNetworth(() => current);
+        const result = await calculateNetworth(() => current);
+        expect(result.totalNetworth).toBe(0);
+        expect(networthCache.set).not.toHaveBeenCalled();
         expect(mockCalculateEnhancementStatsBatch).toHaveBeenCalledOnce();
         expect(mockCalculateEnhancementPath).not.toHaveBeenCalled();
     });
@@ -968,8 +1017,12 @@ describe('calculateItemValue - Labyrinth tokens and scrolls', () => {
 
     test('values scrolls through the Labyrinth shop valuation', async () => {
         expect(await calculateItemValue({ itemHrid: '/items/seal_of_damage', count: 5 })).toBe(5 * 600);
+        expect(mockCalculateLabyrinthItemValue).toHaveBeenCalledWith('/items/seal_of_damage');
     });
-
+    test('values labyrinth tokens through the shop', async () => {
+        expect(await calculateItemValue({ itemHrid: '/items/labyrinth_token', count: 2 })).toBe(1200);
+        expect(mockCalculateLabyrinthItemValue).toHaveBeenCalledWith('/items/labyrinth_token');
+    });
     test('turning the setting off leaves them as before (unvalued)', async () => {
         includeSetting = false;
         expect(await calculateItemValue({ itemHrid: '/items/seal_of_damage', count: 5 })).toBe(0);
@@ -979,5 +1032,6 @@ describe('calculateItemValue - Labyrinth tokens and scrolls', () => {
     test('with no shop data they stay unvalued', async () => {
         mockCalculateLabyrinthItemValue.mockReturnValue(null);
         expect(await calculateItemValue({ itemHrid: '/items/seal_of_damage', count: 5 })).toBe(0);
+        expect(mockCalculateLabyrinthItemValue).toHaveBeenCalledWith('/items/seal_of_damage');
     });
 });

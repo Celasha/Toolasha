@@ -87,14 +87,6 @@ vi.mock('./transmute-history-tracker.js', () => ({ transmuteHistoryTracker: mock
 vi.mock('./coinify-history-tracker.js', () => ({ coinifyHistoryTracker: mockCoinifyTracker }));
 vi.mock('./decompose-history-tracker.js', () => ({ decomposeHistoryTracker: mockDecomposeTracker }));
 
-vi.mock('../../utils/timer-registry.js', () => ({
-    createTimerRegistry: vi.fn(() => ({
-        registerTimeout: vi.fn(),
-        registerInterval: vi.fn(),
-        clearAll: vi.fn(),
-    })),
-}));
-
 import { AlchemyHistoryViewer } from './alchemy-history-viewer.js';
 import domObserver from '../../core/dom-observer.js';
 
@@ -142,9 +134,14 @@ describe('tab injection', () => {
         buildTablist(['Transmute', 'Coinify', 'Decompose']);
         const viewer = new AlchemyHistoryViewer();
 
+        const register = vi.spyOn(domObserver, 'register').mockReturnValue(() => {});
         viewer.initialize();
-        viewer.addAlchemyTab();
-        viewer.addAlchemyTab();
+        const callback = register.mock.calls[0][1];
+        register.mockRestore();
+        document.body.replaceChildren();
+        buildTablist(['Coinify', 'Decompose']);
+        callback();
+        callback();
 
         const injected = document.querySelectorAll('[data-mwi-alchemy-history-tab="true"]');
         expect(injected).toHaveLength(1);
@@ -173,6 +170,24 @@ describe('tab injection', () => {
 
         expect(viewer.enabledTypes).toEqual(['transmute']);
         expect(viewer.activeType).toBe('transmute');
+    });
+    test('date filter survives its opening click and closes on outside click or disable', async () => {
+        buildTablist(['Transmute']);
+        const viewer = new AlchemyHistoryViewer();
+        viewer.initialize();
+        await viewer.openModal('transmute');
+        const button = viewer.modal.querySelector('th button');
+        button.click();
+        const date = viewer.activeFilterPopup.querySelector('input[type=date]');
+        date.click();
+        expect(date.isConnected).toBe(true);
+        document.body.click();
+        expect(date.isConnected).toBe(false);
+        button.click();
+        const popup = viewer.activeFilterPopup;
+        viewer.disable();
+        expect(popup.isConnected).toBe(false);
+        expect(viewer.popupCloseHandler).toBeNull();
     });
 });
 
@@ -266,7 +281,16 @@ describe('renderResultsCell self-return branching', () => {
         viewer.activeType = 'transmute';
 
         const cell = document.createElement('td');
-        viewer.renderResultsCell(cell, mockTransmuteSessions[0], viewer.activeConfig);
+        viewer.renderResultsCell(
+            cell,
+            {
+                results: {
+                    '/items/milk': { count: 3, isSelfReturn: true, totalValue: 900 },
+                    '/items/cheese': { count: 5, totalValue: 500, priceEach: 100 },
+                },
+            },
+            viewer.activeConfig
+        );
 
         const lines = Array.from(cell.querySelectorAll('span'));
         const texts = lines.map((s) => s.textContent);
@@ -284,7 +308,14 @@ describe('renderResultsCell self-return branching', () => {
         viewer.activeType = 'decompose';
 
         const cell = document.createElement('td');
-        viewer.renderResultsCell(cell, mockDecomposeSessions[0], viewer.activeConfig);
+        const milk = mockDecomposeSessions[0].results['/items/milk'];
+        viewer.renderResultsCell(
+            cell,
+            { results: { '/items/milk': { ...milk, isSelfReturn: true } } },
+            viewer.activeConfig
+        );
+        expect(cell.textContent).toContain('milk');
+        expect(cell.textContent).toContain('10');
 
         expect(cell.textContent).not.toContain('self-return');
     });
@@ -316,6 +347,7 @@ describe('renderResultsCell self-return branching', () => {
         const cell = document.createElement('td');
         viewer.renderResultsCell(cell, session, viewer.activeConfig);
 
+        expect(cell.textContent).toContain('milk');
         expect(cell.textContent).not.toContain('⚠');
     });
 });
@@ -336,7 +368,7 @@ describe('switchType', () => {
         expect(mockTransmuteTracker.loadSessions).toHaveBeenCalledTimes(2);
     });
 
-    test("preserves each type's filter/sort/page state independently across switches", async () => {
+    test('switching retains per-type filters, sort and page size but resets page number', async () => {
         buildTablist(['Transmute', 'Coinify', 'Decompose']);
         const viewer = new AlchemyHistoryViewer();
         viewer.initialize();
@@ -344,12 +376,12 @@ describe('switchType', () => {
 
         viewer.typeState.transmute.filters.selectedInputItems = ['/items/milk'];
         viewer.typeState.transmute.sortColumn = 'totalAttempts';
-
+        viewer.typeState.transmute.currentPage = 2;
         await viewer.switchType('coinify');
         viewer.typeState.coinify.rowsPerPage = 10;
 
         await viewer.switchType('transmute');
-
+        expect(viewer.typeState.transmute.currentPage).toBe(1);
         expect(viewer.typeState.transmute.filters.selectedInputItems).toEqual(['/items/milk']);
         expect(viewer.typeState.transmute.sortColumn).toBe('totalAttempts');
         expect(viewer.typeState.coinify.rowsPerPage).toBe(10);
@@ -357,6 +389,7 @@ describe('switchType', () => {
 });
 
 describe('CSV export per type', () => {
+    const column = (viewer, kind) => viewer.activeConfig.csvColumns.find((col) => col.kind === kind);
     test('transmute CSV omits enhancement/catalyst columns and includes self-return formatting', async () => {
         buildTablist(['Transmute']);
         const viewer = new AlchemyHistoryViewer();
@@ -366,12 +399,8 @@ describe('CSV export per type', () => {
         const headers = viewer.activeConfig.csvColumns.map((col) => viewer.getCsvHeader(col, viewer.activeConfig));
         expect(headers).not.toContain('Enhancement Level');
         expect(headers).not.toContain('Enh. Level');
-
-        const value = viewer.getCsvValue(
-            { kind: 'results', supportSelfReturn: true },
-            mockTransmuteSessions[0],
-            viewer.activeConfig
-        );
+        expect(column(viewer, 'catalystUsed')).toBeUndefined();
+        const value = viewer.getCsvValue(column(viewer, 'results'), mockTransmuteSessions[0], viewer.activeConfig);
         expect(value).toContain('self-return');
     });
 
@@ -384,7 +413,7 @@ describe('CSV export per type', () => {
         const session = {
             results: { '/items/cheese': { count: 5, totalValue: 500, priceEach: 100, isOutlier: true } },
         };
-        const value = viewer.getCsvValue({ kind: 'results', supportSelfReturn: true }, session, viewer.activeConfig);
+        const value = viewer.getCsvValue(column(viewer, 'results'), session, viewer.activeConfig);
         expect(value).toContain('⚠');
     });
 
@@ -394,14 +423,11 @@ describe('CSV export per type', () => {
         viewer.initialize();
         await viewer.openModal('coinify');
 
-        const enhHeader = viewer.getCsvHeader(
-            { kind: 'enhancement', headerKey: 'csvColEnhancementLevelFull' },
-            viewer.activeConfig
-        );
+        const enhHeader = viewer.getCsvHeader(column(viewer, 'enhancement'), viewer.activeConfig);
         expect(enhHeader).toBe('Enhancement Level');
 
         const zeroAttemptSession = { ...mockCoinifySessions[0], totalAttempts: 0, totalSuccesses: 0 };
-        const rate = viewer.getCsvValue({ kind: 'successRate' }, zeroAttemptSession, viewer.activeConfig);
+        const rate = viewer.getCsvValue(column(viewer, 'successRate'), zeroAttemptSession, viewer.activeConfig);
         expect(rate).toBe('—');
     });
 
@@ -411,11 +437,11 @@ describe('CSV export per type', () => {
         viewer.initialize();
         await viewer.openModal('decompose');
 
-        const enhHeader = viewer.getCsvHeader({ kind: 'enhancement', headerKey: 'colEnhLevel' }, viewer.activeConfig);
+        const enhHeader = viewer.getCsvHeader(column(viewer, 'enhancement'), viewer.activeConfig);
         expect(enhHeader).toBe('Enh. Level');
 
         const zeroAttemptSession = { ...mockDecomposeSessions[0], totalAttempts: 0, totalSuccesses: 0 };
-        const rate = viewer.getCsvValue({ kind: 'successRate' }, zeroAttemptSession, viewer.activeConfig);
+        const rate = viewer.getCsvValue(column(viewer, 'successRate'), zeroAttemptSession, viewer.activeConfig);
         expect(rate).toBe('0.0%');
     });
 
@@ -425,40 +451,39 @@ describe('CSV export per type', () => {
         viewer.initialize();
 
         await viewer.openModal('coinify');
-        const coinifyHeader = viewer.getCsvHeader(
-            { kind: 'catalystUsed', catalystIndex: 0, headerStyle: 'used' },
-            viewer.activeConfig
-        );
+        const coinifyHeader = viewer.getCsvHeader(column(viewer, 'catalystUsed'), viewer.activeConfig);
         expect(coinifyHeader).toBe('catalyst_of_coinification Used');
 
         await viewer.switchType('decompose');
-        const decomposeHeader = viewer.getCsvHeader(
-            { kind: 'catalystUsed', catalystIndex: 0, headerStyle: 'plain' },
-            viewer.activeConfig
-        );
+        const decomposeHeader = viewer.getCsvHeader(column(viewer, 'catalystUsed'), viewer.activeConfig);
         expect(decomposeHeader).toBe('catalyst_of_decomposition');
     });
 
-    test('each type downloads a CSV filename matching its own prefix', async () => {
-        buildTablist(['Transmute']);
+    test.each(['transmute', 'decompose', 'coinify'])('downloads a dated %s CSV', async (type) => {
+        buildTablist(['Transmute', 'Coinify', 'Decompose']);
         const viewer = new AlchemyHistoryViewer();
         viewer.initialize();
-        await viewer.openModal('transmute');
-
-        const clickSpy = vi.fn();
-        const originalCreateElement = document.createElement.bind(document);
-        vi.spyOn(document, 'createElement').mockImplementation((tag) => {
-            const el = originalCreateElement(tag);
-            if (tag === 'a') el.click = clickSpy;
-            return el;
-        });
-        URL.createObjectURL = vi.fn(() => 'blob:mock');
-        URL.revokeObjectURL = vi.fn();
-
-        viewer.exportHistory();
-
-        expect(clickSpy).toHaveBeenCalledTimes(1);
-        document.createElement.mockRestore();
+        await viewer.openModal(type);
+        const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        const mockURL = class extends URL {
+            static createObjectURL() {
+                return 'blob:mock';
+            }
+            static revokeObjectURL() {}
+        };
+        vi.stubGlobal('URL', mockURL);
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date('2026-01-03T23:00:00Z'));
+            viewer.exportHistory();
+            expect(click).toHaveBeenCalledTimes(1);
+            expect(click.mock.contexts[0].download).toBe(`${type}-history-2026-01-03.csv`);
+        } finally {
+            vi.useRealTimers();
+            vi.unstubAllGlobals();
+            click.mockRestore();
+            viewer.disable();
+        }
     });
 });
 

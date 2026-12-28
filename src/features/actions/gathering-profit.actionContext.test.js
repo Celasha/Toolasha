@@ -101,7 +101,7 @@ describe('calculateGatheringProfit outlier flag propagation', () => {
     beforeEach(() => {
         getActionEfficiencyContextMock.mockReset();
         getActionEfficiencyContextMock.mockReturnValue(baseEffCtx());
-        getItemPrice.mockReturnValue(100);
+        getItemPrice.mockClear();
         getItemPriceOutlierInfo.mockReturnValue({ value: 100, isOutlier: false });
     });
 
@@ -110,6 +110,8 @@ describe('calculateGatheringProfit outlier flag propagation', () => {
 
         const result = await calculateGatheringProfit('/actions/foraging/test');
 
+        expect(result.baseOutputs[0].priceEach).toBe(100);
+        expect(getItemPrice).not.toHaveBeenCalled();
         expect(result.hasOutlierPrices).toBe(true);
         expect(result.baseOutputs[0].isOutlier).toBe(true);
     });

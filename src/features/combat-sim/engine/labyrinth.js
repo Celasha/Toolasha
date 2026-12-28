@@ -18,7 +18,6 @@ class Labyrinth {
      */
     constructor(monsterHrid, roomLevel, crateHrids = [], maxAttempts = null) {
         this.monsterHrid = monsterHrid;
-        this.hrid = monsterHrid;
         this.roomLevel = roomLevel;
         this.buffs = [];
         this.attemptCount = 0;

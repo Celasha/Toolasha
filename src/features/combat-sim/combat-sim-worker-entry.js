@@ -73,7 +73,6 @@ onmessage = async function (event) {
         // Create Zone (used as fallback even in labyrinth mode for SimResult constructor)
         const zone = new Zone(zoneHrid, difficultyTier);
 
-        // Create Labyrinth if specified
         let labyrinth = null;
         if (labyrinthData) {
             labyrinth = new Labyrinth(
@@ -84,7 +83,6 @@ onmessage = async function (event) {
             );
         }
 
-        // Create Players
         const players = playerDTOs.map((dto) => {
             const cloned = structuredClone(dto);
             if (labyrinth) {
@@ -100,7 +98,6 @@ onmessage = async function (event) {
             return player;
         });
 
-        // Create simulator with progress callback
         const combatSimulator = new CombatSimulator(
             players,
             zone,
@@ -114,7 +111,6 @@ onmessage = async function (event) {
             labyrinth
         );
 
-        // Run simulation
         const simResult = combatSimulator.simulate(simulationTimeLimit);
         if (event.data.kernel) markBuiltinResult(simResult, kernelSkip);
 

@@ -16,9 +16,9 @@
 import { assertLibrariesLoaded } from './entrypoint-guard.js';
 
 // Stops with a visible banner if the @require libraries didn't load (e.g. slow or blocked CDN).
-assertLibrariesLoaded();
+const isMetz = window.location.href.includes('metzlii.github.io/metz-combat-simulator/');
+assertLibrariesLoaded(window.Toolasha, { isMetz });
 
-// Access libraries from global namespace
 const Core = window.Toolasha.Core;
 const Utils = window.Toolasha.Utils;
 const Market = window.Toolasha.Market;
@@ -26,7 +26,6 @@ const Actions = window.Toolasha.Actions;
 const Combat = window.Toolasha.Combat;
 const UI = window.Toolasha.UI;
 
-// Destructure core modules
 const {
     storage,
     config,
@@ -42,22 +41,9 @@ const {
 const { setupScrollTooltipDismissal } = Utils.dom;
 
 /**
- * Detect if running on a supported Combat Simulator page.
- * @returns {'metz'|null}
- */
-function getCombatSimulatorSite() {
-    const url = window.location.href;
-    if (url.includes('metzlii.github.io/metz-combat-simulator/')) {
-        return 'metz';
-    }
-    return null;
-}
-
-/**
  * Register all features from libraries into the feature registry
  */
 function registerFeatures() {
-    // Market Features
     const marketFeatures = [
         {
             key: 'tooltipPrices',
@@ -288,7 +274,6 @@ function registerFeatures() {
         },
     ];
 
-    // Actions Features
     const actionsFeatures = [
         {
             key: 'actionTimeDisplay',
@@ -420,7 +405,6 @@ function registerFeatures() {
         },
     ];
 
-    // Combat Features
     const combatFeatures = [
         {
             key: 'abilityBookCalculator',
@@ -570,7 +554,6 @@ function registerFeatures() {
         },
     ];
 
-    // UI Features
     const uiFeatures = [
         {
             key: 'equipmentLevelDisplay',
@@ -934,10 +917,8 @@ function registerFeatures() {
         },
     ];
 
-    // Combine all features
     const allFeatures = [...marketFeatures, ...actionsFeatures, ...combatFeatures, ...uiFeatures];
 
-    // Convert to feature registry format
     const features = allFeatures.map((feature) => ({
         key: feature.key,
         name: feature.name,
@@ -946,19 +927,14 @@ function registerFeatures() {
         initialize: () => feature.module.initialize(),
         disable: typeof feature.module.disable === 'function' ? () => feature.module.disable() : undefined,
         async: feature.async,
-        customCheck: feature.customCheck || undefined,
+        customCheck: feature.customCheck,
     }));
 
-    // Replace feature registry's features array
     featureRegistry.replaceFeatures(features);
 }
 
-const combatSimSite = getCombatSimulatorSite();
-
-if (combatSimSite === 'metz') {
+if (isMetz) {
     Combat.combatSimIntegrationMetz.initialize();
-
-    // Skip all other initialization
 } else {
     // CRITICAL: Install WebSocket hook FIRST, before game connects
     webSocketHook.install();
@@ -980,7 +956,6 @@ if (combatSimSite === 'metz') {
     // whether the character-scoped Character Activity collector is currently running.
     UI.startAccountPreferencesSync();
 
-    // Set up scroll listener to dismiss stuck tooltips
     setupScrollTooltipDismissal();
 
     // Initialize network alert (must be early, before market features)
@@ -998,10 +973,6 @@ if (combatSimSite === 'metz') {
     });
     marketValuesAPI.startAutoRefresh();
 
-    // Start capturing client data from localStorage (for Combat Sim export)
-    webSocketHook.captureClientDataFromLocalStorage();
-
-    // Register all features from libraries
     registerFeatures();
 
     // Initialize action panel observer (special case - not a regular feature)
@@ -1011,26 +982,21 @@ if (combatSimSite === 'metz') {
     // Store the promise so character_initialized can wait for storage readiness
     const storageReady = (async () => {
         try {
-            // Initialize storage (opens IndexedDB)
             await storage.initialize();
 
-            // Initialize config (loads settings from storage)
             await config.initialize();
 
             // IndexedDB is only a fallback/cache for loadout state; fresh server state always wins.
             await loadoutState.hydratePersistence();
 
-            // Add beforeunload handler to flush all pending writes
             window.addEventListener('beforeunload', () => {
                 storage.flushAll();
             });
 
-            // Initialize Data Manager immediately
             // Don't wait for localStorageUtil - it handles missing data gracefully
             dataManager.initialize();
         } catch (error) {
             console.error('[Toolasha] Storage/config initialization failed:', error);
-            // Initialize anyway
             dataManager.initialize();
         }
     })();
@@ -1056,14 +1022,12 @@ if (combatSimSite === 'metz') {
         }
         globalInitDone = true;
 
-        // Initialize all features using the feature registry
         setTimeout(async () => {
             try {
                 // Ensure storage/config are initialized before loading character settings
                 // On Steam, character data can arrive before IndexedDB is open
                 await storageReady;
 
-                // Reload config settings with character-specific data
                 await config.loadSettings();
                 config.applyColorSettings();
 
@@ -1079,11 +1043,8 @@ if (combatSimSite === 'metz') {
 
                 await featureRegistry.initializeFeatures();
 
-                // Health check after initialization
                 setTimeout(async () => {
                     const failedFeatures = featureRegistry.checkFeatureHealth();
-
-                    // Note: Settings tab health check removed - tab only appears when user opens settings panel
 
                     if (failedFeatures.length > 0) {
                         console.warn(
@@ -1094,7 +1055,6 @@ if (combatSimSite === 'metz') {
                         setTimeout(async () => {
                             await featureRegistry.retryFailedFeatures(failedFeatures);
 
-                            // Final health check
                             const stillFailed = featureRegistry.checkFeatureHealth();
                             if (stillFailed.length > 0) {
                                 console.warn(
@@ -1107,7 +1067,7 @@ if (combatSimSite === 'metz') {
                             }
                         }, 1000);
                     }
-                }, 500); // Wait 500ms after initialization to check health
+                }, 500);
             } catch (error) {
                 console.error('[Toolasha] Feature initialization failed:', error);
             }

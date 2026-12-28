@@ -30,7 +30,7 @@ vi.mock('../../core/config.js', () => ({
 }));
 
 vi.mock('../../core/dom-observer.js', () => ({
-    default: { onClass: vi.fn(() => () => {}) },
+    default: { onClass: vi.fn(() => vi.fn()) },
 }));
 
 function makeTimestampSpan(text) {
@@ -43,7 +43,6 @@ function makeTimestampSpan(text) {
 
 describe('Chat 24hr Timestamps', () => {
     let feature;
-    let config;
 
     beforeEach(async () => {
         vi.resetModules();
@@ -55,7 +54,6 @@ describe('Chat 24hr Timestamps', () => {
             market_listingTimeFormat: '24hour',
             market_listingDateFormat: 'MM-DD',
         });
-        config = (await import('../../core/config.js')).default;
         feature = (await import('./chat-24hr-timestamps.js')).default;
     });
 
@@ -117,19 +115,22 @@ describe('Chat 24hr Timestamps', () => {
         feature.initialize();
         expect(span.textContent).toBe('[21:31:23] ');
 
+        const fresh = makeTimestampSpan('[09:33:09 PM] ');
         settingValues.market_listingTimeFormat = '12hour';
         settingChangeCallbacks['market_listingTimeFormat'].forEach((cb) => cb());
-
-        // Already-24h text has no AM/PM token, so the regex no-ops; this documents that
-        // switching back to 12-hour does not retroactively "un-convert" already-rewritten text.
+        expect(fresh.textContent).toBe('[9:33:09 PM] ');
+        // A previously converted span has lost the AM/PM token.
         expect(span.textContent).toBe('[21:31:23] ');
     });
 
-    test('disable() unregisters the dom observer and setting-change listeners', () => {
+    test('disable() unregisters the dom observer and setting-change listeners', async () => {
+        const observer = (await import('../../core/dom-observer.js')).default;
         feature.initialize();
+        const dispose = observer.onClass.mock.results[0].value;
         feature.disable();
-        expect(config.offSettingChange).toHaveBeenCalledWith('market_listingTimeFormat', expect.any(Function));
-        expect(config.offSettingChange).toHaveBeenCalledWith('market_listingDateFormat', expect.any(Function));
+        expect(dispose).toHaveBeenCalledOnce();
+        expect(settingChangeCallbacks.market_listingTimeFormat).toEqual([]);
+        expect(settingChangeCallbacks.market_listingDateFormat).toEqual([]);
     });
 
     test('ignores spans whose text does not match the expected timestamp pattern', () => {

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import en from '../locales/en.js';
 
 let webSocketHandlers = new Map();
 
@@ -42,7 +43,10 @@ describe('character-data-warning banner', () => {
         const banners = document.querySelectorAll(BANNER_SELECTOR);
         expect(banners).toHaveLength(1);
         expect(banners[0].getAttribute('role')).toBe('alert');
-        expect(banners[0].textContent.length).toBeGreaterThan(10);
+        expect(banners[0].querySelector('span').textContent).toBe(en.characterDataWarning.message);
+        expect(banners[0].querySelector('button:not([aria-label])').textContent).toBe(
+            en.characterDataWarning.reloadButton
+        );
     });
 
     test('dismiss button removes the banner', () => {
@@ -97,6 +101,18 @@ describe('DataManager character data timeout', () => {
         dataManager.cleanupIntervals();
         errorSpy.mockRestore();
         vi.useRealTimers();
+    });
+
+    test('loading static data on retry leaves the character timeout active', () => {
+        const load = vi.spyOn(dataManager, 'tryLoadStaticData').mockReturnValueOnce(false).mockReturnValue(true);
+        try {
+            dataManager.initialize();
+            vi.advanceTimersByTime(30_000);
+            expect(load).toHaveBeenCalledTimes(2);
+            expect(document.querySelector(BANNER_SELECTOR)).not.toBeNull();
+        } finally {
+            load.mockRestore();
+        }
     });
 
     test('shows the banner when no character data arrives within 30 seconds', () => {

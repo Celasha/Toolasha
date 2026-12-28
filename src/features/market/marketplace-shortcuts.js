@@ -26,11 +26,35 @@ const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputE
  * (zh: 立即购买 / 出售挂牌 ...), so both variants must be accepted.
  */
 const MARKETPLACE_MODAL_TITLES = {
-    buy: { english: 'Buy Now', key: 'buyNow' },
-    sell: { english: 'Sell Now', key: 'sellNow' },
-    'buy-listing': { english: 'Buy Listing', key: 'buyListing' },
-    'sell-listing': { english: 'Sell Listing', key: 'sellListing' },
+    buy: { english: 'Buy Now', key: 'buyNow', isSell: false, isPostNewListing: false, isInstantOrder: true },
+    sell: { english: 'Sell Now', key: 'sellNow', isSell: true, isPostNewListing: false, isInstantOrder: true },
+    'buy-listing': {
+        english: 'Buy Listing',
+        key: 'buyListing',
+        isSell: false,
+        isPostNewListing: true,
+        isInstantOrder: false,
+    },
+    'sell-listing': {
+        english: 'Sell Listing',
+        key: 'sellListing',
+        isSell: true,
+        isPostNewListing: true,
+        isInstantOrder: false,
+    },
 };
+
+function modalHeaderText(modal) {
+    return modal.querySelector('div[class*="MarketplacePanel_header"]')?.textContent?.trim() || '';
+}
+
+function matchesInventoryItem(item, itemHrid, enhancementLevel) {
+    return (
+        item.itemHrid === itemHrid &&
+        (item.enhancementLevel || 0) === enhancementLevel &&
+        item.itemLocationHrid === '/item_locations/inventory'
+    );
+}
 
 /**
  * MarketplaceShortcuts class manages the dropdown in item submenus
@@ -95,15 +119,12 @@ class MarketplaceShortcuts {
      * @param {HTMLElement} actionMenu - The Item_actionMenu element
      */
     injectDropdown(actionMenu) {
-        // Check if feature is enabled
         if (!config.getSetting('market_marketplaceShortcuts')) return;
 
-        // Skip if already injected
         if (actionMenu.querySelector('.mwi-marketplace-dropdown')) {
             return;
         }
 
-        // Get item name
         const nameEl = actionMenu.querySelector('[class*="Item_name"]');
         if (!nameEl) return;
 
@@ -121,7 +142,6 @@ class MarketplaceShortcuts {
             }
         }
 
-        // Check tradeability
         const gameData = dataManager.getInitClientData();
         if (!gameData?.itemDetailMap) return;
 
@@ -136,7 +156,6 @@ class MarketplaceShortcuts {
         const viewMarketplaceBtn = this.findButtonByText(actionMenu, 'View Marketplace', viewMarketplaceLabel);
         if (!viewMarketplaceBtn) return;
 
-        // Build and insert dropdown
         const dropdown = this.buildDropdown(actionMenu, itemHrid, enhancementLevel);
         viewMarketplaceBtn.insertAdjacentElement('afterend', dropdown);
     }
@@ -153,7 +172,6 @@ class MarketplaceShortcuts {
         wrapper.classList.add('mwi-marketplace-dropdown');
         wrapper.style.cssText = 'position: relative; width: 100%;';
 
-        // Create toggle button matching game button style
         const toggle = document.createElement('button');
         const existingBtn = actionMenu.querySelector('button');
         if (existingBtn) {
@@ -168,10 +186,7 @@ class MarketplaceShortcuts {
             const orderBookData = cacheEntry.data || cacheEntry;
             const orderBooks = orderBookData?.orderBooks;
             if (orderBooks) {
-                // Handle both array format (index = enhancement level) and object format
-                const orderBook = Array.isArray(orderBooks)
-                    ? orderBooks[enhancementLevel]
-                    : orderBooks[enhancementLevel];
+                const orderBook = orderBooks[enhancementLevel];
                 const topAsk = orderBook?.asks?.[0];
                 if (topAsk?.createdTimestamp) {
                     const ageMs = Date.now() - new Date(topAsk.createdTimestamp).getTime();
@@ -211,7 +226,6 @@ class MarketplaceShortcuts {
             box-sizing: border-box;
         `;
 
-        // Action buttons
         const actions = [
             { label: t('marketplaceShortcuts.sellNowLabel'), type: 'sell', color: '#c2410c' },
             { label: t('marketplaceShortcuts.buyNowLabel'), type: 'buy', color: '#2fc4a7' },
@@ -262,7 +276,6 @@ class MarketplaceShortcuts {
             panel.appendChild(btn);
         }
 
-        // Toggle logic
         let open = false;
 
         const closePanel = () => {
@@ -359,13 +372,8 @@ class MarketplaceShortcuts {
     getPendingAutofillMode(actionType) {
         const titleSpec = MARKETPLACE_MODAL_TITLES[actionType];
         if (!titleSpec) return null;
-        const flags = {
-            buy: { isSell: false, isPostNewListing: false, isInstantOrder: true },
-            sell: { isSell: true, isPostNewListing: false, isInstantOrder: true },
-            'buy-listing': { isSell: false, isPostNewListing: true, isInstantOrder: false },
-            'sell-listing': { isSell: true, isPostNewListing: true, isInstantOrder: false },
-        }[actionType];
-        return { header: titleSpec.english, ...flags };
+        const { english: header, isSell, isPostNewListing, isInstantOrder } = titleSpec;
+        return { header, isSell, isPostNewListing, isInstantOrder };
     }
 
     /**
@@ -392,6 +400,12 @@ class MarketplaceShortcuts {
         return this.getModalHeaderLabels(actionType).some((label) => headerText.includes(label));
     }
 
+    /** Match buy-side modals in English or the game language. */
+    _isBuyModal(modal) {
+        const header = modalHeaderText(modal);
+        return this.modalHeaderMatches(header, 'buy') || this.modalHeaderMatches(header, 'buy-listing');
+    }
+
     /**
      * Whether a modal header is any marketplace order/listing dialog
      * (Buy/Sell Now, Buy/Sell Listing), in English or the game language.
@@ -415,8 +429,7 @@ class MarketplaceShortcuts {
         const expected = this.getPendingAutofillMode(target.actionType);
         if (!expected || !modal?.isConnected || !quantityInput?.isConnected) return false;
 
-        const headerText = modal.querySelector('div[class*="MarketplacePanel_header"]')?.textContent?.trim() || '';
-        if (!this.modalHeaderMatches(headerText, target.actionType)) return false;
+        if (!this.modalHeaderMatches(modalHeaderText(modal), target.actionType)) return false;
 
         const state = readMarketplaceRuntimeStateFromElement(quantityInput);
         if (!state) return false;
@@ -449,18 +462,12 @@ class MarketplaceShortcuts {
         // If no quantity was captured, default to inventory count for sell actions
         if (quantity <= 0 && (actionType === 'sell' || actionType === 'sell-listing')) {
             const inventory = dataManager.characterItems || [];
-            const match = inventory.find(
-                (item) =>
-                    item.itemHrid === itemHrid &&
-                    (item.enhancementLevel || 0) === enhancementLevel &&
-                    item.itemLocationHrid === '/item_locations/inventory'
-            );
+            const match = inventory.find((item) => matchesInventoryItem(item, itemHrid, enhancementLevel));
             if (match && match.count > 0) quantity = match.count;
         }
 
         this.startPendingAutofill({ quantity, itemHrid, enhancementLevel, actionType });
 
-        // Navigate to marketplace for this item
         if (!navigateToMarketplace(itemHrid, enhancementLevel)) {
             this.endPendingAutofill();
             return;
@@ -596,9 +603,7 @@ class MarketplaceShortcuts {
             return;
         }
 
-        const expected = this.getPendingAutofillMode(target.actionType);
-        const headerText = modal.querySelector('div[class*="MarketplacePanel_header"]')?.textContent?.trim() || '';
-        if (!expected || !this.modalHeaderMatches(headerText, target.actionType)) return;
+        if (!this.modalHeaderMatches(modalHeaderText(modal), target.actionType)) return;
 
         // Prefer the newest matching modal if React replaces the modal during convergence.
         for (const timer of this.pendingAutofillWriteTimers) clearTimeout(timer);
@@ -618,8 +623,6 @@ class MarketplaceShortcuts {
                     currentInput.dispatchEvent(new Event('input', { bubbles: true }));
                 }
 
-                for (const pendingTimer of this.pendingAutofillWriteTimers) clearTimeout(pendingTimer);
-                this.pendingAutofillWriteTimers.clear();
                 marketplaceSession.end(target.sessionId);
             }, delay);
             this.pendingAutofillWriteTimers.add(timer);
@@ -632,20 +635,7 @@ class MarketplaceShortcuts {
      * @param {HTMLElement} modal - Modal container element
      */
     focusQuantityInput(modal) {
-        const header = modal.querySelector('div[class*="MarketplacePanel_header"]');
-        if (!header) return;
-
-        const headerText = header.textContent.trim();
-        // Buy-side modals only (Buy Now / Buy Listing), in English or the game language.
-        if (
-            !this.modalHeaderMatches(headerText, 'buy') &&
-            !this.modalHeaderMatches(headerText, 'buy-listing')
-            // Sell-side headers intentionally excluded for now:
-            // !this.modalHeaderMatches(headerText, 'sell')
-            // !this.modalHeaderMatches(headerText, 'sell-listing')
-        ) {
-            return;
-        }
+        if (!this._isBuyModal(modal)) return;
 
         // Delay to run after autofill (100ms) and quick input injection
         setTimeout(() => {
@@ -662,25 +652,17 @@ class MarketplaceShortcuts {
      * @param {HTMLElement} modal - Modal container element
      */
     injectQuickInputButtons(modal) {
-        // Check setting
         if (!config.getSetting('market_quickInputButtons')) return;
 
-        // Check if this is a marketplace modal
-        const header = modal.querySelector('div[class*="MarketplacePanel_header"]');
-        if (!header) return;
-
-        const headerText = header.textContent.trim();
-        if (!this.isMarketplaceModalHeader(headerText)) return;
+        if (!this.isMarketplaceModalHeader(modalHeaderText(modal))) return;
 
         // Delay to let the modal fully render
         setTimeout(() => {
-            // Skip if already injected
             if (modal.querySelector('.mwi-mp-quick-input')) return;
 
             const quantityInput = this.findQuantityInput(modal);
             if (!quantityInput) return;
 
-            // Create button row
             const row = document.createElement('div');
             row.className = 'mwi-mp-quick-input';
             row.style.cssText =
@@ -781,13 +763,7 @@ class MarketplaceShortcuts {
     injectOwnedCount(modal) {
         if (!config.getSetting('market_showOwnedInBuyModal')) return;
 
-        const header = modal.querySelector('div[class*="MarketplacePanel_header"]');
-        if (!header) return;
-
-        const headerText = header.textContent.trim();
-        if (!this.modalHeaderMatches(headerText, 'buy') && !this.modalHeaderMatches(headerText, 'buy-listing')) {
-            return;
-        }
+        if (!this._isBuyModal(modal)) return;
 
         setTimeout(() => {
             if (modal.querySelector('.mwi-owned-count')) return;
@@ -821,20 +797,13 @@ class MarketplaceShortcuts {
             const inventory = dataManager.characterItems || [];
             let count = 0;
             for (const item of inventory) {
-                if (
-                    item.itemHrid === itemHrid &&
-                    (item.enhancementLevel || 0) === enhancementLevel &&
-                    item.itemLocationHrid === '/item_locations/inventory'
-                ) {
-                    count += item.count || 0;
-                }
+                if (matchesInventoryItem(item, itemHrid, enhancementLevel)) count += item.count || 0;
             }
 
             // Inject below the "Price" label area, before "Quantity"
             const quantityInput = this.findQuantityInput(modal);
             if (!quantityInput) return;
 
-            // Find the Quantity label container
             const quantityRow = quantityInput.closest('div')?.parentElement?.parentElement;
             if (!quantityRow) return;
 
@@ -960,11 +929,7 @@ class MarketplaceShortcuts {
     injectMultiplierButtons(modal) {
         if (!config.getSetting('market_multiplierButtons')) return;
 
-        const header = modal.querySelector('div[class*="MarketplacePanel_header"]');
-        if (!header) return;
-
-        const headerText = header.textContent.trim();
-        if (!this.isMarketplaceModalHeader(headerText)) return;
+        if (!this.isMarketplaceModalHeader(modalHeaderText(modal))) return;
 
         setTimeout(() => {
             if (modal.querySelector('.mwi-mp-multiplier')) return;
@@ -987,34 +952,22 @@ class MarketplaceShortcuts {
                 const existingBtn = firstContainer.querySelector('button');
                 const btnClass = existingBtn?.className || '';
 
-                const divideWrapper = document.createElement('div');
-                divideWrapper.className = firstContainer.className + ' mwi-mp-multiplier';
-                const divideBtn = document.createElement('button');
-                divideBtn.className = btnClass;
-                divideBtn.textContent = '÷2';
-                divideBtn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const current = parseInt(input.value) || 0;
-                    setReactInputValue(input, Math.max(1, Math.floor(current / 2)));
-                });
-                divideWrapper.appendChild(divideBtn);
-
-                const multiplyWrapper = document.createElement('div');
-                multiplyWrapper.className = lastContainer.className + ' mwi-mp-multiplier';
-                const multiplyBtn = document.createElement('button');
-                multiplyBtn.className = btnClass;
-                multiplyBtn.textContent = '×2';
-                multiplyBtn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const current = parseInt(input.value) || 0;
-                    setReactInputValue(input, current * 2);
-                });
-                multiplyWrapper.appendChild(multiplyBtn);
-
-                firstContainer.insertAdjacentElement('beforebegin', divideWrapper);
-                lastContainer.insertAdjacentElement('afterend', multiplyWrapper);
+                const addMultiplier = (container, position, label, apply) => {
+                    const wrapper = document.createElement('div');
+                    wrapper.className = container.className + ' mwi-mp-multiplier';
+                    const button = document.createElement('button');
+                    button.className = btnClass;
+                    button.textContent = label;
+                    button.addEventListener('click', (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setReactInputValue(input, apply(parseInt(input.value) || 0));
+                    });
+                    wrapper.appendChild(button);
+                    container.insertAdjacentElement(position, wrapper);
+                };
+                addMultiplier(firstContainer, 'beforebegin', '÷2', (value) => Math.max(1, Math.floor(value / 2)));
+                addMultiplier(lastContainer, 'afterend', '×2', (value) => value * 2);
             }
         }, 100);
     }

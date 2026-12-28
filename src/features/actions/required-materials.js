@@ -9,13 +9,9 @@ import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
 import { numberFormatter } from '../../utils/formatters.js';
 import { calculateMaterialRequirements, isArtisanTeaOutOfStock } from '../../utils/material-calculator.js';
-import {
-    findActionInput,
-    attachInputListeners,
-    performInitialUpdate,
-    refreshActionPanels,
-} from '../../utils/action-panel-helper.js';
-import { getActionHridFromName, getActionHridFromFiber } from '../../utils/game-lookups.js';
+import { refreshActionPanels } from '../../utils/action-panel-helper.js';
+import { trackActionPanelInputs } from './action-panel-inputs.js';
+import { getActionHridFromPanel } from '../../utils/action-panel-identity.js';
 
 /**
  * Build the compact requirement status shown below a material.
@@ -35,18 +31,38 @@ export function formatRequiredMaterialStatus(material) {
     return text;
 }
 
+function createStatus(material, isIndeterminate, placeholderLabel) {
+    const displaySpan = document.createElement('span');
+    displaySpan.className = 'mwi-required-materials';
+    displaySpan.style.cssText = `
+                    display: block;
+                    font-size: 0.85em;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    margin-top: 2px;
+                `;
+
+    if (isIndeterminate) {
+        displaySpan.textContent = t('requiredMaterials.requiredLine', { required: placeholderLabel, queuedSuffix: '' });
+    } else {
+        displaySpan.textContent = formatRequiredMaterialStatus(material);
+        displaySpan.style.color = material.missing > 0 ? config.COLOR_LOSS : config.COLOR_PROFIT;
+    }
+    return displaySpan;
+}
+
 class RequiredMaterials {
     constructor() {
         this.initialized = false;
         this.observers = [];
-        this.processedPanels = new WeakSet();
+        this.inputs = trackActionPanelInputs((panel, value) => this.updateRequiredMaterials(panel, value));
         this.actionsUpdatedHandler = null;
     }
 
     initialize() {
         if (this.initialized) return;
 
-        // Watch for action panels appearing
         const unregister = domObserver.onClass(
             'RequiredMaterials-ActionPanel',
             'SkillActionDetail_skillActionDetail',
@@ -61,39 +77,13 @@ class RequiredMaterials {
             refreshActionPanels((panel, value) => this.updateRequiredMaterials(panel, value));
         dataManager.on('actions_updated', this.actionsUpdatedHandler);
 
-        // Process existing panels
         this.processActionPanels();
 
         this.initialized = true;
     }
 
     processActionPanels() {
-        const panels = document.querySelectorAll('[class*="SkillActionDetail_skillActionDetail"]');
-
-        panels.forEach((panel) => {
-            if (this.processedPanels.has(panel)) {
-                return;
-            }
-
-            // Find the input box using utility
-            const inputField = findActionInput(panel);
-            if (!inputField) {
-                return;
-            }
-
-            // Mark as processed
-            this.processedPanels.add(panel);
-
-            // Attach input listeners using utility
-            attachInputListeners(panel, inputField, (value) => {
-                this.updateRequiredMaterials(panel, value);
-            });
-
-            // Initial update if there's already a value
-            performInitialUpdate(inputField, (value) => {
-                this.updateRequiredMaterials(panel, value);
-            });
-        });
+        this.inputs.scan();
     }
 
     updateRequiredMaterials(panel, amount) {
@@ -101,14 +91,10 @@ class RequiredMaterials {
         const existingDisplays = panel.querySelectorAll('.mwi-required-materials, .mwi-artisan-warning');
         existingDisplays.forEach((el) => el.remove());
 
-        const numActions = parseInt(amount) || 0;
-        const isIndeterminate = numActions <= 0;
+        const numActions = parseInt(amount);
+        const isIndeterminate = !(numActions > 0);
+        const placeholderLabel = Number.isNaN(numActions) ? '∞' : '0';
 
-        // Determine placeholder label for indeterminate state
-        // '∞' input parses to NaN→0; explicit '0' also hits this branch
-        const placeholderLabel = isNaN(parseInt(amount)) ? '∞' : '0';
-
-        // Get action HRID from panel
         const actionHrid = this.getActionHridFromPanel(panel);
         if (!actionHrid) {
             return;
@@ -117,17 +103,15 @@ class RequiredMaterials {
         // Use shared material calculator with queue accounting (always enabled for Required Materials)
         // When indeterminate, pass 1 just to get the item list for rendering placeholders
         const materials = calculateMaterialRequirements(actionHrid, isIndeterminate ? 1 : numActions, true);
-        if (!materials || materials.length === 0) {
+        if (!materials.length) {
             return;
         }
 
-        // Find requirements container for regular materials
         const requiresDiv = panel.querySelector('[class*="SkillActionDetail_itemRequirements"]');
         if (!requiresDiv) {
             return;
         }
 
-        // Warn if artisan tea is slotted but out of stock
         if (isArtisanTeaOutOfStock(actionHrid)) {
             const warning = document.createElement('div');
             warning.className = 'mwi-artisan-warning';
@@ -136,61 +120,24 @@ class RequiredMaterials {
             requiresDiv.insertAdjacentElement('afterend', warning);
         }
 
-        // Process each material
-        const children = Array.from(requiresDiv.children);
         let materialIndex = 0;
-
-        // Separate upgrade items from regular materials
         const regularMaterials = materials.filter((m) => !m.isUpgradeItem);
         const upgradeMaterial = materials.find((m) => m.isUpgradeItem);
 
-        // Process upgrade item first (if exists)
         if (upgradeMaterial) {
             this.processUpgradeItemWithData(panel, upgradeMaterial, isIndeterminate, placeholderLabel);
         }
 
-        // Process regular materials
-        children.forEach((child, index) => {
+        Array.from(requiresDiv.children).forEach((child) => {
             if (child.className && child.className.includes('inputCount')) {
                 // Found an inputCount span - the next sibling is our target container
-                const targetContainer = requiresDiv.children[index + 1];
+                const targetContainer = child.nextElementSibling;
                 if (!targetContainer) return;
 
-                // Get corresponding material data
                 if (materialIndex >= regularMaterials.length) return;
                 const material = regularMaterials[materialIndex];
 
-                // Create display element
-                const displaySpan = document.createElement('span');
-                displaySpan.className = 'mwi-required-materials';
-                displaySpan.style.cssText = `
-                    display: block;
-                    font-size: 0.85em;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    margin-top: 2px;
-                `;
-
-                // Build text with queue info
-                let text;
-                if (isIndeterminate) {
-                    text = t('requiredMaterials.requiredLine', { required: placeholderLabel, queuedSuffix: '' });
-                    displaySpan.style.color = '';
-                } else {
-                    text = formatRequiredMaterialStatus(material);
-
-                    if (material.missing > 0) {
-                        displaySpan.style.color = config.COLOR_LOSS; // Missing materials
-                    } else {
-                        displaySpan.style.color = config.COLOR_PROFIT; // Sufficient materials
-                    }
-                }
-
-                displaySpan.textContent = text;
-
-                // Append to target container
-                targetContainer.appendChild(displaySpan);
+                targetContainer.appendChild(createStatus(material, isIndeterminate, placeholderLabel));
 
                 materialIndex++;
             }
@@ -204,43 +151,12 @@ class RequiredMaterials {
      */
     processUpgradeItemWithData(panel, material, isIndeterminate, placeholderLabel) {
         try {
-            // Find upgrade item selector container
             const upgradeContainer = panel.querySelector('[class*="SkillActionDetail_upgradeItemSelectorInput"]');
             if (!upgradeContainer) {
                 return;
             }
 
-            // Create display element (matching style of regular materials)
-            const displaySpan = document.createElement('span');
-            displaySpan.className = 'mwi-required-materials';
-            displaySpan.style.cssText = `
-                display: block;
-                font-size: 0.85em;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                margin-top: 2px;
-            `;
-
-            // Build text with queue info
-            let text;
-            if (isIndeterminate) {
-                text = `Required: ${placeholderLabel}`;
-                displaySpan.style.color = '';
-            } else {
-                text = formatRequiredMaterialStatus(material);
-
-                if (material.missing > 0) {
-                    displaySpan.style.color = config.COLOR_LOSS; // Missing materials
-                } else {
-                    displaySpan.style.color = config.COLOR_PROFIT; // Sufficient materials
-                }
-            }
-
-            displaySpan.textContent = text;
-
-            // Insert after entire upgrade container (not inside it)
-            upgradeContainer.after(displaySpan);
+            upgradeContainer.after(createStatus(material, isIndeterminate, placeholderLabel));
         } catch (error) {
             console.error('[Required Materials] Error processing upgrade item:', error);
         }
@@ -252,40 +168,20 @@ class RequiredMaterials {
      * @returns {string|null} Action HRID or null
      */
     getActionHridFromPanel(panel) {
-        // The detail modal renders no hrid-keyed icon of its own, unlike the tile list -
-        // resolve via the component's own React props first, falling back to the name text.
-        const hridFromFiber = getActionHridFromFiber(panel);
-        if (hridFromFiber) {
-            return hridFromFiber;
-        }
-
-        // Get action name from panel
-        const actionNameElement = panel.querySelector('[class*="SkillActionDetail_name"]');
-        if (!actionNameElement) {
-            return null;
-        }
-
-        // Read only direct text nodes to avoid picking up injected child spans
-        // (e.g. inventory count display appends "(20 in inventory)" as a child span)
-        const actionName = Array.from(actionNameElement.childNodes)
-            .filter((node) => node.nodeType === Node.TEXT_NODE)
-            .map((node) => node.textContent)
-            .join('')
-            .trim();
-        return getActionHridFromName(actionName);
+        return getActionHridFromPanel(panel);
     }
 
     cleanup() {
         this.observers.forEach((unregister) => unregister());
         this.observers = [];
-        this.processedPanels = new WeakSet();
+        this.inputs.clear();
 
         if (this.actionsUpdatedHandler) {
             dataManager.off('actions_updated', this.actionsUpdatedHandler);
             this.actionsUpdatedHandler = null;
         }
 
-        document.querySelectorAll('.mwi-required-materials').forEach((el) => el.remove());
+        document.querySelectorAll('.mwi-required-materials, .mwi-artisan-warning').forEach((el) => el.remove());
 
         this.initialized = false;
     }

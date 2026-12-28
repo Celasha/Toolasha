@@ -13,68 +13,24 @@ import { registerFloatingPanel, unregisterFloatingPanel, bringPanelToFront } fro
 import scrollSimulator from './scroll-simulator.js';
 import loadoutState from '../../core/loadout-state.js';
 import { SCROLL_BUFF_ITEMS, getScrollBuffLabel } from '../../utils/scroll-buff-values.js';
+import { getShownLoadoutName } from './loadout-panel-name.js';
+import { findItemsSpriteUrl } from '../../utils/dom.js';
+import { movePopup } from '../../utils/panel-drag.js';
 
 const BUTTON_ID = 'toolasha-scroll-sim-btn';
 const POPUP_ID = 'toolasha-scroll-sim-popup';
 
-// Ordered list of scroll buff types to display in the popup
-const SCROLL_BUFF_ORDER = [
-    '/buff_types/efficiency',
-    '/buff_types/gathering',
-    '/buff_types/wisdom',
-    '/buff_types/action_speed',
-    '/buff_types/rare_find',
-    '/buff_types/processing',
-    '/buff_types/gourmet',
-];
+const SCROLL_BUFF_ORDER = Object.keys(SCROLL_BUFF_ITEMS);
+let spriteUrl = null;
 
-// ─── Loadout name lookup ────────────────────────────────────────
-
-/**
- * Try to read the current loadout name from siblings/ancestors of the nav buttons row.
- * @param {HTMLElement} navButtons
- * @returns {string|null}
- */
-function getLoadoutName(navButtons) {
-    const panel = navButtons.parentElement;
-    if (!panel) return null;
-    const metadata = panel.querySelector('[class*="LoadoutsPanel_metadata"]');
-    if (!metadata) return null;
-    // Structure: "Name" [skill svg] "LoadoutName" [Edit button]
-    // Find the text node after the SVG (skip the "Name" label)
-    let seenSvg = false;
-    for (const child of metadata.childNodes) {
-        if (child.nodeType === Node.ELEMENT_NODE && child.tagName === 'svg') {
-            seenSvg = true;
-        } else if (seenSvg && child.nodeType === Node.TEXT_NODE) {
-            const text = child.textContent.trim();
-            if (text) return text;
-        }
-    }
-    return null;
-}
-
-// ─── Sprite helper ──────────────────────────────────────────────
-
-let _spriteUrl = null;
-
-function getItemsSpriteUrl() {
-    if (_spriteUrl === null) {
-        const el = document.querySelector('use[href*="items_sprite"]');
-        _spriteUrl = el ? el.getAttribute('href').split('#')[0] : '';
-    }
-    return _spriteUrl;
-}
-
-function createScrollIcon(buffTypeHrid, size = 16) {
-    const spriteUrl = getItemsSpriteUrl();
+function createScrollIcon(buffTypeHrid) {
     if (!spriteUrl) return null;
     const itemSuffix = SCROLL_BUFF_ITEMS[buffTypeHrid];
     if (!itemSuffix) return null;
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('width', String(size));
-    svg.setAttribute('height', String(size));
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
     svg.style.cssText = 'flex-shrink:0; vertical-align:middle;';
 
     const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
@@ -82,8 +38,6 @@ function createScrollIcon(buffTypeHrid, size = 16) {
     svg.appendChild(use);
     return svg;
 }
-
-// ─── Popup ──────────────────────────────────────────────────────
 
 class ScrollSimPopup {
     constructor() {
@@ -112,10 +66,6 @@ class ScrollSimPopup {
         this._build();
     }
 
-    close() {
-        this._teardown();
-    }
-
     _build() {
         this.container = document.createElement('div');
         this.container.id = POPUP_ID;
@@ -138,7 +88,6 @@ class ScrollSimPopup {
             overflow: hidden;
         `;
 
-        // Header
         const header = document.createElement('div');
         header.style.cssText = `
             display: flex;
@@ -153,7 +102,7 @@ class ScrollSimPopup {
 
         const title = document.createElement('span');
         title.style.cssText = `font-size: 0.9rem; font-weight: 600; color: ${config.COLOR_ACCENT};`;
-        const contextLabel = this.loadoutName ? this.loadoutName : 'Defaults';
+        const contextLabel = this.loadoutName || 'Defaults';
         title.textContent = t('scrollSimulatorUi.headingWithDash', { contextLabel });
 
         const closeBtn = document.createElement('button');
@@ -169,7 +118,6 @@ class ScrollSimPopup {
         header.appendChild(title);
         header.appendChild(closeBtn);
 
-        // Body
         const body = document.createElement('div');
         body.id = 'toolasha-scroll-sim-body';
         body.style.cssText = `flex: 1; overflow-y: auto; padding: 12px 14px;`;
@@ -194,7 +142,6 @@ class ScrollSimPopup {
     _renderBody(body) {
         const currentScrolls = scrollSimulator.getScrollsForLoadout(this.loadoutName);
 
-        // Note
         const note = document.createElement('div');
         note.style.cssText = `
             font-size: 0.72rem;
@@ -208,7 +155,7 @@ class ScrollSimPopup {
             : t('scrollSimulatorUi.noteForDefaults');
         body.appendChild(note);
 
-        // Scroll rows
+        spriteUrl ||= findItemsSpriteUrl();
         for (const buffTypeHrid of SCROLL_BUFF_ORDER) {
             const row = document.createElement('label');
             row.style.cssText = `
@@ -225,10 +172,11 @@ class ScrollSimPopup {
             const checkbox = document.createElement('input');
             checkbox.type = 'checkbox';
             checkbox.checked = currentScrolls.has(buffTypeHrid);
+            checkbox.value = buffTypeHrid;
             checkbox.style.cssText = 'width:16px; height:16px; flex-shrink:0; cursor:pointer;';
             checkbox.addEventListener('change', () => this._onToggle());
 
-            const icon = createScrollIcon(buffTypeHrid, 18);
+            const icon = createScrollIcon(buffTypeHrid);
 
             const label = document.createElement('span');
             label.style.cssText = `font-size: 0.82rem; color: rgba(255,255,255,0.85);`;
@@ -244,11 +192,7 @@ class ScrollSimPopup {
     async _onToggle() {
         const body = this.container?.querySelector('#toolasha-scroll-sim-body');
         if (!body) return;
-        const checkboxes = body.querySelectorAll('input[type="checkbox"]');
-        const selected = [];
-        checkboxes.forEach((cb, i) => {
-            if (cb.checked) selected.push(SCROLL_BUFF_ORDER[i]);
-        });
+        const selected = Array.from(body.querySelectorAll('input[type="checkbox"]:checked'), (cb) => cb.value);
         await scrollSimulator.saveScrollsForLoadout(this.loadoutName, selected);
     }
 
@@ -268,13 +212,7 @@ class ScrollSimPopup {
 
         this.dragMoveHandler = (e) => {
             if (!this.isDragging) return;
-            let x = e.clientX - this.dragOffset.x;
-            let y = e.clientY - this.dragOffset.y;
-            const minVisible = 80;
-            y = Math.max(0, Math.min(y, window.innerHeight - minVisible));
-            x = Math.max(-this.container.offsetWidth + minVisible, Math.min(x, window.innerWidth - minVisible));
-            this.container.style.top = `${y}px`;
-            this.container.style.left = `${x}px`;
+            movePopup(this.container, e, this.dragOffset);
         };
 
         this.dragUpHandler = () => {
@@ -296,7 +234,7 @@ class ScrollSimPopup {
         document.addEventListener('mousedown', this.clickOutsideHandler);
     }
 
-    _teardown() {
+    close() {
         if (this.dragMoveHandler) {
             document.removeEventListener('mousemove', this.dragMoveHandler);
             this.dragMoveHandler = null;
@@ -322,13 +260,11 @@ const popup = new ScrollSimPopup();
 let unregisterObserver = null;
 let settingChangeHandler = null;
 
-// ─── Loadout panel button ───────────────────────────────────────
-
 function injectButton(navButtons) {
     if (document.getElementById(BUTTON_ID)) return;
     if (!config.getSetting('simulateScrollEffects')) return;
 
-    const loadoutName = getLoadoutName(navButtons);
+    const loadoutName = getShownLoadoutName(navButtons.parentElement);
 
     // Hide for combat loadouts — scroll buffs don't apply to combat
     const snapshot = loadoutState.getSnapshotByName(loadoutName);
@@ -343,14 +279,8 @@ function injectButton(navButtons) {
 
     // Insert before the Delete Loadout button (Button_warning class)
     const deleteBtn = navButtons.querySelector('[class*="Button_warning"]');
-    if (deleteBtn) {
-        navButtons.insertBefore(button, deleteBtn);
-    } else {
-        navButtons.appendChild(button);
-    }
+    navButtons.insertBefore(button, deleteBtn);
 }
-
-// ─── Public API ─────────────────────────────────────────────────
 
 function enable() {
     if (!unregisterObserver) {

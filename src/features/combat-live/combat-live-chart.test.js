@@ -75,9 +75,9 @@ describe('buildTapeModel', () => {
     });
 
     test('leaves out hits older than the window', () => {
-        const { bars } = buildTapeModel([hit(1000, 10), hit(50000, 10)], 70000, 300, 60000);
+        const { bars } = buildTapeModel([hit(1000, 10), hit(50000, 10, { key: 'newer' })], 70000, 300, 60000);
 
-        expect(bars).toHaveLength(1);
+        expect(bars).toEqual([expect.objectContaining({ key: 'newer', x: 200 })]);
     });
 
     test('an empty tape is fine', () => {
@@ -93,7 +93,7 @@ describe('buildAbilityBar', () => {
         ]);
 
         expect(bar.map((segment) => segment.key)).toEqual(['/abilities/a', '/abilities/b']);
-        expect(bar.reduce((sum, segment) => sum + segment.share, 0)).toBeCloseTo(1, 10);
+        expect(bar.map((segment) => segment.share)).toEqual([0.7, 0.3]);
     });
 
     test('folds tiny abilities into one "other" segment', () => {
@@ -115,7 +115,9 @@ describe('buildAbilityBar', () => {
 
 describe('abilityColor', () => {
     test('is stable for the same ability, so it does not flicker between redraws', () => {
-        expect(abilityColor('/abilities/entangle')).toBe(abilityColor('/abilities/entangle'));
+        const color = abilityColor('/abilities/entangle');
+        expect(abilityColor('/abilities/fireball')).not.toBe(color);
+        expect(abilityColor('/abilities/entangle')).toBe(color);
     });
 
     test('gives auto attack, over time and reflected their own fixed colors', () => {
@@ -126,11 +128,7 @@ describe('abilityColor', () => {
 });
 
 describe('drawHitTape', () => {
-    test('does nothing when the canvas has no 2d context', () => {
-        expect(() => drawHitTape({ getContext: () => null }, { bars: [] })).not.toThrow();
-    });
-
-    test('draws a bar per hit, a gold cap on a crit, and an outline for a miss', () => {
+    function makeCanvas() {
         const context = {
             scale: vi.fn(),
             fillRect: vi.fn(),
@@ -140,7 +138,18 @@ describe('drawHitTape', () => {
             lineWidth: 1,
         };
         const canvas = { getContext: () => context, width: 0, height: 0 };
+        return { context, canvas };
+    }
 
+    test('does nothing when the canvas has no 2d context', () => {
+        expect(() => drawHitTape({ getContext: () => null }, { bars: [] })).not.toThrow();
+    });
+
+    test('draws a bar per hit, a gold cap on a crit, and an outline for a miss', () => {
+        const { context, canvas } = makeCanvas();
+
+        const fills = [];
+        context.fillRect.mockImplementation((...rect) => fills.push([context.fillStyle, ...rect]));
         drawHitTape(canvas, {
             bars: [
                 { x: 10, height: 0.5, kind: 'hit', key: 'auto' },
@@ -150,21 +159,14 @@ describe('drawHitTape', () => {
         });
 
         // background + baseline, then hit (1), crit (2: bar + cap)
-        expect(context.fillRect).toHaveBeenCalledTimes(2 + 1 + 2);
-        expect(context.strokeRect).toHaveBeenCalledTimes(1);
-        expect(canvas.width).toBeGreaterThan(0);
+        expect(fills).toHaveLength(5);
+        expect(fills.at(-1)).toEqual(['#ffd24a', 18, 1, 5, 3]);
+        expect(context.strokeRect).toHaveBeenCalledExactlyOnceWith(29.5, 38.5, 2, 4);
+        expect(canvas.width).toBe(296);
     });
 
     test('bars are 3 px wide, centred on their time, and never run off the edge of the tape', () => {
-        const context = {
-            scale: vi.fn(),
-            fillRect: vi.fn(),
-            strokeRect: vi.fn(),
-            fillStyle: '',
-            strokeStyle: '',
-            lineWidth: 1,
-        };
-        const canvas = { getContext: () => context, width: 0, height: 0 };
+        const { context, canvas } = makeCanvas();
 
         drawHitTape(
             canvas,
@@ -202,8 +204,8 @@ describe('buildSparkModel', () => {
     test('an average above the whole line raises the scale so it still fits', () => {
         const { points, averageY } = buildSparkModel([10, 10], 100, 2);
 
-        expect(averageY).toBeLessThanOrEqual(1);
-        expect(points[0]).toBeLessThan(0.2);
+        expect(averageY).toBeCloseTo(100 / 105);
+        expect(points[0]).toBeCloseTo(10 / 105);
     });
 
     test('squeezes a long series into the width, keeping the first and last steps', () => {

@@ -9,6 +9,7 @@
  */
 
 import dataManager from '../core/data-manager.js';
+import { sumHouseLevels } from './house-levels.js';
 
 /**
  * Map action type HRID to house room HRID
@@ -99,32 +100,9 @@ export function getHouseRoomName(houseRoomHrid) {
  * Formula from game data:
  * - flatBoostLevelBonus: 0.2% per level
  * - Total: totalLevels × 0.2%
- * - Max: 8 rooms × 8 levels = 64 × 0.2% = 12.8%
  */
 export function calculateHouseRareFind(roomLevelOverride = null) {
-    // Get all house rooms
-    const houseRooms = dataManager.getHouseRooms();
-
-    // Sum all house room levels, substituting the override's level for its one matching room.
-    let totalLevels = 0;
-    let overrideApplied = false;
-    if (houseRooms) {
-        for (const [hrid, room] of houseRooms) {
-            if (roomLevelOverride?.hrid === hrid) {
-                totalLevels += roomLevelOverride.level;
-                overrideApplied = true;
-            } else {
-                totalLevels += room.level || 0;
-            }
-        }
-    }
-    if (roomLevelOverride && !overrideApplied) totalLevels += roomLevelOverride.level;
-
-    // Formula: totalLevels × flatBoostLevelBonus
-    // flatBoostLevelBonus: 0.2% per level (no base bonus)
-    const flatBoostLevelBonus = 0.2;
-
-    return totalLevels * flatBoostLevelBonus;
+    return sumHouseLevels(dataManager.getHouseRooms(), roomLevelOverride) * 0.2;
 }
 
 export default {

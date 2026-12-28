@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('./dungeon-tracker-storage.js', () => ({
     default: { getDungeonInfo: vi.fn() },
@@ -37,6 +37,10 @@ describe('DungeonTrackerChatAnnotations — tab click handler tracking (memory l
         dungeonTrackerChatAnnotations.tabClickHandlers.clear();
         document.body.innerHTML = '';
     });
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
 
     test('observeTabSwitches wires a click handler onto the Party tab button', () => {
         buildTabsContainer(['General', 'Party']);
@@ -59,6 +63,15 @@ describe('DungeonTrackerChatAnnotations — tab click handler tracking (memory l
 
         expect(dungeonTrackerChatAnnotations.tabClickHandlers.has(staleButton)).toBe(false);
         expect(dungeonTrackerChatAnnotations.tabClickHandlers.size).toBe(1);
+        vi.useFakeTimers();
+        const annotate = vi.spyOn(dungeonTrackerChatAnnotations, 'annotateAllMessages').mockResolvedValue();
+        staleButton.click();
+        vi.advanceTimersByTime(300);
+        expect(annotate).not.toHaveBeenCalled();
+        const [currentButton] = dungeonTrackerChatAnnotations.tabClickHandlers.keys();
+        currentButton.click();
+        vi.advanceTimersByTime(300);
+        expect(annotate).toHaveBeenCalledTimes(1);
     });
 
     test('_pruneDetachedTabHandlers removes only buttons no longer connected to the document', () => {
@@ -225,7 +238,7 @@ describe('DungeonTrackerChatAnnotations — getTimestampFromMessage', () => {
 
         expect(result.getMonth()).toBe(9); // October, not November
         expect(result.getDate()).toBe(11);
-        expect(result.getTime() - reference.getTime()).toBeLessThan(60 * 60 * 1000); // under an hour apart
+        expect(result.getTime() - reference.getTime()).toBe(1_001_000);
     });
 });
 
@@ -243,6 +256,8 @@ describe('DungeonTrackerChatAnnotations — _isOutlierDiff (live average corrupt
 
     test('flags a diff more than 3x the running average once there is enough history', () => {
         const dungeonStats = { runCount: 10, totalTime: 10 * 16 * 60 * 1000 }; // avg = 16m
+        expect(dungeonTrackerChatAnnotations._isOutlierDiff(48 * 60 * 1000, dungeonStats)).toBe(false);
+        expect(dungeonTrackerChatAnnotations._isOutlierDiff(48 * 60 * 1000 + 1, dungeonStats)).toBe(true);
         // The exact reported case: ~43276 minutes against a ~16m38s average.
         expect(dungeonTrackerChatAnnotations._isOutlierDiff(43276 * 60 * 1000, dungeonStats)).toBe(true);
     });

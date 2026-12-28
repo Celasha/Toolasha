@@ -2,7 +2,7 @@
  * WebSocket Hook Module
  * Intercepts WebSocket messages from the MWI game server
  *
- * Uses WebSocket constructor wrapper for better performance than MessageEvent.prototype.data hooking
+ * Listens on new game sockets and intercepts page reads of MessageEvent.data.
  */
 
 import { setCurrentProfile } from './profile-manager.js';
@@ -18,10 +18,7 @@ class WebSocketHook {
         /**
          * Track processed message events to avoid duplicate handling when multiple hooks fire.
          *
-         * We intercept messages through three paths:
-         * 1) MessageEvent.prototype.data getter
-         * 2) WebSocket.prototype addEventListener/onmessage wrappers
-         * 3) Direct socket listeners in attachSocketListeners
+         * Reading event.data in the socket listener can also run the page getter.
          */
         this.processedMessageEvents = new WeakSet();
 
@@ -37,7 +34,6 @@ class WebSocketHook {
         // guard for duplicate interception of the same physical payload instead.
         this.recentExactMessages = new WeakMap(); // socket -> raw message -> timestamp
         this.noSocketScope = {};
-        this.messageCleanupInterval = null;
         this.isSocketWrapped = false;
         this.originalWebSocket = null;
         this.currentWebSocket = null;
@@ -135,8 +131,7 @@ class WebSocketHook {
 
             // Only subclass native WebSocket constructors. Third-party wrappers
             // (other userscripts replacing window.WebSocket) are passed through
-            // as-is — Toolasha still intercepts via MessageEvent.data hook and
-            // WebSocket.prototype patches.
+            // as-is. The page's MessageEvent.data hook can still attach socket listeners.
             const isNative = /\[native code\]/.test(Function.prototype.toString.call(OriginalWebSocket));
             if (!isNative) {
                 hookInstance.currentWebSocket = OriginalWebSocket;
@@ -237,24 +232,21 @@ class WebSocketHook {
      * @param {WebSocket|null} socket - Originating game socket when available
      */
     processMessage(message, socket = null) {
-        // Parse message type first to determine deduplication strategy
-        let messageType;
-        try {
-            // Quick parse to get type (avoid full parse for duplicates)
-            const typeMatch = message.match(/"type":"([^"]+)"/);
-            messageType = typeMatch ? typeMatch[1] : null;
-        } catch {
-            // If regex fails, skip deduplication and process normally
-            messageType = null;
-        }
+        // The page getter also receives native binary messages.
+        if (typeof message !== 'string') return;
+        const messageType = message.match(/"type":"([^"]+)"/)?.[1];
+        const exactDedup =
+            messageType === 'action_completed' ||
+            messageType === 'battle_updated' ||
+            messageType === 'loot_opened' ||
+            messageType === 'info';
 
         // Skip deduplication for events where consecutive messages have similar first 100 chars
         // but contain different data (counts, timestamps, etc. beyond the 100-char hash window)
         // OR events that should always trigger UI updates (profile_shared, battle_unit_fetched)
         const skipDedup =
+            exactDedup ||
             messageType === 'quests_updated' ||
-            messageType === 'action_completed' ||
-            messageType === 'battle_updated' ||
             messageType === 'actions_updated' ||
             messageType === 'items_updated' ||
             messageType === 'market_item_order_books_updated' ||
@@ -284,14 +276,10 @@ class WebSocketHook {
             messageType === 'labyrinth_room_progress' ||
             messageType === 'leaderboard_updated' ||
             messageType === 'guild_updated' ||
-            messageType === 'loot_opened' ||
             messageType === 'character_stats_updated' ||
             messageType === 'party_updated' ||
             messageType === 'all_combat_triggers_updated' ||
-            messageType === 'combat_triggers_updated' ||
-            // Two genuine, distinct info toasts (e.g. selling the same item twice in a row)
-            // can share the same first-100-char prefix - see the exact-match branch below.
-            messageType === 'info';
+            messageType === 'combat_triggers_updated';
 
         if (!skipDedup) {
             // Deduplicate by message content to prevent multiple interception paths from
@@ -307,24 +295,14 @@ class WebSocketHook {
 
             this.processedMessages.set(messageHash, Date.now());
 
-            // Cleanup old entries every 100 messages to prevent memory leak
+            // Trim to the newest 50 once the prefix cache exceeds 100 entries.
             if (this.processedMessages.size > 100) {
                 this.cleanupProcessedMessages();
             }
-        } else if (
-            messageType === 'action_completed' ||
-            messageType === 'battle_updated' ||
-            messageType === 'loot_opened' ||
-            messageType === 'info'
-        ) {
-            // These types bypass the lossy first-100-char dedup (Gabriel's fix, commit 1007215,
-            // extended to loot_opened, then info) because two genuine consecutive messages can
-            // share the same prefix while differing later. The WebSocket prototype wrapper can still fire
-            // two listeners for the same physical message object - the WeakSet guard catches
-            // same-object duplicates, but if two independent listeners each receive a distinct
-            // MessageEvent wrapping the same payload, both pass the WeakSet check and
-            // processMessage is called twice. Collapse only that exact-duplicate interception in
-            // a short 50ms TTL window, scoped per socket and message type so a reconnect can
+        } else if (exactDedup) {
+            // A WeakSet catches multiple reads of the same event, but independent listeners can
+            // see different event objects for one payload. Collapse only identical payloads within
+            // 50 ms on the same socket. Distinct updates may share a long prefix, and reconnects can
             // replay identical state without being suppressed by the old socket's guard.
             const now = Date.now();
             // The raw payload already contains its type. Index it directly under its socket
@@ -380,51 +358,42 @@ class WebSocketHook {
                 this.saveCombatSimData(parsedMessageType, message);
             }
 
-            // Call registered handlers for this message type
-            const handlers = this.messageHandlers.get(parsedMessageType) || [];
-
-            for (const handler of handlers) {
-                const handlerStarted = timed ? performance.now() : 0;
-                try {
-                    const result = handler(data, { socket });
-                    if (result instanceof Promise) {
-                        result.catch((error) => {
-                            console.error(`[WebSocket] Async handler error for ${parsedMessageType}:`, error);
-                        });
-                    }
-                } catch (error) {
-                    console.error(`[WebSocket] Handler error for ${parsedMessageType}:`, error);
-                }
-                if (timed) {
-                    perfProbe.add(
-                        `ws:${parsedMessageType}:${perfProbe.labelOf(handler)}`,
-                        performance.now() - handlerStarted
-                    );
-                }
-            }
-
-            // Call wildcard handlers (receive all messages)
-            const wildcardHandlers = this.messageHandlers.get('*') || [];
-            for (const handler of wildcardHandlers) {
-                const handlerStarted = timed ? performance.now() : 0;
-                try {
-                    const result = handler(data, { socket });
-                    if (result instanceof Promise) {
-                        result.catch((error) => {
-                            console.error('[WebSocket] Async wildcard handler error:', error);
-                        });
-                    }
-                } catch (error) {
-                    console.error('[WebSocket] Wildcard handler error:', error);
-                }
-                if (timed) {
-                    perfProbe.add(`ws:*:${perfProbe.labelOf(handler)}`, performance.now() - handlerStarted);
-                }
-            }
+            this._dispatchHandlers(parsedMessageType, data, socket, timed);
+            // A typed handler can change wildcard subscriptions before this dispatch begins.
+            this._dispatchHandlers('*', data, socket, timed);
         } catch (error) {
             console.error('[WebSocket] Failed to process message:', error);
         }
         if (timed) perfProbe.add(`wsmsg:${parsedMessageType || '(unparsed)'}`, performance.now() - started);
+    }
+
+    _dispatchHandlers(type, data, socket, timed) {
+        const handlers = this.messageHandlers.get(type);
+        if (!handlers) return;
+        for (const handler of handlers) {
+            const handlerStarted = timed ? performance.now() : 0;
+            try {
+                const result = handler(data, { socket });
+                if (result instanceof Promise) {
+                    result.catch((error) => {
+                        console.error(
+                            type === '*'
+                                ? '[WebSocket] Async wildcard handler error:'
+                                : `[WebSocket] Async handler error for ${type}:`,
+                            error
+                        );
+                    });
+                }
+            } catch (error) {
+                console.error(
+                    type === '*' ? '[WebSocket] Wildcard handler error:' : `[WebSocket] Handler error for ${type}:`,
+                    error
+                );
+            }
+            if (timed) {
+                perfProbe.add(`ws:${type}:${perfProbe.labelOf(handler)}`, performance.now() - handlerStarted);
+            }
+        }
     }
 
     /**
@@ -438,26 +407,15 @@ class WebSocketHook {
         const hasGM = typeof GM_setValue !== 'undefined';
         try {
             // Save character/client/battle data to GM storage for cross-domain Shykai access
-            if (hasGM && messageType === 'init_character_data') {
+            if (
+                hasGM &&
+                (messageType === 'init_character_data' ||
+                    messageType === 'init_client_data' ||
+                    messageType === 'new_battle')
+            ) {
                 setTimeout(() => {
                     try {
-                        GM_setValue('toolasha_init_character_data', message);
-                    } catch {
-                        /* ignore */
-                    }
-                }, 0);
-            } else if (hasGM && messageType === 'init_client_data') {
-                setTimeout(() => {
-                    try {
-                        GM_setValue('toolasha_init_client_data', message);
-                    } catch {
-                        /* ignore */
-                    }
-                }, 0);
-            } else if (hasGM && messageType === 'new_battle') {
-                setTimeout(() => {
-                    try {
-                        GM_setValue('toolasha_new_battle', message);
+                        GM_setValue(`toolasha_${messageType}`, message);
                     } catch {
                         /* ignore */
                     }

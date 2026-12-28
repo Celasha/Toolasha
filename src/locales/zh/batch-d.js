@@ -28,8 +28,6 @@ export default {
         actionsLine: (p) => `操作次数：${p.actions}`,
         revenueCostsSummary: (p) => `收入：${p.revenue} | 成本：${p.costs}`,
         baseOutputLine: (p) => `• ${p.name}（基础）：${p.rate} @ ${p.price}${p.missingNote}/个 → ${p.revenue}`,
-        gourmetOutputLine: (p) =>
-            `• ${p.name}（美食 ${p.pct}）：${p.rate} @ ${p.price}${p.missingNote}/个 → ${p.revenue}`,
         gourmetOutputLinePlus: (p) =>
             `• ${p.name}（美食 +${p.pct}）：${p.rate} @ ${p.price}${p.missingNote}/个 → ${p.revenue}`,
         processingConsumedLine: (p) => `• 消耗 ${p.item}：-${p.rate} @ ${p.price}${p.missingNote} → -${p.revenue}`,
@@ -50,7 +48,6 @@ export default {
         materialCostsHeader: (p) => `材料成本：${p.label}（${p.count} 种）`,
         marketTaxLine: (p) => `• 市场税：收入的 ${p.pct}% → ${p.label}`,
         marketTaxSectionTitle: (p) => `市场税：${p.label}（${p.pct}%）`,
-        marketTaxExcludedLabel: '已排除',
         marketTaxExcludedLine: '• 市场税：已排除（自产自用）',
         marketTaxExcludedSectionTitle: '市场税：已排除',
         sellTaxExcludedWarning: '⚠ 已排除出售税——假设你自留此产出物，而非按实际出售价格计价',

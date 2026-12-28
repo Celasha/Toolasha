@@ -8,7 +8,7 @@
 import storage from '../../../core/storage.js';
 
 const STORE_NAME = 'openableAnalytics';
-const MAX_HISTORY_EVENTS = 500;
+export const OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS = 500;
 
 function lifetimeKey(characterId) {
     return `lifetime:${characterId}`;
@@ -55,7 +55,7 @@ export async function loadHistory(characterId) {
 
 /**
  * Pure, synchronous append of one detailed opening record, pruning the oldest entries beyond
- * `MAX_HISTORY_EVENTS`. Does not touch the lifetime aggregate or persistence - callers that need
+ * `OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS`. Does not touch the lifetime aggregate or persistence - callers that need
  * ordered/immediate persistence should follow with `saveHistory()` themselves (see the data
  * collector's persistence queue), so two overlapping callers never both derive their next state
  * from the same stale array.
@@ -65,7 +65,9 @@ export async function loadHistory(characterId) {
  */
 export function appendHistoryRecord(history, record) {
     const updated = [...history, record];
-    return updated.length > MAX_HISTORY_EVENTS ? updated.slice(updated.length - MAX_HISTORY_EVENTS) : updated;
+    return updated.length > OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS
+        ? updated.slice(updated.length - OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS)
+        : updated;
 }
 
 /**
@@ -77,22 +79,6 @@ export function appendHistoryRecord(history, record) {
  */
 export async function saveHistory(characterId, history) {
     return storage.setJSON(historyKey(characterId), history, STORE_NAME, true);
-}
-
-/**
- * Append one detailed opening record to a character's history and persist immediately. Kept as
- * a convenience wrapper around `appendHistoryRecord` + `saveHistory` for simple/test callers;
- * the data collector itself calls the two halves separately so it can commit in-memory state
- * before awaiting persistence.
- * @param {string} characterId
- * @param {Array} history - Current in-memory history array
- * @param {Object} record - New detailed record to append
- * @returns {Promise<Array>} The updated (possibly pruned) history array
- */
-export async function appendHistory(characterId, history, record) {
-    const pruned = appendHistoryRecord(history, record);
-    await saveHistory(characterId, pruned);
-    return pruned;
 }
 
 /**
@@ -119,6 +105,16 @@ export function createEmptyAggregate() {
     };
 }
 
+function recordFlags(record) {
+    // Imports represent cumulative totals and do not count as opening events.
+    // The calculator already gated Luck on complete actual and expected values.
+    return {
+        isImported: typeof record.source === 'string' && record.source.startsWith('import:'),
+        expectedPartial: record.expectedValueAvailable && record.expectedValueComplete === false,
+        luckEligible: record.luckValue !== null && record.luckValue !== undefined,
+    };
+}
+
 /**
  * Fold one normalized opening record into an aggregate (lifetime or session), returning a new
  * aggregate object. Never mutates the input.
@@ -141,18 +137,9 @@ export function foldRecordIntoAggregate(aggregate, record) {
         itemValueTotals[item.itemHrid] = (itemValueTotals[item.itemHrid] || 0) + item.value;
     }
 
-    // Imported sources expose a cumulative container total, not individual opening events - one
-    // imported record must not be counted as one "opening event" (section 3.1).
-    const isImported = typeof record.source === 'string' && record.source.startsWith('import:');
-    // A record only qualifies as Luck-eligible when Actual is complete and Expected is both
-    // available and complete - calculateLuck() already enforces this and reports it back as a
-    // non-null luckValue, so aggregate Luck can fail closed as a whole (section 3.2) without
-    // re-deriving the same completeness rules here.
-    const expectedPartial = record.expectedValueAvailable && record.expectedValueComplete === false;
-    const luckEligible = record.luckValue !== null && record.luckValue !== undefined;
+    const { isImported, expectedPartial, luckEligible } = recordFlags(record);
 
     return {
-        // Imported sources expose cumulative container totals, not individual opening events.
         eventsCount: base.eventsCount + (isImported ? 0 : 1),
         containersOpened: base.containersOpened + record.containerCount,
         actualValueTotal: base.actualValueTotal + record.actualValue,
@@ -172,7 +159,7 @@ export function foldRecordIntoAggregate(aggregate, record) {
 }
 
 /**
- * Exact inverse of `foldRecordIntoAggregate`: subtract one previously-folded record's
+ * Subtract a live history record for repair, retaining the import marker. Remove its
  * contributions from an aggregate, returning a new aggregate object. Never mutates the input.
  * Used by the self-heal repair path, which re-values incomplete history records and re-folds
  * them - lifetime = fold(pre-history) + fold(history), so subtracting only history records never
@@ -207,9 +194,7 @@ export function subtractRecordFromAggregate(aggregate, record) {
         }
     }
 
-    const isImported = typeof record.source === 'string' && record.source.startsWith('import:');
-    const expectedPartial = record.expectedValueAvailable && record.expectedValueComplete === false;
-    const luckEligible = record.luckValue !== null && record.luckValue !== undefined;
+    const { isImported, expectedPartial, luckEligible } = recordFlags(record);
 
     return {
         eventsCount: Math.max(0, base.eventsCount - (isImported ? 0 : 1)),
@@ -290,30 +275,6 @@ export function mergeAggregates(...aggregates) {
 }
 
 /**
- * Reset (delete) lifetime + history data for one container for one character.
- * @param {string} characterId
- * @param {string} containerHrid
- * @returns {Promise<{lifetime: Object, history: Array}>} The updated lifetime map and history
- */
-export async function resetContainer(characterId, containerHrid) {
-    const lifetime = await loadLifetime(characterId);
-    delete lifetime[containerHrid];
-    await saveLifetime(characterId, lifetime);
-
-    const history = await loadHistory(characterId);
-    const filtered = history.filter((record) => record.containerHrid !== containerHrid);
-    await saveHistory(characterId, filtered);
-
-    const imports = await loadImports(characterId);
-    for (const source of Object.keys(imports)) {
-        delete imports[source][containerHrid];
-    }
-    await saveImports(characterId, imports);
-
-    return { lifetime, history: filtered, imports };
-}
-
-/**
  * Reset (delete) all Openable Analytics data for one character.
  * @param {string} characterId
  * @returns {Promise<boolean>} Whether every delete succeeded
@@ -324,6 +285,3 @@ export async function resetAll(characterId) {
     const importsOk = await storage.delete(importsKey(characterId), STORE_NAME);
     return lifetimeOk && historyOk && importsOk;
 }
-
-export const OPENABLE_ANALYTICS_STORE = STORE_NAME;
-export const OPENABLE_ANALYTICS_MAX_HISTORY_EVENTS = MAX_HISTORY_EVENTS;

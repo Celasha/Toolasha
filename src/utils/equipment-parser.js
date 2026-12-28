@@ -2,17 +2,11 @@
  * Equipment Parser Utility
  * Parses equipment bonuses for action calculations
  *
- * PART OF EFFICIENCY SYSTEM (Phase 1 of 3):
- * - Phase 1 ✅: Equipment speed bonuses (this module) + level advantage
- * - Phase 2 ✅: Community buffs + house rooms (WebSocket integration)
- * - Phase 3 ✅: Consumable buffs (tea parser integration)
- *
- * Speed bonuses are MULTIPLICATIVE with time (reduce duration).
- * Efficiency bonuses are ADDITIVE with each other, then MULTIPLICATIVE with time.
- *
- * Formula: actionTime = baseTime / (1 + totalEfficiency + totalSpeed)
+ * Speed divides action time by 1 + total speed. Efficiency independently
+ * increases completions per timed action.
  */
 
+import { ENHANCEMENT_BONUSES } from './enhancement-multipliers.js';
 /**
  * Map action type HRID to equipment field name
  * @param {string} actionTypeHrid - Action type HRID (e.g., "/action_types/cheesesmithing")
@@ -40,29 +34,7 @@ function getFieldForActionType(actionTypeHrid, suffix, validFields) {
  * Enhancement percentage table (based on game mechanics)
  * Each enhancement level provides a percentage boost to base stats
  */
-const ENHANCEMENT_PERCENTAGES = {
-    0: 0.0,
-    1: 0.02, // 2.0%
-    2: 0.042, // 4.2%
-    3: 0.066, // 6.6%
-    4: 0.092, // 9.2%
-    5: 0.12, // 12.0%
-    6: 0.15, // 15.0%
-    7: 0.182, // 18.2%
-    8: 0.216, // 21.6%
-    9: 0.252, // 25.2%
-    10: 0.29, // 29.0%
-    11: 0.334, // 33.4%
-    12: 0.384, // 38.4%
-    13: 0.44, // 44.0%
-    14: 0.502, // 50.2%
-    15: 0.57, // 57.0%
-    16: 0.644, // 64.4%
-    17: 0.724, // 72.4%
-    18: 0.81, // 81.0%
-    19: 0.902, // 90.2%
-    20: 1.0, // 100.0%
-};
+const ENHANCEMENT_PERCENTAGES = { 0: 0, ...ENHANCEMENT_BONUSES };
 
 /**
  * Slot multipliers for enhancement bonuses
@@ -76,15 +48,6 @@ const SLOT_MULTIPLIERS = {
     '/item_locations/back': 5, // Back/Cape
     '/item_locations/trinket': 5, // Trinket
     '/item_locations/charm': 5, // Charm
-    '/item_locations/main_hand': 1, // Main hand weapon
-    '/item_locations/two_hand': 1, // Two-handed weapon
-    '/item_locations/off_hand': 1, // Off-hand/shield
-    '/item_locations/head': 1, // Head armor
-    '/item_locations/body': 1, // Body armor
-    '/item_locations/legs': 1, // Leg armor
-    '/item_locations/hands': 1, // Hand armor
-    '/item_locations/feet': 1, // Feet armor
-    '/item_locations/pouch': 1, // Pouch
 };
 
 /**
@@ -95,16 +58,16 @@ const SLOT_MULTIPLIERS = {
  *
  * @param {number} baseValue - Base stat value from item data
  * @param {number} enhancementLevel - Enhancement level (0-20)
- * @param {string} slotHrid - Equipment slot HRID (e.g., "/equipment_types/neck")
+ * @param {string} slotHrid - Equipment slot HRID (e.g., "/item_locations/neck")
  * @returns {number} Scaled stat value
  *
  * @example
  * // Philosopher's Necklace +4 (4% base speed, neck slot 5×)
- * calculateEnhancementScaling(0.04, 4, '/equipment_types/neck')
+ * calculateEnhancementScaling(0.04, 4, '/item_locations/neck')
  * // = 0.04 × (1 + 0.092 × 5) = 0.04 × 1.46 = 0.0584 (5.84%)
  *
  * // Lumberjack's Top +10 (10% base efficiency, body slot 1×)
- * calculateEnhancementScaling(0.10, 10, '/equipment_types/body')
+ * calculateEnhancementScaling(0.10, 10, '/item_locations/body')
  * // = 0.10 × (1 + 0.290 × 1) = 0.10 × 1.29 = 0.129 (12.9%)
  */
 function calculateEnhancementScaling(baseValue, enhancementLevel, slotHrid) {
@@ -112,13 +75,10 @@ function calculateEnhancementScaling(baseValue, enhancementLevel, slotHrid) {
         return baseValue;
     }
 
-    // Get enhancement percentage from table
     const enhancementPercentage = ENHANCEMENT_PERCENTAGES[enhancementLevel] || 0;
 
-    // Get slot multiplier (default to 1× if slot not found)
     const slotMultiplier = SLOT_MULTIPLIERS[slotHrid] || 1;
 
-    // Apply formula: base × (1 + percentage × multiplier)
     return baseValue * (1 + enhancementPercentage * slotMultiplier);
 }
 
@@ -130,6 +90,7 @@ function calculateEnhancementScaling(baseValue, enhancementLevel, slotHrid) {
  * @param {string|null} config.skillSpecificField - Skill-specific field (e.g., "brewingSpeed")
  * @param {string|null} config.genericField - Generic skilling field (e.g., "skillingSpeed")
  * @param {boolean} config.returnAsPercentage - Whether to convert to percentage (multiply by 100)
+ * @param {Array} [items] - Optional per-item breakdown in percentage points
  * @returns {number} Total stat bonus
  *
  * @example
@@ -140,56 +101,31 @@ function calculateEnhancementScaling(baseValue, enhancementLevel, slotHrid) {
  *   returnAsPercentage: false
  * })
  */
-function parseEquipmentStat(characterEquipment, itemDetailMap, config) {
-    if (!characterEquipment || characterEquipment.size === 0) {
-        return 0; // No equipment
-    }
-
-    if (!itemDetailMap) {
-        return 0; // Missing item data
-    }
-
+function parseEquipmentStat(characterEquipment, itemDetailMap, config, items) {
+    if (!characterEquipment || characterEquipment.size === 0 || !itemDetailMap) return 0;
     const { skillSpecificField, genericField, returnAsPercentage } = config;
-
+    const fields = [skillSpecificField, genericField];
     let totalBonus = 0;
-
-    // Iterate through all equipped items
     for (const [slotHrid, equippedItem] of characterEquipment) {
-        // Get item details from game data
         const itemDetails = itemDetailMap[equippedItem.itemHrid];
+        const stats = itemDetails?.equipmentDetail?.noncombatStats;
+        if (!stats) continue;
 
-        if (!itemDetails || !itemDetails.equipmentDetail) {
-            continue; // Not an equipment item
-        }
-
-        // Check if item has noncombat stats
-        const noncombatStats = itemDetails.equipmentDetail.noncombatStats;
-
-        if (!noncombatStats) {
-            continue; // No noncombat stats
-        }
-
-        // Get enhancement level from equipped item
         const enhancementLevel = equippedItem.enhancementLevel || 0;
-
-        // Check for skill-specific stat (e.g., brewingSpeed, brewingEfficiency, brewingRareFind)
-        if (skillSpecificField) {
-            const baseValue = noncombatStats[skillSpecificField];
-
-            if (baseValue && baseValue > 0) {
-                const scaledValue = calculateEnhancementScaling(baseValue, enhancementLevel, slotHrid);
-                totalBonus += scaledValue;
-            }
+        let value = 0;
+        for (const field of fields) {
+            if (!field || !(stats[field] > 0)) continue;
+            const scaled = calculateEnhancementScaling(stats[field], enhancementLevel, slotHrid);
+            totalBonus += scaled;
+            if (items) value += scaled;
         }
-
-        // Check for generic skilling stat (e.g., skillingSpeed, skillingEfficiency, skillingRareFind, skillingEssenceFind)
-        if (genericField) {
-            const baseValue = noncombatStats[genericField];
-
-            if (baseValue && baseValue > 0) {
-                const scaledValue = calculateEnhancementScaling(baseValue, enhancementLevel, slotHrid);
-                totalBonus += scaledValue;
-            }
+        if (items && value > 0) {
+            items.push({
+                itemHrid: equippedItem.itemHrid,
+                name: itemDetails.name,
+                enhancementLevel,
+                value: value * 100,
+            });
         }
     }
 
@@ -223,9 +159,7 @@ const VALID_SPEED_FIELDS = [
  *
  * @example
  * parseEquipmentSpeedBonuses(equipment, "/action_types/brewing", items)
- * // Cheese Pot (base 0.15, bonus 0.003) +0: 0.15 (15%)
- * // Cheese Pot (base 0.15, bonus 0.003) +10: 0.18 (18%)
- * // Azure Pot (base 0.3, bonus 0.006) +10: 0.36 (36%)
+ * // A 15% base speed stat at +10 in a 1× slot contributes 0.1935 (19.35%).
  */
 export function parseEquipmentSpeedBonuses(characterEquipment, actionTypeHrid, itemDetailMap) {
     const skillSpecificField = getFieldForActionType(actionTypeHrid, 'Speed', VALID_SPEED_FIELDS);
@@ -261,10 +195,7 @@ const VALID_EFFICIENCY_FIELDS = [
  *
  * @example
  * parseEquipmentEfficiencyBonuses(equipment, "/action_types/brewing", items)
- * // Brewer's Top (base 0.1, bonus 0.002) +0: 10%
- * // Brewer's Top (base 0.1, bonus 0.002) +10: 12%
- * // Philosopher's Necklace (skillingEfficiency 0.02, bonus 0.002) +10: 4%
- * // Total: 16%
+ * // 10% on body and 2% on neck, both +10, contribute 12.9 + 4.9 = 17.8.
  */
 export function parseEquipmentEfficiencyBonuses(characterEquipment, actionTypeHrid, itemDetailMap) {
     const skillSpecificField = getFieldForActionType(actionTypeHrid, 'Efficiency', VALID_EFFICIENCY_FIELDS);
@@ -335,8 +266,7 @@ export function parseEquipmentChallengeBonuses(characterEquipment, actionTypeHri
  *
  * @example
  * parseEssenceFindBonus(equipment, items)
- * // Ring of Essence Find (base 0.15, bonus 0.015) +0: 15%
- * // Ring of Essence Find (base 0.15, bonus 0.015) +10: 30%
+ * // 15% on a +10 ring contributes 36.75 percentage points.
  */
 export function parseEssenceFindBonus(characterEquipment, itemDetailMap) {
     return parseEquipmentStat(characterEquipment, itemDetailMap, {
@@ -385,10 +315,7 @@ const VALID_RARE_FIND_FIELDS = [
  *
  * @example
  * parseRareFindBonus(equipment, "/action_types/brewing", items)
- * // Brewer's Top (base 0.15, bonus 0.003) +0: 15%
- * // Brewer's Top (base 0.15, bonus 0.003) +10: 18%
- * // Earrings of Rare Find (base 0.08, bonus 0.002) +0: 8%
- * // Total: 26%
+ * // 15% on a +10 top and 8% on +0 earrings contribute 19.35 + 8 = 27.35.
  */
 export function parseRareFindBonus(characterEquipment, actionTypeHrid, itemDetailMap) {
     const skillSpecificField = getFieldForActionType(actionTypeHrid, 'RareFind', VALID_RARE_FIND_FIELDS);
@@ -400,54 +327,9 @@ export function parseRareFindBonus(characterEquipment, actionTypeHrid, itemDetai
     });
 }
 
-/**
- * Generic per-item equipment stat breakdown
- * @param {Map} characterEquipment - Equipment map
- * @param {Object} itemDetailMap - Item details
- * @param {string|null} skillSpecificField - e.g. "foragingEfficiency"
- * @param {string|null} genericField - e.g. "skillingEfficiency"
- * @param {boolean} returnAsPercentage - Multiply by 100
- * @returns {Array<{name, enhancementLevel, value}>}
- */
-function parseEquipmentStatBreakdown(
-    characterEquipment,
-    itemDetailMap,
-    skillSpecificField,
-    genericField,
-    returnAsPercentage
-) {
-    if (!characterEquipment || characterEquipment.size === 0) return [];
-    if (!itemDetailMap) return [];
-
+function parseEquipmentStatBreakdown(characterEquipment, itemDetailMap, skillSpecificField, genericField) {
     const items = [];
-
-    for (const [slotHrid, equippedItem] of characterEquipment) {
-        const itemDetails = itemDetailMap[equippedItem.itemHrid];
-        if (!itemDetails?.equipmentDetail?.noncombatStats) continue;
-
-        const noncombatStats = itemDetails.equipmentDetail.noncombatStats;
-        const enhancementLevel = equippedItem.enhancementLevel || 0;
-        let value = 0;
-
-        if (skillSpecificField) {
-            const base = noncombatStats[skillSpecificField];
-            if (base > 0) value += calculateEnhancementScaling(base, enhancementLevel, slotHrid);
-        }
-        if (genericField) {
-            const base = noncombatStats[genericField];
-            if (base > 0) value += calculateEnhancementScaling(base, enhancementLevel, slotHrid);
-        }
-
-        if (value > 0) {
-            items.push({
-                itemHrid: equippedItem.itemHrid,
-                name: itemDetails.name,
-                enhancementLevel,
-                value: returnAsPercentage ? value * 100 : value,
-            });
-        }
-    }
-
+    parseEquipmentStat(characterEquipment, itemDetailMap, { skillSpecificField, genericField }, items);
     return items;
 }
 
@@ -460,13 +342,7 @@ function parseEquipmentStatBreakdown(
  */
 export function parseEquipmentEfficiencyBreakdown(characterEquipment, actionTypeHrid, itemDetailMap) {
     const skillSpecificField = getFieldForActionType(actionTypeHrid, 'Efficiency', VALID_EFFICIENCY_FIELDS);
-    return parseEquipmentStatBreakdown(
-        characterEquipment,
-        itemDetailMap,
-        skillSpecificField,
-        'skillingEfficiency',
-        true
-    );
+    return parseEquipmentStatBreakdown(characterEquipment, itemDetailMap, skillSpecificField, 'skillingEfficiency');
 }
 
 /**
@@ -478,7 +354,7 @@ export function parseEquipmentEfficiencyBreakdown(characterEquipment, actionType
  */
 export function parseRareFindBreakdown(characterEquipment, actionTypeHrid, itemDetailMap) {
     const skillSpecificField = getFieldForActionType(actionTypeHrid, 'RareFind', VALID_RARE_FIND_FIELDS);
-    return parseEquipmentStatBreakdown(characterEquipment, itemDetailMap, skillSpecificField, 'skillingRareFind', true);
+    return parseEquipmentStatBreakdown(characterEquipment, itemDetailMap, skillSpecificField, 'skillingRareFind');
 }
 
 /**

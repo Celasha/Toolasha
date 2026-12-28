@@ -154,6 +154,11 @@ describe('_getGuildTokenShopItems', () => {
         };
         mocks.gameData.itemDetailMap['/items/brown_guild_credit'] = { name: 'Brown Guild Credit' };
         mocks.gameData.itemDetailMap['/items/silver_guild_credit'] = { name: 'Silver Guild Credit' };
+        mocks.gameData.itemDetailMap['/items/expensive'] = {
+            name: 'Expensive',
+            guildCreditConversions: [{ creditItemHrid: '/items/brown_guild_credit', itemCount: 1, creditCount: 1 }],
+        };
+        mocks.askPrices['/items/expensive'] = { ask: 2000 };
         mocks.gameData.itemDetailMap['/items/item_x'] = {
             name: 'Item X',
             guildCreditConversions: [{ creditItemHrid: '/items/brown_guild_credit', itemCount: 1, creditCount: 1 }],
@@ -191,7 +196,6 @@ describe('localized name lookup', () => {
         for (const key of Object.keys(translations)) {
             delete translations[key];
         }
-        dungeonTokenTooltips.itemNameToHridCache = null;
     });
 
     test('extractItemHridFromName resolves localized (non-English) display names', () => {
@@ -206,6 +210,10 @@ describe('localized name lookup', () => {
 
     test('exact English matches stay intact when no translation is available', () => {
         expect(dungeonTokenTooltips.extractItemHridFromName('Task Crystal')).toBe('/items/task_crystal');
+        const replacement = { ...mocks.gameData.itemDetailMap, '/items/task_crystal': { name: 'Renamed Crystal' } };
+        mocks.gameData.itemDetailMap = replacement;
+        expect(dungeonTokenTooltips.extractItemHridFromName('Task Crystal')).toBeNull();
+        expect(dungeonTokenTooltips.extractItemHridFromName('Renamed Crystal')).toBe('/items/task_crystal');
     });
 });
 
@@ -227,6 +235,7 @@ describe('outlier flag propagation on shop item rows', () => {
     test('_getTaskShopItems only flags isOutlier for the ask-sourced value, never for EV', () => {
         mocks.askPrices['/items/task_crystal'] = { ask: 5000, bid: 4900, askOutlier: true };
         mocks.ev['/items/large_artisans_crate'] = 6000;
+        mocks.askPrices['/items/large_artisans_crate'] = { ask: 5500, bid: 5000, askOutlier: true };
 
         const shopItems = dungeonTokenTooltips._getTaskShopItems();
 
@@ -236,6 +245,12 @@ describe('outlier flag propagation on shop item rows', () => {
         expect(crystal.valueSource).toBe('ask');
         expect(crate.isOutlier).toBe(false);
         expect(crate.valueSource).toBe('EV');
+        mocks.ev['/items/large_artisans_crate'] = 5000;
+        expect(dungeonTokenTooltips._getTaskShopItems().find((i) => i.name === "Large Artisan's Crate")).toMatchObject({
+            askPrice: 5500,
+            valueSource: 'ask',
+            isOutlier: true,
+        });
     });
 
     test('_getLabyrinthShopItems carries askOutlier through as isOutlier', () => {
@@ -254,6 +269,11 @@ describe('outlier flag propagation on shop item rows', () => {
 describe('_handleGuildCredit', () => {
     beforeEach(() => {
         resetMocks();
+        mocks.gameData.itemDetailMap['/items/expensive'] = {
+            name: 'Expensive',
+            guildCreditConversions: [{ creditItemHrid: '/items/brown_guild_credit', itemCount: 2, creditCount: 1 }],
+        };
+        mocks.askPrices['/items/expensive'] = { ask: 600, bid: 500 };
         mocks.gameData.itemDetailMap['/items/coal'] = {
             name: 'Coal',
             guildCreditConversions: [{ creditItemHrid: '/items/brown_guild_credit', itemCount: 10, creditCount: 1 }],
@@ -267,6 +287,16 @@ describe('_handleGuildCredit', () => {
         return tooltip;
     }
 
+    test('retries a late-populated token tooltip and injects once', async () => {
+        const tooltip = makeTooltip();
+        await dungeonTokenTooltips.handleTooltip(tooltip);
+        tooltip.firstChild.innerHTML = '<div class="ItemTooltipText_name__2JAHA">Task Token</div>';
+        mocks.gameData.itemDetailMap['/items/task_token'] = { name: 'Task Token' };
+        mocks.askPrices['/items/task_crystal'] = { ask: 5000 };
+        await dungeonTokenTooltips.handleTooltip(tooltip);
+        await dungeonTokenTooltips.handleTooltip(tooltip);
+        expect(tooltip.querySelectorAll('.dungeon-token-shop-injected')).toHaveLength(1);
+    });
     test('injects the cheapest-conversion value and names the winning source item', () => {
         const tooltip = makeTooltip();
         dungeonTokenTooltips._handleGuildCredit(tooltip, '/items/brown_guild_credit', false);
@@ -276,6 +306,7 @@ describe('_handleGuildCredit', () => {
 
     test('injects nothing when no source item is priced', () => {
         mocks.askPrices['/items/coal'] = { ask: 0, bid: 0 };
+        mocks.askPrices['/items/expensive'] = { ask: 0, bid: 0 };
         const tooltip = makeTooltip();
         dungeonTokenTooltips._handleGuildCredit(tooltip, '/items/brown_guild_credit', false);
         expect(tooltip.querySelector('.dungeon-token-shop-injected')).toBeNull();
@@ -306,12 +337,23 @@ describe('token tooltips follow the profit pricing mode price side', () => {
     test('task shop market price uses bid; EV still wins when higher', () => {
         mocks.askPrices['/items/task_crystal'] = { ask: 5500, bid: 5000 };
         mocks.ev['/items/large_artisans_crate'] = 6000;
+        mocks.askPrices['/items/large_artisans_crate'] = { ask: 7500, bid: 5500, bidOutlier: true };
 
         const shopItems = dungeonTokenTooltips._getTaskShopItems();
 
         const crystal = shopItems.find((i) => i.name === 'Task Crystal');
         expect(crystal).toMatchObject({ askPrice: 5000, valueSource: 'bid' });
-        expect(shopItems.find((i) => i.name === "Large Artisan's Crate").valueSource).toBe('EV');
+        expect(shopItems.find((i) => i.name === "Large Artisan's Crate")).toMatchObject({
+            askPrice: 6000,
+            valueSource: 'EV',
+            isOutlier: false,
+        });
+        mocks.ev['/items/large_artisans_crate'] = 5000;
+        expect(dungeonTokenTooltips._getTaskShopItems().find((i) => i.name === "Large Artisan's Crate")).toMatchObject({
+            askPrice: 5500,
+            valueSource: 'bid',
+            isOutlier: true,
+        });
     });
 
     test('labyrinth rows use bid prices times output count', () => {
@@ -339,11 +381,14 @@ describe('token tooltips follow the profit pricing mode price side', () => {
         expect(rows[0].goldPerToken).toBe(4000); // 400 gold/credit (bid) x 10 credits per token
     });
 
-    test('an ask-side mode (hybrid) still uses ask', () => {
-        mocks.pricingMode = 'hybrid';
+    test.each([
+        ['hybrid', 660],
+        ['patientBuy', 600],
+    ])('uses the selected %s price side', (mode, expected) => {
+        mocks.pricingMode = mode;
         mocks.askPrices['/items/griffin_leather'] = { ask: 660, bid: 600 };
 
-        expect(dungeonTokenTooltips._getDungeonShopItems('/items/chimerical_token')[0].askPrice).toBe(660);
+        expect(dungeonTokenTooltips._getDungeonShopItems('/items/chimerical_token')[0].askPrice).toBe(expected);
     });
 });
 

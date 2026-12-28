@@ -8,7 +8,6 @@ function makeGameMonster(overrides = {}) {
         enrageTime: 1000,
         abilities: [],
         dropTable: [],
-        rareDropTable: [],
         experience: 100,
         combatDetails: {
             staminaLevel: 10,
@@ -23,8 +22,8 @@ function makeGameMonster(overrides = {}) {
                 combatStyleHrids: ['/combat_styles/smash'],
                 armor: 20,
                 waterResistance: 10,
-                natureResistance: 10,
-                fireResistance: 10,
+                natureResistance: 20,
+                fireResistance: 30,
                 ...overrides.combatStats,
             },
         },
@@ -55,17 +54,11 @@ describe('Monster Labyrinth defense scaling (CSIM-AUD-005) - scale once, not twi
         expect(doubled.combatDetails.totalArmor).not.toBeCloseTo(baseline.combatDetails.totalArmor * 4);
     });
 
-    test('totalWaterResistance/totalNatureResistance/totalFireResistance also scale linearly once', () => {
-        const baseline = buildMonsterAtRoomLevel(100);
-        const veryHigh = buildMonsterAtRoomLevel(500); // scaleFactor = 5
-
-        expect(veryHigh.combatDetails.totalWaterResistance).toBeCloseTo(
-            baseline.combatDetails.totalWaterResistance * 5
-        );
-        expect(veryHigh.combatDetails.totalNatureResistance).toBeCloseTo(
-            baseline.combatDetails.totalNatureResistance * 5
-        );
-        expect(veryHigh.combatDetails.totalFireResistance).toBeCloseTo(baseline.combatDetails.totalFireResistance * 5);
+    test('scales each resistance independently, including the defense-level contribution', () => {
+        const monster = buildMonsterAtRoomLevel(500);
+        expect(monster.combatDetails.totalWaterResistance).toBeCloseTo(60);
+        expect(monster.combatDetails.totalNatureResistance).toBeCloseTo(110);
+        expect(monster.combatDetails.totalFireResistance).toBeCloseTo(160);
     });
 
     test('non-Labyrinth monsters (roomLevel 0) are unaffected by any scaling', () => {
@@ -179,7 +172,6 @@ describe('Monster auto-attack penalty (autoAttackDamage) is applied to monster a
             isPlayer: true,
             hrid: 'player1',
             taskEligibleMonsterHrids: [],
-            isWeakened: false,
             combatDetails: {
                 currentHitpoints: 1_000_000,
                 totalArmor: 0,
@@ -209,7 +201,8 @@ describe('Monster auto-attack penalty (autoAttackDamage) is applied to monster a
         expect(unpenalised.combatDetails.combatStats.autoAttackDamage).toBe(0);
         const unpenalisedDamage = autoAttackDamage(unpenalised);
 
-        expect(penalisedDamage).toBe(unpenalisedDamage / 2);
+        expect(unpenalisedDamage).toBe(100);
+        expect(penalisedDamage).toBe(50);
     });
 });
 

@@ -14,12 +14,17 @@ const WORKER_SCRIPT = `
 // Import math.js library for enhancement calculations
 importScripts('https://cdnjs.cloudflare.com/ajax/libs/mathjs/12.4.2/math.js');
 
-// Cache for item valuations
-const valuationCache = new Map();
-
 // Enhancement calculation BASE_SUCCESS_RATES
 const BASE_SUCCESS_RATES = [50,45,45,40,40,40,35,35,35,35,30,30,30,30,30,30,30,30,30,30];
 
+function getIngredientCost(itemHrid, priceMap, actionDetailMap) {
+    let price = priceMap[itemHrid + ':0_ask'];
+    if (price === undefined) price = priceMap[itemHrid + ':0'];
+    if (price === undefined || price === null || price === 0) {
+        return calculateProductionCost(itemHrid, priceMap, actionDetailMap);
+    }
+    return price;
+}
 /**
  * Calculate production cost from crafting/upgrading recipe
  * @param {string} itemHrid - Item HRID
@@ -49,17 +54,7 @@ function calculateProductionCost(itemHrid, priceMap, actionDetailMap) {
     // Sum up input material costs
     if (action.inputItems) {
         for (const input of action.inputItems) {
-            // Match main thread: getItemPrice(input.itemHrid, { mode: 'ask' }) || 0
-            let inputPrice = priceMap[input.itemHrid + ':0_ask'];
-            if (inputPrice === undefined) inputPrice = priceMap[input.itemHrid + ':0'];
-            if (inputPrice === null || inputPrice === undefined) inputPrice = 0;
-
-            // Recursively calculate production cost if no market price (matches main thread)
-            if (inputPrice === 0) {
-                inputPrice = calculateProductionCost(input.itemHrid, priceMap, actionDetailMap);
-            }
-
-            totalPrice += inputPrice * input.count;
+            totalPrice += getIngredientCost(input.itemHrid, priceMap, actionDetailMap) * input.count;
         }
     }
 
@@ -68,17 +63,7 @@ function calculateProductionCost(itemHrid, priceMap, actionDetailMap) {
 
     // Add upgrade item cost if this is an upgrade recipe (for refined items)
     if (action.upgradeItemHrid) {
-        // Match main thread: getItemPrice(action.upgradeItemHrid, { mode: 'ask' }) || 0
-        let upgradePrice = priceMap[action.upgradeItemHrid + ':0_ask'];
-        if (upgradePrice === undefined) upgradePrice = priceMap[action.upgradeItemHrid + ':0'];
-        if (upgradePrice === null || upgradePrice === undefined) upgradePrice = 0;
-
-        // Recursively calculate production cost if no market price (matches main thread)
-        if (upgradePrice === 0) {
-            upgradePrice = calculateProductionCost(action.upgradeItemHrid, priceMap, actionDetailMap);
-        }
-
-        totalPrice += upgradePrice;
+        totalPrice += getIngredientCost(action.upgradeItemHrid, priceMap, actionDetailMap);
     }
 
     return totalPrice;
@@ -105,51 +90,26 @@ function calculateEnhancementCost(params) {
     const targetCosts = new Array(targetLevel + 1);
     targetCosts[0] = basePrice;
 
-    for (let level = 1; level <= targetLevel; level++) {
-        // Calculate per-attempt material cost (sum of ALL materials)
-        let perAttemptMaterialCost = 0;
-        if (itemDetails.enhancementCosts && itemDetails.enhancementCosts.length > 0) {
-            for (const material of itemDetails.enhancementCosts) {
-                let materialPrice = 0;
-
-                // Special cases
-                if (material.itemHrid.startsWith('/items/trainee_')) {
-                    materialPrice = 250000; // Trainee charms are untradeable, fixed price
-                } else if (material.itemHrid === '/items/coin') {
-                    materialPrice = 1; // Coins have face value of 1
-                } else {
-                    // Get material details for sellPrice fallback
-                    const materialDetail = itemDetails.enhancementCosts ?
-                        (itemDetails.allItemDetails && itemDetails.allItemDetails[material.itemHrid]) : null;
-
-                    // Try to get market price from priceMap
-                    const hasMarketData = (material.itemHrid + ':0_ask') in priceMap || (material.itemHrid + ':0') in priceMap;
-
-                    if (hasMarketData) {
-                        let ask = priceMap[material.itemHrid + ':0_ask'];
-                        if (ask === undefined) ask = priceMap[material.itemHrid + ':0'];
-                        let bid = priceMap[material.itemHrid + ':0_bid'];
-
-                        // Match MCS behavior: if one price is positive and other is negative, use positive for both
-                        if (ask > 0 && bid < 0) {
-                            bid = ask;
-                        }
-                        if (bid > 0 && ask < 0) {
-                            ask = bid;
-                        }
-
-                        // MCS uses just ask for material prices (matches main thread)
-                        materialPrice = ask || 0;
-                    } else {
-                        // Fallback to sellPrice if no market data (matches main thread)
-                        materialPrice = materialDetail?.sellPrice || 0;
-                    }
-                }
-
-                perAttemptMaterialCost += materialPrice * material.count;
-            }
+    let perAttemptMaterialCost = 0;
+    for (const material of itemDetails.enhancementCosts) {
+        let materialPrice;
+        if (material.itemHrid.startsWith('/items/trainee_')) {
+            materialPrice = 250000;
+        } else if (material.itemHrid === '/items/coin') {
+            materialPrice = 1;
+        } else if ((material.itemHrid + ':0_ask') in priceMap || (material.itemHrid + ':0') in priceMap) {
+            let ask = priceMap[material.itemHrid + ':0_ask'];
+            if (ask === undefined) ask = priceMap[material.itemHrid + ':0'];
+            const bid = priceMap[material.itemHrid + ':0_bid'];
+            if (bid > 0 && ask < 0) ask = bid;
+            materialPrice = ask || 0;
+        } else {
+            materialPrice = itemDetails.allItemDetails?.[material.itemHrid]?.sellPrice || 0;
         }
+        perAttemptMaterialCost += materialPrice * material.count;
+    }
 
+    for (let level = 1; level <= targetLevel; level++) {
         // Test no protection (protectFrom = 0)
         let minCost = Infinity;
         const noProtResult = calculateStrategyRealCost(
@@ -365,10 +325,12 @@ function calculateItemValue(data) {
 
     let itemValue = 0;
 
-    // For enhanced items (1+)
     if (enhancementLevel >= 1) {
-        // For high enhancement levels, use cost instead of market price (if enabled)
-        if (useHighEnhancementCost && enhancementLevel >= minLevel) {
+        const forceCost = useHighEnhancementCost && enhancementLevel >= minLevel;
+        const marketPrice = forceCost ? 0 : priceMap[itemHrid + ':' + enhancementLevel];
+        if (marketPrice > 0) {
+            itemValue = marketPrice;
+        } else {
             // Calculate enhancement cost
             const cost = calculateEnhancementCost({
                 itemHrid,
@@ -381,44 +343,10 @@ function calculateItemValue(data) {
 
             if (cost !== null && cost > 0) {
                 itemValue = cost;
-            } else {
-                // Fallback to base item price or production cost
-                let basePrice = priceMap[itemHrid + ':0'] || 0;
-                if (basePrice === 0) {
-                    basePrice = calculateProductionCost(itemHrid, priceMap, actionDetailMap);
-                }
-                itemValue = basePrice;
-            }
-        } else {
-            // Normal logic: try market price first
-            const marketPrice = priceMap[itemHrid + ':' + enhancementLevel] || 0;
-
-            if (marketPrice > 0) {
-                itemValue = marketPrice;
-            } else {
-                // No market data, calculate enhancement cost
-                const cost = calculateEnhancementCost({
-                    itemHrid,
-                    targetLevel: enhancementLevel,
-                    enhancementParams,
-                    itemDetails,
-                    priceMap,
-                    actionDetailMap
-                });
-
-                if (cost !== null && cost > 0) {
-                    itemValue = cost;
-                } else {
-                    let basePrice = priceMap[itemHrid + ':0'] || 0;
-                    if (basePrice === 0) {
-                        basePrice = calculateProductionCost(itemHrid, priceMap, actionDetailMap);
-                    }
-                    itemValue = basePrice;
-                }
             }
         }
-    } else {
-        // Unenhanced items: use market price or production cost
+    }
+    if (itemValue === 0) {
         itemValue = priceMap[itemHrid + ':0'] || 0;
         if (itemValue === 0) {
             itemValue = calculateProductionCost(itemHrid, priceMap, actionDetailMap);
@@ -455,9 +383,6 @@ self.onmessage = function (e) {
         } else if (action === 'calculateEnhancementStats') {
             const result = self.calculateNetworthEnhancementStats(params);
             self.postMessage({ taskId, result });
-        } else if (action === 'clearCache') {
-            valuationCache.clear();
-            self.postMessage({ taskId, result: { success: true, message: 'Cache cleared' } });
         } else {
             throw new Error(\`Unknown action: \${action}\`);
         }
@@ -475,18 +400,10 @@ async function getWorkerPool() {
         return workerPool;
     }
 
-    try {
-        // Create worker blob from inline script
-        const blob = new Blob([ENHANCEMENT_WORKER_SCRIPT, WORKER_SCRIPT], { type: 'application/javascript' });
-
-        // Initialize worker pool with 2-4 workers
-        workerPool = new WorkerPool(blob);
-        await workerPool.initialize();
-
-        return workerPool;
-    } catch (error) {
-        throw error;
-    }
+    const blob = new Blob([ENHANCEMENT_WORKER_SCRIPT, WORKER_SCRIPT], { type: 'application/javascript' });
+    workerPool = new WorkerPool(blob);
+    await workerPool.initialize();
+    return workerPool;
 }
 
 /**
@@ -512,7 +429,6 @@ export async function calculateItemValueBatch(items, priceMap, configOptions, ga
                 if (materialDetail) {
                     allItemDetails[material.itemHrid] = {
                         sellPrice: materialDetail.sellPrice,
-                        name: materialDetail.name,
                     };
                 }
             }
@@ -574,35 +490,4 @@ export async function calculateEnhancementStatsBatch(items, enhancementParams, i
             };
         })
     );
-}
-
-/**
- * Clear the worker cache
- */
-export async function clearItemValueCache() {
-    if (!workerPool) {
-        return;
-    }
-
-    const pool = await getWorkerPool();
-    return pool.execute({
-        action: 'clearCache',
-    });
-}
-
-/**
- * Get worker pool statistics
- */
-export function getItemValueWorkerStats() {
-    return workerPool ? workerPool.getStats() : null;
-}
-
-/**
- * Terminate the worker pool
- */
-export function terminateItemValueWorkerPool() {
-    if (workerPool) {
-        workerPool.terminate();
-        workerPool = null;
-    }
 }

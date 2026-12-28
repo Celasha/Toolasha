@@ -68,6 +68,10 @@ const hideGatheringPrompts = {
             return;
         }
 
+        if (this.questsHandler) {
+            this.syncTutorialStyle();
+            return;
+        }
         addStyles(NAV_CSS, NAV_STYLE_ID);
 
         this.questsHandler = () => this.syncTutorialStyle();

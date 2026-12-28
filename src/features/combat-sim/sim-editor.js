@@ -21,11 +21,105 @@ import {
     getGuildShrineName,
 } from '../../utils/game-i18n.js';
 
+const EQUIPMENT_LABEL_KEYS = {
+    '/equipment_types/head': 'simEditor.slotHead',
+    '/equipment_types/body': 'simEditor.slotBody',
+    '/equipment_types/legs': 'simEditor.slotLegs',
+    '/equipment_types/feet': 'simEditor.slotFeet',
+    '/equipment_types/hands': 'simEditor.slotHands',
+    '/equipment_types/main_hand': 'simEditor.slotMainHand',
+    '/equipment_types/two_hand': 'simEditor.slotTwoHand',
+    '/equipment_types/off_hand': 'simEditor.slotOffHand',
+    '/equipment_types/pouch': 'simEditor.slotPouch',
+    '/equipment_types/back': 'simEditor.slotBack',
+    '/equipment_types/neck': 'simEditor.slotNeck',
+    '/equipment_types/earrings': 'simEditor.slotEarrings',
+    '/equipment_types/ring': 'simEditor.slotRing',
+    '/equipment_types/charm': 'simEditor.slotCharm',
+};
+const EQUIPMENT_SLOTS = Object.keys(EQUIPMENT_LABEL_KEYS);
+
 const ACCENT = '#4a9eff';
 const ACCENT_BG = 'rgba(74, 158, 255, 0.12)';
 const ACCENT_BORDER = 'rgba(74, 158, 255, 0.5)';
 const ACCENT_BTN_BG = 'rgba(74, 158, 255, 0.2)';
 const ACCENT_BTN_BORDER = 'rgba(74, 158, 255, 0.4)';
+
+function importControls(empty) {
+    return `<div id="mwi-csim-import-area" style="display:none; ${empty ? 'margin-top:10px; text-align:left;' : 'margin-bottom:10px;'}">
+            <textarea id="mwi-csim-import-text" placeholder="${empty ? t('simEditor.pasteExportPlaceholder') : t('simEditor.pasteShykaiExportPlaceholder')}" style="
+                width:100%; height:60px; background:#1a1a2e; color:#e0e0e0; border:1px solid #444;
+                border-radius:4px; padding:6px; font-size:11px; font-family:monospace; resize:vertical;
+                box-sizing:border-box;"></textarea>
+            <div style="display:flex; gap:6px; margin-top:4px;">
+                <button id="mwi-csim-import-go" style="
+                    background:${ACCENT_BTN_BG}; border:1px solid ${ACCENT_BTN_BORDER}; color:${ACCENT};
+                    padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;
+                    font-weight:600;">${t('openableAnalytics.importButtonLabel')}</button>
+                <button id="mwi-csim-import-cancel" style="
+                    background:rgba(255,255,255,0.04); border:1px solid #333; color:#888;
+                    padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;">${t('settings.cancelButton')}</button>
+                <span id="mwi-csim-import-error" style="color:#f44; font-size:11px; align-self:center;"></span>
+            </div>
+        </div>`;
+}
+
+function combatSkills() {
+    return [
+        { key: 'staminaLevel', label: t('simEditor.skillStamina'), shortLabel: t('combatSimUi.colStamina') },
+        {
+            key: 'intelligenceLevel',
+            label: t('simEditor.skillIntelligence'),
+            shortLabel: t('combatSimUi.colIntelligence'),
+        },
+        { key: 'attackLevel', label: t('simEditor.skillAttack'), shortLabel: t('combatSimUi.colAttack') },
+        { key: 'meleeLevel', label: t('simEditor.skillMelee'), shortLabel: t('combatSimUi.colMelee') },
+        { key: 'defenseLevel', label: t('simEditor.skillDefense'), shortLabel: t('combatSimUi.colDefense') },
+        { key: 'rangedLevel', label: t('simEditor.skillRanged'), shortLabel: t('combatSimUi.colRanged') },
+        { key: 'magicLevel', label: t('simEditor.skillMagic'), shortLabel: t('combatSimUi.colMagic') },
+    ];
+}
+
+function skillingSkills() {
+    return [
+        ['woodcuttingLevel', t('labSim.skillWoodcutting')],
+        ['foragingLevel', t('labSim.skillForaging')],
+        ['milkingLevel', t('labSim.skillMilking')],
+        ['cookingLevel', t('labSim.skillCooking')],
+        ['brewingLevel', t('labSim.skillBrewing')],
+        ['cheesesmithingLevel', t('labSim.skillCheesesmithing')],
+        ['craftingLevel', t('labSim.skillCrafting')],
+        ['tailoringLevel', t('labSim.skillTailoring')],
+        ['alchemyLevel', t('labSim.skillAlchemy')],
+        ['enhancingLevel', t('labSim.skillEnhancing')],
+    ].map(([key, label]) => ({ key, label }));
+}
+
+const pickerClosers = new WeakMap();
+function mountPicker(popup, searchInput, renderList, closeSelector, backdropId) {
+    const previous = document.getElementById(popup.id);
+    if (previous) pickerClosers.get(previous)?.();
+    const backdrop = document.createElement('div');
+    backdrop.id = backdropId;
+    backdrop.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; z-index:99999;';
+    let searchTimeout;
+    const closePicker = () => {
+        clearTimeout(searchTimeout);
+        popup.remove();
+        backdrop.remove();
+    };
+    searchInput.addEventListener('input', () => {
+        clearTimeout(searchTimeout);
+        searchTimeout = setTimeout(() => renderList(searchInput.value.trim()), 150);
+    });
+    popup.querySelector(closeSelector).addEventListener('click', closePicker);
+    backdrop.addEventListener('click', closePicker);
+    pickerClosers.set(popup, closePicker);
+    document.body.append(backdrop, popup);
+    renderList('');
+    searchInput.focus();
+    return closePicker;
+}
 
 export class SimEditor {
     /**
@@ -47,9 +141,7 @@ export class SimEditor {
         this._selfHrid = null;
         this._missingMembers = [];
         this._editorInitialized = false;
-        this._selectedLoadoutName = '';
-        this._unavailableLoadoutName = '';
-        this._loadoutStatusMessage = '';
+        this._setSelectedLoadout('');
         // TLA-046: per-player Achievement what-if scenario (Current/None/Custom), keyed by
         // player hrid. Never the new Current authority - _originalDTOs remains that.
         this._achievementScenarioByPlayer = new Map();
@@ -86,33 +178,12 @@ export class SimEditor {
     applyLoadoutByName(loadoutName) {
         if (!this._editedDTOs) return false;
 
-        if (!loadoutName) {
-            const activePlayer = this._activeEditPlayer;
-            if (this._originalDTOs?.[activePlayer]) {
-                this._editedDTOs[activePlayer] = structuredClone(this._originalDTOs[activePlayer]);
-                // A fresh clone of the original DTO is already exact Current by construction;
-                // only a non-Current scenario needs to overlay its overrides back on top.
-                if (this.getAchievementMode(activePlayer) !== 'current') {
-                    this._applyAchievementScenario(activePlayer);
-                }
-            }
-            this._selectedLoadoutName = '';
-            this._unavailableLoadoutName = '';
-            this._loadoutStatusMessage = '';
-            this.renderEditor();
-            return true;
-        }
-
-        const applied = this._applyLoadoutToDTO(loadoutName);
-        if (!applied) {
+        if (!this._selectLoadout(loadoutName)) {
             this._unavailableLoadoutName = loadoutName;
             this._loadoutStatusMessage = t('simEditor.loadoutUnavailableBlocked', { name: loadoutName });
             this.renderEditor();
             return false;
         }
-        this._selectedLoadoutName = loadoutName;
-        this._unavailableLoadoutName = '';
-        this._loadoutStatusMessage = '';
         this.renderEditor();
         return true;
     }
@@ -125,7 +196,21 @@ export class SimEditor {
      * @private
      */
     _applyEditorLoadoutSelection(selectedName) {
-        if (!selectedName) {
+        if (!this._selectLoadout(selectedName)) {
+            // applyLoadoutSnapshotToDTO is transactional. Preserve both the previous DTO
+            // and selected-loadout identity instead of silently switching to Current Gear.
+            this._loadoutStatusMessage = t('simEditor.loadoutUnavailablePreviousKept', { name: selectedName });
+            return false;
+        }
+
+        return true;
+    }
+
+    /** @private */
+    _selectLoadout(name) {
+        if (name) {
+            if (!this._applyLoadoutToDTO(name)) return false;
+        } else {
             const activePlayer = this._activeEditPlayer;
             if (this._originalDTOs?.[activePlayer]) {
                 this._editedDTOs[activePlayer] = structuredClone(this._originalDTOs[activePlayer]);
@@ -133,23 +218,16 @@ export class SimEditor {
                     this._applyAchievementScenario(activePlayer);
                 }
             }
-            this._selectedLoadoutName = '';
-            this._unavailableLoadoutName = '';
-            this._loadoutStatusMessage = '';
-            return true;
         }
+        this._setSelectedLoadout(name || '');
+        return true;
+    }
 
-        if (!this._applyLoadoutToDTO(selectedName)) {
-            // applyLoadoutSnapshotToDTO is transactional. Preserve both the previous DTO
-            // and selected-loadout identity instead of silently switching to Current Gear.
-            this._loadoutStatusMessage = t('simEditor.loadoutUnavailablePreviousKept', { name: selectedName });
-            return false;
-        }
-
-        this._selectedLoadoutName = selectedName;
+    /** @private */
+    _setSelectedLoadout(name) {
+        this._selectedLoadoutName = name;
         this._unavailableLoadoutName = '';
         this._loadoutStatusMessage = '';
-        return true;
     }
 
     /**
@@ -179,7 +257,7 @@ export class SimEditor {
             this._missingMembers = missingMembers;
             this._editorInitialized = true;
             this._achievementScenarioByPlayer = new Map();
-
+            this._setSelectedLoadout('');
             this.renderEditor();
         } catch (error) {
             console.error('[SimEditor] Failed to init editor:', error);
@@ -193,16 +271,16 @@ export class SimEditor {
      * @param {string} playerName - Display name
      */
     openWithExternalDTO(dto, playerName) {
-        dto.hrid = 'player1';
-        const dtoMap = { player1: structuredClone(dto) };
-        this._originalDTOs = structuredClone(dtoMap);
-        this._editedDTOs = structuredClone(dtoMap);
+        const external = { ...dto, hrid: 'player1' };
+        this._originalDTOs = { player1: structuredClone(external) };
+        this._editedDTOs = { player1: structuredClone(external) };
         this._editedPlayerInfo = [{ hrid: 'player1', name: playerName }];
         this._selfHrid = 'player1';
         this._activeEditPlayer = 'player1';
         this._missingMembers = [];
         this._editorInitialized = true;
         this._achievementScenarioByPlayer = new Map();
+        this._setSelectedLoadout('');
         this.renderEditor();
     }
 
@@ -237,12 +315,9 @@ export class SimEditor {
         }
 
         this._activeEditPlayer = this._editedPlayerInfo[this._editedPlayerInfo.length - 1]?.hrid;
-        this._selfHrid = this._selfHrid || null;
         this._missingMembers = [];
         this._editorInitialized = true;
-        this._selectedLoadoutName = '';
-        this._unavailableLoadoutName = '';
-        this._loadoutStatusMessage = '';
+        this._setSelectedLoadout('');
 
         this.renderEditor();
     }
@@ -257,9 +332,7 @@ export class SimEditor {
         this._editedPlayerInfo = null;
         this._selfHrid = null;
         this._missingMembers = [];
-        this._selectedLoadoutName = '';
-        this._unavailableLoadoutName = '';
-        this._loadoutStatusMessage = '';
+        this._setSelectedLoadout('');
         this._achievementScenarioByPlayer = new Map();
     }
 
@@ -282,56 +355,11 @@ export class SimEditor {
                         background:${ACCENT_BTN_BG}; border:1px solid ${ACCENT_BTN_BORDER}; color:${ACCENT};
                         padding:5px 14px; border-radius:5px; font-size:12px; cursor:pointer;
                         font-family:inherit; font-weight:600;">${t('simEditor.importPlayerButton')}</button>
-                    <div id="mwi-csim-import-area" style="display:none; margin-top:10px; text-align:left;">
-                        <textarea id="mwi-csim-import-text" placeholder="${t('simEditor.pasteExportPlaceholder')}" style="
-                            width:100%; height:60px; background:#1a1a2e; color:#e0e0e0; border:1px solid #444;
-                            border-radius:4px; padding:6px; font-size:11px; font-family:monospace; resize:vertical;
-                            box-sizing:border-box;"></textarea>
-                        <div style="display:flex; gap:6px; margin-top:4px;">
-                            <button id="mwi-csim-import-go" style="
-                                background:${ACCENT_BTN_BG}; border:1px solid ${ACCENT_BTN_BORDER}; color:${ACCENT};
-                                padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;
-                                font-weight:600;">${t('openableAnalytics.importButtonLabel')}</button>
-                            <button id="mwi-csim-import-cancel" style="
-                                background:rgba(255,255,255,0.04); border:1px solid #333; color:#888;
-                                padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;">${t('settings.cancelButton')}</button>
-                            <span id="mwi-csim-import-error" style="color:#f44; font-size:11px; align-self:center;"></span>
-                        </div>
-                    </div>
+                    ${importControls(true)}
                 </div>
             `;
 
-            const importBtn = editorArea.querySelector('#mwi-csim-import-btn');
-            if (importBtn) {
-                importBtn.addEventListener('click', () => {
-                    const area = editorArea.querySelector('#mwi-csim-import-area');
-                    if (area) area.style.display = area.style.display === 'none' ? 'block' : 'none';
-                });
-            }
-            const importGo = editorArea.querySelector('#mwi-csim-import-go');
-            if (importGo) {
-                importGo.addEventListener('click', () => {
-                    const text = editorArea.querySelector('#mwi-csim-import-text')?.value?.trim();
-                    const errorEl = editorArea.querySelector('#mwi-csim-import-error');
-                    if (!text) {
-                        if (errorEl) errorEl.textContent = t('simEditor.pasteExportDataFirst');
-                        return;
-                    }
-                    const result = parseShykaiImport(text);
-                    if (!result || !result.players.length) {
-                        if (errorEl) errorEl.textContent = t('simEditor.invalidFormatCombatSimExport');
-                        return;
-                    }
-                    this.importPlayers(result.players, result.names);
-                });
-            }
-            const importCancel = editorArea.querySelector('#mwi-csim-import-cancel');
-            if (importCancel) {
-                importCancel.addEventListener('click', () => {
-                    const area = editorArea.querySelector('#mwi-csim-import-area');
-                    if (area) area.style.display = 'none';
-                });
-            }
+            this._wireImportEvents(editorArea, true);
             return;
         }
 
@@ -344,25 +372,16 @@ export class SimEditor {
 
         // Player tabs + import/remove controls
         html += `<div style="display:flex; gap:4px; margin-bottom:10px; flex-wrap:wrap; align-items:center;">`;
-        if (playerInfo.length > 1) {
-            for (const { hrid, name } of playerInfo) {
-                const isActive = hrid === activePlayer;
-                const tabStyle = isActive
-                    ? `background:${ACCENT_BG}; border:1px solid ${ACCENT_BORDER}; color:${ACCENT}; font-weight:700;`
-                    : 'background:rgba(255,255,255,0.04); border:1px solid #333; color:#aaa;';
-                html += `<button data-edit-tab="${hrid}" style="
+        for (const { hrid, name } of playerInfo) {
+            const isActive = playerInfo.length === 1 || hrid === activePlayer;
+            const tabStyle = isActive
+                ? `background:${ACCENT_BG}; border:1px solid ${ACCENT_BORDER}; color:${ACCENT}; font-weight:700;`
+                : 'background:rgba(255,255,255,0.04); border:1px solid #333; color:#aaa;';
+            html += `<button data-edit-tab="${hrid}" style="
                     ${tabStyle}
                     padding:3px 8px; border-radius:5px; font-size:12px; cursor:pointer;
                     font-family:inherit; transition:all 0.1s; position:relative;
                 ">${name}<span data-remove-player="${hrid}" style="margin-left:4px; color:#f44; cursor:pointer; font-size:14px;" title="${t('simEditor.removePlayerTooltip')}">\u00d7</span></button>`;
-            }
-        } else if (playerInfo.length === 1) {
-            const { hrid, name } = playerInfo[0];
-            html += `<button data-edit-tab="${hrid}" style="
-                background:${ACCENT_BG}; border:1px solid ${ACCENT_BORDER}; color:${ACCENT}; font-weight:700;
-                padding:3px 8px; border-radius:5px; font-size:12px; cursor:pointer;
-                font-family:inherit; transition:all 0.1s; position:relative;
-            ">${name}<span data-remove-player="${hrid}" style="margin-left:4px; color:#f44; cursor:pointer; font-size:14px;" title="${t('simEditor.removePlayerTooltip')}">\u00d7</span></button>`;
         }
         html += `<button id="mwi-csim-import-btn" style="
             background:rgba(255,255,255,0.04); border:1px solid #333; color:#888;
@@ -371,22 +390,7 @@ export class SimEditor {
         html += '</div>';
 
         // Import paste area (hidden by default)
-        html += `<div id="mwi-csim-import-area" style="display:none; margin-bottom:10px;">
-            <textarea id="mwi-csim-import-text" placeholder="${t('simEditor.pasteShykaiExportPlaceholder')}" style="
-                width:100%; height:60px; background:#1a1a2e; color:#e0e0e0; border:1px solid #444;
-                border-radius:4px; padding:6px; font-size:11px; font-family:monospace; resize:vertical;
-                box-sizing:border-box;"></textarea>
-            <div style="display:flex; gap:6px; margin-top:4px;">
-                <button id="mwi-csim-import-go" style="
-                    background:${ACCENT_BTN_BG}; border:1px solid ${ACCENT_BTN_BORDER}; color:${ACCENT};
-                    padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;
-                    font-weight:600;">${t('openableAnalytics.importButtonLabel')}</button>
-                <button id="mwi-csim-import-cancel" style="
-                    background:rgba(255,255,255,0.04); border:1px solid #333; color:#888;
-                    padding:3px 12px; border-radius:4px; font-size:11px; cursor:pointer; font-family:inherit;">${t('settings.cancelButton')}</button>
-                <span id="mwi-csim-import-error" style="color:#f44; font-size:11px; align-self:center;"></span>
-            </div>
-        </div>`;
+        html += importControls(false);
 
         // Loadout dropdown + Reset button (skip in skillingMode — loadouts assigned per-skill)
         if (!this.skillingMode) {
@@ -398,16 +402,8 @@ export class SimEditor {
                 (snapshot) => !snapshot.actionTypeHrid || snapshot.actionTypeHrid === '/action_types/combat'
             );
             const displayedLoadoutName = this._unavailableLoadoutName || this._selectedLoadoutName;
-            const selectedSnapshot = displayedLoadoutName
-                ? allSnapshots.find((snapshot) => snapshot.name === displayedLoadoutName)
-                : null;
-            const selectedInRelevantList = relevantSnapshots.some((snapshot) => snapshot.name === displayedLoadoutName);
-            const selectedUnavailable =
-                !!this._unavailableLoadoutName || (displayedLoadoutName && !selectedInRelevantList);
-            // Only synthesize a fallback option when the selected/unavailable loadout isn't
-            // already being rendered inline below (e.g. it was deleted or moved out of scope) -
-            // otherwise it would be listed twice.
-            const needsSyntheticUnavailableOption = selectedUnavailable && !selectedInRelevantList;
+            const needsSyntheticUnavailableOption =
+                displayedLoadoutName && !relevantSnapshots.some((snapshot) => snapshot.name === displayedLoadoutName);
 
             html += `<div style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">`;
             if (relevantSnapshots.length > 0 || needsSyntheticUnavailableOption) {
@@ -427,9 +423,8 @@ export class SimEditor {
                     html += `<option value="${snap.name}"${selected}${disabled}>${label}</option>`;
                 }
                 if (needsSyntheticUnavailableOption) {
-                    const unavailableLabel = selectedSnapshot?.name || displayedLoadoutName;
                     const label = t('simEditor.loadoutOptionLabel', {
-                        name: unavailableLabel,
+                        name: displayedLoadoutName,
                         allSkills: false,
                         unavailable: true,
                     });
@@ -456,7 +451,7 @@ export class SimEditor {
         html += this._renderHouseRoomsSection(dto, gameData);
         html += this._renderShrinesSection(dto, gameData);
         if (!this.skillingMode) {
-            html += this._renderAchievementsSection(dto, gameData);
+            html += this._renderAchievementsSection(gameData);
         }
         if (this.skillingMode) {
             html += this._renderTokenUpgradesSection(dto);
@@ -473,54 +468,22 @@ export class SimEditor {
      * @private
      */
     _equipmentSlotLabel(slotType) {
-        const keys = {
-            '/equipment_types/head': 'simEditor.slotHead',
-            '/equipment_types/body': 'simEditor.slotBody',
-            '/equipment_types/legs': 'simEditor.slotLegs',
-            '/equipment_types/feet': 'simEditor.slotFeet',
-            '/equipment_types/hands': 'simEditor.slotHands',
-            '/equipment_types/main_hand': 'simEditor.slotMainHand',
-            '/equipment_types/two_hand': 'simEditor.slotTwoHand',
-            '/equipment_types/off_hand': 'simEditor.slotOffHand',
-            '/equipment_types/pouch': 'simEditor.slotPouch',
-            '/equipment_types/back': 'simEditor.slotBack',
-            '/equipment_types/neck': 'simEditor.slotNeck',
-            '/equipment_types/earrings': 'simEditor.slotEarrings',
-            '/equipment_types/ring': 'simEditor.slotRing',
-            '/equipment_types/charm': 'simEditor.slotCharm',
-        };
-        const key = keys[slotType];
+        const key = EQUIPMENT_LABEL_KEYS[slotType];
         return key ? t(key) : slotType.split('/').pop();
     }
 
     /** @private */
     _renderEquipmentSection(dto, gameData) {
         const itemDetailMap = gameData.itemDetailMap || {};
-        const slotOrder = [
-            '/equipment_types/head',
-            '/equipment_types/body',
-            '/equipment_types/legs',
-            '/equipment_types/feet',
-            '/equipment_types/hands',
-            '/equipment_types/main_hand',
-            '/equipment_types/two_hand',
-            '/equipment_types/off_hand',
-            '/equipment_types/pouch',
-            '/equipment_types/back',
-            '/equipment_types/neck',
-            '/equipment_types/earrings',
-            '/equipment_types/ring',
-            '/equipment_types/charm',
-        ];
 
-        const equippedCount = slotOrder.filter((s) => dto.equipment[s]).length;
+        const equippedCount = EQUIPMENT_SLOTS.filter((s) => dto.equipment[s]).length;
         let html = `<div style="margin-bottom:10px;">`;
         html += `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:6px; cursor:pointer; user-select:none;" data-toggle="equip-section">`;
         html += `<span data-arrow="equip-section" style="display:inline-block; width:14px; font-size:10px;">&#9654;</span> ${t('simEditor.equipmentSectionHeader', { count: equippedCount })}`;
         html += '</div>';
         html += `<div id="mwi-csim-equip-section" style="display:none;">`;
 
-        for (const slotType of slotOrder) {
+        for (const slotType of EQUIPMENT_SLOTS) {
             const equip = dto.equipment[slotType];
             const label = this._equipmentSlotLabel(slotType);
 
@@ -616,55 +579,32 @@ export class SimEditor {
         html += '</div>';
         html += '<div id="mwi-csim-consumable-section" style="display:none;">';
 
-        html += '<div style="color:#888; font-size:11px; margin-bottom:3px;">' + t('labSim.foodLabel') + '</div>';
-        for (let i = 0; i < 3; i++) {
-            const item = dto.food[i];
-            const name = item
-                ? getItemName(item.hrid, itemDetailMap[item.hrid]?.name || item.hrid.split('/').pop())
-                : t('skillingOptimizer.emptySlotCapitalized');
-            const nameColor = item ? '#e0e0e0' : '#555';
-            html += '<div style="display:flex; align-items:center; gap:6px; padding:2px 0; font-size:12px;">';
-            html += '<span style="color:#666; width:16px; flex-shrink:0;">' + (i + 1) + '</span>';
-            html +=
-                '<span style="color:' +
-                nameColor +
-                '; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' +
-                name +
-                '</span>';
-            html +=
-                '<button data-consumable-slot="food-' +
-                i +
-                '" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">' +
-                t('simEditor.changeButton') +
-                '</button>';
-            html += '</div>';
-        }
-
-        html +=
-            '<div style="color:#888; font-size:11px; margin-bottom:3px; margin-top:6px;">' +
-            t('simEditor.drinksHeader') +
-            '</div>';
-        for (let i = 0; i < 3; i++) {
-            const item = dto.drinks[i];
-            const name = item
-                ? getItemName(item.hrid, itemDetailMap[item.hrid]?.name || item.hrid.split('/').pop())
-                : t('skillingOptimizer.emptySlotCapitalized');
-            const nameColor = item ? '#e0e0e0' : '#555';
-            html += '<div style="display:flex; align-items:center; gap:6px; padding:2px 0; font-size:12px;">';
-            html += '<span style="color:#666; width:16px; flex-shrink:0;">' + (i + 1) + '</span>';
-            html +=
-                '<span style="color:' +
-                nameColor +
-                '; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' +
-                name +
-                '</span>';
-            html +=
-                '<button data-consumable-slot="drinks-' +
-                i +
-                '" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">' +
-                t('simEditor.changeButton') +
-                '</button>';
-            html += '</div>';
+        for (const type of ['food', 'drinks']) {
+            html += `<div style="color:#888; font-size:11px; margin-bottom:3px;${type === 'drinks' ? ' margin-top:6px;' : ''}">${type === 'food' ? t('labSim.foodLabel') : t('simEditor.drinksHeader')}</div>`;
+            for (let i = 0; i < 3; i++) {
+                const item = dto[type][i];
+                const name = item
+                    ? getItemName(item.hrid, itemDetailMap[item.hrid]?.name || item.hrid.split('/').pop())
+                    : t('skillingOptimizer.emptySlotCapitalized');
+                const nameColor = item ? '#e0e0e0' : '#555';
+                html += '<div style="display:flex; align-items:center; gap:6px; padding:2px 0; font-size:12px;">';
+                html += '<span style="color:#666; width:16px; flex-shrink:0;">' + (i + 1) + '</span>';
+                html +=
+                    '<span style="color:' +
+                    nameColor +
+                    '; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">' +
+                    name +
+                    '</span>';
+                html +=
+                    '<button data-consumable-slot="' +
+                    type +
+                    '-' +
+                    i +
+                    '" style="background:rgba(255,255,255,0.06); border:1px solid #444; color:#aaa; padding:1px 6px; border-radius:3px; font-size:11px; cursor:pointer; font-family:inherit;">' +
+                    t('simEditor.changeButton') +
+                    '</button>';
+                html += '</div>';
+            }
         }
 
         html += '</div></div>';
@@ -673,9 +613,6 @@ export class SimEditor {
 
     /** @private */
     _openConsumablePicker(slotType, slotIndex, dto, gameData) {
-        document.getElementById('mwi-csim-consumable-picker')?.remove();
-        document.getElementById('mwi-csim-consumable-backdrop')?.remove();
-
         const itemDetailMap = gameData?.itemDetailMap || {};
         const isFood = slotType === 'food';
 
@@ -718,13 +655,10 @@ export class SimEditor {
 
                 let categoryLabel;
                 if (isFood) {
-                    const hp = item.consumableDetail.hitpointRestore || 0;
-                    const mp = item.consumableDetail.manapointRestore || 0;
-                    const dur = item.consumableDetail.recoveryDuration || 0;
-                    if (hp > 0 && dur > 0) categoryLabel = t('simEditor.categoryHpOverTime');
-                    else if (hp > 0) categoryLabel = t('simEditor.categoryHpInstant');
-                    else if (mp > 0 && dur > 0) categoryLabel = t('simEditor.categoryMpOverTime');
-                    else if (mp > 0) categoryLabel = t('simEditor.categoryMpInstant');
+                    if (cType === 'hp_over_time') categoryLabel = t('simEditor.categoryHpOverTime');
+                    else if (cType === 'hp_instant') categoryLabel = t('simEditor.categoryHpInstant');
+                    else if (cType === 'mp_over_time') categoryLabel = t('simEditor.categoryMpOverTime');
+                    else if (cType === 'mp_instant') categoryLabel = t('simEditor.categoryMpInstant');
                     else categoryLabel = t('simEditor.categoryOther');
                 } else {
                     const buffs = item.consumableDetail.buffs || [];
@@ -858,35 +792,17 @@ export class SimEditor {
             });
         };
 
-        let searchTimeout;
-        searchInput.addEventListener('input', () => {
-            clearTimeout(searchTimeout);
-            searchTimeout = setTimeout(() => renderList(searchInput.value.trim()), 150);
-        });
-
-        const closePicker = () => {
-            popup.remove();
-            document.getElementById('mwi-csim-consumable-backdrop')?.remove();
-        };
-
-        popup.querySelector('#mwi-csim-picker-close').addEventListener('click', closePicker);
-
-        const backdrop = document.createElement('div');
-        backdrop.id = 'mwi-csim-consumable-backdrop';
-        backdrop.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; z-index:99999;';
-        backdrop.addEventListener('click', closePicker);
-
-        document.body.appendChild(backdrop);
-        document.body.appendChild(popup);
-        renderList('');
-        searchInput.focus();
+        const closePicker = mountPicker(
+            popup,
+            searchInput,
+            renderList,
+            '#mwi-csim-picker-close',
+            'mwi-csim-consumable-backdrop'
+        );
     }
 
     /** @private */
     _openEquipmentPicker(slotType, dto, gameData) {
-        document.getElementById('mwi-csim-equipment-picker')?.remove();
-        document.getElementById('mwi-csim-equipment-backdrop')?.remove();
-
         const itemDetailMap = gameData?.itemDetailMap || {};
         const slotName = this._equipmentSlotLabel(slotType);
 
@@ -1008,35 +924,17 @@ export class SimEditor {
             });
         };
 
-        let searchTimeout;
-        searchInput.addEventListener('input', () => {
-            clearTimeout(searchTimeout);
-            searchTimeout = setTimeout(() => renderList(searchInput.value.trim()), 150);
-        });
-
-        const closePicker = () => {
-            popup.remove();
-            document.getElementById('mwi-csim-equipment-backdrop')?.remove();
-        };
-
-        popup.querySelector('#mwi-csim-equip-picker-close').addEventListener('click', closePicker);
-
-        const backdrop = document.createElement('div');
-        backdrop.id = 'mwi-csim-equipment-backdrop';
-        backdrop.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; z-index:99999;';
-        backdrop.addEventListener('click', closePicker);
-
-        document.body.appendChild(backdrop);
-        document.body.appendChild(popup);
-        renderList('');
-        searchInput.focus();
+        const closePicker = mountPicker(
+            popup,
+            searchInput,
+            renderList,
+            '#mwi-csim-equip-picker-close',
+            'mwi-csim-equipment-backdrop'
+        );
     }
 
     /** @private */
     _openAbilityPicker(slotIndex, dto, gameData) {
-        document.getElementById('mwi-csim-ability-picker')?.remove();
-        document.getElementById('mwi-csim-ability-backdrop')?.remove();
-
         const abilityDetailMap = gameData?.abilityDetailMap || {};
         const isSpecialSlot = slotIndex === 0;
 
@@ -1170,64 +1068,20 @@ export class SimEditor {
             });
         };
 
-        let searchTimeout;
-        searchInput.addEventListener('input', () => {
-            clearTimeout(searchTimeout);
-            searchTimeout = setTimeout(() => renderList(searchInput.value.trim()), 150);
-        });
-
-        const closePicker = () => {
-            popup.remove();
-            document.getElementById('mwi-csim-ability-backdrop')?.remove();
-        };
-
-        popup.querySelector('#mwi-csim-ability-picker-close').addEventListener('click', closePicker);
-
-        const backdrop = document.createElement('div');
-        backdrop.id = 'mwi-csim-ability-backdrop';
-        backdrop.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; z-index:99999;';
-        backdrop.addEventListener('click', closePicker);
-
-        document.body.appendChild(backdrop);
-        document.body.appendChild(popup);
-        renderList('');
-        searchInput.focus();
+        const closePicker = mountPicker(
+            popup,
+            searchInput,
+            renderList,
+            '#mwi-csim-ability-picker-close',
+            'mwi-csim-ability-backdrop'
+        );
     }
 
     /** @private */
     _renderSkillLevelsSection(dto) {
-        const combatSkills = [
-            { key: 'staminaLevel', label: t('simEditor.skillStamina'), shortLabel: t('combatSimUi.colStamina') },
-            {
-                key: 'intelligenceLevel',
-                label: t('simEditor.skillIntelligence'),
-                shortLabel: t('combatSimUi.colIntelligence'),
-            },
-            { key: 'attackLevel', label: t('simEditor.skillAttack'), shortLabel: t('combatSimUi.colAttack') },
-            { key: 'meleeLevel', label: t('simEditor.skillMelee'), shortLabel: t('combatSimUi.colMelee') },
-            { key: 'defenseLevel', label: t('simEditor.skillDefense'), shortLabel: t('combatSimUi.colDefense') },
-            { key: 'rangedLevel', label: t('simEditor.skillRanged'), shortLabel: t('combatSimUi.colRanged') },
-            { key: 'magicLevel', label: t('simEditor.skillMagic'), shortLabel: t('combatSimUi.colMagic') },
-        ];
-        const skillingSkills = [
-            { key: 'woodcuttingLevel', label: t('labSim.skillWoodcutting'), shortLabel: t('labSim.skillWoodcutting') },
-            { key: 'foragingLevel', label: t('labSim.skillForaging'), shortLabel: t('labSim.skillForaging') },
-            { key: 'milkingLevel', label: t('labSim.skillMilking'), shortLabel: t('labSim.skillMilking') },
-            { key: 'cookingLevel', label: t('labSim.skillCooking'), shortLabel: t('labSim.skillCooking') },
-            { key: 'brewingLevel', label: t('labSim.skillBrewing'), shortLabel: t('labSim.skillBrewing') },
-            {
-                key: 'cheesesmithingLevel',
-                label: t('labSim.skillCheesesmithing'),
-                shortLabel: t('labSim.skillCheesesmithing'),
-            },
-            { key: 'craftingLevel', label: t('labSim.skillCrafting'), shortLabel: t('labSim.skillCrafting') },
-            { key: 'tailoringLevel', label: t('labSim.skillTailoring'), shortLabel: t('labSim.skillTailoring') },
-            { key: 'alchemyLevel', label: t('labSim.skillAlchemy'), shortLabel: t('labSim.skillAlchemy') },
-            { key: 'enhancingLevel', label: t('labSim.skillEnhancing'), shortLabel: t('labSim.skillEnhancing') },
-        ];
-        const skills = this.skillingMode ? skillingSkills : combatSkills;
+        const skills = this.skillingMode ? skillingSkills() : combatSkills();
 
-        const summary = skills.map((s) => `${s.shortLabel} ${dto[s.key]}`).join(' / ');
+        const summary = skills.map((s) => `${s.shortLabel || s.label} ${dto[s.key]}`).join(' / ');
 
         let html = `<div style="margin-bottom:10px;">`;
         html += `<div style="color:${ACCENT}; font-weight:700; font-size:12px; margin-bottom:6px; cursor:pointer; user-select:none;" data-toggle="skill-section">`;
@@ -1321,10 +1175,9 @@ export class SimEditor {
      * hardcoded tier list.
      * @private
      */
-    _renderAchievementsSection(dto, gameData) {
+    _renderAchievementsSection(gameData) {
         const playerHrid = this._activeEditPlayer;
         const mode = this.getAchievementMode(playerHrid);
-        const tiers = this._getCombatRelevantAchievementTiers(gameData);
 
         let html = `<div style="margin-bottom:10px;">`;
         html += `<div style="display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">`;
@@ -1344,11 +1197,12 @@ export class SimEditor {
         html += '</div></div>';
 
         if (mode === 'custom') {
+            const tiers = this._getCombatRelevantAchievementTiers(gameData);
             if (tiers.length === 0) {
                 html += `<div style="color:#666; font-size:11px; font-style:italic;">${t('simEditor.noCombatRelevantAchievementTiers')}</div>`;
             } else {
                 const scenario = this._getAchievementScenario(playerHrid);
-                const completedHrids = scenario.customCompletedHrids || new Set();
+                const completedHrids = scenario.customCompletedHrids;
 
                 html += `<div style="color:#666; font-size:10px; font-style:italic; margin-bottom:6px;">${t('simEditor.achievementSimulationOnlyNote')}</div>`;
 
@@ -1452,33 +1306,63 @@ export class SimEditor {
     }
 
     /** @private */
+    _wireImportEvents(editorArea, empty) {
+        const importBtn = editorArea.querySelector('#mwi-csim-import-btn');
+        if (importBtn) {
+            importBtn.addEventListener('click', () => {
+                const area = editorArea.querySelector('#mwi-csim-import-area');
+                if (area) area.style.display = area.style.display === 'none' ? 'block' : 'none';
+            });
+        }
+
+        const importGo = editorArea.querySelector('#mwi-csim-import-go');
+        if (importGo) {
+            importGo.addEventListener('click', () => {
+                const text = editorArea.querySelector('#mwi-csim-import-text')?.value?.trim();
+                const errorEl = editorArea.querySelector('#mwi-csim-import-error');
+                if (!text) {
+                    if (errorEl) errorEl.textContent = t('simEditor.pasteExportDataFirst');
+                    return;
+                }
+                const result = parseShykaiImport(text);
+                if (!result || !result.players.length) {
+                    if (errorEl)
+                        errorEl.textContent = empty
+                            ? t('simEditor.invalidFormatCombatSimExport')
+                            : t('simEditor.invalidFormatShykaiExport');
+                    return;
+                }
+                this.importPlayers(result.players, result.names);
+            });
+        }
+
+        const importCancel = editorArea.querySelector('#mwi-csim-import-cancel');
+        if (importCancel) {
+            importCancel.addEventListener('click', () => {
+                const area = editorArea.querySelector('#mwi-csim-import-area');
+                if (area) area.style.display = 'none';
+            });
+        }
+    }
+
+    /** @private */
     _wireEditorEvents(editorArea, dto) {
         editorArea.querySelectorAll('[data-toggle]').forEach((el) => {
-            el.addEventListener('click', () => {
-                const sectionId = el.dataset.toggle;
-                const section = editorArea.querySelector('#mwi-csim-' + sectionId);
-                const arrow = editorArea.querySelector('[data-arrow="' + sectionId + '"]');
-                if (section) {
-                    const isOpen = section.style.display !== 'none';
-                    section.style.display = isOpen ? 'none' : 'block';
-                    if (arrow) arrow.innerHTML = isOpen ? '&#9654;' : '&#9660;';
-                    if (isOpen) {
-                        this._openSections.delete(sectionId);
-                    } else {
-                        this._openSections.add(sectionId);
-                    }
-                }
-            });
-
             const sectionId = el.dataset.toggle;
-            if (this._openSections.has(sectionId)) {
-                const section = editorArea.querySelector('#mwi-csim-' + sectionId);
-                const arrow = editorArea.querySelector('[data-arrow="' + sectionId + '"]');
-                if (section) {
-                    section.style.display = 'block';
-                    if (arrow) arrow.innerHTML = '&#9660;';
-                }
-            }
+            const section = editorArea.querySelector('#mwi-csim-' + sectionId);
+            if (!section) return;
+            const arrow = editorArea.querySelector('[data-arrow="' + sectionId + '"]');
+            const setOpen = (open) => {
+                section.style.display = open ? 'block' : 'none';
+                if (arrow) arrow.innerHTML = open ? '&#9660;' : '&#9654;';
+            };
+            if (this._openSections.has(sectionId)) setOpen(true);
+            el.addEventListener('click', () => {
+                const open = section.style.display === 'none';
+                setOpen(open);
+                if (open) this._openSections.add(sectionId);
+                else this._openSections.delete(sectionId);
+            });
         });
 
         editorArea.querySelectorAll('[data-enhance-slot]').forEach((input) => {
@@ -1512,54 +1396,22 @@ export class SimEditor {
             });
         });
 
-        editorArea.querySelectorAll('[data-house-hrid]').forEach((input) => {
-            input.addEventListener('change', () => {
-                const hrid = input.dataset.houseHrid;
-                const val = Math.max(0, Math.min(8, parseInt(input.value) || 0));
-                input.value = val;
-                if (val === 0) {
-                    delete dto.houseRooms[hrid];
-                } else {
-                    dto.houseRooms[hrid] = val;
-                }
+        const bindLevels = (selector, field, key, limit, removeZero = false) => {
+            editorArea.querySelectorAll(selector).forEach((input) => {
+                input.addEventListener('change', () => {
+                    const max = typeof limit === 'function' ? limit(input) : limit;
+                    const value = Math.max(0, Math.min(max, parseInt(input.value) || 0));
+                    input.value = value;
+                    const levels = (dto[field] ??= {});
+                    if (removeZero && value === 0) delete levels[input.dataset[key]];
+                    else levels[input.dataset[key]] = value;
+                });
             });
-        });
-
-        editorArea.querySelectorAll('[data-shrine-hrid]').forEach((input) => {
-            input.addEventListener('change', () => {
-                const hrid = input.dataset.shrineHrid;
-                const maxLevel = parseInt(input.max) || 20;
-                const val = Math.max(0, Math.min(maxLevel, parseInt(input.value) || 0));
-                input.value = val;
-                if (!dto.shrineLevels) dto.shrineLevels = {};
-                if (val === 0) {
-                    delete dto.shrineLevels[hrid];
-                } else {
-                    dto.shrineLevels[hrid] = val;
-                }
-            });
-        });
-
-        editorArea.querySelectorAll('[data-token-upgrade]').forEach((input) => {
-            input.addEventListener('change', () => {
-                const key = input.dataset.tokenUpgrade;
-                const val = Math.max(0, Math.min(12, parseInt(input.value) || 0));
-                input.value = val;
-                if (!dto.tokenUpgrades) dto.tokenUpgrades = {};
-                dto.tokenUpgrades[key] = val;
-            });
-        });
-
-        editorArea.querySelectorAll('[data-community-buff]').forEach((input) => {
-            input.addEventListener('change', () => {
-                const key = input.dataset.communityBuff;
-                const val = Math.max(0, Math.min(30, parseInt(input.value) || 0));
-                input.value = val;
-                if (!dto.communityBuffLevels) dto.communityBuffLevels = {};
-                dto.communityBuffLevels[key] = val;
-            });
-        });
-
+        };
+        bindLevels('[data-house-hrid]', 'houseRooms', 'houseHrid', 8, true);
+        bindLevels('[data-shrine-hrid]', 'shrineLevels', 'shrineHrid', (input) => parseInt(input.max) || 20, true);
+        bindLevels('[data-token-upgrade]', 'tokenUpgrades', 'tokenUpgrade', 12);
+        bindLevels('[data-community-buff]', 'communityBuffLevels', 'communityBuff', 30);
         editorArea.querySelectorAll('[data-achievement-mode]').forEach((btn) => {
             btn.addEventListener('click', () => {
                 this.setAchievementMode(this._activeEditPlayer, btn.dataset.achievementMode);
@@ -1604,17 +1456,14 @@ export class SimEditor {
         if (resetBtn) {
             resetBtn.addEventListener('click', () => {
                 this._editedDTOs = structuredClone(this._originalDTOs);
-                this._selectedLoadoutName = '';
-                this._unavailableLoadoutName = '';
-                this._loadoutStatusMessage = '';
+                this._setSelectedLoadout('');
                 this._reapplyAllAchievementScenarios();
                 this.renderEditor();
             });
         }
 
         editorArea.querySelectorAll('[data-edit-tab]').forEach((btn) => {
-            btn.addEventListener('click', (e) => {
-                if (e.target.dataset.removePlayer) return;
+            btn.addEventListener('click', () => {
                 this._activeEditPlayer = btn.dataset.editTab;
                 this.renderEditor();
             });
@@ -1640,48 +1489,12 @@ export class SimEditor {
                     this._activeEditPlayer = null;
                     this._selfHrid = null;
                     this._achievementScenarioByPlayer = new Map();
-                    this.renderEditor();
-                    return;
                 }
                 this.renderEditor();
             });
         });
 
-        const importBtn = editorArea.querySelector('#mwi-csim-import-btn');
-        if (importBtn) {
-            importBtn.addEventListener('click', () => {
-                const area = editorArea.querySelector('#mwi-csim-import-area');
-                if (area) area.style.display = area.style.display === 'none' ? 'block' : 'none';
-            });
-        }
-
-        const importGo = editorArea.querySelector('#mwi-csim-import-go');
-        if (importGo) {
-            importGo.addEventListener('click', () => {
-                const text = editorArea.querySelector('#mwi-csim-import-text')?.value?.trim();
-                const errorEl = editorArea.querySelector('#mwi-csim-import-error');
-                if (!text) {
-                    if (errorEl) errorEl.textContent = t('simEditor.pasteExportDataFirst');
-                    return;
-                }
-                const result = parseShykaiImport(text);
-                if (!result || !result.players.length) {
-                    if (errorEl) errorEl.textContent = t('simEditor.invalidFormatShykaiExport');
-                    return;
-                }
-                this.importPlayers(result.players, result.names);
-                const area = editorArea.querySelector('#mwi-csim-import-area');
-                if (area) area.style.display = 'none';
-            });
-        }
-
-        const importCancel = editorArea.querySelector('#mwi-csim-import-cancel');
-        if (importCancel) {
-            importCancel.addEventListener('click', () => {
-                const area = editorArea.querySelector('#mwi-csim-import-area');
-                if (area) area.style.display = 'none';
-            });
-        }
+        this._wireImportEvents(editorArea, false);
 
         const loadoutSelect = editorArea.querySelector('#mwi-csim-loadout-select');
         if (loadoutSelect) {
@@ -1708,42 +1521,20 @@ export class SimEditor {
         const abilityDetailMap = gameData?.abilityDetailMap || {};
 
         const changes = [];
+        const itemName = (hrid) =>
+            getItemName(
+                hrid,
+                itemDetailMap[hrid]?.name || hrid?.split('/').pop() || t('skillingOptimizer.emptySlotCapitalized')
+            );
 
-        const slotHrids = [
-            '/equipment_types/head',
-            '/equipment_types/body',
-            '/equipment_types/legs',
-            '/equipment_types/feet',
-            '/equipment_types/hands',
-            '/equipment_types/main_hand',
-            '/equipment_types/two_hand',
-            '/equipment_types/off_hand',
-            '/equipment_types/pouch',
-            '/equipment_types/back',
-            '/equipment_types/neck',
-            '/equipment_types/earrings',
-            '/equipment_types/ring',
-            '/equipment_types/charm',
-        ];
-
-        for (const slot of slotHrids) {
+        for (const slot of EQUIPMENT_SLOTS) {
             const origEquip = original.equipment?.[slot];
             const editEquip = edited.equipment?.[slot];
             if (!origEquip && !editEquip) continue;
 
             if (origEquip?.hrid !== editEquip?.hrid) {
-                const origName = getItemName(
-                    origEquip?.hrid,
-                    itemDetailMap[origEquip?.hrid]?.name ||
-                        origEquip?.hrid?.split('/').pop() ||
-                        t('skillingOptimizer.emptySlotCapitalized')
-                );
-                const editName = getItemName(
-                    editEquip?.hrid,
-                    itemDetailMap[editEquip?.hrid]?.name ||
-                        editEquip?.hrid?.split('/').pop() ||
-                        t('skillingOptimizer.emptySlotCapitalized')
-                );
+                const origName = itemName(origEquip?.hrid);
+                const editName = itemName(editEquip?.hrid);
                 changes.push(t('simEditor.itemSwapLabel', { from: origName, to: editName }));
             } else if (origEquip?.enhancementLevel !== editEquip?.enhancementLevel) {
                 const label = this._equipmentSlotLabel(slot);
@@ -1781,26 +1572,7 @@ export class SimEditor {
             }
         }
 
-        const skillKeys = [
-            ['staminaLevel', t('simEditor.skillStamina')],
-            ['intelligenceLevel', t('simEditor.skillIntelligence')],
-            ['attackLevel', t('simEditor.skillAttack')],
-            ['meleeLevel', t('simEditor.skillMelee')],
-            ['defenseLevel', t('simEditor.skillDefense')],
-            ['rangedLevel', t('simEditor.skillRanged')],
-            ['magicLevel', t('simEditor.skillMagic')],
-            ['woodcuttingLevel', t('labSim.skillWoodcutting')],
-            ['foragingLevel', t('labSim.skillForaging')],
-            ['milkingLevel', t('labSim.skillMilking')],
-            ['cookingLevel', t('labSim.skillCooking')],
-            ['brewingLevel', t('labSim.skillBrewing')],
-            ['cheesesmithingLevel', t('labSim.skillCheesesmithing')],
-            ['craftingLevel', t('labSim.skillCrafting')],
-            ['tailoringLevel', t('labSim.skillTailoring')],
-            ['alchemyLevel', t('labSim.skillAlchemy')],
-            ['enhancingLevel', t('labSim.skillEnhancing')],
-        ];
-        for (const [key, label] of skillKeys) {
+        for (const { key, label } of [...combatSkills(), ...skillingSkills()]) {
             if (original[key] !== edited[key]) {
                 changes.push(t('simEditor.skillLevelChangeLabel', { label, from: original[key], to: edited[key] }));
             }
@@ -1812,18 +1584,8 @@ export class SimEditor {
                 const origHrid = original[slotType]?.[i]?.hrid;
                 const editHrid = edited[slotType]?.[i]?.hrid;
                 if (origHrid !== editHrid) {
-                    const origName = getItemName(
-                        origHrid,
-                        itemDetailMap[origHrid]?.name ||
-                            origHrid?.split('/').pop() ||
-                            t('skillingOptimizer.emptySlotCapitalized')
-                    );
-                    const editName = getItemName(
-                        editHrid,
-                        itemDetailMap[editHrid]?.name ||
-                            editHrid?.split('/').pop() ||
-                            t('skillingOptimizer.emptySlotCapitalized')
-                    );
+                    const origName = itemName(origHrid);
+                    const editName = itemName(editHrid);
                     changes.push(
                         t('simEditor.consumableChangeLabel', { prefix, index: i + 1, from: origName, to: editName })
                     );
@@ -1917,7 +1679,6 @@ export class SimEditor {
 
     /** @private */
     _getAchievementScenario(playerHrid) {
-        if (!this._achievementScenarioByPlayer) this._achievementScenarioByPlayer = new Map();
         let scenario = this._achievementScenarioByPlayer.get(playerHrid);
         if (!scenario) {
             scenario = { mode: 'current', customCompletedHrids: null };
@@ -1946,7 +1707,7 @@ export class SimEditor {
         if (scenario.mode === 'custom') {
             dto.characterAchievements = this._resolveCustomCharacterAchievements(
                 original,
-                scenario.customCompletedHrids || new Set()
+                scenario.customCompletedHrids
             );
             return;
         }

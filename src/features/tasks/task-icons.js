@@ -32,10 +32,8 @@ class TaskIcons {
         // isCombatTask check works under non-English clients.
         this.defeatLabels = null;
 
-        // Sprite URLs resolved from asset manifest
         this.manifestUrls = {};
 
-        // Cache for detected sprite URLs (avoid repeated DOM queries)
         this.cachedSpriteUrls = {
             actions: null,
             items: null,
@@ -61,7 +59,6 @@ class TaskIcons {
             monsters: null,
         };
 
-        // Track if we've shown the sprite warning
         this.spriteWarningShown = false;
     }
 
@@ -73,10 +70,8 @@ class TaskIcons {
             return;
         }
 
-        // Load game data from DataManager
         this.loadGameData();
 
-        // Watch for task cards being added/updated
         this.watchTaskCards();
 
         this.characterSwitchingHandler = () => {
@@ -85,7 +80,6 @@ class TaskIcons {
 
         dataManager.on('character_switching', this.characterSwitchingHandler);
 
-        // Listen for filter changes to refresh icons
         this.filterChangeHandler = () => {
             this.refreshAllIcons();
         };
@@ -103,27 +97,23 @@ class TaskIcons {
             return;
         }
 
-        // Build lookup maps for quick access
         this.itemsByHrid = new Map();
         this.actionsByHrid = new Map();
         this.monstersByHrid = new Map();
         this.locationsByHrid = new Map();
 
-        // Index items
         if (gameData.itemDetailMap) {
             Object.entries(gameData.itemDetailMap).forEach(([hrid, item]) => {
                 this.itemsByHrid.set(hrid, item);
             });
         }
 
-        // Index actions
         if (gameData.actionDetailMap) {
             Object.entries(gameData.actionDetailMap).forEach(([hrid, action]) => {
                 this.actionsByHrid.set(hrid, action);
             });
         }
 
-        // Index monsters
         if (gameData.combatMonsterDetailMap) {
             Object.entries(gameData.combatMonsterDetailMap).forEach(([hrid, monster]) => {
                 this.monstersByHrid.set(hrid, monster);
@@ -135,7 +125,6 @@ class TaskIcons {
      * Watch for task cards in the DOM
      */
     watchTaskCards() {
-        // Process existing task cards
         this.processAllTaskCards();
 
         // A single render adds the list and every card. Finish this mutation delivery
@@ -160,8 +149,7 @@ class TaskIcons {
                 this.fetchAndInjectMonsterSprite(urls.monsters ? [urls.monsters] : []);
             }
             // Re-process now that all sprite URLs are available
-            this.clearAllProcessedMarkers();
-            this.processAllTaskCards();
+            this.refreshAllIcons();
         });
 
         // Watch for task rerolls via WebSocket
@@ -172,8 +160,7 @@ class TaskIcons {
 
             // Wait for game to update DOM before updating icons
             const iconsTimeout = setTimeout(() => {
-                this.clearAllProcessedMarkers();
-                this.processAllTaskCards();
+                this.refreshAllIcons();
             }, 250);
             this.timerRegistry.registerTimeout(iconsTimeout);
         };
@@ -189,15 +176,12 @@ class TaskIcons {
      * Check if combat sprites are loaded and show warning if not
      */
     checkAndShowSpriteWarning() {
-        // Only check if we haven't shown the warning yet
         if (this.spriteWarningShown) {
             return;
         }
 
-        // Check if monster sprites are loaded
         const monsterSpriteUrl = this.cachedSpriteUrls.monsters;
         if (monsterSpriteUrl) {
-            // Sprites are loaded, remove warning if it exists
             this.removeSpriteWarning();
             return;
         }
@@ -214,7 +198,6 @@ class TaskIcons {
             }
         }
 
-        // Only show warning if there are combat tasks
         if (hasCombatTasks) {
             this.showSpriteWarning();
         }
@@ -229,12 +212,10 @@ class TaskIcons {
             return;
         }
 
-        // Check if warning already exists
         if (document.getElementById('mwi-sprite-warning')) {
             return;
         }
 
-        // Create warning element
         const warning = document.createElement('div');
         warning.id = 'mwi-sprite-warning';
         warning.style.cssText = `
@@ -278,30 +259,22 @@ class TaskIcons {
             }
         }
 
-        // Check if combat sprites are loaded and show warning if needed
         this.checkAndShowSpriteWarning();
 
         const taskCards = taskList.querySelectorAll(GAME.TASK_CARD);
         const pass = new Map();
 
         taskCards.forEach((card) => {
-            // Get current task name
             const nameElement = card.querySelector(GAME.TASK_NAME);
             if (!nameElement) return;
 
             const taskName = this.getTaskNameText(nameElement);
 
-            // Check if this card already has icons for this exact task
             const processedTaskName = card.getAttribute('data-mwi-task-processed');
 
-            // Only process if:
-            // 1. Card has never been processed, OR
-            // 2. Task name has changed (task was rerolled)
             if (processedTaskName !== taskName) {
-                // Remove old icons (if any)
                 this.removeIcons(card);
 
-                // Add new icons
                 this.addIconsToTaskCard(card, pass);
 
                 // Mark the card processed only once it has an icon, so a pass that found nothing to draw
@@ -340,14 +313,12 @@ class TaskIcons {
      * Add icon overlays to a task card
      */
     addIconsToTaskCard(taskCard, pass) {
-        // Parse task description to get task type and name
         const taskInfo = this.parseTaskCard(taskCard);
         if (!taskInfo) {
             return;
         }
 
         const quest = getQuestFromTaskCard(taskCard, pass);
-        // Add appropriate icons based on task type
         if (taskInfo.isCombatTask) {
             this.addMonsterIcon(taskCard, taskInfo, quest);
         } else {
@@ -438,7 +409,6 @@ class TaskIcons {
         // Format is: MonsterNameZ# where # is the zone index
         const cleanName = monsterName.replace(/Z\d+$/, '').trim();
 
-        // Search through monsters to find matching name
         for (const [hrid, monster] of this.monstersByHrid) {
             if (monster.name === cleanName) {
                 return hrid;
@@ -461,7 +431,6 @@ class TaskIcons {
             return;
         }
 
-        // Determine icon name and sprite type
         let iconName;
         let spriteType = 'item'; // Default to items_sprite
 
@@ -472,25 +441,14 @@ class TaskIcons {
             const item = this.itemsByHrid.get(itemHrid);
             if (item) {
                 iconName = itemHrid.split('/').pop();
-                spriteType = 'item';
             }
         }
 
         // If still no icon, try to find corresponding item for gathering actions
         if (!iconName) {
             // Convert action HRID to item HRID (e.g., /actions/foraging/cow → /items/cow)
-            const actionName = actionHrid.split('/').pop();
-            const potentialItemHrid = `/items/${actionName}`;
-            const potentialItem = this.itemsByHrid.get(potentialItemHrid);
-
-            if (potentialItem) {
-                iconName = actionName;
-                spriteType = 'item';
-            } else {
-                // Fall back to action sprite (e.g., for trees in woodcutting)
-                iconName = actionName;
-                spriteType = 'action';
-            }
+            iconName = actionHrid.split('/').pop();
+            if (!this.itemsByHrid.get(`/items/${iconName}`)) spriteType = 'action';
         }
 
         this.addIconOverlay(taskCard, iconName, spriteType, '70%');
@@ -505,14 +463,8 @@ class TaskIcons {
             return;
         }
 
-        // Count dungeons if dungeon icons are enabled
-        let dungeonCount = 0;
-        if (config.getSetting('taskIconsDungeons')) {
-            dungeonCount = this.countDungeonsForMonster(monsterHrid);
-        }
-
-        // Calculate icon width based on total count (1 monster + N dungeons)
-        const totalIcons = 1 + dungeonCount;
+        const dungeonHrids = config.getSetting('taskIconsDungeons') ? this.getDungeonHrids(monsterHrid) : [];
+        const totalIcons = 1 + dungeonHrids.length;
         let iconWidth;
         if (totalIcons <= 2) {
             iconWidth = 30;
@@ -527,77 +479,19 @@ class TaskIcons {
         const iconName = monsterHrid.split('/').pop();
         await this.addIconOverlay(taskCard, iconName, 'monster', `${monsterPosition}%`, `${iconWidth}%`);
 
-        // Add dungeon icons if enabled
-        if (config.isFeatureEnabled('taskIconsDungeons') && dungeonCount > 0) {
-            await this.addDungeonIcons(taskCard, monsterHrid, iconWidth);
+        if (config.isFeatureEnabled('taskIconsDungeons') && dungeonHrids.length) {
+            await this.addDungeonIcons(taskCard, monsterHrid, iconWidth, dungeonHrids);
         }
     }
 
     /**
-     * Count how many dungeons a monster appears in
-     */
-    countDungeonsForMonster(monsterHrid) {
-        let count = 0;
-
-        for (const [_actionHrid, action] of this.actionsByHrid) {
-            if (!action.combatZoneInfo?.isDungeon) continue;
-
-            const dungeonInfo = action.combatZoneInfo.dungeonInfo;
-            if (!dungeonInfo) continue;
-
-            let monsterFound = false;
-
-            // Check random spawns
-            if (dungeonInfo.randomSpawnInfoMap) {
-                for (const waveSpawns of Object.values(dungeonInfo.randomSpawnInfoMap)) {
-                    if (waveSpawns.spawns) {
-                        for (const spawn of waveSpawns.spawns) {
-                            if (spawn.combatMonsterHrid === monsterHrid) {
-                                monsterFound = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (monsterFound) break;
-                }
-            }
-
-            // Check fixed spawns
-            if (!monsterFound && dungeonInfo.fixedSpawnsMap) {
-                for (const waveSpawns of Object.values(dungeonInfo.fixedSpawnsMap)) {
-                    for (const spawn of waveSpawns) {
-                        if (spawn.combatMonsterHrid === monsterHrid) {
-                            monsterFound = true;
-                            break;
-                        }
-                    }
-                    if (monsterFound) break;
-                }
-            }
-
-            if (monsterFound) {
-                count++;
-            }
-        }
-
-        return count;
-    }
-
-    /**
-     * Add dungeon icons for a monster
-     * @param {HTMLElement} taskCard - Task card element
      * @param {string} monsterHrid - Monster HRID
-     * @param {number} iconWidth - Width percentage for each icon
+     * @returns {string[]} Matching dungeons in game order
      */
-    async addDungeonIcons(taskCard, monsterHrid, iconWidth) {
-        const monster = this.monstersByHrid.get(monsterHrid);
-        if (!monster) return;
-
-        // Find which dungeons this monster appears in
+    getDungeonHrids(monsterHrid) {
         const dungeonHrids = [];
 
         for (const [actionHrid, action] of this.actionsByHrid) {
-            // Skip non-dungeon actions
             if (!action.combatZoneInfo?.isDungeon) continue;
 
             const dungeonInfo = action.combatZoneInfo.dungeonInfo;
@@ -637,15 +531,35 @@ class TaskIcons {
                 dungeonHrids.push(actionHrid);
             }
         }
+        return dungeonHrids;
+    }
 
+    /**
+     * Count dungeons containing a monster, including filtered badges.
+     * @param {string} monsterHrid - Monster HRID
+     * @returns {number} Matching dungeon count
+     */
+    countDungeonsForMonster(monsterHrid) {
+        return this.getDungeonHrids(monsterHrid).length;
+    }
+
+    /**
+     * Add dungeon icons for a monster
+     * @param {HTMLElement} taskCard - Task card element
+     * @param {string} monsterHrid - Monster HRID
+     * @param {number} iconWidth - Width percentage for each icon
+     * @param {string[]} [dungeonHrids] - Dungeons already resolved for this card
+     */
+    async addDungeonIcons(taskCard, monsterHrid, iconWidth, dungeonHrids = null) {
+        if (!this.monstersByHrid.get(monsterHrid)) return;
         // Position dungeons right-to-left, starting from left of monster
         const monsterPosition = 100 - iconWidth;
         let position = monsterPosition - iconWidth; // Start one icon to the left of monster
 
-        for (const dungeonHrid of dungeonHrids) {
+        for (const dungeonHrid of dungeonHrids ?? this.getDungeonHrids(monsterHrid)) {
             // Check if this dungeon should be shown based on filter settings
             if (!taskIconFilters.shouldShowDungeonBadge(dungeonHrid)) {
-                continue; // Skip this dungeon
+                continue;
             }
 
             const iconName = dungeonHrid.split('/').pop();
@@ -672,7 +586,7 @@ class TaskIcons {
 
     /**
      * Fetch combat_monsters_sprite and inject it into the page
-     * @param {Array<string>} detectedHashes - Array of webpack hashes to try
+     * @param {Array<string>} [manifestUrls] - Candidate sprite URLs
      * @returns {Promise<string|null>} Sprite URL if successful
      */
     async fetchAndInjectMonsterSprite(manifestUrls = []) {
@@ -690,7 +604,6 @@ class TaskIcons {
         ];
 
         try {
-            // Try each fallback URL until one works
             for (const url of fallbackUrls) {
                 try {
                     const response = await fetch(url);
@@ -705,7 +618,6 @@ class TaskIcons {
                     const parser = new DOMParser();
                     const svgDoc = parser.parseFromString(svgText, 'image/svg+xml');
 
-                    // Check for parsing errors
                     const parserError = svgDoc.querySelector('parsererror');
                     if (parserError) {
                         continue;
@@ -725,15 +637,13 @@ class TaskIcons {
                         finalElement.style.display = 'none';
                         finalElement.setAttribute('id', 'mwi-injected-monsters-sprite');
 
-                        // Inject into page body
                         document.body.appendChild(finalElement);
 
                         // Cache URL and refresh task icons now that sprite is available
                         this.fetchedSprites.monsters = url;
                         this.cachedSpriteUrls.monsters = url;
                         this.removeSpriteWarning();
-                        this.clearAllProcessedMarkers();
-                        this.processAllTaskCards();
+                        this.refreshAllIcons();
                         return url;
                     }
                 } catch {
@@ -773,7 +683,6 @@ class TaskIcons {
      * @param {string} widthPercent - Width percentage (default: '30%')
      */
     async addIconOverlay(taskCard, iconName, type, leftPosition = '50%', widthPercent = '30%') {
-        // Create container for icon
         const iconDiv = document.createElement('div');
         iconDiv.className = `mwi-task-icon mwi-task-icon-${type}`;
         iconDiv.style.position = 'absolute';
@@ -787,10 +696,8 @@ class TaskIcons {
         iconDiv.style.pointerEvents = 'none';
         iconDiv.style.zIndex = '0';
 
-        // Get appropriate sprite URL based on icon type
         let spriteUrl;
         if (type === 'monster') {
-            // Await monster sprite (might fetch it)
             spriteUrl = this.getMonstersSpriteUrl();
         } else if (type === 'dungeon' || type === 'action') {
             // Dungeon icons and action icons (trees, etc.) are in actions_sprite
@@ -801,18 +708,15 @@ class TaskIcons {
         }
 
         if (!spriteUrl) {
-            // Sprite not loaded yet, skip icon
             return;
         }
 
-        // Create SVG element
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('width', '100%');
         svg.setAttribute('height', '100%');
         svg.setAttribute('viewBox', '0 0 100 100');
         svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
 
-        // Create use element with external sprite reference
         const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
         // Set both href and xlink:href for browser compatibility
         const spriteReference = `${spriteUrl}#${iconName}`;
@@ -824,10 +728,8 @@ class TaskIcons {
 
         iconDiv.appendChild(svg);
 
-        // Ensure task card is positioned relatively
         taskCard.style.position = 'relative';
 
-        // Insert icon before content (so it appears in background)
         const taskContent = taskCard.querySelector(GAME.TASK_CONTENT);
         if (taskContent) {
             taskContent.style.zIndex = '1';
@@ -849,33 +751,6 @@ class TaskIcons {
      * Cleanup
      */
     cleanup() {
-        this.observers.forEach((unregister) => unregister());
-        this.observers = [];
-        this.pendingIconPass = null;
-
-        // Remove sprite warning
-        this.removeSpriteWarning();
-
-        // Remove all icons and data attributes
-        document.querySelectorAll('.mwi-task-icon').forEach((icon) => icon.remove());
-        document.querySelectorAll('[data-mwi-task-processed]').forEach((card) => {
-            card.removeAttribute('data-mwi-task-processed');
-        });
-
-        // Clear caches
-        this.itemsByHrid = null;
-        this.actionsByHrid = null;
-        this.monstersByHrid = null;
-
-        this.timerRegistry.clearAll();
-
-        this.initialized = false;
-    }
-
-    /**
-     * Disable and cleanup (called by feature registry during character switch)
-     */
-    disable() {
         if (this.characterSwitchingHandler) {
             dataManager.off('character_switching', this.characterSwitchingHandler);
             this.characterSwitchingHandler = null;
@@ -886,7 +761,27 @@ class TaskIcons {
             this.filterChangeHandler = null;
         }
 
-        // Run cleanup
+        this.observers.forEach((unregister) => unregister());
+        this.observers = [];
+        this.pendingIconPass = null;
+
+        this.removeSpriteWarning();
+
+        document.querySelectorAll('.mwi-task-icon').forEach((icon) => icon.remove());
+        document.querySelectorAll('[data-mwi-task-processed]').forEach((card) => {
+            card.removeAttribute('data-mwi-task-processed');
+        });
+
+        this.itemsByHrid = null;
+        this.actionsByHrid = null;
+        this.monstersByHrid = null;
+
+        this.timerRegistry.clearAll();
+
+        this.initialized = false;
+    }
+
+    disable() {
         this.cleanup();
     }
 }

@@ -45,30 +45,38 @@ export function attribute(category, leaf) {
 }
 
 /**
+ * Combine only the top-level fields. The panel preserves each original breakdown separately.
+ * @param {Array<{score:number,complete:boolean,hasOutlierPrice:boolean}>} parts
+ * @returns {{score:number,complete:boolean,hasOutlierPrice:boolean}}
+ */
+export function categoryTotals(parts) {
+    let score = 0;
+    let complete = true;
+    let hasOutlierPrice = false;
+    for (const part of parts) {
+        score += part.score;
+        complete = complete && part.complete;
+        if (part.hasOutlierPrice) hasOutlierPrice = true;
+    }
+    return { score, complete, hasOutlierPrice };
+}
+
+/**
  * Combine several category results (e.g. Houses + Abilities + Equipment + Shrines into a
  * top-level Combat/Skiller total).
  * @param {Array<{score: number, complete: boolean, unpricedCount: number, hasOutlierPrice: boolean, breakdown: Array}>} parts
  */
 export function mergeCategory(parts) {
-    const merged = emptyCategory();
+    const merged = { ...categoryTotals(parts), unpricedCount: 0, breakdown: [] };
     for (const part of parts) {
-        merged.score += part.score;
-        merged.complete = merged.complete && part.complete;
         merged.unpricedCount += part.unpricedCount;
-        if (part.hasOutlierPrice) merged.hasOutlierPrice = true;
         merged.breakdown.push(...part.breakdown);
     }
     // N/A (value: null) leaves sink to the bottom deterministically instead of comparing via NaN.
-    merged.breakdown.sort((a, b) => (parseFloat(b.value) || -Infinity) - (parseFloat(a.value) || -Infinity));
+    merged.breakdown.sort((a, b) => {
+        if (a.value === null) return b.value === null ? 0 : 1;
+        if (b.value === null) return -1;
+        return parseFloat(b.value) - parseFloat(a.value);
+    });
     return merged;
-}
-
-/**
- * Format a Score-point number for display, with a "+" lower-bound suffix when incomplete.
- * @param {number} score
- * @param {boolean} complete
- * @returns {string}
- */
-export function formatScoreValue(score, complete) {
-    return `${score.toFixed(1)}${complete ? '' : '+'}`;
 }

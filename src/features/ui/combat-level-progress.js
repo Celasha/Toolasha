@@ -22,7 +22,6 @@ class CombatLevelProgress {
     constructor() {
         this.isInitialized = false;
         this.unregisterHandlers = [];
-        this.boundUpdate = null;
     }
 
     /**
@@ -52,15 +51,14 @@ class CombatLevelProgress {
 
         this.isInitialized = true;
 
-        this.boundUpdate = () => this.update();
-        dataManager.on('character_initialized', this.boundUpdate);
-        dataManager.on('action_completed', this.boundUpdate);
-        dataManager.on('skills_updated', this.boundUpdate);
-
-        const unregister = domObserver.onClass('CombatLevelProgress', 'NavigationBar_navigationBar__', () =>
-            this.update()
+        const update = () => this.update();
+        for (const event of ['character_initialized', 'action_completed', 'skills_updated']) {
+            dataManager.on(event, update);
+            this.unregisterHandlers.push(() => dataManager.off(event, update));
+        }
+        this.unregisterHandlers.push(
+            domObserver.onClass('CombatLevelProgress', 'NavigationBar_navigationBar__', update)
         );
-        this.unregisterHandlers.push(unregister);
 
         this.update();
     }
@@ -125,13 +123,6 @@ class CombatLevelProgress {
     disable() {
         this.unregisterHandlers.forEach((fn) => fn());
         this.unregisterHandlers = [];
-
-        if (this.boundUpdate) {
-            dataManager.off('character_initialized', this.boundUpdate);
-            dataManager.off('action_completed', this.boundUpdate);
-            dataManager.off('skills_updated', this.boundUpdate);
-            this.boundUpdate = null;
-        }
 
         document.querySelectorAll(`.${CSS_CLASS}`).forEach((el) => el.remove());
         this.isInitialized = false;

@@ -39,59 +39,7 @@ function getWisdomBuff() {
         const charData = dataManager.characterData;
         if (!charData) return 0;
 
-        let totalFlatBoost = 0;
-
-        // 1. Community Buffs
-        const communityEnhancingBuffs = charData.communityActionTypeBuffsMap?.['/action_types/enhancing'];
-        if (Array.isArray(communityEnhancingBuffs)) {
-            communityEnhancingBuffs.forEach((buff) => {
-                if (buff.typeHrid === '/buff_types/wisdom') {
-                    totalFlatBoost += buff.flatBoost || 0;
-                }
-            });
-        }
-
-        // 2. Equipment Buffs
-        const equipmentEnhancingBuffs = charData.equipmentActionTypeBuffsMap?.['/action_types/enhancing'];
-        if (Array.isArray(equipmentEnhancingBuffs)) {
-            equipmentEnhancingBuffs.forEach((buff) => {
-                if (buff.typeHrid === '/buff_types/wisdom') {
-                    totalFlatBoost += buff.flatBoost || 0;
-                }
-            });
-        }
-
-        // 3. House Buffs
-        const houseEnhancingBuffs = charData.houseActionTypeBuffsMap?.['/action_types/enhancing'];
-        if (Array.isArray(houseEnhancingBuffs)) {
-            houseEnhancingBuffs.forEach((buff) => {
-                if (buff.typeHrid === '/buff_types/wisdom') {
-                    totalFlatBoost += buff.flatBoost || 0;
-                }
-            });
-        }
-
-        // 4. Guild Buffs
-        const guildEnhancingBuffs = charData.guildActionTypeBuffsMap?.['/action_types/enhancing'];
-        if (Array.isArray(guildEnhancingBuffs)) {
-            guildEnhancingBuffs.forEach((buff) => {
-                if (buff.typeHrid === '/buff_types/wisdom') {
-                    totalFlatBoost += buff.flatBoost || 0;
-                }
-            });
-        }
-
-        // 5. Consumable Buffs (from wisdom tea, etc.)
-        const consumableEnhancingBuffs = charData.consumableActionTypeBuffsMap?.['/action_types/enhancing'];
-        if (Array.isArray(consumableEnhancingBuffs)) {
-            consumableEnhancingBuffs.forEach((buff) => {
-                if (buff.typeHrid === '/buff_types/wisdom') {
-                    totalFlatBoost += buff.flatBoost || 0;
-                }
-            });
-        }
-
-        // 5. Achievement Buffs
+        let totalFlatBoost = sumEnhancingBuffs(experienceBuffMaps(charData), '/buff_types/wisdom', 'flatBoost');
         totalFlatBoost += dataManager.getAchievementBuffFlatBoost('/action_types/enhancing', '/buff_types/wisdom');
 
         // Return as decimal (flatBoost is already in decimal form, e.g., 0.2 for 20%)
@@ -106,19 +54,30 @@ function getWisdomBuff() {
  * @returns {number} Bonus as decimal
  */
 function getActionExperienceBuff() {
-    const charData = dataManager.characterData;
-    const maps = [
+    return sumEnhancingBuffs(
+        experienceBuffMaps(dataManager.characterData),
+        '/buff_types/action_experience',
+        'ratioBoost'
+    );
+}
+
+function experienceBuffMaps(charData) {
+    return [
         charData?.communityActionTypeBuffsMap,
         charData?.equipmentActionTypeBuffsMap,
         charData?.houseActionTypeBuffsMap,
         charData?.guildActionTypeBuffsMap,
         charData?.consumableActionTypeBuffsMap,
     ];
+}
 
+function sumEnhancingBuffs(maps, typeHrid, field) {
     let total = 0;
     for (const map of maps) {
-        for (const buff of map?.['/action_types/enhancing'] || []) {
-            if (buff.typeHrid === '/buff_types/action_experience') total += buff.ratioBoost || 0;
+        const buffs = map?.['/action_types/enhancing'];
+        if (!Array.isArray(buffs)) continue;
+        for (const buff of buffs) {
+            if (buff.typeHrid === typeHrid) total += buff[field] || 0;
         }
     }
     return total;
@@ -135,11 +94,7 @@ export function calculateSuccessXP(previousLevel, itemHrid) {
     const baseLevel = getBaseItemLevel(itemHrid);
     const wisdomBuff = getWisdomBuff();
 
-    // Special handling for enhancement level 0 (base items)
-    const enhancementMultiplier =
-        previousLevel === 0
-            ? 1.0 // Base value for unenhanced items
-            : previousLevel + 1; // Normal progression
+    const enhancementMultiplier = previousLevel + 1;
 
     const xpMultiplier = (1 + wisdomBuff) * (1 + getActionExperienceBuff());
 
@@ -174,12 +129,6 @@ export function calculateAdjustedAttemptCount(session) {
         failCount += levelData.fail || 0;
     }
 
-    // For the first attempt, return 1
-    if (successCount === 0 && failCount === 0) {
-        return 1;
-    }
-
-    // Return total + 1 for the next attempt
     return successCount + failCount + 1;
 }
 
@@ -214,9 +163,6 @@ function getEnhancingActionTime(itemHrid) {
             }
         }
 
-        // Sum action_speed flatBoost from ALL buff sources (equipment, house, community, tea)
-        let totalSpeedBuff = 0;
-
         const buffMaps = [
             charData.equipmentActionTypeBuffsMap,
             charData.houseActionTypeBuffsMap,
@@ -225,16 +171,7 @@ function getEnhancingActionTime(itemHrid) {
             charData.consumableActionTypeBuffsMap,
         ];
 
-        for (const buffMap of buffMaps) {
-            const enhancingBuffs = buffMap?.['/action_types/enhancing'];
-            if (!Array.isArray(enhancingBuffs)) continue;
-
-            for (const buff of enhancingBuffs) {
-                if (buff.typeHrid === '/buff_types/action_speed') {
-                    totalSpeedBuff += buff.flatBoost || 0;
-                }
-            }
-        }
+        let totalSpeedBuff = sumEnhancingBuffs(buffMaps, '/buff_types/action_speed', 'flatBoost');
 
         // Add personal buffs (Labyrinth seals)
         totalSpeedBuff += dataManager.getPersonalBuffFlatBoost('/action_types/enhancing', '/buff_types/action_speed');
@@ -249,91 +186,6 @@ function getEnhancingActionTime(itemHrid) {
         return Math.max(MIN_ACTION_TIME_SECONDS, baseTime / (1 + totalSpeedBuff));
     } catch {
         return 12;
-    }
-}
-
-/**
- * Get enhancing speed breakdown from the game's buff maps
- * Returns per-source speed values and total, matching the game's actual calculation
- * @param {string} itemHrid - Item HRID being enhanced
- * @returns {Object} Speed breakdown with total and per-source values (as percentages)
- */
-export function getEnhancingSpeedBreakdown(itemHrid) {
-    try {
-        const charData = dataManager.characterData;
-        if (!charData)
-            return { total: 0, equipment: 0, house: 0, community: 0, consumable: 0, personal: 0, levelAdvantage: 0 };
-
-        // Get enhancing skill level
-        const enhancingSkill = charData.characterSkills?.find((s) => s.skillHrid === '/skills/enhancing');
-        const baseLevel = enhancingSkill?.level || 1;
-
-        // Get tea level bonus from consumable buff map
-        let teaLevelBonus = 0;
-        const consumableBuffs = charData.consumableActionTypeBuffsMap?.['/action_types/enhancing'];
-        if (Array.isArray(consumableBuffs)) {
-            for (const buff of consumableBuffs) {
-                if (buff.typeHrid === '/buff_types/enhancing_level') {
-                    teaLevelBonus = buff.flatBoost || 0;
-                }
-            }
-        }
-
-        // Read action_speed flatBoost from each buff source individually
-        const sources = {
-            equipment: charData.equipmentActionTypeBuffsMap,
-            house: charData.houseActionTypeBuffsMap,
-            guild: charData.guildActionTypeBuffsMap,
-            community: charData.communityActionTypeBuffsMap,
-            consumable: charData.consumableActionTypeBuffsMap,
-        };
-
-        const breakdown = {
-            equipment: 0,
-            house: 0,
-            guild: 0,
-            community: 0,
-            consumable: 0,
-            personal: 0,
-            levelAdvantage: 0,
-        };
-
-        for (const [source, buffMap] of Object.entries(sources)) {
-            const enhancingBuffs = buffMap?.['/action_types/enhancing'];
-            if (!Array.isArray(enhancingBuffs)) continue;
-
-            for (const buff of enhancingBuffs) {
-                if (buff.typeHrid === '/buff_types/action_speed') {
-                    breakdown[source] += buff.flatBoost || 0;
-                }
-            }
-        }
-
-        // Personal buffs (Labyrinth seals)
-        breakdown.personal = dataManager.getPersonalBuffFlatBoost(
-            '/action_types/enhancing',
-            '/buff_types/action_speed'
-        );
-
-        // Level advantage
-        const effectiveLevel = baseLevel + teaLevelBonus;
-        const itemLevel = getBaseItemLevel(itemHrid);
-        if (effectiveLevel > itemLevel) {
-            breakdown.levelAdvantage = (effectiveLevel - itemLevel) / 100;
-        }
-
-        // Total (as decimal, e.g. 1.56 for +156%)
-        breakdown.total =
-            breakdown.equipment +
-            breakdown.house +
-            breakdown.community +
-            breakdown.consumable +
-            breakdown.personal +
-            breakdown.levelAdvantage;
-
-        return breakdown;
-    } catch {
-        return { total: 0, equipment: 0, house: 0, community: 0, consumable: 0, personal: 0, levelAdvantage: 0 };
     }
 }
 
@@ -379,7 +231,7 @@ export function calculateEnhancementPredictions(itemHrid, startLevel, targetLeve
         const perActionTime = getEnhancingActionTime(itemHrid);
 
         return {
-            expectedAttempts: Math.round(result.attemptsRounded),
+            expectedAttempts: result.attemptsRounded,
             expectedProtections: Math.round(result.protectionCount),
             expectedTime: perActionTime * result.attempts,
             perActionTime,

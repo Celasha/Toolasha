@@ -52,9 +52,6 @@ vi.mock('./profit-display.js', () => ({
 
 vi.mock('../../utils/dom.js', () => ({ getOriginalText: vi.fn() }));
 vi.mock('../../utils/dom-observer-helpers.js', () => ({ createMutationWatcher: vi.fn(() => vi.fn()) }));
-vi.mock('../../utils/timer-registry.js', () => ({
-    createTimerRegistry: vi.fn(() => ({ clearAll: vi.fn(), registerTimeout: vi.fn(), registerInterval: vi.fn() })),
-}));
 vi.mock('./action-filter.js', () => ({ default: { initialize: vi.fn(), cleanup: vi.fn() } }));
 vi.mock('../../utils/game-lookups.js', () => ({
     getActionHridFromName: vi.fn(),
@@ -65,6 +62,7 @@ vi.mock('../../utils/enhancement-config.js', () => ({ getEnhancingParams: vi.fn(
 vi.mock('../enhancement/tooltip-enhancement.js', () => ({ calculateEnhancementPath: vi.fn() }));
 
 import dataManager from '../../core/data-manager.js';
+import { displayEnhancementStats } from './enhancement-display.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { getItemHridFromName } from '../../utils/game-lookups.js';
 import { initActionPanelObserver, disablePanelObserver } from './panel-observer.js';
@@ -72,12 +70,15 @@ import { initActionPanelObserver, disablePanelObserver } from './panel-observer.
 describe('panel-observer enhancement refresh subscribes to the common buffs_updated event (TLA-028)', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
+        vi.useFakeTimers();
+        vi.useFakeTimers();
         vi.clearAllMocks();
         mocks.dataHandlers.clear();
     });
 
     afterEach(() => {
         disablePanelObserver();
+        vi.useRealTimers();
     });
 
     test('initActionPanelObserver registers a buffs_updated listener alongside items_updated/consumables_updated', () => {
@@ -98,15 +99,23 @@ describe('panel-observer enhancement refresh subscribes to the common buffs_upda
         expect(mocks.dataHandlers.has('buffs_updated')).toBe(false);
     });
 
-    test('re-initializing after disable does not register a duplicate buffs_updated listener', () => {
+    test('coalesces item and buff refreshes and cancels a pending refresh on disable', () => {
         initActionPanelObserver();
+        const panel = buildEnhancingPanel();
+        panel.className = 'SkillActionDetail_enhancingComponent__17bOx';
+        panel.dataset.mwiItemHrid = '/items/gator_vest';
+        document.body.append(panel);
+        mocks.dataHandlers.get('items_updated')();
+        mocks.dataHandlers.get('buffs_updated')();
+        vi.advanceTimersByTime(450);
+        expect(displayEnhancementStats).toHaveBeenCalledExactlyOnceWith(panel, '/items/gator_vest');
+        mocks.dataHandlers.get('buffs_updated')();
         disablePanelObserver();
-        vi.clearAllMocks();
-
+        vi.runAllTimers();
+        expect(displayEnhancementStats).toHaveBeenCalledOnce();
+        dataManager.on.mockClear();
         initActionPanelObserver();
-
-        const buffsUpdatedCalls = dataManager.on.mock.calls.filter(([event]) => event === 'buffs_updated');
-        expect(buffsUpdatedCalls).toHaveLength(1);
+        expect(dataManager.on.mock.calls.filter(([event]) => event === 'buffs_updated')).toHaveLength(1);
     });
 });
 
@@ -142,6 +151,20 @@ describe('setupProtectionSlotObserver only marks itself done once actually attac
 
     afterEach(() => {
         disablePanelObserver();
+        vi.useRealTimers();
+    });
+
+    test('retries tab binding if the buttons mount after the panel', () => {
+        const panel = buildEnhancingPanel();
+        const mount = getEnhancingPanelCallback();
+        mount(panel);
+        expect(panel.dataset.mwiTabListenersAdded).toBeUndefined();
+        panel.insertAdjacentHTML(
+            'beforeend',
+            '<button role="tab">Enhance</button><button role="tab">Current Action</button>'
+        );
+        mount(panel);
+        expect(panel.dataset.mwiTabListenersAdded).toBe('true');
     });
 
     test('does not mark itself done when the protection-item slot has not rendered yet', () => {

@@ -36,10 +36,35 @@ function setItemPrices(itemElem, ask, bid, count, outlier) {
     if (data.bidPrice !== String(bid)) data.bidPrice = bid;
     if (data.askValue !== String(ask * count)) data.askValue = ask * count;
     if (data.bidValue !== String(bid * count)) data.bidValue = bid * count;
-    if (outlier !== undefined) {
+    if (outlier !== undefined || data.priceOutlier === '1') {
         const flag = outlier ? '1' : '0';
         if (data.priceOutlier !== flag) data.priceOutlier = flag;
     }
+}
+
+function setTokenPrices(itemElem, itemCount, valuation) {
+    const value = valuation?.value > 0 ? valuation.value : 0;
+    setItemPrices(itemElem, value, value, itemCount, Boolean(value && valuation.isOutlier));
+}
+
+function buildInventoryLookup(inventory) {
+    const lookup = new Map();
+    for (const item of inventory) {
+        if (item.itemLocationHrid === '/item_locations/inventory') {
+            const key = `${item.itemHrid}|${item.count}|${item.enhancementLevel || 0}`;
+            lookup.set(key, item);
+        }
+    }
+    return lookup;
+}
+
+function enhancementCostFor(itemHrid, enhancementLevel) {
+    const cachedCost = networthCache.get(itemHrid, enhancementLevel);
+    if (cachedCost !== null) return cachedCost;
+    const strategy = calculateEnhancementPath(itemHrid, enhancementLevel, getEnhancingParams())?.optimalStrategy;
+    if (!strategy) return null;
+    networthCache.set(itemHrid, enhancementLevel, strategy.totalCost);
+    return strategy.totalCost;
 }
 
 /**
@@ -52,7 +77,6 @@ class InventoryBadgeManager {
         this.unregisterHandlers = [];
         this.isInitialized = false;
         this.processedItems = new WeakSet(); // Track processed item containers
-        this.warnedItems = new Set(); // Track items we've already warned about
         this.isCalculating = false; // Guard flag to prevent recursive calls
         this.lastCalculationTime = 0; // Timestamp of last calculation
         this.CALCULATION_COOLDOWN = 250; // 250ms minimum between calculations
@@ -74,13 +98,11 @@ class InventoryBadgeManager {
 
         this.isInitialized = true;
 
-        // Check if inventory is already open
         const existingInv = document.querySelector('[class*="Inventory_items"]');
         if (existingInv) {
             this.currentInventoryElem = existingInv;
         }
 
-        // Watch for inventory panel
         const unregister = domObserver.onClass('InventoryBadgeManager', 'Inventory_items', (elem) => {
             this.currentInventoryElem = elem;
         });
@@ -93,18 +115,13 @@ class InventoryBadgeManager {
             document.body,
             (mutations) => {
                 for (const mutation of mutations) {
-                    for (const node of mutation.addedNodes) {
-                        if (node.nodeType !== Node.ELEMENT_NODE) continue;
-                        if (node.classList?.contains('MuiTooltip-popperInteractive')) {
-                            setTimeout(() => this.renderAllBadges(), 50);
-                            return;
-                        }
-                    }
-                    for (const node of mutation.removedNodes) {
-                        if (node.nodeType !== Node.ELEMENT_NODE) continue;
-                        if (node.classList?.contains('MuiTooltip-popperInteractive')) {
-                            setTimeout(() => this.renderAllBadges(), 50);
-                            return;
+                    for (const nodes of [mutation.addedNodes, mutation.removedNodes]) {
+                        for (const node of nodes) {
+                            if (node.nodeType !== Node.ELEMENT_NODE) continue;
+                            if (node.classList?.contains('MuiTooltip-popperInteractive')) {
+                                setTimeout(() => this.renderAllBadges(), 50);
+                                return;
+                            }
                         }
                     }
                 }
@@ -164,7 +181,6 @@ class InventoryBadgeManager {
             if (!this.currentInventoryElem) return;
         }
 
-        // Cooldown check for renderAllBadges
         const now = Date.now();
         const timeSinceLastRender = now - this.lastRenderTime;
         if (timeSinceLastRender < this.RENDER_COOLDOWN) {
@@ -172,7 +188,6 @@ class InventoryBadgeManager {
         }
         this.lastRenderTime = now;
 
-        // Prevent concurrent renders
         if (this.isRendering) {
             return;
         }
@@ -200,7 +215,6 @@ class InventoryBadgeManager {
 
     /** @private */
     renderItemBadges(itemElems) {
-        // Sort providers by priority
         const sortedProviders = Array.from(this.providers.entries()).sort((a, b) => a[1].priority - b[1].priority);
 
         for (const itemElem of itemElems) {
@@ -210,7 +224,6 @@ class InventoryBadgeManager {
                 continue;
             }
 
-            // Call each provider's render function for this item
             for (const [name, { renderFn }] of sortedProviders) {
                 try {
                     renderFn(itemElem);
@@ -219,7 +232,6 @@ class InventoryBadgeManager {
                 }
             }
 
-            // Mark as processed
             this.processedItems.add(itemElem);
         }
     }
@@ -231,7 +243,6 @@ class InventoryBadgeManager {
     async calculatePricesForAllItems(itemElems) {
         if (!this.currentInventoryElem) return;
 
-        // Prevent recursive calls
         if (this.isCalculating) {
             return;
         }
@@ -263,13 +274,7 @@ class InventoryBadgeManager {
         const inventory = dataManager.getInventory();
         if (!inventory) return {};
 
-        const lookup = new Map();
-        for (const item of inventory) {
-            if (item.itemLocationHrid === '/item_locations/inventory') {
-                const key = `${item.itemHrid}|${item.count}|${item.enhancementLevel || 0}`;
-                lookup.set(key, item);
-            }
-        }
+        const lookup = buildInventoryLookup(inventory);
         this.inventoryLookupCache = { inventory, lookup };
         this.inventoryLookupCacheTime = now;
         return this.inventoryLookupCache;
@@ -293,24 +298,15 @@ class InventoryBadgeManager {
         let inventoryLookup = cachedInventoryLookup;
 
         if (!inventory || !inventoryLookup) {
-            // Get inventory data for enhancement level matching
             inventory = dataManager.getInventory();
             if (!inventory) {
                 console.warn('[InventoryBadgeManager] Inventory data not available yet');
                 return;
             }
 
-            // Build lookup map: itemHrid|count -> inventory item
-            inventoryLookup = new Map();
-            for (const item of inventory) {
-                if (item.itemLocationHrid === '/item_locations/inventory') {
-                    const key = `${item.itemHrid}|${item.count}|${item.enhancementLevel || 0}`;
-                    inventoryLookup.set(key, item);
-                }
-            }
+            inventoryLookup = buildInventoryLookup(inventory);
         }
 
-        // OPTIMIZATION: Pre-fetch all market prices in one batch
         const itemsToPrice = [];
         for (const item of inventory) {
             if (item.itemLocationHrid === '/item_locations/inventory') {
@@ -347,13 +343,11 @@ class InventoryBadgeManager {
                 continue;
             }
 
-            // Skip actual currency items
             if (currencyHrids.has(itemHrid)) {
                 setItemPrices(itemElem, 0, 0, 0);
                 continue;
             }
 
-            // Get item count
             const countElem = itemElem.querySelector('[class*="Item_count"]');
             if (!countElem) continue;
 
@@ -365,8 +359,7 @@ class InventoryBadgeManager {
             // instead of leaving these at 0 like an actual non-convertible currency.
             if (DUNGEON_TOKEN_HRIDS.has(itemHrid)) {
                 const tokenValue = calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null);
-                const perToken = tokenValue?.value > 0 ? tokenValue.value : 0;
-                setItemPrices(itemElem, perToken, perToken, itemCount, Boolean(perToken > 0 && tokenValue.isOutlier));
+                setTokenPrices(itemElem, itemCount, tokenValue);
                 continue;
             }
 
@@ -395,12 +388,10 @@ class InventoryBadgeManager {
                 config.getSetting('networth_includeLabyrinthValues') !== false
             ) {
                 const labyrinthValue = calculateLabyrinthItemValue(itemHrid);
-                const perItem = labyrinthValue?.value > 0 ? labyrinthValue.value : 0;
-                setItemPrices(itemElem, perItem, perItem, itemCount, Boolean(perItem > 0 && labyrinthValue.isOutlier));
+                setTokenPrices(itemElem, itemCount, labyrinthValue);
                 continue;
             }
 
-            // Get item details (reused throughout)
             const itemDetails = gameData.itemDetailMap[itemHrid];
 
             // Handle trainee items (untradeable, no market data)
@@ -441,108 +432,40 @@ class InventoryBadgeManager {
             const inventoryItem = inventoryLookup.get(key);
             const enhancementLevel = inventoryItem?.enhancementLevel || 0;
 
-            // Check if item is equipment
             const isEquipment = !!itemDetails?.equipmentDetail;
 
-            let askPrice = 0;
-            let bidPrice = 0;
+            const useCost = isEquipment && useHighEnhancementCost && enhancementLevel >= minLevel;
+            const cost = useCost ? enhancementCostFor(itemHrid, enhancementLevel) : null;
+            let askPrice = cost;
+            let bidPrice = cost;
+            if (cost === null) {
+                const marketPrice = priceCache.get(`${itemHrid}:${enhancementLevel}`);
+                askPrice = marketPrice?.ask > 0 ? marketPrice.ask : 0;
+                bidPrice = marketPrice?.bid > 0 ? marketPrice.bid : 0;
 
-            // Determine pricing method
-            if (isEquipment && useHighEnhancementCost && enhancementLevel >= minLevel) {
-                // Use enhancement cost calculation for high-level equipment
-                const cachedCost = networthCache.get(itemHrid, enhancementLevel);
-
-                if (cachedCost !== null) {
-                    // Use cached value for both ask and bid
-                    askPrice = cachedCost;
-                    bidPrice = cachedCost;
-                } else {
-                    // Calculate enhancement cost
-                    const enhancementParams = getEnhancingParams();
-                    const enhancementPath = calculateEnhancementPath(itemHrid, enhancementLevel, enhancementParams);
-
-                    if (enhancementPath && enhancementPath.optimalStrategy) {
-                        const enhancementCost = enhancementPath.optimalStrategy.totalCost;
-
-                        // Cache the result
-                        networthCache.set(itemHrid, enhancementLevel, enhancementCost);
-
-                        // Use enhancement cost for both ask and bid
-                        askPrice = enhancementCost;
-                        bidPrice = enhancementCost;
-                    } else {
-                        // Enhancement calculation failed, fallback to market price
-                        const key = `${itemHrid}:${enhancementLevel}`;
-                        const marketPrice = priceCache.get(key);
-                        if (marketPrice) {
-                            askPrice = marketPrice.ask > 0 ? marketPrice.ask : 0;
-                            bidPrice = marketPrice.bid > 0 ? marketPrice.bid : 0;
-                        }
-                    }
-                }
-            } else {
-                // Use market price (for non-equipment or low enhancement levels)
-                const key = `${itemHrid}:${enhancementLevel}`;
-                const marketPrice = priceCache.get(key);
-
-                // Start with whatever market data exists
-                if (marketPrice) {
-                    askPrice = marketPrice.ask > 0 ? marketPrice.ask : 0;
-                    bidPrice = marketPrice.bid > 0 ? marketPrice.bid : 0;
-                }
-
-                // For enhanced equipment, fill in missing prices with enhancement cost.
-                // Same gate as the primary high-enhancement branch above: this fallback
-                // runs calculateEnhancementPath per item, which is the actual freeze
-                // source for +20 inventories. Skip it when Net Worth is disabled.
+                // Skip the expensive simulation when Net Worth is disabled or it already failed above.
                 if (
+                    !useCost &&
                     useHighEnhancementCost &&
                     isEquipment &&
                     enhancementLevel > 0 &&
                     (askPrice === 0 || bidPrice === 0)
                 ) {
-                    // Check cache first
-                    const cachedCost = networthCache.get(itemHrid, enhancementLevel);
-                    let enhancementCost = cachedCost;
-
-                    if (cachedCost === null) {
-                        // Calculate enhancement cost
-                        const enhancementParams = getEnhancingParams();
-                        const enhancementPath = calculateEnhancementPath(itemHrid, enhancementLevel, enhancementParams);
-
-                        if (enhancementPath && enhancementPath.optimalStrategy) {
-                            enhancementCost = enhancementPath.optimalStrategy.totalCost;
-                            networthCache.set(itemHrid, enhancementLevel, enhancementCost);
-                        } else {
-                            enhancementCost = null;
-                        }
-                    }
-
-                    // Fill in missing prices
+                    const enhancementCost = enhancementCostFor(itemHrid, enhancementLevel);
                     if (enhancementCost !== null) {
                         if (askPrice === 0) askPrice = enhancementCost;
                         if (bidPrice === 0) bidPrice = enhancementCost;
                     }
-                } else if (isEquipment && enhancementLevel === 0 && askPrice === 0 && bidPrice === 0) {
+                } else if (!useCost && isEquipment && enhancementLevel === 0 && askPrice === 0 && bidPrice === 0) {
                     // For unenhanced equipment with no market data, use crafting cost
                     const craftingCost = this.calculateCraftingCost(itemHrid);
                     if (craftingCost > 0) {
                         askPrice = craftingCost;
                         bidPrice = craftingCost;
-                    } else if (!this.warnedItems.has(itemHrid)) {
-                        // No crafting recipe found (likely drop-only item) - silently skip
-                        this.warnedItems.add(itemHrid);
                     }
-                } else if (!isEquipment && askPrice === 0 && bidPrice === 0) {
-                    // Non-equipment with no market data - silently skip
-                    if (!this.warnedItems.has(itemHrid)) {
-                        this.warnedItems.add(itemHrid);
-                    }
-                    // Leave values at 0 (no badge will be shown)
                 }
             }
 
-            // Apply market tax if setting is enabled
             if (config.getSetting('invSort_netOfTax')) {
                 const taxRate = itemHrid === COWBELL_BAG_HRID ? COWBELL_BAG_TAX : MARKET_TAX;
                 askPrice *= 1 - taxRate;

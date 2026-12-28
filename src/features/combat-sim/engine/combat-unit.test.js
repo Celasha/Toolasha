@@ -1,12 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import CombatUnit from './combat-unit.js';
+import Player from './player.js';
 
 function makeUnit() {
     const unit = new CombatUnit();
     unit.isPlayer = true;
-    // Real callers always assign an array before generatePermanentBuffs() runs
-    // (combat-sim-worker-entry.js:52); the class field default is a plain object.
-    unit.zoneBuffs = [];
     return unit;
 }
 
@@ -48,9 +46,7 @@ describe('CombatUnit.addBuff ownership (CSIM-AUD-020A)', () => {
 
 describe('CombatUnit.addPermanentBuff ownership (CSIM-AUD-020B)', () => {
     test('three identical players sharing one extraBuffs array reference all end at the same total, never +30/+55/+80 by party order', () => {
-        // Mirrors combat-sim-worker-entry.js assigning the SAME extraBuffs array reference to
-        // every player: two extra-buff sources of the same typeHrid (e.g. MooPass + Scholar Shrine
-        // Wisdom), both flowing into every player's generatePermanentBuffs() in turn.
+        // Exercise the historical shared-array case even though the worker now assigns per-player buffs.
         const sharedExtraBuffs = [
             { typeHrid: '/buff_types/wisdom', flatBoost: 0.05, ratioBoost: 0 }, // MooPass
             { typeHrid: '/buff_types/wisdom', flatBoost: 0.05, ratioBoost: 0 }, // Scholar Shrine
@@ -70,20 +66,20 @@ describe('CombatUnit.addPermanentBuff ownership (CSIM-AUD-020B)', () => {
         expect(sharedExtraBuffs[1].flatBoost).toBe(0.05);
     });
 
-    test("reversing player processing order does not change any player's effective total", () => {
-        const sharedExtraBuffs = [
-            { typeHrid: '/buff_types/wisdom', flatBoost: 0.05, ratioBoost: 0 },
-            { typeHrid: '/buff_types/wisdom', flatBoost: 0.05, ratioBoost: 0 },
-        ];
-
-        const players = [makeUnit(), makeUnit(), makeUnit()];
-        [...players].reverse().forEach((player) => {
-            player.extraBuffs = sharedExtraBuffs;
-            player.generatePermanentBuffs();
-        });
-
-        for (const player of players) {
-            expect(player.permanentBuffs['/buff_types/wisdom'].flatBoost).toBeCloseTo(0.1);
+    test('personal boosts stay with the same player in either processing order', () => {
+        const shared = { typeHrid: '/buff_types/wisdom', flatBoost: 0.05, ratioBoost: 0 };
+        for (const order of [
+            [0, 1],
+            [1, 0],
+        ]) {
+            const players = [makeUnit(), makeUnit()];
+            for (const i of order) {
+                players[i].extraBuffs = [shared, { ...shared, flatBoost: i * 0.2 }];
+                players[i].generatePermanentBuffs();
+            }
+            expect(players[0].permanentBuffs['/buff_types/wisdom'].flatBoost).toBeCloseTo(0.05);
+            expect(players[1].permanentBuffs['/buff_types/wisdom'].flatBoost).toBeCloseTo(0.25);
+            expect(shared.flatBoost).toBe(0.05);
         }
     });
 
@@ -179,20 +175,15 @@ describe('CombatUnit.updateCombatDetails - effective Threat (CSIM-AUD-022)', () 
         expect(unit.combatDetails.combatStats.threat).toBe(110);
     });
 
-    test('repeated updateCombatDetails() calls stay idempotent when the gear-derived stat is freshly reset each time (mirrors the Player/Monster contract)', () => {
-        const unit = makeUnit();
+    test('Player rebuilds threat from gear before applying taunt on each update', () => {
+        const unit = new Player();
+        unit.equipment['/equipment_types/head'] = { getCombatStat: (stat) => (stat === 'threat' ? 10 : 0) };
+        unit.generatePermanentBuffs();
         unit.combatBuffs['/buff_uniques/taunt'] = { typeHrid: '/buff_types/threat', ratioBoost: 2.5, flatBoost: 0 };
-
-        unit.combatDetails.combatStats.threat = 0;
         unit.updateCombatDetails();
-        const first = unit.combatDetails.combatStats.threat;
-
-        unit.combatDetails.combatStats.threat = 0;
+        expect(unit.combatDetails.combatStats.threat).toBe(385);
         unit.updateCombatDetails();
-        const second = unit.combatDetails.combatStats.threat;
-
-        expect(first).toBe(350);
-        expect(second).toBe(350);
+        expect(unit.combatDetails.combatStats.threat).toBe(385);
     });
 });
 

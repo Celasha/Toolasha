@@ -61,6 +61,7 @@ describe('GatheringStats saved-loadout hot-path refresh wiring', () => {
 
     afterEach(() => {
         gatheringStats.disable();
+        vi.restoreAllMocks();
         vi.useRealTimers();
     });
 
@@ -91,6 +92,19 @@ describe('GatheringStats saved-loadout hot-path refresh wiring', () => {
 
         vi.advanceTimersByTime(300);
         expect(updateAllStats).toHaveBeenCalledTimes(1);
+    });
+
+    test('ranks gathering tiles once, 300 ms after the last tile update', () => {
+        const rank = vi.spyOn(gatheringStats, 'addBestActionIndicators');
+
+        gatheringStats.scheduleIndicatorUpdate();
+        vi.advanceTimersByTime(200);
+        gatheringStats.scheduleIndicatorUpdate();
+        vi.advanceTimersByTime(299);
+        expect(rank).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(1);
+        expect(rank).toHaveBeenCalledTimes(1);
     });
 
     test('disable unsubscribes from LoadoutState updates and the setting symmetrically', async () => {
@@ -167,6 +181,11 @@ describe('GatheringStats layout', () => {
         first.displayElement.replaceChildren();
         render();
         expect(first.displayElement.firstElementChild).toBeTruthy();
+
+        for (const data of gatheringStats.actionElements.values()) data.profitPerHour *= -1;
+        render();
+        expect(first.displayElement.textContent).toContain('💰');
+        expect(document.body.textContent.match(/💰/gu)).toHaveLength(1);
     });
 
     test('coalesces fits before paint and refits after a change in width', () => {
@@ -246,7 +265,7 @@ describe('GatheringStats layout', () => {
     });
 });
 
-test('reveals an unchanged tile that was detached during its first fit', async () => {
+test('reveals an unchanged tile that was detached during its first fit', () => {
     const feature = new gatheringStats.constructor();
     const panel = document.createElement('div');
     const displayElement = document.createElement('div');

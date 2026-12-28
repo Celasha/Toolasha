@@ -79,15 +79,14 @@ describe('MarketValuesAPI fetch', () => {
 
     test('falls back to expired cache when the network fetch fails', async () => {
         const { get, getJSON } = createMocks();
-        get.mockResolvedValueOnce(null).mockResolvedValueOnce(Date.now() - 999999999);
-        getJSON
-            .mockResolvedValueOnce(null)
-            .mockResolvedValueOnce({ marketValuesVersion: 333, marketItemValues: { coin: null } });
+        get.mockResolvedValue(Date.now() - 2 * 60 * 60 * 1000);
+        getJSON.mockResolvedValue({ marketValuesVersion: 333, marketItemValues: { coin: null } });
         fetch.mockRejectedValue(new Error('network down'));
 
         const { default: marketValuesAPI } = await import('./market-values.js');
         const result = await marketValuesAPI.fetch();
 
+        expect(fetch).toHaveBeenCalledTimes(1);
         expect(result).toEqual({ coin: null });
     });
 
@@ -107,60 +106,14 @@ describe('MarketValuesAPI fetch', () => {
         const { get, getJSON } = createMocks();
         get.mockResolvedValue(null);
         getJSON.mockResolvedValue(null);
-        fetch.mockResolvedValue({ ok: false, status: 500, statusText: 'Server Error' });
+        const json = vi.fn().mockResolvedValue({ marketItemValues: { coin: [1] } });
+        fetch.mockResolvedValue({ ok: false, status: 500, statusText: 'Server Error', json });
 
         const { default: marketValuesAPI } = await import('./market-values.js');
         const result = await marketValuesAPI.fetch();
 
         expect(result).toBeNull();
-    });
-});
-
-describe('MarketValuesAPI auto-refresh', () => {
-    beforeEach(() => {
-        vi.resetModules();
-        vi.useFakeTimers();
-        createMocks();
-    });
-
-    afterEach(() => {
-        vi.useRealTimers();
-    });
-
-    test('re-checks the snapshot on a timer instead of only once at load', async () => {
-        const { default: marketValuesAPI } = await import('./market-values.js');
-        const fetchSpy = vi.spyOn(marketValuesAPI, 'fetch').mockResolvedValue(null);
-
-        marketValuesAPI.startAutoRefresh();
-        expect(fetchSpy).not.toHaveBeenCalled();
-
-        await vi.advanceTimersByTimeAsync(marketValuesAPI.CACHE_DURATION);
-        expect(fetchSpy).toHaveBeenCalledTimes(1);
-
-        await vi.advanceTimersByTimeAsync(marketValuesAPI.CACHE_DURATION);
-        expect(fetchSpy).toHaveBeenCalledTimes(2);
-    });
-
-    test('starting twice does not double the interval', async () => {
-        const { default: marketValuesAPI } = await import('./market-values.js');
-        const fetchSpy = vi.spyOn(marketValuesAPI, 'fetch').mockResolvedValue(null);
-
-        marketValuesAPI.startAutoRefresh();
-        marketValuesAPI.startAutoRefresh();
-
-        await vi.advanceTimersByTimeAsync(marketValuesAPI.CACHE_DURATION);
-        expect(fetchSpy).toHaveBeenCalledTimes(1);
-    });
-
-    test('stopAutoRefresh halts further timer-driven fetches', async () => {
-        const { default: marketValuesAPI } = await import('./market-values.js');
-        const fetchSpy = vi.spyOn(marketValuesAPI, 'fetch').mockResolvedValue(null);
-
-        marketValuesAPI.startAutoRefresh();
-        marketValuesAPI.stopAutoRefresh();
-
-        await vi.advanceTimersByTimeAsync(marketValuesAPI.CACHE_DURATION * 2);
-        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(json).not.toHaveBeenCalled();
     });
 });
 

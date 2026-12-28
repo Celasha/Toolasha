@@ -17,7 +17,6 @@ const CLASS_COLORS_BLOCKLIST = [
   '_small__',
 ];
 
-const SKILL_ORDER = ['combat', 'stamina', 'intelligence', 'attack', 'defense', 'melee', 'ranged', 'magic'];
 const EQUIPMENT_ORDER = [
   'back',
   'head',
@@ -70,16 +69,11 @@ const getId = (useEl) => {
 };
 
 const getColor = (el) => {
-  if (!el) return '';
-  const classes = Array.from(el.classList || []);
-  const match = classes.find(
-    (c) =>
-      /^CharacterName_[a-z]+__/.test(c) &&
-      !CLASS_COLORS_BLOCKLIST.some((block) => c.includes(block))
-  );
-  if (!match) return '';
-  const colorMatch = match.match(/^CharacterName_([a-z]+)__/);
-  return colorMatch ? colorMatch[1] : '';
+  for (const className of el?.classList || []) {
+    const color = className.match(/^CharacterName_([a-z]+)__/);
+    if (color && !CLASS_COLORS_BLOCKLIST.some((block) => className.includes(block))) return color[1];
+  }
+  return '';
 };
 
 const getNum = (txt) => {
@@ -88,12 +82,13 @@ const getNum = (txt) => {
 };
 
 const extractGeneral = (modal) => {
+  const nameElement = modal.querySelector('.CharacterName_name__1amXp');
   const name =
-    modal.querySelector('.CharacterName_name__1amXp')?.dataset?.name?.trim() ||
+    nameElement?.dataset?.name?.trim() ||
     modal.querySelector('.CharacterName_name__1amXp span')?.textContent?.trim() ||
     '';
   const iconUse = modal.querySelector('.CharacterName_chatIcon__22lxV use');
-  const nameColor = getColor(modal.querySelector('.CharacterName_name__1amXp'));
+  const nameColor = getColor(nameElement);
   const [avatarUse, outfitUse] = modal.querySelectorAll('.SharableProfile_avatar__1hHtL use');
   return [name, getId(avatarUse), getId(outfitUse), getId(iconUse), nameColor].join(',');
 };
@@ -134,7 +129,7 @@ const extractEquipment = (modal) => {
     if (!key) return;
     const itemId = getId(slot.querySelector('use'));
     const enh = getNum(slot.querySelector('.Item_enhancementLevel__19g-e')?.textContent);
-    equipment[key] = itemId ? `${itemId}.${enh || ''}` : '';
+    equipment[key] = itemId ? `${itemId}.${enh}` : '';
   });
   return EQUIPMENT_ORDER.map((k) => equipment[k] || '').join(',');
 };
@@ -144,7 +139,7 @@ const extractAbilities = (modal) => {
   modal.querySelectorAll('.SharableProfile_equippedAbilities__1NNpC > div').forEach((wrap) => {
     const id = getId(wrap.querySelector('use'));
     const lvl = getNum(wrap.querySelector('.Ability_level__1L-do')?.textContent);
-    abilitiesRaw.push(id ? `${id}.${lvl || ''}` : '');
+    abilitiesRaw.push(id ? `${id}.${lvl}` : '');
   });
   // Profiles only carry 5 abilities; move the first to the end so order is 2-3-4-5-1.
   const abilities = (() => {
@@ -153,7 +148,7 @@ const extractAbilities = (modal) => {
     return [...rest, first];
   })().slice(0, 5);
   while (abilities.length < 8) abilities.push('');
-  return abilities.slice(0, 8).join(',');
+  return abilities.join(',');
 };
 
 const extractHousing = (modal) => {

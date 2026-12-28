@@ -1,6 +1,6 @@
 /**
  * Foundation Core Library
- * Core infrastructure and API clients only (no utilities)
+ * Core infrastructure, shared instrumentation and API clients
  *
  * Exports to: window.Toolasha.Core
  */
@@ -19,6 +19,7 @@ import featureRegistry from '../core/feature-registry.js';
 import settingsStorage from '../core/settings-storage.js';
 import {
     settingsGroups,
+    getSettingDefinition,
     resolveSettingDefault,
     resolveTemplateItems,
     resolveTemplateVariableLabel,
@@ -52,6 +53,7 @@ toolashaRoot.Core = {
     featureRegistry,
     settingsStorage,
     settingsGroups,
+    getSettingDefinition,
     resolveSettingDefault,
     resolveTemplateItems,
     resolveTemplateVariableLabel,

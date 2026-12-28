@@ -186,6 +186,7 @@ test('production progress refreshes remaining materials and time without reproce
     const checkTime = async (progress, seconds) => {
         const profit = await refresh(progress);
         expect(Number(profit.dataset.completionSeconds)).toBeCloseTo(seconds);
+        if (seconds === 0) expect(profit.dataset.completionSeconds).toBe('0');
         expect(profit.textContent).toContain(timeReadable(seconds));
         return profit.querySelector('.mwi-task-materials');
     };
@@ -290,11 +291,13 @@ test('progress leaves the combat marker and estimate intact for the cached resul
             </div>
         </div>
     </div></div>`;
+    const marker = document.querySelector('[data-task-key="Defeat - Fly|100"]');
     const result = document.querySelector('.mwi-combat-est-result');
     const feature = new TaskProfitDisplay();
     const add = vi.spyOn(feature, 'addProfitToTask').mockResolvedValue();
     feature.updateTaskProfits();
     expect(add).not.toHaveBeenCalled();
+    expect(marker.isConnected).toBe(true);
     expect(result.isConnected).toBe(true);
 });
 

@@ -7,12 +7,7 @@
  * drops, market tax and key pricing, so the two can never disagree about how a chest is worth.
  */
 
-import {
-    calculateDungeonKeyCosts,
-    calculateExpectedDrops,
-    calculateSimRevenue,
-    resolveKeyPrice,
-} from './combat-sim-adapter.js';
+import { calculateExpectedDrops, priceSimDrops } from './combat-sim-adapter.js';
 
 const PLAYER = 'player1';
 const MINUTES_PER_DAY = 1440;
@@ -68,8 +63,8 @@ export function planDungeonRuns({
         consumablesUsed: {},
     };
 
-    const revenue = calculateSimRevenue(run, gameData, PLAYER, 24);
-    const keys = calculateDungeonKeyCosts(calculateExpectedDrops(run, gameData, PLAYER), resolveKeyPrice);
+    const dropMap = calculateExpectedDrops(run, gameData, PLAYER);
+    const { revenue, keys } = priceSimDrops(run, dropMap, PLAYER, 24);
 
     const chestValuePerDay = revenue.revenuePerHour * 24;
     const keyCostPerDay = revenue.keyCostPerHour * 24;
@@ -89,5 +84,3 @@ export function planDungeonRuns({
         hasMissingPrices: revenue.hasMissingPrices,
     };
 }
-
-export default planDungeonRuns;

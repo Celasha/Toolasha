@@ -8,15 +8,15 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { getQuestFromTaskCard } from '../../utils/game-lookups.js';
 
-// Compiled regex pattern (created once, reused for performance)
 const REGEX_COMBAT_TASK = /(?:Kill|Defeat)\s*-\s*(.+)$/;
+const INDEX_SELECTOR = 'span.script_taskMapIndex, span.script_mapIndex';
 
 /**
  * ZoneIndices class manages zone index display on maps and tasks
  */
 class ZoneIndices {
     constructor() {
-        this.unregisterObserver = null; // Unregister function from centralized observer
+        this.unregisterObserver = null;
         this.isActive = false;
         this.monsterZoneCache = null; // Cache monster name -> zone index mapping
         this.monsterHridZoneCache = null; // Cache monster hrid -> zone index mapping
@@ -29,7 +29,6 @@ class ZoneIndices {
      * Setup setting change listener (always active, even when feature is disabled)
      */
     setupSettingListener() {
-        // Listen for feature toggle changes
         config.onSettingChange('taskMapIndex', () => {
             this.taskMapIndexEnabled = config.getSetting('taskMapIndex');
             if (this.taskMapIndexEnabled || this.mapIndexEnabled) {
@@ -59,7 +58,6 @@ class ZoneIndices {
      * Initialize zone indices feature
      */
     initialize() {
-        // Check if either feature is enabled
         this.taskMapIndexEnabled = config.getSetting('taskMapIndex');
         this.mapIndexEnabled = config.getSetting('mapIndex');
 
@@ -71,12 +69,10 @@ class ZoneIndices {
             return;
         }
 
-        // Build monster->zone cache once on initialization
         if (this.taskMapIndexEnabled) {
             this.buildMonsterZoneCache();
         }
 
-        // Register with centralized observer with debouncing enabled
         this.unregisterObserver = domObserver.register(
             'ZoneIndices',
             () => {
@@ -89,16 +85,15 @@ class ZoneIndices {
             },
             {
                 debounce: true,
-                debounceDelay: 100, // Use centralized debouncing
+                debounceDelay: 100,
                 // Task cards and the combat zone list are the only places that get indices. Our own indices
                 // sit inside them, so they must not wake us again.
                 filter: (node) =>
-                    !node.matches?.('span.script_taskMapIndex, span.script_mapIndex') &&
+                    !node.matches?.(INDEX_SELECTOR) &&
                     domObserver.touchesSelector(node, '[class*="RandomTask_"], [class*="CombatPanel_"]'),
             }
         );
 
-        // Process existing elements
         if (this.taskMapIndexEnabled) {
             this.addTaskIndices();
         }
@@ -112,7 +107,7 @@ class ZoneIndices {
 
     /**
      * Build a cache of monster names to zone indices
-     * Run once on initialization to avoid repeated traversals
+     * Game data may still be loading on the initial lookup.
      */
     buildMonsterZoneCache() {
         const gameData = dataManager.getInitClientData();
@@ -124,7 +119,6 @@ class ZoneIndices {
         this.monsterHridZoneCache = new Map();
 
         for (const action of Object.values(gameData.actionDetailMap)) {
-            // Only check combat actions
             if (!action.hrid?.includes('/combat/')) {
                 continue;
             }
@@ -140,12 +134,10 @@ class ZoneIndices {
                 continue;
             }
 
-            // Cache action name -> zone index
             if (action.name) {
                 this.monsterZoneCache.set(action.name.toLowerCase(), zoneIndex);
             }
 
-            // Cache boss names -> zone index
             if (action.combatZoneInfo?.fightInfo?.bossSpawns) {
                 for (const boss of action.combatZoneInfo.fightInfo.bossSpawns) {
                     const bossHrid = boss.combatMonsterHrid;
@@ -177,36 +169,28 @@ class ZoneIndices {
      * Shows "Z5" next to monster kill tasks
      */
     addTaskIndices() {
-        // Find all task name elements
         const taskNameElements = document.querySelectorAll('div[class*="RandomTask_name"]');
 
         for (const nameElement of taskNameElements) {
             const existingIndex = nameElement.querySelector('span.script_taskMapIndex');
-            const taskText = existingIndex
-                ? nameElement.textContent.replace(existingIndex.textContent, '')
-                : nameElement.textContent;
-
             // Resolve the task card's quest from the React fiber. A task is a combat task
             // iff its quest carries a monsterHrid - this is locale-independent.
             const card = nameElement.closest('[class*="RandomTask_randomTask"]');
             const quest = card ? getQuestFromTaskCard(card) : null;
 
-            let monsterHrid = null;
-            if (quest) {
-                monsterHrid = quest.monsterHrid || null;
-                if (!monsterHrid) {
-                    existingIndex?.remove();
-                    continue; // Quest resolved - this is a non-combat (skilling) task
-                }
-            } else {
-                // Fiber quest unavailable - fall back to parsing the monster name suffix from
-                // the card text and resolving it via the locale-aware monster name lookup.
+            let monsterHrid = quest?.monsterHrid;
+            if (!quest) {
+                // Fall back to the localized suffix only if the quest is unavailable. A quest
+                // without a monster is a skilling task even if the name resembles a monster.
+                const taskText = existingIndex
+                    ? nameElement.textContent.replace(existingIndex.textContent, '')
+                    : nameElement.textContent;
                 const monsterName = this.parseCombatTaskSuffix(taskText);
                 monsterHrid = monsterName ? dataManager.getMonsterHridFromName(monsterName) : null;
-                if (!monsterHrid) {
-                    existingIndex?.remove();
-                    continue;
-                }
+            }
+            if (!monsterHrid) {
+                existingIndex?.remove();
+                continue;
             }
 
             // Find the combat zone for this monster (prefer the hrid cache, fall back to
@@ -226,10 +210,9 @@ class ZoneIndices {
             existingIndex?.remove();
 
             if (zoneIndex) {
-                // Add index to the name element
                 nameElement.insertAdjacentHTML(
                     'beforeend',
-                    `<span class="script_taskMapIndex" style="margin-left: 4px; color: ${config.SCRIPT_COLOR_MAIN};">Z${zoneIndex}</span>`
+                    `<span class="script_taskMapIndex" style="margin-left: 4px; color: ${config.COLOR_ACCENT};">Z${zoneIndex}</span>`
                 );
             }
         }
@@ -240,7 +223,6 @@ class ZoneIndices {
      * Shows "1. Zone Name", "2. Zone Name", etc.
      */
     addMapIndices() {
-        // Find all combat zone tab buttons
         // Target the vertical tabs in the combat panel
         const buttons = document.querySelectorAll(
             'div.MainPanel_subPanelContainer__1i-H9 div.CombatPanel_tabsComponentContainer__GsQlg div.MuiTabs-root.MuiTabs-vertical button.MuiButtonBase-root.MuiTab-root span.MuiBadge-root'
@@ -252,15 +234,13 @@ class ZoneIndices {
 
         let index = 1;
         for (const button of buttons) {
-            // Skip if already has index
             if (button.querySelector('span.script_mapIndex')) {
                 continue;
             }
 
-            // Add index at the beginning
             button.insertAdjacentHTML(
                 'afterbegin',
-                `<span class="script_mapIndex" style="color: ${config.SCRIPT_COLOR_MAIN};">${index}. </span>`
+                `<span class="script_mapIndex" style="color: ${config.COLOR_ACCENT};">${index}. </span>`
             );
 
             index++;
@@ -271,7 +251,7 @@ class ZoneIndices {
      * Extract the monster name suffix from a combat task's name text.
      * English clients render "Kill - X"/"Defeat - X"; translated clients render
      * "<localized defeat label> - <monster name>". The separator is the only stable
-     * part, so the generic fallback takes the suffix after the last dash. Callers verify
+     * part, so the generic fallback takes the suffix after the first dash. Callers verify
      * the suffix against combatMonsterDetailMap, so skilling "Skill - Action" names that
      * aren't monsters resolve to null there.
      * @param {string} taskText - Task name element text
@@ -302,12 +282,11 @@ class ZoneIndices {
      * @returns {number|null} Zone index or null if not found
      */
     getZoneIndexForMonster(monsterName) {
-        // Use cache if available
         if (this.monsterZoneCache) {
             return this.monsterZoneCache.get(monsterName.toLowerCase()) || null;
         }
 
-        // Fallback to direct lookup if cache not built (shouldn't happen)
+        // The cache can be absent when game data arrives after initialization.
         const gameData = dataManager.getInitClientData();
         if (!gameData) {
             return null;
@@ -356,16 +335,9 @@ class ZoneIndices {
      * Refresh colors (called when settings change)
      */
     refresh() {
-        // Update all existing zone index spans with new color
-        const taskIndices = document.querySelectorAll('span.script_taskMapIndex');
-        taskIndices.forEach((span) => {
+        for (const span of document.querySelectorAll(INDEX_SELECTOR)) {
             span.style.color = config.COLOR_ACCENT;
-        });
-
-        const mapIndices = document.querySelectorAll('span.script_mapIndex');
-        mapIndices.forEach((span) => {
-            span.style.color = config.COLOR_ACCENT;
-        });
+        }
     }
 
     /**
@@ -377,18 +349,8 @@ class ZoneIndices {
             this.unregisterObserver = null;
         }
 
-        // Remove all added indices
-        const taskIndices = document.querySelectorAll('span.script_taskMapIndex');
-        for (const span of taskIndices) {
-            span.remove();
-        }
+        for (const span of document.querySelectorAll(INDEX_SELECTOR)) span.remove();
 
-        const mapIndices = document.querySelectorAll('span.script_mapIndex');
-        for (const span of mapIndices) {
-            span.remove();
-        }
-
-        // Clear cache
         this.monsterZoneCache = null;
         this.monsterHridZoneCache = null;
         this.isActive = false;

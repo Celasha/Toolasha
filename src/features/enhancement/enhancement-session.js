@@ -7,10 +7,8 @@
  * Session states
  */
 export const SessionState = {
-    IDLE: 'idle', // No active session
     TRACKING: 'tracking', // Currently tracking enhancements
     COMPLETED: 'completed', // Target reached or manually stopped
-    ARCHIVED: 'archived', // Historical session (read-only)
 };
 
 /**
@@ -111,6 +109,24 @@ export function updateSuccessRate(session, level) {
     levelData.successRate = total > 0 ? levelData.success / total : 0;
 }
 
+function recordAttempt(session, previousLevel, newLevel, result, expectedChance) {
+    initializeLevelTracking(session, previousLevel);
+    const level = session.attemptsPerLevel[previousLevel];
+    level[result]++;
+    session.totalAttempts++;
+    if (typeof expectedChance === 'number') {
+        level.expectedSuccessSum += expectedChance;
+        session.totalExpectedSuccesses += expectedChance;
+    }
+    updateSuccessRate(session, previousLevel);
+    session.currentLevel = newLevel;
+    if (session.currentStreak.type === result) {
+        session.currentStreak.count++;
+    } else {
+        session.currentStreak = { type: result, count: 1 };
+    }
+    session.lastUpdateTime = Date.now();
+}
 /**
  * Record a successful enhancement attempt
  * @param {Object} session - Session object
@@ -120,38 +136,15 @@ export function updateSuccessRate(session, level) {
  *   A subtype of success, not counted as an additional attempt/success on top of it.
  * @param {number|null} [expectedChance] - The game's modeled success chance for this attempt
  *   (0-1), for Enhancing Luck. Omitted/null when it couldn't be computed (e.g. live context
- *   unavailable) - the attempt still counts toward success/fail totals, just not luck.
+ *   unavailable). This contributes no expected value but successes still enter the numerator.
  */
 export function recordSuccess(session, previousLevel, newLevel, wasBlessed = false, expectedChance = null) {
-    // Initialize tracking if needed for the level that succeeded
-    initializeLevelTracking(session, previousLevel);
-
-    // Record success at the level we enhanced FROM
-    session.attemptsPerLevel[previousLevel].success++;
-    session.totalAttempts++;
+    recordAttempt(session, previousLevel, newLevel, 'success', expectedChance);
     session.totalSuccesses++;
-
-    if (typeof expectedChance === 'number') {
-        session.attemptsPerLevel[previousLevel].expectedSuccessSum += expectedChance;
-        session.totalExpectedSuccesses += expectedChance;
-    }
 
     if (wasBlessed) {
         session.attemptsPerLevel[previousLevel].blessed++;
         session.totalBlessed++;
-    }
-
-    // Update success rate for this level
-    updateSuccessRate(session, previousLevel);
-
-    // Update current level
-    session.currentLevel = newLevel;
-
-    // Update streaks
-    if (session.currentStreak.type === 'success') {
-        session.currentStreak.count++;
-    } else {
-        session.currentStreak = { type: 'success', count: 1 };
     }
 
     if (session.currentStreak.count > session.longestSuccessStreak) {
@@ -163,13 +156,9 @@ export function recordSuccess(session, previousLevel, newLevel, wasBlessed = fal
         session.milestonesReached.push(newLevel);
     }
 
-    // Update timestamp
-    session.lastUpdateTime = Date.now();
-
     // Check if target reached
     if (newLevel >= session.targetLevel) {
-        session.state = SessionState.COMPLETED;
-        session.endTime = Date.now();
+        finalizeSession(session);
     }
 }
 
@@ -182,38 +171,9 @@ export function recordSuccess(session, previousLevel, newLevel, wasBlessed = fal
  *   (0-1), for Enhancing Luck. See recordSuccess() for when this is omitted.
  */
 export function recordFailure(session, previousLevel, newLevel, expectedChance = null) {
-    // Initialize tracking if needed for the level that failed
-    initializeLevelTracking(session, previousLevel);
-
-    // Record failure at the level we enhanced FROM
-    session.attemptsPerLevel[previousLevel].fail++;
-    session.totalAttempts++;
+    recordAttempt(session, previousLevel, newLevel, 'fail', expectedChance);
     session.totalFailures++;
-
-    if (typeof expectedChance === 'number') {
-        session.attemptsPerLevel[previousLevel].expectedSuccessSum += expectedChance;
-        session.totalExpectedSuccesses += expectedChance;
-    }
-
-    // Update success rate for this level
-    updateSuccessRate(session, previousLevel);
-
-    // Update current level to actual level after failure
-    session.currentLevel = newLevel;
-
-    // Update streaks
-    if (session.currentStreak.type === 'fail') {
-        session.currentStreak.count++;
-    } else {
-        session.currentStreak = { type: 'fail', count: 1 };
-    }
-
-    if (session.currentStreak.count > session.longestFailureStreak) {
-        session.longestFailureStreak = session.currentStreak.count;
-    }
-
-    // Update timestamp
-    session.lastUpdateTime = Date.now();
+    session.longestFailureStreak = Math.max(session.longestFailureStreak, session.currentStreak.count);
 }
 
 /**
@@ -293,36 +253,10 @@ export function getSessionDuration(session) {
 }
 
 /**
- * Calculate success rate for a specific level
- * @param {Object} session - Session object
- * @param {number} level - Enhancement level
- * @returns {number} Success rate percentage (0-100)
- */
-export function getLevelSuccessRate(session, level) {
-    const attempts = session.attemptsPerLevel[level];
-    if (!attempts) return 0;
-
-    const total = attempts.success + attempts.fail;
-    if (total === 0) return 0;
-
-    return (attempts.success / total) * 100;
-}
-
-/**
- * Calculate overall success rate
- * @param {Object} session - Session object
- * @returns {number} Success rate percentage (0-100)
- */
-export function getOverallSuccessRate(session) {
-    if (session.totalAttempts === 0) return 0;
-    return (session.totalSuccesses / session.totalAttempts) * 100;
-}
-
-/**
  * Calculate Enhancing Luck for a specific level: actual successes vs. the game's modeled
  * expected successes, mirroring Loot Luck's actual-vs-expected percentage. Requires at least one
- * attempt with a recorded expected chance; older attempts recorded before this feature existed
- * have no expected data and are excluded rather than shown as a misleading 0% or infinite luck.
+ * positive expected sum. All successes count, even when their chance was unavailable.
+ * Missing chances add nothing to the denominator.
  * @param {Object} session - Session object
  * @param {number} level - Enhancement level
  * @returns {{luckPercent: number, actualSuccesses: number, expectedSuccesses: number}|null}
@@ -354,66 +288,12 @@ export function getOverallEnhancingLuck(session) {
 }
 
 /**
- * Get total attempts for a specific level
- * @param {Object} session - Session object
- * @param {number} level - Enhancement level
- * @returns {number} Total attempts
- */
-export function getLevelAttempts(session, level) {
-    const attempts = session.attemptsPerLevel[level];
-    if (!attempts) return 0;
-    return attempts.success + attempts.fail;
-}
-
-/**
  * Finalize session (mark as completed)
  * @param {Object} session - Session object
  */
 export function finalizeSession(session) {
     session.state = SessionState.COMPLETED;
     session.endTime = Date.now();
-}
-
-/**
- * Archive session (mark as read-only historical data)
- * @param {Object} session - Session object
- */
-export function archiveSession(session) {
-    session.state = SessionState.ARCHIVED;
-    if (!session.endTime) {
-        session.endTime = Date.now();
-    }
-}
-
-/**
- * Check if session matches given item and level criteria (for resume logic)
- * @param {Object} session - Session object
- * @param {string} itemHrid - Item HRID
- * @param {number} currentLevel - Current enhancement level
- * @param {number} targetLevel - Target level
- * @param {number} protectFrom - Protection level
- * @returns {boolean} True if session matches
- */
-export function sessionMatches(session, itemHrid, currentLevel, targetLevel, protectFrom = 0) {
-    // Must be same item
-    if (session.itemHrid !== itemHrid) return false;
-
-    // Can only resume tracking sessions (not completed/archived)
-    if (session.state !== SessionState.TRACKING) return false;
-
-    // Must match protection settings exactly (Ultimate Tracker requirement)
-    if (session.protectFrom !== protectFrom) return false;
-
-    // Must match target level exactly (Ultimate Tracker requirement)
-    if (session.targetLevel !== targetLevel) return false;
-
-    // Must match current level (with small tolerance for out-of-order events)
-    const levelDiff = Math.abs(session.currentLevel - currentLevel);
-    if (levelDiff <= 1) {
-        return true;
-    }
-
-    return false;
 }
 
 /**
@@ -432,11 +312,7 @@ export function canExtendSession(session, itemHrid, currentLevel) {
 
     // Current level should match where session ended (or close)
     const levelDiff = Math.abs(session.currentLevel - currentLevel);
-    if (levelDiff <= 1) {
-        return true;
-    }
-
-    return false;
+    return levelDiff <= 1;
 }
 
 /**

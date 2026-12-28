@@ -23,6 +23,12 @@ import {
 } from '../../utils/profit-helpers.js';
 import { getItemName } from '../../utils/game-i18n.js';
 
+function resolveMaterialPrice(itemHrid) {
+    return itemHrid === '/items/coin'
+        ? { price: 1, custom: false, missing: false }
+        : resolveItemPrice(itemHrid, { context: 'profit', side: 'buy' });
+}
+
 /**
  * ProfitCalculator class handles profit calculations for production actions
  */
@@ -62,13 +68,11 @@ class ProfitCalculator {
      */
     async calculateProfit(itemHrid, options = {}) {
         const { actionContext = null } = options;
-        // Get item details
         const itemDetails = dataManager.getItemDetails(itemHrid);
         if (!itemDetails) {
             return null;
         }
 
-        // Find the action that produces this item
         const action = this.findProductionAction(itemHrid);
         if (!action) {
             return null; // Not a craftable item
@@ -85,18 +89,15 @@ class ProfitCalculator {
             return null;
         }
 
-        // Initialize price cache for this calculation
         const getCachedPrice = createPriceCache(getItemPrice);
         const getCachedPriceOutlierInfo = createPriceCache(getItemPriceOutlierInfo);
 
-        // Calculate base action time
         // Game uses NANOSECONDS (1e9 = 1 second)
         const baseTime = actionDetails.baseTimeCost / 1e9; // Convert nanoseconds to seconds
 
         // Get character level for the action's skill
         const skillLevel = this.getSkillLevel(skills, actionDetails.type);
 
-        // Community efficiency must be computed here (uses class-internal cache)
         const communityBuffLevel = dataManager.getCommunityBuffLevel('/community_buff_types/production_efficiency');
         const communityEfficiency = this.calculateCommunityBuffBonus(communityBuffLevel, actionDetails.type);
 
@@ -132,7 +133,6 @@ class ProfitCalculator {
 
         const { totalEfficiency, levelEfficiency, effectiveRequirement } = efficiencyBreakdown;
 
-        // Build time breakdown for display
         const timeBreakdown = this.calculateTimeBreakdown(baseTime, equipmentSpeedBonus + personalSpeedBonus);
 
         // Adjust action time for crafting chain if upgrade item is crafted
@@ -152,11 +152,7 @@ class ProfitCalculator {
         // Actions per hour (base rate without efficiency)
         const actionsPerHour = calculateActionsPerHour(effectiveActionTime);
 
-        // Get output amount (how many items per action)
-        // Use 'count' field from action output
         const outputAmount = action.count || action.baseAmount || 1;
-
-        // efficiencyMultiplier comes from effCtx destructuring above
 
         // Items produced per hour (with efficiency multiplier)
         const itemsPerHour = actionsPerHour * outputAmount * efficiencyMultiplier;
@@ -165,20 +161,16 @@ class ProfitCalculator {
         // Statistical average: itemsPerHour × gourmetChance
         const gourmetBonusItems = itemsPerHour * gourmetBonus;
 
-        // Total items per hour (base + gourmet bonus)
         const totalItemsPerHour = itemsPerHour + gourmetBonusItems;
 
         // Calculate material costs (with artisan reduction if applicable)
         const materialCosts = this.calculateMaterialCosts(actionDetails, artisanBonus);
 
-        // Total material cost per action
         const totalMaterialCost = materialCosts.reduce((sum, mat) => sum + mat.totalCost, 0);
 
-        // Get market price for the item
         // Use fallback {ask: 0, bid: 0} if no market data exists (e.g., refined items)
         const itemPrice = getItemPrices(itemHrid, 0) || { ask: 0, bid: 0 };
 
-        // Get output price based on pricing mode setting
         // Uses 'profit' context with 'sell' side to get correct sell price
         const rawOutputPrice = getCachedPrice(itemHrid, { context: 'profit', side: 'sell' });
         const outputPriceMissing = rawOutputPrice === null;
@@ -188,7 +180,6 @@ class ProfitCalculator {
         const outputPriceOutlier =
             !outputPriceMissing && getCachedPriceOutlierInfo(itemHrid, { context: 'profit', side: 'sell' }).isOutlier;
 
-        // Apply market tax on sales
         const priceAfterTax = calculatePriceAfterTax(outputPrice);
 
         // Cost per item (without efficiency scaling)
@@ -201,7 +192,6 @@ class ProfitCalculator {
         // Revenue per hour (gross, before tax)
         const revenuePerHour = itemsPerHour * outputPrice + gourmetBonusItems * outputPrice;
 
-        // Calculate tea consumption costs (drinks consumed per hour)
         const teaCostData = calculateTeaCostsPerHour({
             drinkSlots: activeDrinks,
             drinkConcentration,
@@ -232,17 +222,14 @@ class ProfitCalculator {
         const excludeSellTax = config.getSettingValue('profitCalc_excludeSellTax', false);
         const marketTax = excludeSellTax ? 0 : (revenuePerHour + efficiencyBoostedBonusRevenue) * MARKET_TAX;
 
-        // Total costs per hour (materials + teas + market tax)
         const totalCostPerHour = materialCostPerHour + totalTeaCostPerHour + marketTax;
 
         // Total costs per action (fixed, unaffected by efficiency)
         const totalCostPerAction =
             totalMaterialCost + totalTeaCostPerHour / actionsPerHour + marketTax / actionsPerHour;
 
-        // Profit per hour (revenue + bonus revenue - total costs)
         const profitPerHour = revenuePerHour + efficiencyBoostedBonusRevenue - totalCostPerHour;
 
-        // Profit per item (for display)
         const profitPerItem = profitPerHour / totalItemsPerHour;
 
         const pricingMode = config.getSettingValue('profitCalc_pricingMode', 'hybrid');
@@ -352,13 +339,9 @@ class ProfitCalculator {
             const itemDetails = dataManager.getItemDetails(actionDetails.upgradeItemHrid);
 
             if (itemDetails) {
-                let resolved;
+                let resolved = resolveMaterialPrice(actionDetails.upgradeItemHrid);
                 let isCrafted = false;
-                if (actionDetails.upgradeItemHrid === '/items/coin') {
-                    resolved = { price: 1, custom: false, missing: false };
-                } else {
-                    resolved = resolveItemPrice(actionDetails.upgradeItemHrid, { context: 'profit', side: 'buy' });
-
+                if (actionDetails.upgradeItemHrid !== '/items/coin') {
                     const craftEnabled = config.getSetting('profitCalc_craftUpgradeItems');
                     const craftCost = craftEnabled ? getProductionCost(actionDetails.upgradeItemHrid, 'ask') : 0;
                     isCrafted = craftCost > 0 && (resolved.price === 0 || craftCost < resolved.price);
@@ -368,15 +351,13 @@ class ProfitCalculator {
                 }
 
                 // Upgrade items are NOT affected by Artisan Tea (only regular inputItems are)
-                const reducedAmount = 1;
-
                 costs.push({
                     itemHrid: actionDetails.upgradeItemHrid,
                     itemName: getItemName(actionDetails.upgradeItemHrid, itemDetails.name),
                     baseAmount: 1,
-                    amount: reducedAmount,
+                    amount: 1,
                     askPrice: resolved.price,
-                    totalCost: resolved.price * reducedAmount,
+                    totalCost: resolved.price,
                     missingPrice: resolved.missing,
                     customPrice: resolved.custom,
                     isUpgradeItem: true,
@@ -386,7 +367,6 @@ class ProfitCalculator {
             }
         }
 
-        // Process regular input items
         if (actionDetails.inputItems && actionDetails.inputItems.length > 0) {
             for (const input of actionDetails.inputItems) {
                 const itemDetails = dataManager.getItemDetails(input.itemHrid);
@@ -395,18 +375,11 @@ class ProfitCalculator {
                     continue;
                 }
 
-                // Use 'count' field (not 'amount')
                 const baseAmount = input.count || input.amount || 1;
 
-                // Apply artisan reduction
                 const reducedAmount = baseAmount * (1 - artisanBonus);
 
-                let resolved;
-                if (input.itemHrid === '/items/coin') {
-                    resolved = { price: 1, custom: false, missing: false };
-                } else {
-                    resolved = resolveItemPrice(input.itemHrid, { context: 'profit', side: 'buy' });
-                }
+                const resolved = resolveMaterialPrice(input.itemHrid);
 
                 costs.push({
                     itemHrid: input.itemHrid,
@@ -471,10 +444,9 @@ class ProfitCalculator {
      */
     calculateTimeBreakdown(baseTime, equipmentSpeedBonus) {
         const steps = [];
-
-        // Equipment Speed step (if > 0)
+        let finalTime = baseTime;
         if (equipmentSpeedBonus > 0) {
-            const finalTime = baseTime / (1 + equipmentSpeedBonus);
+            finalTime = baseTime / (1 + equipmentSpeedBonus);
             const reduction = baseTime - finalTime;
 
             steps.push({
@@ -483,22 +455,9 @@ class ProfitCalculator {
                 reduction: reduction, // seconds saved
                 timeAfter: finalTime, // final time
             });
-
-            return {
-                baseTime: baseTime,
-                steps: steps,
-                finalTime: finalTime,
-                actionsPerHour: calculateActionsPerHour(finalTime),
-            };
         }
 
-        // No modifiers - final time is base time
-        return {
-            baseTime: baseTime,
-            steps: [],
-            finalTime: baseTime,
-            actionsPerHour: calculateActionsPerHour(baseTime),
-        };
+        return { baseTime, steps, finalTime, actionsPerHour: calculateActionsPerHour(finalTime) };
     }
 
     /**

@@ -59,6 +59,18 @@ function formatAttempts(num) {
     }).format(num);
 }
 
+function enhancementInputs(params, itemLevel) {
+    return {
+        enhancingLevel: params.enhancingLevel,
+        houseLevel: params.houseLevel,
+        toolBonus: params.toolBonus,
+        speedBonus: params.speedBonus,
+        itemLevel,
+        blessedTea: params.teas.blessed,
+        guzzlingBonus: params.guzzlingBonus,
+    };
+}
+
 /**
  * Read the currently selected enhancement target directly from the native UI.
  * @param {HTMLElement} panel
@@ -86,7 +98,7 @@ export function getSelectedEnhancementLevelFromUI(panel) {
     const primaryContainer = panel?.querySelector('[class*="primaryItemSelectorContainer"]');
     const itemName = primaryContainer?.querySelector('[class*="Item_name"]')?.textContent?.trim() || '';
     const match = itemName.match(/\+(\d+)$/);
-    return match ? Math.max(0, Math.min(19, Number.parseInt(match[1], 10))) : 0;
+    return match ? Math.min(19, Number.parseInt(match[1], 10)) : 0;
 }
 
 /**
@@ -107,7 +119,7 @@ export function calculateExpectedEnhancementXp(calculation, targetLevel, wisdomD
     for (let level = 0; level < targetLevel; level++) {
         const visits = Number(calculation.visitCounts[level]) || 0;
         const successRate = (Number(calculation.successRates[level]?.actualRate) || 0) / 100;
-        const enhancementMultiplier = level === 0 ? 1 : level + 1;
+        const enhancementMultiplier = level + 1;
         // MWI client: 1.4 × Wisdom × (enhancementLevel + 1) × (10 + itemLevel).
         // Keep the raw decimal value; the native Experience row also displays one decimal.
         const successXP = 1.4 * (1 + wisdomDecimal) * enhancementMultiplier * (10 + itemLevel);
@@ -124,36 +136,31 @@ export function calculateExpectedEnhancementXp(calculation, targetLevel, wisdomD
  * @param {Object} params
  * @param {Object} itemDetails
  * @param {number} perActionTime
+ * @param {number} [protectFromLevel] Protection threshold, defaulting to the native control
  * @returns {number}
  */
-export function calculateSelectedEnhancementXpPerHour(panel, params, itemDetails, perActionTime) {
+export function calculateSelectedEnhancementXpPerHour(panel, params, itemDetails, perActionTime, protectFromLevel) {
     const targetLevel = getEnhancementTargetLevelFromUI(panel);
     const startLevel = getSelectedEnhancementLevelFromUI(panel);
     if (!targetLevel || targetLevel <= startLevel || !Number.isFinite(perActionTime) || perActionTime <= 0) {
         return 0;
     }
 
-    const protectFromLevel = getProtectFromLevelFromUI(panel);
+    protectFromLevel ??= getProtectFromLevelFromUI(panel);
     const effectiveProtectFrom = protectFromLevel >= 2 && protectFromLevel < targetLevel ? protectFromLevel : 0;
     const itemLevel = itemDetails.itemLevel || 1;
     const enhancementXpItemLevel = Number(itemDetails.itemLevel) || 0;
     const wisdomDecimal = (params.experienceBonus || 0) / 100;
 
     const calculation = calculateEnhancement({
-        enhancingLevel: params.enhancingLevel,
-        houseLevel: params.houseLevel,
-        toolBonus: params.toolBonus,
-        speedBonus: params.speedBonus,
-        itemLevel,
+        ...enhancementInputs(params, itemLevel),
         targetLevel,
         startLevel,
         protectFrom: effectiveProtectFrom,
-        blessedTea: params.teas.blessed,
-        guzzlingBonus: params.guzzlingBonus,
     });
 
     const totalTime = perActionTime * calculation.attempts;
-    if (!calculation.visitCounts || totalTime <= 0) return 0;
+    if (totalTime <= 0) return 0;
 
     const totalXP = calculateExpectedEnhancementXp(calculation, targetLevel, wisdomDecimal, enhancementXpItemLevel);
     return totalXP > 0 ? (totalXP / totalTime) * 3600 : 0;
@@ -161,7 +168,6 @@ export function calculateSelectedEnhancementXpPerHour(panel, params, itemDetails
 
 /**
  * Get protection item HRID from the Protection slot in the UI
- * @param {HTMLElement} panel - Enhancement action panel element
  * @returns {string|null} Protection item HRID or null if none equipped
  */
 export function getProtectionItemFromUI(panel) {
@@ -206,6 +212,7 @@ export function getProtectionItemFromUI(panel) {
 /**
  * Calculate and display enhancement statistics in the panel
  * @param {HTMLElement} panel - Enhancement action panel element
+ * @param {HTMLElement} panel - Enhancement action panel element
  * @param {string} itemHrid - Item HRID (e.g., "/items/cheese_sword")
  */
 export async function displayEnhancementStats(panel, itemHrid) {
@@ -220,7 +227,6 @@ export async function displayEnhancementStats(panel, itemHrid) {
             return;
         }
 
-        // Get game data
         const gameData = dataManager.getInitClientData();
 
         // Get item details directly (itemHrid is passed from panel observer)
@@ -284,10 +290,14 @@ export async function displayEnhancementStats(panel, itemHrid) {
         );
         injectDisplay(panel, html);
 
-        renderInlineXpRate(panel, calculateSelectedEnhancementXpPerHour(panel, params, itemDetails, perActionTime), {
-            approximate: true,
-            owner: 'enhancing',
-        });
+        renderInlineXpRate(
+            panel,
+            calculateSelectedEnhancementXpPerHour(panel, params, itemDetails, perActionTime, protectFromLevel),
+            {
+                approximate: true,
+                owner: 'enhancing',
+            }
+        );
 
         // Attach mode toggle button handler
         const modeToggleBtn = panel.querySelector('#mwi-enhance-mode-toggle');
@@ -302,22 +312,22 @@ export async function displayEnhancementStats(panel, itemHrid) {
         panel?.querySelector?.('#mwi-enhancement-stats')?.remove();
         removeInlineXpRate(panel, 'enhancing');
         console.error('[Toolasha] ❌ Error displaying enhancement stats:', error);
-        console.error('[Toolasha] Error stack:', error.stack);
     }
 }
 
 /**
  * Generate costs by level table HTML for all 20 enhancement levels
- * @param {HTMLElement} panel - Enhancement action panel element
+ * @param {Function} priceFor - Render-local material quote lookup
  * @param {Object} params - Enhancement parameters
- * @param {number} itemLevel - Item level being enhanced
+ * @param {Object} itemDetails - Item being enhanced
  * @param {number} protectFromLevel - Protection level from UI
  * @param {Array} enhancementCosts - Array of {itemHrid, count} for materials
  * @param {string|null} protectionItemHrid - Protection item HRID (cached, avoid repeated DOM queries)
+ * @param {number} perActionTime - Seconds per enhancement attempt
  * @returns {string} HTML string
  */
 function generateCostsByLevelTable(
-    panel,
+    priceFor,
     params,
     itemDetails,
     protectFromLevel,
@@ -326,7 +336,6 @@ function generateCostsByLevelTable(
     perActionTime
 ) {
     const lines = [];
-    const gameData = dataManager.getInitClientData();
     const itemLevel = itemDetails.itemLevel || 1;
     const enhancementXpItemLevel = Number(itemDetails.itemLevel) || 0;
     const wisdomDecimal = params.experienceBonus / 100;
@@ -343,20 +352,15 @@ function generateCostsByLevelTable(
 
     // Calculate costs for each level
     const costData = [];
+    const inputs = enhancementInputs(params, itemLevel);
     for (let level = 1; level <= 20; level++) {
         // Protection only applies when target level reaches the protection threshold
         const effectiveProtect = protectFromLevel >= 2 && level >= protectFromLevel ? protectFromLevel : 0;
 
         const calc = calculateEnhancement({
-            enhancingLevel: params.enhancingLevel,
-            houseLevel: params.houseLevel,
-            toolBonus: params.toolBonus,
-            speedBonus: params.speedBonus,
-            itemLevel: itemLevel,
+            ...inputs,
             targetLevel: level,
             protectFrom: effectiveProtect,
-            blessedTea: params.teas.blessed,
-            guzzlingBonus: params.guzzlingBonus,
         });
 
         // Calculate material cost breakdown
@@ -365,28 +369,11 @@ function generateCostsByLevelTable(
 
         if (enhancementCosts && enhancementCosts.length > 0) {
             enhancementCosts.forEach((cost) => {
-                const itemDetail = gameData.itemDetailMap[cost.itemHrid];
-                let itemPrice = 0;
-                let itemIsOutlier = false;
-
-                if (cost.itemHrid === '/items/coin') {
-                    itemPrice = 1;
-                } else {
-                    const priceInfo = getItemPriceOutlierInfo(cost.itemHrid, { mode: 'ask' });
-                    if (priceInfo.value) {
-                        itemPrice = priceInfo.value;
-                        itemIsOutlier = priceInfo.isOutlier;
-                    } else {
-                        itemPrice = itemDetail?.sellPrice || 0;
-                    }
-                }
-
+                const { name: itemName, price: itemPrice, isOutlier: itemIsOutlier } = priceFor(cost.itemHrid);
                 const quantity = cost.count * calc.attempts; // Use exact decimal attempts
                 const itemCost = quantity * itemPrice;
                 materialCost += itemCost;
 
-                // Store breakdown by item name with quantity and unit price
-                const itemName = getItemName(cost.itemHrid, itemDetail?.name || cost.itemHrid);
                 materialBreakdown[itemName] = {
                     cost: itemCost,
                     quantity: quantity,
@@ -399,20 +386,12 @@ function generateCostsByLevelTable(
         // Add protection item cost (but NOT for Philosopher's Mirror - it uses different mechanics)
         let protectionCost = 0;
         if (calc.protectionCount > 0 && protectionItemHrid && protectionItemHrid !== '/items/philosophers_mirror') {
-            const protectionItemDetail = gameData.itemDetailMap[protectionItemHrid];
-            let protectionPrice = 0;
-            let protectionIsOutlier = false;
-
-            const protectionPriceInfo = getItemPriceOutlierInfo(protectionItemHrid, { mode: 'ask' });
-            if (protectionPriceInfo.value) {
-                protectionPrice = protectionPriceInfo.value;
-                protectionIsOutlier = protectionPriceInfo.isOutlier;
-            } else {
-                protectionPrice = protectionItemDetail?.sellPrice || 0;
-            }
-
+            const {
+                name: protectionName,
+                price: protectionPrice,
+                isOutlier: protectionIsOutlier,
+            } = priceFor(protectionItemHrid);
             protectionCost = calc.protectionCount * protectionPrice;
-            const protectionName = getItemName(protectionItemHrid, protectionItemDetail?.name || protectionItemHrid);
             materialBreakdown[protectionName] = {
                 cost: protectionCost,
                 quantity: calc.protectionCount,
@@ -465,7 +444,7 @@ function generateCostsByLevelTable(
                 mirrorPriceIsOutlier || costData[level - 3].isOutlier || costData[level - 2].isOutlier;
 
             // Find first level where mirror becomes cheaper
-            if (mirrorStartLevel === null && mirrorCost < traditionalCost) {
+            if (mirrorStartLevel === null && costData[level - 1].isMirrorCheaper) {
                 mirrorStartLevel = level;
             }
         }
@@ -479,7 +458,7 @@ function generateCostsByLevelTable(
     }
 
     // Add Philosopher's Mirror summary banner (if applicable)
-    if (isPhilosopherMirror && mirrorStartLevel !== null) {
+    if (mirrorStartLevel !== null) {
         lines.push(
             '<div style="background: linear-gradient(90deg, rgba(255, 215, 0, 0.15), rgba(255, 215, 0, 0.05)); border: 1px solid #FFD700; border-radius: 4px; padding: 8px; margin-bottom: 8px;">'
         );
@@ -541,7 +520,7 @@ function generateCostsByLevelTable(
 
         // Highlight row if mirror is cheaper
         let rowStyle = borderStyle;
-        if (isPhilosopherMirror && data.isMirrorCheaper) {
+        if (data.isMirrorCheaper) {
             rowStyle += ' background: linear-gradient(90deg, rgba(255, 215, 0, 0.15), rgba(255, 215, 0, 0.05));';
         }
 
@@ -562,7 +541,7 @@ function generateCostsByLevelTable(
                 const unitPrice = Math.round(matData.unitPrice).toLocaleString();
                 const qty =
                     matData.quantity % 1 === 0
-                        ? Math.round(matData.quantity).toLocaleString()
+                        ? matData.quantity.toLocaleString()
                         : matData.quantity.toLocaleString(undefined, {
                               minimumFractionDigits: 2,
                               maximumFractionDigits: 2,
@@ -620,13 +599,11 @@ function generateCostsByLevelTable(
 export function getProtectFromLevelFromUI(panel) {
     // Find the "Protect From Level" input (zh: 保护起始等级)
     const protectFromLevelLabels = getProtectFromLevelLabels();
-    const labels = Array.from(panel.querySelectorAll('*')).filter(
-        (el) => protectFromLevelLabels.has(el.textContent.trim()) && el.children.length === 0
+    const label = Array.from(panel.querySelectorAll('*')).find(
+        (el) => el.children.length === 0 && protectFromLevelLabels.has(el.textContent.trim())
     );
-
-    if (labels.length > 0) {
-        const parent = labels[0].parentElement;
-        const input = parent.querySelector('input[type="number"], input[type="text"]');
+    if (label) {
+        const input = label.parentElement.querySelector('input[type="number"], input[type="text"]');
         if (input && input.value) {
             const value = parseInt(input.value, 10);
             return Math.max(0, Math.min(20, value)); // Clamp 0-20
@@ -974,9 +951,26 @@ function formatEnhancementDisplay(
     lines.push('</div>'); // Close grid
     lines.push('</div>'); // Close stats section
 
-    // Costs by level table for all 20 levels
+    // All twenty levels and the per-attempt summary use the same material quotes.
+    const gameData = dataManager.getInitClientData();
+    const prices = new Map();
+    const priceFor = (hrid) => {
+        if (!prices.has(hrid)) {
+            const detail = gameData.itemDetailMap[hrid];
+            const quote =
+                hrid === '/items/coin'
+                    ? { value: 1, isOutlier: false }
+                    : getItemPriceOutlierInfo(hrid, { mode: 'ask' });
+            prices.set(hrid, {
+                name: getItemName(hrid, detail?.name || hrid),
+                price: quote.value || detail?.sellPrice || 0,
+                isOutlier: quote.value ? quote.isOutlier : false,
+            });
+        }
+        return prices.get(hrid);
+    };
     const costsByLevelHTML = generateCostsByLevelTable(
-        panel,
+        priceFor,
         params,
         itemDetails,
         protectFromLevel,
@@ -993,28 +987,9 @@ function formatEnhancementDisplay(
             `<div style="color: #ffa500; font-weight: bold; margin-bottom: 6px; font-size: 0.95em;">${t('enhancementDisplay.materialsPerAttemptHeader')}</div>`
         );
 
-        // Get game data for item names
-        const gameData = dataManager.getInitClientData();
-
         // Materials per attempt with pricing
         enhancementCosts.forEach((cost) => {
-            const itemDetail = gameData.itemDetailMap[cost.itemHrid];
-            const itemName = itemDetail ? getItemName(cost.itemHrid, itemDetail.name) : cost.itemHrid;
-
-            // Get price
-            let itemPrice = 0;
-            let itemIsOutlier = false;
-            if (cost.itemHrid === '/items/coin') {
-                itemPrice = 1;
-            } else {
-                const priceInfo = getItemPriceOutlierInfo(cost.itemHrid, { mode: 'ask' });
-                if (priceInfo.value) {
-                    itemPrice = priceInfo.value;
-                    itemIsOutlier = priceInfo.isOutlier;
-                } else {
-                    itemPrice = itemDetail?.sellPrice || 0;
-                }
-            }
+            const { name: itemName, price: itemPrice, isOutlier: itemIsOutlier } = priceFor(cost.itemHrid);
 
             const totalCost = cost.count * itemPrice;
             const formattedCount = Number.isInteger(cost.count)
@@ -1028,22 +1003,11 @@ function formatEnhancementDisplay(
         // Show protection item cost if protection is active (level 2+) AND item is equipped
         if (protectFromLevel >= 2) {
             if (protectionItemHrid) {
-                const protectionItemDetail = gameData.itemDetailMap[protectionItemHrid];
-                const protectionItemName = getItemName(
-                    protectionItemHrid,
-                    protectionItemDetail?.name || protectionItemHrid
-                );
-
-                // Get protection item price
-                let protectionPrice = 0;
-                let protectionIsOutlier = false;
-                const protectionPriceInfo = getItemPriceOutlierInfo(protectionItemHrid, { mode: 'ask' });
-                if (protectionPriceInfo.value) {
-                    protectionPrice = protectionPriceInfo.value;
-                    protectionIsOutlier = protectionPriceInfo.isOutlier;
-                } else {
-                    protectionPrice = protectionItemDetail?.sellPrice || 0;
-                }
+                const {
+                    name: protectionItemName,
+                    price: protectionPrice,
+                    isOutlier: protectionIsOutlier,
+                } = priceFor(protectionItemHrid);
 
                 lines.push(
                     `<div style="font-size: 0.85em; color: #ffa500; margin-top: 4px;">1× ${protectionItemName} <span style="color: #888;">${t('enhancementDisplay.ifUsedSuffix')} (@${protectionPrice.toLocaleString()})</span>${buildOutlierPriceWarningIcon(protectionIsOutlier)}</div>`
@@ -1074,7 +1038,6 @@ function formatEnhancementDisplay(
     );
     lines.push('</div>');
 
-    lines.push('</div>'); // Close targets section
     lines.push('</div>'); // Close main container
 
     return lines.join('');
@@ -1301,12 +1264,16 @@ function showCostsTableModal(container) {
     backdrop.appendChild(modal);
     document.body.appendChild(backdrop);
 
+    const close = () => {
+        document.removeEventListener('keydown', escHandler);
+        observer();
+        backdrop.remove();
+    };
+
     // Close button handler
     const closeBtn = modal.querySelector('#mwi-close-costs-modal');
     if (closeBtn) {
-        closeBtn.addEventListener('click', () => {
-            backdrop.remove();
-        });
+        closeBtn.addEventListener('click', close);
         closeBtn.addEventListener('mouseenter', () => {
             closeBtn.style.color = '#ff0055';
         });
@@ -1317,17 +1284,12 @@ function showCostsTableModal(container) {
 
     // Backdrop click to close
     backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) {
-            backdrop.remove();
-        }
+        if (e.target === backdrop) close();
     });
 
     // ESC key to close
     const escHandler = (e) => {
-        if (e.key === 'Escape') {
-            backdrop.remove();
-            document.removeEventListener('keydown', escHandler);
-        }
+        if (e.key === 'Escape') close();
     };
     document.addEventListener('keydown', escHandler);
 
@@ -1335,10 +1297,7 @@ function showCostsTableModal(container) {
     const observer = createMutationWatcher(
         document.body,
         () => {
-            if (!document.body.contains(backdrop)) {
-                document.removeEventListener('keydown', escHandler);
-                observer();
-            }
+            if (!backdrop.isConnected) close();
         },
         { childList: true }
     );

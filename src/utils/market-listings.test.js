@@ -73,70 +73,23 @@ describe('mergeMarketListings', () => {
         expect(result).toEqual([]);
     });
 
-    test('removes filled listings once fully claimed', () => {
-        const current = [{ id: 1, price: 100, status: '/market_listing_status/active' }];
-        const updates = [
-            {
+    test.each([
+        [0, 0, false],
+        [5, 0, true],
+        [0, 50000, true],
+    ])(
+        'filled listing with %d items and %d coins unclaimed is retained: %s',
+        (unclaimedItemCount, unclaimedCoinCount, keep) => {
+            const current = [{ id: 1, price: 100, status: '/market_listing_status/active' }];
+            const update = {
                 id: 1,
                 price: 100,
                 status: '/market_listing_status/filled',
-                unclaimedItemCount: 0,
-                unclaimedCoinCount: 0,
-            },
-        ];
-
-        const result = mergeMarketListings(current, updates);
-
-        expect(result).toEqual([]);
-    });
-
-    test('keeps filled listings with unclaimed items', () => {
-        const current = [{ id: 1, price: 100, status: '/market_listing_status/active' }];
-        const updates = [
-            {
-                id: 1,
-                price: 100,
-                status: '/market_listing_status/filled',
-                unclaimedItemCount: 5,
-                unclaimedCoinCount: 0,
-            },
-        ];
-
-        const result = mergeMarketListings(current, updates);
-
-        expect(result).toEqual([
-            {
-                id: 1,
-                price: 100,
-                status: '/market_listing_status/filled',
-                unclaimedItemCount: 5,
-                unclaimedCoinCount: 0,
-            },
-        ]);
-    });
-
-    test('keeps filled listings with unclaimed coins', () => {
-        const current = [{ id: 1, price: 100, status: '/market_listing_status/active' }];
-        const updates = [
-            {
-                id: 1,
-                price: 100,
-                status: '/market_listing_status/filled',
-                unclaimedItemCount: 0,
-                unclaimedCoinCount: 50000,
-            },
-        ];
-
-        const result = mergeMarketListings(current, updates);
-
-        expect(result).toEqual([
-            {
-                id: 1,
-                price: 100,
-                status: '/market_listing_status/filled',
-                unclaimedItemCount: 0,
-                unclaimedCoinCount: 50000,
-            },
-        ]);
-    });
+                unclaimedItemCount,
+                unclaimedCoinCount,
+            };
+            const expected = keep ? [{ ...update }] : [];
+            expect(mergeMarketListings(current, [update])).toEqual(expected);
+        }
+    );
 });

@@ -92,6 +92,7 @@ describe('buildEnhancementModel', () => {
         const [failure1] = model.perLevelOutcomeDistributions[1];
         expect(failure1).toEqual({ prob: 0.55, nextLevel: 0, net: -6000 });
 
+        expect(model.perLevelOutcomeDistributions[2][0]).toEqual({ prob: 0.55, nextLevel: 1, net: -6000 });
         expect(model.protectionCostOnFailure).toBe(5000);
         expect(model.maxSinglePossibleLoss).toBe(6000);
     });
@@ -102,12 +103,12 @@ describe('buildEnhancementModel', () => {
             targetLevel: 5,
             protectFrom: 0,
             blessedTea: true,
-            guzzlingBonus: 1,
+            guzzlingBonus: 1.5,
         });
 
         const [failure0, normal0, skip0] = model.perLevelOutcomeDistributions[0];
         const successChance = 0.5;
-        const skipChance = successChance * 0.01;
+        const skipChance = successChance * 0.015;
         const remaining = successChance - skipChance;
 
         expect(failure0.prob).toBeCloseTo(0.5, 10);
@@ -124,7 +125,7 @@ describe('buildEnhancementModel', () => {
             targetLevel: 2,
             protectFrom: 0,
             blessedTea: true,
-            guzzlingBonus: 1,
+            guzzlingBonus: 1.5,
         });
 
         expect(model.perLevelOutcomeDistributions[1]).toHaveLength(2);
@@ -133,14 +134,13 @@ describe('buildEnhancementModel', () => {
     });
 
     test('stepFn resolves the chosen branch and isTargetReached/initialState match startLevel/targetLevel', () => {
-        const model = buildEnhancementModel('/items/widget', { ...NEUTRAL_PARAMS, targetLevel: 2, startLevel: 0 });
+        const model = buildEnhancementModel('/items/widget', { ...NEUTRAL_PARAMS, targetLevel: 2, startLevel: 1 });
 
-        expect(model.initialState).toEqual({ level: 0 });
+        expect(model.initialState).toEqual({ level: 1 });
         expect(model.isTargetReached({ level: 2 })).toBe(true);
         expect(model.isTargetReached({ level: 1 })).toBe(false);
 
-        // rng() = 0.9 misses the 0.5 failure-branch cumulative, landing on the success branch
-        const nextState = model.stepFn({ balance: 10000, level: 0 }, () => 0.9);
-        expect(nextState).toEqual({ balance: 9000, level: 1 });
+        const nextState = model.stepFn({ balance: 10000, ...model.initialState }, () => 0.9);
+        expect(nextState).toEqual({ balance: 9000, level: 2 });
     });
 });

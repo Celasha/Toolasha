@@ -25,7 +25,7 @@ import { calculateEnhancementPath, getRealisticBaseItemPrice } from './tooltip-e
 // the cape setting and custom prices, which are part of the key, and on market prices, which clear it.
 const _pathCostCache = new Map();
 
-marketAPI.on(() => _pathCostCache.clear());
+marketAPI.on(clearUntradableCapeValueCache);
 
 /**
  * Drop every remembered cape enhancement cost.
@@ -64,18 +64,15 @@ export function getUntradableCapeValue(itemHrid, enhancementLevel = 0) {
         return null;
     }
 
-    const levelZeroValue = isRefinedCape(itemHrid) ? getRealisticBaseItemPrice(itemHrid) : getCapeBaseValue();
-    if (!(enhancementLevel > 0)) {
-        return levelZeroValue;
-    }
-
-    try {
-        const totalCost = getEnhancementPathCost(itemHrid, enhancementLevel);
-        if (totalCost !== null) {
-            return totalCost;
+    if (enhancementLevel > 0) {
+        try {
+            const totalCost = getEnhancementPathCost(itemHrid, enhancementLevel);
+            if (totalCost !== null) {
+                return totalCost;
+            }
+        } catch (error) {
+            console.error('[UntradableCapeValue] Enhancement path failed for', itemHrid, enhancementLevel, error);
         }
-    } catch (error) {
-        console.error('[UntradableCapeValue] Enhancement path failed for', itemHrid, enhancementLevel, error);
     }
-    return levelZeroValue;
+    return isRefinedCape(itemHrid) ? getRealisticBaseItemPrice(itemHrid) : getCapeBaseValue();
 }

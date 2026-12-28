@@ -32,7 +32,6 @@ class AutoFillPrice {
      * Initialize auto-fill price feature
      */
     initialize() {
-        // Guard FIRST (before feature check)
         if (this.isInitialized) {
             return;
         }
@@ -43,7 +42,6 @@ class AutoFillPrice {
 
         this.isInitialized = true;
 
-        // Register DOM observer for marketplace order modals
         this.registerDOMObservers();
 
         this.isActive = true;
@@ -53,7 +51,6 @@ class AutoFillPrice {
      * Register DOM observers for order modals
      */
     registerDOMObservers() {
-        // Watch for order modals appearing
         const unregister = domObserver.onClass('auto-fill-price', 'Modal_modalContainer', (modal) => {
             // Check if this is a marketplace order modal (not instant buy/sell)
             const header = modal.querySelector('div[class*="MarketplacePanel_header"]');
@@ -74,7 +71,6 @@ class AutoFillPrice {
                 return;
             }
 
-            // Handle the order modal
             this.handleOrderModal(modal);
         });
 
@@ -92,7 +88,6 @@ class AutoFillPrice {
         }
         this.processedModals.add(modal);
 
-        // Find the "Best Price" button/label
         const bestPriceLabel = modal.querySelector('span[class*="MarketplacePanel_bestPrice"]');
         if (!bestPriceLabel) {
             return;
@@ -114,12 +109,9 @@ class AutoFillPrice {
             return;
         }
 
-        // Click the best price label to populate the suggested price
         bestPriceLabel.click();
 
-        // Adjust price after clicking to be optimally competitive
-        // For buy orders: increment by 1 to outbid
-        // For sell orders: depends on user setting (match or undercut)
+        // Let the game populate the price before applying this side's configured adjustment.
         const adjustTimeout = setTimeout(() => {
             this.adjustPrice(modal, isBuyOrder, isSellOrder);
         }, 50);
@@ -133,7 +125,6 @@ class AutoFillPrice {
      * @param {boolean} isSellOrder - True if sell order
      */
     adjustPrice(modal, isBuyOrder, isSellOrder) {
-        // Find the price input container
         const inputContainer = modal.querySelector(
             'div[class*="MarketplacePanel_inputContainer"] div[class*="MarketplacePanel_priceInputs"]'
         );
@@ -141,36 +132,20 @@ class AutoFillPrice {
             return;
         }
 
-        // Find the increment/decrement buttons
         const buttonContainers = inputContainer.querySelectorAll('div[class*="MarketplacePanel_buttonContainer"]');
 
         if (buttonContainers.length < 3) {
             return;
         }
 
-        if (isBuyOrder) {
-            const buyStrategy = config.getSettingValue('market_autoFillBuyStrategy', 'outbid');
+        let strategy;
+        if (isBuyOrder) strategy = config.getSettingValue('market_autoFillBuyStrategy', 'outbid');
+        else if (isSellOrder) strategy = config.getSettingValue('market_autoFillSellStrategy', 'match');
+        else return;
 
-            if (buyStrategy === 'outbid') {
-                // Click the 3rd button container's button (increment)
-                const button = buttonContainers[2].querySelector('div button');
-                if (button) button.click();
-            } else if (buyStrategy === 'undercut') {
-                // Click the 2nd button container's button (decrement)
-                const button = buttonContainers[1].querySelector('div button');
-                if (button) button.click();
-            }
-            // If 'match', do nothing (use best buy price as-is)
-        } else if (isSellOrder) {
-            const sellStrategy = config.getSettingValue('market_autoFillSellStrategy', 'match');
-
-            if (sellStrategy === 'undercut') {
-                // Click the 2nd button container's button (decrement)
-                const button = buttonContainers[1].querySelector('div button');
-                if (button) button.click();
-            }
-            // If 'match', do nothing (use best sell price as-is)
-        }
+        // Match leaves the best offer untouched. Only buy orders can outbid.
+        if (strategy === 'undercut') buttonContainers[1].querySelector('div button')?.click();
+        else if (isBuyOrder && strategy === 'outbid') buttonContainers[2].querySelector('div button')?.click();
     }
 
     /**

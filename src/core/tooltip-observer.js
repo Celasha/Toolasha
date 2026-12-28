@@ -48,10 +48,7 @@ class TooltipObserver {
             notifyClose: options.notifyClose === true,
         });
 
-        // Auto-initialize if first subscriber
-        if (!this.isInitialized) {
-            this.initialize();
-        }
+        this.initialize();
     }
 
     /**
@@ -72,9 +69,13 @@ class TooltipObserver {
      * @private
      */
     notifySubscribers(element) {
-        const needsCloseNotification = Array.from(this.subscribers.values()).some(
-            (subscriber) => subscriber.notifyClose
-        );
+        let needsCloseNotification = false;
+        for (const subscriber of this.subscribers.values()) {
+            if (subscriber.notifyClose) {
+                needsCloseNotification = true;
+                break;
+            }
+        }
 
         // Current production subscribers only need open notifications. Avoid creating
         // one MutationObserver per transient tooltip unless close events are requested.

@@ -3,7 +3,11 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 vi.mock('../../core/config.js', () => ({
-    default: { getSetting: (_key, fallback) => fallback, COLOR_XP_RATE: '#0f0', COLOR_REMAINING_XP: '#fff' },
+    default: {
+        getSetting: (key) => ['xpTracker', 'xpTracker_timeTillLevel', 'skillRemainingXP_blackBorder'].includes(key),
+        COLOR_XP_RATE: '#0f0',
+        COLOR_REMAINING_XP: '#fff',
+    },
 }));
 vi.mock('../../core/data-manager.js', () => ({
     default: {
@@ -25,6 +29,7 @@ vi.mock('../../utils/game-lookups.js', () => ({
 import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import storage from '../../core/storage.js';
+import webSocketHook from '../../core/websocket.js';
 import remainingXP from './remaining-xp.js';
 import { XPTracker } from './xp-tracker.js';
 
@@ -112,8 +117,13 @@ test('a pending history read cannot resurrect a disabled tracker or register dup
     tracker.disable();
     resolve({});
     await init;
-    expect(dataManager.on).toHaveBeenCalledTimes(2);
-    expect(dataManager.off).toHaveBeenCalledTimes(2);
+    for (const source of [dataManager, webSocketHook]) {
+        expect(source.on).toHaveBeenCalledTimes(2);
+        expect(source.off).toHaveBeenCalledTimes(2);
+        for (const [event, handler] of source.on.mock.calls) {
+            expect(source.off).toHaveBeenCalledWith(event, handler);
+        }
+    }
     expect(domObserver.onClass).not.toHaveBeenCalled();
     expect(storage.set).not.toHaveBeenCalled();
 });
@@ -150,13 +160,21 @@ test('deferred callbacks captured before teardown cannot reactivate old trackers
     storage.get.mockResolvedValueOnce({});
     await tracker.initialize();
     remainingXP.initialize();
-    const callbacks = dataManager.on.mock.calls.map(([, fn]) => fn);
+    const callbacks = [...dataManager.on.mock.calls];
     tracker.disable();
     remainingXP.disable();
+    storage.get.mockResolvedValueOnce({});
+    await tracker.initialize();
+    remainingXP.initialize();
+    const refresh = vi.spyOn(remainingXP, 'updateSingleSkillBar');
     storage.get.mockClear();
     storage.set.mockClear();
-    for (const callback of callbacks) await callback(dataManager.characterData);
+    const action = { endCharacterSkills: [{ skillHrid: '/skills/milking', experience: 50 }] };
+    for (const [event, callback] of callbacks) {
+        await callback(event === 'action_completed' ? action : dataManager.characterData);
+    }
     expect(storage.get).not.toHaveBeenCalled();
     expect(storage.set).not.toHaveBeenCalled();
-    expect(tracker.characterId).toBeNull();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(tracker.characterId).toBe(1);
 });

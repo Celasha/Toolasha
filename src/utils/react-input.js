@@ -9,7 +9,6 @@
 
 /**
  * Set value on a React-controlled input element
- * This is the critical pattern for making React recognize programmatic changes
  *
  * @param {HTMLInputElement} input - Input element (text, number, etc.)
  * @param {string|number} value - Value to set
@@ -26,10 +25,8 @@ export function setReactInputValue(input, value, options = {}) {
         return;
     }
 
-    // Save the current value
     const lastValue = input.value;
 
-    // Set the new value directly on the DOM
     input.value = value;
 
     // This is the critical part: React stores an internal _valueTracker
@@ -40,7 +37,6 @@ export function setReactInputValue(input, value, options = {}) {
         tracker.setValue(lastValue);
     }
 
-    // Dispatch events based on options
     if (dispatchInput) {
         const inputEvent = new Event('input', { bubbles: true });
         inputEvent.simulated = true;
@@ -53,7 +49,6 @@ export function setReactInputValue(input, value, options = {}) {
         input.dispatchEvent(changeEvent);
     }
 
-    // Focus the input to show the value
     if (focus) {
         input.focus();
     }
@@ -114,8 +109,8 @@ export function typeIntoReactInput(input, value) {
  * Check if an input element is React-controlled
  * React-controlled inputs have an internal _valueTracker property
  *
- * @param {HTMLInputElement} input - Input element to check
- * @returns {boolean} True if React-controlled
+ * @param {HTMLInputElement|null|undefined} input - Input element to check
+ * @returns {boolean|null|undefined} Whether a tracker exists, or the absent input as supplied
  */
 export function isReactControlledInput(input) {
     return input && input._valueTracker !== undefined;
@@ -134,7 +129,6 @@ export function setSelectValue(select, value, dispatchChange = true) {
         return;
     }
 
-    // Find and select the option
     for (let i = 0; i < select.options.length; i++) {
         if (select.options[i].value === value) {
             select.options[i].selected = true;
@@ -142,7 +136,6 @@ export function setSelectValue(select, value, dispatchChange = true) {
         }
     }
 
-    // Dispatch change event
     if (dispatchChange) {
         select.dispatchEvent(new Event('change', { bubbles: true }));
     }
@@ -163,7 +156,6 @@ export function setCheckboxValue(input, checked, dispatchChange = true) {
 
     input.checked = checked;
 
-    // Dispatch change event
     if (dispatchChange) {
         input.dispatchEvent(new Event('change', { bubbles: true }));
     }

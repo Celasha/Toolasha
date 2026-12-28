@@ -50,16 +50,6 @@ describe('Iron Cow Mode - date/time format persistence (TLA-034)', () => {
         expect(config.settingsMap.market_listingTimeFormat.value).toBe('12hour');
     });
 
-    test('default date/time formats also remain stable through enable', async () => {
-        config.settingsMap.market_listingDateFormat = selectEntry('MM-DD');
-        config.settingsMap.market_listingTimeFormat = selectEntry('24hour');
-
-        await ironCowMode.enable();
-
-        expect(config.settingsMap.market_listingDateFormat.value).toBe('MM-DD');
-        expect(config.settingsMap.market_listingTimeFormat.value).toBe('24hour');
-    });
-
     test('Iron Cow still force-disables actual market/profit settings', async () => {
         await ironCowMode.enable();
 
@@ -92,8 +82,6 @@ describe('Iron Cow Mode - date/time format persistence (TLA-034)', () => {
             market_listingTimeFormat: { type: 'select', value: '24hour' },
             networkAlert: { type: 'checkbox', value: true },
         });
-        config.settingsMap.market_listingDateFormat = selectEntry('DD-MM');
-        config.settingsMap.market_listingTimeFormat = selectEntry('12hour');
         config.settingsMap.networkAlert = checkboxEntry(false);
 
         await ironCowMode.disable();

@@ -6,43 +6,36 @@
 import marketAPI from '../../api/marketplace.js';
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
-import { calculateDungeonTokenValue } from '../../utils/token-valuation.js';
+import { calculateDungeonTokenValue, DUNGEON_TOKEN_HRIDS } from '../../utils/token-valuation.js';
 import { getItemPriceOutlierInfo } from '../../utils/market-data.js';
 import { resolveShopRedemptionValue, resolveCurrencyValue } from '../../utils/shop-redemption-valuation.js';
 import { getCustomPrice } from '../settings/custom-price-overrides.js';
 import { calculatePriceAfterTax } from '../../utils/profit-helpers.js';
 import { calculateEVBatch } from '../../utils/ev-worker-manager.js';
-import { MARKET_TAX } from '../../utils/profit-constants.js';
+import { COWBELL_BAG_HRID, COWBELL_BAG_TAX, MARKET_TAX } from '../../utils/profit-constants.js';
 import { getItemName } from '../../utils/game-i18n.js';
 import { getCapeBaseValue, isRefinedCape, isUntradableCape } from '../../utils/untradable-cape.js';
+
+function getDropValue(avgCount, dropRate, { value, needsTax }, marketTax) {
+    const gross = avgCount * dropRate * value;
+    return needsTax ? calculatePriceAfterTax(gross, marketTax) : gross;
+}
 
 /**
  * ExpectedValueCalculator class handles EV calculations for openable containers
  */
 class ExpectedValueCalculator {
     constructor() {
-        // Constants
         this.MARKET_TAX = MARKET_TAX;
         this.CONVERGENCE_ITERATIONS = 4; // Nested container convergence
 
-        // Cache for container EVs
         this.containerCache = new Map();
 
-        // Special item HRIDs
         this.COIN_HRID = '/items/coin';
         this.COWBELL_HRID = '/items/cowbell';
-        this.COWBELL_BAG_HRID = '/items/bag_of_10_cowbells';
+        this.COWBELL_BAG_HRID = COWBELL_BAG_HRID;
+        this.DUNGEON_TOKENS = [...DUNGEON_TOKEN_HRIDS];
 
-        // Dungeon token HRIDs
-        this.DUNGEON_TOKENS = [
-            '/items/chimerical_token',
-            '/items/sinister_token',
-            '/items/enchanted_token',
-            '/items/pirate_token',
-            '/items/constellation_token',
-        ];
-
-        // Flag to track if initialized
         this.isInitialized = false;
 
         // Retry handler reference for cleanup
@@ -85,7 +78,6 @@ class ExpectedValueCalculator {
 
         this.isInitialized = true;
 
-        // Notify listeners that calculator is ready
         dataManager.emit('expected_value_initialized', { timestamp: Date.now() });
 
         return true;
@@ -101,7 +93,6 @@ class ExpectedValueCalculator {
             return;
         }
 
-        // Get all openable container HRIDs
         const containerHrids = Object.keys(initData.openableLootDropMap);
 
         // Iterate 4 times for convergence (handles nesting depth)
@@ -109,7 +100,6 @@ class ExpectedValueCalculator {
             // Build price map for all items (includes cached container EVs from previous iterations)
             const priceMap = this.buildPriceMap(containerHrids, initData);
 
-            // Prepare container data for workers
             const containerData = containerHrids.map((containerHrid) => ({
                 containerHrid,
                 dropTable: initData.openableLootDropMap[containerHrid],
@@ -117,11 +107,9 @@ class ExpectedValueCalculator {
                 MARKET_TAX: this.MARKET_TAX,
             }));
 
-            // Calculate all containers in parallel using workers
             try {
                 const results = await calculateEVBatch(containerData);
 
-                // Update cache with results
                 for (const result of results) {
                     if (result.ev !== null) {
                         this.containerCache.set(result.containerHrid, result.ev);
@@ -192,28 +180,23 @@ class ExpectedValueCalculator {
             return null;
         }
 
-        // Get drop table for this container
         const dropTable = initData.openableLootDropMap[containerHrid];
         if (!dropTable || dropTable.length === 0) {
             return null;
         }
 
         let totalExpectedValue = 0;
-        let _missingDataCount = 0;
 
-        // Calculate expected value for each drop
         for (const drop of dropTable) {
             const itemHrid = drop.itemHrid;
             const dropRate = drop.dropRate || 0;
             const minCount = drop.minCount || 0;
             const maxCount = drop.maxCount || 0;
 
-            // Skip invalid drops
             if (dropRate <= 0 || (minCount === 0 && maxCount === 0)) {
                 continue;
             }
 
-            // Calculate average drop count
             const avgCount = (minCount + maxCount) / 2;
 
             // Resolve price together with the tax contract - tax strictly follows needsTax,
@@ -221,19 +204,13 @@ class ExpectedValueCalculator {
             // allowIndirect: same resolver and formula as the worker path - the fallback pass
             // (worker unavailable) must price identically, including tier-3 container-EV chains.
             const resolved = this.resolveSellSideValue(itemHrid, 0, { allowIndirect: true });
-
             if (!resolved) {
-                _missingDataCount++;
                 continue; // Skip drops with missing data
             }
 
-            const dropValue = resolved.needsTax
-                ? calculatePriceAfterTax(avgCount * dropRate * resolved.value, this.MARKET_TAX)
-                : avgCount * dropRate * resolved.value;
-            totalExpectedValue += dropValue;
+            totalExpectedValue += getDropValue(avgCount, dropRate, resolved, this.MARKET_TAX);
         }
 
-        // Cache the result for future lookups
         if (totalExpectedValue > 0) {
             this.containerCache.set(containerHrid, totalExpectedValue);
         }
@@ -278,7 +255,7 @@ class ExpectedValueCalculator {
             if (bagValue > 0) {
                 // Apply 18% market tax (Cowbell Bag only), then divide by 10
                 return {
-                    value: calculatePriceAfterTax(bagValue, 0.18) / 10,
+                    value: calculatePriceAfterTax(bagValue, COWBELL_BAG_TAX) / 10,
                     source: 'cowbell',
                     needsTax: false,
                     isOutlier: bagPriceInfo.isOutlier,
@@ -467,13 +444,11 @@ class ExpectedValueCalculator {
             return null;
         }
 
-        // Get item details
         const itemDetails = dataManager.getItemDetails(itemHrid);
         if (!itemDetails) {
             return null;
         }
 
-        // Verify this is an openable container
         if (!itemDetails.isOpenable) {
             return null; // Not an openable container
         }
@@ -535,27 +510,19 @@ class ExpectedValueCalculator {
                 continue;
             }
 
-            // Get item details
             const itemDetails = dataManager.getItemDetails(itemHrid);
             if (!itemDetails) {
                 continue;
             }
 
-            // Calculate average count
             const avgCount = (minCount + maxCount) / 2;
 
-            // Get price
             const priceInfo = this.getDropPriceInfo(itemHrid, { allowIndirect, allowOtherSide });
             const price = priceInfo.value;
 
             // Tax strictly follows the resolver's needsTax contract - never item tradability,
             // which real game data omits entirely for untradeable items.
-            const dropValue =
-                price !== null
-                    ? priceInfo.needsTax
-                        ? calculatePriceAfterTax(avgCount * dropRate * price, this.MARKET_TAX)
-                        : avgCount * dropRate * price
-                    : 0;
+            const dropValue = price !== null ? getDropValue(avgCount, dropRate, priceInfo, this.MARKET_TAX) : 0;
 
             drops.push({
                 itemHrid,
@@ -569,7 +536,6 @@ class ExpectedValueCalculator {
             });
         }
 
-        // Sort by expected value (highest first)
         drops.sort((a, b) => b.expectedValue - a.expectedValue);
 
         return drops;

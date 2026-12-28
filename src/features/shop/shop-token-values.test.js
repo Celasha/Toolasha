@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
     entries: [],
     prices: {},
     priceLookup: vi.fn(),
+    resolvePricingSide: vi.fn(() => 'bid'),
+    calculateExpectedValue: vi.fn(),
     capeBase: 0,
     containers: {},
     getSetting: vi.fn(() => true),
@@ -22,19 +24,20 @@ vi.mock('../../utils/special-currency-shop.js', () => ({
     getAllSpecialCurrencyShopEntries: () => mocks.entries,
 }));
 vi.mock('../../utils/market-data.js', () => ({
-    getItemPriceOutlierInfo: (hrid) => {
-        mocks.priceLookup(hrid);
+    getItemPriceOutlierInfo: (hrid, options) => {
+        mocks.priceLookup(hrid, options);
         return mocks.prices[hrid] || { value: 0, isOutlier: false };
     },
 }));
 vi.mock('../../utils/token-valuation.js', () => ({
     DUNGEON_TOKEN_HRIDS: new Set(['/items/chimerical_token']),
-    resolvePricingSide: () => 'bid',
+    LABYRINTH_TOKEN_HRID: '/items/labyrinth_token',
+    resolvePricingSide: mocks.resolvePricingSide,
 }));
 vi.mock('../market/expected-value-calculator.js', () => ({
     default: {
         getCachedValue: (hrid) => mocks.containers[hrid] ?? null,
-        calculateExpectedValue: () => null,
+        calculateExpectedValue: mocks.calculateExpectedValue,
     },
 }));
 vi.mock('../../utils/untradable-cape.js', () => ({
@@ -101,12 +104,13 @@ describe('openable containers with no market price', () => {
     const chest = (itemHrid, tokenCost) => ({ ...entry(itemHrid, '/items/task_token', tokenCost), isOpenable: true });
 
     test('are worth the expected value of opening them', () => {
-        mocks.containers['/items/large_treasure_chest'] = 30_000;
+        mocks.calculateExpectedValue.mockReturnValueOnce({ expectedValue: 30000 });
         expect(getShopRowValue(chest('/items/large_treasure_chest', 30))).toMatchObject({
             perToken: 1000,
             isAssumed: false,
             isContainer: true,
         });
+        expect(mocks.calculateExpectedValue).toHaveBeenCalledWith('/items/large_treasure_chest');
     });
 
     test('a market price wins over the expected value', () => {
@@ -136,8 +140,12 @@ describe('getBestEntryByCurrency', () => {
             entry('/items/a', '/items/labyrinth_token', 10),
             entry('/items/b', '/items/labyrinth_token', 30),
             entry('/items/chance_cape', '/items/labyrinth_token', 10000),
+            entry('/items/a', '/items/task_token', 1),
+            entry('/items/b', '/items/task_token', 10),
         ];
-        expect(getBestEntryByCurrency().get('/items/labyrinth_token')).toBe('/items/b');
+        const best = getBestEntryByCurrency();
+        expect(best.get('/items/labyrinth_token')).toBe('/items/b');
+        expect(best.get('/items/task_token')).toBe('/items/a');
     });
 });
 
@@ -145,6 +153,8 @@ describe('ShopTokenValues rendering', () => {
     let feature;
 
     beforeEach(() => {
+        vi.clearAllMocks();
+        vi.useFakeTimers();
         document.body.innerHTML = '';
         mocks.capeBase = 0;
         mocks.prices = { '/items/chimerical_essence': { value: 500, isOutlier: false } };
@@ -155,7 +165,10 @@ describe('ShopTokenValues rendering', () => {
         feature = new ShopTokenValues();
     });
 
-    afterEach(() => feature.disable());
+    afterEach(() => {
+        feature.disable();
+        vi.useRealTimers();
+    });
 
     test('skips pricing when no shop is mounted and ranks only currencies in mounted shops', () => {
         mocks.entries.push(entry('/items/task_crystal', '/items/task_token', 10));
@@ -167,8 +180,14 @@ describe('ShopTokenValues rendering', () => {
 
         document.body.innerHTML = `<div class="ShopPanel_shopItems__x">${dungeonTile('chimerical_essence', '1 Chimerical Token')}</div>`;
         feature.refreshAll();
-        expect(mocks.priceLookup).not.toHaveBeenCalledWith('/items/task_crystal');
-        expect(mocks.priceLookup).toHaveBeenCalledWith('/items/other');
+        expect(mocks.resolvePricingSide).toHaveBeenCalledWith(
+            'profitCalc_pricingMode',
+            'expectedValue_respectPricingMode'
+        );
+        expect(mocks.priceLookup.mock.calls).toEqual([
+            ['/items/chimerical_essence', { mode: 'bid' }],
+            ['/items/other', { mode: 'bid' }],
+        ]);
         expect(document.querySelector('.mwi-shop-token-value').textContent).not.toContain('★');
     });
 
@@ -179,13 +198,17 @@ describe('ShopTokenValues rendering', () => {
             ${dungeonTile('chimerical_quiver', '100,000 Coin')}
         </div>`;
         feature.refreshAll();
-        const rendered = [...document.querySelectorAll('.mwi-shop-token-value')];
-        expect(rendered).toHaveLength(2);
+        const tiles = document.querySelectorAll('.ShopPanel_shopItem__x');
+        const rendered = Array.from(tiles, (tile) => tile.querySelector('.mwi-shop-token-value'));
+        expect(rendered[2]).toBeNull();
         expect(rendered[0].textContent).toContain('★');
         expect(rendered[0].textContent).toContain('"value":"500"');
         expect(rendered[1].textContent).toContain('—');
         expect(rendered[1].textContent.endsWith('*')).toBe(true);
         expect(rendered[1].title).toContain('assumedTooltip');
+        tiles[1].querySelector('.ShopPanel_costs__x').textContent = '100,000 Coin';
+        feature.refreshAll();
+        expect(tiles[1].querySelector('.mwi-shop-token-value')).toBeNull();
     });
 
     test('renders on Task shop tiles, marks the best one, and leaves upgrade tiles bare', () => {
@@ -197,19 +220,33 @@ describe('ShopTokenValues rendering', () => {
 
         feature.refreshAll();
 
-        const rendered = [...document.querySelectorAll('.mwi-shop-token-value')];
-        expect(rendered).toHaveLength(2);
+        const rendered = Array.from(document.querySelectorAll('.TasksPanel_item__x'), (tile) =>
+            tile.querySelector('.mwi-shop-token-value')
+        );
+        expect(rendered[2]).toBeNull();
         expect(rendered[0].textContent).toContain('"value":"10"');
         expect(rendered[0].textContent).not.toContain('★');
         expect(rendered[1].textContent).toContain('★');
         expect(rendered[1].textContent).toContain('"value":"30"');
     });
 
-    test('is idempotent', () => {
+    test('initializes once and refreshes on a mounted shop without duplicating the label', () => {
         document.body.innerHTML = `<div class="ShopPanel_shopItems__x">${dungeonTile('chimerical_essence', '1 Chimerical Token')}</div>`;
-        feature.refreshAll();
-        feature.refreshAll();
+        const dispose = vi.fn();
+        mocks.onClass.mockReturnValue(dispose);
+        feature.initialize();
+        feature.initialize();
+        expect(mocks.onClass).toHaveBeenCalledTimes(3);
+        vi.advanceTimersByTime(500);
+        expect(document.querySelector('.mwi-shop-token-value').textContent).toContain('"value":"500"');
+        mocks.prices['/items/chimerical_essence'].value = 400;
+        mocks.onClass.mock.calls.find(([, name]) => name === 'ShopPanel_shopItems')[2]();
+        vi.advanceTimersByTime(100);
         expect(document.querySelectorAll('.mwi-shop-token-value')).toHaveLength(1);
+        expect(document.querySelector('.mwi-shop-token-value').textContent).toContain('"value":"400"');
+        feature.disable();
+        expect(dispose).toHaveBeenCalledTimes(3);
+        expect(document.querySelector('.mwi-shop-token-value')).toBeNull();
     });
 
     test('does not register when the setting is off', () => {

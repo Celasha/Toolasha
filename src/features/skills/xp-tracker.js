@@ -12,96 +12,27 @@ import { t } from '../../core/i18n.js';
 import { formatKMB } from '../../utils/formatters.js';
 import { getBarSkillHrid, removeXPLabel, updateXPLabel } from './xp-label.js';
 import { getSkillHridFromIconHref } from '../../utils/game-lookups.js';
+import { pushXP, WINDOW_10M, WINDOW_1H, WINDOW_1D, WINDOW_1W } from '../leaderboard/xp-history.js';
 
 const STORE_NAME = 'xpHistory';
-const WINDOW_10M = 10 * 60 * 1000;
-const WINDOW_1H = 60 * 60 * 1000;
-const WINDOW_1W = 7 * 24 * 60 * 60 * 1000;
-
-/**
- * Skill definitions matching game skill HRIDs
- */
-const SKILLS = [
-    { id: 'total_level', hrid: '/skills/total_level', name: 'Total Level' },
-    { id: 'milking', hrid: '/skills/milking', name: 'Milking' },
-    { id: 'foraging', hrid: '/skills/foraging', name: 'Foraging' },
-    { id: 'woodcutting', hrid: '/skills/woodcutting', name: 'Woodcutting' },
-    { id: 'cheesesmithing', hrid: '/skills/cheesesmithing', name: 'Cheesesmithing' },
-    { id: 'crafting', hrid: '/skills/crafting', name: 'Crafting' },
-    { id: 'tailoring', hrid: '/skills/tailoring', name: 'Tailoring' },
-    { id: 'cooking', hrid: '/skills/cooking', name: 'Cooking' },
-    { id: 'brewing', hrid: '/skills/brewing', name: 'Brewing' },
-    { id: 'alchemy', hrid: '/skills/alchemy', name: 'Alchemy' },
-    { id: 'enhancing', hrid: '/skills/enhancing', name: 'Enhancing' },
-    { id: 'stamina', hrid: '/skills/stamina', name: 'Stamina' },
-    { id: 'intelligence', hrid: '/skills/intelligence', name: 'Intelligence' },
-    { id: 'attack', hrid: '/skills/attack', name: 'Attack' },
-    { id: 'melee', hrid: '/skills/melee', name: 'Melee' },
-    { id: 'defense', hrid: '/skills/defense', name: 'Defense' },
-    { id: 'ranged', hrid: '/skills/ranged', name: 'Ranged' },
-    { id: 'magic', hrid: '/skills/magic', name: 'Magic' },
-];
-
-const SKILL_HRID_TO_ID = {};
-SKILLS.forEach((s) => (SKILL_HRID_TO_ID[s.hrid] = s.id));
 
 const COMBAT_SKILL_IDS = new Set(['stamina', 'intelligence', 'attack', 'melee', 'defense', 'ranged', 'magic']);
-
-/**
- * Append an XP data point to a skill's history array, compacting as needed.
- * Ported from XP-Per-Hr.txt pushXP() with identical compaction rules.
- * @param {Array} arr - Existing history array (mutated in place)
- * @param {{t: number, xp: number}} d - New data point
- */
-function pushXP(arr, d) {
-    if (arr.length === 0 || d.xp >= arr[arr.length - 1].xp) {
-        arr.push(d);
-    } else {
-        // XP should never decrease within the same character session
-        return;
-    }
-
-    if (arr.length <= 2) return;
-
-    // Rule 1: within the last 10 minutes, keep only first + last
-    let recentLength = 0;
-    for (let i = arr.length - 1; i >= 0; i--) {
-        if (d.t - arr[i].t <= WINDOW_10M) {
-            recentLength++;
-        } else {
-            break;
-        }
-    }
-    if (recentLength > 2) {
-        arr.splice(arr.length - recentLength + 1, recentLength - 2);
-    }
-
-    // Rule 2: collapse consecutive same-XP entries that are within 1 hour apart
-    let sameLength = 0;
-    for (let i = arr.length - 1; i >= 0; i--) {
-        if (arr[i].xp === d.xp && d.t - arr[i].t <= WINDOW_1H) {
-            sameLength++;
-        } else {
-            break;
-        }
-    }
-    if (sameLength > 1) {
-        arr.splice(arr.length - sameLength, sameLength - 1);
-    }
-
-    // Rule 3: drop entries older than 1 week
-    let oldLength = 0;
-    for (let i = 0; i < arr.length; i++) {
-        if (d.t - arr[i].t > WINDOW_1W) {
-            oldLength++;
-        } else {
-            break;
-        }
-    }
-    if (oldLength > 0) {
-        arr.splice(0, oldLength);
-    }
-}
+const SKILL_HRID_TO_ID = Object.fromEntries(
+    [
+        'total_level',
+        'milking',
+        'foraging',
+        'woodcutting',
+        'cheesesmithing',
+        'crafting',
+        'tailoring',
+        'cooking',
+        'brewing',
+        'alchemy',
+        'enhancing',
+        ...COMBAT_SKILL_IDS,
+    ].map((id) => [`/skills/${id}`, id])
+);
 
 /** Only the endpoints of the ten-minute window are used by the sidebar and tooltip. */
 function recentRate(history) {
@@ -124,21 +55,18 @@ function recentRate(history) {
  */
 function formatTimeLeft(ms) {
     const m1 = 60 * 1000;
-    const h1 = 60 * 60 * 1000;
-    const d1 = 24 * 60 * 60 * 1000;
-    const w1 = 7 * 24 * 60 * 60 * 1000;
 
-    const w = Math.floor(ms / w1);
-    const d = Math.floor((ms % w1) / d1);
-    const h = Math.floor((ms % d1) / h1);
-    const m = Math.ceil((ms % h1) / m1);
+    const w = Math.floor(ms / WINDOW_1W);
+    const d = Math.floor((ms % WINDOW_1W) / WINDOW_1D);
+    const h = Math.floor((ms % WINDOW_1D) / WINDOW_1H);
+    const m = Math.ceil((ms % WINDOW_1H) / m1);
 
     const parts = [];
 
     if (w >= 1) parts.push(t('xpTracker.timeWeeks', { n: w }));
     if (d >= 1) parts.push(t('xpTracker.timeDays', { n: d }));
-    if (ms < w1 && h >= 1) parts.push(t('xpTracker.timeHours', { n: h }));
-    if (ms < 6 * h1 && m >= 1) parts.push(t('xpTracker.timeMinutes', { n: m }));
+    if (ms < WINDOW_1W && h >= 1) parts.push(t('xpTracker.timeHours', { n: h }));
+    if (ms < 6 * WINDOW_1H && m >= 1) parts.push(t('xpTracker.timeMinutes', { n: m }));
 
     if (parts.length === 0) return t('xpTracker.lessThanOneMinute');
     return parts.join(t('xpTracker.timePartSeparator'));
@@ -158,7 +86,7 @@ class XPTracker {
 
     async initialize() {
         if (this.initialized) return;
-        if (!config.getSetting('xpTracker', true) && !config.getSetting('xpTracker_timeTillLevel', true)) return;
+        if (!config.getSetting('xpTracker') && !config.getSetting('xpTracker_timeTillLevel')) return;
 
         const lifecycle = ++this.lifecycle;
         this.initialized = true;
@@ -231,25 +159,26 @@ class XPTracker {
         this.xpHistory = stored;
         this.loadingHistory = false;
 
-        characterSkills.forEach((skillEntry) => {
-            const skillId = SKILL_HRID_TO_ID[skillEntry.skillHrid];
-            if (!skillId) return;
-
-            if (!this.xpHistory[skillId]) {
-                this.xpHistory[skillId] = [];
-            }
-
-            pushXP(this.xpHistory[skillId], { t, xp: skillEntry.experience });
-        });
+        characterSkills.forEach((skill) => this._recordSkill(skill, t));
 
         for (const [skillId, points] of Object.entries(pending)) {
             const history = (this.xpHistory[skillId] ??= []);
             for (const point of points) pushXP(history, point);
         }
 
-        // Don't await — write is fire-and-forget, no need to block initialization
-        storage.set(`xpHistory_${charId}`, this.xpHistory, STORE_NAME);
+        this._saveAndRefresh();
+    }
 
+    _recordSkill({ skillHrid, experience }, t) {
+        const skillId = SKILL_HRID_TO_ID[skillHrid];
+        if (!skillId) return;
+        const history = (this.xpHistory[skillId] ||= []);
+        pushXP(history, { t, xp: experience });
+        return skillId;
+    }
+
+    _saveAndRefresh() {
+        storage.set(`xpHistory_${this.characterId}`, this.xpHistory, STORE_NAME);
         this._updateNavBars();
     }
 
@@ -265,14 +194,7 @@ class XPTracker {
         const t = skills[0].updatedAt ? +new Date(skills[0].updatedAt) : Date.now();
 
         skills.forEach((skillEntry) => {
-            const skillId = SKILL_HRID_TO_ID[skillEntry.skillHrid];
-            if (!skillId) return;
-
-            if (!this.xpHistory[skillId]) {
-                this.xpHistory[skillId] = [];
-            }
-
-            pushXP(this.xpHistory[skillId], { t, xp: skillEntry.experience });
+            const skillId = this._recordSkill(skillEntry, t);
 
             if (COMBAT_SKILL_IDS.has(skillId)) {
                 if (!this.combatSession[skillId]) {
@@ -287,10 +209,7 @@ class XPTracker {
             }
         });
 
-        if (this.loadingHistory) return;
-        storage.set(`xpHistory_${this.characterId}`, this.xpHistory, STORE_NAME);
-
-        this._updateNavBars();
+        if (!this.loadingHistory) this._saveAndRefresh();
     }
 
     /**
@@ -310,14 +229,14 @@ class XPTracker {
         if (!session || session.lastExp === session.startExp) return 0;
         const elapsed = Date.now() - session.startTime;
         if (elapsed <= 0) return 0;
-        return ((session.lastExp - session.startExp) / elapsed) * 3600000;
+        return ((session.lastExp - session.startExp) / elapsed) * WINDOW_1H;
     }
 
     /**
      * Inject or refresh XP/hr spans on all visible nav bar skill entries.
      */
     _updateNavBars() {
-        if (!config.getSetting('xpTracker', true)) return;
+        if (!config.getSetting('xpTracker')) return;
 
         const bars = document.querySelectorAll('[class*="NavigationBar_currentExperience"]');
         for (const bar of bars) {
@@ -355,7 +274,7 @@ class XPTracker {
      * @param {HTMLElement} tooltipEl
      */
     _addTimeTillLevelUp(tooltipEl) {
-        if (!config.getSetting('xpTracker_timeTillLevel', true)) {
+        if (!config.getSetting('xpTracker_timeTillLevel')) {
             return;
         }
 
@@ -402,10 +321,9 @@ class XPTracker {
             return;
         }
 
-        // Remove any previously injected element
         tooltipEl.querySelector('.mwi-xp-time-left')?.remove();
 
-        const msLeft = (xpTillLevel / rate) * 3600000;
+        const msLeft = (xpTillLevel / rate) * WINDOW_1H;
         const timeStr = formatTimeLeft(msLeft);
 
         const div = document.createElement('div');

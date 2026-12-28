@@ -5,6 +5,22 @@
  */
 const PANEL_CLASS = 'MarketplacePanel_marketplacePanel';
 export const MARKETPLACE_PANEL_SELECTOR = `[class*="${PANEL_CLASS}"]`;
+/**
+ * Return true only when an element and all element ancestors are actually visible.
+ * @param {HTMLElement} element
+ * @returns {boolean}
+ */
+export function isElementActuallyVisible(element) {
+    if (!element || element.nodeType !== 1 || !element.isConnected) return false;
+
+    for (let current = element; current; current = current.parentElement) {
+        if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false;
+        const style = window.getComputedStyle(current);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    }
+
+    return true;
+}
 
 function isPanel(node) {
     return node.getAttribute('class')?.includes(PANEL_CLASS) ?? false;

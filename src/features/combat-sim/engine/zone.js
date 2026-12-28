@@ -1,6 +1,8 @@
 import { getGameData } from './game-data.js';
 import Monster from './monster.js';
 
+const BATTLES_PER_BOSS = 10;
+
 class Zone {
     constructor(hrid, difficultyTier) {
         this.hrid = hrid;
@@ -15,11 +17,6 @@ class Zone {
         this.isDungeon = gameZone.combatZoneInfo.isDungeon;
         this.dungeonsCompleted = 0;
         this.dungeonsFailed = 0;
-        this.finalWave = false;
-
-        if (this.monsterSpawnInfo) {
-            this.monsterSpawnInfo.battlesPerBoss = 10;
-        }
     }
 
     getRandomEncounter() {
@@ -27,11 +24,9 @@ class Zone {
             return [];
         }
 
-        if (this.monsterSpawnInfo.bossSpawns && this.encountersKilled === this.monsterSpawnInfo.battlesPerBoss) {
+        if (this.monsterSpawnInfo.bossSpawns && this.encountersKilled === BATTLES_PER_BOSS) {
             this.encountersKilled = 1;
-            return this.monsterSpawnInfo.bossSpawns.map(
-                (monster) => new Monster(monster.combatMonsterHrid, monster.difficultyTier + this.difficultyTier)
-            );
+            return this._spawn(this.monsterSpawnInfo.bossSpawns);
         }
 
         if (!this.monsterSpawnInfo.randomSpawnInfo || !this.monsterSpawnInfo.randomSpawnInfo.spawns) {
@@ -39,36 +34,32 @@ class Zone {
             return [];
         }
 
-        const totalWeight = this.monsterSpawnInfo.randomSpawnInfo.spawns.reduce((prev, cur) => prev + cur.rate, 0);
+        return this._drawEncounter(this.monsterSpawnInfo.randomSpawnInfo);
+    }
 
-        const encounterHrids = [];
+    _spawn(spawns) {
+        return spawns.map((spawn) => new Monster(spawn.combatMonsterHrid, spawn.difficultyTier + this.difficultyTier));
+    }
+
+    _drawEncounter(info) {
+        const totalWeight = info.spawns.reduce((sum, spawn) => sum + spawn.rate, 0);
+        const selected = [];
         let totalStrength = 0;
-
-        outer: for (let i = 0; i < this.monsterSpawnInfo.randomSpawnInfo.maxSpawnCount; i++) {
+        outer: for (let i = 0; i < info.maxSpawnCount; i++) {
             const randomWeight = totalWeight * Math.random();
             let cumulativeWeight = 0;
-
-            for (const spawn of this.monsterSpawnInfo.randomSpawnInfo.spawns) {
+            for (const spawn of info.spawns) {
                 cumulativeWeight += spawn.rate;
                 if (randomWeight <= cumulativeWeight) {
                     totalStrength += spawn.strength;
-
-                    if (totalStrength <= this.monsterSpawnInfo.randomSpawnInfo.maxTotalStrength) {
-                        encounterHrids.push({ hrid: spawn.combatMonsterHrid, difficultyTier: spawn.difficultyTier });
-                    } else {
-                        break outer;
-                    }
+                    if (!(totalStrength <= info.maxTotalStrength)) break outer;
+                    selected.push(spawn);
                     break;
                 }
             }
         }
         this.encountersKilled++;
-        return encounterHrids.map((hrid) => new Monster(hrid.hrid, hrid.difficultyTier + this.difficultyTier));
-    }
-
-    failWave() {
-        this.dungeonsFailed++;
-        this.encountersKilled = 1;
+        return this._spawn(selected);
     }
 
     getNextWave() {
@@ -77,9 +68,7 @@ class Zone {
 
         if (fixedSpawns) {
             this.encountersKilled++;
-            return fixedSpawns.map(
-                (monster) => new Monster(monster.combatMonsterHrid, monster.difficultyTier + this.difficultyTier)
-            );
+            return this._spawn(fixedSpawns);
         }
 
         // Random spawn path
@@ -123,34 +112,7 @@ class Zone {
             return [];
         }
 
-        const totalWeight = monsterSpawns.spawns.reduce((prev, cur) => prev + cur.rate, 0);
-
-        const encounterHrids = [];
-        let totalStrength = 0;
-
-        outer: for (let i = 0; i < monsterSpawns.maxSpawnCount; i++) {
-            const randomWeight = totalWeight * Math.random();
-            let cumulativeWeight = 0;
-
-            for (const spawn of monsterSpawns.spawns) {
-                cumulativeWeight += spawn.rate;
-                if (randomWeight <= cumulativeWeight) {
-                    totalStrength += spawn.strength;
-
-                    if (totalStrength <= monsterSpawns.maxTotalStrength) {
-                        encounterHrids.push({
-                            hrid: spawn.combatMonsterHrid,
-                            difficultyTier: spawn.difficultyTier,
-                        });
-                    } else {
-                        break outer;
-                    }
-                    break;
-                }
-            }
-        }
-        this.encountersKilled++;
-        return encounterHrids.map((hrid) => new Monster(hrid.hrid, hrid.difficultyTier + this.difficultyTier));
+        return this._drawEncounter(monsterSpawns);
     }
 }
 

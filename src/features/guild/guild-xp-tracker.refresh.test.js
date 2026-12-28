@@ -91,7 +91,6 @@ describe('GuildXPTracker — Next Guild Level Slot stays fresh across real guild
         const afterSecond = guildXPTracker.getNextMemberSlotETA('Testers');
         expect(guildXPTracker.getCurrentGuildXP('Testers')).toBe(2500);
         expect(afterSecond.xpRemaining).toBe(LEVEL_EXPERIENCE_TABLE[12] - 2500);
-        expect(afterSecond.xpRemaining).toBeLessThan(afterFirst.xpRemaining);
     });
 
     test('target level recalculates when a colliding-hash refresh crosses a slot boundary', () => {
@@ -105,13 +104,5 @@ describe('GuildXPTracker — Next Guild Level Slot stays fresh across real guild
         const eta = guildXPTracker.getNextMemberSlotETA('Testers');
         expect(guildXPTracker.getCurrentGuildXP('Testers')).toBe(2900);
         expect(eta.targetLevel).toBe(15);
-    });
-
-    test('returning to Overview does not preserve a stale rendered line (repeated refresh calls are idempotent-safe)', () => {
-        webSocketHook.processMessage(guildUpdatedMessage({ experience: 3000 }));
-        webSocketHook.processMessage(guildUpdatedMessage({ experience: 3400 }));
-        webSocketHook.processMessage(guildUpdatedMessage({ experience: 3900 }));
-
-        expect(guildXPTracker.getCurrentGuildXP('Testers')).toBe(3900);
     });
 });

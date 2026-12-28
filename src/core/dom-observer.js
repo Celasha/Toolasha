@@ -10,6 +10,16 @@ import performanceMonitor from '../utils/performance-monitor.js';
 // CSS modules reuse a small set of class strings. Bound the cache for pages with dynamic classes.
 const CLASS_CACHE_LIMIT = 1024;
 
+function invokeReadyHandler(name, callback) {
+    const report = (error) => console.error(`[DOM Observer] Ready handler error (${name}):`, error);
+    try {
+        const result = callback();
+        if (typeof result?.catch === 'function') result.catch(report);
+    } catch (error) {
+        report(error);
+    }
+}
+
 class DOMObserver {
     constructor() {
         this.observer = null;
@@ -18,9 +28,9 @@ class DOMObserver {
         this.classCache = new Map();
         this.readyHandlers = []; // Callbacks fired when the shared observer is actually attached to document.body
         this.isObserving = false;
-        this.debounceTimers = new Map(); // Track debounce timers per handler
-        this.debouncedLatest = new Map(); // Latest { node, mutation } per handler (O(1) per handler)
-        this.DEFAULT_DEBOUNCE_DELAY = 50; // 50ms default delay
+        this.startTimer = null;
+        this.debounceTimers = new Map();
+        this.DEFAULT_DEBOUNCE_DELAY = 50;
     }
 
     /**
@@ -39,16 +49,15 @@ class DOMObserver {
      * Start observing DOM changes
      */
     start() {
-        if (this.isObserving) return;
+        if (this.isObserving || this.startTimer !== null) return;
 
         // Wait for document.body to exist (critical for @run-at document-start)
         const startObserver = () => {
             if (!document.body) {
-                // Body doesn't exist yet, wait and try again
-                setTimeout(startObserver, 10);
+                this.startTimer = setTimeout(startObserver, 10);
                 return;
             }
-
+            this.startTimer = null;
             this.observer = new MutationObserver((mutations) => {
                 const profiling = performanceMonitor.enabled || performanceMonitor.handlerTotalsEnabled;
                 for (const mutation of mutations) {
@@ -97,16 +106,7 @@ class DOMObserver {
      */
     notifyReadyHandlers() {
         for (const handler of [...this.readyHandlers]) {
-            try {
-                const result = handler.callback();
-                if (result && typeof result.catch === 'function') {
-                    result.catch((error) => {
-                        console.error(`[DOM Observer] Ready handler error (${handler.name}):`, error);
-                    });
-                }
-            } catch (error) {
-                console.error(`[DOM Observer] Ready handler error (${handler.name}):`, error);
-            }
+            invokeReadyHandler(handler.name, () => handler.callback());
         }
     }
 
@@ -122,18 +122,7 @@ class DOMObserver {
         const handler = { name, callback };
         this.readyHandlers.push(handler);
 
-        if (this.isObserving) {
-            try {
-                const result = callback();
-                if (result && typeof result.catch === 'function') {
-                    result.catch((error) => {
-                        console.error(`[DOM Observer] Ready handler error (${name}):`, error);
-                    });
-                }
-            } catch (error) {
-                console.error(`[DOM Observer] Ready handler error (${name}):`, error);
-            }
-        }
+        if (this.isObserving) invokeReadyHandler(name, callback);
 
         return () => {
             const index = this.readyHandlers.indexOf(handler);
@@ -142,34 +131,23 @@ class DOMObserver {
     }
 
     /**
-     * Debounced callback handler
-     * Collects elements and fires callback after delay
+     * Deliver only the latest matching node and mutation for this handler after its delay.
      * @private
      */
     debouncedCallback(handler, node, mutation) {
         const delay = handler.debounceDelay || this.DEFAULT_DEBOUNCE_DELAY;
 
-        // Overwrite with the latest node/mutation — only the last one is ever used
-        this.debouncedLatest.set(handler, { node, mutation });
-
-        // Clear existing timer
         if (this.debounceTimers.has(handler)) {
             clearTimeout(this.debounceTimers.get(handler));
         }
 
-        // Set new timer
         const timer = setTimeout(() => {
-            const latest = this.debouncedLatest.get(handler);
-            this.debouncedLatest.delete(handler);
             this.debounceTimers.delete(handler);
-
-            if (latest) {
-                try {
-                    // Class matching happens when the timer fires, not when the filter accepts the node.
-                    this.invokeHandler(handler, latest.node, latest.mutation);
-                } catch (error) {
-                    console.error(`[DOM Observer] Handler error (${handler.name}):`, error);
-                }
+            try {
+                // Class matching happens when the timer fires, after the filter accepts the node.
+                this.invokeHandler(handler, node, mutation);
+            } catch (error) {
+                console.error(`[DOM Observer] Handler error (${handler.name}):`, error);
             }
         }, delay);
 
@@ -252,15 +230,17 @@ class DOMObserver {
      * Stop observing DOM changes
      */
     stop() {
+        if (this.startTimer !== null) {
+            clearTimeout(this.startTimer);
+            this.startTimer = null;
+        }
         if (this.observer) {
             this.observer.disconnect();
             this.observer = null;
         }
 
-        // Clear all debounce timers
         this.debounceTimers.forEach((timer) => clearTimeout(timer));
         this.debounceTimers.clear();
-        this.debouncedLatest.clear();
 
         this.isObserving = false;
     }
@@ -297,7 +277,6 @@ class DOMObserver {
             this.classCache.clear();
         }
 
-        // Return unregister function
         return () => {
             const index = this.handlers.indexOf(handler);
             if (index > -1) {
@@ -311,7 +290,6 @@ class DOMObserver {
                 if (this.debounceTimers.has(handler)) {
                     clearTimeout(this.debounceTimers.get(handler));
                     this.debounceTimers.delete(handler);
-                    this.debouncedLatest.delete(handler);
                 }
             }
         };
@@ -342,7 +320,7 @@ class DOMObserver {
             readyHandlerCount: this.readyHandlers.length,
             handlers: this.handlers.map((h) => ({
                 name: h.name,
-                debounced: h.debounce || false,
+                debounced: h.debounce,
             })),
             pendingCallbacks: this.debounceTimers.size,
         };

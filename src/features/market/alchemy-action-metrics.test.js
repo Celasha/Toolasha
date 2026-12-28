@@ -46,7 +46,7 @@ vi.mock('../../api/marketplace.js', () => ({ default: { getPrice: () => null, on
 vi.mock('./expected-value-calculator.js', () => ({ default: {} }));
 
 const { default: alchemyProfitCalculator } = await import('./alchemy-profit-calculator.js');
-const { getItemPrice } = await import('../../utils/market-data.js');
+const { getItemPrice, getItemPriceOutlierInfo } = await import('../../utils/market-data.js');
 
 const ITEM_HRID = '/items/test_metrics_item';
 const ACTION_DETAIL_MAP = {
@@ -73,10 +73,16 @@ function setup({ alchemyDetail, itemLevel = 10, alchemyLevel = 10, sellPrice = 0
     dataManagerMock.getSkills.mockReturnValue([{ skillHrid: '/skills/alchemy', level: alchemyLevel }]);
 }
 
+function expectNoItemPriceLookup() {
+    expect(getItemPrice).not.toHaveBeenCalled();
+    expect(getItemPriceOutlierInfo.mock.calls.map(([hrid]) => hrid)).not.toContain(ITEM_HRID);
+}
+
 describe('calculateAlchemyActionMetrics (TLA-026)', () => {
     beforeEach(() => {
         for (const key of Object.keys(marketPrices)) delete marketPrices[key];
         getItemPrice.mockClear();
+        getItemPriceOutlierInfo.mockClear();
     });
 
     test('computes coinify metrics with no market price lookup for the item at all', () => {
@@ -91,17 +97,23 @@ describe('calculateAlchemyActionMetrics (TLA-026)', () => {
         expect(metrics.actionTime).toBeGreaterThan(0);
         expect(metrics.efficiencyBreakdown).toBeDefined();
         expect(metrics.actionSpeedBreakdown).toBeDefined();
-        expect(getItemPrice).not.toHaveBeenCalled();
+        expectNoItemPriceLookup();
     });
 
-    test('computes decompose metrics with no market price lookup for the item at all', () => {
+    test.each([
+        [false, 0.6],
+        [true, 0.75],
+    ])('decomposes without pricing the item (prime catalyst equipped: %s)', (hasPrime, successRate) => {
         setup({ alchemyDetail: { decomposeItems: [{ itemHrid: '/items/output', count: 1 }] } });
 
+        if (hasPrime)
+            document.body.innerHTML =
+                '<div class="SkillActionDetail_catalystItemInputContainer"><div class="Item_itemContainer"><svg><use href="#prime_catalyst"></use></svg></div></div>';
         const metrics = alchemyProfitCalculator.calculateAlchemyActionMetrics(ITEM_HRID, 'decompose');
 
         expect(metrics).not.toBeNull();
-        expect(metrics.successRate).toBeCloseTo(0.6, 10); // base decompose rate, no catalyst/tea
-        expect(getItemPrice).not.toHaveBeenCalled();
+        expect(metrics.successRate).toBeCloseTo(successRate, 10);
+        expectNoItemPriceLookup();
     });
 
     test('computes transmute metrics from the item own success rate and under-level penalty, with no market price lookup', () => {
@@ -116,13 +128,9 @@ describe('calculateAlchemyActionMetrics (TLA-026)', () => {
 
         const metrics = alchemyProfitCalculator.calculateAlchemyActionMetrics(ITEM_HRID, 'transmute');
 
-        const perLevel = 0.9 / 20;
-        const levelPenalty = perLevel * (10 - 20);
-        const expectedSuccessRate = Math.max(0, Math.min(1, 0.4 * (1 + levelPenalty)));
-
         expect(metrics).not.toBeNull();
-        expect(metrics.successRate).toBeCloseTo(expectedSuccessRate, 10);
-        expect(getItemPrice).not.toHaveBeenCalled();
+        expect(metrics.successRate).toBeCloseTo(0.22, 10);
+        expectNoItemPriceLookup();
     });
 
     test('returns null when the item is not coinifiable', () => {

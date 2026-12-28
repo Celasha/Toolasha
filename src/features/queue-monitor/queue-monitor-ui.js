@@ -1,7 +1,7 @@
 /**
  * Queue Monitor UI
  * Floating widget showing estimated queue time remaining for other characters.
- * Countdown ticks every 30 seconds. Color-coded: green > 1hr, yellow < 30min, red = 0.
+ * Refreshes every 30 seconds. Green begins at 30 minutes or any infinite action.
  */
 
 import config from '../../core/config.js';
@@ -55,7 +55,6 @@ export class QueueMonitorUI {
         this.isInitializing = true;
 
         try {
-            // Load collapse state
             const collapsed = await storage.get('queueMonitor_collapsed', 'settings', false);
 
             if (generation !== this.lifecycleGeneration) {
@@ -64,7 +63,6 @@ export class QueueMonitorUI {
 
             this.collapsed = collapsed;
 
-            // Load remembered position
             const savedPosition = await storage.get('queueMonitor_position', 'settings', null);
 
             if (generation !== this.lifecycleGeneration) {
@@ -76,7 +74,6 @@ export class QueueMonitorUI {
             this._buildPanel();
             this._updateDisplay();
 
-            // Refresh display periodically
             this.timers.registerInterval(setInterval(() => this._updateDisplay(), UPDATE_INTERVAL));
 
             // Also refresh when switching characters (new snapshot available after re-init)
@@ -147,7 +144,6 @@ export class QueueMonitorUI {
             flex-direction: column;
         `;
 
-        // Header
         const header = document.createElement('div');
         header.style.cssText = `
             display: flex;
@@ -168,7 +164,6 @@ export class QueueMonitorUI {
         `;
         this._setupDrag(header);
 
-        // Body
         this.bodyEl = document.createElement('div');
         this.bodyEl.style.cssText = `
             padding: 8px 10px;
@@ -183,18 +178,13 @@ export class QueueMonitorUI {
 
         if (this._savedPosition) {
             const { left, top } = this._clampPosition(this._savedPosition.left, this._savedPosition.top);
-            this.panel.style.left = `${left}px`;
-            this.panel.style.top = `${top}px`;
-            this.panel.style.right = 'auto';
-            this.panel.style.bottom = 'auto';
+            this._setPosition(left, top);
         }
 
         registerFloatingPanel(this.panel);
 
-        // Bring to front on click
         this.panel.addEventListener('mousedown', () => bringPanelToFront(this.panel));
 
-        // Toggle collapse
         header.querySelector('#toolasha-qm-toggle').addEventListener('click', (e) => {
             e.stopPropagation();
             this.collapsed = !this.collapsed;
@@ -203,6 +193,13 @@ export class QueueMonitorUI {
             e.target.textContent = this.collapsed ? '+' : '−';
             storage.set('queueMonitor_collapsed', this.collapsed, 'settings');
         });
+    }
+
+    _setPosition(left, top) {
+        this.panel.style.left = `${left}px`;
+        this.panel.style.top = `${top}px`;
+        this.panel.style.right = 'auto';
+        this.panel.style.bottom = 'auto';
     }
 
     /**
@@ -229,17 +226,13 @@ export class QueueMonitorUI {
             if (!this.isDragging) return;
             const x = e.clientX - this.dragOffset.x;
             const y = e.clientY - this.dragOffset.y;
-            this.panel.style.left = `${x}px`;
-            this.panel.style.top = `${y}px`;
-            this.panel.style.right = 'auto';
-            this.panel.style.bottom = 'auto';
+            this._setPosition(x, y);
         };
 
         this._dragMouseUpHandler = () => {
             if (this.isDragging) {
                 this.isDragging = false;
-                document.removeEventListener('mousemove', this._dragMouseMoveHandler);
-                document.removeEventListener('mouseup', this._dragMouseUpHandler);
+                this._releaseDrag();
                 header.style.cursor = 'grab';
 
                 const rect = this.panel.getBoundingClientRect();
@@ -250,16 +243,16 @@ export class QueueMonitorUI {
         header.addEventListener('mousedown', this._dragMouseDownHandler);
     }
 
+    _releaseDrag() {
+        document.removeEventListener('mousemove', this._dragMouseMoveHandler);
+        document.removeEventListener('mouseup', this._dragMouseUpHandler);
+    }
+
     _removeDragHandlers() {
         if (this._dragHeader && this._dragMouseDownHandler) {
             this._dragHeader.removeEventListener('mousedown', this._dragMouseDownHandler);
         }
-        if (this._dragMouseMoveHandler) {
-            document.removeEventListener('mousemove', this._dragMouseMoveHandler);
-        }
-        if (this._dragMouseUpHandler) {
-            document.removeEventListener('mouseup', this._dragMouseUpHandler);
-        }
+        this._releaseDrag();
 
         this._dragHeader = null;
         this._dragMouseDownHandler = null;
@@ -310,7 +303,6 @@ export class QueueMonitorUI {
             </div>`;
         }
 
-        // Sort by character name
         snapshots.sort((a, b) => a.characterName.localeCompare(b.characterName));
 
         const now = Date.now();
@@ -320,7 +312,6 @@ export class QueueMonitorUI {
             const isStale = now - snap.timestamp > STALE_THRESHOLD;
             const isExpanded = this._expandedChars.has(String(snap.characterId));
 
-            // Color coding
             let dotColor;
             if (snap.actions.length === 0) {
                 dotColor = '#666'; // No actions = grey
@@ -329,10 +320,9 @@ export class QueueMonitorUI {
             } else if (remaining < 1800 && !snap.hasInfiniteAction) {
                 dotColor = '#f39c12'; // Yellow — less than 30 min
             } else {
-                dotColor = '#2ecc71'; // Green — more than 30 min or infinite
+                dotColor = '#2ecc71'; // Green — at least 30 min or infinite
             }
 
-            // Time display
             let timeDisplay;
             if (snap.actions.length === 0) {
                 timeDisplay = t('queueMonitorUi.idleLabel');
@@ -359,16 +349,15 @@ export class QueueMonitorUI {
                 html += `<div style="color:#f39c12; font-size:10px; margin-left:14px; margin-top:2px;">${t('queueMonitorUi.staleLabel', { hours: Math.round((now - snap.timestamp) / 3600000) })}</div>`;
             }
 
-            // Expanded action details
             if (isExpanded && snap.actions.length > 0) {
                 html += `<div style="margin-left:14px; margin-top:4px; font-size:11px; color:#999;">`;
+                const actionElapsed = Math.max(0, elapsed);
                 for (const action of snap.actions) {
-                    const actionElapsed = elapsed;
                     let actionTimeStr;
                     if (action.isInfinite) {
                         actionTimeStr = '∞';
                     } else if (action.estimatedSeconds !== null) {
-                        const actionRemaining = Math.max(0, action.estimatedSeconds - Math.max(0, actionElapsed));
+                        const actionRemaining = Math.max(0, action.estimatedSeconds - actionElapsed);
                         actionTimeStr =
                             actionRemaining <= 0 ? t('queueMonitorUi.doneLabel') : timeReadable(actionRemaining);
                     } else {
@@ -392,7 +381,6 @@ export class QueueMonitorUI {
         this.bodyEl.innerHTML = html;
         this._lastHtml = html;
 
-        // Attach click handlers for expand/collapse
         const charRows = this.bodyEl.querySelectorAll('[data-char-id]');
         for (const row of charRows) {
             row.addEventListener('click', () => {

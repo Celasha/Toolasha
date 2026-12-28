@@ -92,9 +92,9 @@ class MarketDepthCap {
             }
 
             document.querySelectorAll('.mwi-depth-cap-set').forEach((el) => el.classList.remove('mwi-depth-cap-set'));
-            document
-                .querySelectorAll('[class*="MarketplacePanel_orderBooksContainer"]')
-                .forEach((container) => this.processOrderBook(container));
+            if (document.querySelector('[class*="MarketplacePanel_orderBooksContainer"]')) {
+                this.processOrderBook();
+            }
         };
 
         dataManager.on('market_item_order_books_updated', handler);
@@ -130,7 +130,7 @@ class MarketDepthCap {
         const depthContext = window.Toolasha?.UI?.riskOfRuinUI?.getDepthCapContext();
         const item = depthContext?.items.find((i) => i.itemHrid === itemHrid);
         const cached = this.orderBooksCache[itemHrid];
-        if (!depthContext || !item || !cached) return;
+        if (!item || !cached) return;
 
         const enhancementLevel = this.getCurrentEnhancementLevel();
         const orderBookAtLevel = cached.data.orderBooks?.[enhancementLevel];

@@ -98,6 +98,7 @@ describe('calculateScoreEnhancementExpectationTables - PSP-05 one table covers e
         });
 
         const targetLevel = 12;
+        expect(table.targets[targetLevel].map((s) => s.protectFrom)).toEqual([0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         for (const strategy of table.targets[targetLevel]) {
             expect(strategy.attemptsByStart).toHaveLength(targetLevel);
             expect(strategy.protectionsByStart).toHaveLength(targetLevel);
@@ -118,6 +119,10 @@ describe('calculateScoreEnhancementExpectationTables - PSP-05 one table covers e
                 expect(
                     Math.abs(strategy.attemptsByStart[startLevel] - canonical.attempts) / attemptsScale
                 ).toBeLessThan(1e-9);
+                const scale = Math.max(1, Math.abs(canonical.protectionCount));
+                expect(
+                    Math.abs(strategy.protectionsByStart[startLevel] - canonical.protectionCount) / scale
+                ).toBeLessThan(1e-9);
             }
         }
     });
@@ -131,8 +136,7 @@ describe('calculateScoreEnhancementExpectationTables - PSP-05 one table covers e
         });
 
         for (let targetLevel = 1; targetLevel <= 20; targetLevel++) {
-            expect(table.targets[targetLevel]).toBeDefined();
-            expect(table.targets[targetLevel].length).toBeGreaterThan(0);
+            expect(table.targets[targetLevel]).toHaveLength(targetLevel);
         }
     });
 });

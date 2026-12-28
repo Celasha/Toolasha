@@ -112,10 +112,7 @@ class ExpectedLootTracker {
         combatDropQuantity,
         debuffOnLevelGap,
     }) {
-        this._syncZone(zoneHrid, false);
-        if (this.sampleStartTime === null) {
-            this.sampleStartTime = Date.now();
-        }
+        this.markSampleStart(zoneHrid, false);
 
         const bucket = this._bucketFor(
             {
@@ -145,10 +142,7 @@ class ExpectedLootTracker {
      * @param {number} params.combatDropQuantity - Live Combat Drop Quantity bonus (0 = no bonus)
      */
     recordDungeonCompletion({ zoneHrid, difficultyTier, numberOfPlayers, combatDropQuantity }) {
-        this._syncZone(zoneHrid, true);
-        if (this.sampleStartTime === null) {
-            this.sampleStartTime = Date.now();
-        }
+        this.markSampleStart(zoneHrid, true);
 
         const bucket = this._bucketFor({ difficultyTier, numberOfPlayers, combatDropQuantity }, DUNGEON_MODIFIER_KEYS);
         bucket.dungeonsCompleted += 1;

@@ -13,7 +13,7 @@ vi.mock('../../core/config.js', () => ({
     default: {
         COLOR_XP_RATE: '#0f0',
         COLOR_HOURS_TO_LEVEL: '#fff',
-        getSetting: (key, fallback) => settingsMap[key] ?? fallback,
+        getSetting: (key) => settingsMap[key],
     },
 }));
 vi.mock('../../core/data-manager.js', () => ({ default: {} }));
@@ -21,7 +21,9 @@ vi.mock('../../core/storage.js', () => ({ default: {} }));
 vi.mock('../../core/dom-observer.js', () => ({ default: {} }));
 vi.mock('../../core/websocket.js', () => ({ default: {} }));
 vi.mock('../../core/i18n.js', () => ({ t: (key) => key }));
-vi.mock('../../utils/game-lookups.js', () => ({ getSkillHridFromIconHref: () => '/skills/attack' }));
+vi.mock('../../utils/game-lookups.js', () => ({
+    getSkillHridFromIconHref: (href) => href && '/skills/' + href.split('#')[1],
+}));
 
 import { XPTracker } from './xp-tracker.js';
 
@@ -31,7 +33,7 @@ function buildNav({ withRemainingXp }) {
             <svg><use href="skills_sprite.svg#attack"></use></svg>
             <div class="NavigationBar_container">
                 <div class="NavigationBar_currentExperience__x"></div>
-                ${withRemainingXp ? '<span class="mwi-remaining-xp"></span>' : ''}
+                ${withRemainingXp ? '<span class="mwi-remaining-xp"><span class="mwi-xp-left">42 XP left</span></span>' : ''}
             </div>
         </div>`;
 }
@@ -45,7 +47,8 @@ function makeTracker() {
 
 describe('XPTracker sidebar rate text border', () => {
     beforeEach(() => {
-        for (const key of Object.keys(settingsMap)) delete settingsMap[key];
+        settingsMap.xpTracker = true;
+        settingsMap.skillRemainingXP_blackBorder = true;
     });
 
     test('applies the black border when Remaining XP is off', () => {
@@ -56,16 +59,26 @@ describe('XPTracker sidebar rate text border', () => {
         expect(rate.style.textShadow).toContain('#000');
     });
 
-    test('applies the black border when Remaining XP is on', () => {
+    test('toggles the border without replacing either XP label', () => {
         buildNav({ withRemainingXp: true });
-        makeTracker()._updateNavBars();
-        expect(document.querySelector('.mwi-xp-rate').style.textShadow).toContain('#000');
+        const left = document.querySelector('.mwi-xp-left');
+        const tracker = makeTracker();
+        tracker._updateNavBars();
+        const rate = document.querySelector('.mwi-xp-rate');
+        expect(rate.style.textShadow).toContain('#000');
+
+        settingsMap.skillRemainingXP_blackBorder = false;
+        tracker._updateNavBars();
+        expect(document.querySelector('.mwi-xp-rate')).toBe(rate);
+        expect(rate.style.textShadow).toBe('');
+        expect(rate.previousElementSibling).toBe(left);
+        expect(left.textContent).toBe('42 XP left');
     });
 
-    test('omits the border when the setting is off', () => {
-        settingsMap.skillRemainingXP_blackBorder = false;
+    test('skips sidebar rates when disabled', () => {
+        settingsMap.xpTracker = false;
         buildNav({ withRemainingXp: false });
         makeTracker()._updateNavBars();
-        expect(document.querySelector('.mwi-xp-rate').style.textShadow).toBe('');
+        expect(document.querySelector('.mwi-xp-rate')).toBeNull();
     });
 });

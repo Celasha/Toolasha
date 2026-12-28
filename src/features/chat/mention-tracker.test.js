@@ -61,23 +61,30 @@ function chatMessage(overrides = {}) {
     };
 }
 
+let feature;
+let notificationLog;
+let getChatChannelHridFromName;
+
+beforeEach(async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    gameI18n.translations = {};
+    document.body.innerHTML = '';
+    const config = (await import('../../core/config.js')).default;
+    config.getSetting.mockReturnValue(true);
+    const dataManager = (await import('../../core/data-manager.js')).default;
+    dataManager.getCurrentCharacterName.mockReturnValue('You');
+    notificationLog = (await import('./notification-log.js')).default;
+    ({ getChatChannelHridFromName } = await import('../../utils/game-lookups.js'));
+    // Default: game channel data resolves nothing (e.g. not loaded yet),
+    // exercising the English fallback table.
+    getChatChannelHridFromName.mockReturnValue(null);
+
+    ({ default: feature } = await import('./mention-tracker.js'));
+    await feature.initialize();
+});
+
 describe('MentionTracker - existing detection/badge behavior', () => {
-    let MentionTracker;
-    let feature;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        vi.clearAllMocks();
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockReturnValue(true);
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterName.mockReturnValue('You');
-
-        ({ default: MentionTracker } = await import('./mention-tracker.js'));
-        feature = MentionTracker;
-        await feature.initialize();
-    });
-
     test('a message mentioning the character is recorded in the per-channel mention log', () => {
         feature.onChatMessage(chatMessage());
 
@@ -105,12 +112,16 @@ describe('MentionTracker - existing detection/badge behavior', () => {
         expect(feature.isMentioned('@A.B')).toBe(true);
     });
 
-    test('a repeated badge setup binds a single click handler and disable removes it', () => {
+    test('a repeated badge setup binds a single click handler and disable removes it', async () => {
+        feature.disable();
         const tabs = document.createElement('div');
+        tabs.className = 'Chat_tabsComponentContainer__next';
         tabs.innerHTML = '<button class="MuiButtonBase-root">Guild</button>';
         document.body.appendChild(tabs);
         const clear = vi.spyOn(feature, 'clearMentions');
-        feature.setupTabBadges(tabs);
+        await feature.initialize();
+        feature.onChatMessage(chatMessage());
+        expect(tabs.querySelector('.mwi-mention-badge')?.textContent).toBe('1');
         feature.setupTabBadges(tabs);
         tabs.firstElementChild.click();
         expect(clear).toHaveBeenCalledOnce();
@@ -134,22 +145,6 @@ describe('MentionTracker - existing detection/badge behavior', () => {
 });
 
 describe('MentionTracker - mirrors detected mentions into the Log tab', () => {
-    let feature;
-    let notificationLog;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        vi.clearAllMocks();
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockReturnValue(true);
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterName.mockReturnValue('You');
-        notificationLog = (await import('./notification-log.js')).default;
-
-        ({ default: feature } = await import('./mention-tracker.js'));
-        await feature.initialize();
-    });
-
     test('a detected mention is forwarded to notificationLog.logMention with resolved channel name and timestamp', () => {
         feature.onChatMessage(chatMessage());
 
@@ -170,39 +165,22 @@ describe('MentionTracker - mirrors detected mentions into the Log tab', () => {
     });
 
     test('a missing message timestamp falls back to the current time rather than being omitted', () => {
+        const now = vi.spyOn(Date, 'now').mockReturnValue(123456789);
         feature.onChatMessage(chatMessage({ t: undefined }));
+        now.mockRestore();
 
         expect(notificationLog.logMention).toHaveBeenCalledTimes(1);
         const { timestamp } = notificationLog.logMention.mock.calls[0][0];
-        expect(typeof timestamp).toBe('number');
-        expect(timestamp).toBeGreaterThan(0);
+        expect(timestamp).toBe(123456789);
     });
 });
 
 describe('MentionTracker - getChannelFromTabName', () => {
-    let feature;
-    let getChatChannelHridFromName;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        vi.clearAllMocks();
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockReturnValue(true);
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterName.mockReturnValue('You');
-        ({ getChatChannelHridFromName } = await import('../../utils/game-lookups.js'));
-        // Default: game channel data resolves nothing (e.g. not loaded yet),
-        // exercising the English fallback table.
-        getChatChannelHridFromName.mockReturnValue(null);
-
-        ({ default: feature } = await import('./mention-tracker.js'));
-        await feature.initialize();
-    });
-
     test('resolves a localized (zh-Hans) tab label through the game channel data', () => {
         getChatChannelHridFromName.mockReturnValue('/chat_channel_types/party');
 
         expect(feature.getChannelFromTabName('队伍')).toBe('/chat_channel_types/party');
+        expect(getChatChannelHridFromName).toHaveBeenCalledWith('队伍');
     });
 
     test('strips trailing unread-count digits from the tab name before resolving', () => {
@@ -226,22 +204,6 @@ describe('MentionTracker - getChannelFromTabName', () => {
 });
 
 describe('MentionTracker - channel display names (#750 review follow-up)', () => {
-    let feature;
-
-    beforeEach(async () => {
-        vi.resetModules();
-        vi.clearAllMocks();
-        gameI18n.translations = {};
-        document.body.innerHTML = '';
-        const config = (await import('../../core/config.js')).default;
-        config.getSetting.mockReturnValue(true);
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterName.mockReturnValue('You');
-
-        ({ default: feature } = await import('./mention-tracker.js'));
-        await feature.initialize();
-    });
-
     test('resolves general/moderator/trade via the game chatChannelTypeNames localization', () => {
         gameI18n.translations['chatChannelTypeNames./chat_channel_types/general'] = '综合';
         gameI18n.translations['chatChannelTypeNames./chat_channel_types/moderator'] = '版主';

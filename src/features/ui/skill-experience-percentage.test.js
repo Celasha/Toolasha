@@ -23,6 +23,8 @@ const { default: feature } = await import('./skill-experience-percentage.js');
 
 afterEach(() => {
     feature.disable();
+    mocks.unregister.mockClear();
+    mocks.callback = null;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     document.body.replaceChildren();
@@ -81,6 +83,7 @@ test('rediscovering a previously detached bar catches up to its new width', asyn
     row.remove();
     bar.style.width = '75%';
     await Promise.resolve();
+    expect(row.textContent).toBe('10.0%');
     document.body.appendChild(row);
     mocks.callback(bar);
     expect(row.textContent).toBe('75.0%');

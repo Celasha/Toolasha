@@ -68,7 +68,7 @@ describe('buildConsumptionLines', () => {
     test('flags an assumption with ~ and handles run-out and unknown remainder', () => {
         expect(
             buildConsumptionLines({ queue: { kind: 'depletes', seconds: 600, approximate: true }, drinks: [] })[0]
-        ).toContain('~');
+        ).toBe('Queue: runs out in ~10m');
         expect(
             buildConsumptionLines({ queue: { kind: 'depletes', seconds: 0, approximate: false }, drinks: [] })
         ).toEqual(['Queue: not enough for the next run']);
@@ -90,9 +90,19 @@ describe('TooltipConsumption', () => {
     });
 
     test('adds the key line to the same block once the run history has been read', async () => {
-        state.keyUse = { seconds: 7200, sampleSize: 8 };
+        let resolveHistory;
+        state.keyUse = new Promise((resolve) => {
+            resolveHistory = resolve;
+        });
         const el = tooltip('Milk');
-        await tooltipConsumption.handleTooltip(el);
+        const pending = tooltipConsumption.handleTooltip(el);
+        const block = el.querySelector('.consumption-injected');
+        expect(block.textContent).toContain('Queue: uses 5, 10 left after');
+        expect(block.textContent).not.toContain('Keys:');
+
+        resolveHistory({ seconds: 7200, sampleSize: 8 });
+        await pending;
+        expect(el.querySelector('.consumption-injected')).toBe(block);
 
         expect(el.querySelectorAll('.consumption-injected')).toHaveLength(1);
         expect(el.textContent).toContain('Queue: uses 5, 10 left after');
@@ -109,24 +119,25 @@ describe('TooltipConsumption', () => {
         expect(el.textContent).toContain('Keys: ~10m');
     });
 
-    test('adds the block once and passes the enhancement level through', () => {
+    test('adds the block once and passes the enhancement level through', async () => {
         const el = tooltip('Milk +3');
-        tooltipConsumption.handleTooltip(el);
-        tooltipConsumption.handleTooltip(el);
+        await tooltipConsumption.handleTooltip(el);
+        await tooltipConsumption.handleTooltip(el);
 
         expect(el.querySelectorAll('.consumption-injected')).toHaveLength(1);
         expect(el.textContent).toContain('Queue: uses 5, 10 left after');
+        expect(getItemConsumption).toHaveBeenCalledOnce();
         expect(getItemConsumption).toHaveBeenCalledWith('/items/milk', 3);
     });
 
-    test('adds nothing for unknown items or when the item is not in use', () => {
+    test('adds nothing for unknown items or when the item is not in use', async () => {
         const unknown = tooltip('Mystery');
-        tooltipConsumption.handleTooltip(unknown);
+        await tooltipConsumption.handleTooltip(unknown);
         expect(unknown.querySelector('.consumption-injected')).toBeNull();
 
         state.consumption = null;
         const idle = tooltip('Milk');
-        tooltipConsumption.handleTooltip(idle);
+        await tooltipConsumption.handleTooltip(idle);
         expect(idle.querySelector('.consumption-injected')).toBeNull();
     });
 });

@@ -58,6 +58,7 @@ import {
     getSelectedEnhancementLevelFromUI,
     displayEnhancementStats,
 } from './enhancement-display.js';
+import { renderInlineXpRate } from './inline-xp-rate.js';
 import { getEnhancingParams } from '../../utils/enhancement-config.js';
 import dataManager from '../../core/data-manager.js';
 
@@ -92,7 +93,7 @@ describe('Enhancing inline XP/hour calculation', () => {
         expect(getEnhancementTargetLevelFromUI(panel)).toBe(8);
     });
 
-    test('shares one expected-XP accumulator between inline and detailed calculations', () => {
+    test('weights success and failure XP by visits at each level', () => {
         const totalXP = calculateExpectedEnhancementXp(
             {
                 visitCounts: [0, 0, 0, 0, 0, 2, 2],
@@ -198,52 +199,33 @@ describe('displayEnhancementStats - outlier guard propagation', () => {
         dataManager.getActionDetails.mockReturnValue({ baseTimeCost: 10e9 });
     });
 
-    function makeBarePanel() {
-        const panel = document.createElement('div');
-        document.body.appendChild(panel);
-        return panel;
-    }
-
-    test('flags a material cell with the outlier warning icon when its price was substituted', async () => {
-        mockGetItemPriceOutlierInfo.mockImplementation((itemHrid) =>
-            itemHrid === '/items/ore' ? { value: 100, isOutlier: true } : { value: 100, isOutlier: false }
-        );
-        dataManager.getInitClientData.mockReturnValue({
-            itemDetailMap: {
-                '/items/sword': {
-                    name: 'Sword',
-                    itemLevel: 50,
-                    enhancementCosts: [{ itemHrid: '/items/ore', count: 5 }],
+    test.each([true, false])(
+        'shares XP and material prices across the detail table and summary (outlier = %s)',
+        async (isOutlier) => {
+            mockGetItemPriceOutlierInfo.mockReturnValue({ value: 100, isOutlier });
+            dataManager.getInitClientData.mockReturnValue({
+                itemDetailMap: {
+                    '/items/sword': {
+                        name: 'Sword',
+                        itemLevel: 50,
+                        enhancementCosts: [{ itemHrid: '/items/ore', count: 5 }],
+                    },
+                    '/items/ore': { name: 'Ore', sellPrice: 10 },
                 },
-                '/items/ore': { name: 'Ore', sellPrice: 10 },
-            },
-        });
-        const panel = makeBarePanel();
-
-        await displayEnhancementStats(panel, '/items/sword');
-
-        const table = panel.querySelector('#mwi-enhancement-stats');
-        expect(table).not.toBeNull();
-        expect(table.innerHTML).toContain('⚠');
-    });
-
-    test('does not flag any cell when no material price was substituted', async () => {
-        mockGetItemPriceOutlierInfo.mockReturnValue({ value: 100, isOutlier: false });
-        dataManager.getInitClientData.mockReturnValue({
-            itemDetailMap: {
-                '/items/sword': {
-                    name: 'Sword',
-                    itemLevel: 50,
-                    enhancementCosts: [{ itemHrid: '/items/ore', count: 5 }],
-                },
-                '/items/ore': { name: 'Ore', sellPrice: 10 },
-            },
-        });
-        const panel = makeBarePanel();
-
-        await displayEnhancementStats(panel, '/items/sword');
-
-        const table = panel.querySelector('#mwi-enhancement-stats');
-        expect(table.innerHTML).not.toContain('⚠');
-    });
+            });
+            const panel = makePanel({ startLevel: 0, targetLevel: 1 });
+            document.body.appendChild(panel);
+            await displayEnhancementStats(panel, '/items/sword');
+            const table = panel.querySelector('#mwi-enhancement-stats table');
+            const rows = table.querySelectorAll('tr');
+            expect(rows).toHaveLength(21);
+            const cells = rows[1].querySelectorAll('td');
+            expect(cells[3].textContent.includes('⚠')).toBe(isOutlier);
+            if (!isOutlier) expect(table.innerHTML).not.toContain('⚠');
+            expect(mockGetItemPriceOutlierInfo).toHaveBeenCalledOnce();
+            const [, xp] = renderInlineXpRate.mock.lastCall;
+            expect(xp).toBeGreaterThan(0);
+            expect(Number(cells[5].textContent)).toBe(Math.round(xp));
+        }
+    );
 });

@@ -55,6 +55,22 @@ function baseCharacter(overrides = {}) {
     };
 }
 
+test('party slots use battle consumables when present and otherwise use profile trigger keys', () => {
+    const profile = {
+        characterID: 1,
+        profile: { consumableCombatTriggersMap: { '/items/apple': [], '/items/coffee': [] } },
+    };
+    const fallback = constructPartyPlayer(profile);
+    const emptyBattle = constructPartyPlayer(profile, null, {
+        players: [{ character: { id: 1 }, combatConsumables: [] }],
+    });
+    const combat = '/action_types/combat';
+    expect(fallback.food[combat].map((item) => item.itemHrid)).toEqual(['/items/apple', '', '']);
+    expect(fallback.drinks[combat].map((item) => item.itemHrid)).toEqual(['/items/coffee', '', '']);
+    expect(emptyBattle.food[combat].map((item) => item.itemHrid)).toEqual(['', '', '']);
+    expect(emptyBattle.drinks[combat].map((item) => item.itemHrid)).toEqual(['', '', '']);
+});
+
 describe('constructExportObject - Guild Shrine levels (guildCombatBuffLevels)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -172,9 +188,9 @@ describe('constructPartyPlayer - equipped ability slot ordering', () => {
             profile: {
                 characterSkills: [],
                 equippedAbilities: [
-                    { abilityHrid: '/abilities/b', level: 5, slotNumber: 2 },
-                    { abilityHrid: '/abilities/aura', level: 9, slotNumber: 1 },
                     { abilityHrid: '/abilities/a', level: 4, slotNumber: 3 },
+                    { abilityHrid: '/abilities/aura', level: 9, slotNumber: 1 },
+                    { abilityHrid: '/abilities/b', level: 5, slotNumber: 2 },
                 ],
             },
         };

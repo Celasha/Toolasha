@@ -91,44 +91,31 @@ export function getWorkerURL() {
 export function buildExtraBuffs(communityBuffs, hasMooPass) {
     const extraBuffs = [];
 
-    if (hasMooPass) {
+    function addBuff(uniqueHrid, typeHrid, flatBoost) {
         extraBuffs.push({
-            uniqueHrid: '/buff_uniques/experience_moo_pass_buff',
-            typeHrid: '/buff_types/wisdom',
+            uniqueHrid,
+            typeHrid,
+            flatBoost,
             ratioBoost: 0,
             ratioBoostLevelBonus: 0,
-            flatBoost: 0.05,
             flatBoostLevelBonus: 0,
             startTime: '0001-01-01T00:00:00Z',
             duration: 0,
         });
     }
-
-    if (communityBuffs?.comExp > 0) {
-        extraBuffs.push({
-            uniqueHrid: '/buff_uniques/experience_community_buff',
-            typeHrid: '/buff_types/wisdom',
-            ratioBoost: 0,
-            ratioBoostLevelBonus: 0,
-            flatBoost: 0.005 * (communityBuffs.comExp - 1) + 0.2,
-            flatBoostLevelBonus: 0,
-            startTime: '0001-01-01T00:00:00Z',
-            duration: 0,
-        });
-    }
-
-    if (communityBuffs?.comDrop > 0) {
-        extraBuffs.push({
-            uniqueHrid: '/buff_uniques/combat_community_buff',
-            typeHrid: '/buff_types/combat_drop_quantity',
-            ratioBoost: 0,
-            ratioBoostLevelBonus: 0,
-            flatBoost: 0.005 * (communityBuffs.comDrop - 1) + 0.2,
-            flatBoostLevelBonus: 0,
-            startTime: '0001-01-01T00:00:00Z',
-            duration: 0,
-        });
-    }
+    if (hasMooPass) addBuff('/buff_uniques/experience_moo_pass_buff', '/buff_types/wisdom', 0.05);
+    if (communityBuffs?.comExp > 0)
+        addBuff(
+            '/buff_uniques/experience_community_buff',
+            '/buff_types/wisdom',
+            0.005 * (communityBuffs.comExp - 1) + 0.2
+        );
+    if (communityBuffs?.comDrop > 0)
+        addBuff(
+            '/buff_uniques/combat_community_buff',
+            '/buff_types/combat_drop_quantity',
+            0.005 * (communityBuffs.comDrop - 1) + 0.2
+        );
 
     return extraBuffs;
 }
@@ -239,12 +226,27 @@ export async function runSimulation(params, onProgress, options = {}) {
         extraBuffsByPlayer,
     };
 
+    return runSingleSimulation(message, onProgress, channel);
+}
+
+async function runSingleSimulation(message, onProgress, channel) {
     if (isKernelEnabled()) await attachKernel(channel, [message]);
     const result = await runWorkerChunk(message, onProgress, channel);
 
     if (onProgress) onProgress(100);
 
     return result;
+}
+
+function labyrinthBuffsByPlayer(playerDTOs, communityBuffs, labyrinthCombatBuffs) {
+    const extraBuffsByPlayer = buildExtraBuffsByPlayer(playerDTOs, communityBuffs);
+    if (labyrinthCombatBuffs?.length) {
+        // Labyrinth crate buffs are genuinely shared party-wide loot, unlike guild Shrines/MooPass.
+        for (const dto of playerDTOs) {
+            extraBuffsByPlayer[dto.hrid] = [...extraBuffsByPlayer[dto.hrid], ...labyrinthCombatBuffs];
+        }
+    }
+    return extraBuffsByPlayer;
 }
 
 /**
@@ -295,13 +297,7 @@ export async function runLabyrinthSimulation(params, onProgress) {
         labyrinthCombatBuffs,
     } = params;
 
-    const extraBuffsByPlayer = buildExtraBuffsByPlayer(playerDTOs, communityBuffs);
-    if (labyrinthCombatBuffs?.length) {
-        // Labyrinth crate buffs are genuinely shared party-wide loot, unlike guild Shrines/MooPass.
-        for (const dto of playerDTOs) {
-            extraBuffsByPlayer[dto.hrid] = [...extraBuffsByPlayer[dto.hrid], ...labyrinthCombatBuffs];
-        }
-    }
+    const extraBuffsByPlayer = labyrinthBuffsByPlayer(playerDTOs, communityBuffs, labyrinthCombatBuffs);
     const ONE_HOUR_NS = 3600 * 1e9;
 
     // Cancel any previous run
@@ -324,12 +320,7 @@ export async function runLabyrinthSimulation(params, onProgress) {
         },
     };
 
-    if (isKernelEnabled()) await attachKernel(CHANNEL_DEFAULT, [message]);
-    const result = await runWorkerChunk(message, onProgress);
-
-    if (onProgress) onProgress(100);
-
-    return result;
+    return runSingleSimulation(message, onProgress, CHANNEL_DEFAULT);
 }
 
 // Each labyrinth attempt ends within 120s of simulated time (win, death, or timeout), so this is
@@ -394,12 +385,7 @@ export function mergeLabyrinthResults(results) {
 export async function runLabyrinthAttempts(params) {
     const { gameData, playerDTOs, zoneHrid, monsterHrid, roomLevel, crates, attempts, communityBuffs } = params;
 
-    const extraBuffsByPlayer = buildExtraBuffsByPlayer(playerDTOs, communityBuffs);
-    if (params.labyrinthCombatBuffs?.length) {
-        for (const dto of playerDTOs) {
-            extraBuffsByPlayer[dto.hrid] = [...extraBuffsByPlayer[dto.hrid], ...params.labyrinthCombatBuffs];
-        }
-    }
+    const extraBuffsByPlayer = labyrinthBuffsByPlayer(playerDTOs, communityBuffs, params.labyrinthCombatBuffs);
 
     // Cancel any previous run
     cancelSimulation();
@@ -435,7 +421,7 @@ export function cancelSimulation(channel = CHANNEL_DEFAULT) {
     }
     slot.workers = [];
 
-    const rejects = slot.rejects.slice();
+    const rejects = slot.rejects;
     slot.rejects = [];
     for (const reject of rejects) {
         reject(new Error('Cancelled'));

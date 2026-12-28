@@ -19,9 +19,13 @@ vi.mock('../api/marketplace.js', () => ({
 
 vi.mock('./market-data.js', () => ({
     getItemPrice: vi.fn((itemHrid) => mocks.askPrices[itemHrid] ?? -1),
-    getItemPriceOutlierInfo: vi.fn((itemHrid) => ({ value: mocks.askPrices[itemHrid] ?? -1, isOutlier: false })),
+    getItemPriceOutlierInfo: vi.fn((itemHrid, { mode }) => ({
+        value: mode === 'ask' ? (mocks.askPrices[itemHrid] ?? -1) : 400,
+        isOutlier: false,
+    })),
 }));
 
+import { getItemPriceOutlierInfo } from './market-data.js';
 import {
     getHouseRoomDomain,
     calculateHouseRoomCostAskOnly,
@@ -67,11 +71,13 @@ describe('calculateHouseRoomCostAskOnly - pure Ask pricing (TLA-041 / F-10)', ()
     });
 
     test('coins are priced at face value 1, not looked up on the market', () => {
+        getItemPriceOutlierInfo.mockClear();
         mocks.houseRoomDetailMap['/house_rooms/dojo'].upgradeCostsMap = {
             1: [{ itemHrid: '/items/coin', count: 500 }],
         };
         const result = calculateHouseRoomCostAskOnly('/house_rooms/dojo', 1);
         expect(result).toEqual({ cost: 500, complete: true, isOutlier: false });
+        expect(getItemPriceOutlierInfo).not.toHaveBeenCalled();
     });
 
     test('a required material with no positive Ask marks the room incomplete, not silently zero', () => {
@@ -134,8 +140,14 @@ describe('calculateHousesCostByDomain - sums only owned rooms in the requested d
 
     test('an incomplete room propagates incompleteness to the domain total', () => {
         mocks.askPrices = {};
-        const rooms = { '/house_rooms/dojo': { level: 1 } };
+        mocks.houseRoomDetailMap['/house_rooms/new'] = {
+            name: 'New',
+            usableInActionTypeMap: { '/action_types/combat': true },
+            upgradeCostsMap: { 1: [{ itemHrid: '/items/coin', count: 50 }] },
+        };
+        const rooms = { '/house_rooms/dojo': { level: 1 }, '/house_rooms/new': { level: 1 } };
         const result = calculateHousesCostByDomain(rooms, 'combat');
+        expect(result.totalCost).toBe(50);
         expect(result.complete).toBe(false);
     });
 });

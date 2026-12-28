@@ -45,7 +45,6 @@ class TooltipConsumables {
             await marketAPI.fetch(true);
         }
 
-        // Register with centralized DOM observer
         this.setupObserver();
     }
 
@@ -53,7 +52,6 @@ class TooltipConsumables {
      * Set up observer to watch for tooltip elements
      */
     setupObserver() {
-        // Register with centralized DOM observer to watch for tooltip poppers
         this.unregisterObserver = domObserver.onClass('TooltipConsumables', 'MuiTooltip-popper', (tooltipElement) => {
             this.handleTooltip(tooltipElement);
         });
@@ -66,41 +64,28 @@ class TooltipConsumables {
      * @param {Element} tooltipElement - The tooltip popper element
      */
     async handleTooltip(tooltipElement) {
-        // Guard against duplicate processing
         if (tooltipElement.dataset.consumablesProcessed) {
             return;
         }
         tooltipElement.dataset.consumablesProcessed = 'true';
-
-        // Check if it's an item tooltip
-        const nameElement = tooltipElement.querySelector('div.ItemTooltipText_name__2JAHA');
-
-        if (!nameElement) {
-            return; // Not an item tooltip
-        }
-
-        // Get the item HRID from the tooltip
         const itemHrid = this.extractItemHrid(tooltipElement);
 
         if (!itemHrid) {
             return;
         }
 
-        // Get item details
         const itemDetails = dataManager.getItemDetails(itemHrid);
 
-        if (!itemDetails || !itemDetails.consumableDetail) {
+        if (!itemDetails) {
             return; // Not a consumable
         }
 
-        // Calculate consumable stats
         const consumableStats = this.calculateConsumableStats(itemHrid, itemDetails);
 
         if (!consumableStats) {
             return; // No stats to show
         }
 
-        // Inject consumable display
         this.injectConsumableDisplay(tooltipElement, consumableStats);
 
         // Fix tooltip overflow (ensure it stays in viewport)
@@ -130,7 +115,6 @@ class TooltipConsumables {
             return this.itemNameToHridCache.get(itemName) || null;
         }
 
-        // Build itemName -> HRID map
         const map = new Map();
         for (const [hrid, item] of Object.entries(initData.itemDetailMap)) {
             map.set(item.name, hrid);
@@ -146,7 +130,6 @@ class TooltipConsumables {
             this.itemNameToHridCacheSource = initData.itemDetailMap;
         }
 
-        // Return result from newly built map
         return map.get(itemName) || null;
     }
 
@@ -163,22 +146,18 @@ class TooltipConsumables {
             return null;
         }
 
-        // Get the restoration type and amount
         let restoreType = null;
         let restoreAmount = 0;
 
-        // Check for HP restoration
         if (consumable.hitpointRestore) {
             restoreType = 'HP';
             restoreAmount = consumable.hitpointRestore;
-        }
-        // Check for MP restoration
-        else if (consumable.manapointRestore) {
+        } else if (consumable.manapointRestore) {
             restoreType = 'MP';
             restoreAmount = consumable.manapointRestore;
         }
 
-        if (!restoreType || restoreAmount === 0) {
+        if (!restoreType) {
             return null; // No restoration stats
         }
 
@@ -189,12 +168,10 @@ class TooltipConsumables {
         // Restore per second (for over-time items)
         const restorePerSecond = recoveryDuration > 0 ? restoreAmount / recoveryDuration : 0;
 
-        // Get market price for cost calculations
         const priceInfo = getItemPriceOutlierInfo(itemHrid, { mode: 'ask' });
         const askPrice = priceInfo.value || 0;
         const isOutlier = askPrice > 0 ? priceInfo.isOutlier : false;
 
-        // Cost per HP or MP
         const costPerPoint = askPrice > 0 ? askPrice / restoreAmount : 0;
 
         // Daily max based on COOLDOWN, not recovery duration
@@ -231,35 +208,29 @@ class TooltipConsumables {
             return;
         }
 
-        // Create consumable display container
         const consumableDiv = dom.createStyledDiv(
             { color: config.COLOR_TOOLTIP_INFO, marginTop: '8px' },
             '',
             'consumable-stats-injected'
         );
 
-        // Build consumable display
         let html = '<div style="border-top: 1px solid rgba(255,255,255,0.2); padding-top: 8px;">';
 
-        // CONSUMABLE STATS section
         html += `<div style="font-weight: bold; margin-bottom: 4px;">${t('tooltipConsumables.statsHeaderLabel')}</div>`;
         html += '<div style="font-size: 0.9em; margin-left: 8px;">';
 
-        // Restores line
         if (stats.recoveryDuration > 0) {
             html += `<div>${t('tooltipConsumables.restoresPerSecondLine', { amount: numberFormatter(stats.restorePerSecond, 1), type: stats.restoreType })}</div>`;
         } else {
             html += `<div>${t('tooltipConsumables.restoresInstantLine', { amount: numberFormatter(stats.restoreAmount), type: stats.restoreType })}</div>`;
         }
 
-        // Cost efficiency line
         if (stats.costPerPoint > 0) {
             html += `<div>${t('tooltipConsumables.costPerPointLine', { cost: numberFormatter(stats.costPerPoint, 1), type: stats.restoreType })}${buildOutlierPriceWarningIcon(stats.isOutlier)}</div>`;
         } else if (stats.askPrice === 0) {
             html += `<div style="color: gray; font-style: italic;">${t('tooltipConsumables.costNoDataLabel')}</div>`;
         }
 
-        // Daily maximum line - ALWAYS show (based on cooldown)
         if (stats.dailyMax > 0) {
             html += `<div>${t('tooltipConsumables.dailyMaxLine', { amount: numberFormatter(stats.dailyMax), type: stats.restoreType })}</div>`;
         }
@@ -269,7 +240,6 @@ class TooltipConsumables {
             html += `<div>${t('tooltipConsumables.recoveryTimeLine', { seconds: stats.recoveryDuration })}</div>`;
         }
 
-        // Cooldown line - ALWAYS show
         if (stats.cooldownDuration > 0) {
             html += `<div>${t('tooltipConsumables.cooldownLine', { seconds: stats.cooldownDuration, uses: numberFormatter(stats.usesPerDay) })}</div>`;
         }

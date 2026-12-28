@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({ threshold: 12 }));
 
 vi.mock('../../core/config.js', () => ({
     default: {
-        getSettingValue: vi.fn((_key, def) => mocks.threshold ?? def),
+        getSettingValue: vi.fn((key, def) => (key === 'combatStats_runwayWarningThreshold' ? mocks.threshold : def)),
         onSettingChange: vi.fn(),
     },
 }));
@@ -91,8 +91,8 @@ describe('getRunwayColor', () => {
     });
 
     test('is amber when below the configured warning threshold', () => {
-        mocks.threshold = 12;
-        expect(getRunwayColor(6 * 3600)).toBe('#f0a830');
+        mocks.threshold = 24;
+        expect(getRunwayColor(18 * 3600)).toBe('#f0a830');
     });
 
     test('threshold 0 disables the visual warning - never amber regardless of runway', () => {
@@ -102,13 +102,12 @@ describe('getRunwayColor', () => {
     });
 
     test('is muted gray when comfortably above the warning threshold', () => {
-        mocks.threshold = 12;
         expect(getRunwayColor(30 * 3600)).toBe('#888');
     });
 
-    test('is muted gray (never amber) when the warning threshold is disabled (0)', () => {
-        mocks.threshold = 0;
-        expect(getRunwayColor(1 * 3600)).toBe('#888');
+    test('is muted at the configured threshold', () => {
+        mocks.threshold = 24;
+        expect(getRunwayColor(24 * 3600)).toBe('#888');
     });
 
     test('is muted gray for no-usage/Infinity', () => {
@@ -142,6 +141,8 @@ describe('formatQuantity', () => {
     });
 
     test('falls back to the provided formatter for large quantities', () => {
-        expect(formatQuantity(12345.6, formatNum)).toBe(formatNum(12345.6));
+        const formatter = vi.fn(() => '12.35K');
+        expect(formatQuantity(12345.6, formatter)).toBe('12.35K');
+        expect(formatter).toHaveBeenCalledWith(12345.6);
     });
 });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const { handlers, socketHandlers, mockHook, mockUI, mockConfig } = vi.hoisted(() => {
     const handlers = new Map();
@@ -8,9 +8,9 @@ const { handlers, socketHandlers, mockHook, mockUI, mockConfig } = vi.hoisted(()
         socketHandlers,
         mockHook: {
             on: vi.fn((type, fn) => handlers.set(type, fn)),
-            off: vi.fn((type) => handlers.delete(type)),
+            off: vi.fn((type, fn) => handlers.get(type) === fn && handlers.delete(type)),
             onSocketEvent: vi.fn((type, fn) => socketHandlers.set(type, fn)),
-            offSocketEvent: vi.fn((type) => socketHandlers.delete(type)),
+            offSocketEvent: vi.fn((type, fn) => socketHandlers.get(type) === fn && socketHandlers.delete(type)),
         },
         mockUI: { initialize: vi.fn(), cleanup: vi.fn() },
         mockConfig: { getSetting: vi.fn(() => false) },
@@ -52,6 +52,9 @@ const newBattle = {
 const hit = (battleId, hp) => ({ battleId, pMap: {}, mMap: { 0: { cHP: hp, mHP: 300, dmgCounter: 1 } } });
 
 describe('Combat Live feature', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
     beforeEach(() => {
         feature.cleanup();
         handlers.clear();
@@ -63,9 +66,12 @@ describe('Combat Live feature', () => {
     test("follows the viewer's own character for the DPS chart", () => {
         feature.initialize();
 
-        handlers.get('new_battle')(newBattle);
+        const other = { ...newBattle.players[0], character: { id: 2, name: 'Bob' } };
+        handlers.get('new_battle')({ ...newBattle, players: [other, newBattle.players[0]] });
 
         expect(combatLive.stats.selfName).toBe('Alice');
+        handlers.get('new_battle')({ ...newBattle, players: [other] });
+        expect(combatLive.stats.selfName).toBeNull();
     });
 
     test('subscribes to the battle messages and the socket close event when initialized', () => {
@@ -102,12 +108,17 @@ describe('Combat Live feature', () => {
     });
 
     test('ignores updates for a battle it was not told about', () => {
+        mockConfig.getSetting.mockImplementation((key) => key === 'combatLive_record');
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
         feature.initialize();
 
         handlers.get('new_battle')(newBattle);
+        clock.mockReturnValue(2000);
         handlers.get('battle_updated')(hit(99, 250));
 
         expect(combatLive.stats.getSummary().party.damage).toBe(0);
+        expect(combatLive.lastMessageAt).toBe(1000);
+        expect(combatLive.recorder.entries).toHaveLength(1);
     });
 
     test('a dropped connection starts the numbers from scratch', () => {
@@ -144,7 +155,7 @@ describe('Combat Live feature', () => {
     describe('buffs', () => {
         test('a cast seen in a battle update puts its buff on the caster, and the next wave keeps player buffs', () => {
             feature.initialize();
-            combatLive.buffs.setEffectsLookup((hrid) =>
+            vi.spyOn(combatLive.buffs, 'effectsOf').mockImplementation((hrid) =>
                 hrid === '/abilities/berserk'
                     ? [
                           {
@@ -219,6 +230,7 @@ describe('Combat Live feature', () => {
             handlers.get('new_battle')(withStart('2026-11-03T10:30:00Z'));
 
             expect(archive).toHaveBeenCalledTimes(1);
+            expect(archive.mock.calls[0][0].party.damage).toBe(50);
             expect(combatLive.stats.partyDamage).toBe(0);
         });
 
@@ -268,6 +280,7 @@ describe('Combat Live feature', () => {
             mockUI.initialize.mock.calls[0][0].onReset();
 
             expect(archive).toHaveBeenCalledTimes(1);
+            expect(archive.mock.calls[0][0].party.damage).toBe(50);
             expect(combatLive.stats.partyDamage).toBe(0);
         });
     });

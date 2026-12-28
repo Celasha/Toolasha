@@ -56,9 +56,7 @@ class EmptyQueueNotification {
      * Register WebSocket message listeners
      */
     registerWebSocketListeners() {
-        const actionsHandler = (data) => {
-            this.checkActionQueue(data);
-        };
+        const actionsHandler = () => this.checkActionQueue();
 
         webSocketHook.on('actions_updated', actionsHandler);
 
@@ -69,9 +67,8 @@ class EmptyQueueNotification {
 
     /**
      * Check if action queue is empty and send notification
-     * @param {Object} _data - WebSocket data (unused, but kept for handler signature)
      */
-    checkActionQueue(_data) {
+    checkActionQueue() {
         if (!config.getSetting('notifiEmptyAction')) {
             return;
         }
@@ -107,7 +104,6 @@ class EmptyQueueNotification {
                 return;
             }
 
-            // Use standard Notification API
             const notification = new Notification('Milky Way Idle', {
                 body: 'Your action queue is empty!',
                 icon: 'https://www.milkywayidle.com/favicon.ico',

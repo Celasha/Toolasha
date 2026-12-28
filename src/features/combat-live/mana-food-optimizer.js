@@ -26,9 +26,10 @@ export function findManaFoods(itemDetailMap) {
         const detail = item?.consumableDetail;
         if (!(detail?.manapointRestore > 0)) continue;
         if (item.usableInActionTypeMap && !item.usableInActionTypeMap['/action_types/combat']) continue;
-        foods.push({ hrid, restore: detail.manapointRestore, cooldownMs: (detail.cooldownDuration || 0) / NS_PER_MS });
+        const cooldownMs = (detail.cooldownDuration || 0) / NS_PER_MS;
+        if (cooldownMs > 0) foods.push({ hrid, restore: detail.manapointRestore, cooldownMs });
     }
-    return foods.filter((food) => food.cooldownMs > 0);
+    return foods;
 }
 
 /**
@@ -102,10 +103,8 @@ export function optimizeManaFood({ foods, priceOf, targetPerMinute, slots, foodH
             if (!richest || perMinute > richest.perMinute || (perMinute === richest.perMinute && cost < richest.cost)) {
                 richest = { set, perMinute, cost };
             }
-            if (
-                perMinute >= targetPerMinute &&
-                (!best || cost < best.cost || (cost === best.cost && set.length < best.set.length))
-            ) {
+            // Smaller sets are visited first and win equal-cost ties.
+            if (perMinute >= targetPerMinute && (!best || cost < best.cost)) {
                 best = { set, perMinute, cost };
             }
         }

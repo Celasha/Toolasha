@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
 
 vi.mock('../core/config.js', () => ({
-    default: { COLOR_WARNING: '#ffa500' },
+    default: { COLOR_WARNING: '#bd5b13' },
 }));
 
 vi.mock('../core/i18n.js', () => ({
@@ -12,7 +12,7 @@ import { buildWarningIcon, buildOutlierPriceWarningIcon } from './warning-icon.j
 
 describe('buildWarningIcon', () => {
     test('builds a span with the warning color and the given tooltip text', () => {
-        expect(buildWarningIcon('some tooltip')).toBe('<span style="color: #ffa500;" title="some tooltip">⚠</span>');
+        expect(buildWarningIcon('some tooltip')).toBe('<span style="color: #bd5b13;" title="some tooltip">⚠</span>');
     });
 });
 
@@ -23,7 +23,7 @@ describe('buildOutlierPriceWarningIcon', () => {
 
     test('returns a leading-space-prefixed warning icon with the shared outlier tooltip when true', () => {
         expect(buildOutlierPriceWarningIcon(true)).toBe(
-            ' <span style="color: #ffa500;" title="translated:marketData.outlierPriceWarningTooltip">⚠</span>'
+            ' <span style="color: #bd5b13;" title="translated:marketData.outlierPriceWarningTooltip">⚠</span>'
         );
     });
 });

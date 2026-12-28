@@ -28,8 +28,7 @@ function hasCharacterSelectStateSignature(state) {
 
 /**
  * Ascend from a DOM anchor inside Character Select to the owning page component, validated by
- * exact behavioral (method) + structural (state shape) signature. Fails closed (returns null) if
- * ascent exceeds the depth bound or resolves to more than one distinct candidate.
+ * exact behavior and state shape. Accept a unique match within the bounded ancestor scan.
  * @param {Element} element - Any element inside the Character Select page
  * @returns {Object|null} The Character Select page's component instance, or null
  */
@@ -134,7 +133,7 @@ export function resolveCharacterSelectSlots(rootElement) {
     const resolved = [];
 
     for (const { slotElement, characterId } of slots) {
-        const character = charactersById.get(String(characterId));
+        const character = charactersById.get(characterId);
         if (!character) continue;
         resolved.push({ slotElement, character });
     }

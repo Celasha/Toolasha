@@ -7,14 +7,17 @@
  * 3. Tracking reroll button clicks and cost changes
  * 4. Logging all available task data
  *
- * USAGE:
- * 1. Build and install MWI Tools
- * 2. Open browser console
- * 3. Run: MWITools.diagnostics.startTaskRerollDiagnostic()
- * 4. Perform task reroll actions
- * 5. Run: MWITools.diagnostics.stopTaskRerollDiagnostic()
- * 6. Review logged data
+ * Example console session with Toolasha installed and the repo served from localhost:8080
+ * with cross-origin module imports enabled for the game tab.
+ *   const { default: Diagnostic } = await import('http://localhost:8080/diagnostics/task-reroll-diagnostic.js');
+ *   const diagnostic = new Diagnostic();
+ *   diagnostic.start();
+ * After rerolling, call diagnostic.stop() on the same instance to inspect the results.
  */
+
+function emptyTaskData() {
+    return { currentTasks: [], rerollCosts: [], uiElements: [] };
+}
 
 class TaskRerollDiagnostic {
     constructor() {
@@ -22,11 +25,8 @@ class TaskRerollDiagnostic {
         this.capturedMessages = [];
         this.domObserver = null;
         this.clickListeners = [];
-        this.taskData = {
-            currentTasks: [],
-            rerollCosts: [],
-            uiElements: []
-        };
+        this.taskData = emptyTaskData();
+        this.pendingClicks = new Set();
     }
 
     /**
@@ -41,18 +41,13 @@ class TaskRerollDiagnostic {
         console.log('[Task Reroll Diagnostic] Starting...');
         this.isActive = true;
         this.capturedMessages = [];
-
-        // 1. Hook WebSocket messages
+        this.taskData = emptyTaskData();
         this.hookWebSocket();
-
-        // 2. Monitor DOM for reroll UI
         this.startDOMObserver();
-
-        // 3. Capture current task state
         this.captureCurrentTaskState();
 
         console.log('[Task Reroll Diagnostic] Active! Perform task reroll actions now.');
-        console.log('[Task Reroll Diagnostic] Call stopTaskRerollDiagnostic() when done to see results.');
+        console.log('[Task Reroll Diagnostic] Call diagnostic.stop() when done to see results.');
     }
 
     /**
@@ -67,19 +62,22 @@ class TaskRerollDiagnostic {
         console.log('[Task Reroll Diagnostic] Stopping...');
         this.isActive = false;
 
-        // Stop DOM observer
+        this.webSocketHook?.off?.('*', this.wildcardHandler);
+        this.webSocketHook = null;
+        this.wildcardHandler = null;
+        for (const timer of this.pendingClicks) clearTimeout(timer);
+        this.pendingClicks.clear();
+
         if (this.domObserver) {
             this.domObserver.disconnect();
             this.domObserver = null;
         }
 
-        // Remove click listeners
         this.clickListeners.forEach(({ element, handler }) => {
             element.removeEventListener('click', handler);
         });
         this.clickListeners = [];
 
-        // Display results
         this.displayResults();
     }
 
@@ -87,27 +85,22 @@ class TaskRerollDiagnostic {
      * Hook WebSocket to capture task-related messages
      */
     hookWebSocket() {
-        // Get the WebSocket hook instance
-        const webSocketHook = window.MWITools?.websocket;
+        const webSocketHook = window.Toolasha?.Core?.webSocketHook ?? window.MWITools?.websocket;
         if (!webSocketHook) {
             console.warn('[Task Reroll Diagnostic] WebSocket hook not available');
             return;
         }
 
-        // Register wildcard handler to capture all messages
-        this.wildcardHandler = (data) => {
-            if (!this.isActive) return;
+        const handler = (data) => {
+            // Legacy hooks may have no off(). Ignore callbacks from earlier runs.
+            if (!this.isActive || this.wildcardHandler !== handler) return;
 
-            // Check if message is task-related
             const messageStr = JSON.stringify(data).toLowerCase();
-            if (messageStr.includes('task') ||
-                messageStr.includes('reroll') ||
-                messageStr.includes('cowbell')) {
-
+            if (messageStr.includes('task') || messageStr.includes('reroll') || messageStr.includes('cowbell')) {
                 this.capturedMessages.push({
                     timestamp: new Date().toISOString(),
                     type: data.type,
-                    data: data
+                    data: data,
                 });
 
                 console.log('[Task Reroll Diagnostic] Captured WebSocket message:', data.type);
@@ -115,7 +108,9 @@ class TaskRerollDiagnostic {
             }
         };
 
-        webSocketHook.on('*', this.wildcardHandler);
+        this.webSocketHook = webSocketHook;
+        this.wildcardHandler = handler;
+        webSocketHook.on('*', handler);
     }
 
     /**
@@ -129,7 +124,6 @@ class TaskRerollDiagnostic {
                 for (const node of mutation.addedNodes) {
                     if (node.nodeType !== Node.ELEMENT_NODE) continue;
 
-                    // Look for task-related elements
                     this.inspectElement(node);
                 }
             }
@@ -137,7 +131,7 @@ class TaskRerollDiagnostic {
 
         this.domObserver.observe(document.body, {
             childList: true,
-            subtree: true
+            subtree: true,
         });
     }
 
@@ -145,21 +139,17 @@ class TaskRerollDiagnostic {
      * Inspect element for task/reroll related content
      */
     inspectElement(element) {
-        // Check for reroll options container by class name
-        const className = element.className || '';
+        const className = element.getAttribute('class') || '';
 
-        // Look for reroll options container
-        if (className.includes('rerollOptionsContainer') || className.includes('RandomTask_rerollOptionsContainer')) {
+        if (className.includes('rerollOptionsContainer')) {
             console.log('[Task Reroll Diagnostic] Found reroll options container:');
             console.log('Classes:', element.className);
             console.log('Element:', element);
 
-            // Find all buttons in this container
             const buttons = element.querySelectorAll('button');
             console.log(`[Task Reroll Diagnostic] Found ${buttons.length} buttons in reroll container`);
 
-            buttons.forEach(button => {
-                // Get button text and SVG info
+            buttons.forEach((button) => {
                 const buttonText = button.textContent || '';
                 const svg = button.querySelector('svg use');
                 const svgHref = svg ? svg.getAttribute('href') : null;
@@ -172,20 +162,16 @@ class TaskRerollDiagnostic {
                 this.attachClickListener(button);
             });
 
-            // Store UI element info
             this.taskData.uiElements.push({
                 timestamp: new Date().toISOString(),
-                className: element.className,
-                html: element.outerHTML.substring(0, 1000) // First 1000 chars
+                className,
+                html: element.outerHTML.substring(0, 1000),
             });
         }
 
-        // Also check for individual payment buttons by class
-        if (className.includes('Button_button') && element.querySelector('svg use')) {
-            const svg = element.querySelector('svg use');
-            const svgHref = svg ? svg.getAttribute('href') : null;
+        if (className.includes('Button_button')) {
+            const svgHref = element.querySelector('svg use')?.getAttribute('href');
 
-            // Only process if it has cowbell or gold icon
             if (svgHref && (svgHref.includes('cowbell') || svgHref.includes('gold'))) {
                 console.log('[Task Reroll Diagnostic] Payment button detected:');
                 console.log('  Text:', element.textContent);
@@ -200,18 +186,18 @@ class TaskRerollDiagnostic {
      * Attach click listener to button
      */
     attachClickListener(button) {
-        const handler = (e) => {
+        const handler = () => {
             if (!this.isActive) return;
 
             console.log('[Task Reroll Diagnostic] Button clicked:', button.textContent);
             console.log('Button element:', button);
             console.log('Parent element:', button.parentElement);
 
-            // Capture state before click
             const beforeState = this.captureTaskState();
 
             // Wait for changes after click
-            setTimeout(() => {
+            const timer = setTimeout(() => {
+                this.pendingClicks.delete(timer);
                 const afterState = this.captureTaskState();
 
                 console.log('[Task Reroll Diagnostic] State comparison:');
@@ -222,9 +208,10 @@ class TaskRerollDiagnostic {
                     timestamp: new Date().toISOString(),
                     buttonText: button.textContent,
                     beforeState,
-                    afterState
+                    afterState,
                 });
             }, 1000);
+            this.pendingClicks.add(timer);
         };
 
         button.addEventListener('click', handler);
@@ -239,19 +226,17 @@ class TaskRerollDiagnostic {
             timestamp: new Date().toISOString(),
             rerollOptionsContainers: [],
             paymentButtons: [],
-            rerollCosts: []
+            rerollCosts: [],
         };
 
-        // Find reroll options containers
-        document.querySelectorAll('[class*="rerollOptionsContainer"]').forEach(container => {
+        document.querySelectorAll('[class*="rerollOptionsContainer"]').forEach((container) => {
             state.rerollOptionsContainers.push({
                 className: container.className,
-                html: container.outerHTML.substring(0, 500)
+                html: container.outerHTML.substring(0, 500),
             });
         });
 
-        // Find payment buttons with SVG icons
-        document.querySelectorAll('button').forEach(button => {
+        document.querySelectorAll('button').forEach((button) => {
             const svg = button.querySelector('svg use');
             if (svg) {
                 const href = svg.getAttribute('href');
@@ -266,13 +251,13 @@ class TaskRerollDiagnostic {
                         cost: cost,
                         currency: currency,
                         className: button.className,
-                        svgHref: href
+                        svgHref: href,
                     });
 
                     if (cost) {
                         state.rerollCosts.push({
                             cost: cost,
-                            currency: currency
+                            currency: currency,
                         });
                     }
                 }
@@ -307,7 +292,7 @@ class TaskRerollDiagnostic {
         if (this.capturedMessages.length > 0) {
             console.log('\nMessage Types:');
             const messageTypes = {};
-            this.capturedMessages.forEach(msg => {
+            this.capturedMessages.forEach((msg) => {
                 messageTypes[msg.type] = (messageTypes[msg.type] || 0) + 1;
             });
             console.table(messageTypes);
@@ -340,7 +325,7 @@ class TaskRerollDiagnostic {
         if (this.taskData.uiElements.length > 0) {
             this.taskData.uiElements.forEach((elem, i) => {
                 console.log(`\nElement ${i + 1}:`);
-                console.log('Text:', elem.text);
+                console.log('HTML:', elem.html);
                 console.log('Class:', elem.className);
             });
         } else {
@@ -370,16 +355,14 @@ class TaskRerollDiagnostic {
 
         console.log('\n==============================================\n');
 
-        // Export results to window for further inspection
         window.__taskRerollDiagnosticResults = {
             messages: this.capturedMessages,
             rerollCosts: this.taskData.rerollCosts,
-            uiElements: this.taskData.uiElements
+            uiElements: this.taskData.uiElements,
         };
 
         console.log('Results exported to: window.__taskRerollDiagnosticResults');
     }
 }
 
-// Export for use in browser console
 export default TaskRerollDiagnostic;

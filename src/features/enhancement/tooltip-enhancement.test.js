@@ -62,9 +62,9 @@ vi.mock('../../utils/market-data.js', () => ({
     getCustomPrice: vi.fn(() => null),
     getItemPrice: vi.fn(() => 0),
     getItemPrices: vi.fn(() => ({ ask: 400_000_000, bid: 390_000_000 })),
-    getItemPriceOutlierInfo: vi.fn((itemHrid) => {
+    getItemPriceOutlierInfo: vi.fn((itemHrid, { mode }) => {
         const price = marketPrices[itemHrid];
-        return { value: price?.ask ?? null, isOutlier: price?.askOutlier ?? false };
+        return { value: price?.[mode] ?? null, isOutlier: price?.[mode + 'Outlier'] ?? false };
     }),
 }));
 
@@ -282,7 +282,10 @@ describe('calculateDirectEnhancementCost - K->N direct Markov cost (TLA-041 / F-
     test('returns incomplete when a required material has no ask price, instead of a partial number', () => {
         itemDetailMap['/items/partial'] = {
             itemLevel: 1,
-            enhancementCosts: [{ itemHrid: '/items/unpriced', count: 1 }],
+            enhancementCosts: [
+                { itemHrid: '/items/coin', count: 10 },
+                { itemHrid: '/items/unpriced', count: 1 },
+            ],
         };
         const result = calculateDirectEnhancementCost('/items/partial', 1, 4, enhancingParams);
         expect(result).toEqual({ cost: null, complete: false, protectFrom: null, isOutlier: false });
@@ -326,11 +329,13 @@ describe('calculateDirectEnhancementCost - K->N direct Markov cost (TLA-041 / F-
             enhancementCosts: [{ itemHrid: '/items/mat', count: 1 }],
         };
 
-        const result = calculateDirectEnhancementCost('/items/testitem', 1, 4, enhancingParams);
-        expect(result.complete).toBe(true);
-        expect([0, 2, 3, 4]).toContain(result.protectFrom);
-        expect(result.cost).toBeGreaterThan(0);
-        expect(result.isOutlier).toBe(false);
+        const expensive = calculateDirectEnhancementCost('/items/testitem', 1, 4, enhancingParams);
+        expect(expensive).toMatchObject({ complete: true, protectFrom: 0, isOutlier: false });
+        getItemPrices.mockReturnValue({ ask: 1, bid: 1 });
+        const cheap = calculateDirectEnhancementCost('/items/testitem', 1, 4, enhancingParams);
+        expect(cheap).toMatchObject({ complete: true, protectFrom: 2, isOutlier: false });
+        expect(cheap.cost).toBeGreaterThan(0);
+        expect(cheap.cost).toBeLessThan(expensive.cost);
     });
 
     test('propagates isOutlier from the per-attempt material cost', () => {
@@ -372,6 +377,12 @@ describe('calculateDirectEnhancementCost - K->N direct Markov cost (TLA-041 / F-
             ...enhancingParams,
             teas: { blessed: false },
         });
+        const blessedOnly = calculateDirectEnhancementCost('/items/testitem', 1, 4, {
+            ...enhancingParams,
+            teas: { blessed: true },
+        });
+        expect(blessedOnly.complete).toBe(true);
+        expect(blessedOnly.cost).not.toBeCloseTo(withoutBlessed.cost, 5);
         const withBlessed = calculateDirectEnhancementCost('/items/testitem', 1, 4, {
             ...enhancingParams,
             teas: { blessed: true },
@@ -381,7 +392,7 @@ describe('calculateDirectEnhancementCost - K->N direct Markov cost (TLA-041 / F-
         expect(withoutBlessed.complete).toBe(true);
         expect(withBlessed.complete).toBe(true);
         // The setup measurably changes the expected math...
-        expect(withBlessed.cost).not.toBeCloseTo(withoutBlessed.cost, 5);
+        expect(withBlessed.cost).not.toBeCloseTo(blessedOnly.cost, 5);
         // ...but the cost is still built purely from enhancementCosts materials (1000/attempt) -
         // no separate line item for the Blessed Tea's own purchase price was ever added, since
         // this function never reads/prices any tea item at all.
@@ -505,9 +516,11 @@ describe("calculateEnhancementPath - refined item Philosopher's Mirror fodder sp
 
         getItemPrices.mockImplementation((hrid, level) => {
             if (hrid === '/items/furious_spear') {
+                if (level === 13) return { ask: 13_000_000, bid: 12_000_000 };
                 return level === 0 ? { ask: 1_000_000, bid: 900_000 } : null;
             }
             if (hrid === '/items/furious_spear_refined') {
+                if (level === 14) return { ask: 21_000_000, bid: 20_000_000 };
                 return level === 0 ? { ask: 50_000_000, bid: 48_000_000 } : null;
             }
             if (hrid === '/items/philosophers_mirror') {
@@ -515,6 +528,30 @@ describe("calculateEnhancementPath - refined item Philosopher's Mirror fodder sp
             }
             return { ask: 400_000_000, bid: 390_000_000 };
         });
+    });
+
+    test('ordinary mirror cascades count every combination, including the final one', () => {
+        const hrid = '/items/furious_spear';
+        const stats = calculateNetworthEnhancementStats({
+            itemLevel: 95,
+            targetLevel: 20,
+            enhancementParams: enhancingConfig,
+        });
+        // With this quote, +14 is the first combine. Each higher tier combines the two preceding tiers.
+        for (const [level, mirrorCount] of [
+            [14, 1],
+            [15, 2],
+            [16, 4],
+            [20, 33],
+        ]) {
+            const strategy = calcPath(hrid, level, enhancingConfig, stats).optimalStrategy;
+            expect(strategy).toMatchObject({
+                usedMirror: true,
+                mirrorStartLevel: 14,
+                mirrorCount,
+                philosopherMirrorCost: 10_000_000 * mirrorCount,
+            });
+        }
     });
 
     test('a refined item mirror-protected at the final step consumes NON-refined fodder, not a refined copy', () => {
@@ -557,9 +594,8 @@ describe("calculateEnhancementPath - refined item Philosopher's Mirror fodder sp
             totalExpectedXP: null,
         });
 
-        // Non-refined fodder's own market price (1,000,000 -> "1.00M"), not the refined item's (50,000,000).
-        expect(html).toContain('Furious Spear +13');
-        expect(html).toContain('Furious Spear (R) +14');
+        expect(tooltipRow(html, 'Furious Spear +13')).toEqual(['Furious Spear +13', '1', '13.00M', '12.00M']);
+        expect(tooltipRow(html, 'Furious Spear (R) +14')).toEqual(['Furious Spear (R) +14', '1', '21.00M', '20.00M']);
     });
 });
 
@@ -655,11 +691,21 @@ describe('calculateEnhancementPath - strategy pricing', () => {
     });
 });
 
+function tooltipRow(html, name) {
+    const rows = html
+        .split('</tr>')
+        .map((row) =>
+            Array.from(row.matchAll(/<td[^>]*>(.*?)<\/td>/gs), (match) => match[1].replace(/<[^>]+>/g, '').trim())
+        );
+    return rows.find((row) => row[0] === name);
+}
 describe('buildEnhancementTooltipHTML - outlier warning icons', () => {
     test('flags the base item row when the base price was substituted', () => {
         const html = buildEnhancementTooltipHTML(makeEnhancementData({ baseAskOutlier: true, baseBidOutlier: false }));
 
-        expect(html).toContain('⚠');
+        const row = tooltipRow(html, 'Base Item');
+        expect(row[2]).toContain('⚠');
+        expect(row[3]).not.toContain('⚠');
     });
 
     test('does not show the icon anywhere when nothing was flagged', () => {
@@ -701,7 +747,9 @@ describe('buildEnhancementTooltipHTML - outlier warning icons', () => {
             })
         );
 
-        expect(html).toContain('⚠');
+        const row = tooltipRow(html, 'Protection');
+        expect(row[2]).not.toContain('⚠');
+        expect(row[3]).toContain('⚠');
     });
 
     test('the total row is flagged whenever any contributing row is flagged', () => {
@@ -766,6 +814,7 @@ describe('buildEnhancementTooltipHTML - Crafting Cost / Enhancing Cost subtotals
             })
         );
 
+        expect(html).toContain('/items/test_item +9');
         expect(html).not.toContain('Crafting Cost');
         expect(html).not.toContain('Enhancing Cost');
     });
@@ -859,9 +908,7 @@ describe('buildEnhancementMilestonesHTML - Craft Cost / Enhance Cost columns (it
 
         // The craft leg should stay pinned at the 1000 cost at every milestone level, since the
         // base item's own cost doesn't change with target level.
-        const craftCostIndex = html.indexOf('Craft Cost');
-        const rowsSection = html.slice(craftCostIndex);
-        expect(rowsSection).toContain('1.00K');
+        for (const level of ['+5', '+7', '+10', '+12']) expect(tooltipRow(html, level)[1]).toBe('1.00K');
     });
 });
 
@@ -939,7 +986,18 @@ test('cached production cost and chain time follow a new client map and characte
     actionDetailMap = recipe(3);
     expect(getProductionCost(itemHrid)).toBe(30);
     expect(getProductionChainTime(itemHrid)).toBe(3);
+    itemDetailMap['/items/upgrade'] = { name: 'Upgrade' };
+    actionDetailMap.first = {
+        outputItems: [{ itemHrid: '/items/upgrade' }],
+        inputItems: [{ itemHrid: '/items/test_material', count: 1 }],
+        baseTimeCost: 4e9,
+    };
+    actionDetailMap.second.upgradeItemHrid = '/items/upgrade';
+    actionDetailMap = { ...actionDetailMap };
+    getItemPrice.mockImplementation((hrid) => (hrid === '/items/upgrade' ? 50 : 10));
+    expect(getProductionChainTime(itemHrid)).toBe(7);
     characterId = 2;
     getItemPrice.mockReturnValue(5);
-    expect(getProductionCost(itemHrid)).toBe(15);
+    expect(getProductionChainTime(itemHrid)).toBe(3);
+    expect(getProductionCost(itemHrid)).toBe(20);
 });

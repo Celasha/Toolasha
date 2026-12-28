@@ -41,15 +41,34 @@ describe('MarketAPI fetch', () => {
     test('first startup clears patches immediately before marking the migration complete', async () => {
         const { set } = createMocks(true);
         const { default: marketAPI } = await import('./marketplace.js');
-        await marketAPI.loadPatches();
+        let cleared;
+        let migrated;
+        set.mockReturnValueOnce(
+            new Promise((resolve) => {
+                cleared = resolve;
+            })
+        ).mockReturnValueOnce(
+            new Promise((resolve) => {
+                migrated = resolve;
+            })
+        );
+        const complete = vi.fn();
+        const startup = marketAPI.loadPatches().then(complete);
+        await Promise.resolve();
+        expect(set.mock.calls).toEqual([[marketAPI.CACHE_KEY_PATCHES, {}, 'settings', true]]);
+        cleared(true);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(complete).not.toHaveBeenCalled();
         expect(set.mock.calls).toEqual([
             [marketAPI.CACHE_KEY_PATCHES, {}, 'settings', true],
             [marketAPI.CACHE_KEY_MIGRATION, marketAPI.CURRENT_MIGRATION_VERSION, 'settings', true],
         ]);
+        migrated(true);
+        await startup;
+        expect(complete).toHaveBeenCalledOnce();
     });
 
     test('returns cached data when disconnected', async () => {
-        // Arrange
         const cachedPayload = {
             marketData: { items: [] },
             timestamp: 123,
@@ -59,32 +78,27 @@ describe('MarketAPI fetch', () => {
 
         const { default: marketAPI } = await import('./marketplace.js');
 
-        // Act
         const result = await marketAPI.fetch(true);
 
-        // Assert
         expect(result).toEqual(cachedPayload.marketData);
         expect(getJSON).toHaveBeenCalled();
         expect(fetch).not.toHaveBeenCalled();
     });
 
     test('returns null when disconnected without cache', async () => {
-        // Arrange
         const { getJSON } = createMocks(false);
         getJSON.mockResolvedValue(null);
 
         const { default: marketAPI } = await import('./marketplace.js');
 
-        // Act
         const result = await marketAPI.fetch(true);
 
-        // Assert
         expect(result).toBeNull();
         expect(fetch).not.toHaveBeenCalled();
     });
 });
 
-describe('MarketAPI auto-refresh', () => {
+describe('Market API auto-refresh', () => {
     beforeEach(() => {
         vi.resetModules();
         vi.useFakeTimers();
@@ -95,39 +109,28 @@ describe('MarketAPI auto-refresh', () => {
         vi.useRealTimers();
     });
 
-    test('re-checks the snapshot on a timer instead of only once at load', async () => {
-        const { default: marketAPI } = await import('./marketplace.js');
-        const fetchSpy = vi.spyOn(marketAPI, 'fetch').mockResolvedValue(null);
-
-        marketAPI.startAutoRefresh();
+    test.each([
+        ['marketplace', () => import('./marketplace.js'), 15],
+        ['market values', () => import('./market-values.js'), 60],
+    ])('%s refreshes once each interval and supports stop and restart', async (_, load, minutes) => {
+        const { default: api } = await load();
+        const fetchSpy = vi.spyOn(api, 'fetch').mockResolvedValue(null);
+        const interval = minutes * 60 * 1000;
+        api.startAutoRefresh();
+        api.startAutoRefresh();
+        await vi.advanceTimersByTimeAsync(interval - 1);
         expect(fetchSpy).not.toHaveBeenCalled();
-
-        await vi.advanceTimersByTimeAsync(marketAPI.CACHE_DURATION);
+        await vi.advanceTimersByTimeAsync(1);
         expect(fetchSpy).toHaveBeenCalledTimes(1);
-
-        await vi.advanceTimersByTimeAsync(marketAPI.CACHE_DURATION);
+        await vi.advanceTimersByTimeAsync(interval);
         expect(fetchSpy).toHaveBeenCalledTimes(2);
-    });
 
-    test('starting twice does not double the interval', async () => {
-        const { default: marketAPI } = await import('./marketplace.js');
-        const fetchSpy = vi.spyOn(marketAPI, 'fetch').mockResolvedValue(null);
-
-        marketAPI.startAutoRefresh();
-        marketAPI.startAutoRefresh();
-
-        await vi.advanceTimersByTimeAsync(marketAPI.CACHE_DURATION);
-        expect(fetchSpy).toHaveBeenCalledTimes(1);
-    });
-
-    test('stopAutoRefresh clears the interval', async () => {
-        const { default: marketAPI } = await import('./marketplace.js');
-        const fetchSpy = vi.spyOn(marketAPI, 'fetch').mockResolvedValue(null);
-
-        marketAPI.startAutoRefresh();
-        marketAPI.stopAutoRefresh();
-
-        await vi.advanceTimersByTimeAsync(marketAPI.CACHE_DURATION * 2);
-        expect(fetchSpy).not.toHaveBeenCalled();
+        api.stopAutoRefresh();
+        await vi.advanceTimersByTimeAsync(interval * 2);
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        api.startAutoRefresh();
+        await vi.advanceTimersByTimeAsync(interval);
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
+        api.stopAutoRefresh();
     });
 });

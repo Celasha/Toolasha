@@ -81,7 +81,6 @@ describe('getChatMarkers strips leaked i18n namespace residue (runtime regressio
     test('keyCounts prefix keeps its visible colon (no residue to strip)', () => {
         const markers = getChatMarkers();
         expect(markers.keyCounts).toContain('钥匙数量:');
-        expect('钥匙数量: 钥匙 x2'.includes('钥匙数量:')).toBe(true);
     });
 
     test('zh wave-failed regex matches the real rendered message', () => {
@@ -93,15 +92,18 @@ describe('getChatMarkers strips leaked i18n namespace residue (runtime regressio
     });
 });
 
-describe('dungeon-tracker-chat-annotations _getChatMarkers (same stripping logic)', () => {
-    test('prototype helper produces the same clean prefixes', async () => {
+describe('localized dungeon chat annotations', () => {
+    test('extracts localized starts, key counts, failures and withdrawals from the rendered chat', async () => {
         const { default: annotations } = await import('./dungeon-tracker-chat-annotations.js');
-        const markers = annotations._getChatMarkers();
-        expect(markers.battleStarted).toContain('战斗开始:');
-        expect(markers.battleEnded).toContain('战斗结束:');
-        for (const prefix of [...markers.battleStarted, ...markers.battleEnded]) {
-            expect(prefix.includes('actionNames.')).toBe(false);
-        }
-        expect('战斗结束: 巫师之塔'.includes(markers.battleEnded.find((p) => p !== 'Battle ended:'))).toBe(true);
+        const messages = ['战斗开始: 地狱深渊', '钥匙数量: [Alice - 2]', '队伍在第3波失败。', '战斗结束: 地狱深渊'];
+        document.body.innerHTML = messages
+            .map(
+                (message, index) => `<div class="ChatMessage_chatMessage_x">[10-10 11:48:2${index} PM] ${message}</div>`
+            )
+            .join('');
+        const events = annotations.extractChatEvents();
+        expect(events.map((event) => event.type)).toEqual(['battle_start', 'key', 'fail', 'cancel']);
+        expect(events[0].dungeonName).toBe('地狱深渊');
+        expect(events[1].team).toEqual(['Alice']);
     });
 });

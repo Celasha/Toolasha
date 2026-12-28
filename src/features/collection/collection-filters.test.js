@@ -10,7 +10,7 @@ vi.mock('../../core/config.js', () => ({
     },
 }));
 vi.mock('../../core/data-manager.js', () => ({
-    default: { getCurrentCharacterId: () => 1, on: vi.fn(), off: vi.fn() },
+    default: { getCurrentCharacterId: vi.fn(() => 1), on: vi.fn(), off: vi.fn() },
 }));
 vi.mock('../../core/dom-observer.js', () => ({
     default: {
@@ -38,6 +38,7 @@ vi.mock('../../utils/efficiency.js', () => ({ getActionEfficiencyContext: vi.fn(
 vi.mock('../../utils/formatters.js', () => ({ formatRelativeTime: vi.fn(), formatFixed: vi.fn() }));
 vi.mock('../../utils/number-parser.js', () => ({ normalizeGameNumbers: (text) => text }));
 
+const { default: dataManager } = await import('../../core/data-manager.js');
 const { default: filters } = await import('./collection-filters.js');
 
 async function mount() {
@@ -71,6 +72,7 @@ test('filter toggles update visibility and persist the flag without rescanning o
     const { controls, categories } = await mount();
     const checkbox = controls.querySelector('.cf-c1-9');
     const favorites = document.querySelector('.toolasha-cf-favorites-section');
+    expect(favorites.querySelector('use').getAttribute('href')).toBe('#milk');
     expect(categories.querySelector('.cf-c1-9')).not.toBeNull();
     expect(categories.classList.contains('show-cf-c1-9')).toBe(true);
     checkbox.click();
@@ -85,6 +87,20 @@ test('filter toggles update visibility and persist the flag without rescanning o
     expect(mocks.setJSON).toHaveBeenCalledTimes(2);
     expect(mocks.set).not.toHaveBeenCalled();
     expect(document.querySelector('.toolasha-cf-favorites-section')).toBe(favorites);
+});
+
+test('a character with no saved sort does not inherit the previous character’s mode', async () => {
+    await mount();
+    expect(filters.sortMode).toBe('gold-cost');
+    dataManager.getCurrentCharacterId.mockReturnValue(2);
+    try {
+        await filters.characterInitializedHandler();
+        expect(filters.sortMode).toBe('default');
+    } finally {
+        dataManager.getCurrentCharacterId.mockReturnValue(1);
+    }
+    await filters.characterInitializedHandler();
+    expect(filters.sortMode).toBe('gold-cost');
 });
 
 test('disable preserves native categories and favorites and stops pending and future refresh clicks', async () => {

@@ -52,6 +52,7 @@ describe('countActionsBySkillType', () => {
 
     test('returns all-zero counts when gameData is missing', () => {
         const counts = countActionsBySkillType(null);
+        expect(Object.keys(counts)).toHaveLength(10);
         expect(Object.values(counts).every((c) => c === 0)).toBe(true);
     });
 });

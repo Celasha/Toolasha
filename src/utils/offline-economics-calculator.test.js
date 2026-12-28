@@ -22,6 +22,7 @@ import { calculateOfflineEconomics } from './offline-economics-calculator.js';
 
 const NOW = '2026-08-19T12:00:00.000Z';
 const EIGHT_HOURS_AGO = '2026-08-19T04:00:00.000Z'; // 28,800s = 1/3 of a day
+const session = { currentTimestamp: NOW, lastOfflineTime: EIGHT_HOURS_AGO };
 
 describe('calculateOfflineEconomics', () => {
     beforeEach(() => {
@@ -36,8 +37,7 @@ describe('calculateOfflineEconomics', () => {
 
         const result = calculateOfflineEconomics({
             offlineItems: [{ itemHrid: '/items/cheese', enhancementLevel: 0, offlineCount: 10 }],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(mockResolveSellSideValue).toHaveBeenCalledWith('/items/cheese', 0);
@@ -52,8 +52,7 @@ describe('calculateOfflineEconomics', () => {
 
         const result = calculateOfflineEconomics({
             offlineItems: [{ itemHrid: '/items/log', enhancementLevel: 0, offlineCount: -4 }],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(mockResolveBuySideValue).toHaveBeenCalledWith('/items/log', 0);
@@ -71,8 +70,7 @@ describe('calculateOfflineEconomics', () => {
                 { itemHrid: '/items/gained_a', enhancementLevel: 0, offlineCount: 5 },
                 { itemHrid: '/items/consumed_a', enhancementLevel: 0, offlineCount: -2 },
             ],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(result.revenue).toBe(50);
@@ -86,14 +84,13 @@ describe('calculateOfflineEconomics', () => {
 
         const result = calculateOfflineEconomics({
             offlineItems: [{ itemHrid: '/items/bound_thing', enhancementLevel: 0, offlineCount: 1 }],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(result.revenue).toBe(100);
     });
 
-    test('Coin gained and consumed are both valued at face value with no tax', () => {
+    test('keeps separate gain and consumption lines for the same coin HRID', () => {
         mockResolveSellSideValue.mockReturnValue({ value: 1, source: 'coin', needsTax: false });
         mockResolveBuySideValue.mockReturnValue({ value: 1, source: 'coin' });
 
@@ -102,12 +99,16 @@ describe('calculateOfflineEconomics', () => {
                 { itemHrid: '/items/coin', enhancementLevel: 0, offlineCount: 1000 },
                 { itemHrid: '/items/coin', enhancementLevel: 0, offlineCount: -200 },
             ],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(result.revenue).toBe(1000);
         expect(result.cost).toBe(200);
+        expect(result.lines).toMatchObject([
+            { side: 'sell', totalValue: 1000 },
+            { side: 'buy', totalValue: 200 },
+        ]);
+        expect(mockGetItemDetails).not.toHaveBeenCalled();
     });
 
     test('a gained openable container uses the resolver-provided expected value untaxed', () => {
@@ -115,8 +116,7 @@ describe('calculateOfflineEconomics', () => {
 
         const result = calculateOfflineEconomics({
             offlineItems: [{ itemHrid: '/items/large_treasure_chest', enhancementLevel: 0, offlineCount: 2 }],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(result.revenue).toBe(10000);
@@ -132,13 +132,13 @@ describe('calculateOfflineEconomics', () => {
                 { itemHrid: '/items/valuable', enhancementLevel: 0, offlineCount: 1 },
                 { itemHrid: '/items/unvaluable', enhancementLevel: 2, offlineCount: 3 },
             ],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(result.isPartial).toBe(true);
         expect(result.unvaluedItems).toEqual([{ itemHrid: '/items/unvaluable', enhancementLevel: 2, offlineCount: 3 }]);
         expect(result.revenue).toBe(100);
+        expect(result.lines).toMatchObject([{ itemHrid: '/items/valuable', totalValue: 100 }]);
     });
 
     test('zero-length offline window does not divide by zero and reports null per-day figures', () => {
@@ -171,15 +171,20 @@ describe('calculateOfflineEconomics', () => {
 
     test('per-day figures scale the wall-clock offline duration up to a full day', () => {
         mockResolveSellSideValue.mockReturnValue({ value: 100, source: 'market', needsTax: false });
+        mockResolveBuySideValue.mockReturnValue({ value: 20, source: 'market' });
 
         const result = calculateOfflineEconomics({
-            offlineItems: [{ itemHrid: '/items/cheese', enhancementLevel: 0, offlineCount: 1 }],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO, // 8 hours = 1/3 of a day
+            offlineItems: [
+                { itemHrid: '/items/cheese', offlineCount: 1 },
+                { itemHrid: '/items/log', offlineCount: -2 },
+            ],
+            ...session, // 8 hours = 1/3 of a day
         });
 
         expect(result.revenue).toBe(100);
         expect(result.revenuePerDay).toBeCloseTo(300);
+        expect(result.costPerDay).toBe(120);
+        expect(result.profitPerDay).toBe(180);
     });
 
     test('enhancement level is propagated to the resolver, not hardcoded to 0', () => {
@@ -187,20 +192,18 @@ describe('calculateOfflineEconomics', () => {
 
         calculateOfflineEconomics({
             offlineItems: [{ itemHrid: '/items/sword', enhancementLevel: 7, offlineCount: 1 }],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(mockResolveSellSideValue).toHaveBeenCalledWith('/items/sword', 7);
     });
 
-    test('a gained Task Token uses the real task-profit-calculator value, not a fake zero', () => {
+    test('uses the task token resolver and bypasses the normal sale quote', () => {
         mockCalculateTaskTokenValue.mockReturnValue({ tokenValue: 25000, error: null });
 
         const result = calculateOfflineEconomics({
             offlineItems: [{ itemHrid: '/items/task_token', enhancementLevel: 0, offlineCount: 2 }],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(result.revenue).toBe(50000);
@@ -213,20 +216,19 @@ describe('calculateOfflineEconomics', () => {
 
         const result = calculateOfflineEconomics({
             offlineItems: [{ itemHrid: '/items/task_token', enhancementLevel: 0, offlineCount: 2 }],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(result.isPartial).toBe(true);
         expect(result.revenue).toBe(0);
         expect(result.unvaluedItems).toHaveLength(1);
+        expect(result.lines).toEqual([]);
     });
 
     test('an offlineCount of exactly 0 is skipped rather than misclassified', () => {
         const result = calculateOfflineEconomics({
             offlineItems: [{ itemHrid: '/items/log', enhancementLevel: 0, offlineCount: 0 }],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(mockResolveSellSideValue).not.toHaveBeenCalled();
@@ -238,8 +240,7 @@ describe('calculateOfflineEconomics', () => {
     test('an empty offlineItems array produces a zero, non-partial result', () => {
         const result = calculateOfflineEconomics({
             offlineItems: [],
-            currentTimestamp: NOW,
-            lastOfflineTime: EIGHT_HOURS_AGO,
+            ...session,
         });
 
         expect(result.revenue).toBe(0);

@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
     askPrices: {}, // itemHrid -> ask
     shopCoinCosts: {}, // itemHrid -> coin cost
     specialCurrencyCosts: {}, // itemHrid -> {cost, complete}
-    getSpecialCurrencyCallCount: {},
 }));
 
 vi.mock('../../../core/data-manager.js', () => ({
@@ -26,7 +25,6 @@ vi.mock('../../../utils/game-lookups.js', () => ({
 
 vi.mock('./special-currency-valuation.js', () => ({
     getSpecialCurrencyAcquisitionCost: vi.fn((itemHrid) => {
-        mocks.getSpecialCurrencyCallCount[itemHrid] = (mocks.getSpecialCurrencyCallCount[itemHrid] || 0) + 1;
         return mocks.specialCurrencyCosts[itemHrid] ?? { cost: null, complete: false, isOutlier: false };
     }),
 }));
@@ -40,14 +38,13 @@ import { getSpecialCurrencyAcquisitionCost } from './special-currency-valuation.
 
 const COIN = '/items/coin';
 
-function resetMocks() {
+beforeEach(() => {
     mocks.askPrices = {};
     mocks.shopCoinCosts = {};
     mocks.specialCurrencyCosts = {};
-    mocks.getSpecialCurrencyCallCount = {};
     mocks.gameData = { itemDetailMap: {}, actionDetailMap: {} };
     getSpecialCurrencyAcquisitionCost.mockClear();
-}
+});
 
 /** Register a production action: `itemHrid` <- inputs (+ optional upgradeItemHrid), producing `outputCount`. */
 function addAction(hrid, itemHrid, inputItems, { upgradeItemHrid = '', outputCount = 1 } = {}) {
@@ -60,18 +57,20 @@ function addAction(hrid, itemHrid, inputItems, { upgradeItemHrid = '', outputCou
 }
 
 describe('resolveItemAcquisitionCost - TLA041E-20: minimum across every complete route', () => {
-    beforeEach(resetMocks);
-
-    test('special-currency, ask, shop coin cost, and craft candidates all compete; cheapest complete wins', () => {
+    test.each([
+        [500, 300, 400, 1000, 300],
+        [200, 300, 400, 1000, 200],
+        [500, 300, 100, 1000, 100],
+        [500, 300, 400, 150, 150],
+    ])('compares special %i, ask %i, shop %i and craft %i', (special, ask, shop, craft, expected) => {
         const ITEM = '/items/widget';
-        mocks.specialCurrencyCosts[ITEM] = { cost: 500, complete: true };
-        mocks.askPrices[ITEM] = 300; // cheapest
-        mocks.shopCoinCosts[ITEM] = 400;
+        mocks.specialCurrencyCosts[ITEM] = { cost: special, complete: true };
+        mocks.askPrices[ITEM] = ask;
+        mocks.shopCoinCosts[ITEM] = shop;
         addAction('/actions/make_widget', ITEM, [{ itemHrid: '/items/ore', count: 1 }]);
-        mocks.askPrices['/items/ore'] = 1000; // craft route = 1000, not cheapest
-
+        mocks.askPrices['/items/ore'] = craft;
         const result = resolveItemAcquisitionCost(ITEM, createAcquisitionContext());
-        expect(result).toEqual({ cost: 300, complete: true, isOutlier: false });
+        expect(result).toEqual({ cost: expected, complete: true, isOutlier: false });
     });
 
     test('with no ask/shop/special route, a fully-priced craft recipe wins on its own', () => {
@@ -93,8 +92,6 @@ describe('resolveItemAcquisitionCost - TLA041E-20: minimum across every complete
 });
 
 describe('resolveItemAcquisitionCost - TLA041E-19: completeness-aware crafting (Pathbreaker Boots shape)', () => {
-    beforeEach(resetMocks);
-
     test('a mixed recipe with an unpriced special-currency leg is wholly incomplete, never dropping just that leg (never a false-complete positive number)', () => {
         const BOOTS = '/items/pathbreaker_boots';
         addAction('/actions/pathbreaker_boots', BOOTS, [
@@ -138,13 +135,22 @@ describe('resolveItemAcquisitionCost - TLA041E-19: completeness-aware crafting (
     });
 });
 
-describe('resolveItemAcquisitionCost - TLA041E-06/07/08: Task Badge crafting chain', () => {
-    beforeEach(resetMocks);
+function addBasicBadgeRecipe() {
+    addAction('/actions/basic_task_badge', '/items/basic_task_badge', [{ itemHrid: '/items/task_crystal', count: 1 }]);
+}
+function addAdvancedBadgeRecipe() {
+    addBasicBadgeRecipe();
+    addAction(
+        '/actions/advanced_task_badge',
+        '/items/advanced_task_badge',
+        [{ itemHrid: '/items/task_crystal', count: 4 }],
+        { upgradeItemHrid: '/items/basic_task_badge' }
+    );
+}
 
+describe('resolveItemAcquisitionCost - TLA041E-06/07/08: Task Badge crafting chain', () => {
     test('TLA041E-06: Basic Task Badge = 1 Task Crystal, resolved through the special-currency route', () => {
-        addAction('/actions/basic_task_badge', '/items/basic_task_badge', [
-            { itemHrid: '/items/task_crystal', count: 1 },
-        ]);
+        addBasicBadgeRecipe();
         mocks.specialCurrencyCosts['/items/task_crystal'] = { cost: 5000, complete: true };
 
         const result = resolveItemAcquisitionCost('/items/basic_task_badge', createAcquisitionContext());
@@ -152,15 +158,7 @@ describe('resolveItemAcquisitionCost - TLA041E-06/07/08: Task Badge crafting cha
     });
 
     test('TLA041E-07: Advanced Task Badge = Basic Task Badge (upgrade) + 4 Task Crystals, never just the 4 crystals', () => {
-        addAction('/actions/basic_task_badge', '/items/basic_task_badge', [
-            { itemHrid: '/items/task_crystal', count: 1 },
-        ]);
-        addAction(
-            '/actions/advanced_task_badge',
-            '/items/advanced_task_badge',
-            [{ itemHrid: '/items/task_crystal', count: 4 }],
-            { upgradeItemHrid: '/items/basic_task_badge' }
-        );
+        addAdvancedBadgeRecipe();
         mocks.specialCurrencyCosts['/items/task_crystal'] = { cost: 5000, complete: true };
 
         const result = resolveItemAcquisitionCost('/items/advanced_task_badge', createAcquisitionContext());
@@ -169,15 +167,7 @@ describe('resolveItemAcquisitionCost - TLA041E-06/07/08: Task Badge crafting cha
     });
 
     test('TLA041E-08: Expert Task Badge includes the full 21-crystal-from-scratch chain (Basic->Advanced->Expert)', () => {
-        addAction('/actions/basic_task_badge', '/items/basic_task_badge', [
-            { itemHrid: '/items/task_crystal', count: 1 },
-        ]);
-        addAction(
-            '/actions/advanced_task_badge',
-            '/items/advanced_task_badge',
-            [{ itemHrid: '/items/task_crystal', count: 4 }],
-            { upgradeItemHrid: '/items/basic_task_badge' }
-        );
+        addAdvancedBadgeRecipe();
         addAction(
             '/actions/expert_task_badge',
             '/items/expert_task_badge',
@@ -191,9 +181,7 @@ describe('resolveItemAcquisitionCost - TLA041E-06/07/08: Task Badge crafting cha
     });
 
     test('TLA041E-10: with no priceable Task Token opportunity anchor, Task Badge stays incomplete, never zero', () => {
-        addAction('/actions/basic_task_badge', '/items/basic_task_badge', [
-            { itemHrid: '/items/task_crystal', count: 1 },
-        ]);
+        addBasicBadgeRecipe();
         // mocks.specialCurrencyCosts left empty -> Task Crystal itself unpriced.
 
         const result = resolveItemAcquisitionCost('/items/basic_task_badge', createAcquisitionContext());
@@ -202,8 +190,6 @@ describe('resolveItemAcquisitionCost - TLA041E-06/07/08: Task Badge crafting cha
 });
 
 describe('resolveItemAcquisitionCost - TLA041E-15: refined descendant chain (refinement shards)', () => {
-    beforeEach(resetMocks);
-
     test('a refined item = base item (upgrade) + 100 x special-currency refinement shards, fully represented', () => {
         addAction('/actions/pathbreaker_boots', '/items/pathbreaker_boots', [
             { itemHrid: '/items/pathbreaker_lodestone', count: 10 },
@@ -223,21 +209,19 @@ describe('resolveItemAcquisitionCost - TLA041E-15: refined descendant chain (ref
 });
 
 describe('resolveItemAcquisitionCost - TLA041E-30: recursive acquisition memoization', () => {
-    beforeEach(resetMocks);
-
     test('a shared material used by two independent recipes in the same context is priced exactly once', () => {
-        addAction('/actions/basic_task_badge', '/items/basic_task_badge', [
-            { itemHrid: '/items/task_crystal', count: 1 },
-        ]);
+        addBasicBadgeRecipe();
         addAction('/actions/other_crystal_item', '/items/other_item', [{ itemHrid: '/items/task_crystal', count: 3 }]);
         mocks.specialCurrencyCosts['/items/task_crystal'] = { cost: 5000, complete: true };
 
         const context = createAcquisitionContext();
-        resolveItemAcquisitionCost('/items/basic_task_badge', context);
-        resolveItemAcquisitionCost('/items/other_item', context);
-        resolveItemAcquisitionCost('/items/basic_task_badge', context); // repeat request, same context
-
-        expect(mocks.getSpecialCurrencyCallCount['/items/task_crystal']).toBe(1);
+        const badge = resolveItemAcquisitionCost('/items/basic_task_badge', context);
+        expect(badge.cost).toBe(5000);
+        expect(resolveItemAcquisitionCost('/items/other_item', context).cost).toBe(15000);
+        expect(resolveItemAcquisitionCost('/items/basic_task_badge', context)).toBe(badge);
+        expect(
+            getSpecialCurrencyAcquisitionCost.mock.calls.filter(([hrid]) => hrid === '/items/task_crystal')
+        ).toHaveLength(1);
     });
 
     test('a repeated top-level request in the same context returns the cached result without recomputation', () => {
@@ -258,8 +242,6 @@ describe('resolveItemAcquisitionCost - TLA041E-30: recursive acquisition memoiza
 });
 
 describe('resolveItemAcquisitionCost - defensive cycle guard', () => {
-    beforeEach(resetMocks);
-
     test('a malformed cyclic recipe (A needs B, B needs A) fails closed instead of overflowing the stack', () => {
         addAction('/actions/make_a', '/items/item_a', [{ itemHrid: '/items/item_b', count: 1 }]);
         addAction('/actions/make_b', '/items/item_b', [{ itemHrid: '/items/item_a', count: 1 }]);
@@ -270,15 +252,17 @@ describe('resolveItemAcquisitionCost - defensive cycle guard', () => {
 });
 
 describe('resolvePerAttemptMaterialCost - TLA041E-16: special-currency enhancement materials', () => {
-    beforeEach(resetMocks);
-
-    test('an enhancement material with no Ask can still price completely through the special-currency route', () => {
-        const itemDetails = {
+    function essenceRecipe() {
+        return {
             enhancementCosts: [
                 { itemHrid: '/items/labyrinth_essence', count: 8 },
                 { itemHrid: COIN, count: 1345 },
             ],
         };
+    }
+
+    test('an enhancement material with no Ask can still price completely through the special-currency route', () => {
+        const itemDetails = essenceRecipe();
         mocks.specialCurrencyCosts['/items/labyrinth_essence'] = { cost: 20, complete: true };
 
         const result = resolvePerAttemptMaterialCost(itemDetails, createAcquisitionContext());
@@ -286,12 +270,7 @@ describe('resolvePerAttemptMaterialCost - TLA041E-16: special-currency enhanceme
     });
 
     test('a missing enhancement material (no Ask, no special-currency route) fails the whole per-attempt cost closed', () => {
-        const itemDetails = {
-            enhancementCosts: [
-                { itemHrid: '/items/labyrinth_essence', count: 8 },
-                { itemHrid: COIN, count: 1345 },
-            ],
-        };
+        const itemDetails = essenceRecipe();
         // No specialCurrencyCosts entry -> essence stays unpriced.
 
         const result = resolvePerAttemptMaterialCost(itemDetails, createAcquisitionContext());

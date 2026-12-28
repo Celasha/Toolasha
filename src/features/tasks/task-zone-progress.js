@@ -191,7 +191,6 @@ export async function computeAllZoneProgress() {
         });
 
         const bottleneck = computeZoneBottleneck(zoneTasks, simResult, SIM_HOURS, percentile);
-        if (!bottleneck) continue;
 
         const zoneName = getActionName(
             zoneHrid,

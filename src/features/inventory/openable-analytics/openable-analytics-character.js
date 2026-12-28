@@ -7,18 +7,7 @@
 
 import { calculatePerOpeningVariance } from './openable-analytics-variance.js';
 
-/**
- * Whether an aggregate's Luck can be trusted: it has valued records and every one of them was
- * Luck-eligible (the same fail-closed rule the per-container rows use).
- * @param {Object} aggregate
- * @returns {boolean}
- */
-function isLuckEligible(aggregate) {
-    return (
-        (aggregate?.valuationRecordCount || 0) > 0 &&
-        aggregate.luckEligibleRecordCount === aggregate.valuationRecordCount
-    );
-}
+import { isLuckEligible } from './openable-analytics-luck.js';
 
 /**
  * Character-wide Luck across containers.
@@ -62,23 +51,9 @@ export function calculateCharacterLuck(entries) {
         }
     }
 
-    if (includedCount === 0) {
-        return {
-            includedCount,
-            excludedCount,
-            openings,
-            actualTotal,
-            expectedTotal,
-            luckValue: null,
-            luckPercent: null,
-            stdDev: null,
-            sigma: null,
-        };
-    }
-
-    const luckValue = actualTotal - expectedTotal;
+    const luckValue = includedCount > 0 ? actualTotal - expectedTotal : null;
     const luckPercent = expectedTotal > 0 ? (luckValue / expectedTotal) * 100 : null;
-    const stdDev = varianceKnown ? Math.sqrt(variance) : null;
+    const stdDev = includedCount > 0 && varianceKnown ? Math.sqrt(variance) : null;
     const sigma = stdDev > 0 ? luckValue / stdDev : null;
 
     return {
@@ -93,5 +68,3 @@ export function calculateCharacterLuck(entries) {
         sigma,
     };
 }
-
-export default { calculateCharacterLuck };

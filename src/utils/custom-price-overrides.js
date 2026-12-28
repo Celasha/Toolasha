@@ -17,7 +17,7 @@ let loadingOverrides = null;
  * Load overrides from storage into cache
  * @returns {Promise<Object>} The overrides object
  */
-async function loadOverrides() {
+export async function getCustomPriceOverridesAsync() {
     if (overridesCache !== null) return overridesCache;
 
     loadingOverrides ??= readOverrides();
@@ -40,18 +40,10 @@ async function readOverrides() {
 export function getCustomPriceOverrides() {
     if (overridesCache === null) {
         // Trigger async load but return empty for now
-        loadOverrides();
+        getCustomPriceOverridesAsync();
         return EMPTY_OVERRIDES;
     }
     return overridesCache;
-}
-
-/**
- * Get all custom price overrides (async version, guaranteed loaded)
- * @returns {Promise<Object>} The overrides object
- */
-export async function getCustomPriceOverridesAsync() {
-    return loadOverrides();
 }
 
 /**
@@ -83,7 +75,7 @@ export function getCustomPrice(itemHrid, enhancementLevel = 0, side = 'sell') {
  * @param {number|null} sell - Sell price override (null to clear)
  */
 export async function setCustomPriceOverride(itemHrid, enhancementLevel, buy, sell) {
-    await loadOverrides();
+    await getCustomPriceOverridesAsync();
     const overrides = { ...overridesCache };
     const key = `${itemHrid}:${enhancementLevel}`;
 
@@ -112,17 +104,12 @@ export async function setCustomPriceOverride(itemHrid, enhancementLevel, buy, se
  * @param {number} enhancementLevel - Enhancement level
  */
 export async function removeCustomPriceOverride(itemHrid, enhancementLevel) {
-    await loadOverrides();
-    const overrides = { ...overridesCache };
-    const key = `${itemHrid}:${enhancementLevel}`;
-    delete overrides[key];
-    overridesCache = overrides;
-    await storage.setJSON(STORAGE_KEY, overrides, 'settings', true);
+    await setCustomPriceOverride(itemHrid, enhancementLevel, null, null);
 }
 
 /**
  * Initialize the module by loading overrides from storage
  */
 export async function initCustomPriceOverrides() {
-    await loadOverrides();
+    await getCustomPriceOverridesAsync();
 }

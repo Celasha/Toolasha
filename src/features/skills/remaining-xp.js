@@ -72,44 +72,36 @@ class RemainingXP {
      * @returns {number|null} Remaining XP or null if unavailable
      */
     calculateRemainingXPFromProgressBar(progressBar, skillHrid) {
-        // Get character skills data for level info
         const characterData = dataManager.characterData;
         if (!characterData || !characterData.characterSkills) {
             return null;
         }
 
-        // Find the skill to get current level
         const skill = characterData.characterSkills.find((s) => s.skillHrid === skillHrid);
         if (!skill) {
             return null;
         }
 
-        // Get level experience table
         const gameData = dataManager.getInitClientData();
         if (!gameData || !gameData.levelExperienceTable) return null;
 
         const currentLevel = skill.level;
         const nextLevel = currentLevel + 1;
 
-        // Get XP required for current and next level
         const expForCurrentLevel = gameData.levelExperienceTable[currentLevel] || 0;
         const expForNextLevel = gameData.levelExperienceTable[nextLevel];
         if (expForNextLevel === undefined) return null; // Max level
 
-        // Extract percentage from progress bar width (updated by game in real-time)
         const widthStyle = progressBar.style.width;
         if (!widthStyle) return null;
 
-        const percentage = parseFloat(widthStyle.replace('%', ''));
+        const percentage = parseFloat(widthStyle);
         if (isNaN(percentage)) return null;
 
-        // Calculate XP needed for this level
         const xpNeededForLevel = expForNextLevel - expForCurrentLevel;
 
-        // Calculate current XP within this level based on progress bar
         const currentXPInLevel = (percentage / 100) * xpNeededForLevel;
 
-        // Calculate remaining XP
         const remainingXP = xpNeededForLevel - currentXPInLevel;
 
         return Math.max(0, Math.ceil(remainingXP));

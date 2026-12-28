@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
 const { mockSettings, mockCalculateExpectedValue } = vi.hoisted(() => ({
     mockSettings: {},
@@ -26,6 +26,9 @@ vi.mock('../../core/i18n.js', () => ({
         if (key === 'marketData.outlierPriceWarningTooltip') {
             return 'outlier-tooltip';
         }
+        if (key === 'tooltipPrices.netValueLine') return 'Net ' + params.value;
+        if (key === 'tooltipPrices.keyCostNamedLine' || key === 'tooltipPrices.keyCostLine')
+            return 'Key ' + params.value;
         return key;
     }),
 }));
@@ -52,7 +55,7 @@ vi.mock('../../utils/profit-helpers.js', () => ({
     isCraftCostIncludingSubMaterials: vi.fn(() => true),
     calculateTooltipCraftCost: vi.fn((itemHrid, mode) => (mode === 'ask' ? 150 : 140)),
 }));
-vi.mock('../../utils/dungeon-key-cost.js', () => ({ getKeyPrice: vi.fn(() => 0) }));
+vi.mock('../../utils/dungeon-key-cost.js', () => ({ getKeyPriceInfo: vi.fn() }));
 vi.mock('../../utils/material-calculator.js', () => ({ calculateArtisanBonus: vi.fn(() => 0) }));
 vi.mock('../../utils/action-context.js', () => ({ resolveActionContext: vi.fn() }));
 
@@ -64,6 +67,15 @@ import alchemyProfitCalculator from './alchemy-profit-calculator.js';
 import profitCalculator from './profit-calculator.js';
 import { resolveActionContext } from '../../utils/action-context.js';
 import { isCraftCostIncludingSubMaterials, calculateTooltipCraftCost } from '../../utils/profit-helpers.js';
+import { getKeyPriceInfo } from '../../utils/dungeon-key-cost.js';
+import { getItemPrices } from '../../utils/market-data.js';
+
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+    for (const key of Object.keys(mockSettings)) delete mockSettings[key];
+    document.body.replaceChildren();
+});
 
 function buildTooltipElement() {
     const tooltipElement = document.createElement('div');
@@ -75,44 +87,35 @@ function buildTooltipElement() {
 }
 
 describe('TooltipPrices.injectPriceDisplay outlier warning icons', () => {
-    test('flags only the ask side when askOutlier is true', () => {
+    test.each([
+        [true, false, 'Price: 1,000 ⚠ / 900'],
+        [false, true, 'Price: 1,000 / 900 ⚠'],
+        [false, false, 'Price: 1,000 / 900'],
+    ])('renders the full price line with ask warning %s and bid warning %s', (askOutlier, bidOutlier, expected) => {
         const tooltipElement = buildTooltipElement();
-        tooltipPrices.injectPriceDisplay(
-            tooltipElement,
-            { ask: 1000, bid: 900, askOutlier: true, bidOutlier: false },
-            1
-        );
-
+        tooltipPrices.injectPriceDisplay(tooltipElement, { ask: 1000, bid: 900, askOutlier, bidOutlier }, 1);
         const priceDiv = tooltipElement.querySelector('.market-price-injected');
-        expect(priceDiv.innerHTML).toContain(
-            '1,000 <span style="color: #ffa500;" title="outlier-tooltip">⚠</span> / 900'
-        );
+        expect(priceDiv.textContent).toBe(expected);
+        const warnings = priceDiv.querySelectorAll('span[title="outlier-tooltip"]');
+        expect(warnings).toHaveLength(askOutlier || bidOutlier ? 1 : 0);
+        if (askOutlier || bidOutlier) expect(warnings[0].style.color).toBe('rgb(255, 165, 0)');
     });
 
-    test('flags only the bid side when bidOutlier is true', () => {
-        const tooltipElement = buildTooltipElement();
-        tooltipPrices.injectPriceDisplay(
-            tooltipElement,
-            { ask: 1000, bid: 900, askOutlier: false, bidOutlier: true },
-            1
-        );
-
-        const priceDiv = tooltipElement.querySelector('.market-price-injected');
-        expect(priceDiv.innerHTML).toContain(
-            '1,000 / 900 <span style="color: #ffa500;" title="outlier-tooltip">⚠</span>'
-        );
-    });
-
-    test('no icon markup when neither side was flagged', () => {
-        const tooltipElement = buildTooltipElement();
-        tooltipPrices.injectPriceDisplay(
-            tooltipElement,
-            { ask: 1000, bid: 900, askOutlier: false, bidOutlier: false },
-            1
-        );
-
-        const priceDiv = tooltipElement.querySelector('.market-price-injected');
-        expect(priceDiv.innerHTML).not.toContain('⚠');
+    test('replaces the price when a collection reuses its tooltip', async () => {
+        mockSettings.itemTooltip_prices = true;
+        vi.spyOn(tooltipPrices, 'extractItemHridFromName')
+            .mockReturnValueOnce('/items/log')
+            .mockReturnValueOnce('/items/cheese');
+        getItemPrices.mockReturnValueOnce({ ask: 20, bid: 10 }).mockReturnValueOnce({ ask: 42, bid: 28 });
+        const tooltip = document.createElement('div');
+        tooltip.innerHTML =
+            '<div class="Collection_tooltipContent__2IcSJ"><div class="Collection_name__10aep">Log</div></div>';
+        await tooltipPrices.handleTooltip(tooltip);
+        expect(tooltip.querySelector('.market-price-injected').textContent).toBe('Price: 20 / 10');
+        tooltip.querySelector('.Collection_name__10aep').textContent = 'Cheese';
+        await tooltipPrices.handleTooltip(tooltip);
+        expect(tooltip.querySelectorAll('.market-price-injected')).toHaveLength(1);
+        expect(tooltip.querySelector('.market-price-injected').textContent).toBe('Price: 42 / 28');
     });
 });
 
@@ -148,28 +151,26 @@ describe('TooltipPrices.handleTooltip expected value pricing', () => {
         return tooltipElement;
     }
 
-    function openContainerTooltip() {
+    test.each([true, false])('forwards indirect pricing setting %s', async (allowIndirect) => {
+        mockSettings.itemTooltip_expectedValue = true;
+        mockSettings.openableAnalytics_valueUntradeables = allowIndirect;
         vi.spyOn(tooltipPrices, 'extractItemHridFromName').mockReturnValue('/items/purdoras_box_combat');
         mockCalculateExpectedValue.mockReturnValue(null);
-        return tooltipPrices.handleTooltip(buildContainerTooltip());
-    }
-
-    test('values untradeable drops through shop redemption by default', async () => {
-        mockSettings.itemTooltip_expectedValue = true;
-        mockSettings.openableAnalytics_valueUntradeables = true;
-
-        await openContainerTooltip();
-
-        expect(mockCalculateExpectedValue).toHaveBeenCalledWith('/items/purdoras_box_combat', { allowIndirect: true });
+        await tooltipPrices.handleTooltip(buildContainerTooltip());
+        expect(mockCalculateExpectedValue).toHaveBeenCalledWith('/items/purdoras_box_combat', { allowIndirect });
     });
 
-    test('leaves them unpriced when the untradeable-valuation setting is off', async () => {
+    test('deducts the dungeon key once and attaches its warning to the key row', async () => {
         mockSettings.itemTooltip_expectedValue = true;
-        mockSettings.openableAnalytics_valueUntradeables = false;
-
-        await openContainerTooltip();
-
-        expect(mockCalculateExpectedValue).toHaveBeenCalledWith('/items/purdoras_box_combat', { allowIndirect: false });
+        vi.spyOn(tooltipPrices, 'extractItemHridFromName').mockReturnValue('/items/pirate_chest');
+        mockCalculateExpectedValue.mockReturnValue({ expectedValue: 150, drops: [] });
+        getKeyPriceInfo.mockReturnValue({ price: 30, isOutlier: true });
+        const tip = buildContainerTooltip();
+        await tooltipPrices.handleTooltip(tip);
+        expect(getKeyPriceInfo).toHaveBeenCalledWith('/items/pirate_chest_key');
+        const ev = tip.querySelector('.market-ev-injected');
+        expect(ev.querySelector('[title="outlier-tooltip"]').parentElement.textContent).toBe('Key 30 ⚠');
+        expect(ev.textContent).toContain('Net 120');
     });
 });
 
@@ -196,12 +197,13 @@ describe('TooltipPrices.buildDetailedProfitDisplay best plan row', () => {
     });
 
     test('omits the row when the setting is off', () => {
-        isCraftCostIncludingSubMaterials.mockReturnValue(false);
+        isCraftCostIncludingSubMaterials.mockReturnValueOnce(false);
+        calculateTooltipCraftCost.mockReset();
 
         const html = tooltipPrices.buildDetailedProfitDisplay(profitData, false);
 
         expect(html).not.toContain('tooltipPrices.bestPlanLabel');
-        isCraftCostIncludingSubMaterials.mockReturnValue(true);
+        expect(calculateTooltipCraftCost).not.toHaveBeenCalled();
     });
 });
 
@@ -212,19 +214,31 @@ test('a repeated gathering tooltip computes new rates without modifying cached s
         rare: { name: 'Rare', type: '/action_types/milking', rareDropTable: [{ itemHrid, dropRate: 0.001 }] },
     };
     dataManager.getInitClientData.mockReturnValue({ actionDetailMap });
-    calculateGatheringProfit.mockResolvedValue({ baseOutputs: [{ itemHrid, itemsPerHour: 5 }], profitPerHour: 42 });
+    let rate = 5;
+    calculateGatheringProfit.mockImplementation(async (hrid) =>
+        hrid === 'solo'
+            ? { baseOutputs: [{ itemHrid, itemsPerHour: rate }], profitPerHour: 42 }
+            : hrid === 'rare'
+              ? {
+                    baseOutputs: [
+                        { itemHrid: '/items/other', itemsPerHour: 100 },
+                        { itemHrid, itemsPerHour: rate + 1 },
+                    ],
+                }
+              : null
+    );
     const first = await tooltipPrices.findGatheringSources(itemHrid);
     expect(first.soloActions[0]).toMatchObject({ actionHrid: 'solo', itemsPerHour: 5, profitPerHour: 42 });
-    expect(first.zoneActions[0]).toMatchObject({ actionHrid: 'rare', itemsPerDay: 120, isRareDrop: true });
-    calculateGatheringProfit.mockResolvedValue({ baseOutputs: [{ itemHrid, itemsPerHour: 9 }] });
+    expect(first.zoneActions[0]).toMatchObject({ actionHrid: 'rare', itemsPerDay: 144, isRareDrop: true });
+    rate = 9;
     const second = await tooltipPrices.findGatheringSources(itemHrid);
     expect(second.soloActions[0].itemsPerHour).toBe(9);
-    expect(second.zoneActions[0].itemsPerDay).toBe(216);
-    expect(first.zoneActions[0].itemsPerDay).toBe(120);
+    expect(second.zoneActions[0].itemsPerDay).toBe(240);
+    expect(first.zoneActions[0].itemsPerDay).toBe(144);
     expect(await tooltipPrices.findGatheringSources('/items/unknown')).toBeNull();
 });
 
-test('skips enhancement gear lookups for items without enhancement costs', async () => {
+test('looks up gear only for enhanceable items, using detected gear for untradable ones', async () => {
     mockSettings.itemTooltip_prices = true;
     mockSettings.itemTooltip_enhancementMilestones = true;
     mockSettings.itemTooltip_enhancementPath = true;
@@ -237,7 +251,19 @@ test('skips enhancement gear lookups for items without enhancement costs', async
         tip.append(label);
         dataManager.getItemDetails.mockReturnValueOnce({ name: itemName, enhancementCosts: [] });
         await tooltipPrices.handleTooltip(tip);
+        expect(getEnhancingParams).not.toHaveBeenCalled();
+        expect(getAutoDetectedParams).not.toHaveBeenCalled();
     }
-    expect(getEnhancingParams).not.toHaveBeenCalled();
-    expect(getAutoDetectedParams).not.toHaveBeenCalled();
+
+    for (const [itemName, isTradable] of [
+        ['Test', true],
+        ['Test +1', false],
+    ]) {
+        const tip = buildTooltipElement();
+        tip.innerHTML += '<div class="ItemTooltipText_name__2JAHA">' + itemName + '</div>';
+        dataManager.getItemDetails.mockReturnValueOnce({ name: itemName, enhancementCosts: [{}], isTradable });
+        await tooltipPrices.handleTooltip(tip);
+        expect(getEnhancingParams).toHaveBeenCalledTimes(1);
+        expect(getAutoDetectedParams).toHaveBeenCalledTimes(isTradable ? 0 : 1);
+    }
 });

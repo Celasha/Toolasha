@@ -28,16 +28,7 @@ class QueueSnapshot {
             dataManager.on('character_switching', this._boundOnSwitching);
         }
 
-        // Load existing snapshots from storage
         this._loadSnapshots();
-    }
-
-    /**
-     * Disable — UI cleanup only. The switching listener persists intentionally.
-     */
-    disable() {
-        // Intentionally keep the character_switching listener alive.
-        // It must fire during the switch to capture the departing character's queue.
     }
 
     /**
@@ -87,8 +78,7 @@ class QueueSnapshot {
 
                     if (stats) {
                         const remainingCount = Math.max(0, action.maxCount - action.currentCount);
-                        // Each action produces ceil(1 + efficiency/100) items on average
-                        // Time = remaining / effectiveRate * actionTime
+                        // Round up the number of actions needed at the effective rate.
                         const effectiveRate = 1 + stats.totalEfficiency / 100;
                         estimatedSeconds = Math.ceil(remainingCount / effectiveRate) * stats.actionTime;
                         totalQueueSeconds += estimatedSeconds;
@@ -119,7 +109,7 @@ class QueueSnapshot {
 
             this.snapshots.set(oldId, snapshot);
 
-            // Persist to IndexedDB immediately (must complete before _loadSnapshots re-runs on re-init)
+            // Request an immediate write so the next character can load this snapshot.
             storage.set(`queueSnapshot_${oldId}`, snapshot, STORE_NAME, true);
         } catch (error) {
             console.error('[QueueSnapshot] Failed to create snapshot:', error);
@@ -159,24 +149,6 @@ class QueueSnapshot {
             }
         }
         return results;
-    }
-
-    /**
-     * Get a specific character's snapshot
-     * @param {string} characterId
-     * @returns {Object|null}
-     */
-    getSnapshot(characterId) {
-        return this.snapshots.get(characterId) || null;
-    }
-
-    /**
-     * Delete a snapshot
-     * @param {string} characterId
-     */
-    async deleteSnapshot(characterId) {
-        this.snapshots.delete(characterId);
-        await storage.delete(`queueSnapshot_${characterId}`, STORE_NAME);
     }
 }
 

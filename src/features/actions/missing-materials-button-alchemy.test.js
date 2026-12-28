@@ -233,23 +233,20 @@ describe('Alchemy Missing Mats button', () => {
         expect(panel.querySelector('#mwi-missing-mats-button').disabled).toBe(true);
     });
 
-    test('a queue change keeps the button (the production refresh path must not erase it)', async () => {
+    test('a queue change refreshes availability and an unchanged queue keeps the button', async () => {
         const panel = await initializeWithPanel();
+        const selector = '#mwi-missing-mats-button';
+        expect(panel.querySelector(selector).disabled).toBe(false);
+        mockCalculateAlchemy.mockReturnValue(missing({ missing: 0 }));
+        fakeDataManager.emit('actions_updated', { endCharacterActions: [] });
+        await vi.advanceTimersByTimeAsync(100);
+        const refreshed = panel.querySelector(selector);
+        expect(refreshed.disabled).toBe(true);
+        expect(panel.querySelectorAll(selector)).toHaveLength(1);
 
         fakeDataManager.emit('actions_updated', { endCharacterActions: [] });
         await vi.advanceTimersByTimeAsync(100);
-
-        expect(panel.querySelectorAll('#mwi-missing-mats-button').length).toBe(1);
-    });
-
-    test('does not rebuild the button when nothing changed', async () => {
-        const panel = await initializeWithPanel();
-        const button = panel.querySelector('#mwi-missing-mats-button');
-
-        fakeDataManager.emit('actions_updated', { endCharacterActions: [] });
-        await vi.advanceTimersByTimeAsync(100);
-
-        expect(panel.querySelector('#mwi-missing-mats-button')).toBe(button);
+        expect(panel.querySelector(selector)).toBe(refreshed);
     });
 });
 
@@ -299,8 +296,11 @@ describe('Alchemy Missing Mats catalyst what-if', () => {
     });
 
     test('rebuilds the button when a catalyst adds a missing material', async () => {
+        shared.tabContainer = document.createElement('div');
+        shared.tabContainer.innerHTML = '<button><span class="TabsComponent_badge_x">My Listings</span></button>';
         const panel = await initializeWithPanel();
         const before = panel.querySelector('#mwi-missing-mats-button');
+        expect(before).not.toBeNull();
         mockCalculateAlchemy.mockReturnValue([
             ...missing(),
             {
@@ -318,7 +318,13 @@ describe('Alchemy Missing Mats catalyst what-if', () => {
         publishCatalystWhatIfResult({ catalystHrid: PRIME, successRate: 0.875 });
         await vi.advanceTimersByTimeAsync(0);
 
-        expect(panel.querySelector('#mwi-missing-mats-button')).not.toBe(before);
+        const after = panel.querySelector('#mwi-missing-mats-button');
+        expect(after).not.toBeNull();
+        expect(after).not.toBe(before);
+        after.click();
+        await vi.advanceTimersByTimeAsync(250);
+        const { createMaterialTab } = await import('../../utils/marketplace-tabs.js');
+        expect(createMaterialTab.mock.calls.some(([mat]) => mat.itemHrid === PRIME)).toBe(true);
     });
 });
 
@@ -358,7 +364,7 @@ describe('Alchemy Missing Mats Return tab', () => {
         return { game, alchemyComponent };
     }
 
-    async function openMarketplaceThenClickReturn() {
+    async function openMarketplaceAndFindReturnTab() {
         shared.tabContainer = document.createElement('div');
         const myListings = document.createElement('button');
         myListings.innerHTML = '<span class="TabsComponent_badge_x">My Listings</span>';
@@ -375,7 +381,7 @@ describe('Alchemy Missing Mats Return tab', () => {
     }
 
     test('the workflow stores an Alchemy return context and shows a Return tab', async () => {
-        const returnTab = await openMarketplaceThenClickReturn();
+        const returnTab = await openMarketplaceAndFindReturnTab();
 
         expect(returnTab.textContent).toContain('Emp Tea Leaf');
         expect(returnTab.textContent).toContain('5000');
@@ -383,7 +389,7 @@ describe('Alchemy Missing Mats Return tab', () => {
     });
 
     test('Return reselects the item, restores the Repeat count, then ends the session', async () => {
-        const returnTab = await openMarketplaceThenClickReturn();
+        const returnTab = await openMarketplaceAndFindReturnTab();
         const { game, alchemyComponent } = installGame();
 
         returnTab.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -396,7 +402,7 @@ describe('Alchemy Missing Mats Return tab', () => {
     });
 
     test('Return selects the item itself when the native override missed it', async () => {
-        const returnTab = await openMarketplaceThenClickReturn();
+        const returnTab = await openMarketplaceAndFindReturnTab();
         const { alchemyComponent } = installGame({ itemSticks: false });
 
         returnTab.dispatchEvent(new MouseEvent('click', { bubbles: true }));

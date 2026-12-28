@@ -7,7 +7,6 @@ import houseCostCalculator from './house-cost-calculator.js';
 import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
 import { coinFormatter } from '../../utils/formatters.js';
-import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 import dataManager from '../../core/data-manager.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { createAutofillManager, getReactFiberFromElement } from '../../utils/marketplace-autofill.js';
@@ -20,11 +19,13 @@ import {
     navigateToMarketplace,
     watchNativeTabExit,
     getVisibleMarketplaceTabContainer,
+    isElementActuallyVisible,
     clickMarketplaceNavigationButton,
     MARKETPLACE_REMOUNT_GRACE_MS,
     isMarketplaceMarketListingsSelected,
 } from '../../utils/marketplace-tabs.js';
 import { getItemName, translateGameName } from '../../utils/game-i18n.js';
+import { attachMaterialButtonHover } from '../../utils/ui-components.js';
 
 /**
  * Check whether a marketplace tab label matches an English label or its in-game
@@ -76,7 +77,6 @@ function getConstructionStock(costData) {
 
 class HouseCostDisplay {
     constructor() {
-        this.isActive = false;
         this.currentModalContent = null;
         this.isInitialized = false;
         this.currentMaterialsTabs = [];
@@ -124,7 +124,6 @@ class HouseCostDisplay {
             return;
         }
 
-        this.isActive = true;
         this.isInitialized = true;
 
         this._itemsUpdatedHandler = () => this._onInventoryChanged();
@@ -147,7 +146,7 @@ class HouseCostDisplay {
         const houseComponent = this._getHouseComponent(houseRoomHrid);
         const liveLevel = houseComponent?.props?.characterHouseRoomDict?.[houseRoomHrid]?.level;
         if (Number.isInteger(liveLevel) && liveLevel >= 0) return liveLevel;
-        return houseCostCalculator.getCurrentRoomLevel(houseRoomHrid);
+        return dataManager.getHouseRoomLevel(houseRoomHrid);
     }
 
     /**
@@ -180,143 +179,7 @@ class HouseCostDisplay {
      * @param {Element} modalContent - The modal content element
      */
     removeExistingColumn(modalContent) {
-        modalContent
-            .querySelectorAll('.mwi-house-pricing, .mwi-house-pricing-empty, .mwi-house-total, .mwi-house-to-level')
-            .forEach((el) => el.remove());
-
-        const itemRequirementsGrid = modalContent.querySelector('[class*="HousePanel_itemRequirements"]');
-        if (itemRequirementsGrid) {
-            itemRequirementsGrid.style.gridTemplateColumns = '';
-        }
-    }
-
-    /**
-     * Augment native cost items with market pricing
-     * @param {Element} costsSection - Native costs section
-     * @param {Object} costData - Cost data from calculator
-     */
-    async augmentNativeCosts(costsSection, costData) {
-        const itemRequirementsGrid = costsSection.querySelector('[class*="HousePanel_itemRequirements"]');
-        if (!itemRequirementsGrid) {
-            return;
-        }
-
-        const currentGridStyle = window.getComputedStyle(itemRequirementsGrid).gridTemplateColumns;
-        itemRequirementsGrid.style.gridTemplateColumns = currentGridStyle + ' auto';
-
-        const itemContainers = itemRequirementsGrid.querySelectorAll('[class*="Item_itemContainer"]');
-        if (itemContainers.length === 0) {
-            return;
-        }
-
-        for (const itemContainer of itemContainers) {
-            const svg = itemContainer.querySelector('svg');
-            if (!svg) continue;
-
-            const useElement = svg.querySelector('use');
-            const hrefValue = useElement?.getAttribute('href') || '';
-            const itemName = hrefValue.split('#')[1];
-            if (!itemName) continue;
-
-            const itemHrid = `/items/${itemName}`;
-
-            let materialData;
-            if (itemHrid === '/items/coin') {
-                materialData = {
-                    itemHrid: '/items/coin',
-                    count: costData.coins,
-                    marketPrice: 1,
-                    totalValue: costData.coins,
-                };
-            } else {
-                materialData = costData.materials.find((m) => m.itemHrid === itemHrid);
-            }
-
-            if (!materialData) continue;
-
-            if (materialData.itemHrid === '/items/coin') {
-                this.addEmptyCell(itemRequirementsGrid, itemContainer);
-                continue;
-            }
-
-            this.addPricingCell(itemRequirementsGrid, itemContainer, materialData);
-        }
-    }
-
-    /**
-     * Add empty cell for coins to maintain grid structure
-     * @param {Element} grid - The requirements grid
-     * @param {Element} itemContainer - The item icon container (badge)
-     */
-    addEmptyCell(grid, itemContainer) {
-        const emptyCell = document.createElement('span');
-        emptyCell.className = 'mwi-house-pricing-empty HousePanel_itemRequirementCell__3hSBN';
-        itemContainer.after(emptyCell);
-    }
-
-    /**
-     * Add pricing as a new grid cell to the right of the item
-     * @param {Element} grid - The requirements grid
-     * @param {Element} itemContainer - The item icon container (badge)
-     * @param {Object} materialData - Material data with pricing
-     */
-    addPricingCell(grid, itemContainer, materialData) {
-        const nextSibling = itemContainer.nextElementSibling;
-        if (nextSibling?.classList.contains('mwi-house-pricing')) {
-            return;
-        }
-
-        const inventoryCount = houseCostCalculator.getInventoryCount(materialData.itemHrid);
-        const hasEnough = inventoryCount >= materialData.count;
-        const amountNeeded = Math.max(0, materialData.count - inventoryCount);
-
-        const pricingCell = document.createElement('span');
-        pricingCell.className = 'mwi-house-pricing HousePanel_itemRequirementCell__3hSBN';
-        pricingCell.style.cssText = `
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        font-size: 0.75rem;
-        color: ${config.COLOR_ACCENT};
-        padding-left: 8px;
-        white-space: nowrap;
-    `;
-
-        pricingCell.innerHTML = `
-        <span style="color: ${config.COLOR_TEXT_SECONDARY};">@ ${coinFormatter(materialData.marketPrice)}${buildOutlierPriceWarningIcon(materialData.isOutlier)}</span>
-        <span style="color: ${config.COLOR_ACCENT}; font-weight: bold;">= ${coinFormatter(materialData.totalValue)}</span>
-        <span style="color: ${hasEnough ? '#4ade80' : '#f87171'}; margin-left: auto; text-align: right;">${coinFormatter(amountNeeded)}</span>
-    `;
-
-        itemContainer.after(pricingCell);
-    }
-
-    /**
-     * Add total cost below native costs section
-     * @param {Element} costsSection - Native costs section
-     * @param {Object} costData - Cost data
-     */
-    addTotalCost(costsSection, costData) {
-        const totalDiv = document.createElement('div');
-        totalDiv.className = 'mwi-house-total';
-        totalDiv.style.cssText = `
-        margin-top: 12px;
-        padding-top: 12px;
-        border-top: 2px solid ${config.COLOR_ACCENT};
-        font-weight: bold;
-        font-size: 1rem;
-        color: ${config.COLOR_ACCENT};
-        text-align: center;
-    `;
-        totalDiv.textContent =
-            t('houseCostDisplay.totalMarketValueLine', {
-                value: coinFormatter(costData.totalValue),
-            }) + (costData.totalIsOutlier ? ' ⚠' : '');
-        if (costData.totalIsOutlier) {
-            totalDiv.title = t('marketData.outlierPriceWarningTooltip');
-        }
-        costsSection.appendChild(totalDiv);
+        modalContent.querySelectorAll('.mwi-house-to-level').forEach((el) => el.remove());
     }
 
     /**
@@ -484,9 +347,9 @@ class HouseCostDisplay {
      * Append material row as single-line compact format
      * @param {Element} container - The container element
      * @param {Object} material - Material data
-     * @param {number} [inventoryCount] - First matching stack from the current snapshot
+     * @param {number} inventoryCount - First matching stack from the current snapshot
      */
-    appendMaterialRow(container, material, inventoryCount = houseCostCalculator.getInventoryCount(material.itemHrid)) {
+    appendMaterialRow(container, material, inventoryCount) {
         const itemName = houseCostCalculator.getItemName(material.itemHrid);
         const hasEnough = inventoryCount >= material.count;
         const amountNeeded = Math.max(0, material.count - inventoryCount);
@@ -605,19 +468,7 @@ class HouseCostDisplay {
     `;
         button.textContent = t('guildCreditValue.missingMatsButtonLabel');
 
-        button.addEventListener('mouseenter', () => {
-            button.style.background =
-                'linear-gradient(180deg, rgba(91, 141, 239, 0.35) 0%, rgba(91, 141, 239, 0.25) 100%)';
-            button.style.borderColor = 'rgba(91, 141, 239, 0.6)';
-            button.style.boxShadow = '0 3px 6px rgba(0, 0, 0, 0.3)';
-        });
-
-        button.addEventListener('mouseleave', () => {
-            button.style.background =
-                'linear-gradient(180deg, rgba(91, 141, 239, 0.2) 0%, rgba(91, 141, 239, 0.1) 100%)';
-            button.style.borderColor = 'rgba(91, 141, 239, 0.4)';
-            button.style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.2)';
-        });
+        attachMaterialButtonHover(button);
 
         button.addEventListener('click', async () => {
             try {
@@ -633,10 +484,6 @@ class HouseCostDisplay {
 
         return button;
     }
-
-    // =========================================================================
-    // Session lifecycle
-    // =========================================================================
 
     /**
      * End the captured Core House session.
@@ -680,17 +527,13 @@ class HouseCostDisplay {
         // NOTE: Do NOT unregister _itemsUpdatedHandler — it is feature-level, not session-level.
     }
 
-    // =========================================================================
-    // Activation
-    // =========================================================================
-
     /**
      * Handle missing materials button click.
      * Closes the House room modal, navigates to Marketplace, and installs material tabs.
      * @param {Array} missingMaterials
      */
     async handleMissingMaterialsClick(missingMaterials) {
-        // 1. Validate and snapshot _costContext — fail closed if room context is absent
+        // Validate and snapshot _costContext — fail closed if room context is absent
         const costCtx = this._costContext;
         const houseRoomHrid = costCtx?.houseRoomHrid ?? null;
         if (!houseRoomHrid) {
@@ -701,14 +544,14 @@ class HouseCostDisplay {
         const gameBeforeMarketplace = getGameObject();
         const previousNavTarget = gameBeforeMarketplace?.state?.navTarget ?? null;
 
-        // 2. Start the Core House session before the first await
+        // Start the Core House session before the first await
         const sessionId = marketplaceSession.start({
             owner: MARKETPLACE_OWNER.HOUSE,
             onEnd: () => this.teardownHouseMarketplaceSession(),
         });
         this._houseSessionId = sessionId;
 
-        // 3. Store model and immutable returnContext immediately, before any await
+        // Store model and immutable returnContext immediately, before any await
         this.activeWorkflowModel = {
             sessionId,
             materials: missingMaterials.map((m) => ({ ...m })),
@@ -721,7 +564,7 @@ class HouseCostDisplay {
             }),
         };
 
-        // 4. Prefer the exact visible native close control. Keep a bounded React
+        // Prefer the exact visible native close control. Keep a bounded React
         // fallback for retained/test DOMs where that button is unavailable.
         const modalContent = this.currentModalContent;
         const modalContainer = modalContent?.closest('[class*="Modal_modalContainer"]');
@@ -731,7 +574,7 @@ class HouseCostDisplay {
 
         if (modalContent?.isConnected && modalContainer && closeButton) {
             closeButton.click();
-            modalClosedPredicate = () => !modalContent.isConnected || !this._isElementActuallyVisible(modalContainer);
+            modalClosedPredicate = () => !modalContent.isConnected || !isElementActuallyVisible(modalContainer);
         } else {
             houseComponent = this._getHouseComponent(houseRoomHrid);
             if (!houseComponent) {
@@ -743,7 +586,7 @@ class HouseCostDisplay {
             modalClosedPredicate = () => houseComponent.state?.selectedHouseRoomHrid !== houseRoomHrid;
         }
 
-        // 5. Bounded wait for the captured modal to detach, hide, or release the room.
+        // Bounded wait for the captured modal to detach, hide, or release the room.
         const houseModalClosed = await this._pollUntil(modalClosedPredicate, 1500, 50);
 
         if (!marketplaceSession.isActive(sessionId) || this._houseSessionId !== sessionId) return;
@@ -754,7 +597,6 @@ class HouseCostDisplay {
             return;
         }
 
-        // 7. Navigate to Marketplace
         const navSuccess = await this.navigateToMarketplace(sessionId);
 
         if (!marketplaceSession.isActive(sessionId) || this._houseSessionId !== sessionId) return;
@@ -774,48 +616,29 @@ class HouseCostDisplay {
 
         if (!marketplaceSession.isActive(sessionId) || this._houseSessionId !== sessionId) return;
 
-        // 8. Arm the autofill session
         this.autofillManager.startSession({ sessionId });
 
-        // 9. Install material tabs in the current visible Marketplace tablist.
+        // Install material tabs in the current visible Marketplace tablist.
         if (!this.createMissingMaterialTabs(missingMaterials)) {
             console.error('[HouseCostDisplay] Could not install Marketplace material tabs');
             this.exitHouseMarketplaceSession(sessionId);
             return;
         }
 
-        // 10. Arm and navigate to the first tradeable missing material automatically.
+        // Arm and navigate to the first tradeable missing material automatically.
         const firstMaterial = missingMaterials.find((m) => m.isTradeable !== false && (m.missing ?? 0) > 0);
-        if (firstMaterial) {
-            const capturedItemHrid = firstMaterial.itemHrid;
-            const armed = this.autofillManager.arm({
-                sessionId,
-                itemHrid: firstMaterial.itemHrid,
-                enhancementLevel: firstMaterial.enhancementLevel ?? 0,
-                modalMode: 'buy',
-                quantityProvider: () => {
-                    const model = this.activeWorkflowModel;
-                    if (model?.sessionId !== sessionId) return 0;
-                    const entry = model.materials.find((e) => e.itemHrid === capturedItemHrid);
-                    return entry?.missing ?? 0;
-                },
-            });
-            if (!armed || !navigateToMarketplace(firstMaterial.itemHrid, firstMaterial.enhancementLevel ?? 0)) {
-                this.exitHouseMarketplaceSession(sessionId);
-                return;
-            }
-        } else {
+        if (!firstMaterial || !this._openMaterial(firstMaterial, sessionId)) {
             this.exitHouseMarketplaceSession(sessionId);
             return;
         }
 
-        // 11. Per-session cleanup observer — ends the captured Core token on overlay close
+        // Per-session cleanup observer — ends the captured Core token on overlay close
         this.cleanupObserver = setupMarketplaceCleanupObserver({
             owner: MARKETPLACE_OWNER.HOUSE,
             invalidStateGraceMs: MARKETPLACE_REMOUNT_GRACE_MS,
             onTabsGone: () => {
                 if (!marketplaceSession.isActive(sessionId)) return;
-                const tabContainer = this._getVisibleMarketplaceTabContainer();
+                const tabContainer = getVisibleMarketplaceTabContainer();
                 if (
                     tabContainer &&
                     isMarketplaceMarketListingsSelected(tabContainer) &&
@@ -831,7 +654,7 @@ class HouseCostDisplay {
     _openHouseRoomByHrid(houseRoomHrid) {
         const roomName = houseCostCalculator.getRoomName(houseRoomHrid);
         const visiblePanels = Array.from(document.querySelectorAll('[class*="HousePanel_housePanel"]')).filter((el) =>
-            this._isElementActuallyVisible(el)
+            isElementActuallyVisible(el)
         );
         if (visiblePanels.length !== 1) return false;
 
@@ -906,7 +729,7 @@ class HouseCostDisplay {
 
         for (let i = 0; i < maxAttempts; i++) {
             if (!marketplaceSession.isActive(sessionId) || this._houseSessionId !== sessionId) return false;
-            const tabsContainer = this._getVisibleMarketplaceTabContainer();
+            const tabsContainer = getVisibleMarketplaceTabContainer();
             if (tabsContainer) {
                 const hasMarketListings = Array.from(tabsContainer.children).some((btn) =>
                     matchesMarketplaceTabLabel(btn.textContent, 'Market Listings', 'marketListings')
@@ -926,9 +749,22 @@ class HouseCostDisplay {
         return false;
     }
 
-    // =========================================================================
-    // Tab management
-    // =========================================================================
+    _openMaterial(material, sessionId) {
+        const { itemHrid } = material;
+        const enhancementLevel = material.enhancementLevel ?? 0;
+        const armed = this.autofillManager.arm({
+            sessionId,
+            itemHrid,
+            enhancementLevel,
+            modalMode: 'buy',
+            quantityProvider: () => {
+                const model = this.activeWorkflowModel;
+                if (model?.sessionId !== sessionId) return 0;
+                return model.materials.find((entry) => entry.itemHrid === itemHrid)?.missing ?? 0;
+            },
+        });
+        return armed && navigateToMarketplace(itemHrid, enhancementLevel);
+    }
 
     /**
      * Create custom material tabs (and Return tab) in the Marketplace tab bar.
@@ -936,7 +772,7 @@ class HouseCostDisplay {
      */
     createMissingMaterialTabs(
         missingMaterials,
-        tabsContainer = this._getVisibleMarketplaceTabContainer(),
+        tabsContainer = getVisibleMarketplaceTabContainer(),
         capturedSessionId = this._houseSessionId
     ) {
         if (!marketplaceSession.isActive(capturedSessionId)) {
@@ -967,25 +803,12 @@ class HouseCostDisplay {
 
         this.currentMaterialsTabs.length = 0;
         for (const material of missingMaterials) {
-            const capturedItemHrid = material.itemHrid;
             const tab = createMaterialTab(
                 { ...material, itemName: getItemName(material.itemHrid, material.itemName) },
                 referenceTab,
-                (_e, mat) => {
+                () => {
                     if (!marketplaceSession.isActive(capturedSessionId)) return;
-                    const armed = this.autofillManager.arm({
-                        sessionId: capturedSessionId,
-                        itemHrid: mat.itemHrid,
-                        enhancementLevel: material.enhancementLevel ?? 0,
-                        modalMode: 'buy',
-                        quantityProvider: () => {
-                            const model = this.activeWorkflowModel;
-                            if (model?.sessionId !== capturedSessionId) return 0;
-                            const entry = model.materials.find((e) => e.itemHrid === capturedItemHrid);
-                            return entry?.missing ?? 0;
-                        },
-                    });
-                    if (!armed || !navigateToMarketplace(mat.itemHrid, material.enhancementLevel ?? 0)) {
+                    if (!this._openMaterial(material, capturedSessionId)) {
                         this.exitHouseMarketplaceSession(capturedSessionId);
                     }
                 },
@@ -1060,44 +883,14 @@ class HouseCostDisplay {
         return tab;
     }
 
-    // =========================================================================
-    // Component resolvers
-    // =========================================================================
-
-    /**
-     * Return true only when an element and every element ancestor are actually visible.
-     * Connected-but-hidden stale React panels must not participate in runtime resolution.
-     * @param {Element|null} element
-     * @returns {boolean}
-     */
-    _isElementActuallyVisible(element) {
-        if (!element?.isConnected) return false;
-
-        let current = element;
-        while (current) {
-            if (current.hidden || current.getAttribute?.('aria-hidden') === 'true') return false;
-            const style = getComputedStyle(current);
-            if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
-                return false;
-            }
-            current = current.parentElement;
-        }
-
-        return true;
-    }
-
     /**
      * Get all currently visible Marketplace panels.
      * @returns {Element[]}
      */
     _getVisibleMarketplacePanels() {
         return Array.from(document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]')).filter((panel) =>
-            this._isElementActuallyVisible(panel)
+            isElementActuallyVisible(panel)
         );
-    }
-
-    _getVisibleMarketplaceTabContainer() {
-        return getVisibleMarketplaceTabContainer();
     }
 
     /**
@@ -1140,18 +933,18 @@ class HouseCostDisplay {
     _getHouseComponent(capturedRoomHrid = null) {
         const anchors = [];
 
-        if (this.currentModalContent?.isConnected && this._isElementActuallyVisible(this.currentModalContent)) {
+        if (this.currentModalContent?.isConnected && isElementActuallyVisible(this.currentModalContent)) {
             anchors.push(this.currentModalContent);
         }
 
         const modalHousePanel = this.currentModalContent?.closest('[class*="HousePanel_"]');
-        if (modalHousePanel && this._isElementActuallyVisible(modalHousePanel) && !anchors.includes(modalHousePanel)) {
+        if (modalHousePanel && isElementActuallyVisible(modalHousePanel) && !anchors.includes(modalHousePanel)) {
             anchors.push(modalHousePanel);
         }
 
         if (anchors.length === 0) {
             const visibleHouseRoots = Array.from(document.querySelectorAll('[class*="HousePanel_"]')).filter((el) =>
-                this._isElementActuallyVisible(el)
+                isElementActuallyVisible(el)
             );
             if (visibleHouseRoots.length === 0) return null;
             anchors.push(...visibleHouseRoots);
@@ -1187,10 +980,6 @@ class HouseCostDisplay {
         return candidates.length === 1 ? candidates[0] : null;
     }
 
-    // =========================================================================
-    // House Return flow
-    // =========================================================================
-
     /**
      * Handle Return tab click: close Marketplace, reopen the saved House room,
      * restore the target level, then end the captured Core session.
@@ -1221,7 +1010,6 @@ class HouseCostDisplay {
         // Marketplace is normally opened as the main nav target. Restore that exact
         // target when available; retained modal-based clients use the native close handler.
         const game = getGameObject();
-        let fallbackHouseComponent = null;
         if (game && typeof game.handleChangeNavTarget === 'function' && previousNavTarget != null) {
             game.handleChangeNavTarget(previousNavTarget);
         } else {
@@ -1232,7 +1020,6 @@ class HouseCostDisplay {
                 return;
             }
             marketplaceComponent.handleCloseMarketplaceModal();
-            fallbackHouseComponent = this._getHouseComponent();
         }
 
         // Bounded wait: no actually visible Marketplace panel remains.
@@ -1242,7 +1029,6 @@ class HouseCostDisplay {
             50
         );
 
-        // After await: verify this Return has not been superseded
         if (this._houseReturnGeneration !== generation) return;
         if (capturedSessionId !== this._houseSessionId || !marketplaceSession.isActive(capturedSessionId)) return;
 
@@ -1255,7 +1041,7 @@ class HouseCostDisplay {
         // Restore through the freshly mounted visible House React owner. Restoring a
         // previous main-nav target can remount the House panel (notably while combat is
         // active), so a stale pre-Marketplace tile/component must never receive the click.
-        fallbackHouseComponent = this._getHouseComponent();
+        let fallbackHouseComponent = this._getHouseComponent();
         if (!fallbackHouseComponent) {
             await this._pollUntil(
                 () => {
@@ -1296,7 +1082,6 @@ class HouseCostDisplay {
             50
         );
 
-        // After await: verify generation and session
         if (this._houseReturnGeneration !== generation) return;
         if (capturedSessionId !== this._houseSessionId || !marketplaceSession.isActive(capturedSessionId)) return;
 
@@ -1306,7 +1091,6 @@ class HouseCostDisplay {
             return;
         }
 
-        // Final connected-state validation
         const s = this._cumulativeState;
         if (!s?.dropdown?.isConnected || !s?.costContainer?.isConnected) {
             this.exitHouseMarketplaceSession(capturedSessionId);
@@ -1320,17 +1104,12 @@ class HouseCostDisplay {
             return;
         }
 
-        // Restore target level
         s.dropdown.value = levelStr;
         s.dropdown.dispatchEvent(new Event('change', { bubbles: true }));
 
         // End only the captured Core session — onEnd handles local teardown
         this.exitHouseMarketplaceSession(capturedSessionId);
     }
-
-    // =========================================================================
-    // Bounded polling
-    // =========================================================================
 
     /**
      * Poll conditionFn every stepMs up to maxMs, returning true as soon as it passes.
@@ -1353,48 +1132,12 @@ class HouseCostDisplay {
         return conditionFn();
     }
 
-    // =========================================================================
-    // Cleanup / legacy path
-    // =========================================================================
-
-    /**
-     * Handle marketplace cleanup (called when leaving Marketplace outside normal Return).
-     */
-    handleMarketplaceCleanup() {
-        const capturedSessionId = this.activeWorkflowModel?.sessionId ?? this._houseSessionId ?? null;
-        removeMaterialTabsForOwner(MARKETPLACE_OWNER.HOUSE);
-        this.currentMaterialsTabs.length = 0;
-        this.activeWorkflowModel = null;
-        this.exitHouseMarketplaceSession(capturedSessionId);
-    }
-
-    // =========================================================================
-    // Inventory / house-room updates
-    // =========================================================================
-
     /**
      * Refresh colors on existing displays
      */
     refresh() {
-        document.querySelectorAll('.mwi-house-pricing').forEach((cell) => {
-            cell.style.color = config.COLOR_ACCENT;
-            const boldSpan = cell.querySelector('span[style*="font-weight: bold"]');
-            if (boldSpan) {
-                boldSpan.style.color = config.COLOR_ACCENT;
-            }
-        });
-
-        document.querySelectorAll('.mwi-house-total').forEach((total) => {
-            total.style.borderTopColor = config.COLOR_ACCENT;
-            total.style.color = config.COLOR_ACCENT;
-        });
-
         document.querySelectorAll('.mwi-house-to-level span[style*="font-weight: bold"]').forEach((label) => {
             label.style.color = config.COLOR_ACCENT;
-        });
-
-        document.querySelectorAll('.mwi-cumulative-cost-container span[style*="font-weight: bold"]').forEach((span) => {
-            span.style.color = config.COLOR_ACCENT;
         });
     }
 
@@ -1425,19 +1168,11 @@ class HouseCostDisplay {
         }
 
         const newLevel = this._getLiveHouseRoomLevel(houseRoomHrid);
-        if (newLevel >= 8) {
-            this._cumulativeRenderGenerations.set(costContainer, ++this._cumulativeRenderGeneration);
-            costContainer.innerHTML = '';
-            this._cumulativeState = null;
-            this._costContext = null;
-            return;
-        }
-
-        while (dropdown.options.length > 0 && parseInt(dropdown.options[0].value) <= newLevel) {
+        while (newLevel < 8 && dropdown.options.length > 0 && parseInt(dropdown.options[0].value) <= newLevel) {
             dropdown.remove(0);
         }
 
-        if (dropdown.options.length === 0) {
+        if (newLevel >= 8 || dropdown.options.length === 0) {
             this._cumulativeRenderGenerations.set(costContainer, ++this._cumulativeRenderGeneration);
             costContainer.innerHTML = '';
             this._cumulativeState = null;
@@ -1496,13 +1231,7 @@ class HouseCostDisplay {
      * Disable the feature
      */
     disable() {
-        document
-            .querySelectorAll('.mwi-house-pricing, .mwi-house-pricing-empty, .mwi-house-total, .mwi-house-to-level')
-            .forEach((el) => el.remove());
-
-        document.querySelectorAll('[class*="HousePanel_itemRequirements"]').forEach((grid) => {
-            grid.style.gridTemplateColumns = '';
-        });
+        document.querySelectorAll('.mwi-house-to-level').forEach((el) => el.remove());
 
         // End the active House session — onEnd callback handles local teardown.
         // Fall back to local teardown if the Core token was already gone.
@@ -1528,14 +1257,12 @@ class HouseCostDisplay {
         this._cumulativeState = null;
         this._costContext = null;
         this._columnGeneration++;
-        this._cumulativeRenderGeneration++;
         this._cumulativeRenderGenerations = new WeakMap();
 
         this.autofillManager.cleanup();
         this.timerRegistry.clearAll();
 
         this.currentModalContent = null;
-        this.isActive = false;
         this.isInitialized = false;
     }
 }

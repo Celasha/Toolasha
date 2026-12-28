@@ -51,15 +51,13 @@ describe('calculateLevelGapDebuff', () => {
         expect(calculateLevelGapDebuff(100, 110)).toBe(0);
     });
 
-    test('is always 0 or negative, never a bonus', () => {
-        for (const [level, maxLevel] of [
-            [50, 50],
-            [50, 55],
-            [50, 60],
-            [50, 100],
-        ]) {
-            expect(calculateLevelGapDebuff(level, maxLevel)).toBeLessThanOrEqual(0);
-        }
+    test.each([
+        [50, 0],
+        [55, 0],
+        [60, 0],
+        [100, -0.9],
+    ])('checks the level-50 penalty at max level %i', (maxLevel, expected) => {
+        expect(calculateLevelGapDebuff(50, maxLevel)).toBeCloseTo(expected, 9);
     });
 
     test('H: unfloored raw Combat Level changes eligibility at a real discrete boundary', () => {
@@ -97,8 +95,10 @@ describe('calculateCombatLevelFromLevelFields', () => {
             meleeLevel: 105,
             rangedLevel: 138,
             magicLevel: 77,
+            attackExperience: 500_000,
+            rangedExperience: 4_000_000,
+            progress: 0.5,
         });
-        expect(result).not.toBeCloseTo(133.39, 1);
         expect(result).toBe(133.2);
     });
 });

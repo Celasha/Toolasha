@@ -106,18 +106,20 @@ describe('ScrollPlanner', () => {
         mocks.getSetting.mockReturnValue(false);
         await planner.initialize();
         expect(mocks.onClass).not.toHaveBeenCalled();
+        expect(mocks.on).not.toHaveBeenCalled();
     });
 
     it('adds a Plan scrolls button to a scroll menu only', async () => {
         await planner.initialize();
         const scrollMenu = buildMenu('Scroll Of Damage');
         const otherMenu = buildMenu('Cheese');
-        planner.handleActionMenu(scrollMenu);
-        planner.handleActionMenu(otherMenu);
+        const openMenu = mocks.onClass.mock.lastCall[2];
+        openMenu(scrollMenu);
+        openMenu(otherMenu);
         expect(scrollMenu.querySelector('.toolasha-scroll-planner-btn')).not.toBeNull();
         expect(otherMenu.querySelector('.toolasha-scroll-planner-btn')).toBeNull();
 
-        planner.handleActionMenu(scrollMenu);
+        openMenu(scrollMenu);
         expect(scrollMenu.querySelectorAll('.toolasha-scroll-planner-btn')).toHaveLength(1);
     });
 
@@ -141,11 +143,35 @@ describe('ScrollPlanner', () => {
         );
 
         const menu = buildMenu('Scroll Of Damage');
-        planner.handleActionMenu(menu);
+        const open = vi.fn();
+        menu.querySelector('button').addEventListener('click', open);
+        const inventory = document.createElement('div');
+        inventory.className = 'Inventory_items';
+        inventory.innerHTML = '<div class="Item_itemContainer"><svg aria-label="Scroll Of Damage"></svg></div>';
+        const tile = inventory.querySelector('svg');
+        tile.getClientRects = () => [{}];
+        const navigate = vi.fn();
+        tile.addEventListener('click', navigate);
+        document.body.append(inventory);
+        mocks.onClass.mock.lastCall[2](menu);
         expect(menu.querySelector('input').value).toBe('3');
         expect(menu.querySelector('button').style.outline).toContain('solid');
         vi.advanceTimersByTime(300);
         expect(document.querySelector('.toolasha-scroll-planner-bar').textContent).not.toContain('barPrefillFailed');
+        expect(navigate).toHaveBeenCalledOnce();
+        expect(open).not.toHaveBeenCalled();
+    });
+
+    it('warns when Open does not follow the filled quantity', async () => {
+        await planner.initialize();
+        await planner.startRun({ '/items/seal_of_damage': 3 });
+        const menu = buildMenu('Scroll Of Damage');
+        const input = menu.querySelector('input');
+        input.replaceWith(input.cloneNode(true));
+        mocks.onClass.mock.lastCall[2](menu);
+        vi.advanceTimersByTime(300);
+        expect(menu.querySelector('input').value).toBe('3');
+        expect(document.querySelector('.toolasha-scroll-planner-bar').textContent).toContain('barPrefillFailed');
     });
 
     it('does not touch a menu that is not the current step', async () => {
@@ -161,11 +187,12 @@ describe('ScrollPlanner', () => {
         await planner.startRun({ '/items/seal_of_damage': 3, '/items/seal_of_gathering': 2 });
 
         mocks.characterItems = [inv('/items/seal_of_damage', 2), inv('/items/seal_of_gathering', 8)];
-        planner.handleInventoryChange();
+        const update = mocks.on.mock.calls.find(([event]) => event === 'items_updated')[1];
+        update();
         expect(document.querySelector('.toolasha-scroll-planner-bar').textContent).toContain('"index":2');
 
         mocks.characterItems = [inv('/items/seal_of_damage', 2), inv('/items/seal_of_gathering', 6)];
-        planner.handleInventoryChange();
+        update();
         await vi.runAllTimersAsync();
         expect(isScrollRunActive()).toBe(false);
         expect(document.querySelector('.toolasha-scroll-planner-bar').textContent).toContain('doneTitle');

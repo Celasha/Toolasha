@@ -30,7 +30,8 @@ const { translations, tooltipText } = vi.hoisted(() => ({ translations: {}, tool
 
 vi.mock('../../utils/game-i18n.js', () => ({
     getAbilityName: (hrid, fallback) => translations[hrid] ?? fallback,
-    translateGameName: (namespace, key, fallback) => tooltipText[key] ?? fallback,
+    translateGameName: (namespace, key, fallback) =>
+        namespace === 'abilityTooltipText' ? (tooltipText[key] ?? fallback) : fallback,
 }));
 
 const abilityDetailMap = {
@@ -50,16 +51,9 @@ vi.mock('../../core/data-manager.js', () => ({
 
 const statsMock = vi.hoisted(() => ({ stats: null }));
 
-vi.mock('../combat-sim/ability-timing-calculator.js', () => ({
+vi.mock('../combat-sim/ability-timing-calculator.js', async (importOriginal) => ({
+    ...(await importOriginal()),
     getCurrentAbilityTimingStats: vi.fn(() => statsMock.stats),
-    calculateEffectiveAbilityTiming: (cooldownNs, castNs, stats) => {
-        const baseCooldown = cooldownNs / 1e9;
-        const baseCastTime = castNs / 1e9;
-        const effectiveCooldown =
-            stats.abilityHaste > 0 ? (baseCooldown * 100) / (100 + stats.abilityHaste) : baseCooldown;
-        const effectiveCastTime = baseCastTime / (1 + stats.castSpeed);
-        return { baseCooldown, effectiveCooldown, baseCastTime, effectiveCastTime };
-    },
 }));
 
 const { default: abilityTooltipFeature, abilityTooltipTiming: instance } = await import('./ability-tooltip-timing.js');
@@ -181,6 +175,7 @@ describe('AbilityTooltipTiming', () => {
         popper.innerHTML = '<div class="ItemTooltipText_itemTooltipText__zFq3A">Some Item</div>';
 
         expect(() => callback(popper, 'opened')).not.toThrow();
+        expect(popper.textContent).toBe('Some Item');
     });
 
     test('skips unrecognized ability names (no hrid match) without throwing', () => {
@@ -233,11 +228,11 @@ describe('AbilityTooltipTiming', () => {
         statsMock.stats = { abilityHaste: 20, castSpeed: 0, attackLevel: 1 };
         abilityTooltipFeature.initialize();
         const callback = subscribeMock.mock.calls[0][1];
-        const { popper, cooldownEl } = makeAbilityTooltip('霜涌', '冷却： 15s');
+        const { popper, cooldownEl } = makeAbilityTooltip('霜涌', '冷却: 15s');
 
         callback(popper, 'opened');
 
-        expect(cooldownEl.textContent).toBe('冷却： 15s (12.5s)');
+        expect(cooldownEl.textContent).toBe('冷却: 15s (12.5s)');
     });
 
     test('still matches English lines while a translation is active (prefix dedup)', () => {

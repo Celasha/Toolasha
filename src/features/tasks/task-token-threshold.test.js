@@ -4,7 +4,7 @@
 
 /* @vitest-environment jsdom */
 
-import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const storageData = {};
 
@@ -58,60 +58,28 @@ describe('TaskTokenThreshold — storage is character-scoped', () => {
         mockParseTaskData.mockReset();
     });
 
-    test('saves the threshold under a key scoped to the current character', async () => {
+    test('saves and reloads both threshold and direction separately for each character', async () => {
         const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-
         const { TaskTokenThreshold } = await import('./task-token-threshold.js');
+        dataManager.getCurrentCharacterId.mockReturnValue('111111');
         const feature = new TaskTokenThreshold();
-        await feature.setThreshold(8);
-
-        expect(storageData['taskTokenThreshold_value_111111']).toBe(8);
-    });
-
-    test('a second character does not inherit the first character saved threshold', async () => {
-        const dataManager = (await import('../../core/data-manager.js')).default;
-
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-        const { TaskTokenThreshold } = await import('./task-token-threshold.js');
-        const charOne = new TaskTokenThreshold();
-        await charOne.setThreshold(8);
+        await feature.setThreshold(8, 'above');
+        expect(storageData.taskTokenThreshold_value_111111).toBe(8);
+        expect(storageData.taskTokenThreshold_direction_111111).toBe('above');
 
         dataManager.getCurrentCharacterId.mockReturnValue('222222');
-        const charTwo = new TaskTokenThreshold();
-        await charTwo.initialize();
+        const other = new TaskTokenThreshold();
+        await other.initialize();
+        expect(other.threshold).toBeNull();
+        expect(other.direction).toBe('below');
+        other.disable();
 
-        expect(charTwo.threshold).toBeNull();
-    });
-
-    test('re-initializing as the original character reloads its own saved threshold', async () => {
-        const dataManager = (await import('../../core/data-manager.js')).default;
         dataManager.getCurrentCharacterId.mockReturnValue('111111');
-
-        const { TaskTokenThreshold } = await import('./task-token-threshold.js');
-        const charOne = new TaskTokenThreshold();
-        await charOne.setThreshold(8);
-
         const reloaded = new TaskTokenThreshold();
         await reloaded.initialize();
-
         expect(reloaded.threshold).toBe(8);
-    });
-
-    test('saves and reloads the "above" direction alongside the threshold, scoped per character', async () => {
-        const dataManager = (await import('../../core/data-manager.js')).default;
-        dataManager.getCurrentCharacterId.mockReturnValue('111111');
-
-        const { TaskTokenThreshold } = await import('./task-token-threshold.js');
-        const charOne = new TaskTokenThreshold();
-        await charOne.setThreshold(8, 'above');
-
-        expect(storageData['taskTokenThreshold_direction_111111']).toBe('above');
-
-        const reloaded = new TaskTokenThreshold();
-        await reloaded.initialize();
-
         expect(reloaded.direction).toBe('above');
+        reloaded.disable();
     });
 });
 
@@ -142,8 +110,8 @@ describe('TaskTokenThreshold — per-card classification', () => {
         expect(card.querySelector('.mwi-token-badge')?.textContent).toBe('Low tokens!');
     });
 
-    test('a card at or above the threshold gets neither the outline nor the badge', () => {
-        mockParseTaskData.mockReturnValue({ taskTokenReward: 9 });
+    test.each([8, 9])('below rule ignores reward %i at or above the threshold', (taskTokenReward) => {
+        mockParseTaskData.mockReturnValue({ taskTokenReward });
         const card = makeCard();
 
         feature._processTaskCard(card);
@@ -218,9 +186,9 @@ describe('TaskTokenThreshold — per-card classification', () => {
         expect(card.querySelector('.mwi-token-badge')?.textContent).toBe('High tokens!');
     });
 
-    test('"above" direction does not flag a card whose reward is at or below the cutoff', () => {
+    test.each([5, 8])('above rule ignores reward %i at or below the threshold', (taskTokenReward) => {
         feature.direction = 'above';
-        mockParseTaskData.mockReturnValue({ taskTokenReward: 5 });
+        mockParseTaskData.mockReturnValue({ taskTokenReward });
         const card = makeCard();
 
         feature._processTaskCard(card);
@@ -229,26 +197,41 @@ describe('TaskTokenThreshold — per-card classification', () => {
         expect(card.querySelector('.mwi-token-badge')).toBeNull();
     });
 
-    test('switching direction updates the badge text on an already-flagged card', () => {
+    test('switching direction updates the badge text on an already-flagged card', async () => {
         mockParseTaskData.mockReturnValue({ taskTokenReward: 5 });
         const card = makeCard();
         feature._processTaskCard(card);
         expect(card.querySelector('.mwi-token-badge')?.textContent).toBe('Low tokens!');
 
-        feature.direction = 'above';
         mockParseTaskData.mockReturnValue({ taskTokenReward: 20 });
-        feature._processTaskCard(card);
+        await feature.setThreshold(8, 'above');
 
         expect(card.querySelector('.mwi-token-badge')?.textContent).toBe('High tokens!');
     });
 });
 
 describe('TaskTokenThreshold — config button icon', () => {
-    beforeEach(() => {
+    let feature;
+    let mount;
+    beforeEach(async () => {
         vi.resetModules();
         Object.keys(storageData).forEach((k) => delete storageData[k]);
         document.body.innerHTML = '';
+        const domObserver = (await import('../../core/dom-observer.js')).default;
+        domObserver.onClass.mockClear();
+        const { TaskTokenThreshold } = await import('./task-token-threshold.js');
+        feature = new TaskTokenThreshold();
+        mount = async () => {
+            await feature.initialize();
+            const registrations = domObserver.onClass.mock.calls.filter(
+                ([name]) => name === 'TaskTokenThreshold-Panel'
+            );
+            expect(registrations).toHaveLength(1);
+            expect(registrations[0][1]).toBe('TasksPanel_taskSlotCount');
+            return registrations[0][2];
+        };
     });
+    afterEach(() => feature.disable());
 
     function makePanel() {
         const parent = document.createElement('div');
@@ -260,12 +243,9 @@ describe('TaskTokenThreshold — config button icon', () => {
     }
 
     test('renders the real Task Token sprite icon once the asset manifest resolves, not the emoji glyph', async () => {
-        const { TaskTokenThreshold } = await import('./task-token-threshold.js');
-        const feature = new TaskTokenThreshold();
-        await feature.initialize();
-
+        const showPanel = await mount();
         const panel = makePanel();
-        feature._injectConfigButton(panel);
+        showPanel(panel);
 
         const btn = panel.parentElement.querySelector('.mwi-task-token-threshold-btn');
         const use = btn.querySelector('svg use');
@@ -277,12 +257,9 @@ describe('TaskTokenThreshold — config button icon', () => {
         const assetManifest = (await import('../../utils/asset-manifest.js')).default;
         assetManifest.fetchManifest.mockResolvedValueOnce({});
 
-        const { TaskTokenThreshold } = await import('./task-token-threshold.js');
-        const feature = new TaskTokenThreshold();
-        await feature.initialize();
-
+        const showPanel = await mount();
         const panel = makePanel();
-        feature._injectConfigButton(panel);
+        showPanel(panel);
 
         const btn = panel.parentElement.querySelector('.mwi-task-token-threshold-btn');
         expect(btn.querySelector('svg')).toBeNull();
@@ -290,13 +267,10 @@ describe('TaskTokenThreshold — config button icon', () => {
     });
 
     test('does not inject a second button if one already exists', async () => {
-        const { TaskTokenThreshold } = await import('./task-token-threshold.js');
-        const feature = new TaskTokenThreshold();
-        await feature.initialize();
-
+        const showPanel = await mount();
         const panel = makePanel();
-        feature._injectConfigButton(panel);
-        feature._injectConfigButton(panel);
+        showPanel(panel);
+        showPanel(panel);
 
         expect(panel.parentElement.querySelectorAll('.mwi-task-token-threshold-btn')).toHaveLength(1);
     });

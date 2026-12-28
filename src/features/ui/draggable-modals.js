@@ -27,6 +27,11 @@ import { t } from '../../core/i18n.js';
 const STORAGE_KEY = 'modalPositions3';
 const STORE_NAME = 'settings';
 
+function readOffset(modalBox) {
+    const matrix = new DOMMatrix(window.getComputedStyle(modalBox).transform);
+    return { dx: isNaN(matrix.m41) ? 0 : matrix.m41, dy: isNaN(matrix.m42) ? 0 : matrix.m42 };
+}
+
 class DraggableModals {
     constructor() {
         this.offsets = {}; // title → { dx, dy }
@@ -37,7 +42,7 @@ class DraggableModals {
 
     async initialize() {
         if (this.initialized) return;
-        if (!config.getSetting('draggableModals', true)) return;
+        if (!config.getSetting('draggableModals')) return;
 
         this.offsets = (await storage.get(STORAGE_KEY, STORE_NAME, {})) || {};
 
@@ -136,9 +141,7 @@ class DraggableModals {
             startMouseX = e.clientX;
             startMouseY = e.clientY;
 
-            const t = new DOMMatrix(window.getComputedStyle(modalBox).transform);
-            startDx = isNaN(t.m41) ? 0 : t.m41;
-            startDy = isNaN(t.m42) ? 0 : t.m42;
+            ({ dx: startDx, dy: startDy } = readOffset(modalBox));
 
             const rect = modalBox.getBoundingClientRect();
             naturalRect = { left: rect.left - startDx, top: rect.top - startDy, width: rect.width };
@@ -174,10 +177,7 @@ class DraggableModals {
             cancelDrag();
             if (!bar.isConnected) return;
 
-            const t = new DOMMatrix(window.getComputedStyle(modalBox).transform);
-            const dx = isNaN(t.m41) ? 0 : t.m41;
-            const dy = isNaN(t.m42) ? 0 : t.m42;
-            this.offsets[title] = { dx, dy };
+            this.offsets[title] = readOffset(modalBox);
             storage.set(STORAGE_KEY, this.offsets, STORE_NAME);
         };
 

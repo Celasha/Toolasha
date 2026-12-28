@@ -1,7 +1,5 @@
 /**
  * Shared UI Components
- *
- * Reusable UI component builders for MWI Tools
  */
 
 /**
@@ -23,7 +21,6 @@ export function createCollapsibleSection(icon, title, summary, content, defaultO
         margin-left: ${indent * 16}px;
     `;
 
-    // Create header
     const header = document.createElement('div');
     header.className = 'mwi-section-header';
     header.style.cssText = `
@@ -42,7 +39,6 @@ export function createCollapsibleSection(icon, title, summary, content, defaultO
     arrow.style.cssText = `
         margin-right: 6px;
         font-size: 0.7em;
-        transition: transform 0.2s;
     `;
 
     const label = document.createElement('span');
@@ -61,20 +57,19 @@ export function createCollapsibleSection(icon, title, summary, content, defaultO
     header.appendChild(arrow);
     header.appendChild(label);
 
-    // Create summary (shown when collapsed)
-    const summaryDiv = document.createElement('div');
-    summaryDiv.style.cssText = `
+    let summaryDiv;
+    if (summary) {
+        summaryDiv = document.createElement('div');
+        summaryDiv.style.cssText = `
         margin-left: 16px;
         margin-top: 2px;
         color: var(--text-color-secondary, #888);
         font-size: 0.9em;
         display: ${defaultOpen ? 'none' : 'block'};
     `;
-    if (summary) {
         summaryDiv.textContent = summary;
     }
 
-    // Create content wrapper
     const contentWrapper = document.createElement('div');
     contentWrapper.className = 'mwi-section-content';
     contentWrapper.style.cssText = `
@@ -88,19 +83,18 @@ export function createCollapsibleSection(icon, title, summary, content, defaultO
     `;
     contentWrapper.appendChild(content);
 
-    // Toggle functionality
     header.addEventListener('click', (e) => {
         e.stopPropagation(); // Prevent event from bubbling to parent collapsible sections
         const isOpen = contentWrapper.style.display === 'block';
         contentWrapper.style.display = isOpen ? 'none' : 'block';
-        if (summary) {
+        if (summaryDiv) {
             summaryDiv.style.display = isOpen ? 'block' : 'none';
         }
         arrow.textContent = isOpen ? '▶' : '▼';
     });
 
     section.appendChild(header);
-    if (summary) {
+    if (summaryDiv) {
         section.appendChild(summaryDiv);
     }
     section.appendChild(contentWrapper);
@@ -111,3 +105,21 @@ export function createCollapsibleSection(icon, title, summary, content, defaultO
 export default {
     createCollapsibleSection,
 };
+
+/**
+ * Attach hover feedback to an enabled Buy Missing Materials button.
+ * @param {HTMLButtonElement} button
+ */
+export function attachMaterialButtonHover(button) {
+    button.addEventListener('mouseenter', () => {
+        button.style.background = 'linear-gradient(180deg, rgba(91, 141, 239, 0.35) 0%, rgba(91, 141, 239, 0.25) 100%)';
+        button.style.borderColor = 'rgba(91, 141, 239, 0.6)';
+        button.style.boxShadow = '0 3px 6px rgba(0, 0, 0, 0.3)';
+    });
+
+    button.addEventListener('mouseleave', () => {
+        button.style.background = 'linear-gradient(180deg, rgba(91, 141, 239, 0.2) 0%, rgba(91, 141, 239, 0.1) 100%)';
+        button.style.borderColor = 'rgba(91, 141, 239, 0.4)';
+        button.style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.2)';
+    });
+}

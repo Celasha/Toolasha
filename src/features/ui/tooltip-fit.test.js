@@ -116,13 +116,16 @@ describe('tooltipFit', () => {
     });
 
     test('disable unregisters and disconnects every observer', () => {
-        mocks.callback(makePopper().popper);
-        mocks.callback(makePopper().popper);
+        const tooltips = [makePopper(), makePopper()];
+        for (const { popper } of tooltips) mocks.callback(popper);
+        expect(observers).toHaveLength(2);
+        expect(tooltipFit.observers.size).toBe(2);
+        tooltips.forEach(({ inner }, index) => expect(observers[index].observe).toHaveBeenCalledWith(inner));
 
         tooltipFit.disable();
 
-        expect(mocks.unregister).toHaveBeenCalled();
-        expect(observers.every((o) => o.disconnect.mock.calls.length > 0)).toBe(true);
+        expect(mocks.unregister).toHaveBeenCalledOnce();
+        for (const observer of observers) expect(observer.disconnect).toHaveBeenCalledOnce();
         expect(tooltipFit.observers.size).toBe(0);
     });
 });

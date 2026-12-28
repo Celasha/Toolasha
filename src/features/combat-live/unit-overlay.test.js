@@ -9,7 +9,7 @@ vi.mock('../../core/config.js', () => ({
         getSettingValue: (key, fallback) => settings[key] ?? fallback,
     },
 }));
-vi.mock('../../core/i18n.js', () => ({ t: (key) => key }));
+vi.mock('../../core/i18n.js', () => ({ t: (key, args) => (args ? `${key} ${args.stacks} ${args.percent}%` : key) }));
 vi.mock('../../utils/game-i18n.js', () => ({ getAbilityName: (hrid, fallback) => fallback }));
 
 const { UnitOverlay, countdownText, filterEffects, findAbilitySprite } = await import('./unit-overlay.js');
@@ -99,13 +99,16 @@ describe('UnitOverlay', () => {
                 color: '#4fc3ff',
             })),
             isActive: vi.fn(() => true),
-            rosterSize: vi.fn((side) => (side === 'p' ? 2 : 2)),
+            rosterSize: vi.fn(() => 2),
         };
         overlay = new UnitOverlay();
         overlay.initialize(deps);
     });
 
     afterEach(() => {
+        settings.combatLive_iconSize = undefined;
+        settings.combatLive_playerEffects = undefined;
+        settings.combatLive_monsterEffects = undefined;
         overlay.cleanup();
         vi.useRealTimers();
         document.body.innerHTML = '';
@@ -145,7 +148,7 @@ describe('UnitOverlay', () => {
         const row = layer().children[0];
         expect(row.querySelectorAll('svg')).toHaveLength(1);
         expect(row.querySelector('use').getAttribute('href')).toBe('/static/media/abilities_sprite.abc.svg#berserk');
-        expect(row.textContent).toContain('10');
+        expect(row.querySelector('span[title]').lastElementChild.textContent).toBe('10');
     });
 
     test('the icon stays while the countdown ticks and goes when the buff does', () => {
@@ -199,11 +202,12 @@ describe('UnitOverlay', () => {
         area.getBoundingClientRect = getBox;
         const lastAnchor = [...document.querySelectorAll('[class*="CombatUnit_status"]')].at(-1);
         const measure = lastAnchor.getBoundingClientRect;
-        lastAnchor.getBoundingClientRect = () => {
+        lastAnchor.getBoundingClientRect = vi.fn(() => {
             expect(layer().childElementCount).toBe(0);
             return measure();
-        };
+        });
         overlay.update();
+        expect(lastAnchor.getBoundingClientRect).toHaveBeenCalledOnce();
         expect(layer().childElementCount).toBe(4);
         expect(getBox).toHaveBeenCalledOnce();
         lastAnchor.getBoundingClientRect = measure;
@@ -220,7 +224,7 @@ describe('UnitOverlay', () => {
 
         overlay.update();
 
-        expect(layer().children[3].textContent).toContain('💫');
+        expect(layer().children[3].querySelector('span[title]').textContent).toBe('💫');
     });
 
     test('curse shows a skull with its stack count and a tooltip with the estimated damage taken', () => {
@@ -245,7 +249,7 @@ describe('UnitOverlay', () => {
 
         const icon = layer().children[2].querySelector('span[title]');
         expect(icon.textContent).toBe('☠3');
-        expect(icon.title).toBe('combatLive.curseTooltip');
+        expect(icon.title).toBe('combatLive.curseTooltip 3 6.6%');
         // The skull is text, so it needs its own colour or it takes the page's dark one
         expect(icon.style.color).toBe('rgb(255, 255, 255)');
     });
@@ -272,7 +276,7 @@ describe('UnitOverlay', () => {
 
         const icon = layer().children[2].querySelector('span[title]');
         expect(icon.textContent).toBe('▼2');
-        expect(icon.title).toBe('combatLive.weakenTooltip');
+        expect(icon.title).toBe('combatLive.weakenTooltip 2 6%');
     });
 
     test('a side whose roster does not match the screen is left alone', () => {
@@ -281,6 +285,7 @@ describe('UnitOverlay', () => {
         overlay.update();
 
         expect(layer().children).toHaveLength(2);
+        for (const row of layer().children) expect(row.firstChild.style.visibility).toBe('hidden');
     });
 
     test('hides when the fight has gone quiet, and when the settings are off', () => {
@@ -297,6 +302,8 @@ describe('UnitOverlay', () => {
     });
 
     test('a unit with no size on screen (the combat tab is not showing) gets no label', () => {
+        overlay.update();
+        expect(layer().children).toHaveLength(4);
         document.querySelectorAll('[class*="CombatUnit_status"]').forEach((el) => {
             el.getBoundingClientRect = () => ({ left: 0, top: 0, bottom: 0, width: 0, height: 0 });
         });
@@ -330,6 +337,8 @@ describe('UnitOverlay', () => {
         });
 
         test('a unit below the bottom of the page gets no label', () => {
+            overlay.update();
+            expect(layer().children).toHaveLength(4);
             document.querySelectorAll('[class*="CombatUnit_status"]').forEach((el) => {
                 el.getBoundingClientRect = () => ({
                     left: 100,
@@ -373,9 +382,6 @@ describe('UnitOverlay', () => {
     describe('covered units', () => {
         afterEach(() => {
             delete document.elementFromPoint;
-            settings.combatLive_iconSize = undefined;
-            settings.combatLive_playerEffects = undefined;
-            settings.combatLive_monsterEffects = undefined;
         });
 
         test('a row with another element drawn over it is hidden, and shown again when it clears', () => {
@@ -426,7 +432,6 @@ describe('UnitOverlay', () => {
         settings.combatLive_iconSize = 'large';
         overlay.update(0);
         expect(layer().children[0].querySelector('span').style.width).toBe('28px');
-        settings.combatLive_iconSize = undefined;
     });
 
     test('the effects setting of a side hides its buffs', () => {
@@ -437,7 +442,14 @@ describe('UnitOverlay', () => {
         settings.combatLive_playerEffects = 'all';
         overlay.update(0);
         expect(layer().children[0].querySelectorAll('svg')).toHaveLength(1);
-        settings.combatLive_playerEffects = undefined;
+        deps.getBuffs.mockClear();
+        settings.combatLive_playerEffects = 'none';
+        overlay.update(0);
+        expect(deps.getBuffs.mock.calls.map(([side]) => side)).toEqual(['m', 'm']);
+        expect(layer().children[0].querySelector('svg')).toBeNull();
+        settings.combatLive_playerEffects = 'all';
+        overlay.update(0);
+        expect(layer().children[0].querySelector('svg')).not.toBeNull();
     });
 
     test('cleanup removes the layer', () => {

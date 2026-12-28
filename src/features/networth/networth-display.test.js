@@ -57,12 +57,20 @@ describe('NetworthInventoryDisplay outlier warning icons', () => {
             { name: 'Rare Gem', value: 2000, isSell: true, isOutlier: true },
             { name: 'Common Ore', value: 100, isSell: false, isOutlier: false },
         ]);
-        expect(html).toContain('Rare Gem');
-        expect(html).toContain('mwi-nw-count">(Sell)</span>');
-        expect(html).toContain('>N2000</span>');
-        expect(html).toContain('Common Ore');
-        expect(html).toContain('mwi-nw-count">(Buy)</span>');
-        expect(html).toContain('>N100</span>');
+        const host = document.createElement('div');
+        host.innerHTML = html;
+        const rows = host.querySelectorAll('.mwi-nw-row');
+        expect(rows).toHaveLength(2);
+        for (const [i, name, type, value] of [
+            [0, 'Rare Gem', '(Sell)', 'N2000'],
+            [1, 'Common Ore', '(Buy)', 'N100'],
+        ]) {
+            expect(rows[i].textContent).toContain(name);
+            expect(rows[i].querySelector('.mwi-nw-count').textContent).toBe(type);
+            expect(rows[i].querySelector('.mwi-nw-val').textContent).toBe(value);
+        }
+        expect(rows[0].textContent).toContain('⚠');
+        expect(rows[1].textContent).not.toContain('⚠');
     });
 
     test('renderHousesBreakdown renders level as a muted count span', () => {
@@ -97,15 +105,19 @@ describe('NetworthInventoryDisplay outlier warning icons', () => {
             isOutlier: true,
             itemHrid: '/items/mystery_chest',
         });
-        expect(html).toContain('id="mwi-nw-chest-mystery_chest"');
-        expect(html).toContain('Mystery Chest');
-        expect(html).toContain('⚠');
+        const host = document.createElement('div');
+        host.innerHTML = html;
+        const summary = host.querySelector('details#mwi-nw-chest-mystery_chest > summary');
+        expect(summary.textContent).toContain('Mystery Chest');
+        expect(summary.textContent).toContain('⚠');
     });
 
     test('no icon markup appears anywhere when nothing is flagged', () => {
         const html = networthInventoryDisplay.renderEquipmentBreakdown([
             { name: 'Plain Item', value: 10, isOutlier: false },
         ]);
+        expect(html).toContain('Plain Item');
+        expect(html).toContain('N10');
         expect(html).not.toContain('⚠');
     });
 });
@@ -177,7 +189,8 @@ describe('update() panel structure', () => {
     });
 
     afterEach(() => {
-        networthInventoryDisplay.container = null;
+        networthInventoryDisplay.disable();
+        vi.restoreAllMocks();
         document.body.innerHTML = '';
     });
 
@@ -197,9 +210,15 @@ describe('update() panel structure', () => {
 
     test('open state of details nodes survives an update', () => {
         networthInventoryDisplay.update(makeNetworthData());
-        networthInventoryDisplay.container.querySelector('#mwi-nw-inventory').open = true;
-        networthInventoryDisplay.update(makeNetworthData());
-        expect(networthInventoryDisplay.container.querySelector('#mwi-nw-inventory').open).toBe(true);
+        const panel = networthInventoryDisplay.container;
+        panel.querySelector('#mwi-networth-toggle').click();
+        panel.querySelector('#mwi-nw-inventory').open = true;
+        const updated = makeNetworthData();
+        updated.currentAssets.inventory.byCategory.Gems.items[0].name = 'Revised Gem';
+        networthInventoryDisplay.update(updated);
+        const inventory = panel.querySelector('#mwi-nw-inventory');
+        expect(inventory.open).toBe(true);
+        expect(inventory.textContent).toContain('Revised Gem');
     });
 
     test('coalesces hidden breakdowns while keeping the summary controls and current data live', () => {
@@ -262,10 +281,13 @@ describe('update() panel structure', () => {
         const rootDetails = c.querySelector('#mwi-networth-details');
         expect(rootDetails.style.display).toBe('none');
 
-        // User expands the panel via header toggle, then a data refresh re-renders
-        rootDetails.style.display = 'block';
+        const toggle = c.querySelector('#mwi-networth-toggle');
+        toggle.click();
+        expect(rootDetails.style.display).toBe('block');
         networthInventoryDisplay.update(makeNetworthData());
         expect(c.querySelector('#mwi-networth-details').style.display).toBe('');
+        toggle.click();
+        expect(c.querySelector('#mwi-networth-details').style.display).toBe('none');
     });
 
     test('omits the share bar when one side is zero', () => {
@@ -285,8 +307,9 @@ describe('gold and net worth values follow the accent color setting', () => {
 
     afterEach(() => {
         config.COLOR_ACCENT = originalAccent;
-        networthInventoryDisplay.container = null;
-        networthHeaderDisplay.container = null;
+        networthInventoryDisplay.disable();
+        networthHeaderDisplay.disable();
+        vi.restoreAllMocks();
         document.head.querySelectorAll('#mwi-networth-panel-styles').forEach((el) => el.remove());
         document.body.innerHTML = '';
     });
@@ -299,10 +322,10 @@ describe('gold and net worth values follow the accent color setting', () => {
         networthInventoryDisplay.update(makeNetworthData());
         networthInventoryDisplay.refresh();
 
-        const css = document.getElementById('mwi-networth-panel-styles').textContent;
-        expect(css).toMatch(/\.mwi-nw-big \{ color: #123456;/);
-        expect(css).toMatch(/\.mwi-nw-val \{ color: #123456;/);
-        expect(css).not.toContain('fbbf24');
+        for (const selector of ['.mwi-nw-big', '.mwi-nw-val']) {
+            const value = networthInventoryDisplay.container.querySelector(selector);
+            expect(getComputedStyle(value).color).toBe('rgb(18, 52, 86)');
+        }
     });
 
     test('avoids duplicate startup calculation, reuses the coin icon and refreshes on remount', () => {

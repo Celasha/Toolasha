@@ -21,6 +21,7 @@ import {
     calculateDungeonKeyCosts,
     resolveKeyPrice,
     calculateSimRevenue,
+    priceSimDrops,
     getZonesThatDropItem,
     computeOomPercent,
 } from './combat-sim-adapter.js';
@@ -32,13 +33,20 @@ import { createDungeonTab } from './dungeon-run-tab.js';
 import { communityDropQuantity } from './dungeon-run-planner.js';
 import { simEngineNote } from './kernel/sim-engine-note.js';
 import { getItemName, getActionName } from '../../utils/game-i18n.js';
+import {
+    ACCENT,
+    ACCENT_BORDER,
+    ACCENT_BG,
+    ACCENT_BTN_BG,
+    ACCENT_BTN_BORDER,
+    tabStyle,
+    progressBar,
+    populatePlayerOptions,
+    setupResize,
+} from './sim-panel-controls.js';
+import { trackPanelDrag } from '../../utils/panel-drag.js';
 
 const PANEL_ID = 'mwi-combat-sim-panel';
-const ACCENT = '#4a9eff';
-const ACCENT_BORDER = 'rgba(74, 158, 255, 0.5)';
-const ACCENT_BG = 'rgba(74, 158, 255, 0.12)';
-const ACCENT_BTN_BG = 'rgba(74, 158, 255, 0.2)';
-const ACCENT_BTN_BORDER = 'rgba(74, 158, 255, 0.4)';
 
 /**
  * Format elapsed seconds as "Xs" or "Xm Ys".
@@ -50,6 +58,58 @@ function formatElapsed(seconds) {
     const m = Math.floor(seconds / 60);
     const s = (seconds % 60).toFixed(0);
     return t('combatSimUi.durationMinutesSeconds', { minutes: m, seconds: s });
+}
+
+function simulationHours(panel, selector, setting, defaultHours) {
+    const hours = parseInt(panel?.querySelector(selector)?.value) || config.getSettingValue(setting, defaultHours);
+    return Math.min(10000, Math.max(1, hours));
+}
+
+const controlsStyle = `
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid #222;
+    flex-shrink: 0;
+`;
+
+function runButtons(mode, label) {
+    return `
+        <button id="mwi-csim-${mode}-run" style="
+            background: ${ACCENT_BTN_BG};
+            color: ${ACCENT};
+            border: 1px solid ${ACCENT_BTN_BORDER};
+            border-radius: 6px;
+            padding: 5px 14px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            font-family: inherit;">${label}</button>
+        <button id="mwi-csim-${mode}-stop" style="
+            display:none;
+            background:rgba(244, 67, 54, 0.2);
+            border:1px solid rgba(244, 67, 54, 0.4);
+            color:#f44336;
+            border-radius:4px;
+            padding:5px 10px;
+            font-size:12px;
+            font-weight:600;
+            cursor:pointer;
+            font-family:inherit;">${t('combatSimUi.stopButton')}</button>`;
+}
+
+function createProgress(mode, initialText) {
+    const progress = document.createElement('div');
+    progress.id = `mwi-csim-${mode}-progress`;
+    progress.style.cssText = 'display:none; padding:6px 14px; flex-shrink:0;';
+    progress.innerHTML = `
+        <div style="display:flex; align-items:center; gap:8px;">
+            ${progressBar(progress.id, initialText)}
+        </div>
+    `;
+    return progress;
 }
 
 class CombatSimUI {
@@ -67,22 +127,19 @@ class CombatSimUI {
         this._lastGameData = null;
         // Session history for multi-scenario comparison
         this._simHistory = [];
-        this._comparisonIndex = null;
         // Comparison table state
         this._comparisonBaseline = null; // index into _simHistory
         this._comparisonSlots = []; // array of _simHistory indices to compare
         this._activeDetailIndex = null; // which history entry's details are shown
-        this._activeMainTab = 'configure';
         // All Zones state
         this._allZonesMode = null; // null = off, 'group' or 'solo'
-        this._allZonesResults = null; // Array of {zone, simResult, revenue}
+        this._hasAllZonesResults = false;
         this._allZonesSortCol = null;
         this._allZonesSortAsc = true;
         this._earlyExitEnabled = true; // default on
         // Seek state
         this._seekItems = []; // [{itemHrid, name}] — droppable items across all combat zones
         this._seekSelectedItem = null;
-        this._seekResults = null;
         this._seekSortCol = null;
         this._seekSortAsc = true;
     }
@@ -138,7 +195,7 @@ class CombatSimUI {
         `;
         this._setupDrag(header);
 
-        // Tab bar (Configure | Results)
+        // Simulation tabs
         const tabBar = document.createElement('div');
         tabBar.id = 'mwi-csim-tabbar';
         tabBar.style.cssText = `
@@ -147,20 +204,6 @@ class CombatSimUI {
             padding: 0;
             flex-shrink: 0;
             border-bottom: 1px solid #222;
-        `;
-        const tabStyle = (active) => `
-            flex: 1;
-            padding: 7px 0;
-            text-align: center;
-            font-size: 12px;
-            font-weight: 600;
-            cursor: pointer;
-            border: none;
-            font-family: inherit;
-            transition: all 0.1s;
-            background: ${active ? ACCENT_BG : 'transparent'};
-            color: ${active ? ACCENT : '#888'};
-            border-bottom: 2px solid ${active ? ACCENT : 'transparent'};
         `;
         tabBar.innerHTML = `
             <button id="mwi-csim-tab-configure" style="${tabStyle(true)}">${t('combatSimUi.tabConfigure')}</button>
@@ -177,15 +220,7 @@ class CombatSimUI {
 
         // Controls (zone, tier, hours, simulate)
         const controls = document.createElement('div');
-        controls.style.cssText = `
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 8px;
-            padding: 10px 14px;
-            border-bottom: 1px solid #222;
-            flex-shrink: 0;
-        `;
+        controls.style.cssText = controlsStyle;
 
         const selectStyle =
             'background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:3px 6px; font-size:12px; flex:1; min-width:0;';
@@ -330,15 +365,7 @@ class CombatSimUI {
         seekContent.style.cssText = 'display:none; flex-direction:column; flex:1; overflow:hidden;';
 
         const seekControls = document.createElement('div');
-        seekControls.style.cssText = `
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 8px;
-            padding: 10px 14px;
-            border-bottom: 1px solid #222;
-            flex-shrink: 0;
-        `;
+        seekControls.style.cssText = controlsStyle;
         seekControls.innerHTML = `
             <label style="color:#888; font-size:12px;">${t('settings.itemLabel')}</label>
             <input id="mwi-csim-seek-input" type="text" placeholder="${t('combatSimUi.searchItemPlaceholder')}" style="
@@ -351,27 +378,7 @@ class CombatSimUI {
                 width:60px; background:#1a1a2e; color:#e0e0e0;
                 border:1px solid #444; border-radius:4px;
                 padding:3px 6px; font-size:12px; text-align:center;">
-            <button id="mwi-csim-seek-run" style="
-                background: ${ACCENT_BTN_BG};
-                color: ${ACCENT};
-                border: 1px solid ${ACCENT_BTN_BORDER};
-                border-radius: 6px;
-                padding: 5px 14px;
-                font-size: 12px;
-                font-weight: 600;
-                cursor: pointer;
-                font-family: inherit;">${t('combatSimUi.tabSeek')}</button>
-            <button id="mwi-csim-seek-stop" style="
-                display:none;
-                background:rgba(244, 67, 54, 0.2);
-                border:1px solid rgba(244, 67, 54, 0.4);
-                color:#f44336;
-                border-radius:4px;
-                padding:5px 10px;
-                font-size:12px;
-                font-weight:600;
-                cursor:pointer;
-                font-family:inherit;">${t('combatSimUi.stopButton')}</button>
+            ${runButtons('seek', t('combatSimUi.tabSeek'))}
         `;
 
         const seekSuggestions = document.createElement('div');
@@ -385,17 +392,7 @@ class CombatSimUI {
             flex-shrink: 0;
         `;
 
-        const seekProgress = document.createElement('div');
-        seekProgress.id = 'mwi-csim-seek-progress';
-        seekProgress.style.cssText = 'display:none; padding:6px 14px; flex-shrink:0;';
-        seekProgress.innerHTML = `
-            <div style="display:flex; align-items:center; gap:8px;">
-                <div style="flex:1; background:#1a1a2e; border-radius:4px; height:18px; overflow:hidden; position:relative; border:1px solid #333;">
-                    <div id="mwi-csim-seek-progress-fill" style="height:100%; width:0%; background:linear-gradient(90deg, ${ACCENT_BTN_BG}, ${ACCENT}); border-radius:3px; transition:width 0.2s ease;"></div>
-                    <span id="mwi-csim-seek-progress-text" style="position:absolute; top:0; left:0; right:0; text-align:center; font-size:11px; line-height:18px; color:#e0e0e0; font-weight:600;">0%</span>
-                </div>
-            </div>
-        `;
+        const seekProgress = createProgress('seek', '0%');
 
         const seekResults = document.createElement('div');
         seekResults.id = 'mwi-csim-seek-results';
@@ -412,15 +409,7 @@ class CombatSimUI {
         upgradeContent.style.cssText = 'display:none; flex-direction:column; flex:1; overflow:hidden;';
 
         const upgradeControls = document.createElement('div');
-        upgradeControls.style.cssText = `
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 8px;
-            padding: 10px 14px;
-            border-bottom: 1px solid #222;
-            flex-shrink: 0;
-        `;
+        upgradeControls.style.cssText = controlsStyle;
         upgradeControls.innerHTML = `
             <label style="color:#888; font-size:12px;">${t('combatSimUi.playerLabel')}</label>
             <select id="mwi-csim-upgrade-player" style="${selectStyle}"></select>
@@ -447,40 +436,10 @@ class CombatSimUI {
                 <input type="checkbox" id="mwi-csim-upgrade-skip-back" style="margin:0; cursor:pointer;">
                 ${t('combatSimUi.skipBackLabel')}
             </label>
-            <button id="mwi-csim-upgrade-run" style="
-                background: ${ACCENT_BTN_BG};
-                color: ${ACCENT};
-                border: 1px solid ${ACCENT_BTN_BORDER};
-                border-radius: 6px;
-                padding: 5px 14px;
-                font-size: 12px;
-                font-weight: 600;
-                cursor: pointer;
-                font-family: inherit;">${t('combatSimUi.analyzeButton')}</button>
-            <button id="mwi-csim-upgrade-stop" style="
-                display:none;
-                background:rgba(244, 67, 54, 0.2);
-                border:1px solid rgba(244, 67, 54, 0.4);
-                color:#f44336;
-                border-radius:4px;
-                padding:5px 10px;
-                font-size:12px;
-                font-weight:600;
-                cursor:pointer;
-                font-family:inherit;">${t('combatSimUi.stopButton')}</button>
+            ${runButtons('upgrade', t('combatSimUi.analyzeButton'))}
         `;
 
-        const upgradeProgress = document.createElement('div');
-        upgradeProgress.id = 'mwi-csim-upgrade-progress';
-        upgradeProgress.style.cssText = 'display:none; padding:6px 14px; flex-shrink:0;';
-        upgradeProgress.innerHTML = `
-            <div style="display:flex; align-items:center; gap:8px;">
-                <div style="flex:1; background:#1a1a2e; border-radius:4px; height:18px; overflow:hidden; position:relative; border:1px solid #333;">
-                    <div id="mwi-csim-upgrade-progress-fill" style="height:100%; width:0%; background:linear-gradient(90deg, ${ACCENT_BTN_BG}, ${ACCENT}); border-radius:3px; transition:width 0.2s ease;"></div>
-                    <span id="mwi-csim-upgrade-progress-text" style="position:absolute; top:0; left:0; right:0; text-align:center; font-size:11px; line-height:18px; color:#e0e0e0; font-weight:600;">0 / 0</span>
-                </div>
-            </div>
-        `;
+        const upgradeProgress = createProgress('upgrade', '0 / 0');
 
         const upgradeResults = document.createElement('div');
         upgradeResults.id = 'mwi-csim-upgrade-results';
@@ -536,7 +495,7 @@ class CombatSimUI {
             z-index: 1;
         `;
         this.panel.appendChild(resizeHandle);
-        this._setupResize(resizeHandle);
+        this._disposeResize = setupResize(this.panel, resizeHandle);
 
         document.body.appendChild(this.panel);
         registerFloatingPanel(this.panel);
@@ -572,9 +531,7 @@ class CombatSimUI {
         this.panel.querySelector('#mwi-csim-upgrade-level-type').addEventListener('change', (e) => {
             const input = this.panel.querySelector('#mwi-csim-upgrade-target-level');
             if (e.target.value === 'increment') {
-                input.value = '5';
-                input.placeholder = '+5';
-                input.title = t('combatSimUi.levelsToAddTitle');
+                this._setDefaultAbilityTargetLevel();
             } else {
                 input.value = '';
                 input.placeholder = t('combatSimUi.exampleLevelPlaceholder');
@@ -584,31 +541,22 @@ class CombatSimUI {
         this.panel.querySelector('#mwi-csim-upgrade-target-level').addEventListener('change', (e) => {
             const val = parseInt(e.target.value);
             if (val > 200) e.target.value = 200;
-            if (val < 1 && e.target.value !== '') e.target.value = 1;
+            if (val < 1) e.target.value = 1;
         });
 
         // Zone change → update tier dropdown
         this.panel.querySelector('#mwi-csim-zone').addEventListener('change', () => this._updateTierDropdown());
 
         // All Zones toggles
-        this.panel.querySelector('#mwi-csim-allzones-group').addEventListener('change', (e) => {
-            if (e.target.checked) {
-                this.panel.querySelector('#mwi-csim-allzones-solo').checked = false;
-                this._allZonesMode = 'group';
-            } else {
-                this._allZonesMode = null;
-            }
-            this._updateAllZonesUI();
-        });
-        this.panel.querySelector('#mwi-csim-allzones-solo').addEventListener('change', (e) => {
-            if (e.target.checked) {
-                this.panel.querySelector('#mwi-csim-allzones-group').checked = false;
-                this._allZonesMode = 'solo';
-            } else {
-                this._allZonesMode = null;
-            }
-            this._updateAllZonesUI();
-        });
+        for (const mode of ['group', 'solo']) {
+            const other = mode === 'solo' ? 'group' : 'solo';
+            this.panel.querySelector('#mwi-csim-allzones-' + mode).addEventListener('change', (event) => {
+                const checked = event.target.checked;
+                if (checked) this.panel.querySelector('#mwi-csim-allzones-' + other).checked = false;
+                this._allZonesMode = checked ? mode : null;
+                this._updateAllZonesUI();
+            });
+        }
 
         // Early exit toggle
         this.panel.querySelector('#mwi-csim-earlyexit').addEventListener('change', (e) => {
@@ -715,36 +663,15 @@ class CombatSimUI {
 
         if (!checklist) return;
 
-        if (this._allZonesMode) {
-            // Hide single-zone controls
-            if (zoneSelect) zoneSelect.style.display = 'none';
-            if (tierSelect) tierSelect.style.display = 'none';
-            if (zoneLabel) zoneLabel.style.display = 'none';
-            if (tierLabel) tierLabel.style.display = 'none';
-            if (mainHoursInput) mainHoursInput.style.display = 'none';
-            if (mainHoursLabel) mainHoursLabel.style.display = 'none';
-            if (earlyExitLabel) earlyExitLabel.style.display = 'flex';
-            if (allZonesHoursInput) allZonesHoursInput.style.display = '';
-            if (allZonesHoursLabel) allZonesHoursLabel.style.display = '';
-
-            // Show checklist with zones
-            checklist.style.display = 'block';
-            this._populateZoneChecklist();
-        } else {
-            // Show single-zone controls
-            if (zoneSelect) zoneSelect.style.display = '';
-            if (tierSelect) tierSelect.style.display = '';
-            if (zoneLabel) zoneLabel.style.display = '';
-            if (tierLabel) tierLabel.style.display = '';
-            if (mainHoursInput) mainHoursInput.style.display = '';
-            if (mainHoursLabel) mainHoursLabel.style.display = '';
-            if (earlyExitLabel) earlyExitLabel.style.display = 'none';
-            if (allZonesHoursInput) allZonesHoursInput.style.display = 'none';
-            if (allZonesHoursLabel) allZonesHoursLabel.style.display = 'none';
-
-            // Hide checklist
-            checklist.style.display = 'none';
+        for (const element of [zoneSelect, tierSelect, zoneLabel, tierLabel, mainHoursInput, mainHoursLabel]) {
+            if (element) element.style.display = this._allZonesMode ? 'none' : '';
         }
+        for (const element of [allZonesHoursInput, allZonesHoursLabel]) {
+            if (element) element.style.display = this._allZonesMode ? '' : 'none';
+        }
+        if (earlyExitLabel) earlyExitLabel.style.display = this._allZonesMode ? 'flex' : 'none';
+        checklist.style.display = this._allZonesMode ? 'block' : 'none';
+        if (this._allZonesMode) this._populateZoneChecklist();
     }
 
     /**
@@ -815,14 +742,13 @@ class CombatSimUI {
      * Display all-zones comparison results in a sortable table.
      * @param {Array<Object>} zoneResults - Array of {zone, simResult, revenue}
      * @param {number} hours - Simulation hours
-     * @param {Object} gameData - Game data maps
      * @private
      */
-    _displayAllZonesResults(zoneResults, hours, gameData) {
+    _displayAllZonesResults(zoneResults, hours) {
         const container = this.panel?.querySelector('#mwi-csim-results');
         if (!container) return;
 
-        this._allZonesResults = zoneResults;
+        this._hasAllZonesResults = true;
         container.style.display = 'block';
 
         const skillCols = [
@@ -988,7 +914,7 @@ class CombatSimUI {
                     this._allZonesSortCol = col;
                     this._allZonesSortAsc = col === 'zone'; // Ascending for zone name, descending for numbers
                 }
-                this._displayAllZonesResults(zoneResults, hours, gameData);
+                this._displayAllZonesResults(zoneResults, hours);
             });
         });
     }
@@ -1033,8 +959,7 @@ class CombatSimUI {
             }
         }
 
-        const clientData = dataManager.getInitClientData();
-        const itemDetailMap = clientData?.itemDetailMap || {};
+        const itemDetailMap = gameData.itemDetailMap || {};
 
         this._seekItems = Array.from(itemHridSet)
             .map((hrid) => ({ itemHrid: hrid, name: itemDetailMap[hrid]?.name || hrid.split('/').pop() }))
@@ -1131,11 +1056,7 @@ class CombatSimUI {
             return;
         }
 
-        const hoursEl = this.panel?.querySelector('#mwi-csim-seek-hours');
-        const hours = Math.min(
-            10000,
-            Math.max(1, parseInt(hoursEl?.value) || config.getSettingValue('combatSim_seekDefaultHours', 10))
-        );
+        const hours = simulationHours(this.panel, '#mwi-csim-seek-hours', 'combatSim_seekDefaultHours', 10);
 
         let playerDTOs;
         const editedDTOs = this._editor?.getEditedDTOs();
@@ -1211,7 +1132,7 @@ class CombatSimUI {
                     let profitPerHour = 0;
                     let costPerHour = 0;
                     try {
-                        const revenue = calculateSimRevenue(simResult, gameData, playerHrid, simHours);
+                        const { revenue } = priceSimDrops(simResult, dropMap, playerHrid, simHours);
                         profitPerHour = revenue.netPerHour;
                         costPerHour = revenue.costPerHour;
                     } catch {
@@ -1224,7 +1145,6 @@ class CombatSimUI {
                 })
                 .filter(Boolean);
 
-            this._seekResults = seekRows;
             this._seekSortCol = 'itemsPerHour';
             this._seekSortAsc = false;
             this._displaySeekResults(seekRows, itemName);
@@ -1291,14 +1211,12 @@ class CombatSimUI {
         // Best per numeric column (for green highlight)
         const bestItemsPerHour = Math.max(...rows.map((r) => r.itemsPerHour));
         const bestProfitPerHour = Math.max(...rows.map((r) => r.profitPerHour));
-        const lowestCostPerHour =
-            rows.filter((r) => r.costPerHour > 0).length > 0
-                ? Math.min(...rows.filter((r) => r.costPerHour > 0).map((r) => r.costPerHour))
-                : null;
-        const lowestCostPerDrop =
-            rows.filter((r) => r.costPerDrop > 0).length > 0
-                ? Math.min(...rows.filter((r) => r.costPerDrop > 0).map((r) => r.costPerDrop))
-                : null;
+        const lowestPositive = (key) => {
+            const values = rows.map((row) => row[key]).filter((value) => value > 0);
+            return values.length ? Math.min(...values) : null;
+        };
+        const lowestCostPerHour = lowestPositive('costPerHour');
+        const lowestCostPerDrop = lowestPositive('costPerDrop');
 
         const arrow = (col) => (this._seekSortCol === col ? (this._seekSortAsc ? ' ▲' : ' ▼') : '');
 
@@ -1379,12 +1297,11 @@ class CombatSimUI {
     }
 
     /**
-     * Switch between Configure and Results tabs.
-     * @param {string} tab - 'configure' or 'results'
+     * Switch the active simulation panel.
+     * @param {'configure'|'results'|'seek'|'upgrade'|'dungeon'} tab
      * @private
      */
     _switchTab(tab) {
-        this._activeMainTab = tab;
         const configureContent = this.panel.querySelector('#mwi-csim-configure-content');
         const resultsContent = this.panel.querySelector('#mwi-csim-results-content');
         const seekContent = this.panel.querySelector('#mwi-csim-seek-content');
@@ -1396,9 +1313,8 @@ class CombatSimUI {
         const dungeonContent = this._dungeonTab?.element;
         const tabDungeon = this.panel.querySelector('#mwi-csim-tab-dungeon');
 
-        const activeStyle = `flex:1; padding:7px 0; text-align:center; font-size:12px; font-weight:600; cursor:pointer; border:none; font-family:inherit; transition:all 0.1s; background:${ACCENT_BG}; color:${ACCENT}; border-bottom:2px solid ${ACCENT};`;
-        const inactiveStyle =
-            'flex:1; padding:7px 0; text-align:center; font-size:12px; font-weight:600; cursor:pointer; border:none; font-family:inherit; transition:all 0.1s; background:transparent; color:#888; border-bottom:2px solid transparent;';
+        const activeStyle = tabStyle(true);
+        const inactiveStyle = tabStyle(false);
 
         configureContent.style.display = 'none';
         resultsContent.style.display = 'none';
@@ -1433,7 +1349,7 @@ class CombatSimUI {
         } else {
             resultsContent.style.display = 'flex';
             tabResults.style.cssText = activeStyle;
-            if (!this.isRunning && !this._lastSimResult && !this._allZonesResults) {
+            if (!this.isRunning && !this._lastSimResult && !this._hasAllZonesResults) {
                 this._setStatus(t('combatSimUi.statusNoResultsYet'));
             }
         }
@@ -1460,14 +1376,7 @@ class CombatSimUI {
 
         const zoneHrid = this.panel.querySelector('#mwi-csim-zone')?.value;
         const difficultyTier = parseInt(this.panel.querySelector('#mwi-csim-tier')?.value) || 0;
-        const hours = Math.min(
-            10000,
-            Math.max(
-                1,
-                parseInt(this.panel.querySelector('#mwi-csim-hours')?.value) ||
-                    config.getSettingValue('combatSim_defaultHours', 100)
-            )
-        );
+        const hours = simulationHours(this.panel, '#mwi-csim-hours', 'combatSim_defaultHours', 100);
 
         if (!zoneHrid) {
             this._setStatus(t('combatSimUi.statusNoZoneSelected'));
@@ -1576,32 +1485,21 @@ class CombatSimUI {
                 simResult,
                 hours,
                 gameData,
-                metrics: null, // Filled by _displayResults
-                timestamp: Date.now(),
             };
 
             // Auto-set comparison baseline to first entry when adding second+ result
             if (this._simHistory.length > 0 && this._comparisonBaseline === null) {
                 this._comparisonBaseline = 0;
             }
-            if (this._simHistory.length > 0 && this._comparisonIndex === null) {
-                this._comparisonIndex = 0;
-            }
 
             this._simHistory.push(historyEntry);
             if (this._simHistory.length > 10) {
                 this._simHistory.shift();
                 // Adjust comparison indices
-                if (this._comparisonIndex !== null) {
-                    this._comparisonIndex = Math.max(0, this._comparisonIndex - 1);
-                }
                 if (this._comparisonBaseline !== null) {
                     this._comparisonBaseline = Math.max(0, this._comparisonBaseline - 1);
                 }
                 this._comparisonSlots = this._comparisonSlots.map((i) => i - 1).filter((i) => i >= 0);
-                if (this._activeDetailIndex !== null) {
-                    this._activeDetailIndex = Math.max(0, this._activeDetailIndex - 1);
-                }
             }
 
             // Show the newly run sim's details
@@ -1659,14 +1557,7 @@ class CombatSimUI {
             return;
         }
 
-        const hours = Math.min(
-            10000,
-            Math.max(
-                1,
-                parseInt(this.panel.querySelector('#mwi-csim-allzones-hours')?.value) ||
-                    config.getSettingValue('combatSim_allZonesDefaultHours', 10)
-            )
-        );
+        const hours = simulationHours(this.panel, '#mwi-csim-allzones-hours', 'combatSim_allZonesDefaultHours', 10);
 
         const gameData = buildGameDataPayload();
         if (!gameData) {
@@ -1765,7 +1656,7 @@ class CombatSimUI {
 
             this._allZonesSortCol = 'profit';
             this._allZonesSortAsc = false;
-            this._displayAllZonesResults(zoneResults, hours, gameData);
+            this._displayAllZonesResults(zoneResults, hours);
             this._switchTab('results');
             this._setStatus(
                 t('combatSimUi.statusAllZonesComplete', {
@@ -1825,8 +1716,7 @@ class CombatSimUI {
 
         let html = '';
 
-        // Pre-compute metrics for the latest history entry if not yet populated
-        this._ensureHistoryMetrics(simResult, hours, gameData, activeTab);
+        this._ensureHistoryMetrics(activeTab);
 
         // History panel (above everything)
         if (this._simHistory.length > 0) {
@@ -1851,8 +1741,7 @@ class CombatSimUI {
         }
 
         // Compute previous values for delta comparison (from history)
-        // Use baseline for deltas (comparison table baseline, not the old comparisonIndex)
-        const compIdx = this._comparisonBaseline ?? this._comparisonIndex;
+        const compIdx = this._comparisonBaseline;
         const compEntry = compIdx !== null ? this._simHistory[compIdx] : null;
         const compResult = compEntry?.simResult;
         const compHours = compEntry?.hours;
@@ -1909,7 +1798,6 @@ class CombatSimUI {
                 partyDamage += simResult.totalDamageDealt[hrid] || 0;
             }
             const partyDps = partyDamage / simSeconds;
-            this._lastComputedDps = partyDps;
 
             let prevPartyDps = null;
             if (hasPrev && compResult.totalDamageDealt && compResult.simulatedTime > 0) {
@@ -1989,12 +1877,7 @@ class CombatSimUI {
         html += '</div>';
 
         // XP/hr by skill — per active tab player
-        const xpTotals = {};
-        if (simResult.experienceGained[activeTab]) {
-            for (const [skill, amount] of Object.entries(simResult.experienceGained[activeTab])) {
-                xpTotals[skill] = (xpTotals[skill] || 0) + amount;
-            }
-        }
+        const xpTotals = simResult.experienceGained[activeTab] || {};
 
         // Build previous XP map for delta comparison
         const prevXpPerHr = {};
@@ -2027,12 +1910,42 @@ class CombatSimUI {
             html += '</div>';
         }
 
+        const itemRowStyle = 'display:flex; align-items:center; padding:2px 0; font-size:12px; gap:6px;';
+        const colNum = 'flex:0; white-space:nowrap; min-width:56px; text-align:right;';
+        const colGold = 'flex:0; min-width:76px; text-align:right; white-space:normal;';
+        const costColor = '#ff6b6b';
+        const itemHeader = (
+            isCost
+        ) => `<div style="display:flex; align-items:center; padding:0 0 4px; font-size:10px; gap:6px; color:#666;">
+            <span style="flex:1;">${t('settings.itemLabel')}</span>
+            <span style="${colNum}">${t('combatSimUi.perHrHeader')}</span>
+            <span style="${colNum}">${t('combatSimUi.perDayHeader')}</span>
+            <span style="${colGold}">${isCost ? t('combatSimUi.colCostPerHr') : t('combatSimUi.goldPerHrHeader')}</span>
+            <span style="${colGold}">${isCost ? t('combatSimUi.costPerDayHeader') : t('combatSimUi.goldPerDayHeader')}</span>
+            <span style="${colNum}">${t('combatSimUi.totalLabel')}</span>
+            <span style="${colGold}">${isCost ? t('combatSimUi.totalCostHeader') : t('combatSimUi.totalGoldHeader')}</span>
+        </div>`;
+        const itemRow = (name, quantities, gold) => {
+            const { perHrStr, perDayStr, totalStr } = quantities;
+            const { perHour, total, unitValue, isOutlier, color } = gold;
+            const goldColor = unitValue > 0 ? color : '#444';
+            const goldHrStr =
+                unitValue > 0 ? formatKMB(Math.round(perHour)) + buildOutlierPriceWarningIcon(isOutlier) : '—';
+            const goldDayStr = unitValue > 0 ? formatKMB(Math.round(perHour * 24)) : '—';
+            const goldTotalStr = unitValue > 0 ? formatKMB(Math.round(total)) : '—';
+            return `<div style="${itemRowStyle}">
+            <span style="${labelStyle} flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${name}</span>
+            <span style="${valueStyle} ${colNum}">${perHrStr}</span>
+            <span style="${valueStyle} ${colNum}">${perDayStr}</span>
+            <span style="color:${goldColor}; font-weight:600; ${colGold}">${goldHrStr}</span>
+            <span style="color:${goldColor}; font-weight:600; ${colGold}">${goldDayStr}</span>
+            <span style="${valueStyle} ${colNum}">${totalStr}</span>
+            <span style="color:${goldColor}; font-weight:600; ${colGold}">${goldTotalStr}</span>
+        </div>`;
+        };
+
         // Consumable costs — per active tab player
-        const consumableTotals = {};
-        const selfConsumables = simResult.consumablesUsed?.[activeTab] || {};
-        for (const [itemHrid, count] of Object.entries(selfConsumables)) {
-            consumableTotals[itemHrid] = (consumableTotals[itemHrid] || 0) + count;
-        }
+        const consumableTotals = simResult.consumablesUsed?.[activeTab] || {};
 
         // Track totals for net profit calculation
         let dropGoldPerHr = 0;
@@ -2074,22 +1987,10 @@ class CombatSimUI {
                 .sort((a, b) => b.totalGold - a.totalGold); // Sort by gold value descending
 
             if (dropData.length > 0) {
-                const dropRowStyle = 'display:flex; align-items:center; padding:2px 0; font-size:12px; gap:6px;';
-                const colNum = 'flex:0; white-space:nowrap; min-width:56px; text-align:right;';
-                const colGold = 'flex:0; white-space:nowrap; min-width:76px; text-align:right; white-space:normal;';
-
                 html += `<div style="${sectionStyle}">`;
                 html += `<div style="${headingStyle}">${t('combatSimUi.dropsHeading')}</div>`;
                 // Column headers
-                html += `<div style="display:flex; align-items:center; padding:0 0 4px; font-size:10px; gap:6px; color:#666;">`;
-                html += `<span style="flex:1;">${t('settings.itemLabel')}</span>`;
-                html += `<span style="${colNum}">${t('combatSimUi.perHrHeader')}</span>`;
-                html += `<span style="${colNum}">${t('combatSimUi.perDayHeader')}</span>`;
-                html += `<span style="${colGold}">${t('combatSimUi.goldPerHrHeader')}</span>`;
-                html += `<span style="${colGold}">${t('combatSimUi.goldPerDayHeader')}</span>`;
-                html += `<span style="${colNum}">${t('combatSimUi.totalLabel')}</span>`;
-                html += `<span style="${colGold}">${t('combatSimUi.totalGoldHeader')}</span>`;
-                html += '</div>';
+                html += itemHeader(false);
 
                 for (const drop of dropData) {
                     const perHr = drop.total / hours;
@@ -2106,36 +2007,25 @@ class CombatSimUI {
                     dropGoldPerHr += goldPerHr;
                     dropGoldTotal += drop.totalGold;
 
-                    const goldHrStr =
-                        drop.unitValue > 0
-                            ? formatKMB(Math.round(goldPerHr)) + buildOutlierPriceWarningIcon(drop.isOutlier)
-                            : '—';
-                    const goldDayStr = drop.unitValue > 0 ? formatKMB(Math.round(goldPerHr * 24)) : '—';
-                    const goldTotalStr = drop.unitValue > 0 ? formatKMB(Math.round(drop.totalGold)) : '—';
-                    const goldColor = drop.unitValue > 0 ? '#e8a87c' : '#444';
-
-                    html += `<div style="${dropRowStyle}">`;
-                    html += `<span style="${labelStyle} flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${name}</span>`;
-                    html += `<span style="${valueStyle} ${colNum}">${perHrStr}</span>`;
-                    html += `<span style="${valueStyle} ${colNum}">${perDayStr}</span>`;
-                    html += `<span style="color:${goldColor}; font-weight:600; ${colGold}">${goldHrStr}</span>`;
-                    html += `<span style="color:${goldColor}; font-weight:600; ${colGold}">${goldDayStr}</span>`;
-                    html += `<span style="${valueStyle} ${colNum}">${totalStr}</span>`;
-                    html += `<span style="color:${goldColor}; font-weight:600; ${colGold}">${goldTotalStr}</span>`;
-                    html += '</div>';
+                    html += itemRow(
+                        name,
+                        { perHrStr, perDayStr, totalStr },
+                        {
+                            perHour: goldPerHr,
+                            total: drop.totalGold,
+                            unitValue: drop.unitValue,
+                            isOutlier: drop.isOutlier,
+                            color: '#e8a87c',
+                        }
+                    );
                 }
                 // Totals row
                 const prevRevPerHr = compMetrics?.revenuePerHr ?? null;
-                const revDelta =
-                    prevRevPerHr !== null && prevRevPerHr !== undefined
-                        ? this._formatDelta(dropGoldPerHr, prevRevPerHr, true, true)
-                        : '';
+                const revDelta = this._formatDelta(dropGoldPerHr, prevRevPerHr, true, true);
                 html += `<div style="display:flex; align-items:center; padding:4px 0 0; font-size:12px; border-top:1px solid #333; margin-top:4px; gap:6px;">`;
                 html += `<span style="color:#aaa; font-weight:700; flex:1;">${t('combatSimUi.totalRevenueLabel')}</span>`;
                 const revDayDelta =
-                    prevRevPerHr !== null && prevRevPerHr !== undefined
-                        ? this._formatDelta(dropGoldPerHr * 24, prevRevPerHr * 24, true, true)
-                        : '';
+                    prevRevPerHr !== null ? this._formatDelta(dropGoldPerHr * 24, prevRevPerHr * 24, true, true) : '';
                 html += `<span style="${colNum}"></span>`;
                 html += `<span style="${colNum}"></span>`;
                 html += `<span style="color:#e8a87c; font-weight:700; ${colGold}">${formatKMB(Math.round(dropGoldPerHr))}<br>${revDelta}</span>`;
@@ -2166,23 +2056,10 @@ class CombatSimUI {
             .sort((a, b) => b.totalCost - a.totalCost);
 
         if (consumableEntries.length > 0) {
-            const costRowStyle = 'display:flex; align-items:center; padding:2px 0; font-size:12px; gap:6px;';
-            const colNum = 'flex:0; white-space:nowrap; min-width:56px; text-align:right;';
-            const colGold = 'flex:0; white-space:nowrap; min-width:76px; text-align:right; white-space:normal;';
-            const costColor = '#ff6b6b';
-
             html += `<div style="${sectionStyle}">`;
             html += `<div style="${headingStyle}">${t('combatSimUi.consumableCostsHeading')}</div>`;
             // Column headers
-            html += `<div style="display:flex; align-items:center; padding:0 0 4px; font-size:10px; gap:6px; color:#666;">`;
-            html += `<span style="flex:1;">${t('settings.itemLabel')}</span>`;
-            html += `<span style="${colNum}">${t('combatSimUi.perHrHeader')}</span>`;
-            html += `<span style="${colNum}">${t('combatSimUi.perDayHeader')}</span>`;
-            html += `<span style="${colGold}">${t('combatSimUi.colCostPerHr')}</span>`;
-            html += `<span style="${colGold}">${t('combatSimUi.costPerDayHeader')}</span>`;
-            html += `<span style="${colNum}">${t('combatSimUi.totalLabel')}</span>`;
-            html += `<span style="${colGold}">${t('combatSimUi.totalCostHeader')}</span>`;
-            html += '</div>';
+            html += itemHeader(true);
 
             for (const cons of consumableEntries) {
                 const perHr = cons.total / hours;
@@ -2197,32 +2074,23 @@ class CombatSimUI {
                 consumableGoldPerHr += costPerHr;
                 consumableGoldTotal += cons.totalCost;
 
-                const costHrStr =
-                    cons.unitCost > 0
-                        ? formatKMB(Math.round(costPerHr)) + buildOutlierPriceWarningIcon(cons.isOutlier)
-                        : '—';
-                const costDayStr = cons.unitCost > 0 ? formatKMB(Math.round(costPerHr * 24)) : '—';
-                const costTotalStr = cons.unitCost > 0 ? formatKMB(Math.round(cons.totalCost)) : '—';
-                const cColor = cons.unitCost > 0 ? costColor : '#444';
-
-                html += `<div style="${costRowStyle}">`;
-                html += `<span style="${labelStyle} flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${name}</span>`;
-                html += `<span style="${valueStyle} ${colNum}">${perHrStr}</span>`;
-                html += `<span style="${valueStyle} ${colNum}">${perDayStr}</span>`;
-                html += `<span style="color:${cColor}; font-weight:600; ${colGold}">${costHrStr}</span>`;
-                html += `<span style="color:${cColor}; font-weight:600; ${colGold}">${costDayStr}</span>`;
-                html += `<span style="${valueStyle} ${colNum}">${totalStr}</span>`;
-                html += `<span style="color:${cColor}; font-weight:600; ${colGold}">${costTotalStr}</span>`;
-                html += '</div>';
+                html += itemRow(
+                    name,
+                    { perHrStr, perDayStr, totalStr },
+                    {
+                        perHour: costPerHr,
+                        total: cons.totalCost,
+                        unitValue: cons.unitCost,
+                        isOutlier: cons.isOutlier,
+                        color: costColor,
+                    }
+                );
             }
             // Totals row
             const prevConsumableCostPerHr = compMetrics?.consumableCostPerHr ?? null;
-            const expDelta =
-                prevConsumableCostPerHr !== null && prevConsumableCostPerHr !== undefined
-                    ? this._formatDelta(consumableGoldPerHr, prevConsumableCostPerHr, false, true)
-                    : '';
+            const expDelta = this._formatDelta(consumableGoldPerHr, prevConsumableCostPerHr, false, true);
             const expDayDelta =
-                prevConsumableCostPerHr !== null && prevConsumableCostPerHr !== undefined
+                prevConsumableCostPerHr !== null
                     ? this._formatDelta(consumableGoldPerHr * 24, prevConsumableCostPerHr * 24, false, true)
                     : '';
             html += `<div style="display:flex; align-items:center; padding:4px 0 0; font-size:12px; border-top:1px solid #333; margin-top:4px; gap:6px;">`;
@@ -2239,22 +2107,9 @@ class CombatSimUI {
 
         // Dungeon key costs
         if (dungeonKeyCosts.length > 0) {
-            const costRowStyle = 'display:flex; align-items:center; padding:2px 0; font-size:12px; gap:6px;';
-            const colNum = 'flex:0; white-space:nowrap; min-width:56px; text-align:right;';
-            const colGold = 'flex:0; white-space:nowrap; min-width:76px; text-align:right; white-space:normal;';
-            const costColor = '#ff6b6b';
-
             html += `<div style="${sectionStyle}">`;
             html += `<div style="${headingStyle}">${t('combatSimUi.keyCostsHeading')}</div>`;
-            html += `<div style="display:flex; align-items:center; padding:0 0 4px; font-size:10px; gap:6px; color:#666;">`;
-            html += `<span style="flex:1;">${t('settings.itemLabel')}</span>`;
-            html += `<span style="${colNum}">${t('combatSimUi.perHrHeader')}</span>`;
-            html += `<span style="${colNum}">${t('combatSimUi.perDayHeader')}</span>`;
-            html += `<span style="${colGold}">${t('combatSimUi.colCostPerHr')}</span>`;
-            html += `<span style="${colGold}">${t('combatSimUi.costPerDayHeader')}</span>`;
-            html += `<span style="${colNum}">${t('combatSimUi.totalLabel')}</span>`;
-            html += `<span style="${colGold}">${t('combatSimUi.totalCostHeader')}</span>`;
-            html += '</div>';
+            html += itemHeader(true);
 
             for (const key of dungeonKeyCosts) {
                 const perHr = key.count / hours;
@@ -2264,23 +2119,18 @@ class CombatSimUI {
                     key.count >= 1 ? formatWithSeparator(Math.round(key.count)) : formatFixed(key.count, 2);
 
                 const costPerHr = perHr * key.unitCost;
-                const costHrStr =
-                    key.unitCost > 0
-                        ? formatKMB(Math.round(costPerHr)) + buildOutlierPriceWarningIcon(key.isOutlier)
-                        : '—';
-                const costDayStr = key.unitCost > 0 ? formatKMB(Math.round(costPerHr * 24)) : '—';
-                const costTotalStr = key.unitCost > 0 ? formatKMB(Math.round(key.totalCost)) : '—';
-                const cColor = key.unitCost > 0 ? costColor : '#444';
 
-                html += `<div style="${costRowStyle}">`;
-                html += `<span style="${labelStyle} flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${getItemName(key.itemHrid, key.name)}</span>`;
-                html += `<span style="${valueStyle} ${colNum}">${perHrStr}</span>`;
-                html += `<span style="${valueStyle} ${colNum}">${perDayStr}</span>`;
-                html += `<span style="color:${cColor}; font-weight:600; ${colGold}">${costHrStr}</span>`;
-                html += `<span style="color:${cColor}; font-weight:600; ${colGold}">${costDayStr}</span>`;
-                html += `<span style="${valueStyle} ${colNum}">${totalStr}</span>`;
-                html += `<span style="color:${cColor}; font-weight:600; ${colGold}">${costTotalStr}</span>`;
-                html += '</div>';
+                html += itemRow(
+                    getItemName(key.itemHrid, key.name),
+                    { perHrStr, perDayStr, totalStr },
+                    {
+                        perHour: costPerHr,
+                        total: key.totalCost,
+                        unitValue: key.unitCost,
+                        isOutlier: key.isOutlier,
+                        color: costColor,
+                    }
+                );
             }
 
             // Totals row
@@ -2309,40 +2159,33 @@ class CombatSimUI {
 
         // Compute delta from comparison entry
         const prevProfit = compMetrics?.profitPerHr ?? null;
-        const profitDelta =
-            prevProfit !== null && prevProfit !== undefined
-                ? this._formatDelta(netProfitPerHr, prevProfit, true, true)
-                : '';
+        const profitDelta = this._formatDelta(netProfitPerHr, prevProfit, true, true);
 
         const netProfitPerDay = netProfitPerHr * 24;
         const profitDaySign = netProfitPerDay >= 0 ? '' : '-';
 
         html += `<div style="${sectionStyle}">`;
         html += `<div style="${headingStyle}">${t('combatSimUi.netProfitHeading')}</div>`;
-        const netColGold = 'flex:0; white-space:nowrap; min-width:76px; text-align:right; white-space:normal;';
-        const netColNum = 'flex:0; white-space:nowrap; min-width:56px; text-align:right;';
         // Column headers
         html += `<div style="display:flex; align-items:center; padding:0 0 4px; font-size:10px; gap:6px; color:#666;">`;
         html += `<span style="flex:1;"></span>`;
-        html += `<span style="${netColNum}"></span>`;
-        html += `<span style="${netColNum}"></span>`;
-        html += `<span style="${netColGold}">${t('combatSimUi.perHrHeader')}</span>`;
-        html += `<span style="${netColGold}">${t('combatSimUi.perDayHeader')}</span>`;
-        html += `<span style="${netColNum}"></span>`;
-        html += `<span style="${netColGold}">${t('combatSimUi.totalLabel')}</span>`;
+        html += `<span style="${colNum}"></span>`;
+        html += `<span style="${colNum}"></span>`;
+        html += `<span style="${colGold}">${t('combatSimUi.perHrHeader')}</span>`;
+        html += `<span style="${colGold}">${t('combatSimUi.perDayHeader')}</span>`;
+        html += `<span style="${colNum}"></span>`;
+        html += `<span style="${colGold}">${t('combatSimUi.totalLabel')}</span>`;
         html += '</div>';
         html += `<div style="display:flex; align-items:center; padding:2px 0; font-size:13px; gap:6px;">`;
         html += `<span style="color:#aaa; font-weight:700; flex:1;">${t('combatSimUi.profitLabel')}</span>`;
-        html += `<span style="${netColNum}"></span>`;
-        html += `<span style="${netColNum}"></span>`;
+        html += `<span style="${colNum}"></span>`;
+        html += `<span style="${colNum}"></span>`;
         const profitDayDelta =
-            prevProfit !== null && prevProfit !== undefined
-                ? this._formatDelta(netProfitPerDay, prevProfit * 24, true, true)
-                : '';
-        html += `<span style="color:${profitColor}; font-weight:700; ${netColGold}">${profitSign}${formatKMB(Math.abs(Math.round(netProfitPerHr)))}<br>${profitDelta}</span>`;
-        html += `<span style="color:${profitColor}; font-weight:700; ${netColGold}">${profitDaySign}${formatKMB(Math.abs(Math.round(netProfitPerDay)))}<br>${profitDayDelta}</span>`;
-        html += `<span style="${netColNum}"></span>`;
-        html += `<span style="color:${profitColor}; font-weight:700; ${netColGold}">${totalProfitSign}${formatKMB(Math.abs(Math.round(netProfitTotal)))}</span>`;
+            prevProfit !== null ? this._formatDelta(netProfitPerDay, prevProfit * 24, true, true) : '';
+        html += `<span style="color:${profitColor}; font-weight:700; ${colGold}">${profitSign}${formatKMB(Math.abs(Math.round(netProfitPerHr)))}<br>${profitDelta}</span>`;
+        html += `<span style="color:${profitColor}; font-weight:700; ${colGold}">${profitDaySign}${formatKMB(Math.abs(Math.round(netProfitPerDay)))}<br>${profitDayDelta}</span>`;
+        html += `<span style="${colNum}"></span>`;
+        html += `<span style="color:${profitColor}; font-weight:700; ${colGold}">${totalProfitSign}${formatKMB(Math.abs(Math.round(netProfitTotal)))}</span>`;
         html += '</div>';
         html += '</div>';
 
@@ -2412,8 +2255,8 @@ class CombatSimUI {
                         })}</div>`;
                     }
                     // Players HP summary at end of each time group
-                    if (group.logs.length > 0 && group.logs[group.logs.length - 1].playersHp) {
-                        const playersHp = group.logs[group.logs.length - 1].playersHp;
+                    const playersHp = group.logs[group.logs.length - 1].playersHp;
+                    if (playersHp) {
                         const hpParts = playersHp.map((p) => {
                             const color = p.current <= 0 ? '#ff6b6b' : damagedPlayers.has(p.hrid) ? '#93c5fd' : '#666';
                             return `<span style="color:${color};">${p.hrid}: ${p.current}/${p.max}</span>`;
@@ -2521,27 +2364,11 @@ class CombatSimUI {
     }
 
     /**
-     * Pre-compute and store metrics for the latest history entry if not yet populated.
-     * Also ensures all history entries have metrics for comparison table.
+     * Compute missing metrics from each run's own inputs.
+     * @param {string} activeTab - Player HRID
      * @private
      */
-    /**
-     * Ensure each history entry has metrics computed for the CURRENTLY ACTIVE player, keyed by
-     * player hrid rather than "computed once" (UI-001 staleness fix) - previously, switching the
-     * active player tab after a comparison table had metrics cached would keep showing whichever
-     * player was active the first time that entry was rendered.
-     * @private
-     */
-    _ensureHistoryMetrics(simResult, hours, gameData, activeTab) {
-        const latestEntry = this._simHistory[this._simHistory.length - 1];
-        if (latestEntry) {
-            if (!latestEntry.metricsByPlayer) latestEntry.metricsByPlayer = {};
-            if (!latestEntry.metricsByPlayer[activeTab]) {
-                latestEntry.metricsByPlayer[activeTab] = this._computeMetrics(simResult, hours, gameData, activeTab);
-            }
-        }
-
-        // Ensure all entries have metrics for the active player (for comparison table)
+    _ensureHistoryMetrics(activeTab) {
         for (const entry of this._simHistory) {
             if (!entry.metricsByPlayer) entry.metricsByPlayer = {};
             if (!entry.metricsByPlayer[activeTab]) {
@@ -2581,8 +2408,8 @@ class CombatSimUI {
 
         // Revenue from drops
         let revenuePerHr = 0;
-        if (gameData) {
-            const dropMap = calculateExpectedDrops(simResult, gameData, activeTab);
+        const dropMap = gameData ? calculateExpectedDrops(simResult, gameData, activeTab) : null;
+        if (dropMap) {
             for (const [itemHrid, total] of dropMap.entries()) {
                 if (total <= 0) continue;
                 let unitValue = getItemPriceOutlierInfo(itemHrid, { context: 'profit', side: 'sell' }).value || 0;
@@ -2605,8 +2432,7 @@ class CombatSimUI {
 
         // Dungeon key costs
         let keyCostPerHrMetric = 0;
-        if (simResult.isDungeon && gameData) {
-            const dropMap = calculateExpectedDrops(simResult, gameData, activeTab);
+        if (simResult.isDungeon && dropMap) {
             const keyCosts = calculateDungeonKeyCosts(dropMap, resolveKeyPrice);
             for (const key of keyCosts) {
                 keyCostPerHrMetric += (key.count / hours) * key.unitCost;
@@ -2620,9 +2446,7 @@ class CombatSimUI {
             dps,
             totalXpPerHr,
             revenuePerHr,
-            expensesPerHr,
             consumableCostPerHr,
-            keyCostPerHr: keyCostPerHrMetric,
             profitPerHr: revenuePerHr - expensesPerHr,
             successRate: simResult.isDungeon
                 ? simResult.dungeonsCompleted / Math.max(1, simResult.dungeonsCompleted + simResult.dungeonsFailed)
@@ -2630,11 +2454,6 @@ class CombatSimUI {
         };
     }
 
-    /**
-     * Render the comparison panel with baseline + selected comparison sims.
-     * @returns {string} HTML string
-     * @private
-     */
     /**
      * Delete a history entry by index and re-render results.
      * @param {number} idx - Index in _simHistory to remove
@@ -2648,25 +2467,17 @@ class CombatSimUI {
         // If only one or zero results remain, clear all comparison state
         if (this._simHistory.length <= 1) {
             this._comparisonBaseline = null;
-            this._comparisonIndex = null;
             this._comparisonSlots = [];
         } else {
             // Adjust comparisonBaseline
             if (this._comparisonBaseline === idx) {
-                this._comparisonBaseline = Math.max(0, this._simHistory.length - 1);
+                this._comparisonBaseline = this._simHistory.length - 1;
             } else if (this._comparisonBaseline !== null && this._comparisonBaseline > idx) {
                 this._comparisonBaseline--;
             }
 
             // Adjust comparisonSlots
             this._comparisonSlots = this._comparisonSlots.filter((i) => i !== idx).map((i) => (i > idx ? i - 1 : i));
-
-            // Adjust comparisonIndex
-            if (this._comparisonIndex === idx) {
-                this._comparisonIndex = null;
-            } else if (this._comparisonIndex !== null && this._comparisonIndex > idx) {
-                this._comparisonIndex--;
-            }
         }
 
         // Adjust activeDetailIndex
@@ -2697,6 +2508,12 @@ class CombatSimUI {
         this._displayResults(activeEntry.simResult, activeEntry.hours, activeEntry.gameData);
     }
 
+    /**
+     * Render the comparison panel with baseline + selected comparison sims.
+     * @param {string} activeTab - Player HRID
+     * @returns {string} HTML string
+     * @private
+     */
     _renderHistoryPanel(activeTab) {
         const history = this._simHistory;
         if (history.length < 2) return '';
@@ -2959,7 +2776,6 @@ class CombatSimUI {
             z-index: 10;
             max-width: 80%;
             box-shadow: 0 4px 16px rgba(0,0,0,0.5);
-            animation: mwi-csim-fade-in 0.15s ease;
         `;
         toast.textContent = text;
         this.panel.appendChild(toast);
@@ -2979,54 +2795,13 @@ class CombatSimUI {
     _setupDrag(header) {
         header.addEventListener('mousedown', (e) => {
             if (e.target.id === 'mwi-csim-close') return;
+            this._stopDrag?.();
             this.isDragging = true;
             header.style.cursor = 'grabbing';
             const rect = this.panel.getBoundingClientRect();
             this.dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-            bringPanelToFront(this.panel);
 
-            const onMove = (ev) => {
-                if (!this.isDragging) return;
-                this.panel.style.left = `${ev.clientX - this.dragOffset.x}px`;
-                this.panel.style.top = `${ev.clientY - this.dragOffset.y}px`;
-                this.panel.style.right = 'auto';
-            };
-            const onUp = () => {
-                this.isDragging = false;
-                header.style.cursor = 'grab';
-                document.removeEventListener('mousemove', onMove);
-                document.removeEventListener('mouseup', onUp);
-            };
-            document.addEventListener('mousemove', onMove);
-            document.addEventListener('mouseup', onUp);
-        });
-    }
-
-    /**
-     * @private
-     */
-    _setupResize(handle) {
-        handle.addEventListener('mousedown', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const startX = e.clientX;
-            const startY = e.clientY;
-            const startWidth = this.panel.offsetWidth;
-            const startHeight = this.panel.offsetHeight;
-            bringPanelToFront(this.panel);
-
-            const onMove = (ev) => {
-                const newWidth = Math.max(400, startWidth + (ev.clientX - startX));
-                const newHeight = Math.max(300, startHeight + (ev.clientY - startY));
-                this.panel.style.width = `${newWidth}px`;
-                this.panel.style.height = `${newHeight}px`;
-            };
-            const onUp = () => {
-                document.removeEventListener('mousemove', onMove);
-                document.removeEventListener('mouseup', onUp);
-            };
-            document.addEventListener('mousemove', onMove);
-            document.addEventListener('mouseup', onUp);
+            this._stopDrag = trackPanelDrag(this, header);
         });
     }
 
@@ -3069,6 +2844,10 @@ class CombatSimUI {
      * Remove the panel and clean up.
      */
     destroy() {
+        this._stopDrag?.();
+        this._stopDrag = null;
+        this._disposeResize?.();
+        this._disposeResize = null;
         if (this.elapsedTimer) {
             clearInterval(this.elapsedTimer);
             this.elapsedTimer = null;
@@ -3086,12 +2865,10 @@ class CombatSimUI {
         this._lastSimHours = null;
         this._lastGameData = null;
         this._simHistory = [];
-        this._comparisonIndex = null;
         this._comparisonBaseline = null;
         this._comparisonSlots = [];
         this._activeDetailIndex = null;
-        this._allZonesResults = null;
-        this._seekResults = null;
+        this._hasAllZonesResults = false;
     }
 
     /**
@@ -3120,21 +2897,9 @@ class CombatSimUI {
         const select = this.panel?.querySelector('#mwi-csim-upgrade-player');
         if (!select) return;
 
-        const playerInfo = this._editor?.getPlayerInfo() || [];
-        select.innerHTML = '';
-        playerInfo.forEach((p, i) => {
-            const option = document.createElement('option');
-            option.value = i;
-            option.textContent = p.name || t('combatSimUi.playerFallbackName', { number: i + 1 });
-            select.appendChild(option);
-        });
-
-        if (playerInfo.length === 0) {
-            const option = document.createElement('option');
-            option.value = 0;
-            option.textContent = t('combatSimUi.playerFallbackName', { number: 1 });
-            select.appendChild(option);
-        }
+        populatePlayerOptions(select, this._editor?.getPlayerInfo() || [], (number) =>
+            t('combatSimUi.playerFallbackName', { number })
+        );
     }
 
     /**
@@ -3158,14 +2923,7 @@ class CombatSimUI {
     async _onUpgradeAnalyze() {
         const zoneHrid = this.panel.querySelector('#mwi-csim-zone')?.value;
         const difficultyTier = parseInt(this.panel.querySelector('#mwi-csim-tier')?.value) || 0;
-        const hours = Math.min(
-            10000,
-            Math.max(
-                1,
-                parseInt(this.panel.querySelector('#mwi-csim-hours')?.value) ||
-                    config.getSettingValue('combatSim_defaultHours', 100)
-            )
-        );
+        const hours = simulationHours(this.panel, '#mwi-csim-hours', 'combatSim_defaultHours', 100);
         const playerIndex = parseInt(this.panel.querySelector('#mwi-csim-upgrade-player')?.value) || 0;
         const upgradeMode = this.panel.querySelector('#mwi-csim-upgrade-mode')?.value || 'equipment';
         const abilityLevelType = this.panel.querySelector('#mwi-csim-upgrade-level-type')?.value || 'increment';
@@ -3293,6 +3051,31 @@ class CombatSimUI {
             if (r.goldPer.profit < bestProfit) bestProfit = r.goldPer.profit;
         }
 
+        const fmtGoldPer = (val) => (val === Infinity ? '—' : formatKMB(val));
+        const bestColor = '#4caf50';
+        const fmtDelta = (val) => {
+            if (Math.abs(val) < 0.5) return '—';
+            return (val >= 0 ? '+' : '') + formatKMB(val);
+        };
+        const fmtDpsDelta = (val) => {
+            if (Math.abs(val) < 0.0005) return '—';
+            return (val >= 0 ? '+' : '') + formatWithSeparator(val, 3);
+        };
+        const fmtDeltaSmall = (val) => {
+            if (Math.abs(val) < 0.01) return '—';
+            return (val >= 0 ? '+' : '') + formatFixed(val, 1);
+        };
+        const deltaColor = (val) => (val > 0.5 ? '#4caf50' : val < -0.5 ? '#f44336' : '#888');
+        // For deaths, lower is better (inverted color)
+        const deathDeltaColor = (val) => (val < -0.01 ? '#4caf50' : val > 0.01 ? '#f44336' : '#888');
+        const baselineSummary = t('combatSimUi.baselineSummaryLine', {
+            dps: formatWithSeparator(results.baseline.dps, 3),
+            exp: formatKMB(results.baseline.xpPerHour),
+            profit: formatKMB(results.baseline.profitPerHour),
+            eph: formatFixed(results.baseline.encountersPerHour, 1),
+            dph: formatFixed(results.baseline.deathsPerHour, 1),
+        });
+
         results.results.forEach((r, i) => {
             // Incomplete cost resolution (CSIM-AUD-013) must never look like a known, precise
             // value - a candidate whose cost genuinely couldn't be fully priced is marked with a
@@ -3308,8 +3091,6 @@ class CombatSimUI {
                     ? '#e0e0e0'
                     : '#888';
 
-            const fmtGoldPer = (val) => (val === Infinity ? '—' : formatKMB(val));
-            const bestColor = '#4caf50';
             const dpsGoldStr = fmtGoldPer(r.goldPer.dps);
             const xpGoldStr = fmtGoldPer(r.goldPer.xp);
             const profitGoldStr = fmtGoldPer(r.goldPer.profit);
@@ -3336,21 +3117,6 @@ class CombatSimUI {
             const profitValueDelta = r.metrics.profitPerHour - results.baseline.profitPerHour;
             const ephDelta = r.metrics.encountersPerHour - results.baseline.encountersPerHour;
             const dphDelta = r.metrics.deathsPerHour - results.baseline.deathsPerHour;
-            const fmtDelta = (val) => {
-                if (Math.abs(val) < 0.5) return '—';
-                return (val >= 0 ? '+' : '') + formatKMB(val);
-            };
-            const fmtDpsDelta = (val) => {
-                if (Math.abs(val) < 0.0005) return '—';
-                return (val >= 0 ? '+' : '') + formatWithSeparator(val, 3);
-            };
-            const fmtDeltaSmall = (val) => {
-                if (Math.abs(val) < 0.01) return '—';
-                return (val >= 0 ? '+' : '') + formatFixed(val, 1);
-            };
-            const deltaColor = (val) => (val > 0.5 ? '#4caf50' : val < -0.5 ? '#f44336' : '#888');
-            // For deaths, lower is better (inverted color)
-            const deathDeltaColor = (val) => (val < -0.01 ? '#4caf50' : val > 0.01 ? '#f44336' : '#888');
             // Skilling-only house rooms (no /action_types/combat actionBuffs) have zero real
             // effect on DPS/EPH/DPH - any sim delta for them is pure Monte Carlo sampling noise,
             // not a real effect, so those three show N/A instead of a misleading value.
@@ -3400,13 +3166,7 @@ class CombatSimUI {
                         }
                     </div>
                     <div style="margin-top:6px; color:#666; font-size:10px;">
-                        ${t('combatSimUi.baselineSummaryLine', {
-                            dps: formatWithSeparator(results.baseline.dps, 3),
-                            exp: formatKMB(results.baseline.xpPerHour),
-                            profit: formatKMB(results.baseline.profitPerHour),
-                            eph: formatFixed(results.baseline.encountersPerHour, 1),
-                            dph: formatFixed(results.baseline.deathsPerHour, 1),
-                        })}
+                        ${baselineSummary}
                     </div>
                 </td>
             </tr>`;

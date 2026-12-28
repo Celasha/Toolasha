@@ -25,6 +25,7 @@ vi.mock('../../core/loadout-state.js', () => ({
     },
 }));
 
+import { minimalDto } from './sim-editor-test-fixtures.js';
 import { SimEditor } from './sim-editor.js';
 
 function guildShrineDetailMap() {
@@ -37,29 +38,11 @@ function guildShrineDetailMap() {
     };
 }
 
-function minimalDto(shrineLevels = {}) {
-    return {
-        equipment: {},
-        abilities: [],
-        food: [],
-        drinks: [],
-        houseRooms: {},
-        shrineLevels,
-        staminaLevel: 1,
-        intelligenceLevel: 1,
-        attackLevel: 1,
-        meleeLevel: 1,
-        defenseLevel: 1,
-        rangedLevel: 1,
-        magicLevel: 1,
-    };
-}
-
 function editorWithMount(shrineLevels = {}) {
     const editorEl = document.createElement('div');
     const editor = new SimEditor({ editorEl });
-    editor._editedDTOs = { player1: minimalDto(shrineLevels), player2: minimalDto() };
-    editor._originalDTOs = { player1: minimalDto(shrineLevels), player2: minimalDto() };
+    editor._editedDTOs = { player1: minimalDto({ shrineLevels }), player2: minimalDto({ shrineLevels: {} }) };
+    editor._originalDTOs = structuredClone(editor._editedDTOs);
     editor._editedPlayerInfo = [
         { hrid: 'player1', name: 'Player 1' },
         { hrid: 'player2', name: 'Player 2' },
@@ -98,11 +81,9 @@ describe('UI-002: Shrines section directly below House Rooms', () => {
         const editor = editorWithMount();
         editor.renderEditor();
 
-        const html = editor._editorEl.innerHTML;
-        const houseIdx = html.indexOf('House Rooms');
-        const shrineIdx = html.indexOf('Shrines<span');
-        expect(houseIdx).toBeGreaterThan(-1);
-        expect(shrineIdx).toBeGreaterThan(houseIdx);
+        const house = editor._editorEl.querySelector('[data-toggle="house-section"]');
+        const shrine = editor._editorEl.querySelector('[data-toggle="shrine-section"]');
+        expect(house.parentElement.nextElementSibling).toBe(shrine.parentElement);
     });
 
     test('imported per-player levels prefill correctly', () => {
@@ -119,25 +100,29 @@ describe('UI-002: Shrines section directly below House Rooms', () => {
 
         const activeCountText = editor._editorEl.querySelector('[data-toggle="shrine-section"]').textContent;
         expect(activeCountText).toContain('0 active');
+        expect(editor._editorEl.querySelector('[data-shrine-hrid]').value).toBe('0');
     });
 
     test('editing an input clamps to 0..maxLevel and writes back to the DTO', () => {
         const editor = editorWithMount();
+        mocks.gameData.guildShrineDetailMap['/guild_shrines/force'].maxLevel = 13;
         editor.renderEditor();
-        editor._wireEditorEvents(editor._editorEl, editor._editedDTOs.player1);
 
         const input = editor._editorEl.querySelector('[data-shrine-hrid="/guild_shrines/force"]');
         input.value = '999';
         input.dispatchEvent(new Event('change'));
 
-        expect(input.value).toBe('20');
-        expect(editor._editedDTOs.player1.shrineLevels['/guild_shrines/force']).toBe(20);
+        expect(input.value).toBe('13');
+        expect(editor._editedDTOs.player1.shrineLevels['/guild_shrines/force']).toBe(13);
+        input.value = '-5';
+        input.dispatchEvent(new Event('change'));
+        expect(input.value).toBe('0');
+        expect(editor._editedDTOs.player1.shrineLevels).toEqual({});
     });
 
     test('setting level to 0 removes the key entirely rather than storing 0', () => {
         const editor = editorWithMount({ '/guild_shrines/force': 10 });
         editor.renderEditor();
-        editor._wireEditorEvents(editor._editorEl, editor._editedDTOs.player1);
 
         const input = editor._editorEl.querySelector('[data-shrine-hrid="/guild_shrines/force"]');
         input.value = '0';
@@ -149,7 +134,6 @@ describe('UI-002: Shrines section directly below House Rooms', () => {
     test("editing Player 1 does not touch Player 2's DTO", () => {
         const editor = editorWithMount({ '/guild_shrines/force': 5 });
         editor.renderEditor();
-        editor._wireEditorEvents(editor._editorEl, editor._editedDTOs.player1);
 
         const input = editor._editorEl.querySelector('[data-shrine-hrid="/guild_shrines/force"]');
         input.value = '15';
@@ -157,5 +141,6 @@ describe('UI-002: Shrines section directly below House Rooms', () => {
 
         expect(editor._editedDTOs.player1.shrineLevels['/guild_shrines/force']).toBe(15);
         expect(editor._editedDTOs.player2.shrineLevels).toEqual({});
+        expect(editor._originalDTOs.player1.shrineLevels).toEqual({ '/guild_shrines/force': 5 });
     });
 });

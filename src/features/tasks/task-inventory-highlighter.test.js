@@ -10,11 +10,6 @@ vi.mock('../../core/dom-observer.js', () => ({
     default: { onClass: vi.fn(() => () => {}) },
 }));
 
-vi.mock('../../core/i18n.js', () => ({ t: (key) => key }));
-vi.mock('./task-profit-calculator.js', () => ({ calculateTaskProfit: vi.fn() }));
-vi.mock('../../utils/game-lookups.js', () => ({ getQuestFromTaskCard: vi.fn() }));
-vi.mock('../../utils/game-i18n.js', () => ({ translateGameName: vi.fn((name) => name) }));
-
 const { default: config } = await import('../../core/config.js');
 const { default: domObserver } = await import('../../core/dom-observer.js');
 const { default: taskInventoryHighlighter } = await import('./task-inventory-highlighter.js');
@@ -22,15 +17,23 @@ const { default: taskInventoryHighlighter } = await import('./task-inventory-hig
 describe('TaskInventoryHighlighter — taskInventoryHighlighter setting gate', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        taskInventoryHighlighter.initialized = false;
     });
 
     test('watches the task panel when the setting is on', () => {
         config.getSetting.mockReturnValue(true);
 
+        const unregister = vi.fn();
+        domObserver.onClass.mockReturnValueOnce(unregister);
         taskInventoryHighlighter.initialize();
 
-        expect(domObserver.onClass).toHaveBeenCalled();
+        expect(domObserver.onClass).toHaveBeenCalledExactlyOnceWith(
+            'TaskInventoryHighlighter',
+            'TasksPanel_taskSlotCount',
+            expect.any(Function)
+        );
+        taskInventoryHighlighter.cleanup();
+        expect(unregister).toHaveBeenCalledOnce();
+        expect(taskInventoryHighlighter.initialized).toBe(false);
     });
 
     test('does not watch the task panel when the setting is off', () => {

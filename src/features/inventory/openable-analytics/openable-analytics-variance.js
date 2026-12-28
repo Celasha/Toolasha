@@ -45,8 +45,8 @@ function dropValueVariance(drop) {
 
 /**
  * Variance of total income from a single opening of this container, summing every drop table
- * row's contribution under an independence assumption across rows (the same assumption the
- * existing Expected Value calculator makes when summing each row's mean contribution).
+ * row's contribution assuming independent rows. Unlike sums of means, sums of
+ * variances omit covariance terms and therefore need this assumption.
  * @param {string} containerHrid
  * @returns {number|null} Variance in currency^2, or null if there's no drop table to model
  */
@@ -71,8 +71,3 @@ export function calculateIncomeStdDev(containerHrid, containerCount) {
 
     return Math.sqrt(perOpeningVariance * containerCount);
 }
-
-export default {
-    calculatePerOpeningVariance,
-    calculateIncomeStdDev,
-};

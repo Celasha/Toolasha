@@ -207,7 +207,13 @@ describe('getQueueUse', () => {
 
     test('fails closed on an action whose outcome cannot be predicted', () => {
         state.inventory = [{ itemHrid: MILK, count: 50, itemLocationHrid: INV }];
-        state.actions = [queued('/actions/enhancing/enhance')];
+        state.actions = [queued('/actions/cooking/a')];
+        state.details['/actions/cooking/a'] = craft('/actions/cooking/a', [{ itemHrid: MILK, count: 1 }]);
+        state.timings['/actions/cooking/a'] = timing({ count: 10 });
+        expect(getQueueUse(MILK)).toMatchObject({ used: 10, left: 40 });
+
+        state.actions.unshift(queued('/actions/enhancing/enhance'));
+        state.timings['/actions/enhancing/enhance'] = timing();
         state.details['/actions/enhancing/enhance'] = {
             hrid: '/actions/enhancing/enhance',
             type: '/action_types/enhancing',
@@ -269,10 +275,12 @@ describe('getDrinkUse', () => {
     });
 
     test('lists the skills with a running or queued action that slot the drink', () => {
-        state.actions = [queued('/actions/cooking/a')];
+        state.details['/actions/brewing/b'] = { type: '/action_types/brewing' };
+        state.actions = [queued('/actions/cooking/a'), queued('/actions/brewing/b'), queued('/actions/cooking/a')];
 
         expect(getDrinkUse('/items/tea')).toEqual([
             { actionTypeHrid: '/action_types/cooking', seconds: 8000, stock: 12 },
+            { actionTypeHrid: '/action_types/brewing', seconds: 9000, stock: 12 },
         ]);
     });
 
@@ -307,6 +315,8 @@ describe('getCombatUse', () => {
         state.actions = [queued('/actions/combat/fly')];
         state.combat.players[1].consumables[0].consumptionRate = 0;
         expect(getCombatUse('/items/donut')).toBeNull();
+        state.combat.players[1].consumables[0].consumptionRate = 0.02;
+        state.inventory.push({ itemHrid: '/items/other', count: 10, itemLocationHrid: INV });
         expect(getCombatUse('/items/other')).toBeNull();
     });
 });
@@ -339,6 +349,11 @@ describe('getItemConsumption', () => {
     });
 
     test('has nothing for coins or when nothing applies', () => {
+        state.actions = [queued('/actions/cooking/a')];
+        state.details['/actions/cooking/a'] = craft('/actions/cooking/a', [], { coinCost: 2 });
+        state.timings['/actions/cooking/a'] = timing({ count: 10 });
+        state.inventory = [{ itemHrid: '/items/coin', count: 50, itemLocationHrid: INV }];
+        expect(getQueueUse('/items/coin')).toMatchObject({ used: 20, left: 30 });
         expect(getItemConsumption('/items/coin')).toBeNull();
         expect(getItemConsumption(MILK)).toBeNull();
     });
@@ -388,6 +403,7 @@ describe('getKeyUse', () => {
     });
 
     test('says nothing outside an active dungeon or for a different item', async () => {
+        state.inventory.push({ itemHrid: '/items/pirate_entry_key', count: 6, itemLocationHrid: INV });
         expect(await getKeyUse('/items/pirate_entry_key')).toBeNull();
 
         state.run = null;

@@ -85,8 +85,7 @@ export function parseLoadoutWearable(itemLocationHrid, wearableHash) {
     const itemHrid = parts.find((part) => part.startsWith('/items/'));
     if (!itemHrid) return null;
 
-    const lastPart = parts[parts.length - 1] || '';
-    const enhancementLevel = lastPart.startsWith('/') ? null : normalizeSavedEnhancementLevel(lastPart);
+    const enhancementLevel = normalizeSavedEnhancementLevel(parts[parts.length - 1]);
 
     return { itemLocationHrid, itemHrid, enhancementLevel, savedItemHash: wearableHash };
 }
@@ -224,6 +223,14 @@ function resolveConsumables(entries, inventoryPresence) {
     });
 }
 
+function unavailableConsumables(entries) {
+    return entries.filter((entry) => !entry.isAvailable).map(({ slotIndex, itemHrid }) => ({ slotIndex, itemHrid }));
+}
+
+function availableConsumable({ isAvailable, itemHrid }) {
+    return { itemHrid: isAvailable ? itemHrid : '' };
+}
+
 /**
  * Resolve raw saved equipment against current ownership.
  * Missing-item execution semantics are deliberately not guessed; the intended item remains
@@ -277,17 +284,13 @@ function resolveEquipmentLevel(entry, exact, ownedItems = []) {
     return highest;
 }
 
-function normalizeCachedSnapshots(value) {
+// Keep the same whitelist on both sides of the cache boundary. Resolved state is transient.
+function normalizeRawSnapshots(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
 
-    // Future-proof wrapped cache format while remaining backward compatible with the
-    // existing plain { [loadoutId]: snapshot } cache already installed for users.
-    // Cache is untrusted/stale input: rebuild the canonical raw schema explicitly rather
-    // than spreading arbitrary legacy/effective fields back into Core truth state.
-    const candidate = value.snapshots && typeof value.snapshots === 'object' ? value.snapshots : value;
     const normalized = {};
 
-    for (const [snapshotId, snapshot] of Object.entries(candidate)) {
+    for (const [snapshotId, snapshot] of Object.entries(value)) {
         if (!snapshot || typeof snapshot !== 'object' || !snapshot.name) continue;
 
         const equipment = [];
@@ -317,8 +320,8 @@ function normalizeCachedSnapshots(value) {
                 itemHrid: typeof entry === 'string' ? entry : entry?.itemHrid || '',
             }));
 
-        normalized[String(snapshotId)] = {
-            snapshotId: String(snapshotId),
+        normalized[snapshotId] = {
+            snapshotId,
             name: snapshot.name,
             actionTypeHrid: snapshot.actionTypeHrid || '',
             isDefault: !!snapshot.isDefault,
@@ -363,7 +366,7 @@ class LoadoutState {
 
         this.initCharacterDataHandler = (data, context) => this._onInitCharacterData(data, context);
         this.loadoutsUpdatedHandler = (data, context) => this._onLoadoutsUpdated(data, context);
-        this.characterSwitchingHandler = (data) => this._onCharacterSwitching(data);
+        this.characterSwitchingHandler = () => this._onCharacterSwitching();
         this.itemsUpdatedHandler = (data) => this._onItemsUpdated(data);
     }
 
@@ -490,21 +493,7 @@ class LoadoutState {
         return displays;
     }
 
-    /**
-     * Fingerprint the inventory-dependent portion of one raw loadout. The signature excludes
-     * counts that remain positive and includes only effective equipment levels/availability and
-     * consumable availability. Raw/server changes still emit unconditionally.
-     * @param {Object} rawSnapshot
-     * @param {Array<Object>|null|undefined} inventory
-     * @returns {string}
-     * @private
-     */
-    _buildInventoryResolutionSignature(rawSnapshot, inventory = dataManager.getInventory?.()) {
-        return this._buildResolutionSignature(
-            this._resolveRawSnapshot(rawSnapshot, buildInventoryResolutionIndex(inventory))
-        );
-    }
-
+    // Changes to positive counts alone do not affect resolution. Raw server changes always emit.
     _buildResolutionSignature(resolvedSnapshot) {
         if (!resolvedSnapshot) return '';
         const equipment = (resolvedSnapshot.equipment || [])
@@ -550,7 +539,7 @@ class LoadoutState {
         }
     }
 
-    _onCharacterSwitching(_data) {
+    _onCharacterSwitching() {
         this.generation += 1;
         this.activeCharacterId = null;
         this.activeSocket = null;
@@ -601,8 +590,8 @@ class LoadoutState {
         else if (characterChanged) this.activeSocket = null;
 
         if (hasOwn(data, 'characterLoadoutMap')) {
-            this._replaceFromServer(data.characterLoadoutMap, characterId);
-            this._persistCurrentBestEffort(characterId, generation);
+            this._replaceFromServer(data.characterLoadoutMap);
+            void this._persistCurrent(characterId, generation);
             return;
         }
 
@@ -713,11 +702,11 @@ class LoadoutState {
 
         this.generation += 1;
         const generation = this.generation;
-        this._replaceFromServer(data.characterLoadoutMap, this.activeCharacterId);
-        this._persistCurrentBestEffort(this.activeCharacterId, generation);
+        this._replaceFromServer(data.characterLoadoutMap);
+        void this._persistCurrent(this.activeCharacterId, generation);
     }
 
-    _replaceFromServer(loadoutMap, characterId) {
+    _replaceFromServer(loadoutMap) {
         if (!loadoutMap || typeof loadoutMap !== 'object' || Array.isArray(loadoutMap)) {
             console.warn('[LoadoutState] Invalid characterLoadoutMap; treating it as empty server state');
             loadoutMap = {};
@@ -726,10 +715,9 @@ class LoadoutState {
         const snapshots = {};
         for (const [snapshotId, loadout] of Object.entries(loadoutMap)) {
             if (!loadout?.name) continue;
-            snapshots[String(snapshotId)] = buildRawLoadoutSnapshot(snapshotId, loadout);
+            snapshots[snapshotId] = buildRawLoadoutSnapshot(snapshotId, loadout);
         }
 
-        this.activeCharacterId = normalizeCharacterId(characterId);
         this.rawSnapshots = snapshots;
         this.authority = 'server';
         this._refreshResolvedState();
@@ -753,62 +741,23 @@ class LoadoutState {
 
         if (cached === null || cached === undefined) return;
 
-        this.rawSnapshots = normalizeCachedSnapshots(cached);
+        this.rawSnapshots = normalizeRawSnapshots(cached);
         this.authority = 'cache';
         this._refreshResolvedState();
         this._emitUpdate();
-    }
-
-    _persistCurrentBestEffort(characterId, generation) {
-        if (!this.persistenceReady) return;
-        void this._persistCurrent(characterId, generation);
     }
 
     async _persistCurrent(characterId, generation, immediate = false) {
         if (!this.persistenceReady || !characterId) return false;
         if (generation !== this.generation || this.activeCharacterId !== characterId) return false;
 
-        const snapshots = this._cloneRawSnapshots();
         try {
+            const snapshots = normalizeRawSnapshots(this.rawSnapshots);
             return await storage.setJSON(getStorageKey(characterId), snapshots, 'settings', immediate);
         } catch (error) {
             console.error('[LoadoutState] Failed to persist loadout cache:', error);
             return false;
         }
-    }
-
-    _cloneRawSnapshots() {
-        const clone = {};
-        for (const [snapshotId, snapshot] of Object.entries(this.rawSnapshots)) {
-            // Persist only the canonical raw schema. Do not spread arbitrary future fields:
-            // effective/resolved metadata must never become cache truth accidentally.
-            clone[snapshotId] = {
-                snapshotId: String(snapshotId),
-                name: snapshot.name || '',
-                actionTypeHrid: snapshot.actionTypeHrid || '',
-                isDefault: !!snapshot.isDefault,
-                suppressValidation: !!snapshot.suppressValidation,
-                useExactEnhancement: snapshot.useExactEnhancement === true,
-                ordinal: snapshot.ordinal || 0,
-                equipment: (snapshot.equipment || []).map((entry) => ({
-                    itemLocationHrid: entry.itemLocationHrid,
-                    itemHrid: entry.itemHrid,
-                    enhancementLevel: normalizeSavedEnhancementLevel(entry.enhancementLevel),
-                    savedItemHash: typeof entry.savedItemHash === 'string' ? entry.savedItemHash : '',
-                })),
-                abilities: (snapshot.abilities || []).map((entry) => ({
-                    abilityHrid: entry.abilityHrid,
-                    slot: Number.parseInt(entry.slot, 10) || 0,
-                })),
-                food: (snapshot.food || []).map((entry) => ({ itemHrid: entry?.itemHrid || '' })),
-                drinks: (snapshot.drinks || []).map((entry) => ({ itemHrid: entry?.itemHrid || '' })),
-                abilityCombatTriggersMap: cloneTriggerMap(snapshot.abilityCombatTriggersMap),
-                consumableCombatTriggersMap: cloneTriggerMap(snapshot.consumableCombatTriggersMap),
-                talismanIdMap: cloneTalismanIdMap(snapshot.talismanIdMap),
-                capturedAt: Number(snapshot.capturedAt) || Date.now(),
-            };
-        }
-        return clone;
     }
 
     _resolveRawSnapshot(rawSnapshot, { itemsByHrid, inventoryPresence }) {
@@ -822,12 +771,8 @@ class LoadoutState {
                 itemLocationHrid: entry.itemLocationHrid,
                 itemHrid: entry.itemHrid,
             }));
-        const unavailableFood = resolvedFood
-            .filter((entry) => entry.itemHrid && entry.isAvailable === false)
-            .map((entry) => ({ slotIndex: entry.slotIndex, itemHrid: entry.itemHrid }));
-        const unavailableDrinks = resolvedDrinks
-            .filter((entry) => entry.itemHrid && entry.isAvailable === false)
-            .map((entry) => ({ slotIndex: entry.slotIndex, itemHrid: entry.itemHrid }));
+        const unavailableFood = unavailableConsumables(resolvedFood);
+        const unavailableDrinks = unavailableConsumables(resolvedDrinks);
 
         // Do not expose raw enhancement-mode metadata or unresolved numeric levels to
         // feature consumers. Public `equipment` contains only equipment Toolasha can
@@ -863,16 +808,12 @@ class LoadoutState {
             // are blanked in calculation-facing arrays and retained only in the explicit
             // unavailable* diagnostics so callers cannot accidentally simulate an item the
             // character does not own.
-            food: resolvedFood.map((entry) => ({ itemHrid: entry.isAvailable ? entry.itemHrid : '' })),
-            drinks: resolvedDrinks.map((entry) => ({ itemHrid: entry.isAvailable ? entry.itemHrid : '' })),
+            food: resolvedFood.map(availableConsumable),
+            drinks: resolvedDrinks.map(availableConsumable),
             abilityCombatTriggersMap: cloneTriggerMap(rawSnapshot.abilityCombatTriggersMap),
             consumableCombatTriggersMap: cloneTriggerMap(rawSnapshot.consumableCombatTriggersMap),
             talismanIdMap: cloneTalismanIdMap(rawSnapshot.talismanIdMap),
         };
-    }
-
-    _cloneResolvedSnapshot(snapshot) {
-        return snapshot ? cloneJsonSafeValue(snapshot) : null;
     }
 
     /**
@@ -911,7 +852,7 @@ class LoadoutState {
             this.resolvedSnapshotCache.set(snapshotId, resolved);
             this.inventoryResolutionSignatures.set(snapshotId, this._buildResolutionSignature(resolved));
         }
-        return this._cloneResolvedSnapshot(resolved);
+        return cloneJsonSafeValue(resolved);
     }
 
     getSnapshotById(snapshotId) {

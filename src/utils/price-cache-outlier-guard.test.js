@@ -22,11 +22,16 @@ describe('applyOutlierGuardToPriceCache', () => {
             return { value: rawValue, isOutlier: false };
         });
 
-        const priceCache = new Map([['/items/sword:0', { ask: 1_000_000, bid: 900 }]]);
+        const priceCache = new Map([
+            ['/items/sword:0', { ask: 1_000_000, bid: 900 }],
+            ['/items/sword:7', { ask: 1100, bid: 1_000_000 }],
+        ]);
         const outlierKeys = applyOutlierGuardToPriceCache(priceCache);
 
         expect(priceCache.get('/items/sword:0')).toEqual({ ask: 1000, bid: 900 });
         expect(outlierKeys.has('/items/sword:0')).toBe(true);
+        expect(priceCache.get('/items/sword:7')).toEqual({ ask: 1100, bid: 1000 });
+        expect(outlierKeys.has('/items/sword:7')).toBe(true);
     });
 
     test('does not flag a key when neither side was an outlier', () => {
@@ -45,7 +50,7 @@ describe('applyOutlierGuardToPriceCache', () => {
         expect(mockCheckOutlier).toHaveBeenCalledWith('/items/sinister_cape', 7, 90);
     });
 
-    test('skips entries that are not {ask, bid} objects', () => {
+    test('skips null and nonobject entries', () => {
         const priceCache = new Map([
             ['/items/weird:0', null],
             ['/items/also_weird:0', 42],

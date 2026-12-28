@@ -61,7 +61,8 @@ describe('inline-xp-rate', () => {
     test('moves the rate to a replacement native row after a React rerender', () => {
         const panel = makePanel();
         const oldRow = findNativeExperienceRow(panel);
-        renderInlineXpRate(panel, 1000, { owner: 'enhancing', approximate: true });
+        const stale = renderInlineXpRate(panel, 1000, { owner: 'enhancing', approximate: true });
+        panel.append(stale);
 
         const replacement = document.createElement('div');
         replacement.className = 'SkillActionDetail_expOnSuccess__replacement';
@@ -70,6 +71,7 @@ describe('inline-xp-rate', () => {
 
         const rate = renderInlineXpRate(panel, 2000, { owner: 'enhancing', approximate: true });
 
+        expect(stale.isConnected).toBe(false);
         expect(rate.parentElement).toBe(replacement);
         expect(panel.querySelectorAll('[data-mwi-inline-xp-rate]')).toHaveLength(1);
     });

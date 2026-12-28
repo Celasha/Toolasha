@@ -7,7 +7,7 @@
  * operates on plain { balance, ...custom } state objects.
  *
  * Two independent estimates are provided:
- * - simulateRuin(): Monte Carlo point estimate + confidence interval.
+ * - simulateRuin(): Monte Carlo point estimate. Use wilsonConfidenceInterval for confidence limits.
  * - lundbergBound() / lundbergBoundVarying(): closed-form upper bound (Lundberg inequality).
  */
 
@@ -19,7 +19,6 @@
 export function createSeededRng(seed) {
     let a = seed >>> 0;
     return function () {
-        a |= 0;
         a = (a + 0x6d2b79f5) | 0;
         let t = Math.imul(a ^ (a >>> 15), 1 | a);
         t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
@@ -39,7 +38,7 @@ export function drawFromDistribution(distribution, rng) {
     let cumulative = 0;
     for (let i = 0; i < distribution.length; i++) {
         cumulative += distribution[i].prob;
-        if (roll < cumulative || i === distribution.length - 1) {
+        if (roll < cumulative) {
             return distribution[i];
         }
     }
@@ -147,11 +146,11 @@ export function wilsonConfidenceInterval(successCount, trials, z = 1.96) {
 }
 
 /**
- * The last action count at which ruin is still analytically impossible, computed from the
- * worst single-action loss rather than simulated — cheap and exact, no trials needed.
+ * Earliest possible ruin assuming each action loses the maximum amount.
+ * This is a lower bound for level walks where the worst branch may not repeat.
  * @param {number} startingBalance
  * @param {number} maxSinglePossibleLoss - Largest possible net loss from one action.
- * @returns {number} First action count at which risk becomes non-zero (Infinity if it never can).
+ * @returns {number} Minimum actions to ruin, or Infinity when no action can lose money.
  */
 export function minActionsForNonZeroRisk(startingBalance, maxSinglePossibleLoss) {
     if (maxSinglePossibleLoss <= 0) return Infinity;

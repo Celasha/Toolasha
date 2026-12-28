@@ -75,6 +75,7 @@ describe('MaxProduceable saved-loadout hot-path refresh wiring', () => {
 
     afterEach(async () => {
         await maxProduceable.disable();
+        vi.restoreAllMocks();
         vi.useRealTimers();
     });
 
@@ -161,9 +162,8 @@ describe('MaxProduceable.calculateMaxProduceable - upgrade item enhancement-leve
         });
     });
 
-    test('a single owned +5 upgrade item never masks a much larger +0 stack of the same item', () => {
-        dataManager.getInventory.mockReturnValue([
-            { itemHrid: '/items/icy_cloth', itemLocationHrid: '/item_locations/inventory', count: 999999 },
+    test.each([true, false])('only the +0 stack counts when +5 is first = %s', (enhancedFirst) => {
+        const stacks = [
             {
                 itemHrid: '/items/bamboo_robe_top',
                 itemLocationHrid: '/item_locations/inventory',
@@ -176,29 +176,19 @@ describe('MaxProduceable.calculateMaxProduceable - upgrade item enhancement-leve
                 enhancementLevel: 5,
                 count: 1,
             },
+        ];
+        if (enhancedFirst) stacks.reverse();
+        dataManager.getInventory.mockReturnValue([
+            { itemHrid: '/items/icy_cloth', itemLocationHrid: '/item_locations/inventory', count: 999999 },
+            ...stacks,
         ]);
 
         expect(maxProduceable.calculateMaxProduceable('/actions/tailoring/icy_robe_top')).toBe(13545);
     });
 
-    test('array order does not change which stack is counted - the +0 stack always wins', () => {
-        dataManager.getInventory.mockReturnValue([
-            {
-                itemHrid: '/items/bamboo_robe_top',
-                itemLocationHrid: '/item_locations/inventory',
-                enhancementLevel: 5,
-                count: 1,
-            },
-            { itemHrid: '/items/icy_cloth', itemLocationHrid: '/item_locations/inventory', count: 999999 },
-            {
-                itemHrid: '/items/bamboo_robe_top',
-                itemLocationHrid: '/item_locations/inventory',
-                enhancementLevel: 0,
-                count: 13545,
-            },
-        ]);
-
-        expect(maxProduceable.calculateMaxProduceable('/actions/tailoring/icy_robe_top')).toBe(13545);
+    test('inventory can be unavailable before the initial character load', () => {
+        dataManager.getInventory.mockReturnValue(null);
+        expect(maxProduceable.calculateMaxProduceable('/actions/tailoring/icy_robe_top')).toBeNull();
     });
 
     test('owning only an enhanced copy (no +0) is treated as having none of the upgrade item', () => {
@@ -257,6 +247,21 @@ describe('MaxProduceable.updateCount - unchanged render', () => {
         maxProduceable.actionElements.clear();
         panel.remove();
         vi.restoreAllMocks();
+    });
+
+    test('only confirmed positive production prices earn a profit marker', () => {
+        const data = maxProduceable.actionElements.get(panel);
+        display.innerHTML = '<span data-stat="profit">Profit</span>';
+        data.profitPerHour = -1;
+        maxProduceable.addBestActionIndicators();
+        expect(display.textContent).toBe('Profit');
+        data.profitPerHour = 1;
+        data.outputPriceEstimated = true;
+        maxProduceable.addBestActionIndicators();
+        expect(display.textContent).toBe('Profit');
+        data.outputPriceEstimated = false;
+        maxProduceable.addBestActionIndicators();
+        expect(display.textContent).toContain('💰');
     });
 
     test('keeps the existing line elements when the rendered text is unchanged', async () => {

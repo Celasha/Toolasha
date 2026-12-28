@@ -40,17 +40,17 @@ export function calculateExpPerHour(actionHrid) {
 
     // Get character data
     const skills = dataManager.getSkills();
-    const { equipment } = resolveActionContext(actionDetails.type);
+    const actionContext = resolveActionContext(actionDetails.type);
     const gameData = dataManager.getInitClientData();
 
-    if (!gameData || !skills || !equipment) {
+    if (!gameData || !skills || !actionContext.equipment) {
         return null;
     }
 
     // Calculate action stats (time + efficiency)
     const stats = calculateActionStats(actionDetails, {
         skills,
-        equipment,
+        actionContext,
         itemDetailMap: gameData.itemDetailMap,
         includeCommunityBuff: true,
         includeBreakdown: false,
@@ -74,7 +74,7 @@ export function calculateExpPerHour(actionHrid) {
 
     // Calculate experience multiplier (Wisdom + Charm Experience)
     const skillHrid = actionDetails.experienceGain.skillHrid;
-    const xpData = calculateExperienceMultiplier(skillHrid, actionDetails.type);
+    const xpData = calculateExperienceMultiplier(skillHrid, actionDetails.type, actionContext);
 
     // Calculate exp per hour with all bonuses
     const baseExp = actionDetails.experienceGain.value;
@@ -92,6 +92,12 @@ export function calculateExpPerHour(actionHrid) {
     };
 }
 
+// Each level gained adds one efficiency point. Round timed actions up before rounding the queue.
+function actionsForLevel(xpNeeded, xpPerAction, baseEfficiency, levelsGained) {
+    const multiplier = 1 + (baseEfficiency + levelsGained) / 100;
+    const performed = Math.ceil(xpNeeded / (xpPerAction * multiplier));
+    return { performed, queued: Math.round(performed * multiplier) };
+}
 /**
  * Calculate actions and time needed to reach a target level
  * Accounts for progressive efficiency gains (+1% per level)
@@ -124,16 +130,9 @@ export function calculateMultiLevelProgress(
             xpNeeded = levelExperienceTable[level + 1] - levelExperienceTable[level];
         }
 
-        // Progressive efficiency: +1% per level gained during grind
-        const levelsGained = level - currentLevel;
-        const progressiveEfficiency = baseEfficiency + levelsGained;
-        const efficiencyMultiplier = 1 + progressiveEfficiency / 100;
-
-        const xpPerPerformedAction = xpPerAction * efficiencyMultiplier;
-        const baseActionsForLevel = Math.ceil(xpNeeded / xpPerPerformedAction);
-        const actionsToQueue = Math.round(baseActionsForLevel * efficiencyMultiplier);
-        totalActions += actionsToQueue;
-        totalTime += baseActionsForLevel * actionTime;
+        const { performed, queued } = actionsForLevel(xpNeeded, xpPerAction, baseEfficiency, level - currentLevel);
+        totalActions += queued;
+        totalTime += performed * actionTime;
     }
 
     return { actionsNeeded: totalActions, timeNeeded: totalTime };
@@ -172,14 +171,12 @@ export function calculateLevelFromActions(
         const xpForNextLevel = levelExperienceTable[level + 1];
         const xpNeeded = xpForNextLevel - xp;
 
-        // Progressive efficiency: +1% per level gained during grind (mirrors calculateMultiLevelProgress)
-        const levelsGained = level - currentLevel;
-        const progressiveEfficiency = baseEfficiency + levelsGained;
-        const efficiencyMultiplier = 1 + progressiveEfficiency / 100;
-
-        const xpPerPerformedAction = xpPerAction * efficiencyMultiplier;
-        const baseActionsForLevel = Math.ceil(xpNeeded / xpPerPerformedAction);
-        const actionsToClearLevel = Math.round(baseActionsForLevel * efficiencyMultiplier);
+        const { performed: baseActionsForLevel, queued: actionsToClearLevel } = actionsForLevel(
+            xpNeeded,
+            xpPerAction,
+            baseEfficiency,
+            level - currentLevel
+        );
 
         if (actionsToClearLevel <= remainingActions) {
             remainingActions -= actionsToClearLevel;

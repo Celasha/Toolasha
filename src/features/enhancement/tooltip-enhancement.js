@@ -3,10 +3,6 @@
  *
  * Provides enhancement analysis for item tooltips.
  * Calculates optimal enhancement path and total costs for reaching current enhancement level.
- *
- * This module is part of Phase 2 of Option D (Hybrid Approach):
- * - Enhancement panel: Shows 20-level enhancement table
- * - Item tooltips: Shows optimal path to reach current enhancement level
  */
 
 import { calculateEnhancement } from '../../utils/enhancement-calculator.js';
@@ -121,64 +117,31 @@ export function calculateEnhancementPath(itemHrid, currentEnhancementLevel, conf
         realisticPrice
     );
 
-    // Step 1: Build 2D matrix like Enhancelator (all_results)
-    // For each target level (1 to currentEnhancementLevel)
-    // Test all protection strategies (0, 2, 3, ..., targetLevel)
-    // Result: allResults[targetLevel][protectFrom] = cost data
-
-    const allResults = [];
-
-    for (let targetLevel = 1; targetLevel <= currentEnhancementLevel; targetLevel++) {
-        const resultsForLevel = [];
-
-        // Test "never protect" (0)
-        const neverProtect = calculateCostForStrategy(targetLevel, 0, itemLevel, config, pricing, strategyStats);
-        if (neverProtect) {
-            resultsForLevel.push({ protectFrom: 0, ...neverProtect });
+    // Evaluate never-protect first so ties keep the original threshold order.
+    const bestStrategy = (level, baseLevel, prices) => {
+        let best = null;
+        for (let protectFrom = 0; protectFrom <= level; protectFrom++) {
+            if (protectFrom === 1) continue;
+            const result = calculateCostForStrategy(level, protectFrom, baseLevel, config, prices, strategyStats);
+            if (result && (!best || result.totalCost < best.totalCost)) best = result;
         }
+        return best;
+    };
 
-        // Test all "protect from X" strategies (2 through targetLevel)
-        for (let protectFrom = 2; protectFrom <= targetLevel; protectFrom++) {
-            const result = calculateCostForStrategy(
-                targetLevel,
-                protectFrom,
-                itemLevel,
-                config,
-                pricing,
-                strategyStats
-            );
-            if (result) {
-                resultsForLevel.push({ protectFrom, ...result });
-            }
-        }
-
-        allResults.push(resultsForLevel);
-    }
-
-    // Step 2: Build target_costs and target_times arrays (minimum cost/time for each level)
-    // Like Enhancelator line 451-453
+    let optimalTraditional;
     const targetCosts = new Array(currentEnhancementLevel + 1);
     const targetTimes = new Array(currentEnhancementLevel + 1);
     const targetAttempts = new Array(currentEnhancementLevel + 1);
-    targetCosts[0] = pricing.levelZeroCost; // Level 0: base item
-    targetTimes[0] = 0; // Level 0: no time needed
-    targetAttempts[0] = 0; // Level 0: no attempts needed
 
     for (let level = 1; level <= currentEnhancementLevel; level++) {
-        const resultsForLevel = allResults[level - 1];
-        // Find the result with minimum cost
-        const minResult = resultsForLevel.reduce((best, curr) => (curr.totalCost < best.totalCost ? curr : best));
-        targetCosts[level] = minResult.totalCost;
-        targetTimes[level] = minResult.totalTime;
-        targetAttempts[level] = minResult.expectedAttempts;
+        const best = bestStrategy(level, itemLevel, pricing);
+        if (!best) return null;
+        targetCosts[level] = best.totalCost;
+        targetTimes[level] = best.totalTime;
+        targetAttempts[level] = best.expectedAttempts;
+        optimalTraditional = best;
     }
 
-    const mirrorTargetCosts = targetCosts;
-    const mirrorTargetTimes = targetTimes;
-    const mirrorTargetAttempts = targetAttempts;
-
-    // Step 3: Apply Philosopher's Mirror optimization (single pass, in-place)
-    // Like Enhancelator lines 456-465
     const mirrorPrice = realisticPrice('/items/philosophers_mirror');
     let mirrorStartLevel = null;
     let refinedFodder = null;
@@ -220,31 +183,8 @@ export function calculateEnhancementPath(itemHrid, currentEnhancementLevel, conf
                     readPrices,
                     realisticPrice
                 );
-                const fodderResults = [];
-                const neverProtect = calculateCostForStrategy(
-                    fodderLevel,
-                    0,
-                    baseItemLevel,
-                    config,
-                    fodderPricing,
-                    strategyStats
-                );
-                if (neverProtect) fodderResults.push({ protectFrom: 0, ...neverProtect });
-                for (let protectFrom = 2; protectFrom <= fodderLevel; protectFrom++) {
-                    const result = calculateCostForStrategy(
-                        fodderLevel,
-                        protectFrom,
-                        baseItemLevel,
-                        config,
-                        fodderPricing,
-                        strategyStats
-                    );
-                    if (result) fodderResults.push({ protectFrom, ...result });
-                }
-                if (fodderResults.length > 0) {
-                    const bestFodder = fodderResults.reduce((best, curr) =>
-                        curr.totalCost < best.totalCost ? curr : best
-                    );
+                const bestFodder = bestStrategy(fodderLevel, baseItemLevel, fodderPricing);
+                if (bestFodder) {
                     fodderCost = bestFodder.totalCost;
                     fodderTime = bestFodder.totalTime;
                     fodderAttempts = bestFodder.expectedAttempts;
@@ -276,15 +216,6 @@ export function calculateEnhancementPath(itemHrid, currentEnhancementLevel, conf
         }
     }
 
-    // Step 4: Build final result with breakdown
-    const _finalCost = targetCosts[currentEnhancementLevel];
-
-    // Find which protection strategy was optimal for final level (before mirrors)
-    const finalLevelResults = allResults[currentEnhancementLevel - 1];
-    const optimalTraditional = finalLevelResults.reduce((best, curr) =>
-        curr.totalCost < best.totalCost ? curr : best
-    );
-
     let optimalStrategy;
 
     if (refinedFodder !== null) {
@@ -307,13 +238,10 @@ export function calculateEnhancementPath(itemHrid, currentEnhancementLevel, conf
             currentEnhancementLevel,
             mirrorStartLevel,
             targetCosts,
-            itemHrid,
-            mirrorTargetCosts,
-            mirrorTargetTimes,
-            mirrorTargetAttempts,
+            targetTimes,
+            targetAttempts,
             optimalTraditional,
-            mirrorPrice,
-            config
+            mirrorPrice
         );
     } else {
         // No mirror used - return traditional result
@@ -347,19 +275,7 @@ export function calculateEnhancementPath(itemHrid, currentEnhancementLevel, conf
     let xpPerHour = null;
     let totalExpectedXP = null;
     try {
-        const xpCalc = strategyStats
-            ? strategyStats[itemLevel]?.[currentEnhancementLevel]?.[optimalStrategy.protectFrom]
-            : calculateEnhancement({
-                  enhancingLevel: config.enhancingLevel,
-                  houseLevel: config.houseLevel,
-                  toolBonus: config.toolBonus || 0,
-                  speedBonus: config.speedBonus || 0,
-                  itemLevel,
-                  targetLevel: currentEnhancementLevel,
-                  protectFrom: optimalStrategy.protectFrom,
-                  blessedTea: config.teas.blessed,
-                  guzzlingBonus: config.guzzlingBonus,
-              });
+        const xpCalc = optimalTraditional.stats;
 
         if (xpCalc && xpCalc.visitCounts && xpCalc.totalTime > 0) {
             const wisdomDecimal = (config.experienceBonus || 0) / 100;
@@ -368,7 +284,7 @@ export function calculateEnhancementPath(itemHrid, currentEnhancementLevel, conf
             for (let i = 0; i < currentEnhancementLevel; i++) {
                 const visits = xpCalc.visitCounts[i];
                 const successRate = xpCalc.successRates[i].actualRate / 100;
-                const enhMult = i === 0 ? 1.0 : i + 1;
+                const enhMult = i + 1;
                 const successXP = Math.floor(1.4 * (1 + wisdomDecimal) * enhMult * (10 + xpBaseLevel));
                 const failXP = Math.floor(successXP * 0.1);
                 totalXP += visits * (successRate * successXP + (1 - successRate) * failXP);
@@ -422,17 +338,29 @@ function calculateCostForStrategy(targetLevel, protectFrom, itemLevel, config, p
         // Calculate costs
         const costs = calculateTotalCost(result, protectFrom, pricing);
 
-        return {
-            expectedAttempts: result.attempts,
-            totalTime: result.totalTime,
-            ...costs,
-        };
+        return { protectFrom, stats: result, expectedAttempts: result.attempts, totalTime: result.totalTime, ...costs };
     } catch (error) {
         console.error('[Enhancement Tooltip] Strategy calculation error:', error);
         return null;
     }
 }
 
+function mirrorFields({ protectFrom, totalCost }) {
+    return {
+        protectFrom,
+        label:
+            protectFrom === 0
+                ? t('tooltipEnhancement.neverProtectionLabel')
+                : t('tooltipEnhancement.fromLevelLabel', { level: protectFrom }),
+        baseCost: 0,
+        materialCost: 0,
+        protectionCost: 0,
+        protectionItemHrid: null,
+        protectionCount: 0,
+        usedMirror: true,
+        traditionalCost: totalCost,
+    };
+}
 /**
  * Build mirror-optimized result for a refined item's single protected step.
  * A refined item is a unique owned instance -- it's never "rebuilt" by combining two lower
@@ -459,24 +387,13 @@ function buildRefinedMirrorResult(
     const upperAttempts = targetAttempts[upperLevel];
 
     return {
-        protectFrom: optimalTraditional.protectFrom,
-        label:
-            optimalTraditional.protectFrom === 0
-                ? t('tooltipEnhancement.neverProtectionLabel')
-                : t('tooltipEnhancement.fromLevelLabel', { level: optimalTraditional.protectFrom }),
+        ...mirrorFields(optimalTraditional),
         expectedAttempts: upperAttempts + fodderAttempts,
         totalTime: upperTime + fodderTime,
-        baseCost: 0, // Not applicable for mirror phase
-        materialCost: 0, // Not applicable for mirror phase
-        protectionCost: 0, // Not applicable for mirror phase
-        protectionItemHrid: null,
-        protectionCount: 0,
         consumedItemsCost: upperCost + fodderCost,
         philosopherMirrorCost: mirrorPrice,
         totalCost: targetCosts[targetLevel],
         mirrorStartLevel: targetLevel,
-        usedMirror: true,
-        traditionalCost: optimalTraditional.totalCost,
         consumedItems: [
             {
                 hrid: itemHrid,
@@ -507,37 +424,32 @@ function buildMirrorOptimizedResult(
     targetLevel,
     mirrorStartLevel,
     targetCosts,
-    consumedItemHrid,
-    mirrorTargetCosts,
-    mirrorTargetTimes,
-    mirrorTargetAttempts,
+    targetTimes,
+    targetAttempts,
     optimalTraditional,
-    mirrorPrice,
-    _config
+    mirrorPrice
 ) {
-    const gameData = dataManager.getInitClientData();
-    const _itemDetails = gameData.itemDetailMap[itemHrid];
-
     // Calculate Fibonacci quantities for consumed items
     const n = targetLevel - mirrorStartLevel;
     const numLowerTier = fib(n); // Quantity of (mirrorStartLevel - 2) items
     const numUpperTier = fib(n + 1); // Quantity of (mirrorStartLevel - 1) items
-    const numMirrors = mirrorFib(n); // Quantity of Philosopher's Mirrors
+    // Each combine consumes two items and produces one, leaving one final item.
+    const numMirrors = numLowerTier + numUpperTier - 1;
 
     const lowerTierLevel = mirrorStartLevel - 2;
     const upperTierLevel = mirrorStartLevel - 1;
 
-    // Get cost of one item at each level from mirrorTargetCosts (base item for refined items)
-    const costLowerTier = mirrorTargetCosts[lowerTierLevel];
-    const costUpperTier = mirrorTargetCosts[upperTierLevel];
+    // Get cost of one item at each level from targetCosts (base item for refined items)
+    const costLowerTier = targetCosts[lowerTierLevel];
+    const costUpperTier = targetCosts[upperTierLevel];
 
-    // Get time to make one item at each level from mirrorTargetTimes
-    const timeLowerTier = mirrorTargetTimes[lowerTierLevel];
-    const timeUpperTier = mirrorTargetTimes[upperTierLevel];
+    // Get time to make one item at each level from targetTimes
+    const timeLowerTier = targetTimes[lowerTierLevel];
+    const timeUpperTier = targetTimes[upperTierLevel];
 
-    // Get attempts to make one item at each level from mirrorTargetAttempts
-    const attemptsLowerTier = mirrorTargetAttempts[lowerTierLevel];
-    const attemptsUpperTier = mirrorTargetAttempts[upperTierLevel];
+    // Get attempts to make one item at each level from targetAttempts
+    const attemptsLowerTier = targetAttempts[lowerTierLevel];
+    const attemptsUpperTier = targetAttempts[upperTierLevel];
 
     // Calculate total costs for consumed items and mirrors
     const totalLowerTierCost = numLowerTier * costLowerTier;
@@ -573,27 +485,16 @@ function buildMirrorOptimizedResult(
     // NO separate base/materials/protection for main item!
 
     return {
-        protectFrom: optimalTraditional.protectFrom,
-        label:
-            optimalTraditional.protectFrom === 0
-                ? t('tooltipEnhancement.neverProtectionLabel')
-                : t('tooltipEnhancement.fromLevelLabel', { level: optimalTraditional.protectFrom }),
+        ...mirrorFields(optimalTraditional),
         expectedAttempts: totalAttempts,
         totalTime: totalTime,
-        baseCost: 0, // Not applicable for mirror phase
-        materialCost: 0, // Not applicable for mirror phase
-        protectionCost: 0, // Not applicable for mirror phase
-        protectionItemHrid: null,
-        protectionCount: 0,
         consumedItemsCost: totalLowerTierCost + totalUpperTierCost,
         philosopherMirrorCost: totalMirrorsCost,
         totalCost: targetCosts[targetLevel], // Use recursive formula result for consistency
         mirrorStartLevel: mirrorStartLevel,
-        usedMirror: true,
-        traditionalCost: optimalTraditional.totalCost,
         consumedItems: consumedItems,
         mirrorCount: numMirrors,
-        consumedItemHrid: consumedItemHrid,
+        consumedItemHrid: itemHrid,
     };
 }
 
@@ -672,9 +573,6 @@ function prepareEnhancementPricing(
         ? findCheapestProtectionPrice(itemHrid, itemDetails, realisticPrice, useCraftingCost ? craftingCostAsk : 0)
         : null;
     const protectionPrices = protection?.itemHrid && !protection.isCrafted ? readPrices(protection.itemHrid) : null;
-    const levelZeroCost = useCraftingCost
-        ? Math.min(craftingCostAsk || Infinity, baseItemPrices?.ask || Infinity) || realisticPrice(itemHrid)
-        : realisticPrice(itemHrid);
     // Ask drives the decision: use crafted if ask is missing OR crafted ask is cheaper
     // An untradable cape is always priced by getRealisticBaseItemPrice so the cape setting applies
     // to its base cape too (the crafting-cost helpers know nothing about it).
@@ -691,7 +589,6 @@ function prepareEnhancementPricing(
     const baseBidOutlier = !askIsCrafted && marketBid > 0 && baseItemPrices?.bidOutlier;
 
     return {
-        levelZeroCost,
         base: {
             baseCost: baseAskPrice,
             baseAskPrice,
@@ -1025,10 +922,7 @@ export function calculatePerAttemptMaterialCost(itemDetails) {
  * Calculate the cheapest viewer-relative expected coin cost to enhance an item directly from
  * `startLevel` to `targetLevel` (K->N), sweeping protection strategies itself and calling
  * `calculateEnhancement()` with `startLevel` set on every call. Never approximates K->N via two
- * independently-optimized 0-based totals (TLA-041 / F-04). Composed entirely from already-exported
- * primitives (`calculatePerAttemptMaterialCost`, `getCheapestProtectionPrice`, `calculateEnhancement`)
- * — it does not call `calculateEnhancementPath`/`calculateCostForStrategy`/`calculateTotalCost`, so
- * no existing consumer of this file is affected by this addition.
+ * independently optimized level-zero totals (TLA-041 / F-04).
  * @param {string} itemHrid
  * @param {number} startLevel - Current enhancement level to start from (0 <= startLevel < targetLevel)
  * @param {number} targetLevel - Desired enhancement level
@@ -1057,6 +951,7 @@ export function calculateDirectEnhancementCost(itemHrid, startLevel, targetLevel
     for (let pf = 2; pf <= targetLevel; pf++) protectFromCandidates.push(pf);
 
     let best = null;
+    let protectionPrice;
     for (const protectFrom of protectFromCandidates) {
         let stats;
         try {
@@ -1079,9 +974,9 @@ export function calculateDirectEnhancementCost(itemHrid, startLevel, targetLevel
         if (protectFrom > 0 && stats.protectionCount > 0) {
             // getCheapestProtectionPrice() has no outlier visibility of its own (same pre-existing
             // gap documented in equipment-resolver.js) - only the material leg can be flagged here.
-            const { price } = getCheapestProtectionPrice(itemHrid);
-            if (!(price > 0)) continue; // protection needed but unpriceable - strategy unusable
-            protectionCost = price * stats.protectionCount;
+            protectionPrice ??= getCheapestProtectionPrice(itemHrid).price;
+            if (!(protectionPrice > 0)) continue;
+            protectionCost = protectionPrice * stats.protectionCount;
         }
 
         const totalCost = perAttemptCost * stats.attempts + protectionCost;
@@ -1104,20 +999,6 @@ function fib(n) {
         b = 1;
     for (let i = 2; i <= n; i++) {
         [a, b] = [b, a + b];
-    }
-    return b;
-}
-
-/**
- * Mirror Fibonacci calculation for mirror quantities (from Enhancelator)
- * @private
- */
-function mirrorFib(n) {
-    if (n === 0) return 1;
-    let a = 1,
-        b = 2;
-    for (let i = 2; i <= n; i++) {
-        [a, b] = [b, a + b + 1];
     }
     return b;
 }
@@ -1213,7 +1094,7 @@ export function buildEnhancementTooltipHTML(enhancementData) {
         // Calculate totals for mirror path
 
         // Consumed items (enhanced items at specific levels)
-        const sortedConsumed = [...optimalStrategy.consumedItems]
+        const sortedConsumed = optimalStrategy.consumedItems
             .filter((item) => item.quantity > 0)
             .sort((a, b) => b.level - a.level);
 
@@ -1296,8 +1177,10 @@ export function buildEnhancementTooltipHTML(enhancementData) {
         // Traditional (non-mirror) breakdown
         // Calculate totals
         let totalCount = 1; // Base item counts as 1
-        totalAsk = optimalStrategy.baseAskPrice || optimalStrategy.baseCost;
-        totalBid = optimalStrategy.baseBidPrice || optimalStrategy.baseCost;
+        const craftingCostAsk = optimalStrategy.baseAskPrice || optimalStrategy.baseCost;
+        const craftingCostBid = optimalStrategy.baseBidPrice || optimalStrategy.baseCost;
+        totalAsk = craftingCostAsk;
+        totalBid = craftingCostBid;
 
         const rows = [];
 
@@ -1313,8 +1196,8 @@ export function buildEnhancementTooltipHTML(enhancementData) {
                 ? baseItemLabel
                 : t('tooltipEnhancement.baseItemLabel'),
             count: 1,
-            askPrice: optimalStrategy.baseAskPrice || optimalStrategy.baseCost,
-            bidPrice: optimalStrategy.baseBidPrice || optimalStrategy.baseCost,
+            askPrice: craftingCostAsk,
+            bidPrice: craftingCostBid,
             askOutlier: optimalStrategy.baseAskOutlier,
             bidOutlier: optimalStrategy.baseBidOutlier,
         });
@@ -1388,8 +1271,6 @@ export function buildEnhancementTooltipHTML(enhancementData) {
         // Crafting Cost / Enhancing Cost subtotals - the base item row above is the crafting
         // leg; materials + protection together are the enhancing leg. Shown separately so the
         // two don't have to be mentally picked back out of the itemized rows below.
-        const craftingCostAsk = optimalStrategy.baseAskPrice || optimalStrategy.baseCost;
-        const craftingCostBid = optimalStrategy.baseBidPrice || optimalStrategy.baseCost;
         const enhancingCostAsk = Math.max(0, totalAsk - craftingCostAsk);
         const enhancingCostBid = Math.max(0, totalBid - craftingCostBid);
 
@@ -1446,10 +1327,10 @@ export function buildEnhancementTooltipHTML(enhancementData) {
         html += `<div>${t('tooltipEnhancement.timeDaysLine', { value: days })}</div>`;
     }
 
-    if (xpPerHour !== null && xpPerHour > 0) {
+    if (xpPerHour > 0) {
         html += `<div style="margin-top: 4px;">${t('tooltipEnhancement.xpPerHourLine', { value: formatLargeNumber(xpPerHour) })}</div>`;
     }
-    if (totalExpectedXP !== null && totalExpectedXP > 0) {
+    if (totalExpectedXP > 0) {
         html += `<div>${t('tooltipEnhancement.totalXpLine', { value: formatLargeNumber(totalExpectedXP) })}</div>`;
     }
 
@@ -1505,10 +1386,8 @@ export function buildEnhancementMilestonesHTML(itemHrid, enhancementConfig) {
 
     const showPrices = config.getSetting('itemTooltip_prices');
     const useKMB = isAbbreviationEnabled();
-    const fmtXp = (n) =>
-        n != null && n > 0 ? (useKMB ? formatLargeNumber(n, 0) : numberFormatter(Math.round(n))) : '—';
-    const fmtCost = (n) =>
-        n != null && n > 0 ? (useKMB ? formatLargeNumber(n) : numberFormatter(Math.round(n))) : '—';
+    const fmtXp = (n) => (n > 0 ? (useKMB ? formatLargeNumber(n, 0) : numberFormatter(Math.round(n))) : '—');
+    const fmtCost = (n) => (n > 0 ? (useKMB ? formatLargeNumber(n) : numberFormatter(Math.round(n))) : '—');
 
     const rows = [];
     for (const level of MILESTONE_LEVELS) {
@@ -1519,7 +1398,7 @@ export function buildEnhancementMilestonesHTML(itemHrid, enhancementConfig) {
         const enhanceCost = fmtCost(
             Math.max(0, (data.optimalStrategy.totalCost || 0) - (data.optimalStrategy.baseCost || 0))
         );
-        const xp = data.totalExpectedXP !== null ? fmtXp(Math.round(data.totalExpectedXP)) : '—';
+        const xp = fmtXp(data.totalExpectedXP);
 
         let ask = '—';
         let bid = '—';

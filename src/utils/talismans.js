@@ -63,11 +63,11 @@ export function talismansForIdMap(talismanIdMap, characterTalismans) {
  */
 export function mergeCharacterTalismans(current, message) {
     const byId = new Map();
-    for (const talisman of Array.isArray(current) ? current : []) {
-        if (talisman?.id !== undefined && talisman?.id !== null) byId.set(String(talisman.id), talisman);
-    }
-    for (const talisman of Array.isArray(message?.endCharacterTalismans) ? message.endCharacterTalismans : []) {
-        if (talisman?.id !== undefined && talisman?.id !== null) byId.set(String(talisman.id), talisman);
+    for (const list of [current, message?.endCharacterTalismans]) {
+        if (!Array.isArray(list)) continue;
+        for (const talisman of list) {
+            if (talisman?.id != null) byId.set(String(talisman.id), talisman);
+        }
     }
     for (const id of Array.isArray(message?.deletedTalismanIds) ? message.deletedTalismanIds : []) {
         byId.delete(String(id));

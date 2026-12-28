@@ -89,8 +89,7 @@ export async function runAllZonesSimulation(params, onProgress, options = {}) {
         const run = { cleanup, reject };
         runs.set(channel, run);
 
-        // Per-zone tier metrics for early exit comparison: zoneHrid → [{xpPerHour, profitPerHour}]
-        const tierResultsByZone = new Map();
+        const lastTierByZone = new Map();
 
         worker.onmessage = (event) => {
             if (runs.get(channel) !== run) return;
@@ -120,19 +119,9 @@ export async function runAllZonesSimulation(params, onProgress, options = {}) {
                     // Revenue calculation may fail if market data is unavailable
                 }
 
-                const prevResults = tierResultsByZone.get(zoneHrid) || [];
-                const currMetrics = { xpPerHour, profitPerHour };
-
-                let skip = false;
-                if (prevResults.length > 0) {
-                    const prev = prevResults[prevResults.length - 1];
-                    if (xpPerHour < prev.xpPerHour && profitPerHour < prev.profitPerHour) {
-                        skip = true;
-                    }
-                }
-
-                prevResults.push(currMetrics);
-                tierResultsByZone.set(zoneHrid, prevResults);
+                const prev = lastTierByZone.get(zoneHrid);
+                const skip = Boolean(prev && xpPerHour < prev.xpPerHour && profitPerHour < prev.profitPerHour);
+                lastTierByZone.set(zoneHrid, { xpPerHour, profitPerHour });
 
                 worker.postMessage({ type: 'zone_tier_decision', zoneHrid, skip });
             } else if (msg.type === 'all_zones_result') {

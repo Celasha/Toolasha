@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import dataManager from '../../core/data-manager.js';
 import { marketplaceSession, MARKETPLACE_OWNER } from '../../core/marketplace-session.js';
 import { MarketplaceShortcuts } from './marketplace-shortcuts.js';
+import { makeMarketplaceComponent } from '../../test-support/marketplace-component.js';
 
 // Localized (non-English) display names, e.g. translations['/items/cheese'] = '奶酪'.
 const translations = vi.hoisted(() => ({}));
@@ -17,27 +18,6 @@ function createActionMenu() {
     const menu = document.createElement('div');
     menu.innerHTML = '<button type="button">Existing action</button>';
     return menu;
-}
-
-function makeMarketplaceComponent(overrides = {}) {
-    return {
-        state: {
-            marketTabKey: 'MarketListings',
-            marketListingsView: 'OrderBook',
-            itemHrid: '/items/cheese',
-            enhancementLevel: 0,
-            enhancementLevelInput: 0,
-            isSell: false,
-            showPostListing: true,
-            isPostNewListing: false,
-            isInstantOrder: true,
-            quantityInput: 1,
-            priceInput: 10,
-            ...overrides,
-        },
-        setState: vi.fn(),
-        handleQuantityInputChanged: vi.fn(),
-    };
 }
 
 function makeModal(component, title = 'Buy Now') {
@@ -121,7 +101,15 @@ describe('MarketplaceShortcuts dropdown lifecycle', () => {
         expect(panel.parentElement).toBe(document.body);
         expect(actionMenu.contains(panel)).toBe(false);
 
-        dropdown.querySelector('.mwi-marketplace-dropdown-toggle').click();
+        const toggle = dropdown.querySelector('.mwi-marketplace-dropdown-toggle');
+        vi.spyOn(toggle, 'getBoundingClientRect')
+            .mockReturnValueOnce({ bottom: 22, left: 18, width: 86 })
+            .mockReturnValueOnce({ bottom: 51, left: 40, width: 105 });
+        toggle.click();
+        expect(panel.style).toMatchObject({ top: '26px', left: '18px', width: '86px' });
+        toggle.click();
+        toggle.click();
+        expect(panel.style).toMatchObject({ top: '55px', left: '40px', width: '105px' });
 
         expect(panel.style.position).toBe('fixed');
         expect(panel.style.display).toBe('flex');
@@ -159,6 +147,8 @@ describe('MarketplaceShortcuts session-owned quantity autofill', () => {
         });
         const component = makeMarketplaceComponent({ itemHrid: '/items/other_item' });
         const { modal, input } = makeModal(component);
+        const onInput = vi.fn();
+        modal.addEventListener('input', onInput);
 
         feature.autofillQuantity(modal);
         vi.advanceTimersByTime(100);
@@ -169,11 +159,19 @@ describe('MarketplaceShortcuts session-owned quantity autofill', () => {
         vi.advanceTimersByTime(150);
 
         expect(input.value).toBe('42');
+        expect(onInput).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target: input }));
         expect(feature.pendingAutofill).toBeNull();
         expect(marketplaceSession.getActive()).toBeNull();
     });
 
-    test('fails closed for a wrong enhancement level or modal mode', () => {
+    test.each([
+        [{ enhancementLevelInput: 1 }, 'Buy Now'],
+        [{ isSell: true }, 'Buy Now'],
+        [{ isPostNewListing: true }, 'Buy Now'],
+        [{ isInstantOrder: false }, 'Buy Now'],
+        [{ showPostListing: false }, 'Buy Now'],
+        [{}, 'Buy Listing'],
+    ])('rejects a mismatched state %j or header %s', (state, title) => {
         const feature = new MarketplaceShortcuts();
         feature.startPendingAutofill({
             quantity: 7,
@@ -183,19 +181,10 @@ describe('MarketplaceShortcuts session-owned quantity autofill', () => {
         });
         const component = makeMarketplaceComponent({
             enhancementLevel: 2,
-            enhancementLevelInput: 1,
+            enhancementLevelInput: 2,
+            ...state,
         });
-        const { modal, input } = makeModal(component);
-
-        feature.autofillQuantity(modal);
-        vi.advanceTimersByTime(1500);
-        expect(input.value).toBe('1');
-        expect(feature.pendingAutofill).not.toBeNull();
-
-        modal.querySelector('[class*="MarketplacePanel_header"]').textContent = 'Buy Listing';
-        component.state.enhancementLevelInput = 2;
-        component.state.isPostNewListing = true;
-        component.state.isInstantOrder = false;
+        const { modal, input } = makeModal(component, title);
         feature.autofillQuantity(modal);
         vi.advanceTimersByTime(1500);
 
@@ -212,12 +201,17 @@ describe('MarketplaceShortcuts session-owned quantity autofill', () => {
             enhancementLevel: 0,
             actionType: 'buy',
         });
-        const { modal } = makeModal(makeMarketplaceComponent({ itemHrid: '/items/other_item' }));
+        const { modal, input } = makeModal(makeMarketplaceComponent({ itemHrid: '/items/other_item' }));
+        vi.advanceTimersByTime(9950);
 
         feature.autofillQuantity(modal);
         expect(marketplaceSession.getActive()?.owner).toBe(MARKETPLACE_OWNER.SHORTCUTS);
 
-        vi.advanceTimersByTime(10000);
+        expect(feature.pendingAutofillWriteTimers.size).toBeGreaterThan(0);
+        vi.advanceTimersByTime(50);
+        expect(vi.getTimerCount()).toBe(0);
+        vi.advanceTimersByTime(1500);
+        expect(input.value).toBe('1');
 
         expect(feature.pendingAutofill).toBeNull();
         expect(feature.pendingAutofillWriteTimers.size).toBe(0);
@@ -318,7 +312,7 @@ describe('MarketplaceShortcuts quick-input and multiplier buttons', () => {
     // (to support typed compact values like "5k"); these buttons must still find it.
     test('injectQuickInputButtons adds preset buttons when the quantity input is type="text"', () => {
         const feature = new MarketplaceShortcuts();
-        const { modal } = makeOrderModal();
+        const { modal, quantityInput } = makeOrderModal();
 
         feature.injectQuickInputButtons(modal);
         vi.advanceTimersByTime(150);
@@ -326,17 +320,24 @@ describe('MarketplaceShortcuts quick-input and multiplier buttons', () => {
         const row = modal.querySelector('.mwi-mp-quick-input');
         expect(row).not.toBeNull();
         expect(row.querySelectorAll('.mwi-quick-input-btn')).toHaveLength(3);
+        row.querySelector('.mwi-quick-input-btn').click();
+        expect(quantityInput.value).toBe('10');
     });
 
     test('injectMultiplierButtons adds ÷2/×2 to the quantity row when its input is type="text"', () => {
         const feature = new MarketplaceShortcuts();
-        const { modal } = makeOrderModal();
+        const { modal, quantityInput } = makeOrderModal();
 
         feature.injectMultiplierButtons(modal);
         vi.advanceTimersByTime(100);
 
-        const buttons = Array.from(modal.querySelectorAll('.mwi-mp-multiplier button')).map((b) => b.textContent);
-        expect(buttons).toEqual(expect.arrayContaining(['÷2', '×2']));
+        const [divide, multiply] = modal.querySelectorAll('.mwi-mp-multiplier button');
+        expect([divide.textContent, multiply.textContent]).toEqual(['÷2', '×2']);
+        quantityInput.value = '7';
+        divide.click();
+        expect(quantityInput.value).toBe('3');
+        multiply.click();
+        expect(quantityInput.value).toBe('6');
     });
 
     test('injectOwnedCount reads an enhancement level typed as type="text"', () => {

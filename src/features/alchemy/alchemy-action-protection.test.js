@@ -50,9 +50,26 @@ describe('Alchemy action protection: enhanced items only', () => {
 
     it('saves first-run defaults immediately before enabling protection', async () => {
         stored = {};
-        const save = vi.spyOn(storage, 'setJSON').mockResolvedValue(true);
-        await protection.initialize();
-        expect(save).toHaveBeenCalledWith('alchemyProtectedCategories_1', expect.any(Object), 'settings', true);
+        let release;
+        const save = vi.spyOn(storage, 'setJSON').mockImplementation(
+            () =>
+                new Promise((resolve) => {
+                    release = resolve;
+                })
+        );
+        const registrations = vi.spyOn(document, 'addEventListener');
+        const initializing = protection.initialize();
+        await Promise.resolve();
+        expect(save).toHaveBeenCalledWith(
+            'alchemyProtectedCategories_1',
+            { coinify: [], decompose: [], transmute: [] },
+            'settings',
+            true
+        );
+        expect(registrations).not.toHaveBeenCalledWith('click', expect.any(Function), true);
+        release(true);
+        await initializing;
+        expect(registrations).toHaveBeenCalledWith('click', expect.any(Function), true);
     });
 
     it('protects unenhanced items when the option is off', async () => {

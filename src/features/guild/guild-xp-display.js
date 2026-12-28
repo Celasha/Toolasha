@@ -11,7 +11,8 @@ import dataManager from '../../core/data-manager.js';
 import { t } from '../../core/i18n.js';
 import { guildXPTracker } from './guild-xp-tracker.js';
 import { formatDateTime, timeReadable } from '../../utils/formatters.js';
-import { fNum, rankBadge, addColumn, makeColumnSortable } from '../../utils/table-columns.js';
+import { fNum, addColumn, makeColumnSortable } from '../../utils/table-columns.js';
+import { addXPColumns, renderXPLeaderboard } from '../leaderboard/xp-columns.js';
 import { translateGameName } from '../../utils/game-i18n.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
@@ -145,17 +146,14 @@ function buildChart(chart) {
         lt = lt.getTime();
     }
 
-    if (hLegend.length === 0) {
-        hLegend.unshift({ t: minT });
-    } else if (hLegend[0].t - minT > tDSum / 10) {
+    if (hLegend.length === 0 || hLegend[0].t - minT > tDSum / 10) {
         hLegend.unshift({ t: minT });
     }
 
-    if (hLegend.length > 0 && maxT - hLegend[hLegend.length - 1].t > tDSum / 10) {
+    if (maxT - hLegend[hLegend.length - 1].t > tDSum / 10) {
         hLegend.push({ t: maxT });
     }
 
-    // Build bars
     let barsHTML = '';
     for (const d of chart) {
         const heightPct = ((d.truncated ? maxXPH : d.xpH) / maxXPH) * 100;
@@ -171,7 +169,6 @@ function buildChart(chart) {
             data-t="${d.t}"></div>`;
     }
 
-    // Build legend
     let legendHTML = '';
     for (let i = 0; i < hLegend.length; i++) {
         const d = hLegend[i];
@@ -218,8 +215,6 @@ function buildChart(chart) {
         </div>`;
 }
 
-// ─── Display class ──────────────────────────────────────────────────────────
-
 class GuildXPDisplay {
     constructor() {
         this.initialized = false;
@@ -232,7 +227,6 @@ class GuildXPDisplay {
         if (this.initialized) return;
         if (!config.getSetting('guildXPDisplay', true)) return;
 
-        // Watch for Guild panel tabs
         const unregOverview = domObserver.onClass('GuildXPDisplay-Overview', 'GuildPanel_dataGrid', (el) =>
             this._renderOverview(el)
         );
@@ -259,30 +253,25 @@ class GuildXPDisplay {
         this.unregisterObservers.push(unregTrials);
 
         // Live refresh on data updates
-        this._boundRefreshOverview = () => this._refreshOverviewIfVisible();
-        this._boundRefreshTrials = () => {
+        const refreshOverview = () => this._refreshOverviewIfVisible();
+        const refreshTrials = () => {
             const el = document.querySelector('[class*="GuildPanel_trialsContent"]');
             if (el) this._renderTrialSignups(el);
         };
-        this._boundRefreshLeaderboard = (data) => {
+        const refreshLeaderboard = (data) => {
             if (data?.leaderboardCategory === 'guild') this._refreshGuildLeaderboardIfVisible();
         };
 
-        webSocketHook.on('guild_updated', this._boundRefreshOverview);
-        webSocketHook.on('guild_characters_updated', this._boundRefreshOverview);
-        webSocketHook.on('guild_characters_updated', this._boundRefreshTrials);
-        webSocketHook.on('guild_updated', this._boundRefreshTrials);
-        webSocketHook.on('guild_trial_signup_updated', this._boundRefreshTrials);
-        webSocketHook.on('leaderboard_updated', this._boundRefreshLeaderboard);
-
-        this.unregisterObservers.push(() => {
-            webSocketHook.off('guild_updated', this._boundRefreshOverview);
-            webSocketHook.off('guild_characters_updated', this._boundRefreshOverview);
-            webSocketHook.off('guild_characters_updated', this._boundRefreshTrials);
-            webSocketHook.off('guild_updated', this._boundRefreshTrials);
-            webSocketHook.off('guild_trial_signup_updated', this._boundRefreshTrials);
-            webSocketHook.off('leaderboard_updated', this._boundRefreshLeaderboard);
-        });
+        const listen = (event, handler) => {
+            webSocketHook.on(event, handler);
+            this.unregisterObservers.push(() => webSocketHook.off(event, handler));
+        };
+        listen('guild_updated', refreshOverview);
+        listen('guild_characters_updated', refreshOverview);
+        listen('guild_characters_updated', refreshTrials);
+        listen('guild_updated', refreshTrials);
+        listen('guild_trial_signup_updated', refreshTrials);
+        listen('leaderboard_updated', refreshLeaderboard);
 
         this.initialized = true;
 
@@ -294,7 +283,6 @@ class GuildXPDisplay {
         this._weeklyXPClickHandler = (e) => {
             const th = e.target.closest('[class*="GuildPanel_weeklyExperience"]');
             if (!th) return;
-            e.stopPropagation();
             e.stopImmediatePropagation();
 
             const table = th.closest('table');
@@ -322,7 +310,6 @@ class GuildXPDisplay {
     // ─── Overview tab ────────────────────────────────────────────────────────
 
     _renderOverview(dataGridEl) {
-        // Remove previous injection
         dataGridEl.querySelectorAll(`.${CSS_PREFIX}`).forEach((el) => el.remove());
 
         const guildName = guildXPTracker.getOwnGuildName();
@@ -330,7 +317,6 @@ class GuildXPDisplay {
 
         const stats = guildXPTracker.getGuildStats(guildName);
 
-        // XP/h stats row
         const rateLabel = stats.lastHourXPH > 0 ? t('guildXpDisplay.lastHourXph') : t('guildXpDisplay.lastXph');
         const rateValue = stats.lastHourXPH > 0 ? stats.lastHourXPH : stats.lastXPH;
 
@@ -346,7 +332,6 @@ class GuildXPDisplay {
                 </div>
             </div>`;
 
-        // Chart row
         const chartHTML = `
             <div class="GuildPanel_dataBlockGroup__1d2rR ${CSS_PREFIX}" style="grid-column: 1 / 3; max-width: none;">
                 <div class="GuildPanel_dataBlock__3qVhK" style="height: 240px;">
@@ -367,8 +352,7 @@ class GuildXPDisplay {
             if (event.target.classList.contains(`${CSS_PREFIX}__bar`)) this._onBarLeave();
         });
 
-        // Time to level
-        const timeToLevel = guildXPTracker.getTimeToLevel(guildName);
+        const timeToLevel = guildXPTracker.getTimeToLevel(guildName, stats);
         const nextSlotHTML = this._buildNextMemberSlotHTML(guildXPTracker.getNextMemberSlotETA(guildName));
         if (timeToLevel !== null || nextSlotHTML) {
             const ttlHTML =
@@ -483,11 +467,11 @@ class GuildXPDisplay {
 
         const offlineMembers = memberList
             .filter((m) => !m.isOnline && !m.actionType && !m.hideOnlineStatus)
-            .sort((a, b) => {
-                const tA = a.inactiveTime ? new Date(a.inactiveTime).getTime() : 0;
-                const tB = b.inactiveTime ? new Date(b.inactiveTime).getTime() : 0;
-                return tB - tA;
-            });
+            .map((member) => ({
+                name: member.name,
+                inactiveMs: member.inactiveTime ? new Date(member.inactiveTime).getTime() : 0,
+            }))
+            .sort((a, b) => b.inactiveMs - a.inactiveMs);
 
         const idleNamesStr =
             idleNames.length === 0
@@ -500,7 +484,7 @@ class GuildXPDisplay {
                 ? `<span style="color: var(--color-success);">${t('guildXpDisplay.noneLabel')}</span>`
                 : offlineMembers
                       .map((m) => {
-                          const memberInactiveMs = m.inactiveTime ? new Date(m.inactiveTime).getTime() : null;
+                          const memberInactiveMs = m.inactiveMs;
                           const isBulkTimestamp =
                               memberInactiveMs && lastUpdate && Math.abs(memberInactiveMs - lastUpdate) < 10000;
                           const ms = memberInactiveMs ? Date.now() - memberInactiveMs : null;
@@ -512,19 +496,17 @@ class GuildXPDisplay {
                       })
                       .join(', ');
 
-        return `
+        const section = (label, names) => `
             <div class="GuildPanel_dataBlockGroup__1d2rR ${CSS_PREFIX}" style="grid-column: 1 / 3; max-width: none;">
                 <div class="GuildPanel_dataBlock__3qVhK" style="padding: 8px 12px; height: auto; min-height: 0;">
-                    <div class="GuildPanel_label__-A63g">${t('guildXpDisplay.onlineIdleLabel', { count: idleNames.length })}</div>
-                    <div style="font-size: 13px; line-height: 1.6; max-height: 120px; overflow-y: auto;">${idleNamesStr}</div>
-                </div>
-            </div>
-            <div class="GuildPanel_dataBlockGroup__1d2rR ${CSS_PREFIX}" style="grid-column: 1 / 3; max-width: none;">
-                <div class="GuildPanel_dataBlock__3qVhK" style="padding: 8px 12px; height: auto; min-height: 0;">
-                    <div class="GuildPanel_label__-A63g">${t('guildXpDisplay.offlineLabel', { count: offlineMembers.length })}</div>
-                    <div style="font-size: 13px; line-height: 1.6; max-height: 120px; overflow-y: auto;">${offlineNamesStr}</div>
+                    <div class="GuildPanel_label__-A63g">${label}</div>
+                    <div style="font-size: 13px; line-height: 1.6; max-height: 120px; overflow-y: auto;">${names}</div>
                 </div>
             </div>`;
+        return (
+            section(t('guildXpDisplay.onlineIdleLabel', { count: idleNames.length }), idleNamesStr) +
+            section(t('guildXpDisplay.offlineLabel', { count: offlineMembers.length }), offlineNamesStr)
+        );
     }
 
     _refreshOverviewIfVisible() {
@@ -537,7 +519,6 @@ class GuildXPDisplay {
     // ─── Members tab ─────────────────────────────────────────────────────────
 
     _renderMembers(tableEl) {
-        // Skip if already injected
         if (tableEl.querySelector(`.${CSS_PREFIX}`)) return;
 
         // Set up a tab-switch observer once per table element.
@@ -597,13 +578,11 @@ class GuildXPDisplay {
         const memberList = guildXPTracker.getMemberList();
         if (memberList.length === 0) return;
 
-        // Widen the container
         const containerEl = tableEl.closest('[class*="GuildPanel_membersTab"]');
         if (containerEl) {
             containerEl.style.maxWidth = '1100px';
         }
 
-        // Build name → characterID map from table rows
         const tbodyEl = tableEl.querySelector('tbody');
         if (!tbodyEl) return;
 
@@ -618,10 +597,7 @@ class GuildXPDisplay {
         const insertAfter = theadTr.children.length - 1;
 
         const rows = Array.from(tbodyEl.children);
-        const nameToCharId = {};
-        for (const member of memberList) {
-            nameToCharId[member.name] = member.characterID;
-        }
+        const membersByName = new Map(memberList.map((member) => [member.name, member]));
 
         const showLastXPH = !isStatusTab && config.getSetting('guildMembersShowLastXPH', true);
         const showLastDayXPH = !isStatusTab && config.getSetting('guildMembersShowLastDayXPH', true);
@@ -629,14 +605,13 @@ class GuildXPDisplay {
         const allStats = [];
         for (const row of rows) {
             const name = row.children[0]?.textContent?.trim();
-            const charId = nameToCharId[name];
+            const meta = membersByName.get(name);
+            const charId = meta?.characterID;
             const memberStats = charId && needsRates ? guildXPTracker.getMemberStats(charId, false) : null;
-            const meta = charId ? guildXPTracker.getMemberMeta(charId) : null;
             const xp = charId && !isStatusTab ? guildXPTracker.getMemberXP(charId) : 0;
 
             allStats.push({
                 name,
-                charId,
                 lastXPH: memberStats?.lastXPH ?? 0,
                 lastDayXPH: memberStats?.lastDayXPH ?? 0,
                 gameMode: meta?.gameMode || 'standard',
@@ -644,16 +619,10 @@ class GuildXPDisplay {
                 xp: xp || 0,
                 inactiveTime: meta?.inactiveTime || null,
                 isOnline: meta?.isOnline || false,
-                actionType: meta?.actionType || '',
                 hideOnlineStatus: meta?.hideOnlineStatus || false,
             });
         }
 
-        const gameModes = {
-            standard: t('guildXpDisplay.gameModeStandardAbbr'),
-            ironcow: t('guildXpDisplay.gameModeIroncowAbbr'),
-            legacy_ironcow: t('guildXpDisplay.gameModeLegacyIroncowAbbr'),
-        };
         const showGameMode = config.getSetting('guildMembersShowGameMode', false);
         const showJoined = config.getSetting('guildMembersShowJoined', true);
         const activityTab = config.getSettingValue('guildMembersActivityTab', 'contributions');
@@ -662,10 +631,9 @@ class GuildXPDisplay {
         if (isStatusTab) {
             // Snapshot the game's native Activity cell HTML for each member so we can
             // replay it verbatim on the Contributions tab (sprites, "Xd ago" text, etc.)
-            const activityColIdx = activityIndex;
             for (const row of rows) {
                 const name = row.children[0]?.textContent?.trim();
-                const cell = row.children[activityColIdx];
+                const cell = row.children[activityIndex];
                 if (name && cell) {
                     this._activityCellCache[name] = cell.innerHTML;
                 }
@@ -685,6 +653,11 @@ class GuildXPDisplay {
             }
 
             if (showGameMode) {
+                const gameModes = {
+                    standard: t('guildXpDisplay.gameModeStandardAbbr'),
+                    ironcow: t('guildXpDisplay.gameModeIroncowAbbr'),
+                    legacy_ironcow: t('guildXpDisplay.gameModeLegacyIroncowAbbr'),
+                };
                 addColumn(tableEl, CSS_PREFIX, {
                     name: t('guildXpDisplay.gameModeColumn'),
                     insertAfter,
@@ -714,63 +687,31 @@ class GuildXPDisplay {
         }
 
         // Contributions tab columns
-        let colOffset = 0;
-
-        if (showLastXPH) {
-            const ranked = allStats.slice().sort((a, b) => b.lastXPH - a.lastXPH);
-            for (let i = 0; i < ranked.length; i++) ranked[i].lastXPH_rank = i + 1;
-            addColumn(tableEl, CSS_PREFIX, {
-                name: t('guildXpDisplay.lastXph'),
-                insertAfter: insertAfter + colOffset,
-                data: allStats.map((s) => s.lastXPH),
-                format: (v, i) => {
-                    if (!v || v <= 0) return '';
-                    return `${fNum(v)} ${rankBadge(allStats[i].lastXPH_rank)}`;
-                },
-                makeSortable: true,
-                sortId: 'lastXPH',
-                sortData: allStats.map((s) => s.lastXPH),
-            });
-            colOffset++;
-        }
-
-        // Last day XP/h column — Contributions tab
-        if (showLastDayXPH) {
-            const ranked = allStats.slice().sort((a, b) => b.lastDayXPH - a.lastDayXPH);
-            for (let i = 0; i < ranked.length; i++) ranked[i].lastDayXPH_rank = i + 1;
-            addColumn(tableEl, CSS_PREFIX, {
-                name: t('guildXpDisplay.lastDayXph'),
-                insertAfter: insertAfter + colOffset,
-                data: allStats.map((s) => s.lastDayXPH),
-                format: (v, i) => {
-                    if (!v || v <= 0) return '';
-                    return `${fNum(v)} ${rankBadge(allStats[i].lastDayXPH_rank)}`;
-                },
-                makeSortable: true,
-                sortId: 'lastDayXPH',
-                sortData: allStats.map((s) => s.lastDayXPH),
-            });
-            colOffset++;
-        }
+        const colOffset = addXPColumns(tableEl, CSS_PREFIX, allStats, insertAfter, {
+            last: showLastXPH,
+            daily: showLastDayXPH,
+        });
 
         // Activity column — Contributions tab (uses cached HTML from game's Status tab render)
         if (activityTab !== 'status') {
+            const now = Date.now();
+            const activity = allStats.map((s) => ({
+                cached: this._activityCellCache[s.name] ?? null,
+                elapsed: s.inactiveTime ? now - new Date(s.inactiveTime).getTime() : null,
+                isOnline: s.isOnline,
+                hide: s.hideOnlineStatus,
+            }));
             addColumn(tableEl, CSS_PREFIX, {
                 name: t('guildXpDisplay.activityColumn'),
                 insertAfter: insertAfter + colOffset,
-                data: allStats.map((s) => ({
-                    cached: this._activityCellCache[s.name] ?? null,
-                    inactiveTime: s.inactiveTime,
-                    isOnline: s.isOnline,
-                    hide: s.hideOnlineStatus,
-                })),
+                data: activity,
                 format: (v) => {
                     if (v.cached !== null) return v.cached;
                     // Fallback: text-based when Status tab hasn't been visited this session
                     if (v.hide) return '–';
                     if (v.isOnline) return '<span style="color:#4ade80; font-size:14px;" title="Online">●</span>';
-                    if (!v.inactiveTime) return '–';
-                    const ms = Date.now() - new Date(v.inactiveTime).getTime();
+                    if (v.elapsed === null) return '–';
+                    const ms = v.elapsed;
                     const days = Math.floor(ms / 86400000);
                     const hours = Math.floor(ms / 3600000);
                     const mins = Math.floor(ms / 60000);
@@ -780,11 +721,10 @@ class GuildXPDisplay {
                 },
                 makeSortable: true,
                 sortId: 'activityTime',
-                sortData: allStats.map((s) => {
-                    if (s.hideOnlineStatus) return Infinity;
-                    if (s.isOnline) return 0;
-                    if (!s.inactiveTime) return Infinity;
-                    return Date.now() - new Date(s.inactiveTime).getTime();
+                sortData: activity.map((v) => {
+                    if (v.hide) return Infinity;
+                    if (v.isOnline) return 0;
+                    return v.elapsed ?? Infinity;
                 }),
             });
         }
@@ -798,7 +738,6 @@ class GuildXPDisplay {
             });
         }
 
-        // Guild Exp column
         const expHeader = Array.from(theadTr.children).find(
             (el) =>
                 el.textContent.includes('Guild Exp') ||
@@ -833,34 +772,6 @@ class GuildXPDisplay {
             });
         }
 
-        // Activity column
-        const activityHeader = Array.from(theadTr.children).find((el) =>
-            matchesGameLabel(el.textContent.trim(), 'Activity', 'guildPanel', 'activity')
-        );
-        if (activityHeader && !activityHeader.querySelector('.mwi-col-sort-icon')) {
-            const activityColIndex = Array.from(theadTr.children).indexOf(activityHeader);
-            makeColumnSortable(activityHeader, {
-                sortId: 'activity',
-                valueGetter: (trEl) => {
-                    const cell = trEl.children[activityColIndex];
-                    if (!cell) return Infinity;
-                    const text = cell.textContent?.trim() || '';
-                    // Parse the game's inactivity text ("3d ago" / zh "3d前")
-                    const days = parseDaysAgo(text);
-                    if (days !== null) return days * 1440;
-                    // Active players with SVG activity icons — group by href fragment
-                    const useEl = cell.querySelector('use');
-                    if (useEl) {
-                        const href = useEl.getAttribute('href') || useEl.getAttribute('xlink:href') || '';
-                        return href;
-                    }
-                    // Fallback
-                    return text || Infinity;
-                },
-            });
-        }
-
-        // Status column
         const statusHeader = Array.from(theadTr.children).find((el) =>
             matchesGameLabel(el.textContent.trim(), 'Status', 'guildPanel', 'status')
         );
@@ -923,7 +834,6 @@ class GuildXPDisplay {
     _renderTrialSignups(trialsContentEl) {
         if (!config.getSetting('guildTrialSignupDisplay', true)) return;
 
-        // Remove previous injection
         trialsContentEl.querySelectorAll('.mwi-trial-signups').forEach((el) => el.remove());
 
         const memberList = guildXPTracker.getMemberList();
@@ -933,10 +843,7 @@ class GuildXPDisplay {
         const unsignedSkilling = [];
         const unsignedCombat = [];
 
-        for (const member of memberList) {
-            const meta = guildXPTracker.getMemberMeta(member.characterID);
-            if (!meta) continue;
-
+        for (const meta of memberList) {
             // Members who joined after this week's reset are ineligible until next week
             if (currentWeek && meta.joinTime && new Date(meta.joinTime) >= new Date(currentWeek)) continue;
 
@@ -1030,65 +937,7 @@ class GuildXPDisplay {
         const allHistories = guildXPTracker.getAllGuildHistories();
         if (!allHistories || Object.keys(allHistories).length === 0) return;
 
-        const containerEl = tableEl.closest('[class*="LeaderboardPanel_content"]');
-        if (containerEl) containerEl.style.maxWidth = '1000px';
-
-        const tbodyEl = tableEl.querySelector('tbody');
-        if (!tbodyEl) return;
-
-        const rows = Array.from(tbodyEl.children);
-        const theadTr = tableEl.querySelector('thead tr');
-        if (!theadTr) return;
-
-        const allStats = [];
-        for (const row of rows) {
-            const name = row.children[1]?.textContent?.trim();
-            const stats = name ? guildXPTracker.getGuildStats(name, false) : { lastXPH: 0, lastDayXPH: 0 };
-            allStats.push({ name, lastXPH: stats.lastXPH, lastDayXPH: stats.lastDayXPH });
-        }
-
-        const byLastXPH = allStats.slice().sort((a, b) => b.lastXPH - a.lastXPH);
-        const byLastDayXPH = allStats.slice().sort((a, b) => b.lastDayXPH - a.lastDayXPH);
-        for (let i = 0; i < byLastXPH.length; i++) byLastXPH[i].lastXPH_rank = i + 1;
-        for (let i = 0; i < byLastDayXPH.length; i++) byLastDayXPH[i].lastDayXPH_rank = i + 1;
-
-        const insertAfter = theadTr.children.length - 1;
-
-        addColumn(tableEl, CSS_PREFIX, {
-            name: t('guildXpDisplay.lastXph'),
-            insertAfter,
-            data: allStats.map((s) => s.lastXPH),
-            format: (v, i) => (!v || v <= 0 ? '' : `${fNum(v)} ${rankBadge(allStats[i].lastXPH_rank)}`),
-            makeSortable: true,
-            sortId: 'lastXPH',
-            skipFirst: true,
-            sortData: allStats.map((s) => s.lastXPH),
-        });
-
-        addColumn(tableEl, CSS_PREFIX, {
-            name: t('guildXpDisplay.lastDayXph'),
-            insertAfter: insertAfter + 1,
-            data: allStats.map((s) => s.lastDayXPH),
-            format: (v, i) => (!v || v <= 0 ? '' : `${fNum(v)} ${rankBadge(allStats[i].lastDayXPH_rank)}`),
-            makeSortable: true,
-            sortId: 'lastDayXPH',
-            skipFirst: true,
-            sortData: allStats.map((s) => s.lastDayXPH),
-        });
-
-        const rankHeader = Array.from(theadTr.children).find((el) =>
-            matchesGameLabel(el.textContent.trim(), 'Rank', 'leaderboardPanel', 'rank')
-        );
-        if (rankHeader && !rankHeader.querySelector('.mwi-col-sort-icon')) {
-            makeColumnSortable(rankHeader, {
-                sortId: 'rank',
-                skipFirst: true,
-                valueGetter: (trEl) => {
-                    const text = trEl.children[0]?.textContent?.replace(/[^\d]/g, '');
-                    return text ? parseInt(text, 10) : 0;
-                },
-            });
-        }
+        renderXPLeaderboard(tableEl, CSS_PREFIX, (name) => guildXPTracker.getGuildStats(name, false));
     }
 
     _refreshGuildLeaderboardIfVisible() {
@@ -1126,16 +975,13 @@ class GuildXPDisplay {
             </div>
         </div>`;
 
-        // Remove existing tooltip
-        document.body.querySelectorAll(`.${CSS_PREFIX}__tooltip`).forEach((el) => el.remove());
+        this._onBarLeave();
         document.body.insertAdjacentHTML('beforeend', tooltipHTML);
     }
 
     _onBarLeave() {
-        document.body.querySelectorAll(`.${CSS_PREFIX}__tooltip`).forEach((el) => el.remove());
+        document.querySelectorAll(`.${CSS_PREFIX}__tooltip`).forEach((el) => el.remove());
     }
-
-    // ─── Cleanup ─────────────────────────────────────────────────────────────
 
     disable() {
         for (const unregister of this.unregisterObservers) {
@@ -1146,9 +992,8 @@ class GuildXPDisplay {
         this._memberObservers.clear();
         this._activityCellCache = {};
 
-        // Remove all injected elements
         document.querySelectorAll(`.${CSS_PREFIX}`).forEach((el) => el.remove());
-        document.querySelectorAll(`.${CSS_PREFIX}__tooltip`).forEach((el) => el.remove());
+        this._onBarLeave();
         document.querySelectorAll('.mwi-trial-signups').forEach((el) => el.remove());
         document.getElementById('mwi-guild-activity-hide')?.remove();
 

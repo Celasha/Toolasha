@@ -42,13 +42,13 @@ describe('buildCreditRows', () => {
         vi.clearAllMocks();
     });
 
-    test('adds a synthetic Guild Token row using the cheapest item route as its opportunity cost', () => {
+    function tokenFixture() {
         mockGetItemPrice.mockImplementation((hrid, opts) => {
             if (hrid === '/items/labyrinth_refinement_shard') return opts.mode === 'ask' ? 864_000 : 854_000;
             return 0;
         });
 
-        const itemDetailMap = {
+        return {
             '/items/labyrinth_refinement_shard': {
                 name: 'Labyrinth Refinement Shard',
                 guildCreditConversions: [{ creditItemHrid: SILVER_CREDIT, itemCount: 1, creditCount: 16 }],
@@ -58,6 +58,10 @@ describe('buildCreditRows', () => {
                 guildCreditConversions: [{ creditItemHrid: SILVER_CREDIT, itemCount: 10, creditCount: 1 }],
             },
         };
+    }
+
+    test('adds a synthetic Guild Token row using the cheapest item route as its opportunity cost', () => {
+        const itemDetailMap = tokenFixture();
 
         const rows = buildCreditRows(itemDetailMap, SILVER_CREDIT);
 
@@ -100,21 +104,7 @@ describe('buildCreditRows', () => {
     });
 
     test('omits the Guild Token row entirely when includeToken is false (guildTokenValueComparison setting off)', () => {
-        mockGetItemPrice.mockImplementation((hrid, opts) => {
-            if (hrid === '/items/labyrinth_refinement_shard') return opts.mode === 'ask' ? 864_000 : 854_000;
-            return 0;
-        });
-
-        const itemDetailMap = {
-            '/items/labyrinth_refinement_shard': {
-                name: 'Labyrinth Refinement Shard',
-                guildCreditConversions: [{ creditItemHrid: SILVER_CREDIT, itemCount: 1, creditCount: 16 }],
-            },
-            [GUILD_TOKEN]: {
-                name: 'Guild Token',
-                guildCreditConversions: [{ creditItemHrid: SILVER_CREDIT, itemCount: 10, creditCount: 1 }],
-            },
-        };
+        const itemDetailMap = tokenFixture();
 
         const rows = buildCreditRows(itemDetailMap, SILVER_CREDIT, { includeToken: false });
 
@@ -167,7 +157,7 @@ describe('pickBestRow', () => {
 
             const best = pickBestRow(rows);
             expect(best.hrid).toBe('/items/twilight_essence');
-            expect(best.sellPrice).toBeGreaterThan(0);
+            expect(best.sellPrice).toBe(187);
         }
     );
 

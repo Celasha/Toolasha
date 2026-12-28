@@ -25,9 +25,7 @@ let getChatChannelHridFromName;
 let matchDefeatDescription;
 
 beforeEach(async () => {
-    // The module caches its fragment->hrid maps on first use for the life of the module
-    // instance, so each test needs a fresh module instance to avoid bleeding gameData between
-    // cases.
+    // Translation-dependent regular expressions are cached per module.
     vi.resetModules();
     document.body.innerHTML = '';
     for (const key of Object.keys(gameI18nTranslations)) {
@@ -62,6 +60,20 @@ function attachReactRoot(element, ownerFiber) {
     });
 }
 
+test('sprite lookups recover after initialization and follow replaced detail maps', () => {
+    gameData.actionDetailMap = null;
+    gameData.skillDetailMap = null;
+    expect(getActionHridFromIconHref('actions_sprite.svg#milk')).toBeNull();
+    expect(getSkillHridFromIconHref('skills_sprite.svg#milk')).toBeNull();
+    for (const prefix of ['first', 'next']) {
+        const action = '/actions/' + prefix + '/milk';
+        const skill = '/skills/' + prefix + '/milk';
+        gameData.actionDetailMap = { [action]: {} };
+        gameData.skillDetailMap = { [skill]: {} };
+        expect(getActionHridFromIconHref('actions_sprite.svg#milk')).toBe(action);
+        expect(getSkillHridFromIconHref('skills_sprite.svg#milk')).toBe(skill);
+    }
+});
 describe('getActionHridFromIconHref', () => {
     beforeEach(() => {
         gameData.actionDetailMap = {
@@ -113,6 +125,20 @@ describe('getSkillHridFromIconHref', () => {
     test('returns null for a missing href', () => {
         expect(getSkillHridFromIconHref(undefined)).toBeNull();
     });
+});
+
+test('action panels prefer a stable ID and ignore injected inventory text in the localized fallback', async () => {
+    const { getActionHridFromPanel } = await import('./action-panel-identity.js');
+    const panel = document.createElement('div');
+    panel.innerHTML = '<div class="SkillActionDetail_name__test">挤奶 <span>(20)</span></div>';
+    gameData.actionDetailMap = { '/actions/milking/cow': { name: 'Cow' } };
+    gameI18nTranslations['action./actions/milking/cow'] = '挤奶';
+    const owner = { memoizedProps: { actionDetail: { hrid: '/actions/milking/sheep' } } };
+    attachReactRoot(panel, owner);
+
+    expect(getActionHridFromPanel(panel)).toBe('/actions/milking/sheep');
+    owner.memoizedProps = {};
+    expect(getActionHridFromPanel(panel)).toBe('/actions/milking/cow');
 });
 
 describe('getActionHridFromFiber', () => {

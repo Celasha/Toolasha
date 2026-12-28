@@ -34,17 +34,11 @@ vi.mock('../../utils/game-i18n.js', () => ({
 const { parseCombatInfo } = await import('./combat-summary.js');
 
 describe('parseCombatInfo — zh client dual-match (BUG #22)', () => {
+    const expected = { days: 1, hours: 2, minutes: 30, seconds: 15, battles: 150, deaths: 3 };
+
     test('parses English combat info', () => {
-        const text = 'Combat Duration: 1d 2h 30m 15s. Battles: 150. Deaths: 3.';
-        const result = parseCombatInfo(text);
-        expect(result).toEqual({
-            days: 1,
-            hours: 2,
-            minutes: 30,
-            seconds: 15,
-            battles: 150,
-            deaths: 3,
-        });
+        const text = 'Combat Duration: 1d 2h 30m 15s • Battles: 150 • Deaths: 3.';
+        expect(parseCombatInfo(text)).toEqual(expected);
     });
 
     // Uses a Chinese full-width "。" separator instead of ASCII "." between segments.
@@ -54,30 +48,14 @@ describe('parseCombatInfo — zh client dual-match (BUG #22)', () => {
     // rather than being silently rescued by the generic structural fallback.
     test('parses Chinese combat info using the real templated labels', () => {
         const text = '战斗时间: 1d 2h 30m 15s。交战: 150。战败: 3。';
-        const result = parseCombatInfo(text);
-        expect(result).toEqual({
-            days: 1,
-            hours: 2,
-            minutes: 30,
-            seconds: 15,
-            battles: 150,
-            deaths: 3,
-        });
+        expect(parseCombatInfo(text)).toEqual(expected);
     });
 
     test('falls back to structure-only regex when labels are unknown', () => {
         // Simulate a locale where translateGameName returns the fallback (English)
         // but the actual DOM has different text. The structure-only regex still matches.
         const text = 'XYZ: 1d 2h 30m 15s. ABC: 150. DEF: 3.';
-        const result = parseCombatInfo(text);
-        expect(result).toEqual({
-            days: 1,
-            hours: 2,
-            minutes: 30,
-            seconds: 15,
-            battles: 150,
-            deaths: 3,
-        });
+        expect(parseCombatInfo(text)).toEqual(expected);
     });
 
     test('returns null for unparseable text', () => {

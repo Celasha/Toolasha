@@ -5,7 +5,7 @@
  * which task icons are displayed. Based on MWI Task Manager implementation.
  *
  * Features:
- * - Battle icon toggle (shows/hides all combat task icons)
+ * - Battle icon toggle for dungeon badges
  * - Individual dungeon toggles (4 dungeons)
  * - Visual state indication (opacity 1.0 = active, 0.3 = inactive)
  * - Task count badges on each icon
@@ -30,12 +30,9 @@ const STORAGE_KEYS = {
 class TaskIconFilters {
     constructor() {
         this.filterIcons = new Map(); // Map of filter ID -> DOM element
-        this.currentCounts = new Map(); // Map of filter ID -> task count
         this.taskListObserver = null;
-        this.filterBar = null; // Reference to filter bar DOM element
-        this.settingChangeHandler = null; // Handler for setting changes
+        this.filterBar = null;
         this.stateLoadPromise = null;
-        this.isStateLoaded = false;
         this.manifestUrls = {}; // Sprite URLs from asset manifest
         this.state = {
             battle: true,
@@ -47,54 +44,24 @@ class TaskIconFilters {
             '/actions/combat/chimerical_den': {
                 id: 'chimerical_den',
                 name: 'Chimerical Den',
-                spriteId: 'chimerical_den',
             },
             '/actions/combat/sinister_circus': {
                 id: 'sinister_circus',
                 name: 'Sinister Circus',
-                spriteId: 'sinister_circus',
             },
             '/actions/combat/enchanted_fortress': {
                 id: 'enchanted_fortress',
                 name: 'Enchanted Fortress',
-                spriteId: 'enchanted_fortress',
             },
             '/actions/combat/pirate_cove': {
                 id: 'pirate_cove',
                 name: 'Pirate Cove',
-                spriteId: 'pirate_cove',
             },
         };
     }
 
-    /**
-     * Initialize the task icon filters feature
-     */
-    initialize() {
-        // Note: Filter bar is added by task-sorter.js when task panel appears
-
-        this.loadState();
-
-        // Pre-fetch asset manifest so sprite URLs are ready when icons render
-        assetManifest.fetchManifest().then((urls) => {
-            this.manifestUrls = urls;
-        });
-
-        // Listen for taskIconsDungeons setting changes
-        this.settingChangeHandler = (enabled) => {
-            if (this.filterBar) {
-                this.filterBar.style.display = enabled ? 'flex' : 'none';
-            }
-        };
-        config.onSettingChange('taskIconsDungeons', this.settingChangeHandler);
-    }
-
-    async loadState() {
-        if (this.stateLoadPromise) {
-            return this.stateLoadPromise;
-        }
-
-        this.stateLoadPromise = this.loadStateInternal();
+    loadState() {
+        this.stateLoadPromise ??= this.loadStateInternal();
         return this.stateLoadPromise;
     }
 
@@ -115,7 +82,6 @@ class TaskIconFilters {
         } catch (error) {
             console.error('[TaskIconFilters] Failed to load filter state:', error);
         } finally {
-            this.isStateLoaded = true;
             this.updateAllIconStates();
             this.dispatchFilterChange('init');
         }
@@ -170,27 +136,17 @@ class TaskIconFilters {
      * Cleanup when feature is disabled
      */
     cleanup() {
-        // Remove setting change listener
-        if (this.settingChangeHandler) {
-            config.offSettingChange('taskIconsDungeons', this.settingChangeHandler);
-            this.settingChangeHandler = null;
-        }
-
-        // Disconnect task list observer
         if (this.taskListObserver) {
             this.taskListObserver();
             this.taskListObserver = null;
         }
 
-        // Remove filter bar from DOM
         if (this.filterBar) {
             this.filterBar.remove();
             this.filterBar = null;
         }
 
-        // Clear maps
         this.filterIcons.clear();
-        this.currentCounts.clear();
     }
 
     /**
@@ -199,7 +155,6 @@ class TaskIconFilters {
      * @param {HTMLElement} headerElement - Task panel header element
      */
     async addFilterBar(headerElement) {
-        // Check if we already added filters to this header
         if (headerElement.querySelector('[data-mwi-task-filters]')) {
             return;
         }
@@ -220,14 +175,12 @@ class TaskIconFilters {
             return;
         }
 
-        // Create container for filter icons
         this.filterBar = document.createElement('div');
         this.filterBar.setAttribute('data-mwi-task-filters', 'true');
         this.filterBar.style.gap = '8px';
         this.filterBar.style.alignItems = 'center';
         this.filterBar.style.marginLeft = '8px';
 
-        // Check if taskIconsDungeons setting is enabled
         const isEnabled = config.getSetting('taskIconsDungeons');
         this.filterBar.style.display = isEnabled ? 'flex' : 'none';
 
@@ -247,7 +200,7 @@ class TaskIconFilters {
             const dungeonIcon = this.createFilterIcon(
                 dungeon.id,
                 getActionName(hrid, dungeon.name),
-                dungeon.spriteId,
+                dungeon.id,
                 () => this.getDungeonFilterEnabled(hrid),
                 'actions'
             );
@@ -263,10 +216,8 @@ class TaskIconFilters {
             headerElement.appendChild(this.filterBar);
         }
 
-        // Initial count update
         this.updateCounts(panel);
 
-        // Start observing task list for count updates
         this.observeTaskList(panel);
     }
 
@@ -287,10 +238,8 @@ class TaskIconFilters {
         container.style.userSelect = 'none';
         container.title = title;
 
-        // Get sprite URL from manifest
         const spriteUrl = this.manifestUrls[spriteType] || null;
 
-        // Create SVG icon
         if (spriteUrl) {
             const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             svg.setAttribute('width', '24');
@@ -299,14 +248,12 @@ class TaskIconFilters {
             svg.style.display = 'block';
             svg.style.transition = 'opacity 0.2s';
 
-            // Create use element with external sprite reference
             const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
             use.setAttribute('href', `${spriteUrl}#${symbolId}`);
             svg.appendChild(use);
             container.appendChild(svg);
         }
 
-        // Create count badge
         const countBadge = document.createElement('span');
         countBadge.setAttribute('data-count-badge', 'true');
         countBadge.style.position = 'absolute';
@@ -321,12 +268,10 @@ class TaskIconFilters {
         countBadge.textContent = '*0';
         container.appendChild(countBadge);
 
-        // Click handler
         container.addEventListener('click', () => {
             this.handleFilterClick(id);
         });
 
-        // Set initial state
         this.updateIconState(container, getEnabled());
 
         return container;
@@ -338,12 +283,10 @@ class TaskIconFilters {
      */
     handleFilterClick(filterId) {
         if (filterId === 'battle') {
-            // Toggle battle filter
             const currentState = this.getBattleFilterEnabled();
             this.state.battle = !currentState;
             storage.set(STORAGE_KEYS.battle, this.state.battle, 'settings', true);
         } else {
-            // Toggle dungeon filter
             const dungeonHrid = Object.keys(this.dungeonConfig).find(
                 (hrid) => this.dungeonConfig[hrid].id === filterId
             );
@@ -355,10 +298,8 @@ class TaskIconFilters {
             }
         }
 
-        // Update all icon states
         this.updateAllIconStates();
 
-        // Dispatch custom event to notify other components
         this.dispatchFilterChange(filterId);
     }
 
@@ -400,13 +341,11 @@ class TaskIconFilters {
      * Update all icon states based on current config
      */
     updateAllIconStates() {
-        // Update battle icon
         const battleIcon = this.filterIcons.get('battle');
         if (battleIcon) {
             this.updateIconState(battleIcon, this.getBattleFilterEnabled());
         }
 
-        // Update dungeon icons
         Object.entries(this.dungeonConfig).forEach(([hrid, dungeon]) => {
             const dungeonIcon = this.filterIcons.get(dungeon.id);
             if (dungeonIcon) {
@@ -420,26 +359,17 @@ class TaskIconFilters {
      * @param {HTMLElement} panel - Task panel container
      */
     updateCounts(panel) {
-        // Find all task items in the panel
         const taskItems = panel.querySelectorAll(GAME.TASK_CARD);
 
-        // Count tasks for each filter
-        const counts = {
-            battle: 0,
-            chimerical_den: 0,
-            sinister_circus: 0,
-            enchanted_fortress: 0,
-            pirate_cove: 0,
-        };
+        const counts = { battle: 0 };
+        for (const dungeon of Object.values(this.dungeonConfig)) counts[dungeon.id] = 0;
 
         taskItems.forEach((taskItem) => {
-            // Check if this is a combat task
             const isCombatTask = this.isTaskCombat(taskItem);
 
             if (isCombatTask) {
                 counts.battle++;
 
-                // Check which dungeon this task is for
                 const dungeonType = this.getTaskDungeonType(taskItem);
                 if (dungeonType && counts.hasOwnProperty(dungeonType)) {
                     counts[dungeonType]++;
@@ -447,14 +377,12 @@ class TaskIconFilters {
             }
         });
 
-        // Update count badges
         this.filterIcons.forEach((icon, filterId) => {
             const count = counts[filterId] || 0;
             const countBadge = icon.querySelector('[data-count-badge]');
             if (countBadge) {
                 countBadge.textContent = `*${count}`;
             }
-            this.currentCounts.set(filterId, count);
         });
     }
 
@@ -475,22 +403,15 @@ class TaskIconFilters {
      * @returns {string|null} Dungeon ID or null if not a dungeon task
      */
     getTaskDungeonType(taskItem) {
-        // Look for dungeon badge icons (using class, not ID)
         const badges = taskItem.querySelectorAll('.mwi-task-icon-dungeon svg use');
 
-        if (!badges || badges.length === 0) {
-            return null;
-        }
-
-        // Check each badge to identify the dungeon
         for (const badge of badges) {
             const href = badge.getAttribute('href') || badge.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
 
             if (!href) continue;
 
-            // Match href to dungeon config
-            for (const [_hrid, dungeon] of Object.entries(this.dungeonConfig)) {
-                if (href.includes(dungeon.spriteId)) {
+            for (const dungeon of Object.values(this.dungeonConfig)) {
+                if (href.includes(dungeon.id)) {
                     return dungeon.id;
                 }
             }
@@ -504,19 +425,16 @@ class TaskIconFilters {
      * @param {HTMLElement} panel - Task panel container
      */
     observeTaskList(panel) {
-        // Find the task list container
         const taskList = panel.querySelector(GAME.TASK_LIST);
         if (!taskList) {
             console.warn('[TaskIconFilters] Could not find task list');
             return;
         }
 
-        // Disconnect existing observer if any
         if (this.taskListObserver) {
             this.taskListObserver();
         }
 
-        // Create new observer
         this.taskListObserver = createMutationWatcher(
             taskList,
             () => {
@@ -560,6 +478,5 @@ class TaskIconFilters {
     }
 }
 
-// Export singleton instance
 const taskIconFilters = new TaskIconFilters();
 export default taskIconFilters;

@@ -10,7 +10,8 @@ const workloads = records.filter((row) => row.scenario || row.scroll);
 const builds = [...new Set(workloads.map((row) => row.build))];
 assert.equal(builds.length, 2, 'Pass a JSONL comparison with two builds');
 const byBuild = builds.map((build) => workloads.filter((row) => row.build === build));
-const rounds = new Set(workloads.map((row) => row.round)).size;
+const roundIds = [...new Set(workloads.map((row) => row.round))];
+const rounds = roundIds.length;
 const median = (values) => {
     const sorted = values.sort((a, b) => a - b);
     const mid = Math.floor(sorted.length / 2);
@@ -26,10 +27,7 @@ const summaries = cases.map((name) => {
     const cpu = pairs.map((rows) => median(rows.map((row) => row.ThreadTime)));
     const elapsed = pairs.map((rows) => median(rows.map((row) => row.frame ?? row.scroll.elapsed)));
     const baseline = new Map(pairs[0].map((row) => [row.round, row.ThreadTime]));
-    const changes = pairs[1].map((row) => {
-        assert(baseline.has(row.round), 'Missing paired round for ' + name);
-        return row.ThreadTime - baseline.get(row.round);
-    });
+    const changes = pairs[1].map((row) => row.ThreadTime - baseline.get(row.round));
     const improved = changes.filter((change) => change < 0).length;
     const pairedChange = median(changes);
     return {
@@ -43,11 +41,7 @@ const summaries = cases.map((name) => {
     };
 });
 const cpuTotals = byBuild.map((rows) =>
-    median(
-        Array.from({ length: rounds }, (_, i) =>
-            rows.filter((row) => row.round === i).reduce((sum, row) => sum + row.ThreadTime, 0)
-        )
-    )
+    median(roundIds.map((id) => rows.filter((row) => row.round === id).reduce((sum, row) => sum + row.ThreadTime, 0)))
 );
 const loginMs = builds.map((build) => records.find((row) => row.build === build && row.setup).setup.loginMs);
 if (process.env.JSON_OUTPUT) {

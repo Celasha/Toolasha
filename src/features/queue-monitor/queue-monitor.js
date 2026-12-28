@@ -33,7 +33,6 @@ export default {
     },
 
     disable: () => {
-        queueSnapshot.disable();
         queueMonitorUI.disable();
 
         if (settingChangeHandler) {

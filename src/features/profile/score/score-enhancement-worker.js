@@ -2,9 +2,7 @@
  * Score Enhancement Worker Manager (TLA-041C)
  *
  * Dedicated Blob-worker manager for the Profile Score's cost-only enhancement expectation kernel.
- * Deliberately separate from `src/utils/enhancement-worker-manager.js` (the older generic
- * enhancement-tooltip worker) - that worker's inline implementation has fixed matrix sizing and no
- * `startLevel` support, so it is not a safe drop-in for the Score's per-start-level statistics.
+ * Profile scores need a variable table size and probabilities for each starting level.
  *
  * Caching lives on the main-thread side (`expectationCache`), keyed by the table size and parameters that
  * affect Markov transition probabilities (`buildExpectationCacheKey`) - `speedBonus`, market
@@ -41,10 +39,7 @@ export function buildExpectationCacheKey({
 
 // Inline copy of `calculateScoreEnhancementExpectationTables` (+ its `solveTwoRightHandSides`
 // helper) from `enhancement-expectation-kernel.js`, since a Blob-URL worker can't import this
-// project's ES modules - the same duplication tradeoff `ev-worker-manager.js`/
-// `enhancement-worker-manager.js`/`risk-of-ruin-worker-manager.js` already accept. Keep this
-// manually in sync with the exported kernel; `enhancement-expectation-kernel.test.js` exercises the
-// exported version against canonical semantics and the worker test checks this string against it.
+// project's ES modules. The worker test checks the inline implementation against the kernel.
 const WORKER_SCRIPT = `
 const BASE_SUCCESS_RATES = [50,45,45,40,40,40,35,35,35,35,30,30,30,30,30,30,30,30,30,30];
 
@@ -112,6 +107,7 @@ function calculateScoreEnhancementExpectationTables(params) {
             ? 1 + (toolBonus + 0.05 * (enhancingLevel - itemLevel)) / 100
             : 1 - 0.5 * (1 - enhancingLevel / itemLevel) + toolBonus / 100;
 
+    const skipRatio = blessedTea ? Math.max(0, Math.min(1, 0.01 * guzzlingBonus)) : 0;
     const targets = new Array(maxTarget + 1);
     for (let targetLevel = 1; targetLevel <= maxTarget; targetLevel++) {
         const protectFromValues = [0];
@@ -142,23 +138,23 @@ function calculateScoreEnhancementExpectationTables(params) {
                 const baseRate = BASE_SUCCESS_RATES[state] / 100;
                 const successChance = Math.max(0, Math.min(1, baseRate * successMultiplier));
                 const failureChance = 1 - successChance;
-                const failureDestination = protectFrom > 0 && state >= protectFrom ? state - 1 : 0;
+                const protectedAttempt = protectFrom > 0 && state >= protectFrom;
+                const failureDestination = protectedAttempt ? state - 1 : 0;
 
                 if (blessedTea) {
-                    const skipRatio = Math.max(0, Math.min(1, 0.01 * guzzlingBonus));
                     const skipChance = successChance * skipRatio;
                     const normalChance = successChance - skipChance;
-                    const normalDestination = Math.min(targetLevel, state + 1);
-                    const skipDestination = Math.min(targetLevel, state + 2);
+                    const normalDestination = state + 1;
+                    const skipDestination = state + 2;
                     if (normalDestination < targetLevel) matrix[state][normalDestination] -= normalChance;
                     if (skipDestination < targetLevel) matrix[state][skipDestination] -= skipChance;
                 } else {
-                    const successDestination = Math.min(targetLevel, state + 1);
+                    const successDestination = state + 1;
                     if (successDestination < targetLevel) matrix[state][successDestination] -= successChance;
                 }
 
-                if (failureDestination < targetLevel) matrix[state][failureDestination] -= failureChance;
-                if (protectFrom > 0 && state >= protectFrom) protectionReward[state] = failureChance;
+                matrix[state][failureDestination] -= failureChance;
+                if (protectedAttempt) protectionReward[state] = failureChance;
             }
 
             strategies.push({
@@ -206,7 +202,7 @@ export function getScoreEnhancementExpectationTable(params) {
 
     const promise = (async () => {
         const pool = await getWorkerPool();
-        return pool.execute({ action: 'calculate', params: { ...params, maxTarget: params.maxTarget || 20 } });
+        return pool.execute({ params: { ...params } });
     })();
 
     promise.catch(() => {
@@ -216,7 +212,7 @@ export function getScoreEnhancementExpectationTable(params) {
     expectationCache.set(cacheKey, promise);
     if (expectationCache.size > MAX_CACHE_ENTRIES) {
         const oldestKey = expectationCache.keys().next().value;
-        if (oldestKey !== cacheKey) expectationCache.delete(oldestKey);
+        expectationCache.delete(oldestKey);
     }
 
     return promise;
@@ -237,5 +233,5 @@ export function terminateScoreEnhancementWorkerPool() {
         workerPool.terminate();
         workerPool = null;
     }
-    expectationCache.clear();
+    clearScoreEnhancementExpectationCache();
 }

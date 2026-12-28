@@ -14,7 +14,8 @@ import { coinifyHistoryTracker } from './coinify-history-tracker.js';
 import { decomposeHistoryTracker } from './decompose-history-tracker.js';
 import { formatKMB, formatDateTime, formatFixed } from '../../utils/formatters.js';
 import { getItemName as getLocalizedItemName, getActionName } from '../../utils/game-i18n.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
+import { createAlchemyTab } from './alchemy-tab.js';
+import { findItemsSpriteUrl } from '../../utils/dom.js';
 
 const CATALYST_OF_COINIFICATION_HRID = '/items/catalyst_of_coinification';
 const CATALYST_OF_DECOMPOSITION_HRID = '/items/catalyst_of_decomposition';
@@ -120,6 +121,25 @@ const TYPE_CONFIGS = {
     },
 };
 
+function sortedResults(session, supportSelfReturn) {
+    return Object.entries(session.results || {}).sort(([, a], [, b]) => {
+        if (supportSelfReturn) {
+            if (a.isSelfReturn && !b.isSelfReturn) return 1;
+            if (!a.isSelfReturn && b.isSelfReturn) return -1;
+        }
+        return (b.totalValue || 0) - (a.totalValue || 0);
+    });
+}
+
+function resultText(name, result, selfReturn) {
+    if (selfReturn) return t('alchemyHistoryViewer.selfReturnResultLine', { name, count: result.count });
+    const total = formatKMB(result.totalValue || 0, 1);
+    const each = formatKMB(result.priceEach || 0, 1);
+    return (
+        t('alchemyHistoryViewer.resultLine', { name, count: result.count, total, each }) +
+        (result.isOutlier ? ' ⚠' : '')
+    );
+}
 class AlchemyHistoryViewer {
     constructor() {
         this.isInitialized = false;
@@ -127,8 +147,7 @@ class AlchemyHistoryViewer {
         this.enabledTypes = [];
         this.activeType = null;
 
-        // Per-type state (sessions/filters/pagination/sort) so switching types preserves each
-        // type's own filter/page position rather than resetting on every switch.
+        // Each type retains its filters, sort and page size. Applying filters resets the current page.
         this.typeState = {};
         TYPE_ORDER.forEach((type) => {
             this.typeState[type] = {
@@ -148,15 +167,12 @@ class AlchemyHistoryViewer {
         this.activeFilterButton = null;
         this.popupCloseHandler = null;
 
-        // Tab injection
         this.alchemyTab = null;
         this.tabWatcher = null;
 
         // Caches (shared across types - item names/sprite URL don't vary by alching type)
         this.itemNameCache = new Map();
         this.itemsSpriteUrl = null;
-
-        this.timerRegistry = createTimerRegistry();
     }
 
     /**
@@ -208,7 +224,7 @@ class AlchemyHistoryViewer {
             this.modal.remove();
             this.modal = null;
         }
-        this.timerRegistry.clearAll();
+        this.closeActiveFilterPopup();
         this.isInitialized = false;
     }
 
@@ -224,7 +240,6 @@ class AlchemyHistoryViewer {
             const tablist = document.querySelector('[role="tablist"]');
             if (!tablist) return;
 
-            // Already injected?
             if (tablist.querySelector('[data-mwi-alchemy-history-tab="true"]')) return;
 
             // Clone an existing tab for structure - matched by the native (English) tab text for
@@ -243,29 +258,12 @@ class AlchemyHistoryViewer {
             );
             if (!referenceTab) return;
 
-            const tab = referenceTab.cloneNode(true);
-            tab.setAttribute('data-mwi-alchemy-history-tab', 'true');
-            tab.classList.remove('Mui-selected');
-            tab.setAttribute('aria-selected', 'false');
-            tab.setAttribute('tabindex', '-1');
-
-            const label = t('alchemyHistoryViewer.unifiedModalTitle');
-            const badge = tab.querySelector('.TabsComponent_badge__1Du26');
-            if (badge) {
-                // Replace first text node (the label) while keeping badge span
-                const badgeSpan = badge.querySelector('.MuiBadge-badge');
-                badge.textContent = '';
-                badge.appendChild(document.createTextNode(label));
-                if (badgeSpan) badge.appendChild(badgeSpan);
-            } else {
-                tab.textContent = label;
-            }
-
-            tab.addEventListener('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                this.openModal();
-            });
+            const tab = createAlchemyTab(
+                referenceTab,
+                'data-mwi-alchemy-history-tab',
+                t('alchemyHistoryViewer.unifiedModalTitle'),
+                () => this.openModal()
+            );
 
             tablist.appendChild(tab);
             tablist.style.overflowX = 'auto';
@@ -394,7 +392,6 @@ class AlchemyHistoryViewer {
             justify-content: space-between;
         `;
 
-        // Active filter badges row
         const badges = document.createElement('div');
         badges.className = 'mwi-alchemy-history-badges';
         badges.style.cssText = `
@@ -406,12 +403,10 @@ class AlchemyHistoryViewer {
             margin-bottom: 10px;
         `;
 
-        // Table container
         const tableContainer = document.createElement('div');
         tableContainer.className = 'mwi-alchemy-history-table-container';
         tableContainer.style.cssText = 'overflow-x: auto;';
 
-        // Pagination
         const pagination = document.createElement('div');
         pagination.className = 'mwi-alchemy-history-pagination';
         pagination.style.cssText = `
@@ -467,21 +462,19 @@ class AlchemyHistoryViewer {
      * Switch the modal to show a different type: loads that type's sessions fresh (alchemy
      * session history can change in near-real-time while a character is actively alchemy-ing,
      * so always reloading avoids showing stale attempt counts after switching tabs), then
-     * re-renders. Per-type filter/sort/page state is preserved across switches.
+     * re-renders the first page with that type's filters, sort and page size.
      * @param {string} type
      */
     async switchType(type) {
         this.activeType = type;
         this.closeActiveFilterPopup();
         this.state.sessions = await this.activeConfig.tracker.loadSessions();
-        this.state.cachedDateRange = null;
         this.applyFilters();
 
         this.modal.querySelector('.mwi-alchemy-history-title').textContent = t('alchemyHistoryViewer.historyTabTitle', {
             actionName: t(this.activeConfig.actionNameKey),
         });
 
-        this.renderSwitcher();
         this.renderTable();
     }
 
@@ -497,7 +490,7 @@ class AlchemyHistoryViewer {
 
         const hasDateFilter = !!(state.filters.dateFrom || state.filters.dateTo);
         let dateToEndOfDay = null;
-        if (hasDateFilter && state.filters.dateTo) {
+        if (state.filters.dateTo) {
             dateToEndOfDay = new Date(state.filters.dateTo);
             dateToEndOfDay.setHours(23, 59, 59, 999);
         }
@@ -670,10 +663,10 @@ class AlchemyHistoryViewer {
             headerContent.style.cssText = 'display: flex; align-items: center; gap: 8px;';
 
             const labelSpan = document.createElement('span');
-            labelSpan.style.cursor = 'pointer';
 
             // Computed columns (starting with _) and 'results' are not directly sortable by field
             const isSortable = !col.key.startsWith('_') && col.key !== 'results';
+            labelSpan.style.cursor = isSortable ? 'pointer' : 'default';
             const isCatalystCol = col.key.startsWith('_catalyst');
 
             if (isSortable) {
@@ -696,11 +689,9 @@ class AlchemyHistoryViewer {
             } else if (isCatalystCol) {
                 // Render icon as header with item name as tooltip
                 labelSpan.title = col.label;
-                labelSpan.style.cursor = 'default';
                 this.appendItemIcon(labelSpan, col.catalystHrid, 20);
             } else {
                 labelSpan.textContent = col.label;
-                labelSpan.style.cursor = 'default';
             }
 
             headerContent.appendChild(labelSpan);
@@ -879,8 +870,7 @@ class AlchemyHistoryViewer {
      * @param {Object} activeConfig
      */
     renderResultsCell(cell, session, activeConfig) {
-        const results = session.results || {};
-        const entries = Object.entries(results);
+        const entries = sortedResults(session, activeConfig.resultsSupportSelfReturn);
 
         if (entries.length === 0) {
             const span = document.createElement('span');
@@ -890,36 +880,17 @@ class AlchemyHistoryViewer {
             return;
         }
 
-        const sortedEntries = activeConfig.resultsSupportSelfReturn
-            ? entries.sort(([, a], [, b]) => {
-                  if (a.isSelfReturn && !b.isSelfReturn) return 1;
-                  if (!a.isSelfReturn && b.isSelfReturn) return -1;
-                  return (b.totalValue || 0) - (a.totalValue || 0);
-              })
-            : entries.sort(([, a], [, b]) => (b.totalValue || 0) - (a.totalValue || 0));
-
-        sortedEntries.forEach(([itemHrid, result]) => {
+        entries.forEach(([itemHrid, result]) => {
             const line = document.createElement('div');
             line.style.cssText = 'display: flex; align-items: center; gap: 6px; margin-bottom: 2px;';
 
             this.appendItemIcon(line, itemHrid, 16);
 
             const text = document.createElement('span');
-            const name = this.getItemName(itemHrid);
-
-            if (activeConfig.resultsSupportSelfReturn && result.isSelfReturn) {
-                text.textContent = t('alchemyHistoryViewer.selfReturnResultLine', { name, count: result.count });
-                text.style.color = '#888';
-            } else {
-                const total = formatKMB(result.totalValue || 0, 1);
-                const each = formatKMB(result.priceEach || 0, 1);
-                text.textContent =
-                    t('alchemyHistoryViewer.resultLine', { name, count: result.count, total, each }) +
-                    (result.isOutlier ? ' ⚠' : '');
-                if (result.isOutlier) {
-                    text.title = t('marketData.outlierPriceWarningTooltip');
-                }
-            }
+            const selfReturn = activeConfig.resultsSupportSelfReturn && result.isSelfReturn;
+            text.textContent = resultText(this.getItemName(itemHrid), result, selfReturn);
+            if (selfReturn) text.style.color = '#888';
+            else if (result.isOutlier) text.title = t('marketData.outlierPriceWarningTooltip');
 
             line.appendChild(text);
             cell.appendChild(line);
@@ -960,7 +931,6 @@ class AlchemyHistoryViewer {
         const controls = this.modal.querySelector('.mwi-alchemy-history-controls');
         while (controls.firstChild) controls.removeChild(controls.firstChild);
 
-        // Stats
         const stats = document.createElement('span');
         stats.style.cssText = 'color: #aaa; font-size: 14px;';
         stats.textContent = t('alchemyHistoryViewer.sessionCountStat', { count: this.state.filteredSessions.length });
@@ -969,37 +939,18 @@ class AlchemyHistoryViewer {
         const rightGroup = document.createElement('div');
         rightGroup.style.cssText = 'display: flex; gap: 8px; align-items: center;';
 
-        // Clear All Filters button (only when filters active)
-        if (this.hasAnyFilter()) {
-            const clearFiltersBtn = document.createElement('button');
-            clearFiltersBtn.textContent = t('marketHistory.clearAllFiltersButton');
-            clearFiltersBtn.style.cssText = `
-                padding: 6px 12px; background: #e67e22; color: white;
-                border: none; border-radius: 4px; cursor: pointer;
-            `;
-            clearFiltersBtn.addEventListener('click', () => this.clearAllFilters());
-            rightGroup.appendChild(clearFiltersBtn);
-        }
-
-        // Export button
-        const exportBtn = document.createElement('button');
-        exportBtn.textContent = t('customTabsUi.exportButton');
-        exportBtn.style.cssText = `
-            padding: 6px 12px; background: #2563eb; color: white;
-            border: none; border-radius: 4px; cursor: pointer;
-        `;
-        exportBtn.addEventListener('click', () => this.exportHistory());
-        rightGroup.appendChild(exportBtn);
-
-        // Clear History button
-        const clearBtn = document.createElement('button');
-        clearBtn.textContent = t('marketHistory.clearHistoryButton');
-        clearBtn.style.cssText = `
-            padding: 6px 12px; background: #dc2626; color: white;
-            border: none; border-radius: 4px; cursor: pointer;
-        `;
-        clearBtn.addEventListener('click', () => this.clearHistory());
-        rightGroup.appendChild(clearBtn);
+        const appendButton = (label, background, onClick) => {
+            const button = document.createElement('button');
+            button.textContent = label;
+            button.style.cssText = `padding: 6px 12px; background: ${background}; color: white;
+                border: none; border-radius: 4px; cursor: pointer;`;
+            button.addEventListener('click', onClick);
+            rightGroup.appendChild(button);
+        };
+        if (this.hasAnyFilter())
+            appendButton(t('marketHistory.clearAllFiltersButton'), '#e67e22', () => this.clearAllFilters());
+        appendButton(t('customTabsUi.exportButton'), '#2563eb', () => this.exportHistory());
+        appendButton(t('marketHistory.clearHistoryButton'), '#dc2626', () => this.clearHistory());
 
         controls.appendChild(rightGroup);
     }
@@ -1130,9 +1081,6 @@ class AlchemyHistoryViewer {
         showAllCheckbox.style.cursor = 'pointer';
         showAllCheckbox.addEventListener('change', (e) => {
             state.showAll = e.target.checked;
-            rowsInput.disabled = state.showAll;
-            rowsInput.style.background = state.showAll ? '#333' : '#1a1a1a';
-            rowsInput.style.color = state.showAll ? '#666' : '#fff';
             state.currentPage = 1;
             this.renderTable();
         });
@@ -1150,17 +1098,21 @@ class AlchemyHistoryViewer {
         if (!state.showAll) {
             const totalPages = this.getTotalPages();
 
-            const prevBtn = document.createElement('button');
-            prevBtn.textContent = '◀';
-            prevBtn.disabled = state.currentPage === 1;
-            prevBtn.style.cssText = `
-                padding: 4px 12px;
-                background: ${state.currentPage === 1 ? '#333' : '#4a90e2'};
-                color: ${state.currentPage === 1 ? '#666' : 'white'};
-                border: none; border-radius: 4px;
-                cursor: ${state.currentPage === 1 ? 'default' : 'pointer'};
-            `;
-            prevBtn.addEventListener('click', () => {
+            const pageButton = (label, disabled, onClick) => {
+                const button = document.createElement('button');
+                button.textContent = label;
+                button.disabled = disabled;
+                button.style.cssText = `
+                    padding: 4px 12px;
+                    background: ${disabled ? '#333' : '#4a90e2'};
+                    color: ${disabled ? '#666' : 'white'};
+                    border: none; border-radius: 4px;
+                    cursor: ${disabled ? 'default' : 'pointer'};
+                `;
+                button.addEventListener('click', onClick);
+                return button;
+            };
+            const prevBtn = pageButton('◀', state.currentPage === 1, () => {
                 if (state.currentPage > 1) {
                     state.currentPage--;
                     this.renderTable();
@@ -1173,17 +1125,7 @@ class AlchemyHistoryViewer {
                 total: totalPages || 1,
             });
 
-            const nextBtn = document.createElement('button');
-            nextBtn.textContent = '▶';
-            nextBtn.disabled = state.currentPage >= totalPages;
-            nextBtn.style.cssText = `
-                padding: 4px 12px;
-                background: ${state.currentPage >= totalPages ? '#333' : '#4a90e2'};
-                color: ${state.currentPage >= totalPages ? '#666' : 'white'};
-                border: none; border-radius: 4px;
-                cursor: ${state.currentPage >= totalPages ? 'default' : 'pointer'};
-            `;
-            nextBtn.addEventListener('click', () => {
+            const nextBtn = pageButton('▶', state.currentPage >= totalPages, () => {
                 if (state.currentPage < totalPages) {
                     state.currentPage++;
                     this.renderTable();
@@ -1211,7 +1153,6 @@ class AlchemyHistoryViewer {
      * @param {HTMLElement} buttonElement
      */
     showFilterPopup(columnKey, buttonElement) {
-        // Toggle behavior
         if (this.activeFilterPopup && this.activeFilterButton === buttonElement) {
             this.closeActiveFilterPopup();
             return;
@@ -1251,8 +1192,7 @@ class AlchemyHistoryViewer {
                 this.closeActiveFilterPopup();
             }
         };
-        const timeoutId = setTimeout(() => document.addEventListener('click', this.popupCloseHandler), 10);
-        this.timerRegistry.registerTimeout(timeoutId);
+        document.addEventListener('click', this.popupCloseHandler);
     }
 
     /**
@@ -1270,6 +1210,11 @@ class AlchemyHistoryViewer {
         this.activeFilterButton = null;
     }
 
+    _finishFilterEdit() {
+        this.applyFilters();
+        this.renderTable();
+        this.closeActiveFilterPopup();
+    }
     /**
      * Create date range filter popup
      * @returns {HTMLElement}
@@ -1327,16 +1272,12 @@ class AlchemyHistoryViewer {
             () => {
                 state.filters.dateFrom = fromInput.input.value ? new Date(fromInput.input.value) : null;
                 state.filters.dateTo = toInput.input.value ? new Date(toInput.input.value) : null;
-                this.applyFilters();
-                this.renderTable();
-                this.closeActiveFilterPopup();
+                this._finishFilterEdit();
             },
             () => {
                 state.filters.dateFrom = null;
                 state.filters.dateTo = null;
-                this.applyFilters();
-                this.renderTable();
-                this.closeActiveFilterPopup();
+                this._finishFilterEdit();
             }
         );
         popup.appendChild(btnRow);
@@ -1365,7 +1306,6 @@ class AlchemyHistoryViewer {
         // Track pending selection (local to this popup)
         const pending = new Set(state.filters.selectedInputItems);
 
-        // Search box
         const searchInput = document.createElement('input');
         searchInput.type = 'text';
         searchInput.placeholder = t('marketHistory.searchItemsPlaceholder');
@@ -1419,15 +1359,11 @@ class AlchemyHistoryViewer {
         const btnRow = this.createPopupButtonRow(
             () => {
                 state.filters.selectedInputItems = Array.from(pending);
-                this.applyFilters();
-                this.renderTable();
-                this.closeActiveFilterPopup();
+                this._finishFilterEdit();
             },
             () => {
                 state.filters.selectedInputItems = [];
-                this.applyFilters();
-                this.renderTable();
-                this.closeActiveFilterPopup();
+                this._finishFilterEdit();
             }
         );
         popup.appendChild(btnRow);
@@ -1459,15 +1395,11 @@ class AlchemyHistoryViewer {
         const btnRow = this.createPopupButtonRow(
             () => {
                 state.filters.resultsSearch = searchInput.value;
-                this.applyFilters();
-                this.renderTable();
-                this.closeActiveFilterPopup();
+                this._finishFilterEdit();
             },
             () => {
                 state.filters.resultsSearch = '';
-                this.applyFilters();
-                this.renderTable();
-                this.closeActiveFilterPopup();
+                this._finishFilterEdit();
             }
         );
         popup.appendChild(btnRow);
@@ -1583,13 +1515,7 @@ class AlchemyHistoryViewer {
      * @returns {string|null}
      */
     getItemsSpriteUrl() {
-        if (!this.itemsSpriteUrl) {
-            const el = document.querySelector('use[href*="items_sprite"]');
-            if (el) {
-                const href = el.getAttribute('href');
-                this.itemsSpriteUrl = href ? href.split('#')[0] : null;
-            }
-        }
+        this.itemsSpriteUrl ||= findItemsSpriteUrl();
         return this.itemsSpriteUrl;
     }
 
@@ -1732,28 +1658,10 @@ class AlchemyHistoryViewer {
      * @returns {string}
      */
     formatResultsForCsv(session, supportSelfReturn) {
-        const entries = Object.entries(session.results || {});
-        const sorted = supportSelfReturn
-            ? entries.sort(([, a], [, b]) => {
-                  if (a.isSelfReturn && !b.isSelfReturn) return 1;
-                  if (!a.isSelfReturn && b.isSelfReturn) return -1;
-                  return (b.totalValue || 0) - (a.totalValue || 0);
-              })
-            : entries.sort(([, a], [, b]) => (b.totalValue || 0) - (a.totalValue || 0));
-
-        return sorted
-            .map(([hrid, result]) => {
-                const name = this.getItemName(hrid);
-                if (supportSelfReturn && result.isSelfReturn) {
-                    return t('alchemyHistoryViewer.selfReturnResultLine', { name, count: result.count });
-                }
-                const total = formatKMB(result.totalValue || 0, 1);
-                const each = formatKMB(result.priceEach || 0, 1);
-                return (
-                    t('alchemyHistoryViewer.resultLine', { name, count: result.count, total, each }) +
-                    (result.isOutlier ? ' ⚠' : '')
-                );
-            })
+        return sortedResults(session, supportSelfReturn)
+            .map(([hrid, result]) =>
+                resultText(this.getItemName(hrid), result, supportSelfReturn && result.isSelfReturn)
+            )
             .join('; ');
     }
 

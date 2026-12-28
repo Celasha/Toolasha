@@ -12,7 +12,7 @@ vi.mock('../../core/i18n.js', () => ({ t: (key) => key }));
 vi.mock('../../utils/item-navigation.js', () => ({ getGameObject: () => gameMock }));
 vi.mock('../../utils/game-lookups.js', () => ({
     getItemHridFromIconHref: (href) => (href ? `/items/${href.split('#')[1]}` : null),
-    getItemHridFromName: () => null,
+    getItemHridFromName: (name) => (name === 'Guild Token' ? '/items/guild_token' : null),
 }));
 
 import tokenShopShortcuts, { getShopDestination, TokenShopShortcuts } from './token-shop-shortcuts.js';
@@ -44,6 +44,7 @@ describe('getShopDestination', () => {
         ['/items/sinister_token', 'shop', 1],
         ['/items/enchanted_token', 'shop', 1],
         ['/items/pirate_token', 'shop', 1],
+        ['/items/constellation_token', 'shop', 1],
         ['/items/labyrinth_token', 'labyrinth', 3],
         ['/items/task_token', 'tasks', 1],
         ['/items/guild_token', 'guild', 4],
@@ -72,20 +73,36 @@ describe('TokenShopShortcuts button', () => {
 
     beforeEach(() => {
         document.body.innerHTML = '';
-        gameMock.handleGoToNavTarget.mockClear();
+        vi.clearAllMocks();
         vi.useFakeTimers();
         feature = new TokenShopShortcuts();
     });
 
     afterEach(() => {
+        tokenShopShortcuts.cleanup();
         feature.cleanup();
         vi.useRealTimers();
     });
 
     test('registers on the item action menu', () => {
+        const unregister = vi.fn();
+        onClassMock.mockReturnValueOnce(unregister);
         tokenShopShortcuts.initialize();
-        expect(onClassMock).toHaveBeenCalledWith('TokenShopShortcuts', 'Item_actionMenu', expect.any(Function));
+        tokenShopShortcuts.initialize();
+        expect(onClassMock).toHaveBeenCalledExactlyOnceWith(
+            'TokenShopShortcuts',
+            'Item_actionMenu',
+            expect.any(Function)
+        );
+        const menu = buildMenu('guild_token');
+        menu.querySelector('svg').remove();
+        menu.querySelector('button').remove();
+        menu.querySelector('[class*="Item_name"]').textContent = 'Guild Token';
+        onClassMock.mock.calls[0][2](menu);
+        expect(menu.querySelector('.mwi-token-shop-button').textContent).toBe('tokenShopShortcuts.guildShop');
         tokenShopShortcuts.cleanup();
+        expect(unregister).toHaveBeenCalledTimes(1);
+        expect(menu.querySelector('.mwi-token-shop-button')).toBeNull();
     });
 
     test('adds a styled shop button to a token menu, once, and none to other items', () => {
@@ -141,14 +158,19 @@ describe('TokenShopShortcuts button', () => {
         const click = vi.fn();
         tabs[1].addEventListener('click', click);
         menu.querySelector('.mwi-token-shop-button').click();
+        expect(gameMock.handleGoToNavTarget).toHaveBeenCalledWith('tasks');
+        expect(vi.getTimerCount()).toBe(1);
         vi.advanceTimersByTime(200);
         expect(click).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
 
         document.body.innerHTML = '';
         const menu2 = buildMenu('labyrinth_token');
         feature.injectButton(menu2);
         menu2.querySelector('.mwi-token-shop-button').click();
-        expect(() => vi.advanceTimersByTime(5000)).not.toThrow();
+        expect(gameMock.handleGoToNavTarget).toHaveBeenCalledWith('labyrinth');
+        expect(vi.getTimerCount()).toBe(1);
+        vi.advanceTimersByTime(5000);
         expect(vi.getTimerCount()).toBe(0);
     });
 });

@@ -47,41 +47,19 @@ describe('PinnedActionsPage._computeAlchemyStats loadout prediction', () => {
         alchemyProfitCalculator.calculateTransmuteProfit.mockReturnValue(profit);
     });
 
-    test('coinify is calculated with the resolved alchemy action context', () => {
-        const stats = pinnedActionsPage._computeAlchemyStats('coinify', '/items/test_item');
-
+    test.each([
+        ['coinify', 'calculateCoinifyProfit', [0, false, null], 1100],
+        ['decompose', 'calculateDecomposeProfit', [0, false, null], 1540],
+        ['transmute', 'calculateTransmuteProfit', [false, null, null], 1760],
+    ])('%s uses the resolved context and success-adjusted hourly XP', (type, calculator, args, xp) => {
+        const stats = pinnedActionsPage._computeAlchemyStats(type, '/items/test_item');
         expect(resolveActionContext).toHaveBeenCalledWith('/action_types/alchemy');
-        expect(alchemyProfitCalculator.calculateCoinifyProfit).toHaveBeenCalledWith(
+        expect(alchemyProfitCalculator[calculator]).toHaveBeenCalledExactlyOnceWith(
             '/items/test_item',
-            0,
-            false,
-            null,
+            ...args,
             savedLoadoutContext
         );
         expect(stats.profitPerHour).toBe(1000);
-    });
-
-    test('decompose is calculated with the resolved alchemy action context', () => {
-        pinnedActionsPage._computeAlchemyStats('decompose', '/items/test_item');
-
-        expect(alchemyProfitCalculator.calculateDecomposeProfit).toHaveBeenCalledWith(
-            '/items/test_item',
-            0,
-            false,
-            null,
-            savedLoadoutContext
-        );
-    });
-
-    test('transmute is calculated with the resolved alchemy action context', () => {
-        pinnedActionsPage._computeAlchemyStats('transmute', '/items/test_item');
-
-        expect(alchemyProfitCalculator.calculateTransmuteProfit).toHaveBeenCalledWith(
-            '/items/test_item',
-            false,
-            null,
-            null,
-            savedLoadoutContext
-        );
+        expect(stats.expPerHour).toBeCloseTo(xp);
     });
 });

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -10,25 +11,23 @@ vi.mock('../../core/data-manager.js', () => ({
     },
 }));
 
-vi.mock('../../api/marketplace.js', () => ({ default: {} }));
-vi.mock('../market/expected-value-calculator.js', () => ({ default: {} }));
-vi.mock('../../utils/equipment-parser.js', () => ({
-    parseEquipmentSpeedBonuses: vi.fn(() => 0),
-    parseEquipmentEfficiencyBonuses: vi.fn(() => 0),
-}));
-vi.mock('../../utils/tea-parser.js', () => ({
-    parseTeaEfficiency: vi.fn(() => 0),
-    getDrinkConcentration: vi.fn(() => 0),
-    parseTeaSkillLevelBonus: vi.fn(() => 0),
-}));
-vi.mock('../../utils/efficiency.js', () => ({
-    calculateEfficiencyBreakdown: vi.fn(() => ({ totalEfficiency: 0, levelEfficiency: 0 })),
-}));
-vi.mock('../../utils/profit-helpers.js', () => ({
-    calculatePriceAfterTax: vi.fn((value) => value),
-}));
-
 const { default: alchemyProfit } = await import('./alchemy-profit.js');
+
+test('reads alchemy requirements and drops from valid icons without market data', async () => {
+    document.body.innerHTML = `
+        <div class="SkillActionDetail_itemRequirements__x">
+            <div class="Item_itemContainer__x"><svg><use></use></svg></div>
+            <div class="Item_itemContainer__x">
+                <svg><use href="#sword"></use></svg>
+                <div class="Item_enhancementLevel__x">+4</div>
+            </div>
+        </div>
+        <div class="SkillActionDetail_dropTable__x">
+            <div class="Item_itemContainer__x"><svg><use href="#coin"></use></svg></div>
+        </div>`;
+    expect(await alchemyProfit.extractRequirements()).toEqual([{ itemHrid: '/items/sword', enhancementLevel: 4 }]);
+    expect(await alchemyProfit.extractDrops()).toEqual([{ itemHrid: '/items/coin', enhancementLevel: 0 }]);
+});
 
 describe('Alchemy current-action subtype resolution', () => {
     beforeEach(() => {

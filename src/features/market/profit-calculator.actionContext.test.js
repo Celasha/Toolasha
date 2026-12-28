@@ -99,12 +99,12 @@ describe('calculateProfit actionContext passthrough (TLA-027)', () => {
     });
 
     test('an explicit actionContext is forwarded to getActionEfficiencyContext as actionContextOverride', async () => {
-        const liveContext = { equipment: new Map(), drinks: [] };
+        const liveContext = { equipment: new Map([['head', '/items/hat']]), drinks: ['/items/artisan_tea'] };
 
         await profitCalculator.calculateProfit(ITEM_HRID, { actionContext: liveContext });
 
         expect(getActionEfficiencyContextMock).toHaveBeenCalledWith(
-            expect.anything(),
+            expect.objectContaining({ type: '/action_types/cheesesmithing', baseTimeCost: 10e9 }),
             expect.objectContaining({ actionContextOverride: liveContext })
         );
     });
@@ -113,7 +113,7 @@ describe('calculateProfit actionContext passthrough (TLA-027)', () => {
         await profitCalculator.calculateProfit(ITEM_HRID);
 
         expect(getActionEfficiencyContextMock).toHaveBeenCalledWith(
-            expect.anything(),
+            expect.objectContaining({ type: '/action_types/cheesesmithing', baseTimeCost: 10e9 }),
             expect.objectContaining({ actionContextOverride: null })
         );
     });
@@ -172,7 +172,10 @@ test('production and fallback prices share one source scan per client action map
     ]);
     const ownKeys = vi.fn(Reflect.ownKeys);
     const source = { actionDetailMap: new Proxy(Object.fromEntries(entries), { ownKeys }) };
-    const price = vi.fn();
+    const price = vi.fn((hrid, { context, side }) => {
+        if (context !== 'profit' || side !== 'buy') return null;
+        return { '/items/test_upgrade': 11, '/items/test_input': 5 }[hrid];
+    });
     dataManagerMock.getInitClientData.withImplementation(
         () => source,
         () => {
@@ -183,8 +186,7 @@ test('production and fallback prices share one source scan per client action map
                     itemHrid,
                     count: 2,
                 });
-                price.mockReturnValue(i + 1);
-                expect(calculator.calculateCraftingCostFallback(itemHrid, price)).toBe(2 * (i + 1));
+                expect(calculator.calculateCraftingCostFallback(itemHrid, price)).toBe(13);
             }
             expect(price).toHaveBeenCalledTimes(200);
             expect(ownKeys).toHaveBeenCalledTimes(1);

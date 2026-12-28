@@ -107,6 +107,7 @@ describe('getUntradableCapeValue', () => {
             getUntradableCapeValue('/items/chance_cape', 8);
 
             expect(mockCalculatePath).toHaveBeenCalledTimes(1);
+            expect(mockGetCapeBaseValue).not.toHaveBeenCalled();
         });
 
         test('works out another level or cape separately', () => {
@@ -117,12 +118,16 @@ describe('getUntradableCapeValue', () => {
             expect(mockCalculatePath).toHaveBeenCalledTimes(3);
         });
 
-        test('works it out again when the equipped gear or teas change', () => {
+        test('gear and tea changes invalidate the cache at a fixed level', () => {
+            const params = { source: 'auto-detected', enhancingLevel: 140, toolBonus: 0, teas: { blessed: false } };
+            mockAutoParams.mockReturnValue(params);
             getUntradableCapeValue('/items/chance_cape', 8);
-            mockAutoParams.mockReturnValue({ source: 'auto-detected', enhancingLevel: 140 });
+            mockAutoParams.mockReturnValue({ ...params, toolBonus: 10 });
             getUntradableCapeValue('/items/chance_cape', 8);
-
-            expect(mockCalculatePath).toHaveBeenCalledTimes(2);
+            mockAutoParams.mockReturnValue({ ...params, toolBonus: 10, teas: { blessed: true } });
+            getUntradableCapeValue('/items/chance_cape', 8);
+            getUntradableCapeValue('/items/chance_cape', 8);
+            expect(mockCalculatePath).toHaveBeenCalledTimes(3);
         });
 
         test('works it out again when the cape setting or custom prices change', () => {
@@ -150,6 +155,7 @@ describe('getUntradableCapeValue', () => {
             expect(getUntradableCapeValue('/items/chance_cape', 8)).toBe(5);
             expect(getUntradableCapeValue('/items/chance_cape', 8)).toBe(5);
             expect(mockCalculatePath).toHaveBeenCalledTimes(1);
+            expect(mockGetCapeBaseValue).toHaveBeenCalledTimes(2);
         });
     });
 });

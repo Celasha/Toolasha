@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { markBuiltinResult, SIM_ENGINE_BUILTIN, SIM_ENGINE_KERNEL, toSimResult } from './kernel-result.js';
+import SimResult from '../engine/sim-result.js';
 
 function kernelPlayer(overrides = {}) {
     return {
@@ -20,6 +21,14 @@ function kernelPlayer(overrides = {}) {
 const context = { gameData: {}, zoneHrid: '/actions/combat/fly', difficultyTier: 1, elapsedMs: 12 };
 
 describe('kernel result as a SimResult', () => {
+    test('empty results match the built-in schema and own independent nested collections', () => {
+        const baseline = new SimResult({ hrid: context.zoneHrid, difficultyTier: context.difficultyTier }, 0);
+        const first = toSimResult({}, context);
+        expect(first).toMatchObject({ ...baseline });
+        first.dungeonCompletionDropContext.byPlayer.player1 = {};
+        first.wipeEvents.push({});
+        expect(toSimResult({}, context)).toMatchObject({ ...baseline });
+    });
     test('a zone run fills what the panels read', () => {
         const simResult = toSimResult(
             {

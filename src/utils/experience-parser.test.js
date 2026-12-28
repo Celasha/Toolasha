@@ -12,12 +12,16 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../core/data-manager.js', () => ({
     default: {
         getInitClientData: vi.fn(() => ({ itemDetailMap: mocks.itemDetailMap })),
-        getHouseRooms: vi.fn(() => new Map()),
-        getCommunityBuffLevel: vi.fn(() => 0),
-        getAchievementBuffFlatBoost: vi.fn(() => 0),
-        getMooPassBuffs: vi.fn(() => []),
-        getPersonalBuffFlatBoost: vi.fn(() => 0),
-        characterData: {},
+        getHouseRooms: vi.fn(() => new Map([['room', { level: 8 }]])),
+        getCommunityBuffLevel: vi.fn(() => 1),
+        getAchievementBuffFlatBoost: vi.fn(() => 0.02),
+        getMooPassBuffs: vi.fn(() => [{ typeHrid: '/buff_types/wisdom', flatBoost: 0.05 }]),
+        getPersonalBuffFlatBoost: vi.fn(() => 0.03),
+        characterData: {
+            guildActionTypeBuffsMap: {
+                '/action_types/foraging': [{ typeHrid: '/buff_types/wisdom', flatBoost: 0.04 }],
+            },
+        },
     },
 }));
 
@@ -54,7 +58,7 @@ describe('calculateExperienceMultiplier scenario override (TLA-024/OPT-4)', () =
 
         expect(result.breakdown.equipmentWisdom).toBeCloseTo(10, 5); // 0.1 * 100
         expect(result.charmExperience).toBeCloseTo(5, 5); // 0.05 * 100
-        expect(result.breakdown.consumableWisdom).toBeGreaterThan(0);
+        expect(result.breakdown.consumableWisdom).toBe(50);
     });
 
     test('with an override, hypothetical candidate equipment/drinks are used instead of the live context', () => {
@@ -76,6 +80,7 @@ describe('calculateExperienceMultiplier scenario override (TLA-024/OPT-4)', () =
         expect(result.charmExperience).toBeCloseTo(20, 5); // 0.2 * 100
         // drinks: [] means no consumable wisdom leaks in from the live tea.
         expect(result.breakdown.consumableWisdom).toBe(0);
+        expect(result.totalMultiplier).toBeCloseTo(1.644 * 1.2, 8);
     });
 
     test('an override with no equipment/drinks at all still returns global (house/community/achievement/personal/guild) sources', () => {
@@ -87,5 +92,14 @@ describe('calculateExperienceMultiplier scenario override (TLA-024/OPT-4)', () =
         expect(result.breakdown.equipmentWisdom).toBe(0);
         expect(result.charmExperience).toBe(0);
         expect(result.breakdown.consumableWisdom).toBe(0);
+        expect(result.breakdown).toMatchObject({
+            houseWisdom: 0.4,
+            communityWisdom: 20,
+            achievementWisdom: 2,
+            mooPassWisdom: 5,
+            personalWisdom: 3,
+            guildWisdom: 4,
+        });
+        expect(result.totalMultiplier).toBeCloseTo(1.344, 8);
     });
 });

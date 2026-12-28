@@ -19,25 +19,13 @@ import actionPanelSort from './action-panel-sort.js';
 import actionFilter from './action-filter.js';
 import { calculateGatheringProfit } from './gathering-profit.js';
 import { calculateProductionProfit } from './production-profit.js';
-import { updateActionStatIndicators } from './action-stat-indicators.js';
+import { ActionStatDisplay } from './action-stat-indicators.js';
 import { formatKMB } from '../../utils/formatters.js';
 import { calculateExpPerHour } from '../../utils/experience-calculator.js';
 import { getDrinkConcentration, parseArtisanBonus } from '../../utils/tea-parser.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { getActionHridFromIconHref } from '../../utils/game-lookups.js';
 import { getActionName } from '../../utils/game-i18n.js';
-
-/**
- * Action type constants for classification
- */
-const GATHERING_TYPES = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-const PRODUCTION_TYPES = [
-    '/action_types/brewing',
-    '/action_types/cooking',
-    '/action_types/cheesesmithing',
-    '/action_types/crafting',
-    '/action_types/tailoring',
-];
+import { GATHERING_TYPES, PRODUCTION_TYPES } from '../../utils/profit-constants.js';
 
 /**
  * Build inventory index map for O(1) lookups. Only indexes the unenhanced (+0) stack of each
@@ -56,31 +44,27 @@ function buildInventoryIndex(inventory) {
     return index;
 }
 
-class MaxProduceable {
+const STAT_SETTINGS = [
+    'profitCalc_pricingMode',
+    'profitCalc_excludeSellTax',
+    'actionPanel_maxProduceable',
+    'actionPanel_showProfitPerHour_production',
+    'actionPanel_showExpPerHour_production',
+    'loadoutSnapshot',
+];
+
+class MaxProduceable extends ActionStatDisplay {
     constructor() {
-        this.actionElements = new Map(); // actionPanel → {actionHrid, displayElement, pinElement}
+        super({ production: true });
         this.unregisterObserver = null;
-        this.lastCrimsonMilkCount = null; // For debugging inventory updates
         this.itemsUpdatedHandler = null;
-        this.actionCompletedHandler = null;
-        this.buffsUpdatedHandler = null; // Handler for the native live-buff family (TLA-028)
-        this.characterSwitchingHandler = null; // Handler for character switch cleanup
-        this.pricingModeHandler = null; // Handler for pricing mode changes
-        this.excludeSellTaxHandler = null; // Handler for the sell-tax exclusion toggle
-        this.maxProduceableHandler = null;
-        this.showProfitPerHourHandler = null;
-        this.showExpPerHourHandler = null;
-        this.loadoutStateHandler = null;
-        this.loadoutSnapshotSettingHandler = null;
+        this.characterSwitchingHandler = null;
+        this.settingsHandler = null;
         this.profitCalcTimeout = null; // Debounce timer for deferred profit calculations
         this.actionNameToHridCache = null; // Cached reverse lookup map (name → hrid)
         this.isInitialized = false;
         this.itemsUpdatedDebounceTimer = null; // Debounce timer for items_updated events
         this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
-        this.timerRegistry = createTimerRegistry();
-        this.resizeObserver = null;
-        this.pendingFits = new WeakSet();
-        this.waitingForWidth = new WeakSet();
     }
 
     /**
@@ -105,64 +89,26 @@ class MaxProduceable {
                 this.updateAllCounts();
             }, this.DEBOUNCE_DELAY);
         };
-        this.consumablesUpdatedHandler = () => {
-            clearTimeout(this.itemsUpdatedDebounceTimer);
-            this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                this.updateAllCounts();
-            }, this.DEBOUNCE_DELAY);
-        };
         // House/achievement/MooPass/community/consumable/equipment/personal/guild buff changes
         // (TLA-028) don't fire items_updated/consumables_updated - route through the same
         // debounce so an achievement tier unlock etc. refreshes profit/hr and exp/hr too.
-        this.buffsUpdatedHandler = () => {
-            clearTimeout(this.itemsUpdatedDebounceTimer);
-            this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                this.updateAllCounts();
-            }, this.DEBOUNCE_DELAY);
-        };
         this.characterSwitchingHandler = () => {
             this.clearAllReferences();
         };
 
         // Event-driven updates (no polling needed)
         dataManager.on('items_updated', this.itemsUpdatedHandler);
-        dataManager.on('consumables_updated', this.consumablesUpdatedHandler);
-        dataManager.on('buffs_updated', this.buffsUpdatedHandler);
+        dataManager.on('consumables_updated', this.itemsUpdatedHandler);
+        dataManager.on('buffs_updated', this.itemsUpdatedHandler);
         dataManager.on('character_switching', this.characterSwitchingHandler);
 
         // Saved-loadout state can change without an items_updated event (editing a loadout,
         // changing its Exact/Highest mode, etc.). Reuse the same debounce bucket so a loadout
         // update that accompanies an inventory change coalesces into one action-card refresh.
-        this.loadoutStateHandler = () => {
-            clearTimeout(this.itemsUpdatedDebounceTimer);
-            this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                this.updateAllCounts();
-            }, this.DEBOUNCE_DELAY);
-        };
-        loadoutState.onUpdate(this.loadoutStateHandler);
+        loadoutState.onUpdate(this.itemsUpdatedHandler);
 
-        this.pricingModeHandler = () => {
-            this.updateAllCounts();
-        };
-        this.maxProduceableHandler = () => {
-            this.updateAllCounts();
-        };
-        this.showProfitPerHourHandler = () => {
-            this.updateAllCounts();
-        };
-        this.showExpPerHourHandler = () => {
-            this.updateAllCounts();
-        };
-        config.onSettingChange('profitCalc_pricingMode', this.pricingModeHandler);
-        this.excludeSellTaxHandler = () => {
-            this.updateAllCounts();
-        };
-        config.onSettingChange('profitCalc_excludeSellTax', this.excludeSellTaxHandler);
-        config.onSettingChange('actionPanel_maxProduceable', this.maxProduceableHandler);
-        config.onSettingChange('actionPanel_showProfitPerHour_production', this.showProfitPerHourHandler);
-        config.onSettingChange('actionPanel_showExpPerHour_production', this.showExpPerHourHandler);
-        this.loadoutSnapshotSettingHandler = () => this.updateAllCounts();
-        config.onSettingChange('loadoutSnapshot', this.loadoutSnapshotSettingHandler);
+        this.settingsHandler = () => this.updateAllCounts();
+        for (const setting of STAT_SETTINGS) config.onSettingChange(setting, this.settingsHandler);
     }
 
     /**
@@ -183,11 +129,7 @@ class MaxProduceable {
 
             // Schedule profit calculation after panels settle
             // This prevents 20-50 simultaneous API calls during character switch
-            clearTimeout(this.profitCalcTimeout);
-            this.profitCalcTimeout = setTimeout(() => {
-                this.updateAllCounts();
-            }, 50); // Wait 50ms after last panel appears for better responsiveness
-            this.timerRegistry.registerTimeout(this.profitCalcTimeout);
+            this._scheduleProfitUpdate();
         });
 
         // Check for existing action panels that may already be open
@@ -198,12 +140,16 @@ class MaxProduceable {
 
         // Calculate profits for existing panels after initial load
         if (existingPanels.length > 0) {
-            clearTimeout(this.profitCalcTimeout);
-            this.profitCalcTimeout = setTimeout(() => {
-                this.updateAllCounts();
-            }, 50); // Fast initial load for better responsiveness
-            this.timerRegistry.registerTimeout(this.profitCalcTimeout);
+            this._scheduleProfitUpdate();
         }
+    }
+
+    _scheduleProfitUpdate() {
+        clearTimeout(this.profitCalcTimeout);
+        this.profitCalcTimeout = setTimeout(() => {
+            this.profitCalcTimeout = null;
+            this.updateAllCounts();
+        }, 50);
     }
 
     /**
@@ -230,35 +176,26 @@ class MaxProduceable {
         const existingDisplay = actionPanel.querySelector('.mwi-max-produceable');
         if (existingDisplay?.style.visibility === 'hidden') this.fitLineFontSizes(actionPanel, existingDisplay);
         const existingPin = actionPanel.querySelector('.mwi-action-pin');
-        if (existingPin) {
-            // Re-register existing elements
-            this.actionElements.set(actionPanel, {
-                actionHrid: actionHrid,
-                displayElement: existingDisplay || null,
-                pinElement: existingPin,
-            });
-            // Update pin state
-            this.updatePinIcon(existingPin, actionHrid);
+        // A sort can reinsert the same node with just a pin, just a display, or both.
+        // Keep the fitted lines for a matching tile and avoid scheduling another sort.
+        if (existingPin || existingDisplay) {
+            const previous = this.actionElements.get(actionPanel);
+            if (
+                previous?.actionHrid !== actionHrid ||
+                previous.displayElement !== existingDisplay ||
+                previous.pinElement !== existingPin
+            ) {
+                this.actionElements.set(actionPanel, {
+                    actionHrid,
+                    displayElement: existingDisplay,
+                    pinElement: existingPin,
+                });
+            }
+            if (existingPin) this.updatePinIcon(existingPin, actionHrid);
             if (existingDisplay) {
                 this.scheduleStatsLayoutSync(actionPanel, existingDisplay);
                 this.getResizeObserver().observe(existingDisplay);
             }
-            // Note: Profit update is deferred to updateAllCounts() in setupObserver()
-            return;
-        }
-
-        // Pin feature is off (no pin element ever created), but the display already
-        // exists — this is a sort-triggered re-insertion, not a fresh panel. Re-register
-        // and return without calling triggerSort() again, or every re-insertion would
-        // append a duplicate display and re-trigger the sort, looping forever.
-        if (existingDisplay) {
-            this.actionElements.set(actionPanel, {
-                actionHrid,
-                displayElement: existingDisplay,
-                pinElement: null,
-            });
-            this.scheduleStatsLayoutSync(actionPanel, existingDisplay);
-            this.getResizeObserver().observe(existingDisplay);
             return;
         }
 
@@ -276,20 +213,7 @@ class MaxProduceable {
 
             display = document.createElement('div');
             display.className = 'mwi-max-produceable';
-            display.style.cssText = `
-                position: absolute;
-                top: 100%;
-                left: 0;
-                right: 0;
-                font-size: 11px;
-                padding: 4px 8px;
-                text-align: center;
-                background: rgba(0, 0, 0, 0.7);
-                border-top: 1px solid var(--border-color, ${config.COLOR_BORDER});
-                z-index: 10;
-                line-height: 1.3;
-                overflow: hidden;
-            `;
+            this.styleDisplay(display);
 
             actionPanel.appendChild(display);
 
@@ -331,9 +255,7 @@ class MaxProduceable {
             transition: all 0.2s;
             z-index: 11;
             user-select: none;
-            filter: grayscale(100%) brightness(0.7);
         `;
-        pinIcon.title = t('maxProduceable.pinTooltip');
 
         // Pin hover effect
         pinIcon.addEventListener('mouseenter', () => {
@@ -443,10 +365,11 @@ class MaxProduceable {
         // Get inventory index if not provided
         if (!inventoryIndex) {
             const inventory = dataManager.getInventory();
+            if (!inventory) return null;
             inventoryIndex = buildInventoryIndex(inventory);
         }
 
-        if (!actionDetails || !inventoryIndex) {
+        if (!actionDetails) {
             return null;
         }
 
@@ -551,18 +474,11 @@ class MaxProduceable {
         const isPinned = actionPanelSort.isPinned(data.actionHrid);
         const isFilterHidden = actionFilter.isFilterHidden(actionPanel);
 
-        if (hideNegativeProfit && resolvedProfitPerHour !== null && resolvedProfitPerHour < 0 && !isPinned) {
-            // Hide the entire action panel (unless it's pinned)
+        if (isFilterHidden || (hideNegativeProfit && resolvedProfitPerHour < 0 && !isPinned)) {
             actionPanel.style.display = 'none';
             return;
-        } else if (isFilterHidden) {
-            // Hide the panel if filter doesn't match
-            actionPanel.style.display = 'none';
-            return;
-        } else {
-            // Show the action panel (in case it was previously hidden)
-            actionPanel.style.display = '';
         }
+        actionPanel.style.display = '';
 
         // Only update display element if it exists (production actions only)
         if (!data.displayElement) {
@@ -585,7 +501,6 @@ class MaxProduceable {
 
         // Store metrics for best action comparison
         data.maxCrafts = maxCrafts;
-        data.profitPerHour = resolvedProfitPerHour;
         data.expPerHour = expPerHour;
         data.hasMissingPrices = hasMissingPrices;
         data.outputPriceEstimated = outputPriceEstimated;
@@ -621,46 +536,17 @@ class MaxProduceable {
             }
         }
 
-        if (showExp && expPerHour !== null && expPerHour > 0) {
+        if (showExp && expPerHour > 0) {
             html += `<div class="mwi-action-stat-line" style="white-space: nowrap;">`;
             html += `<span data-stat="exp" style="color: #fff;">${t('maxProduceable.expPerHourLine', { value: formatKMB(expPerHour) })}</span></div>`;
         }
 
-        if (
-            showProfit &&
-            showExp &&
-            !hasMissingPrices &&
-            resolvedProfitPerHour !== null &&
-            expPerHour !== null &&
-            expPerHour > 0
-        ) {
+        if (showProfit && showExp && resolvedProfitPerHour !== null && expPerHour > 0) {
             html += `<div class="mwi-action-stat-line" style="white-space: nowrap;">`;
             html += `<span data-stat="overall" style="color: #fff;">${t('maxProduceable.effXpPerHourLine', { value: formatKMB(expPerHour) })}</span></div>`;
         }
 
-        // Rewriting innerHTML inserts new elements every time, which wakes every DOM observer handler.
-        // When the rendered lines are unchanged keep the existing elements (and their emoji/font fit).
-        if (data.lastHtml === html && (!html || data.displayElement.firstElementChild)) {
-            // A detached tile can miss its initial animation frame and return unchanged.
-            if (
-                html &&
-                this.waitingForWidth.has(data.displayElement) &&
-                data.displayElement.style.visibility === 'hidden'
-            ) {
-                this.fitLineFontSizes(actionPanel, data.displayElement);
-            }
-            return;
-        }
-        data.lastHtml = html;
-        data.displayElement.innerHTML = html;
-        if (!html) {
-            data.displayElement.style.display = 'none';
-            this.syncStatsLayout(actionPanel, data.displayElement);
-            return;
-        }
-        data.displayElement.style.display = 'block';
-        data.displayElement.style.visibility = 'hidden';
-        this.fitLineFontSizes(actionPanel, data.displayElement);
+        this.renderStatLines(actionPanel, data, html);
     }
 
     /**
@@ -719,235 +605,6 @@ class MaxProduceable {
     }
 
     /**
-     * Find best actions and add visual indicators
-     */
-    addBestActionIndicators() {
-        let bestProfit = null;
-        let bestProfitExp = null;
-        let bestProfitHrid = null;
-        let bestExp = null;
-        let bestOverall = null;
-        let bestProfitPanels = [];
-        let bestExpPanels = [];
-        let bestOverallPanels = [];
-
-        // First pass: find the best values
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (!document.body.contains(actionPanel) || !data.displayElement) {
-                continue;
-            }
-
-            const { profitPerHour, expPerHour, hasMissingPrices, outputPriceEstimated } = data;
-            const unreliablePrice = hasMissingPrices || outputPriceEstimated;
-
-            // Skip actions with missing or estimated prices for profit comparison
-            if (!unreliablePrice && profitPerHour !== null && profitPerHour > 0) {
-                if (bestProfit === null || profitPerHour > bestProfit) {
-                    bestProfit = profitPerHour;
-                    bestProfitExp = expPerHour;
-                    bestProfitHrid = data.actionHrid;
-                    bestProfitPanels = [actionPanel];
-                } else if (profitPerHour === bestProfit) {
-                    bestProfitPanels.push(actionPanel);
-                }
-            }
-
-            // Find best exp/hr
-            if (expPerHour !== null && expPerHour > 0) {
-                if (bestExp === null || expPerHour > bestExp) {
-                    bestExp = expPerHour;
-                    bestExpPanels = [actionPanel];
-                } else if (expPerHour === bestExp) {
-                    bestExpPanels.push(actionPanel);
-                }
-            }
-        }
-
-        // Second pass: compute gold-neutral effective XP/hr and find best overall
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (!document.body.contains(actionPanel) || !data.displayElement) {
-                continue;
-            }
-
-            // A previously profitable comparison may no longer be available after a price update.
-            data.effectiveXpPerHour = null;
-            const { profitPerHour, expPerHour, hasMissingPrices, outputPriceEstimated } = data;
-            const unreliablePrice = hasMissingPrices || outputPriceEstimated;
-            if (unreliablePrice || profitPerHour === null || expPerHour === null || expPerHour <= 0) {
-                continue;
-            }
-
-            let effectiveXp;
-            if (profitPerHour >= 0) {
-                effectiveXp = expPerHour;
-            } else if (bestProfit > 0) {
-                const loss = Math.abs(profitPerHour);
-                const recoveryRatio = loss / bestProfit;
-                effectiveXp = (expPerHour + recoveryRatio * (bestProfitExp || 0)) / (1 + recoveryRatio);
-            } else {
-                continue;
-            }
-
-            data.effectiveXpPerHour = effectiveXp;
-
-            if (bestOverall === null || effectiveXp > bestOverall) {
-                bestOverall = effectiveXp;
-                bestOverallPanels = [actionPanel];
-            } else if (effectiveXp === bestOverall) {
-                bestOverallPanels.push(actionPanel);
-            }
-        }
-
-        // Only update text and refit lines on tiles whose indicators changed.
-        const bestProfitName = bestProfitHrid
-            ? getActionName(bestProfitHrid, dataManager.getActionDetails(bestProfitHrid)?.name || bestProfitHrid)
-            : null;
-
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (!document.body.contains(actionPanel) || !data.displayElement) {
-                continue;
-            }
-
-            const changed = updateActionStatIndicators(data, {
-                bestProfit,
-                bestProfitExp,
-                bestProfitName,
-                isBestProfit: bestProfitPanels.includes(actionPanel),
-                isBestExp: bestExpPanels.includes(actionPanel),
-                isBestOverall: bestOverallPanels.includes(actionPanel),
-            });
-            if (changed) this.fitLineFontSizes(actionPanel, data.displayElement);
-        }
-    }
-
-    /**
-     * Fit each stat line to the action panel width
-     * @param {HTMLElement} actionPanel - Action panel container
-     * @param {HTMLElement} displayElement - Stats container
-     */
-    fitLineFontSizes(actionPanel, displayElement, retries = 4) {
-        // A render and the best-action pass can request the same fit before a single paint.
-        if (this.pendingFits.has(displayElement)) return;
-        this.pendingFits.add(displayElement);
-        requestAnimationFrame(() => {
-            this.pendingFits.delete(displayElement);
-            if (!displayElement.isConnected) {
-                this.waitingForWidth.add(displayElement);
-                return;
-            }
-            if (displayElement.style.display === 'none') return;
-            const rawWidth = actionPanel.getBoundingClientRect().width || displayElement.getBoundingClientRect().width;
-            const availableWidth = Math.max(0, rawWidth - 16);
-            if (!availableWidth) {
-                this.waitingForWidth.add(displayElement);
-                if (retries > 0) {
-                    setTimeout(() => this.fitLineFontSizes(actionPanel, displayElement, retries - 1), 60);
-                } else {
-                    // Out of retries — reveal anyway so it's never permanently hidden.
-                    displayElement.style.visibility = '';
-                }
-                return;
-            }
-
-            this.waitingForWidth.delete(displayElement);
-            const baseFontSize = 11;
-            const minFontSize = 5;
-            const lines = displayElement.querySelectorAll('.mwi-action-stat-line');
-
-            lines.forEach((line) => {
-                const textSpan = line.querySelector('span');
-                if (!textSpan) {
-                    return;
-                }
-
-                textSpan.style.setProperty('display', 'inline-block');
-                textSpan.style.setProperty('transform-origin', 'left center');
-                textSpan.style.setProperty('transform', 'scaleX(1)');
-
-                let fontSize = baseFontSize;
-                textSpan.style.setProperty('font-size', `${fontSize}px`, 'important');
-                let textWidth = textSpan.getBoundingClientRect().width;
-                let iterations = 0;
-
-                while (textWidth > availableWidth && fontSize > minFontSize && iterations < 20) {
-                    fontSize -= 1;
-                    textSpan.style.setProperty('font-size', `${fontSize}px`, 'important');
-                    textWidth = textSpan.getBoundingClientRect().width;
-                    iterations += 1;
-                }
-
-                if (textWidth > availableWidth) {
-                    const scaleX = Math.max(0.6, availableWidth / textWidth);
-                    textSpan.style.setProperty('transform', `scaleX(${scaleX})`);
-                }
-            });
-
-            // Reveal now that sizing is complete.
-            displayElement.style.visibility = '';
-
-            this.syncStatsLayout(actionPanel, displayElement);
-            this.scheduleStatsLayoutSync(actionPanel, displayElement);
-        });
-    }
-
-    getResizeObserver() {
-        if (!this.resizeObserver) {
-            // A resize can require a new font fit even while every label stays unchanged.
-            const widths = new WeakMap();
-            this.resizeObserver = new ResizeObserver((entries) => {
-                for (const entry of entries) {
-                    const displayElement = entry.target;
-                    const actionPanel = displayElement.parentElement;
-                    if (actionPanel) {
-                        const width = entry.contentRect.width;
-                        // An initially hidden tile may deliver its first resize only once shown.
-                        const changed = widths.has(displayElement) && widths.get(displayElement) !== width;
-                        if (width && (changed || this.waitingForWidth.has(displayElement))) {
-                            this.fitLineFontSizes(actionPanel, displayElement);
-                        }
-                        widths.set(displayElement, width);
-                        this.syncStatsLayout(actionPanel, displayElement);
-                        this.scheduleStatsLayoutSync(actionPanel, displayElement);
-                    }
-                }
-            });
-        }
-        return this.resizeObserver;
-    }
-
-    syncStatsLayout(actionPanel, displayElement) {
-        if (!actionPanel || !displayElement) return;
-        if (!document.body.contains(actionPanel) || !document.body.contains(displayElement)) return;
-
-        actionPanel.style.alignSelf = 'flex-start';
-        actionPanel.style.overflow = 'visible';
-
-        if (actionPanel.style.position !== 'relative' && actionPanel.style.position !== 'absolute') {
-            actionPanel.style.position = 'relative';
-        }
-
-        if (displayElement.style.display === 'none') {
-            actionPanel.style.marginBottom = '';
-            return;
-        }
-
-        const height = Math.ceil(displayElement.getBoundingClientRect().height || displayElement.offsetHeight || 0);
-
-        if (height > 0) {
-            actionPanel.style.marginBottom = `${height}px`;
-        }
-    }
-
-    scheduleStatsLayoutSync(actionPanel, displayElement) {
-        requestAnimationFrame(() => {
-            this.syncStatsLayout(actionPanel, displayElement);
-            requestAnimationFrame(() => {
-                this.syncStatsLayout(actionPanel, displayElement);
-            });
-        });
-    }
-
-    /**
      * Toggle pin state for an action
      * @param {string} actionHrid - Action HRID to toggle
      * @param {HTMLElement} pinIcon - Pin icon element
@@ -991,8 +648,6 @@ class MaxProduceable {
             this.profitCalcTimeout = null;
         }
 
-        this.timerRegistry.clearAll();
-
         if (this.resizeObserver) {
             this.resizeObserver.disconnect();
             this.resizeObserver = null;
@@ -1035,66 +690,23 @@ class MaxProduceable {
     disable() {
         // Clear debounce timers
         clearTimeout(this.itemsUpdatedDebounceTimer);
-        clearTimeout(this.actionCompletedDebounceTimer);
         this.itemsUpdatedDebounceTimer = null;
-        this.actionCompletedDebounceTimer = null;
 
         if (this.itemsUpdatedHandler) {
             dataManager.off('items_updated', this.itemsUpdatedHandler);
+            dataManager.off('buffs_updated', this.itemsUpdatedHandler);
+            dataManager.off('consumables_updated', this.itemsUpdatedHandler);
+            loadoutState.offUpdate(this.itemsUpdatedHandler);
             this.itemsUpdatedHandler = null;
         }
-
-        if (this.consumablesUpdatedHandler) {
-            dataManager.off('consumables_updated', this.consumablesUpdatedHandler);
-            this.consumablesUpdatedHandler = null;
-        }
-
-        if (this.buffsUpdatedHandler) {
-            dataManager.off('buffs_updated', this.buffsUpdatedHandler);
-            this.buffsUpdatedHandler = null;
-        }
-
         if (this.characterSwitchingHandler) {
             dataManager.off('character_switching', this.characterSwitchingHandler);
             this.characterSwitchingHandler = null;
         }
-
-        if (this.loadoutStateHandler) {
-            loadoutState.offUpdate(this.loadoutStateHandler);
-            this.loadoutStateHandler = null;
+        if (this.settingsHandler) {
+            for (const setting of STAT_SETTINGS) config.offSettingChange(setting, this.settingsHandler);
+            this.settingsHandler = null;
         }
-
-        if (this.pricingModeHandler) {
-            config.offSettingChange('profitCalc_pricingMode', this.pricingModeHandler);
-            this.pricingModeHandler = null;
-        }
-
-        if (this.excludeSellTaxHandler) {
-            config.offSettingChange('profitCalc_excludeSellTax', this.excludeSellTaxHandler);
-            this.excludeSellTaxHandler = null;
-        }
-
-        if (this.maxProduceableHandler) {
-            config.offSettingChange('actionPanel_maxProduceable', this.maxProduceableHandler);
-            this.maxProduceableHandler = null;
-        }
-
-        if (this.showProfitPerHourHandler) {
-            config.offSettingChange('actionPanel_showProfitPerHour_production', this.showProfitPerHourHandler);
-            this.showProfitPerHourHandler = null;
-        }
-
-        if (this.showExpPerHourHandler) {
-            config.offSettingChange('actionPanel_showExpPerHour_production', this.showExpPerHourHandler);
-            this.showExpPerHourHandler = null;
-        }
-
-        if (this.loadoutSnapshotSettingHandler) {
-            config.offSettingChange('loadoutSnapshot', this.loadoutSnapshotSettingHandler);
-            this.loadoutSnapshotSettingHandler = null;
-        }
-
-        // Clear all DOM references
         this.clearAllReferences();
 
         // Remove DOM observer
@@ -1103,15 +715,9 @@ class MaxProduceable {
             this.unregisterObserver = null;
         }
 
-        if (this.mutationObserver) {
-            this.mutationObserver.disconnect();
-            this.mutationObserver = null;
-        }
-
         // Remove all injected elements
         document.querySelectorAll('.mwi-max-produceable').forEach((el) => el.remove());
         document.querySelectorAll('.mwi-action-pin').forEach((el) => el.remove());
-        this.actionElements.clear();
 
         this.isInitialized = false;
     }

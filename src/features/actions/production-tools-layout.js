@@ -16,7 +16,7 @@ export function getOrCreateProductionToolsBlock(panel) {
     const itemRequirements = panel.querySelector('[class*="SkillActionDetail_itemRequirements"]');
     const valueCell = itemRequirements?.closest('[class*="SkillActionDetail_value"]');
     const infoGrid = valueCell?.parentElement;
-    if (!itemRequirements || !valueCell || !infoGrid?.matches('[class*="SkillActionDetail_info"]')) return null;
+    if (!infoGrid?.matches('[class*="SkillActionDetail_info"]')) return null;
 
     let block = panel.querySelector(`#${TOOLS_BLOCK_ID}`);
     if (!block) {
@@ -47,10 +47,10 @@ export function getOrCreateProductionToolsBlock(panel) {
 /**
  * Move all companion controls into the shared row in deterministic order.
  * @param {HTMLElement} panel
+ * @param {HTMLElement|null} [block] Shared block if the caller has already resolved it.
  * @returns {HTMLElement|null}
  */
-export function normalizeProductionToolsBlock(panel) {
-    const block = getOrCreateProductionToolsBlock(panel);
+export function normalizeProductionToolsBlock(panel, block = getOrCreateProductionToolsBlock(panel)) {
     if (!block) return null;
 
     const entries = [

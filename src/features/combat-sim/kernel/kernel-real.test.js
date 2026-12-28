@@ -1,24 +1,22 @@
 /**
- * The real kernel file through Toolasha's own loader, job builder and result adapter.
+ * Run literal jobs through the pinned loader and result adapter.
  *
  * Runs only when METZ_KERNEL_WASM points at a metz-kernel.wasm on disk (the file is not in this
  * repository's main branch), and checks that file is the pinned one first.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import process from 'node:process';
-import { describe, expect, test } from 'vitest';
+import { beforeAll, describe, expect, test } from 'vitest';
 import { instantiateKernel } from './kernel-loader.js';
 import { KERNEL_PIN } from './kernel-pin.js';
 import { toSimResult } from './kernel-result.js';
 
 const file = process.env.METZ_KERNEL_WASM;
-const available = !!file && existsSync(file);
-
-describe.skipIf(!available)('the pinned kernel file', () => {
-    const bytes = available ? readFileSync(file) : null;
-
-    test('is the file the pin names', () => {
+describe.skipIf(!file)('the pinned kernel file', () => {
+    let bytes;
+    beforeAll(() => {
+        bytes = readFileSync(file);
         expect(bytes.length).toBe(KERNEL_PIN.bytes);
         expect(createHash('sha256').update(bytes).digest('hex')).toBe(KERNEL_PIN.sha256);
     });
@@ -71,7 +69,7 @@ describe.skipIf(!available)('the pinned kernel file', () => {
         expect(kernel.simulate(job).killsByMonster).toEqual(first.killsByMonster);
     });
 
-    test('lists a patched game too, and runs a job on the patch rules with a belt and a talisman', async () => {
+    test('lists the patch catalog and accepts a patch job with a belt and a talisman', async () => {
         const kernel = await instantiateKernel(await WebAssembly.compile(bytes));
         const { catalog } = kernel.info();
         expect(catalog.patch.fingerprintVersion).toBe(catalog.fingerprintVersion);

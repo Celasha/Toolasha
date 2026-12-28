@@ -72,13 +72,9 @@ export function buildTargetCostLadder(table, maxLevel, baseCost, perAttemptMater
 }
 
 /**
- * Apply the same single-pass Philosopher's Mirror optimization as
- * `tooltip-enhancement.js#calculateEnhancementPath` (lines ~123-138), ported verbatim since it's
- * already-correct cheap arithmetic once a cost ladder exists: for every level `>= 3`, compare the
- * traditional cost against consuming a mirror-tier of lower/upper-tier items (already possibly
- * mirror-discounted themselves) plus one Philosopher's Mirror, keeping whichever is cheaper. A
- * `null` ladder entry (unpriceable at that level, or an unpriceable neighbor) is left untouched -
- * Mirror can only ever make a price cheaper, never rescue an incomplete one.
+ * Apply the ordinary equipment Mirror recurrence. Each level from +3 can use the two preceding
+ * prices (including earlier discounts) plus one Mirror. Missing targets or neighbors never
+ * produce a new price. The tooltip's separate refined-equipment rules are outside this ladder.
  * @param {Array<number|null>} costs - `0..maxLevel` cost ladder from `buildTargetCostLadder`
  * @param {number|null} mirrorPrice - Ask price of one Philosopher's Mirror, or null/0 if unpriced
  * @returns {Array<number|null>} a new ladder, mirror-optimized where cheaper

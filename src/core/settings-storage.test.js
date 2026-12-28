@@ -4,18 +4,13 @@
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('./settings-schema.js', () => ({
-    settingsGroups: [],
-    resolveSettingDefault: (def) => (typeof def === 'function' ? def() : def),
-    buildCombatStatsChatTemplate: () => [],
-}));
-
 const storageData = {};
 vi.mock('./storage.js', () => ({
     default: {
-        getJSON: vi.fn(async (key, _area, defaultValue) => storageData[key] ?? defaultValue),
+        getJSON: vi.fn(async (key, _area, defaultValue) => structuredClone(storageData[key] ?? defaultValue)),
         setJSON: vi.fn(async (key, value) => {
-            storageData[key] = value;
+            storageData[key] = structuredClone(value);
+            return true;
         }),
         delete: vi.fn(async (key) => {
             delete storageData[key];
@@ -24,89 +19,50 @@ vi.mock('./storage.js', () => ({
     },
 }));
 
-// settings-storage.js exports a singleton. We test via importSettings on that singleton
-// after patching its state directly (currentCharacterId, storageData), rather than
-// instantiating the class in isolation.
+beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    Object.keys(storageData).forEach((k) => delete storageData[k]);
+});
+
+test('defaults sent to IndexedDB omit dynamic UI callbacks and survive structured cloning', async () => {
+    const { default: settings } = await import('./settings-storage.js');
+    settings.setCharacterId('111111');
+    const defaults = settings.buildDefaults();
+    await settings.saveSettings(defaults);
+    const saved = storageData.script_settingsMap_111111;
+    expect(saved.combatSim_defaultLoadout).toBeDefined();
+    expect(saved.combatSim_defaultLoadout).not.toHaveProperty('options');
+    expect((await settings.loadSettings()).combatSim_defaultLoadout).toEqual(saved.combatSim_defaultLoadout);
+});
 
 describe('SettingsStorage.importSettings — character isolation', () => {
-    beforeEach(() => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-    });
-
-    test('skips other character keys when known list uses current object format (six-digit IDs)', async () => {
-        storageData['known_character_ids'] = [
-            { id: '111111', name: 'Alice' },
-            { id: '222222', name: 'Bob' },
-        ];
-        const mod = await import('./settings-storage.js');
-        const s = mod.default;
-        s.currentCharacterId = '111111';
-
-        const importData = {
+    const objects = [
+        { id: '111111', name: 'Alice' },
+        { id: '222222', name: 'Bob' },
+    ];
+    const scalars = ['111111', '222222'];
+    test.each([
+        ['resident objects', objects, false],
+        ['resident scalars', scalars, false],
+        ['imported objects', objects, true],
+        ['imported scalars', scalars, true],
+    ])('isolates six-digit ids with %s', async (_format, known, fromImport) => {
+        storageData.known_character_ids = fromImport ? [] : known;
+        const { default: s } = await import('./settings-storage.js');
+        s.setCharacterId('111111');
+        const data = {
+            ...(fromImport && { known_character_ids: known }),
             script_settingsMap_111111: { a: 1 },
             script_settingsMap_222222: { b: 2 },
             script_settingsMap: { c: 3 },
         };
-        const result = await s.importSettings(JSON.stringify(importData));
-
-        expect(result.imported).toBe(2); // global + own character
-        expect(result.skipped).toBe(1); // other character
-        expect(storageData['script_settingsMap_222222']).toBeUndefined();
-    });
-
-    test('skips other character keys when known list uses legacy scalar format (six-digit IDs)', async () => {
-        storageData['known_character_ids'] = ['111111', '222222'];
-        const mod = await import('./settings-storage.js');
-        const s = mod.default;
-        s.currentCharacterId = '111111';
-
-        const importData = {
+        expect(await s.importSettings(JSON.stringify(data))).toEqual({ imported: fromImport ? 3 : 2, skipped: 1 });
+        expect(storageData).toStrictEqual({
+            known_character_ids: known,
             script_settingsMap_111111: { a: 1 },
-            script_settingsMap_222222: { b: 2 },
-        };
-        const result = await s.importSettings(JSON.stringify(importData));
-
-        expect(result.imported).toBe(1);
-        expect(result.skipped).toBe(1);
-        expect(storageData['script_settingsMap_222222']).toBeUndefined();
-    });
-
-    test('handles imported known_character_ids in object format', async () => {
-        storageData['known_character_ids'] = [];
-        const mod = await import('./settings-storage.js');
-        const s = mod.default;
-        s.currentCharacterId = '111111';
-
-        const importData = {
-            known_character_ids: [
-                { id: '111111', name: 'Alice' },
-                { id: '222222', name: 'Bob' },
-            ],
-            script_settingsMap_111111: { a: 1 },
-            script_settingsMap_222222: { b: 2 },
-        };
-        const result = await s.importSettings(JSON.stringify(importData));
-
-        expect(result.skipped).toBe(1);
-        expect(storageData['script_settingsMap_222222']).toBeUndefined();
-    });
-
-    test('handles imported known_character_ids in legacy scalar format', async () => {
-        storageData['known_character_ids'] = [];
-        const mod = await import('./settings-storage.js');
-        const s = mod.default;
-        s.currentCharacterId = '111111';
-
-        const importData = {
-            known_character_ids: ['111111', '222222'],
-            script_settingsMap_111111: { a: 1 },
-            script_settingsMap_222222: { b: 2 },
-        };
-        const result = await s.importSettings(JSON.stringify(importData));
-
-        expect(result.skipped).toBe(1);
-        expect(storageData['script_settingsMap_222222']).toBeUndefined();
+            script_settingsMap: { c: 3 },
+        });
     });
 
     test('numeric and string representations of the same ID are treated identically', async () => {
@@ -140,22 +96,8 @@ describe('SettingsStorage.importSettings — character isolation', () => {
         expect(result.imported).toBe(1);
         expect(result.skipped).toBe(1);
         expect(storageData['script_settingsMap_000000000000000000000000']).toBeUndefined();
-    });
 
-    test('global key is imported for active character', async () => {
-        storageData['known_character_ids'] = [{ id: '111111', name: 'Alice' }];
-        const mod = await import('./settings-storage.js');
-        const s = mod.default;
-        s.currentCharacterId = '111111';
-
-        const importData = {
-            script_settingsMap: { globalSetting: true },
-            script_settingsMap_111111: { charSetting: true },
-        };
-        const result = await s.importSettings(JSON.stringify(importData));
-
-        expect(result.imported).toBe(2);
-        expect(result.skipped).toBe(0);
+        expect(storageData.script_settingsMap_aabbccddeeff001122334455).toEqual({ mine: true });
     });
 
     test('imported and skipped counts match actual writes', async () => {
@@ -176,24 +118,22 @@ describe('SettingsStorage.importSettings — character isolation', () => {
         };
         const result = await s.importSettings(JSON.stringify(importData));
 
-        const writtenKeys = Object.keys(storageData).filter((k) => k.startsWith('script_settingsMap'));
-        expect(result.imported).toBe(2);
-        expect(result.skipped).toBe(2);
-        expect(writtenKeys).not.toContain('script_settingsMap_222222');
-        expect(writtenKeys).not.toContain('script_settingsMap_333333');
+        expect(result).toEqual({ imported: 2, skipped: 2 });
+        expect(storageData).toEqual({
+            known_character_ids: expect.any(Array),
+            script_settingsMap: { g: 1 },
+            script_settingsMap_111111: { a: 1 },
+        });
     });
 });
 
 describe('SettingsStorage.syncSettingsToAllCharacters — task data copy', () => {
-    beforeEach(() => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-    });
-
     test('copies protected-task list and auto-reroll targets to selected characters', async () => {
         storageData['known_character_ids'] = [
             { id: '111111', name: 'Alice' },
             { id: '222222', name: 'Bob' },
+
+            { id: '333333', name: 'Carol' },
         ];
         storageData['taskProtectedHrids_111111'] = ['/monsters/a', '/monsters/b'];
         storageData['taskAutoRerollHrids_111111'] = ['/actions/gathering/x'];
@@ -207,6 +147,8 @@ describe('SettingsStorage.syncSettingsToAllCharacters — task data copy', () =>
         expect(count).toBe(1);
         expect(storageData['taskProtectedHrids_222222']).toEqual(['/monsters/a', '/monsters/b']);
         expect(storageData['taskAutoRerollHrids_222222']).toEqual(['/actions/gathering/x']);
+
+        expect(Object.keys(storageData).some((key) => key.endsWith('_333333'))).toBe(false);
         expect(storageData['script_settingsMap_222222']).toEqual({ some: 'setting' });
     });
 
@@ -215,7 +157,9 @@ describe('SettingsStorage.syncSettingsToAllCharacters — task data copy', () =>
             { id: '111111', name: 'Alice' },
             { id: '222222', name: 'Bob' },
         ];
-        // No taskProtectedHrids_111111 / taskAutoRerollHrids_111111 set.
+
+        storageData.taskProtectedHrids_222222 = ['existing'];
+        storageData.taskAutoRerollHrids_222222 = ['other'];
 
         const mod = await import('./settings-storage.js');
         const s = mod.default;
@@ -223,8 +167,8 @@ describe('SettingsStorage.syncSettingsToAllCharacters — task data copy', () =>
 
         await s.syncSettingsToAllCharacters({}, ['222222']);
 
-        expect(storageData['taskProtectedHrids_222222']).toBeUndefined();
-        expect(storageData['taskAutoRerollHrids_222222']).toBeUndefined();
+        expect(storageData.taskProtectedHrids_222222).toEqual(['existing']);
+        expect(storageData.taskAutoRerollHrids_222222).toEqual(['other']);
     });
 
     test('never writes task keys back onto the current character', async () => {
@@ -240,17 +184,17 @@ describe('SettingsStorage.syncSettingsToAllCharacters — task data copy', () =>
 
         await s.syncSettingsToAllCharacters({}, ['111111', '222222']);
 
+        const { default: storage } = await import('./storage.js');
+        expect(storage.setJSON.mock.calls.map(([key]) => key)).toEqual([
+            'script_settingsMap_222222',
+            'taskProtectedHrids_222222',
+        ]);
         expect(storageData['taskProtectedHrids_111111']).toEqual(['/monsters/a']);
         expect(storageData['taskProtectedHrids_222222']).toEqual(['/monsters/a']);
     });
 });
 
 describe('SettingsStorage known characters', () => {
-    beforeEach(() => {
-        vi.resetModules();
-        Object.keys(storageData).forEach((k) => delete storageData[k]);
-    });
-
     test('removing a character drops it from the list and deletes its saved settings', async () => {
         storageData['known_character_ids'] = [
             { id: '111111', name: 'Alice' },

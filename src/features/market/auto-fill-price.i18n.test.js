@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('../../utils/game-i18n.js', () => ({
@@ -11,7 +13,9 @@ vi.mock('../../utils/game-i18n.js', () => ({
     }),
 }));
 
-const { bestOfferPrefix } = await import('./auto-fill-price.js');
+vi.mock('../../core/config.js', () => ({ default: { getSettingValue: (_key, fallback) => fallback } }));
+
+const { default: autoFillPrice, bestOfferPrefix } = await import('./auto-fill-price.js');
 
 describe('auto-fill-price bestOfferPrefix', () => {
     it('derives the English prefix with the placeholder stripped', () => {
@@ -29,9 +33,24 @@ describe('auto-fill-price bestOfferPrefix', () => {
         );
     });
 
-    it('a Chinese-rendered label text matches the derived Chinese prefix', () => {
-        const labelText = '价格 (最佳购买报价: 1234)'.toLowerCase();
-        const prefix = bestOfferPrefix('priceBestBuyOffer', 'Price (Best Buy Offer: <bestPrice/>)');
-        expect(labelText.includes(prefix)).toBe(true);
+    it('clicks a Chinese best buy offer and applies the default outbid after the game updates', () => {
+        vi.useFakeTimers();
+        try {
+            const modal = document.createElement('div');
+            modal.innerHTML =
+                '<label>价格 (最佳购买报价: <span class="MarketplacePanel_bestPrice">1234</span>)</label>' +
+                '<div class="MarketplacePanel_inputContainer"><div class="MarketplacePanel_priceInputs">' +
+                '<div class="MarketplacePanel_buttonContainer"><button></button></div>'.repeat(3) +
+                '</div></div>';
+            const click = vi.fn();
+            modal.addEventListener('click', (event) => click(event.target));
+            autoFillPrice.handleOrderModal(modal);
+            expect(click.mock.calls).toEqual([[modal.querySelector('span')]]);
+            vi.advanceTimersByTime(50);
+            expect(click.mock.calls[1][0]).toBe(modal.querySelectorAll('button')[2]);
+        } finally {
+            autoFillPrice.disable();
+            vi.useRealTimers();
+        }
     });
 });

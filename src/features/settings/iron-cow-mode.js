@@ -1,6 +1,6 @@
 /**
  * Iron Cow Mode
- * Force-disables and locks all market/profit-related settings for players
+ * Force-disables and locks selected market/profit-related settings for players
  * who have no marketplace access.
  */
 
@@ -13,7 +13,7 @@ import dataManager from '../../core/data-manager.js';
  * The complete set of setting IDs that are force-disabled in Iron Cow mode.
  */
 export const IRON_COW_SETTINGS = new Set([
-    // Market UI (all market_* keys + related)
+    // Market UI
     'networkAlert',
     'marketFilter',
     'marketSort',
@@ -131,7 +131,6 @@ class IronCowMode {
      * @returns {Promise<void>}
      */
     async enable() {
-        // 1. Save snapshot of current values before forcing them off
         const snapshot = {};
         for (const id of IRON_COW_SETTINGS) {
             const entry = config.settingsMap[id];

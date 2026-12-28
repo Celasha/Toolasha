@@ -21,7 +21,6 @@ vi.mock('../../utils/enhancement-config.js', () => ({ getEnhancingParams: vi.fn(
 vi.mock('../networth/networth-cache.js', () => ({ default: {} }));
 vi.mock('../market/expected-value-calculator.js', () => ({ default: { getDropPrice: vi.fn() } }));
 vi.mock('../../utils/market-data.js', () => ({ getItemPrice: vi.fn() }));
-vi.mock('../../utils/number-parser.js', () => ({ parseItemCount: vi.fn() }));
 vi.mock('../combat-stats/combat-stats-calculator.js', () => ({ DUNGEON_CHEST_CHEST_KEYS: {} }));
 vi.mock('../../utils/dom-observer-helpers.js', () => ({ createMutationWatcher: vi.fn() }));
 vi.mock('../../utils/token-valuation.js', () => ({
@@ -43,9 +42,15 @@ vi.mock('../../utils/guild-credit-conversion.js', () => ({
 
 const { default: inventoryBadgeManager } = await import('./inventory-badge-manager.js');
 
-function buildItemContainer({ ariaLabel, href }) {
+function buildItemContainer({ ariaLabel, href, count }) {
     const container = document.createElement('div');
     container.innerHTML = `<svg aria-label="${ariaLabel}">${href ? `<use href="${href}"></use>` : ''}</svg>`;
+    if (count !== undefined) {
+        const countElem = document.createElement('div');
+        countElem.className = 'Item_count';
+        countElem.textContent = String(count);
+        container.appendChild(countElem);
+    }
     return container;
 }
 
@@ -87,10 +92,21 @@ describe('InventoryBadgeManager.calculateItemPrices - outlier guard', () => {
         dataManager.getInitClientData.mockReturnValue({ itemDetailMap: {} });
     });
 
-    test('flags dataset.priceOutlier and uses the corrected price when the batch guard substitutes it', async () => {
-        const { parseItemCount } = await import('../../utils/number-parser.js');
-        parseItemCount.mockReturnValue(5);
+    test('clears stale market warnings when the tile is reused for a trainee charm', async () => {
+        const { default: dataManager } = await import('../../core/data-manager.js');
+        dataManager.getInitClientData.mockReturnValue({
+            itemDetailMap: {
+                '/items/trainee_charm': { equipmentDetail: { type: '/equipment_types/charm' }, sellPrice: 40 },
+            },
+        });
+        const tile = buildItemContainer({ ariaLabel: 'Trainee Charm', href: '#trainee_charm', count: 2 });
+        tile.dataset.priceOutlier = '1';
+        await inventoryBadgeManager.calculateItemPrices([tile], [], new Map());
+        expect(tile.dataset.priceOutlier).toBe('0');
+        expect(tile.dataset.askValue).toBe('80');
+    });
 
+    test('flags dataset.priceOutlier and uses the corrected price when the batch guard substitutes it', async () => {
         mockGetPricesBatch.mockReturnValue(new Map([['/items/redwood_log:0', { ask: 1_000_000, bid: 900 }]]));
         mockCheckOutlier.mockImplementation((itemHrid, _level, rawValue) => {
             if (itemHrid === '/items/redwood_log' && rawValue === 1_000_000) {
@@ -99,11 +115,7 @@ describe('InventoryBadgeManager.calculateItemPrices - outlier guard', () => {
             return { value: rawValue, isOutlier: false };
         });
 
-        const itemElem = buildItemContainer({ ariaLabel: 'Redwood Log', href: '#redwood_log' });
-        const countElem = document.createElement('div');
-        countElem.className = 'Item_count';
-        countElem.textContent = '5';
-        itemElem.appendChild(countElem);
+        const itemElem = buildItemContainer({ ariaLabel: 'Redwood Log', href: '#redwood_log', count: 5 });
 
         await inventoryBadgeManager.calculateItemPrices([itemElem], [], new Map());
 
@@ -112,17 +124,10 @@ describe('InventoryBadgeManager.calculateItemPrices - outlier guard', () => {
     });
 
     test('does not flag dataset.priceOutlier when nothing was substituted', async () => {
-        const { parseItemCount } = await import('../../utils/number-parser.js');
-        parseItemCount.mockReturnValue(5);
-
         mockGetPricesBatch.mockReturnValue(new Map([['/items/redwood_log:0', { ask: 1000, bid: 900 }]]));
         mockCheckOutlier.mockImplementation((_itemHrid, _level, rawValue) => ({ value: rawValue, isOutlier: false }));
 
-        const itemElem = buildItemContainer({ ariaLabel: 'Redwood Log', href: '#redwood_log' });
-        const countElem = document.createElement('div');
-        countElem.className = 'Item_count';
-        countElem.textContent = '5';
-        itemElem.appendChild(countElem);
+        const itemElem = buildItemContainer({ ariaLabel: 'Redwood Log', href: '#redwood_log', count: 5 });
 
         await inventoryBadgeManager.calculateItemPrices([itemElem], [], new Map());
 
@@ -135,18 +140,12 @@ describe('InventoryBadgeManager.calculateItemPrices - dungeon tokens', () => {
         vi.clearAllMocks();
         const { default: dataManager } = await import('../../core/data-manager.js');
         dataManager.getInitClientData.mockReturnValue({ itemDetailMap: {} });
-        const { parseItemCount } = await import('../../utils/number-parser.js');
-        parseItemCount.mockReturnValue(42);
     });
 
     test('values a dungeon token via its best shop gold-per-token rate, times the stack count', async () => {
         mockCalculateDungeonTokenValue.mockReturnValue({ value: 2800, isOutlier: false });
 
-        const itemElem = buildItemContainer({ ariaLabel: 'Pirate Token', href: '#pirate_token' });
-        const countElem = document.createElement('div');
-        countElem.className = 'Item_count';
-        countElem.textContent = '42';
-        itemElem.appendChild(countElem);
+        const itemElem = buildItemContainer({ ariaLabel: 'Pirate Token', href: '#pirate_token', count: 42 });
 
         await inventoryBadgeManager.calculateItemPrices([itemElem], [], new Map());
 
@@ -165,11 +164,7 @@ describe('InventoryBadgeManager.calculateItemPrices - dungeon tokens', () => {
     test('flags priceOutlier when the winning shop item price was outlier-substituted', async () => {
         mockCalculateDungeonTokenValue.mockReturnValue({ value: 1500, isOutlier: true });
 
-        const itemElem = buildItemContainer({ ariaLabel: 'Sinister Token', href: '#sinister_token' });
-        const countElem = document.createElement('div');
-        countElem.className = 'Item_count';
-        countElem.textContent = '42';
-        itemElem.appendChild(countElem);
+        const itemElem = buildItemContainer({ ariaLabel: 'Sinister Token', href: '#sinister_token', count: 42 });
 
         await inventoryBadgeManager.calculateItemPrices([itemElem], [], new Map());
 
@@ -179,11 +174,7 @@ describe('InventoryBadgeManager.calculateItemPrices - dungeon tokens', () => {
     test('leaves a dungeon token at 0 (no badge) when no shop item has a usable price', async () => {
         mockCalculateDungeonTokenValue.mockReturnValue(null);
 
-        const itemElem = buildItemContainer({ ariaLabel: 'Enchanted Token', href: '#enchanted_token' });
-        const countElem = document.createElement('div');
-        countElem.className = 'Item_count';
-        countElem.textContent = '42';
-        itemElem.appendChild(countElem);
+        const itemElem = buildItemContainer({ ariaLabel: 'Enchanted Token', href: '#enchanted_token', count: 42 });
 
         await inventoryBadgeManager.calculateItemPrices([itemElem], [], new Map());
 
@@ -193,11 +184,7 @@ describe('InventoryBadgeManager.calculateItemPrices - dungeon tokens', () => {
     });
 
     test('still zeroes a non-convertible currency (task token) without calling the dungeon valuator', async () => {
-        const itemElem = buildItemContainer({ ariaLabel: 'Task Token', href: '#task_token' });
-        const countElem = document.createElement('div');
-        countElem.className = 'Item_count';
-        countElem.textContent = '42';
-        itemElem.appendChild(countElem);
+        const itemElem = buildItemContainer({ ariaLabel: 'Task Token', href: '#task_token', count: 42 });
 
         await inventoryBadgeManager.calculateItemPrices([itemElem], [], new Map());
 
@@ -209,11 +196,11 @@ describe('InventoryBadgeManager.calculateItemPrices - dungeon tokens', () => {
 
 describe('InventoryBadgeManager.calculateItemPrices - guild credits', () => {
     function buildCreditElem() {
-        const itemElem = buildItemContainer({ ariaLabel: 'Brown Guild Credit', href: '#brown_guild_credit' });
-        const countElem = document.createElement('div');
-        countElem.className = 'Item_count';
-        countElem.textContent = '42';
-        itemElem.appendChild(countElem);
+        const itemElem = buildItemContainer({
+            ariaLabel: 'Brown Guild Credit',
+            href: '#brown_guild_credit',
+            count: 42,
+        });
         return itemElem;
     }
 
@@ -221,8 +208,6 @@ describe('InventoryBadgeManager.calculateItemPrices - guild credits', () => {
         vi.clearAllMocks();
         const { default: dataManager } = await import('../../core/data-manager.js');
         dataManager.getInitClientData.mockReturnValue({ itemDetailMap: {} });
-        const { parseItemCount } = await import('../../utils/number-parser.js');
-        parseItemCount.mockReturnValue(42);
         const { default: config } = await import('../../core/config.js');
         config.getSetting.mockReturnValue(undefined);
         mockGetGuildCreditValue.mockImplementation((hrid, map, side) =>
@@ -246,17 +231,15 @@ describe('InventoryBadgeManager.calculateItemPrices - guild credits', () => {
         await inventoryBadgeManager.calculateItemPrices([itemElem], [], new Map());
 
         expect(mockGetGuildCreditValue).not.toHaveBeenCalled();
-        expect(itemElem.dataset.askValue).not.toBe(String(1000 * 42));
+        expect(itemElem.dataset.askValue).toBe('0');
+        expect(itemElem.dataset.bidValue).toBe('0');
+        expect(itemElem.dataset.priceOutlier).not.toBe('1');
     });
 });
 
 describe('InventoryBadgeManager.calculateItemPrices - Labyrinth tokens and scrolls', () => {
     function buildScrollElem() {
-        const itemElem = buildItemContainer({ ariaLabel: 'Scroll Of Damage', href: '#seal_of_damage' });
-        const countElem = document.createElement('div');
-        countElem.className = 'Item_count';
-        countElem.textContent = '6';
-        itemElem.appendChild(countElem);
+        const itemElem = buildItemContainer({ ariaLabel: 'Scroll Of Damage', href: '#seal_of_damage', count: 6 });
         return itemElem;
     }
 
@@ -264,8 +247,6 @@ describe('InventoryBadgeManager.calculateItemPrices - Labyrinth tokens and scrol
         vi.clearAllMocks();
         const { default: dataManager } = await import('../../core/data-manager.js');
         dataManager.getInitClientData.mockReturnValue({ itemDetailMap: {} });
-        const { parseItemCount } = await import('../../utils/number-parser.js');
-        parseItemCount.mockReturnValue(6);
         const { default: config } = await import('../../core/config.js');
         config.getSetting.mockReturnValue(undefined);
         mockCalculateLabyrinthItemValue.mockReturnValue({ value: 600, isOutlier: false });
@@ -293,9 +274,7 @@ describe('InventoryBadgeManager.calculateItemPrices - Labyrinth tokens and scrol
 describe('InventoryBadgeManager full refresh', () => {
     test('batches wrappers and avoids redundant badge queries and dataset writes on an inventory update', async () => {
         const { default: dataManager } = await import('../../core/data-manager.js');
-        const { parseItemCount } = await import('../../utils/number-parser.js');
         vi.clearAllMocks();
-        parseItemCount.mockImplementation(Number);
         dataManager.getInitClientData.mockReturnValue({ itemDetailMap: {} });
         const item = { itemHrid: '/items/redwood_log', count: 5, itemLocationHrid: '/item_locations/inventory' };
         dataManager.getInventory.mockReturnValue([item]);
@@ -374,9 +353,11 @@ test('badge fallback uses the first secondary output, fresh asks and material-on
         second: { outputItems: [{ itemHrid, count: 1 }] },
     };
     dataManager.getInitClientData.mockReturnValue({ actionDetailMap });
-    getItemPrice.mockReturnValueOnce(10).mockReturnValueOnce(100);
+    const quotes = { '/items/input': 10, '/items/upgrade': 100 };
+    getItemPrice.mockImplementation((hrid, { mode }) => (mode === 'ask' ? quotes[hrid] : 0));
     expect(inventoryBadgeManager.calculateCraftingCost(itemHrid)).toBe((27 + 100) / 2);
-    getItemPrice.mockReturnValueOnce(20).mockReturnValueOnce(200);
+    quotes['/items/input'] = 20;
+    quotes['/items/upgrade'] = 200;
     expect(inventoryBadgeManager.calculateCraftingCost(itemHrid)).toBe((54 + 200) / 2);
     expect(inventoryBadgeManager.calculateCraftingCost('/items/unknown')).toBe(0);
 });

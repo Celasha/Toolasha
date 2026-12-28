@@ -1,7 +1,6 @@
 /**
  * DOM Selector Constants
  * Centralized selector strings for querying game elements
- * If game class names change, update here only
  */
 
 /**

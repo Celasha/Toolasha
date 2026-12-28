@@ -31,7 +31,6 @@ import { calculateDrinkRemainingSeconds } from '../../utils/drink-calculator.js'
 import { getDrinkConcentration, parseArtisanBonus } from '../../utils/tea-parser.js';
 
 const COIN_HRID = '/items/coin';
-const ENHANCING_TYPE = '/action_types/enhancing';
 
 /**
  * How many of one item a single run of an action uses, or null when the run does not use it.
@@ -119,7 +118,6 @@ export function getQueueUse(itemHrid, level = 0) {
     let used = 0;
     let elapsed = 0;
     let approximate = false;
-    let consumed = false;
     let randomlyProduced = false;
     let lastUse = null;
 
@@ -130,7 +128,7 @@ export function getQueueUse(itemHrid, level = 0) {
 
         // An infinite run never ends, so nothing behind it runs
         if (isInfiniteCombat(actionObj, actionDetails)) break;
-        if (classifyUncertainty(actionObj, actionDetails) || actionDetails.type === ENHANCING_TYPE) return null;
+        if (classifyUncertainty(actionObj, actionDetails)) return null;
 
         const resolved = resolveProjectionActionContext(actionObj, actionDetails, i);
         if (resolved.unresolvable) return null;
@@ -145,7 +143,9 @@ export function getQueueUse(itemHrid, level = 0) {
         if (timing.isTrulyInfinite) break;
 
         const footprint = getSegmentInventoryFootprint(actionDetails, actionObj);
-        if ([...footprint.consumed].some((hrid) => unknownBalance.has(hrid))) return null;
+        for (const hrid of footprint.consumed) {
+            if (unknownBalance.has(hrid)) return null;
+        }
 
         const limitingHrid = getLimitHrid(timing.limitType);
         if (limitingHrid && possibleExtra.has(limitingHrid)) return null;
@@ -153,14 +153,14 @@ export function getQueueUse(itemHrid, level = 0) {
         const context = resolved.context ?? resolveActionContext(actionDetails.type);
         const use = getPerRunUse(actionDetails, actionObj, getArtisanBonus(context), itemHrid, level);
         if (use) {
-            consumed = true;
             approximate = approximate || use.approximate;
 
             if (limitingHrid === itemHrid) {
                 return { kind: 'depletes', seconds: elapsed + timing.totalTime, approximate };
             }
-            used += use.perRun * timing.count;
-            balance -= use.perRun * timing.count;
+            const amount = use.perRun * timing.count;
+            used += amount;
+            balance -= amount;
             lastUse = { perRun: use.perRun, finishesAt: elapsed + timing.totalTime };
         }
 
@@ -169,7 +169,7 @@ export function getQueueUse(itemHrid, level = 0) {
         }
         if (footprint.stochasticProduced.has(itemHrid)) randomlyProduced = true;
 
-        const projected = projectOrdinaryDeterministicInventory(actionDetails, timing, lookup, resolved.context);
+        const projected = projectOrdinaryDeterministicInventory(actionDetails, timing, lookup, context);
         if (projected.supported) {
             lookup = projected.inventoryLookup;
             for (const hrid of footprint.stochasticProduced) possibleExtra.add(hrid);
@@ -182,7 +182,7 @@ export function getQueueUse(itemHrid, level = 0) {
         elapsed += timing.totalTime;
     }
 
-    if (!consumed) return null;
+    if (!lastUse) return null;
 
     // A queue sized to the stock (or one that leaves less than a run) uses the item up, so say when
     if (!randomlyProduced && balance < lastUse.perRun) {
@@ -194,6 +194,10 @@ export function getQueueUse(itemHrid, level = 0) {
         left: randomlyProduced ? null : Math.max(0, balance),
         approximate,
     };
+}
+
+function getStock(itemHrid) {
+    return actionTimeDisplay.buildInventoryLookup(dataManager.getInventory()).byHrid[itemHrid] || 0;
 }
 
 /**
@@ -210,14 +214,13 @@ export function getDrinkUse(itemHrid) {
         const type = dataManager.getActionDetails(actionObj.actionHrid)?.type;
         if (type) actionTypes.add(type);
     }
-    if (actionTypes.size === 0) return [];
 
     let stock;
     const results = [];
     for (const actionTypeHrid of actionTypes) {
         const drink = calculateDrinkRemainingSeconds(actionTypeHrid).find((entry) => entry.itemHrid === itemHrid);
         if (drink && drink.totalSeconds > 0) {
-            stock ??= actionTimeDisplay.buildInventoryLookup(dataManager.getInventory()).byHrid[itemHrid] || 0;
+            stock ??= getStock(itemHrid);
             results.push({ actionTypeHrid, seconds: drink.totalSeconds, stock });
         }
     }
@@ -238,7 +241,7 @@ export function getCombatUse(itemHrid) {
     const consumable = self?.consumables?.find((entry) => entry.itemHrid === itemHrid);
     if (!consumable || !(consumable.consumptionRate > 0)) return null;
 
-    const stock = actionTimeDisplay.buildInventoryLookup(dataManager.getInventory()).byHrid[itemHrid] || 0;
+    const stock = getStock(itemHrid);
     return stock > 0 ? { seconds: stock / consumable.consumptionRate } : null;
 }
 
@@ -256,7 +259,7 @@ export async function getKeyUse(itemHrid) {
     const keyHrid = dataManager.getActionDetails(run.dungeonHrid)?.combatZoneInfo?.dungeonInfo?.keyItemHrid;
     if (!keyHrid || keyHrid !== itemHrid) return null;
 
-    const keys = actionTimeDisplay.buildInventoryLookup(dataManager.getInventory()).byHrid[itemHrid] || 0;
+    const keys = getStock(itemHrid);
     const teamKey = dungeonTrackerStorage.getTeamKey(Object.keys(run.keyCountsMap || {}));
     const clears = selectKeyClears(await dungeonTrackerStorage.getAllRuns(), run.dungeonName, teamKey);
 

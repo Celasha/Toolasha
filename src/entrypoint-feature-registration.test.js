@@ -1,58 +1,66 @@
-import { describe, expect, test } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { afterEach, expect, test, vi } from 'vitest';
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
-const entrypointSource = readFileSync(resolve(ROOT, 'entrypoint.js'), 'utf8');
-
-/**
- * OA-RUNTIME-2 regression: the Expected Value Calculator is shared infrastructure consumed by
- * both the tooltip feature and Openable Analytics. FeatureRegistry only initializes a feature
- * when its customCheck (or config.isFeatureEnabled fallback) returns true, so gating solely on
- * `itemTooltip_expectedValue` would leave Openable Analytics without Expected/Luck after any
- * character switch where that tooltip setting is off. This is a static source assertion (rather
- * than an executed FeatureRegistry test) because entrypoint.js reads its dependencies from
- * `window.Toolasha.*` globals rather than ES imports and isn't meant to run standalone.
- */
-describe('Expected Value Calculator feature registration (OA-RUNTIME-2)', () => {
-    function extractFeatureBlock(key) {
-        const keyIndex = entrypointSource.indexOf(`key: '${key}'`);
-        expect(keyIndex).toBeGreaterThan(-1);
-        const blockEnd = entrypointSource.indexOf('},', keyIndex);
-        return entrypointSource.slice(keyIndex, blockEnd);
-    }
-
-    test('has a customCheck rather than relying only on the tooltip feature toggle', () => {
-        const block = extractFeatureBlock('expectedValueCalculator');
-
-        expect(block).toContain('customCheck');
-    });
-
-    test('customCheck references both consumer settings', () => {
-        const block = extractFeatureBlock('expectedValueCalculator');
-
-        expect(block).toContain('itemTooltip_expectedValue');
-        expect(block).toContain('openableAnalytics');
-    });
+afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
 });
 
-/**
- * Features that are not in config.features default to "enabled" in config.isFeatureEnabled(), so
- * a registry entry with no customCheck would start even when its own setting is off. These
- * entries need an explicit customCheck that reads their setting.
- */
-describe('Registry entries gated on their own setting', () => {
-    function extractBlock(key) {
-        const keyIndex = entrypointSource.indexOf(`key: '${key}'`);
-        expect(keyIndex).toBeGreaterThan(-1);
-        return entrypointSource.slice(keyIndex, entrypointSource.indexOf('},', keyIndex));
-    }
+function makeLibraries() {
+    // Registered feature modules only run after a character arrives.
+    const stubLibrary = (services) => new Proxy(services, { get: (target, key) => target[key] ?? {} });
+    const noop = () => {};
+    return {
+        Core: {
+            featureRegistry: { replaceFeatures: vi.fn(), setupCharacterSwitchHandler: noop },
+            config: { initialize: noop, getSetting: vi.fn() },
+            dataManager: { initialize: noop, on: noop },
+            loadoutState: { startCapture: noop, hydratePersistence: noop },
+            storage: { initialize: noop },
+            webSocketHook: { install: vi.fn(), captureClientDataFromLocalStorage: noop },
+            domObserver: { start: noop },
+            marketAPI: { startAutoRefresh: noop },
+            marketValuesAPI: { fetch: async () => {}, startAutoRefresh: noop },
+        },
+        Utils: { dom: { setupScrollTooltipDismissal: noop } },
+        Market: stubLibrary({ networkAlert: { initialize: noop } }),
+        Actions: stubLibrary({ initActionPanelObserver: noop }),
+        Combat: stubLibrary({ startMetzLoadoutPublisher: noop, combatSimIntegrationMetz: { initialize: vi.fn() } }),
+        UI: stubLibrary({ characterSelectRenderer: { startWatching: noop }, startAccountPreferencesSync: noop }),
+        Sim: {},
+    };
+}
 
-    test('openableAnalytics has a customCheck on the openableAnalytics setting', () => {
-        const block = extractBlock('openableAnalytics');
-
-        expect(block).toContain('customCheck');
-        expect(block).toContain("getSetting('openableAnalytics')");
+test('Expected Value Calculator follows both consumers while analytics follows its own setting (OA-RUNTIME-2)', async () => {
+    const Toolasha = makeLibraries();
+    const { config, featureRegistry } = Toolasha.Core;
+    const settings = {};
+    config.getSetting.mockImplementation((key) => settings[key]);
+    vi.stubGlobal('window', {
+        Toolasha,
+        location: { href: 'https://www.milkywayidle.com/game' },
+        addEventListener() {},
     });
+    await import('./entrypoint.js');
+
+    const [features] = featureRegistry.replaceFeatures.mock.calls[0];
+    const calculator = features.find((feature) => feature.key === 'expectedValueCalculator');
+    const analytics = features.find((feature) => feature.key === 'openableAnalytics');
+    // Settings can change between characters without another registration.
+    for (const tooltip of [false, true]) {
+        for (const enabled of [false, true]) {
+            settings.itemTooltip_expectedValue = tooltip;
+            settings.openableAnalytics = enabled;
+            expect(calculator.customCheck()).toBe(tooltip || enabled);
+            expect(analytics.customCheck()).toBe(enabled);
+        }
+    }
+});
+
+test('Metz starts the simulator integration without game hooks or registration', async () => {
+    const Toolasha = makeLibraries();
+    vi.stubGlobal('window', { Toolasha, location: { href: 'https://metzlii.github.io/metz-combat-simulator/' } });
+    await import('./entrypoint.js');
+    expect(Toolasha.Combat.combatSimIntegrationMetz.initialize).toHaveBeenCalledOnce();
+    expect(Toolasha.Core.webSocketHook.install).not.toHaveBeenCalled();
+    expect(Toolasha.Core.featureRegistry.replaceFeatures).not.toHaveBeenCalled();
 });

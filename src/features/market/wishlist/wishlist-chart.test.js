@@ -10,7 +10,7 @@ vi.mock('../../../core/config.js', () => ({
     default: { getSettingValue: (_key, fallback) => fallback },
 }));
 
-const { buildChartPoints, summarizeSeries, WishlistChart, GAP_THRESHOLD_MS } = await import('./wishlist-chart.js');
+const { buildChartPoints, summarizeSeries, WishlistChart } = await import('./wishlist-chart.js');
 
 const HOUR = 60 * 60 * 1000;
 
@@ -100,12 +100,13 @@ describe('WishlistChart modal', () => {
                 }
             }
         );
-        HTMLCanvasElement.prototype.getContext = vi.fn(() => ({}));
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({});
         chart = new WishlistChart();
     });
 
     afterEach(() => {
         chart.close();
+        vi.restoreAllMocks();
         vi.unstubAllGlobals();
     });
 
@@ -144,15 +145,16 @@ describe('WishlistChart modal', () => {
     });
 
     test('a range button redraws with only that range', () => {
-        const old = [[now - 40 * 24 * HOUR, 500, 0], ...series];
+        const old = [[now - 40 * 24 * HOUR, 500, 0], [now - 48 * HOUR, 600, 0], ...series];
         chart.open({ title: 'Torch', series: old });
-        // The 40 day old point plus the recent three
-        expect(charts[0].config.data.datasets[0].data).toHaveLength(4);
+        expect(charts[0].config.data.datasets[0].data).toHaveLength(5);
 
         modal().querySelector('[data-range="24h"]').click();
 
         expect(charts[0].destroy).toHaveBeenCalled();
         expect(charts[1].config.data.datasets[0].data).toHaveLength(3);
+        modal().querySelector('[data-range="30d"]').click();
+        expect(charts[2].config.data.datasets[0].data).toHaveLength(4);
     });
 
     test('draws only the segments that span a gap dashed', () => {
@@ -177,13 +179,17 @@ describe('WishlistChart modal', () => {
             title: 'Torch',
             series: [
                 [now - 5 * HOUR, 100, 0],
-                [now - 5 * HOUR + GAP_THRESHOLD_MS, 110, 0],
+                [now - 3 * HOUR, 110, 0],
+                [now - HOUR + 1, 120, 0],
             ],
         });
 
         expect(
             charts[0].config.data.datasets[0].segment.borderDash({ p0DataIndex: 0, p1DataIndex: 1 })
         ).toBeUndefined();
+        expect(charts[0].config.data.datasets[0].segment.borderDash({ p0DataIndex: 1, p1DataIndex: 2 })).toEqual([
+            6, 6,
+        ]);
     });
 
     test('with no recorded history it says so instead of drawing a chart', () => {
@@ -226,12 +232,16 @@ describe('WishlistChart modal', () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
         document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
         expect(modal()).toBeNull();
+        expect(charts[1].destroy).toHaveBeenCalledTimes(1);
+        expect(charts[2].destroy).toHaveBeenCalledTimes(1);
     });
 
     test('opening again replaces the modal rather than stacking', () => {
         chart.open({ title: 'A', series });
         chart.open({ title: 'B', series });
 
+        expect(charts[0].destroy).toHaveBeenCalledTimes(1);
+        expect(modal().querySelector('h3').textContent).toContain('"name":"B"');
         expect(document.querySelectorAll('#mwi-wishlist-chart-modal')).toHaveLength(1);
     });
 });

@@ -32,7 +32,6 @@ class HousePanelObserver {
         registry.registerCleanup(houseCostDisplay.setupSettingListener());
         houseCostDisplay.initialize();
 
-        // Register modal observer
         this.registerObservers();
 
         this.isActive = true;
@@ -42,7 +41,6 @@ class HousePanelObserver {
      * Register DOM observers
      */
     registerObservers() {
-        // Watch for house modal appearing
         const unregisterModal = domObserver.onClass(
             'HousePanelObserver-Modal',
             'HousePanel_modalContent',
@@ -83,21 +81,18 @@ class HousePanelObserver {
      * @param {Element} modalContent - The house panel modal content
      */
     async processModalContent(modalContent) {
-        // Identify which room is currently displayed
         const houseRoomHrid = this.identifyRoomFromModal(modalContent);
 
         if (!houseRoomHrid) {
             return;
         }
 
-        // Find the costs section to add our column
         const costsSection = modalContent.querySelector('[class*="HousePanel_costs"]');
 
         if (!costsSection) {
             return;
         }
 
-        // Add our cost display as a column
         await houseCostDisplay.addCostColumn(costsSection, houseRoomHrid, modalContent);
     }
 
@@ -112,7 +107,6 @@ class HousePanelObserver {
             return null;
         }
 
-        // Get room name from header
         const header = modalContent.querySelector('[class*="HousePanel_header"]');
         if (!header) {
             return null;
@@ -120,7 +114,6 @@ class HousePanelObserver {
 
         const roomName = header.textContent.trim();
 
-        // Match against room names in game data.
         // The game renders the room name in its locale, so compare against both
         // the English data name and the game-translated name.
         for (const [hrid, roomData] of Object.entries(initData.houseRoomDetailMap)) {

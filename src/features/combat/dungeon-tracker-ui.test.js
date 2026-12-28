@@ -8,7 +8,9 @@ import DungeonTrackerUIChart from './dungeon-tracker-ui-chart.js';
 import ui from './dungeon-tracker-ui.js';
 
 vi.mock('../../core/storage.js', () => ({ default: { getJSON: vi.fn(), setJSON: vi.fn() } }));
-vi.mock('../../core/config.js', () => ({ default: { isFeatureEnabled: () => true, getSettingValue: () => null } }));
+vi.mock('../../core/config.js', () => ({
+    default: { isFeatureEnabled: () => true, getSettingValue: (_key, fallback) => fallback },
+}));
 vi.mock('../../core/data-manager.js', () => ({ default: { characterData: { character: { name: 'Alice' } } } }));
 vi.mock('../../utils/game-i18n.js', () => ({ getActionName: (_id, name) => name }));
 vi.mock('./dungeon-tracker.js', () => ({
@@ -20,7 +22,7 @@ vi.mock('./dungeon-tracker-storage.js', () => ({
         getAllRuns: vi.fn(),
         getRunsKey: vi.fn(() => 'allRuns_1'),
         historyRevision: 0,
-        getTeamKey: (team) => team.join('|'),
+        getTeamKey: (team) => team.sort().join(','),
         deleteRunByTimestamp: vi.fn(),
     },
 }));
@@ -34,6 +36,13 @@ const updateFromTracker = (run, completedRun) => {
 
 const caveRun = { timestamp: '2025-01-01T00:00:00.000Z', duration: 60_000, dungeonName: 'Cave', teamKey: 'Alice' };
 const towerRun = { ...caveRun, timestamp: '2025-01-02T00:00:00.000Z', duration: 120_000, dungeonName: 'Tower' };
+
+function caveHistory(length) {
+    return Array.from({ length }, (_, i) => ({
+        ...caveRun,
+        timestamp: new Date(Date.parse(caveRun.timestamp) - 60000 * i).toISOString(),
+    }));
+}
 let render;
 let createChart;
 let destroyChart;
@@ -59,6 +68,31 @@ afterEach(() => {
     vi.resetAllMocks();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+});
+
+test('cleanup releases the resize listeners during a drag', async () => {
+    await ui.initialize();
+    ui.show();
+    const container = ui.container;
+    select('resize-handle').dispatchEvent(new MouseEvent('mousedown', { clientX: 10 }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 215 }));
+    const width = container.style.width;
+    expect(width).toBe('410px');
+    ui.cleanup();
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 270 }));
+    document.dispatchEvent(new MouseEvent('mouseup'));
+    expect(container.style.width).toBe(width);
+    expect(storage.setJSON).not.toHaveBeenCalled();
+});
+
+test('opening the chart popout preserves the chart section state', async () => {
+    await ui.initialize();
+    const popout = vi.spyOn(ui.chart, 'createPopoutModal').mockImplementation(() => {});
+    select('chart-popout-btn').click();
+    expect(popout).toHaveBeenCalledOnce();
+    expect(ui.state.isChartExpanded).toBe(true);
+    select('chart-header').click();
+    expect(ui.state.isChartExpanded).toBe(false);
 });
 
 test('startup does no chart work until the uncollapsed panel is shown', async () => {
@@ -262,10 +296,7 @@ test('waves reuse pending and rendered history but a write, character change or 
 });
 
 test('opening a group exposes the complete history once and supports deletion from the last block', async () => {
-    const runs = Array.from({ length: 61 }, (_, i) => ({
-        ...caveRun,
-        timestamp: new Date(Date.parse(caveRun.timestamp) - 60000 * i).toISOString(),
-    }));
+    const runs = caveHistory(61);
     trackerStorage.getAllRuns.mockResolvedValue(runs);
     await ui.initialize();
     updateFromTracker({ dungeonName: 'Cave', tier: 0 });
@@ -309,10 +340,7 @@ test('a large history jumps straight to its final block and ignores stale observ
             disconnect = vi.fn();
         }
     );
-    const runs = Array.from({ length: 5003 }, (_, index) => ({
-        ...caveRun,
-        timestamp: new Date(Date.parse(caveRun.timestamp) - 60000 * index).toISOString(),
-    }));
+    const runs = caveHistory(5003);
     trackerStorage.getAllRuns.mockResolvedValue(runs);
     await ui.initialize();
     updateFromTracker({ dungeonName: 'Cave', tier: 0 });
@@ -335,15 +363,23 @@ test('a large history jumps straight to its final block and ignores stale observ
     expect(pending.childElementCount).toBe(0);
 });
 
+test('runway uses clears for the same party regardless of key order', async () => {
+    trackerStorage.getAllRuns.mockResolvedValue(caveHistory(3).map((run) => ({ ...run, teamKey: 'Alice,Bob' })));
+    await ui.initialize();
+    updateFromTracker({ dungeonName: 'Cave', tier: 0, keyCountsMap: { Bob: 1, Alice: 4 } });
+    await flush();
+    const estimate = select('header-keys-runway');
+    expect(estimate.textContent).toContain('4m');
+    updateFromTracker({ dungeonName: 'Cave', tier: 0, keyCountsMap: { Eve: 1, Alice: 4 } });
+    expect(estimate.textContent).toBe('');
+});
+
 test('party changes during and after a read preserve the 500 open rows and update the key estimate', async () => {
     storage.getJSON.mockResolvedValue({ isChartExpanded: false });
     await ui.initialize();
     let resolveRuns;
     trackerStorage.getAllRuns.mockReturnValueOnce(new Promise((resolve) => (resolveRuns = resolve)));
-    const runs = Array.from({ length: 500 }, (_, i) => ({
-        ...caveRun,
-        timestamp: new Date(Date.parse(caveRun.timestamp) - i * 60000).toISOString(),
-    }));
+    const runs = caveHistory(500);
     const run = { dungeonName: 'Cave', tier: 0, keyCountsMap: { Alice: 5 } };
     updateFromTracker(run);
     updateFromTracker({ ...run, keyCountsMap: { Alice: 2 } });
@@ -378,9 +414,10 @@ test('party changes during and after a read preserve the 500 open rows and updat
 });
 
 test('run results, timestamps, names and real delete controls survive compact rendering', async () => {
+    const localTime = new Date(2025, 0, 12, 15, 34, 56).toISOString();
     storage.getJSON.mockResolvedValue({ isChartExpanded: false });
     trackerStorage.getAllRuns.mockResolvedValue([
-        { ...towerRun, result: 'fail' },
+        { ...towerRun, timestamp: localTime, result: 'fail' },
         { ...caveRun, result: 'cancel' },
     ]);
     await ui.initialize();
@@ -391,9 +428,10 @@ test('run results, timestamps, names and real delete controls survive compact re
     const [failed, canceled] = select('run-list').querySelectorAll('[data-run-timestamp]');
     expect(failed.textContent).toMatch(/#2\s+.*FAILED.*02:00.*Tower/);
     expect(canceled.textContent).toMatch(/#1\s+.*CANCELED.*01:00.*Cave/);
-    expect(failed.dataset.runTimestamp).toBe(towerRun.timestamp);
+    expect(failed.dataset.runTimestamp).toBe(localTime);
+    expect(failed.textContent).toContain('(01-12 15:34:56)');
     const button = canceled.querySelector('button');
-    expect(button.title).toBeTruthy();
+    expect(button.title).toBe('Delete this run');
     expect(button.getAttribute('aria-label')).toBe(button.title);
     expect(button.type).toBe('button');
 });
