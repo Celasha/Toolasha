@@ -287,7 +287,8 @@ class ExpectedValueCalculator {
             return null; // No bag price available
         }
 
-        // Special case: Dungeon Tokens (calculate value from shop items)
+        // Special case: Dungeon Tokens (calculate value from shop items). A token only turns into
+        // gold by buying a shop item and selling it on the market, so that sale pays market tax.
         if (this.DUNGEON_TOKENS.includes(itemHrid)) {
             const token = calculateDungeonTokenValue(
                 itemHrid,
@@ -295,7 +296,7 @@ class ExpectedValueCalculator {
                 'expectedValue_respectPricingMode'
             );
             return token
-                ? { value: token.value, source: 'dungeonToken', needsTax: false, isOutlier: token.isOutlier }
+                ? { value: token.value, source: 'dungeonToken', needsTax: true, isOutlier: token.isOutlier }
                 : null;
         }
 
