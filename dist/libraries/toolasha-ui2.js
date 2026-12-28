@@ -2,7 +2,7 @@
  * Toolasha UI Library 2
  * Dictionary, house, guild, leaderboard, notifications, alchemy history, risk of ruin,
  * enhancement, queue/character activity, and misc UI features
- * Version: 3.42.7
+ * Version: 3.42.8
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -7048,6 +7048,7 @@
         '/items/sinister_token': DESTINATIONS.dungeon,
         '/items/enchanted_token': DESTINATIONS.dungeon,
         '/items/pirate_token': DESTINATIONS.dungeon,
+        '/items/constellation_token': DESTINATIONS.dungeon,
         '/items/labyrinth_token': DESTINATIONS.labyrinth,
         '/items/task_token': DESTINATIONS.task,
         '/items/guild_token': DESTINATIONS.guild,
@@ -21282,6 +21283,7 @@ self.onmessage = function (e) {
         '/items/sinister_chest': '/items/sinister_entry_key',
         '/items/enchanted_chest': '/items/enchanted_entry_key',
         '/items/pirate_chest': '/items/pirate_entry_key',
+        '/items/constellation_chest': '/items/constellation_entry_key',
     };
 
     // Maps dungeon chest HRIDs (regular + refinement) to their chest key HRIDs
@@ -21290,10 +21292,12 @@ self.onmessage = function (e) {
         '/items/sinister_chest': '/items/sinister_chest_key',
         '/items/enchanted_chest': '/items/enchanted_chest_key',
         '/items/pirate_chest': '/items/pirate_chest_key',
+        '/items/constellation_chest': '/items/constellation_chest_key',
         '/items/chimerical_refinement_chest': '/items/chimerical_chest_key',
         '/items/sinister_refinement_chest': '/items/sinister_chest_key',
         '/items/enchanted_refinement_chest': '/items/enchanted_chest_key',
         '/items/pirate_refinement_chest': '/items/pirate_chest_key',
+        '/items/constellation_refinement_chest': '/items/constellation_chest_key',
     };
 
     /**
@@ -22366,7 +22370,9 @@ self.onmessage = function (e) {
         '/items/enchanted_chest',
         '/items/enchanted_refinement_chest',
         '/items/pirate_chest',
+        '/items/constellation_chest',
         '/items/pirate_refinement_chest',
+        '/items/constellation_refinement_chest',
     ];
 
     function getCoinBalance() {

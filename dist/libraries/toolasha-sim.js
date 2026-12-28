@@ -2,7 +2,7 @@
  * Toolasha Sim Library
  * Headless combat simulator (engine, adapter, runners, worker scripts) shared by the
  * Combat, UI and UI2 libraries so there is exactly one copy and one runner state
- * Version: 3.42.7
+ * Version: 3.42.8
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -686,6 +686,7 @@
         '/items/sinister_chest': '/items/sinister_entry_key',
         '/items/enchanted_chest': '/items/enchanted_entry_key',
         '/items/pirate_chest': '/items/pirate_entry_key',
+        '/items/constellation_chest': '/items/constellation_entry_key',
     };
 
     // Maps dungeon chest HRIDs (regular + refinement) to their chest key HRIDs
@@ -694,10 +695,12 @@
         '/items/sinister_chest': '/items/sinister_chest_key',
         '/items/enchanted_chest': '/items/enchanted_chest_key',
         '/items/pirate_chest': '/items/pirate_chest_key',
+        '/items/constellation_chest': '/items/constellation_chest_key',
         '/items/chimerical_refinement_chest': '/items/chimerical_chest_key',
         '/items/sinister_refinement_chest': '/items/sinister_chest_key',
         '/items/enchanted_refinement_chest': '/items/enchanted_chest_key',
         '/items/pirate_refinement_chest': '/items/pirate_chest_key',
+        '/items/constellation_refinement_chest': '/items/constellation_chest_key',
     };
 
     /**

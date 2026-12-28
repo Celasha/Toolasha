@@ -1,7 +1,7 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.42.7
+ * Version: 3.42.8
  * License: CC-BY-NC-SA-4.0
  */
 

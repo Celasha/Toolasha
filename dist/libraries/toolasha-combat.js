@@ -1,7 +1,7 @@
 /**
  * Toolasha Combat Library
  * Combat, abilities, and combat stats features
- * Version: 3.42.7
+ * Version: 3.42.8
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -4741,6 +4741,139 @@
     const consumableDebugRecorder = new ConsumableDebugRecorder();
 
     /**
+     * Combat constants shared across bundles
+     *
+     * Stateless game-data tables that features outside the combat simulator also need (key costs for
+     * chest analytics and risk of ruin, shrine hrids for the sim export). They live here, not in the
+     * simulator adapter, so importing them never pulls the adapter and its dependencies into a bundle.
+     */
+
+    /**
+     * The five current combat-relevant guild Shrines (CSIM-AUD-021, UI-002). Effect construction is
+     * fully data-driven (see combat-sim/engine/shrine.js) - this list only identifies which shrine
+     * hrids the Sim Editor and DTO builders should carry, never their formulas.
+     */
+    const COMBAT_SHRINE_HRIDS = [
+        '/guild_shrines/force',
+        '/guild_shrines/tempo',
+        '/guild_shrines/spirit',
+        '/guild_shrines/rarity',
+        '/guild_shrines/scholar',
+    ];
+
+    /**
+     * Resolve a shrine's own combat guild-buff hrid (e.g. "/guild_shrines/force" ->
+     * "/guild_buffs/force_combat"). Shrine level evidence (purchased/active level, as opposed to the
+     * shrine building's unlocked cap) is only ever exposed keyed by guild-buff hrid - never by shrine
+     * hrid - in both `characterGuildBuffMap`/`getCharacterGuildBuffLevel` (self) and a shared
+     * profile's `guildBuffLevelMap` (party members), so every caller needs this same resolution first.
+     * @param {string} shrineHrid
+     * @param {Object} guildBuffDetailMap
+     * @returns {string|null}
+     */
+    function getCombatGuildBuffHridForShrine(shrineHrid, guildBuffDetailMap) {
+        for (const [buffHrid, buff] of Object.entries(guildBuffDetailMap || {})) {
+            if (buff.shrineHrid === shrineHrid && buff.isCombat) return buffHrid;
+        }
+        return null;
+    }
+
+    // Maps dungeon chest HRIDs to their required entry key HRIDs
+    const DUNGEON_ENTRY_KEYS = {
+        '/items/chimerical_chest': '/items/chimerical_entry_key',
+        '/items/sinister_chest': '/items/sinister_entry_key',
+        '/items/enchanted_chest': '/items/enchanted_entry_key',
+        '/items/pirate_chest': '/items/pirate_entry_key',
+        '/items/constellation_chest': '/items/constellation_entry_key',
+    };
+
+    /**
+     * Dungeon loot clock
+     * Times the dungeon chests a combat has dropped, so their daily rates leave out the run in progress
+     * and still fall when runs stop clearing.
+     */
+
+
+    /**
+     * What the chests on record say about the current combat's clock. A dungeon pays out only when its
+     * last wave is cleared, so the run in progress has taken time and dropped nothing yet; a daily
+     * figure that divides the chests by all elapsed time understates income and key cost by up to one
+     * run. The fields returned are stored with the combat and read back as `previous` next battle:
+     *   - dungeonChestCount: regular dungeon chests across the party
+     *   - dungeonLootSeconds: seconds from the start of combat to the last time a chest dropped (0 when
+     *     no chest has been seen dropping)
+     *   - dungeonClearCount: chest drops seen, one per cleared run
+     *   - dungeonWatchSeconds: seconds into the combat when the count began, so the clears seen can be
+     *     averaged over the time they were seen in
+     * @param {Object|null} previous - The combat data stored for the previous battle, or null
+     * @param {Array<{loot: Object}>} players - This battle's players, each with a totalLootMap-shaped `loot`
+     * @param {string} combatStartTime - This battle's combatStartTime
+     * @param {number} durationSeconds - Seconds since combat started
+     * @returns {{dungeonChestCount: number, dungeonLootSeconds: number, dungeonClearCount: number,
+     *   dungeonWatchSeconds: number}} The fields to store with this battle
+     */
+    function resolveDungeonLootSeconds(previous, players, combatStartTime, durationSeconds) {
+        let dungeonChestCount = 0;
+        for (const player of players || []) {
+            for (const loot of Object.values(player.loot || {})) {
+                if (DUNGEON_ENTRY_KEYS[loot.itemHrid]) dungeonChestCount += loot.count || 0;
+            }
+        }
+
+        const sameRun = Boolean(previous) && previous.combatStartTime === combatStartTime;
+        const hadCount = sameRun && Number.isFinite(previous.dungeonChestCount);
+        // The first battle of a run starts with no chests, so chests already there with no earlier
+        // record dropped before this page was watching: nothing to time them by until the next drop.
+        if (!hadCount) {
+            return {
+                dungeonChestCount,
+                dungeonLootSeconds: 0,
+                dungeonClearCount: 0,
+                dungeonWatchSeconds: durationSeconds || 0,
+            };
+        }
+
+        const dungeonClearCount = previous.dungeonClearCount || 0;
+        const dungeonWatchSeconds = previous.dungeonWatchSeconds || 0;
+        if (dungeonChestCount > previous.dungeonChestCount) {
+            return {
+                dungeonChestCount,
+                dungeonLootSeconds: durationSeconds,
+                dungeonClearCount: dungeonClearCount + 1,
+                dungeonWatchSeconds,
+            };
+        }
+        return {
+            dungeonChestCount,
+            dungeonLootSeconds: previous.dungeonLootSeconds || 0,
+            dungeonClearCount,
+            dungeonWatchSeconds,
+        };
+    }
+
+    /**
+     * Seconds to rate a dungeon's chests over. Up to one average run since the last chest is the run in
+     * progress and is left out; anything longer is time spent failing, which earns nothing and counts.
+     * So the rate holds steady through a normal run and falls for as long as runs keep failing.
+     * @param {Object|null} combatData - Combat data carrying the fields resolveDungeonLootSeconds returns
+     * @param {number} durationSeconds - Seconds since combat started
+     * @returns {number} Seconds the chests are rated over, or 0 when no chest has been timed (callers
+     *   fall back to all elapsed time)
+     */
+    function resolveDungeonLootDuration(combatData, durationSeconds) {
+        const lootSeconds = combatData?.dungeonLootSeconds || 0;
+        if (!(lootSeconds > 0)) return 0;
+
+        const clears = combatData.dungeonClearCount || 0;
+        // Stored before clears were counted: only the last chest's time is known
+        if (!(clears > 0)) return lootSeconds;
+
+        const watchedSeconds = Math.max(0, lootSeconds - (combatData.dungeonWatchSeconds || 0));
+        const averageRunSeconds = watchedSeconds / clears;
+        return Math.max(lootSeconds, (durationSeconds || 0) - averageRunSeconds);
+    }
+
+    /**
      * Consumable reconciliation (issue #803).
      *
      * Event counting misses consumption whenever the page is not receiving events (closed tab,
@@ -5995,6 +6128,17 @@
                         };
                     }),
                 };
+
+                // When the dungeon chests on record last grew, so their daily rates leave out the run in progress
+                Object.assign(
+                    combatData,
+                    resolveDungeonLootSeconds(
+                        this.latestCombatData,
+                        combatData.players,
+                        data.combatStartTime,
+                        durationSeconds
+                    )
+                );
 
                 // Store in memory
                 this.latestCombatData = combatData;
@@ -14860,44 +15004,6 @@
             return Number.isFinite(ms) ? ms : null;
         }
 
-        return null;
-    }
-
-    /**
-     * Combat constants shared across bundles
-     *
-     * Stateless game-data tables that features outside the combat simulator also need (key costs for
-     * chest analytics and risk of ruin, shrine hrids for the sim export). They live here, not in the
-     * simulator adapter, so importing them never pulls the adapter and its dependencies into a bundle.
-     */
-
-    /**
-     * The five current combat-relevant guild Shrines (CSIM-AUD-021, UI-002). Effect construction is
-     * fully data-driven (see combat-sim/engine/shrine.js) - this list only identifies which shrine
-     * hrids the Sim Editor and DTO builders should carry, never their formulas.
-     */
-    const COMBAT_SHRINE_HRIDS = [
-        '/guild_shrines/force',
-        '/guild_shrines/tempo',
-        '/guild_shrines/spirit',
-        '/guild_shrines/rarity',
-        '/guild_shrines/scholar',
-    ];
-
-    /**
-     * Resolve a shrine's own combat guild-buff hrid (e.g. "/guild_shrines/force" ->
-     * "/guild_buffs/force_combat"). Shrine level evidence (purchased/active level, as opposed to the
-     * shrine building's unlocked cap) is only ever exposed keyed by guild-buff hrid - never by shrine
-     * hrid - in both `characterGuildBuffMap`/`getCharacterGuildBuffLevel` (self) and a shared
-     * profile's `guildBuffLevelMap` (party members), so every caller needs this same resolution first.
-     * @param {string} shrineHrid
-     * @param {Object} guildBuffDetailMap
-     * @returns {string|null}
-     */
-    function getCombatGuildBuffHridForShrine(shrineHrid, guildBuffDetailMap) {
-        for (const [buffHrid, buff] of Object.entries(guildBuffDetailMap || {})) {
-            if (buff.shrineHrid === shrineHrid && buff.isCombat) return buffHrid;
-        }
         return null;
     }
 
@@ -28774,6 +28880,7 @@
         '/items/sinister_chest': '/items/sinister_entry_key',
         '/items/enchanted_chest': '/items/enchanted_entry_key',
         '/items/pirate_chest': '/items/pirate_entry_key',
+        '/items/constellation_chest': '/items/constellation_entry_key',
     };
 
     // Maps dungeon chest HRIDs (regular and refinement) to their required chest key HRIDs (1:1 relationship)
@@ -28782,11 +28889,31 @@
         '/items/sinister_chest': '/items/sinister_chest_key',
         '/items/enchanted_chest': '/items/enchanted_chest_key',
         '/items/pirate_chest': '/items/pirate_chest_key',
+        '/items/constellation_chest': '/items/constellation_chest_key',
         '/items/chimerical_refinement_chest': '/items/chimerical_chest_key',
         '/items/sinister_refinement_chest': '/items/sinister_chest_key',
         '/items/enchanted_refinement_chest': '/items/enchanted_chest_key',
         '/items/pirate_refinement_chest': '/items/pirate_chest_key',
+        '/items/constellation_refinement_chest': '/items/constellation_chest_key',
     };
+
+    /**
+     * A container's value before market tax: its expected value (which has the tax on its contents
+     * already taken off) plus that tax. Combat Statistics shows loot before tax and the tax on its own
+     * row, so a chest is counted the same way as a drop that is sold directly.
+     * @param {string} itemHrid - Container item HRID
+     * @returns {{gross: number, tax: number}|null} Per-container value before tax and the tax in it,
+     *   or null when the container has no expected value
+     */
+    function getContainerGrossValue(itemHrid) {
+        const ev =
+            expectedValueCalculator.getCachedValue(itemHrid) || expectedValueCalculator.calculateSingleContainer(itemHrid);
+        if (ev === null || !(ev > 0)) {
+            return null;
+        }
+        const tax = expectedValueCalculator.getContainerTax?.(itemHrid) || 0;
+        return { gross: ev + tax, tax };
+    }
 
     /**
      * Calculate total income from loot
@@ -28812,13 +28939,11 @@
             } else {
                 const itemDetails = dataManager.getItemDetails(loot.itemHrid);
                 if (itemDetails?.isOpenable) {
-                    // Openable containers (chests, crates, etc.): use expected value
-                    const ev =
-                        expectedValueCalculator.getCachedValue(loot.itemHrid) ||
-                        expectedValueCalculator.calculateSingleContainer(loot.itemHrid);
-                    if (ev !== null && ev > 0) {
-                        totalAsk += ev * itemCount;
-                        totalBid += ev * itemCount;
+                    // Openable containers (chests, crates, etc.): expected value, before market tax
+                    const container = getContainerGrossValue(loot.itemHrid);
+                    if (container) {
+                        totalAsk += container.gross * itemCount;
+                        totalBid += container.gross * itemCount;
                     }
                 } else {
                     // Other items: get market price
@@ -28862,7 +28987,10 @@
             const evData = expectedValueCalculator.isInitialized
                 ? expectedValueCalculator.calculateExpectedValue(loot.itemHrid)
                 : null;
-            const evPerChest = evData?.expectedValue ?? 0;
+            // Before market tax, like the Income row this breaks down
+            const evPerChest = evData
+                ? (evData.expectedValue ?? 0) + (expectedValueCalculator.getContainerTax?.(loot.itemHrid) || 0)
+                : 0;
             const totalValue = evPerChest * loot.count;
 
             breakdown.push({
@@ -29132,10 +29260,8 @@
             return { ask: 1, bid: 1 };
         }
         if (itemDetails?.isOpenable) {
-            const ev =
-                expectedValueCalculator.getCachedValue(itemHrid) ||
-                expectedValueCalculator.calculateSingleContainer(itemHrid);
-            return ev !== null && ev > 0 ? { ask: ev, bid: ev } : null;
+            const container = getContainerGrossValue(itemHrid);
+            return container ? { ask: container.gross, bid: container.gross } : null;
         }
         const prices = marketData_js.getItemPrices(itemHrid);
         return prices ? { ask: prices.ask, bid: prices.bid } : null;
@@ -29180,11 +29306,9 @@
             if (loot.itemHrid === '/items/coin') {
                 totalValue = loot.count;
             } else if (itemDetails?.isOpenable) {
-                const ev =
-                    expectedValueCalculator.getCachedValue(loot.itemHrid) ||
-                    expectedValueCalculator.calculateSingleContainer(loot.itemHrid);
-                if (ev !== null && ev > 0) {
-                    totalValue = ev * loot.count;
+                const container = getContainerGrossValue(loot.itemHrid);
+                if (container) {
+                    totalValue = container.gross * loot.count;
                 }
             } else {
                 const prices = marketAPI.getPrice(loot.itemHrid);
@@ -29223,9 +29347,17 @@
      *   no meaningful "expected" concept for a party member Toolasha did not simulate); null/omitted
      *   for every other player. `sampleSize` is the waves of the current run and `elapsedSeconds` its
      *   age; `actualLoot` is the run's cumulative loot over that same window.
+     * @param {number} [dungeonLootSeconds=0] - Seconds to rate the dungeon chests on record over (see
+     *   resolveDungeonLootDuration); when set on a dungeon run, income, market tax and key costs are
+     *   rated over it instead of all elapsed time
      * @returns {Object} Calculated statistics
      */
-    function calculatePlayerStats(playerData, durationSeconds = null, expectedLootData = null) {
+    function calculatePlayerStats(
+        playerData,
+        durationSeconds = null,
+        expectedLootData = null,
+        dungeonLootSeconds = 0
+    ) {
         // Calculate income
         const income = calculateIncome(playerData.loot);
         const incomeBreakdownData = calculateIncomeBreakdown(playerData.loot);
@@ -29233,9 +29365,13 @@
         // Use provided duration or default to 0 (will show 0 for rates if no duration)
         const duration = durationSeconds || 0;
 
+        // Dungeon loot is rated over the time its chests cover: the run still in progress is left out,
+        // time spent failing beyond one average run is not
+        const lootDuration = incomeBreakdownData.isDungeonRun && dungeonLootSeconds > 0 ? dungeonLootSeconds : duration;
+
         // Calculate daily income
-        const dailyIncomeAsk = duration > 0 ? calculateDailyRate(income.ask, duration) : 0;
-        const dailyIncomeBid = duration > 0 ? calculateDailyRate(income.bid, duration) : 0;
+        const dailyIncomeAsk = lootDuration > 0 ? calculateDailyRate(income.ask, lootDuration) : 0;
+        const dailyIncomeBid = lootDuration > 0 ? calculateDailyRate(income.bid, lootDuration) : 0;
 
         // Calculate consumable costs based on ACTUAL consumption
         const consumableData = calculateConsumableCosts(playerData.consumables, duration);
@@ -29249,7 +29385,7 @@
         );
 
         // Calculate entry key costs (1:1 with regular dungeon chests dropped)
-        const keyData = calculateKeyCosts(playerData.loot, duration);
+        const keyData = calculateKeyCosts(playerData.loot, lootDuration);
         const keyCosts = { ask: keyData.ask, bid: keyData.bid };
         const dailyKeyCosts = keyData.dailyCost;
         const keyBreakdown = keyData.breakdown;
@@ -29258,7 +29394,15 @@
         // use. Applied as a share of each side's income, so the ask and bid columns each lose the tax
         // fraction of their own figure.
         const lootValuation = calculateValuedRevenue(Object.values(playerData.loot || {}));
-        const taxFraction = lootValuation.gross > 0 ? lootValuation.tax / lootValuation.gross : 0;
+        // A container's expected value has the tax on its contents taken off already, so the valuation
+        // above sees none on it. Add that tax back to both sides: income counts containers before tax.
+        let containerTax = 0;
+        for (const loot of Object.values(playerData.loot || {})) {
+            if (!dataManager.getItemDetails(loot.itemHrid)?.isOpenable) continue;
+            containerTax += (getContainerGrossValue(loot.itemHrid)?.tax || 0) * (loot.count || 0);
+        }
+        const lootGross = lootValuation.gross + containerTax;
+        const taxFraction = lootGross > 0 ? (lootValuation.tax + containerTax) / lootGross : 0;
         const dailyMarketTax = {
             ask: dailyIncomeAsk * taxFraction,
             bid: dailyIncomeBid * taxFraction,
@@ -29437,7 +29581,12 @@
         const encountersPerHour = duration > 0 ? (3600 * (battleId - 1)) / duration : 0;
 
         return combatData.players.map((player) => {
-            const stats = calculatePlayerStats(player, durationSeconds, player.isCurrentPlayer ? expectedLootData : null);
+            const stats = calculatePlayerStats(
+                player,
+                durationSeconds,
+                player.isCurrentPlayer ? expectedLootData : null,
+                resolveDungeonLootDuration(combatData, duration)
+            );
             // Add EPH and formatted duration to each player's stats
             stats.encountersPerHour = encountersPerHour;
             stats.durationFormatted = formatDuration(duration);
@@ -31145,7 +31294,11 @@
                             // Create breakdown
                             breakdownDiv = document.createElement('div');
                             breakdownDiv.className = 'toolasha-combat-stats-breakdown';
+                            // Like the Drops list, an open breakdown fills its card and never widens it
                             breakdownDiv.style.cssText = `
+                            box-sizing: border-box;
+                            width: 0;
+                            min-width: calc(100% - 20px);
                             margin-left: 20px;
                             margin-top: 5px;
                             margin-bottom: 10px;
@@ -31639,11 +31792,17 @@
                 const dropList = document.createElement('div');
                 dropList.className = 'toolasha-combat-stats-drops';
                 dropList.dataset.player = stats.name;
+                // width: 0 with min-width: 100% keeps the list out of the card's own width: it fills whatever
+                // the rows above make the card, and long item names wrap. Without it an open Drops list
+                // widened every card to its maximum and five players no longer fitted on one row.
                 dropList.style.cssText = `
                 font-size: 13px;
                 max-height: 200px;
                 overflow-y: auto;
                 padding-right: 5px;
+                box-sizing: border-box;
+                width: 0;
+                min-width: 100%;
             `;
                 if (dropsCollapsed) dropList.style.display = 'none';
 

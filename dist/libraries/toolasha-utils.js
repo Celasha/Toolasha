@@ -1,7 +1,7 @@
 /**
  * Toolasha Utils Library
  * All utility modules
- * Version: 3.42.7
+ * Version: 3.42.8
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -7124,16 +7124,17 @@
 
 
     /**
-     * The four dungeon currency tokens (Pirate Cove, Chimerical Dungeon, Sinister Dungeon,
-     * Enchanted Dungeon) - none trade directly on the market, but each is spendable in its own
-     * Token Shop for an item that does, so calculateDungeonTokenValue can derive a gold-per-token
-     * rate for all four.
+     * The dungeon currency tokens (Pirate Cove, Chimerical Dungeon, Sinister Dungeon, Enchanted
+     * Dungeon, Constellation Temple) - none trade directly on the market, but each is spendable in its
+     * own Token Shop for an item that does, so calculateDungeonTokenValue can derive a gold-per-token
+     * rate for each.
      */
     const DUNGEON_TOKEN_HRIDS = new Set([
         '/items/chimerical_token',
         '/items/sinister_token',
         '/items/enchanted_token',
         '/items/pirate_token',
+        '/items/constellation_token',
     ]);
 
     /**
@@ -7205,6 +7206,7 @@
                 '/items/sinister_token': '/items/sinister_essence',
                 '/items/enchanted_token': '/items/enchanted_essence',
                 '/items/pirate_token': '/items/pirate_essence',
+                '/items/constellation_token': '/items/constellation_essence',
             };
 
             const essenceHrid = essenceMap[tokenHrid];
@@ -7885,6 +7887,7 @@ self.onmessage = function (e) {
                 '/items/sinister_token',
                 '/items/enchanted_token',
                 '/items/pirate_token',
+                '/items/constellation_token',
             ];
 
             // Flag to track if initialized
@@ -8130,7 +8133,8 @@ self.onmessage = function (e) {
                 return null; // No bag price available
             }
 
-            // Special case: Dungeon Tokens (calculate value from shop items)
+            // Special case: Dungeon Tokens (calculate value from shop items). A token only turns into
+            // gold by buying a shop item and selling it on the market, so that sale pays market tax.
             if (this.DUNGEON_TOKENS.includes(itemHrid)) {
                 const token = calculateDungeonTokenValue(
                     itemHrid,
@@ -8138,7 +8142,7 @@ self.onmessage = function (e) {
                     'expectedValue_respectPricingMode'
                 );
                 return token
-                    ? { value: token.value, source: 'dungeonToken', needsTax: false, isOutlier: token.isOutlier }
+                    ? { value: token.value, source: 'dungeonToken', needsTax: true, isOutlier: token.isOutlier }
                     : null;
             }
 
@@ -8415,6 +8419,40 @@ self.onmessage = function (e) {
             drops.sort((a, b) => b.expectedValue - a.expectedValue);
 
             return drops;
+        }
+
+        /**
+         * Market tax already taken off inside a container's expected value: the tax on every drop that
+         * is sold on the market, and on the same inside any container it holds. Expected value plus
+         * this is the container's value before tax.
+         * @param {string} containerHrid - Container item HRID
+         * @param {Set<string>} [seen] - Containers already on this path (guards a drop table loop)
+         * @returns {number} Tax in gold for one container, 0 when it cannot be valued
+         */
+        getContainerTax(containerHrid, seen = new Set()) {
+            const dropTable = dataManager.getInitClientData()?.openableLootDropMap?.[containerHrid];
+            if (!dropTable || seen.has(containerHrid)) {
+                return 0;
+            }
+            const path = new Set(seen).add(containerHrid);
+
+            let tax = 0;
+            for (const drop of dropTable) {
+                const dropRate = drop.dropRate || 0;
+                const avgCount = ((drop.minCount || 0) + (drop.maxCount || 0)) / 2;
+                if (dropRate <= 0 || avgCount <= 0) continue;
+
+                // Same resolver and options as calculateSingleContainer, so the two always agree
+                const resolved = this.resolveSellSideValue(drop.itemHrid, 0, { allowIndirect: true });
+                if (!resolved) continue;
+
+                if (resolved.needsTax) {
+                    tax += avgCount * dropRate * resolved.value * this.MARKET_TAX;
+                } else if (resolved.source === 'expectedValue') {
+                    tax += avgCount * dropRate * this.getContainerTax(drop.itemHrid, path);
+                }
+            }
+            return tax;
         }
 
         /**

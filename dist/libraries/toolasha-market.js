@@ -1,7 +1,7 @@
 /**
  * Toolasha Market Library
  * Market, inventory, and economy features
- * Version: 3.42.7
+ * Version: 3.42.8
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -2896,6 +2896,7 @@ self.onmessage = function (e) {
                 '/items/sinister_token',
                 '/items/enchanted_token',
                 '/items/pirate_token',
+                '/items/constellation_token',
             ];
 
             // Flag to track if initialized
@@ -3141,7 +3142,8 @@ self.onmessage = function (e) {
                 return null; // No bag price available
             }
 
-            // Special case: Dungeon Tokens (calculate value from shop items)
+            // Special case: Dungeon Tokens (calculate value from shop items). A token only turns into
+            // gold by buying a shop item and selling it on the market, so that sale pays market tax.
             if (this.DUNGEON_TOKENS.includes(itemHrid)) {
                 const token = tokenValuation_js.calculateDungeonTokenValue(
                     itemHrid,
@@ -3149,7 +3151,7 @@ self.onmessage = function (e) {
                     'expectedValue_respectPricingMode'
                 );
                 return token
-                    ? { value: token.value, source: 'dungeonToken', needsTax: false, isOutlier: token.isOutlier }
+                    ? { value: token.value, source: 'dungeonToken', needsTax: true, isOutlier: token.isOutlier }
                     : null;
             }
 
@@ -3426,6 +3428,40 @@ self.onmessage = function (e) {
             drops.sort((a, b) => b.expectedValue - a.expectedValue);
 
             return drops;
+        }
+
+        /**
+         * Market tax already taken off inside a container's expected value: the tax on every drop that
+         * is sold on the market, and on the same inside any container it holds. Expected value plus
+         * this is the container's value before tax.
+         * @param {string} containerHrid - Container item HRID
+         * @param {Set<string>} [seen] - Containers already on this path (guards a drop table loop)
+         * @returns {number} Tax in gold for one container, 0 when it cannot be valued
+         */
+        getContainerTax(containerHrid, seen = new Set()) {
+            const dropTable = dataManager.getInitClientData()?.openableLootDropMap?.[containerHrid];
+            if (!dropTable || seen.has(containerHrid)) {
+                return 0;
+            }
+            const path = new Set(seen).add(containerHrid);
+
+            let tax = 0;
+            for (const drop of dropTable) {
+                const dropRate = drop.dropRate || 0;
+                const avgCount = ((drop.minCount || 0) + (drop.maxCount || 0)) / 2;
+                if (dropRate <= 0 || avgCount <= 0) continue;
+
+                // Same resolver and options as calculateSingleContainer, so the two always agree
+                const resolved = this.resolveSellSideValue(drop.itemHrid, 0, { allowIndirect: true });
+                if (!resolved) continue;
+
+                if (resolved.needsTax) {
+                    tax += avgCount * dropRate * resolved.value * this.MARKET_TAX;
+                } else if (resolved.source === 'expectedValue') {
+                    tax += avgCount * dropRate * this.getContainerTax(drop.itemHrid, path);
+                }
+            }
+            return tax;
         }
 
         /**
@@ -6765,6 +6801,7 @@ self.onmessage = function (e) {
         '/items/sinister_chest': '/items/sinister_entry_key',
         '/items/enchanted_chest': '/items/enchanted_entry_key',
         '/items/pirate_chest': '/items/pirate_entry_key',
+        '/items/constellation_chest': '/items/constellation_entry_key',
     };
 
     /**
@@ -6779,10 +6816,12 @@ self.onmessage = function (e) {
         '/items/sinister_chest': '/items/sinister_chest_key',
         '/items/enchanted_chest': '/items/enchanted_chest_key',
         '/items/pirate_chest': '/items/pirate_chest_key',
+        '/items/constellation_chest': '/items/constellation_chest_key',
         '/items/chimerical_refinement_chest': '/items/chimerical_chest_key',
         '/items/sinister_refinement_chest': '/items/sinister_chest_key',
         '/items/enchanted_refinement_chest': '/items/enchanted_chest_key',
         '/items/pirate_refinement_chest': '/items/pirate_chest_key',
+        '/items/constellation_refinement_chest': '/items/constellation_chest_key',
     };
 
     /**
@@ -13209,12 +13248,18 @@ self.onmessage = function (e) {
                 return;
             }
 
-            // Create display container
+            // Create display container. It wraps inside its header column, but takes one row of height whatever
+            // it holds: a second row is drawn below it without growing the header. A header that got a line
+            // taller each time the unclaimed number widened moved the whole page under it.
             this.displayElement = document.createElement('div');
             this.displayElement.classList.add('mwi-market-order-totals');
             this.displayElement.style.cssText = `
             display: flex;
             flex-wrap: wrap;
+            align-content: flex-start;
+            box-sizing: content-box;
+            height: 20px;
+            overflow: visible;
             gap: 2px 8px;
             font-size: 0.85em;
             color: #aaa;
@@ -18941,6 +18986,9 @@ self.onmessage = function (e) {
             return tokenValuation_js.calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null)?.value || 0;
         }
         if (itemHrid === '/items/pirate_token') {
+            return tokenValuation_js.calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null)?.value || 0;
+        }
+        if (itemHrid === '/items/constellation_token') {
             return tokenValuation_js.calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null)?.value || 0;
         }
 
