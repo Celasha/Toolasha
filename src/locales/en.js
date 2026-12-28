@@ -1129,7 +1129,7 @@ export default {
         noCombatDataAlert: 'No combat data available. Start a combat run first.',
         hidePlayerTooltip: 'Hide this player',
         hiddenPlayersLabel: 'Hidden:',
-        showPlayerTooltip: 'Show {name} again',
+        showPlayerTooltip: 'Show {{name}} again',
         connectionInterruptedBanner:
             '⚠️ Connection was interrupted during this session — some events may have been missed, so these numbers may be incomplete.',
         defaultChatMessageTemplate: 'Combat Stats: {income} income | {dailyProfit} profit/d | {exp} exp/h',
@@ -3401,7 +3401,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 label: 'Loot Log: Persist and display historical entries',
                 help: 'Saves loot log entries and displays older entries below current ones in the loot log panel',
             },
-            itemTooltip_prices: { label: 'Show 24-hour average market prices' },
+            itemTooltip_prices: { label: 'Show market ask and bid prices' },
             itemTooltip_effectivePrices: {
                 label: 'Show effective (after-tax) prices',
                 help: 'Shows what you actually receive after the 4% marketplace tax next to ask/bid prices in item tooltips',
@@ -3597,16 +3597,16 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 help: 'When creating sell listings, choose whether to match or undercut the current best sell price',
                 options: {
                     match: 'Match best sell price',
-                    undercut: 'Undercut by 1 (best sell - 1)',
+                    undercut: 'One price step below best sell price',
                 },
             },
             market_autoFillBuyStrategy: {
                 label: 'Auto-fill buy price strategy',
                 help: 'When creating buy listings, choose whether to outbid, match, or undercut the current best buy price',
                 options: {
-                    outbid: 'Outbid by 1 (best buy + 1)',
+                    outbid: 'One price step above best buy price',
                     match: 'Match best buy price',
-                    undercut: 'Undercut by 1 (best buy - 1)',
+                    undercut: 'One price step below best buy price',
                 },
             },
             market_autoClickMax: {

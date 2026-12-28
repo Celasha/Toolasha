@@ -1,21 +1,6 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readLibraries, namespaceMembers } from './library-checks.js';
 
-const librariesDir = 'dist/libraries';
-if (!existsSync(librariesDir)) {
-    console.error('❌ dist/libraries is missing; run the production build first.');
-    process.exit(1);
-}
-
-const libraryFiles = readdirSync(librariesDir)
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => ({ name, text: readFileSync(join(librariesDir, name), 'utf8') }));
-
-const core = libraryFiles.find(({ name }) => name === 'toolasha-core.js');
-if (!core) {
-    console.error('❌ dist/libraries/toolasha-core.js is missing; run the production build first.');
-    process.exit(1);
-}
+const { libraryFiles, owner: core } = readLibraries('toolasha-core.js');
 
 const implementationMarker = 'toolasha-core-tooltip-observer-v1';
 const failures = [];
@@ -25,6 +10,8 @@ if (markerFiles.length !== 1 || markerFiles[0] !== 'toolasha-core.js') {
     failures.push(
         `Core TooltipObserver implementation marker must exist only in toolasha-core.js; found in: ${markerFiles.join(', ') || 'none'}`
     );
+} else if (core.text.indexOf(implementationMarker) !== core.text.lastIndexOf(implementationMarker)) {
+    failures.push('toolasha-core.js contains multiple TooltipObserver implementations');
 }
 
 const requiredConsumers = ['toolasha-market.js', 'toolasha-actions.js', 'toolasha-combat.js'];
@@ -42,7 +29,7 @@ for (const name of requiredConsumers) {
     }
 }
 
-if (!core.text.includes('tooltipObserver')) {
+if (!namespaceMembers(core.text, 'Core').has('tooltipObserver')) {
     failures.push('toolasha-core.js does not expose tooltipObserver');
 }
 
@@ -51,4 +38,6 @@ if (failures.length > 0) {
     process.exit(1);
 }
 
-console.log('✅ TooltipObserver singleton integrity verified: one Core-owned instance, no duplicate production copies.');
+console.log(
+    '✅ TooltipObserver singleton integrity verified: one Core-owned instance, no duplicate production copies.'
+);

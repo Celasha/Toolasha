@@ -4,32 +4,16 @@
  * Scans src/**\/*.js (excluding tests and the locale files themselves) for user-facing string
  * sinks — .textContent/.innerHTML/.innerText assignments, translatable setAttribute() calls,
  * alert()/confirm() — and flags any hardcoded English text in them that isn't routed through
- * t(). Also cross-checks every key actually used via t() against src/locales/zh.js so a key
+ * t(). Also cross-checks statically quoted keys used via t() against src/locales/zh.js so a key
  * added to en.js/used in code but never translated fails the build instead of silently
  * falling back to English forever.
  *
  * Modeled on check-loadout-state-integrity.js's plain text-scan + failures-array convention.
  * Chained into `npm run build` so new hardcoded strings can't land without a t() wrapper.
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
-
-const SRC_DIR = 'src';
-const EXCLUDED_DIR_NAMES = new Set(['locales', 'node_modules']);
-const HAS_ENGLISH_WORD = /[A-Za-z]{3,}/;
-
-function collectSourceFiles(dir, files = []) {
-    for (const entry of readdirSync(dir)) {
-        if (EXCLUDED_DIR_NAMES.has(entry)) continue;
-        const fullPath = join(dir, entry);
-        if (statSync(fullPath).isDirectory()) {
-            collectSourceFiles(fullPath, files);
-        } else if (entry.endsWith('.js') && !entry.endsWith('.test.js')) {
-            files.push(fullPath);
-        }
-    }
-    return files;
-}
+import { readFileSync } from 'node:fs';
+import { relative } from 'node:path';
+import { HAS_ENGLISH_WORD, sourceFiles } from './i18n-sources.js';
 
 function lineNumberAt(text, index) {
     return text.slice(0, index).split('\n').length;
@@ -87,7 +71,7 @@ const TRANSLATABLE_ATTRS = /(?:title|aria-label|placeholder|alt)\s*=\s*["']([^"'
  */
 function extractHtmlTextSnippets(literalBody) {
     const snippets = [];
-    for (const m of literalBody.matchAll(/>([^<>]+)</g)) snippets.push(m[1]);
+    for (const m of literalBody.matchAll(/(?:^|>)([^<>]+)(?=<|$)/g)) snippets.push(m[1]);
     for (const m of literalBody.matchAll(TRANSLATABLE_ATTRS)) snippets.push(m[1]);
     return snippets;
 }
@@ -115,7 +99,7 @@ const KEY_USAGE_REGEX = /\bt\(\s*['"]([^'"]+)['"]/g;
 const failures = [];
 const usedKeys = new Map(); // key -> first file:line seen at, for a useful error message
 
-for (const filePath of collectSourceFiles(SRC_DIR)) {
+for (const filePath of sourceFiles()) {
     const text = stripBlockComments(readFileSync(filePath, 'utf8'));
     const relPath = relative(process.cwd(), filePath);
 
@@ -128,11 +112,11 @@ for (const filePath of collectSourceFiles(SRC_DIR)) {
             for (const candidate of candidates) {
                 const trimmed = candidate.trim();
                 if (!HAS_ENGLISH_WORD.test(candidate)) continue;
-                if (LOOKS_LIKE_CSS_RULE.test(rawLiteral)) continue;
+                if (LOOKS_LIKE_CSS_RULE.test(body)) continue;
                 if (IS_BARE_HTML_ENTITY.test(trimmed)) continue;
                 const line = lineNumberAt(text, match.index);
                 failures.push(
-                    `${relPath}:${line} — hardcoded string in ${name} not wrapped in t(): ${candidate.trim().slice(0, 80)}`
+                    `${relPath}:${line} — hardcoded string in ${name} not wrapped in t(): ${trimmed.slice(0, 80)}`
                 );
             }
         }
@@ -145,19 +129,24 @@ for (const filePath of collectSourceFiles(SRC_DIR)) {
     }
 }
 
-function hasKey(table, dottedKey) {
-    return (
-        dottedKey
-            .split('.')
-            .reduce((node, part) => (node && typeof node === 'object' ? node[part] : undefined), table) !== undefined
-    );
+function hasTranslation(table, dottedKey) {
+    const value = dottedKey
+        .split('.')
+        .reduce((node, part) => (node && typeof node === 'object' ? node[part] : undefined), table);
+    return typeof value === 'string' || typeof value === 'function';
+}
+
+for (const filePath of sourceFiles('src/locales')) {
+    const text = readFileSync(filePath, 'utf8');
+    const index = text.indexOf('\uFFFD');
+    if (index !== -1) failures.push(`${filePath}:${lineNumberAt(text, index)} — invalid Unicode replacement character`);
 }
 
 const { default: zh } = await import('../src/locales/zh.js');
 
 for (const [key, location] of usedKeys) {
-    if (!hasKey(zh, key)) {
-        failures.push(`Translation key "${key}" (used at ${location}) is missing from src/locales/zh.js`);
+    if (!hasTranslation(zh, key)) {
+        failures.push(`Translation key "${key}" (used at ${location}) has no string or function in src/locales/zh.js`);
     }
 }
 
@@ -167,4 +156,4 @@ if (failures.length > 0) {
     process.exit(1);
 }
 
-console.log('✅ i18n coverage verified: no hardcoded UI strings outside t(), all used keys translated.');
+console.log('✅ i18n coverage verified for scanned UI literals and statically quoted t() keys.');

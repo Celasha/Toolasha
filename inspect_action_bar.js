@@ -12,8 +12,9 @@ if (actionName) {
     while (parent && level < 6) {
         console.log(`Level ${level}:`, parent.className, parent.tagName);
         console.log("  Style width:", parent.style.width);
-        console.log("  Computed width:", window.getComputedStyle(parent).width);
-        console.log("  Computed max-width:", window.getComputedStyle(parent).maxWidth);
+        const style = window.getComputedStyle(parent);
+        console.log("  Computed width:", style.width);
+        console.log("  Computed max-width:", style.maxWidth);
         parent = parent.parentElement;
         level++;
     }

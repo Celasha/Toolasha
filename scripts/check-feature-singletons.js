@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { readLibraries, readRequires } from './library-checks.js';
 
 /**
  * Each stateful feature service is initialised by exactly one library, so a second copy bundled into
@@ -11,15 +11,7 @@ import { join } from 'node:path';
  * simulator and loadout state have their own stricter checks; this one covers the remaining services.
  */
 
-const librariesDir = 'dist/libraries';
-if (!existsSync(librariesDir)) {
-    console.error('❌ dist/libraries is missing; run the production build first.');
-    process.exit(1);
-}
-
-const libraryFiles = readdirSync(librariesDir)
-    .filter((name) => name.endsWith('.js'))
-    .map((name) => ({ name, text: readFileSync(join(librariesDir, name), 'utf8') }));
+const { libraryFiles } = readLibraries();
 
 // The library that owns each service, with the implementation marker that must appear only there and
 // the global the other libraries must use instead
@@ -57,13 +49,17 @@ const services = [
 
 const failures = [];
 
+const countCopies = (text, marker) => text.match(new RegExp(marker.source, 'g'))?.length ?? 0;
+
 for (const service of services) {
-    const owners = libraryFiles.filter(({ text }) => service.marker.test(text)).map(({ name }) => name);
-    if (owners.length !== 1 || owners[0] !== service.owner) {
+    const owners = libraryFiles.filter(({ text }) => service.marker.test(text));
+    if (owners.length !== 1 || owners[0].name !== service.owner) {
         failures.push(
-            `${service.label} must exist only in ${service.owner}; found in: ${owners.join(', ') || 'none'}. ` +
+            `${service.label} must exist only in ${service.owner}; found in: ${owners.map(({ name }) => name).join(', ') || 'none'}. ` +
                 `Import it through the ${service.global ?? 'owner'} external in rollup.config.js instead of bundling it.`
         );
+    } else if (countCopies(owners[0].text, service.marker) !== 1) {
+        failures.push(`${service.owner} contains multiple copies of ${service.label}`);
     }
 
     for (const consumer of service.consumers) {
@@ -77,18 +73,11 @@ for (const service of services) {
 }
 
 // The owner must load before every library that reads its global at load time
-const entrypoint = 'dist/Toolasha.user.js';
-if (!existsSync(entrypoint)) {
-    failures.push(`${entrypoint} is missing; run the production build first.`);
-} else {
-    const requires = [...readFileSync(entrypoint, 'utf8').matchAll(/@require\s+\S*\/(toolasha-[a-z0-9-]+\.js)/g)].map(
-        (match) => match[1]
-    );
-    for (const service of services) {
-        for (const consumer of service.consumers) {
-            if (requires.indexOf(consumer) !== -1 && requires.indexOf(consumer) < requires.indexOf(service.owner)) {
-                failures.push(`${consumer} must be @required after ${service.owner} (it uses ${service.global})`);
-            }
+const requires = readRequires(failures);
+for (const service of services) {
+    for (const consumer of service.consumers) {
+        if (requires.indexOf(consumer) < requires.indexOf(service.owner)) {
+            failures.push(`${consumer} must be @required after ${service.owner} (it uses ${service.global})`);
         }
     }
 }
@@ -98,7 +87,7 @@ const devBundle = 'dist/Toolasha-dev.user.js';
 if (existsSync(devBundle)) {
     const devText = readFileSync(devBundle, 'utf8');
     for (const service of services) {
-        const copies = devText.match(new RegExp(service.marker.source, 'g'))?.length ?? 0;
+        const copies = countCopies(devText, service.marker);
         if (copies !== 1) failures.push(`${devBundle} contains ${copies} copies of ${service.label}; expected 1`);
     }
 }

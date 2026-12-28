@@ -7,10 +7,7 @@
  */
 
 import { execSync } from 'child_process';
-import { readdirSync, statSync } from 'fs';
-import { join } from 'path';
 
-// Allowed files at project root
 const ALLOWED_FILES = new Set([
     'README.md',
     'CHANGELOG.md',
@@ -24,7 +21,6 @@ const ALLOWED_FILES = new Set([
     'userscript-header.txt',
 ]);
 
-// Get all staged files with their status (A=added, M=modified, D=deleted, R=renamed)
 const stagedFilesOutput = execSync('git diff --cached --name-status', { encoding: 'utf-8' });
 const stagedFiles = stagedFilesOutput
     .split('\n')
@@ -34,25 +30,20 @@ const stagedFiles = stagedFilesOutput
         return { status, file: fileParts[fileParts.length - 1] }; // For renames, take the destination
     });
 
-// Check for root-level .txt and .md files being added or modified (not deleted)
 const unauthorizedFiles = stagedFiles
     .filter(({ status, file }) => {
-        // Ignore deletions - we only care about additions and modifications
         if (status.startsWith('D')) {
             return false;
         }
 
-        // Only check files at root (no directory separator)
         if (file.includes('/')) {
             return false;
         }
 
-        // Check if it's a .txt or .md file
         if (!file.endsWith('.txt') && !file.endsWith('.md')) {
             return false;
         }
 
-        // Check if it's in the allowed list
         return !ALLOWED_FILES.has(file);
     })
     .map(({ file }) => file);

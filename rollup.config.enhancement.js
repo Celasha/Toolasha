@@ -35,24 +35,12 @@ function injectMathJS(headerContent) {
     return {
         name: 'inject-mathjs',
         renderChunk(code) {
-            // Read mathjs from node_modules
+            // The browser build sets the math global that the standalone calculator needs.
             const mathjs = readFileSync(join(__dirname, 'node_modules/mathjs/lib/browser/math.js'), 'utf-8');
-
-            // Strip IIFE wrapper from mathjs
-            const stripIIFE = (libCode) => {
-                let stripped = libCode.replace(/^\s*\(function\s*\([^)]*\)\s*\{/, '');
-                stripped = stripped.replace(/\}\s*\)\s*\([^)]*\)\s*;?\s*$/, '');
-                stripped = stripped.replace(/\}\s*\)\s*\.call\s*\([^)]*\)\s*;?\s*$/, '');
-                return stripped;
-            };
-
-            const mathjsUnwrapped = stripIIFE(mathjs);
-
-            // Build complete file: header + mathjs + our code
             return `${headerContent}
 
 // ===== MATHJS LIBRARY (vendored) =====
-${mathjsUnwrapped}
+${mathjs}
 
 // ===== TOOLASHA ENHANCEMENT CALCULATOR =====
 ${code}

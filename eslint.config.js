@@ -88,8 +88,6 @@ export default [
         // Web Worker files
         files: ['src/workers/**/*.js'],
         languageOptions: {
-            ecmaVersion: 2022,
-            sourceType: 'module',
             globals: {
                 ...globals.worker,
                 // Worker-specific globals
@@ -98,11 +96,6 @@ export default [
                 // Math.js library loaded via importScripts
                 math: 'readonly',
             },
-        },
-        rules: {
-            'no-undef': 'error',
-            'no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
-            'no-console': 'off',
         },
     },
     {
@@ -123,10 +116,7 @@ export default [
         // Test files
         files: ['src/**/*.test.js'],
         languageOptions: {
-            ecmaVersion: 2022,
-            sourceType: 'module',
             globals: {
-                ...globals.browser,
                 describe: 'readonly',
                 test: 'readonly',
                 expect: 'readonly',
@@ -136,10 +126,6 @@ export default [
                 afterAll: 'readonly',
                 vi: 'readonly',
             },
-        },
-        rules: {
-            'no-undef': 'error',
-            'no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
         },
     },
     // Disable formatting rules that conflict with Prettier

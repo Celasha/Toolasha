@@ -11,23 +11,21 @@
 // @grant        none
 // ==/UserScript==
 
-(function() {
+(function () {
     'use strict';
 
     class WebSocketViewer {
         constructor() {
             this.messages = [];
             this.maxMessages = 100;
-            this.isHooked = false;
             this.isPaused = false;
             this.selectedFilter = 'all';
             this.searchTerm = '';
             this.isVisible = false;
 
-            // Install hook immediately
+            // Hook before the game creates its socket, even at document-start.
             this.installHook();
 
-            // Wait for DOM to add UI
             if (document.readyState === 'loading') {
                 document.addEventListener('DOMContentLoaded', () => this.createUI());
             } else {
@@ -36,8 +34,6 @@
         }
 
         installHook() {
-            if (this.isHooked) return;
-
             const viewer = this;
             const OriginalWebSocket = window.WebSocket;
 
@@ -45,72 +41,64 @@
                 constructor(...args) {
                     super(...args);
 
-                    if (this.url.startsWith("wss://api.milkywayidle.com/ws") ||
-                        this.url.startsWith("wss://api-test.milkywayidle.com/ws")) {
-
-                        this.addEventListener("message", (event) => {
+                    if (
+                        this.url.startsWith('wss://api.milkywayidle.com/ws') ||
+                        this.url.startsWith('wss://api-test.milkywayidle.com/ws')
+                    ) {
+                        this.addEventListener('message', (event) => {
                             viewer.onMessage(event.data);
                         });
                     }
                 }
             }
 
-            // Preserve static properties
-            Object.defineProperty(WrappedWebSocket, 'CONNECTING', {
-                value: OriginalWebSocket.CONNECTING,
-                writable: false,
-                enumerable: true,
-                configurable: true
-            });
-            Object.defineProperty(WrappedWebSocket, 'OPEN', {
-                value: OriginalWebSocket.OPEN,
-                writable: false,
-                enumerable: true,
-                configurable: true
-            });
-            Object.defineProperty(WrappedWebSocket, 'CLOSED', {
-                value: OriginalWebSocket.CLOSED,
-                writable: false,
-                enumerable: true,
-                configurable: true
-            });
+            // Preserve the wrapper's own enumerable constants. CLOSING remains inherited.
+            for (const name of ['CONNECTING', 'OPEN', 'CLOSED']) {
+                Object.defineProperty(WrappedWebSocket, name, {
+                    value: OriginalWebSocket[name],
+                    writable: false,
+                    enumerable: true,
+                    configurable: true,
+                });
+            }
 
             window.WebSocket = WrappedWebSocket;
-            this.isHooked = true;
             console.log('[WebSocket Viewer] Hook installed');
         }
 
         onMessage(rawMessage) {
             if (this.isPaused) return;
 
+            let data;
             try {
-                const data = JSON.parse(rawMessage);
-                const message = {
-                    timestamp: new Date(),
-                    type: data.type || 'unknown',
-                    data: data,
-                    raw: rawMessage
-                };
-
-                this.messages.unshift(message);
-
-                // Keep only last N messages
-                if (this.messages.length > this.maxMessages) {
-                    this.messages.pop();
-                }
-
-                // Update UI if visible
-                if (this.isVisible) {
-                    this.updateMessageList();
-                    this.updateStats();
-                }
+                data = JSON.parse(rawMessage);
             } catch (error) {
                 console.error('[WebSocket Viewer] Failed to parse message:', error);
+                return;
+            }
+            if (!data || typeof data !== 'object') return;
+
+            this.messages.unshift({
+                timestamp: new Date(),
+                type: data.type || 'unknown',
+                data,
+                raw: rawMessage,
+            });
+            if (this.messages.length > this.maxMessages) this.messages.pop();
+            if (this.isVisible) this.refresh();
+        }
+
+        refresh() {
+            try {
+                this.updateMessageTypes();
+                this.updateMessageList();
+                this.updateStats();
+            } catch (error) {
+                console.error('[WebSocket Viewer] Failed to refresh viewer:', error);
             }
         }
 
         createUI() {
-            // Add styles
             const style = document.createElement('style');
             style.textContent = `
                 #ws-viewer-toggle {
@@ -337,20 +325,18 @@
             `;
             document.head.appendChild(style);
 
-            // Create toggle button
             const toggleBtn = document.createElement('button');
             toggleBtn.id = 'ws-viewer-toggle';
             toggleBtn.textContent = 'WebSocket Viewer';
             toggleBtn.onclick = () => this.toggle();
             document.body.appendChild(toggleBtn);
 
-            // Create panel
             const panel = document.createElement('div');
             panel.id = 'ws-viewer-panel';
             panel.innerHTML = `
                 <div class="ws-header">
                     <h2>WebSocket Message Viewer</h2>
-                    <button class="ws-close-btn" onclick="document.getElementById('ws-viewer-panel').classList.remove('visible')">Close</button>
+                    <button class="ws-close-btn">Close</button>
                 </div>
                 <div class="ws-controls">
                     <select id="ws-filter">
@@ -371,7 +357,7 @@
             `;
             document.body.appendChild(panel);
 
-            // Bind controls
+            panel.querySelector('.ws-close-btn').onclick = () => this.toggle();
             document.getElementById('ws-filter').onchange = (e) => {
                 this.selectedFilter = e.target.value;
                 this.updateMessageList();
@@ -391,8 +377,7 @@
 
             document.getElementById('ws-clear-btn').onclick = () => {
                 this.messages = [];
-                this.updateMessageList();
-                this.updateStats();
+                this.refresh();
             };
         }
 
@@ -401,74 +386,84 @@
             const panel = document.getElementById('ws-viewer-panel');
             panel.classList.toggle('visible', this.isVisible);
 
-            if (this.isVisible) {
-                this.updateMessageTypes();
-                this.updateMessageList();
-                this.updateStats();
-            }
+            if (this.isVisible) this.refresh();
         }
 
         updateMessageTypes() {
-            // Get unique message types
-            const types = new Set(this.messages.map(m => m.type));
+            const types = [...new Set(this.messages.map((message) => message.type))].sort();
             const filter = document.getElementById('ws-filter');
 
-            // Keep "all" option, add others
-            const currentValue = filter.value;
-            filter.innerHTML = '<option value="all">All Messages</option>';
-
-            Array.from(types).sort().forEach(type => {
-                const option = document.createElement('option');
-                option.value = type;
-                option.textContent = type;
-                filter.appendChild(option);
-            });
-
-            filter.value = currentValue;
+            // Leave a focused dropdown intact while its choices haven't changed.
+            if (
+                filter.options.length === types.length + 1 &&
+                types.every((type, i) => filter.options[i + 1].value === type)
+            )
+                return;
+            if (!types.includes(this.selectedFilter)) this.selectedFilter = 'all';
+            filter.replaceChildren(new Option('All Messages', 'all'));
+            for (const type of types) filter.add(new Option(type, type));
+            filter.value = this.selectedFilter;
         }
 
         updateMessageList() {
             const container = document.getElementById('ws-message-list');
 
-            // Filter messages
             let filtered = this.messages;
 
             if (this.selectedFilter !== 'all') {
-                filtered = filtered.filter(m => m.type === this.selectedFilter);
+                filtered = filtered.filter((m) => m.type === this.selectedFilter);
             }
 
             if (this.searchTerm) {
-                filtered = filtered.filter(m =>
-                    m.raw.toLowerCase().includes(this.searchTerm)
-                );
+                filtered = filtered.filter((m) => m.raw.toLowerCase().includes(this.searchTerm));
             }
 
             if (filtered.length === 0) {
-                container.innerHTML = '<p style="color: #9ca3af; font-family: monospace; text-align: center; padding: 20px;">No matching messages</p>';
+                container.innerHTML =
+                    '<p style="color: #9ca3af; font-family: monospace; text-align: center; padding: 20px;">No matching messages</p>';
                 return;
             }
 
-            // Render messages
-            container.innerHTML = filtered.map((msg, idx) => `
+            container.innerHTML = filtered
+                .map(
+                    (msg, idx) => `
                 <div class="ws-message">
                     <div class="ws-message-header" onclick="document.getElementById('ws-body-${idx}').classList.toggle('expanded')">
                         <span class="ws-message-type">${this.escapeHtml(msg.type)}</span>
                         <div>
                             <span class="ws-message-time">${msg.timestamp.toLocaleTimeString()}</span>
-                            <button class="ws-copy-btn" onclick="event.stopPropagation(); navigator.clipboard.writeText(${this.escapeQuotes(msg.raw)}); this.textContent='Copied!'; setTimeout(() => this.textContent='Copy', 1000)">Copy</button>
+                            <button class="ws-copy-btn">Copy</button>
                         </div>
                     </div>
                     <div class="ws-message-body" id="ws-body-${idx}">
                         <pre>${this.escapeHtml(JSON.stringify(msg.data, null, 2))}</pre>
                     </div>
                 </div>
-            `).join('');
+            `
+                )
+                .join('');
+
+            container.querySelectorAll('.ws-copy-btn').forEach((button, index) => {
+                const raw = filtered[index].raw;
+                button.onclick = async (event) => {
+                    event.stopPropagation();
+                    try {
+                        await navigator.clipboard.writeText(raw);
+                        button.textContent = 'Copied!';
+                    } catch {
+                        button.textContent = 'Copy failed';
+                    }
+                    setTimeout(() => {
+                        button.textContent = 'Copy';
+                    }, 1000);
+                };
+            });
         }
 
         updateStats() {
             const stats = document.getElementById('ws-stats');
             const types = {};
-            this.messages.forEach(m => {
+            this.messages.forEach((m) => {
                 types[m.type] = (types[m.type] || 0) + 1;
             });
 
@@ -486,12 +481,7 @@
             div.textContent = text;
             return div.innerHTML;
         }
-
-        escapeQuotes(text) {
-            return JSON.stringify(text);
-        }
     }
 
-    // Initialize viewer
     new WebSocketViewer();
 })();

@@ -29,10 +29,17 @@ const MESSAGES = {
 
 /**
  * @param {Object|undefined} root - The window.Toolasha namespace
+ * @param {{ isMetz?: boolean }} [options] - Metz only uses the simulator integration.
  * @returns {string[]} Names of required libraries that are missing
  */
-export function findMissingLibraries(root) {
-    return REQUIRED_LIBRARIES.filter((name) => !root || !root[name]);
+export function findMissingLibraries(root, { isMetz = false } = {}) {
+    const missing = REQUIRED_LIBRARIES.filter((name) => !root?.[name]);
+    // UI and UI2 share a namespace. Either can load alone, leaving game startup incomplete.
+    if (!isMetz) {
+        if (root?.UI && !root.UI.characterSelectRenderer) missing.push('UI');
+        if (!root?.UI?.guildXPTracker) missing.push('UI2');
+    }
+    return missing;
 }
 
 function pickMessages() {
@@ -102,9 +109,10 @@ export function showLibrariesWarning() {
 /**
  * Throws (after showing the banner) when any required library is missing.
  * @param {Object|undefined} [root] - The window.Toolasha namespace (defaults to the global one)
+ * @param {{ isMetz?: boolean }} [options] - Whether to check simulator-only startup.
  */
-export function assertLibrariesLoaded(root = typeof window !== 'undefined' ? window.Toolasha : undefined) {
-    const missing = findMissingLibraries(root);
+export function assertLibrariesLoaded(root = typeof window !== 'undefined' ? window.Toolasha : undefined, options) {
+    const missing = findMissingLibraries(root, options);
     if (missing.length === 0) return;
 
     showLibrariesWarning();

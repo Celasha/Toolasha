@@ -10,14 +10,6 @@ const __dirname = dirname(__filename);
 
 // Read the userscript headers
 const userscriptHeader = readFileSync(join(__dirname, 'userscript-header.txt'), 'utf-8');
-const libraryHeaderCore = readFileSync(join(__dirname, 'library-headers/core.txt'), 'utf-8');
-const libraryHeaderUtils = readFileSync(join(__dirname, 'library-headers/utils.txt'), 'utf-8');
-const libraryHeaderMarket = readFileSync(join(__dirname, 'library-headers/market.txt'), 'utf-8');
-const libraryHeaderActions = readFileSync(join(__dirname, 'library-headers/actions.txt'), 'utf-8');
-const libraryHeaderCombat = readFileSync(join(__dirname, 'library-headers/combat.txt'), 'utf-8');
-const libraryHeaderUI = readFileSync(join(__dirname, 'library-headers/ui.txt'), 'utf-8');
-const libraryHeaderUI2 = readFileSync(join(__dirname, 'library-headers/ui2.txt'), 'utf-8');
-const libraryHeaderSim = readFileSync(join(__dirname, 'library-headers/sim.txt'), 'utf-8');
 const entrypointHeader = readFileSync(join(__dirname, 'library-headers/entrypoint.txt'), 'utf-8');
 
 const normalizeModuleId = (id) => (id ? normalize(id.split('?')[0]) : id);
@@ -136,22 +128,16 @@ const marketExternalGlobals = new Map([
 const buildGlobals = (globalsMap) => Object.fromEntries(globalsMap.entries());
 const buildExternal = (globalsMap) => (id) => globalsMap.has(normalizeModuleId(id));
 
+// Preserve the suffix so only the matching loader handles the resolved module.
+const resolveWithSuffix = (suffix) => (source, importer) =>
+    importer && source.endsWith(suffix) ? join(dirname(importer), source.replace(suffix, '')) + suffix : null;
+
 // Custom plugin to import CSS as raw strings
 function cssRawPlugin() {
     const suffix = '?raw';
     return {
         name: 'css-raw',
-        resolveId(source, importer) {
-            if (source.endsWith(suffix)) {
-                // Resolve relative to importer
-                if (importer) {
-                    const basePath = dirname(importer);
-                    const cssPath = join(basePath, source.replace(suffix, ''));
-                    return cssPath + suffix; // Keep marker for load phase
-                }
-            }
-            return null;
-        },
+        resolveId: resolveWithSuffix(suffix),
         load(id) {
             if (id.endsWith(suffix)) {
                 const cssPath = id.replace(suffix, '');
@@ -173,16 +159,7 @@ function workerBundlePlugin() {
     const cache = new Map();
     return {
         name: 'worker-bundle',
-        resolveId(source, importer) {
-            if (source.endsWith(suffix)) {
-                if (importer) {
-                    const basePath = dirname(importer);
-                    const workerPath = join(basePath, source.replace(suffix, ''));
-                    return workerPath + suffix;
-                }
-            }
-            return null;
-        },
+        resolveId: resolveWithSuffix(suffix),
         async load(id) {
             if (!id.endsWith(suffix)) return null;
 
@@ -195,11 +172,6 @@ function workerBundlePlugin() {
             const bundle = await rollup({
                 input: entryPath,
                 plugins: [resolve({ browser: true, preferBuiltins: false }), commonjs()],
-                // Suppress circular dependency warnings from heap-js
-                onwarn(warning, warn) {
-                    if (warning.code === 'CIRCULAR_DEPENDENCY') return;
-                    warn(warning);
-                },
             });
 
             const { output } = await bundle.generate({
@@ -213,6 +185,11 @@ function workerBundlePlugin() {
             return result;
         },
     };
+}
+
+// Worker caches and Rollup plugin state are private to each build.
+function bundlePlugins() {
+    return [cssRawPlugin(), workerBundlePlugin(), resolve({ browser: true, preferBuiltins: false }), commonjs()];
 }
 
 // Check if we should build for production (multi-bundle)
@@ -242,99 +219,19 @@ const devConfig = {
         banner: devUserscriptHeader,
         intro: devBuildIntro,
     },
-    plugins: [
-        cssRawPlugin(),
-        workerBundlePlugin(),
-        resolve({
-            browser: true,
-            preferBuiltins: false,
-        }),
-        commonjs(),
-    ],
+    plugins: bundlePlugins(),
 };
 
 // Production build configuration (multi-bundle for Greasyfork)
 const prodLibraries = [
-    {
-        key: 'core',
-        input: 'src/libraries/core.js',
-        output: {
-            file: 'dist/libraries/toolasha-core.js',
-            format: 'iife',
-            name: 'ToolashaCore',
-            banner: libraryHeaderCore,
-        },
-    },
-    {
-        key: 'utils',
-        input: 'src/libraries/utils.js',
-        output: {
-            file: 'dist/libraries/toolasha-utils.js',
-            format: 'iife',
-            name: 'ToolashaUtils',
-            banner: libraryHeaderUtils,
-        },
-    },
-    {
-        key: 'market',
-        input: 'src/libraries/market.js',
-        output: {
-            file: 'dist/libraries/toolasha-market.js',
-            format: 'iife',
-            name: 'ToolashaMarket',
-            banner: libraryHeaderMarket,
-        },
-    },
-    {
-        key: 'sim',
-        input: 'src/libraries/sim.js',
-        output: {
-            file: 'dist/libraries/toolasha-sim.js',
-            format: 'iife',
-            name: 'ToolashaSim',
-            banner: libraryHeaderSim,
-        },
-    },
-    {
-        key: 'actions',
-        input: 'src/libraries/actions.js',
-        output: {
-            file: 'dist/libraries/toolasha-actions.js',
-            format: 'iife',
-            name: 'ToolashaActions',
-            banner: libraryHeaderActions,
-        },
-    },
-    {
-        key: 'combat',
-        input: 'src/libraries/combat.js',
-        output: {
-            file: 'dist/libraries/toolasha-combat.js',
-            format: 'iife',
-            name: 'ToolashaCombat',
-            banner: libraryHeaderCombat,
-        },
-    },
-    {
-        key: 'ui',
-        input: 'src/libraries/ui.js',
-        output: {
-            file: 'dist/libraries/toolasha-ui.js',
-            format: 'iife',
-            name: 'ToolashaUI',
-            banner: libraryHeaderUI,
-        },
-    },
-    {
-        key: 'ui2',
-        input: 'src/libraries/ui2.js',
-        output: {
-            file: 'dist/libraries/toolasha-ui2.js',
-            format: 'iife',
-            name: 'ToolashaUI2',
-            banner: libraryHeaderUI2,
-        },
-    },
+    ['core', 'ToolashaCore'],
+    ['utils', 'ToolashaUtils'],
+    ['market', 'ToolashaMarket'],
+    ['sim', 'ToolashaSim'],
+    ['actions', 'ToolashaActions'],
+    ['combat', 'ToolashaCombat'],
+    ['ui', 'ToolashaUI'],
+    ['ui2', 'ToolashaUI2'],
 ];
 
 const prodEntrypoint = {
@@ -349,56 +246,44 @@ const prodEntrypoint = {
     plugins: [],
 };
 
-const sharedCoreGlobals = buildGlobals(coreExternalGlobals);
-const sharedFeatureGlobals = buildGlobals(new Map([...coreExternalGlobals, ...utilsExternalGlobals]));
+const coreAndUtils = new Map([...coreExternalGlobals, ...utilsExternalGlobals]);
 
 const prodConfig = [
-    ...prodLibraries.map((lib) => {
-        const { key, ...libraryConfig } = lib;
-        let external = null;
-        let globals = null;
+    ...prodLibraries.map(([key, name]) => {
+        let externals;
 
         if (key === 'utils') {
-            external = buildExternal(coreExternalGlobals);
-            globals = sharedCoreGlobals;
+            externals = coreExternalGlobals;
         } else if (key === 'market') {
-            external = buildExternal(new Map([...coreExternalGlobals, ...utilsExternalGlobals]));
-            globals = sharedFeatureGlobals;
+            externals = coreAndUtils;
         } else if (key !== 'core') {
             // sim, actions, combat, ui, ui2 — need core + utils + market externals
-            const allExternals = new Map([...coreExternalGlobals, ...utilsExternalGlobals, ...marketExternalGlobals]);
+            externals = new Map([...coreAndUtils, ...marketExternalGlobals]);
             // everything except the Sim library itself reaches the simulator through Toolasha.Sim
             if (key !== 'sim') {
-                for (const [k, v] of simExternalGlobals) allExternals.set(k, v);
+                for (const [k, v] of simExternalGlobals) externals.set(k, v);
             }
             // ui, ui2 and actions treat combat feature singletons as externals to avoid duplicate instances
             if (key === 'ui' || key === 'ui2' || key === 'actions') {
-                for (const [k, v] of combatFeatureExternals) allExternals.set(k, v);
+                for (const [k, v] of combatFeatureExternals) externals.set(k, v);
             }
             // ui and ui2 load after actions, so they can reach its singletons too
             if (key === 'ui' || key === 'ui2') {
-                for (const [k, v] of actionsFeatureExternals) allExternals.set(k, v);
+                for (const [k, v] of actionsFeatureExternals) externals.set(k, v);
             }
-            external = buildExternal(allExternals);
-            globals = buildGlobals(allExternals);
         }
 
         return {
-            ...libraryConfig,
-            external: external || undefined,
+            input: `src/libraries/${key}.js`,
+            external: externals ? buildExternal(externals) : undefined,
             output: {
-                ...libraryConfig.output,
-                ...(globals ? { globals } : {}),
+                file: `dist/libraries/toolasha-${key}.js`,
+                format: 'iife',
+                name,
+                banner: readFileSync(join(__dirname, `library-headers/${key}.txt`), 'utf-8'),
+                ...(externals ? { globals: buildGlobals(externals) } : {}),
             },
-            plugins: [
-                cssRawPlugin(),
-                workerBundlePlugin(),
-                resolve({
-                    browser: true,
-                    preferBuiltins: false,
-                }),
-                commonjs(),
-            ],
+            plugins: bundlePlugins(),
         };
     }),
     prodEntrypoint,

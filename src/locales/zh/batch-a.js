@@ -314,7 +314,7 @@ export default {
                 label: '战利品日志：保存并显示历史条目',
                 help: '保存战利品日志条目，并在战利品日志面板中将较旧条目显示在当前条目下方',
             },
-            itemTooltip_prices: { label: '显示 24 小时平均市场价格' },
+            itemTooltip_prices: { label: '显示市场卖价和买价' },
             itemTooltip_effectivePrices: {
                 label: '显示实际到手价（税后）',
                 help: '在物品提示框的卖价/买价旁，显示扣除 4% 市场税后实际到手的金币',
@@ -495,16 +495,16 @@ export default {
                 help: '创建卖单时，选择与当前最优卖价持平还是低其一档',
                 options: {
                     match: '与最优卖价持平',
-                    undercut: '低 1 金币（最优卖价 - 1）',
+                    undercut: '比最优卖价低一档',
                 },
             },
             market_autoFillBuyStrategy: {
                 label: '自动填充购买价格策略',
                 help: '创建买单时，选择高于、持平或低于当前最优买价',
                 options: {
-                    outbid: '高 1 金币（最优买价 + 1）',
+                    outbid: '比最优买价高一档',
                     match: '与最优买价持平',
-                    undercut: '低 1 金币（最优买价 - 1）',
+                    undercut: '比最优买价低一档',
                 },
             },
             market_autoClickMax: {
@@ -1010,7 +1010,7 @@ export default {
                 help: '显示你最近一分钟的每次攻击（高度 = 伤害，金色 = 暴击，空心 = 未命中）、当前 DPS 与平均值的对比，以及按技能划分的伤害条。',
             },
             combatLive_buffIcons: {
-                label: '战斗实时面板：在每个单位���方显示增益和减益图标',
+                label: '战斗实时面板：在每个单位下方显示增益和减益图标',
                 help: '在战斗界面的每个角色和怪物下方，用带倒计时的图标显示其身上的增益、减益、持续伤害，以及眩晕、致盲、沉默效果。技能带来哪些效果取自游戏数据；倒计时按看到施放的时刻预测，可能与服务器略有偏差。',
             },
             combatLive_iconSize: {
