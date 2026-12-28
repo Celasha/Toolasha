@@ -142,6 +142,8 @@ export function buildSharedMetzLoadout(loadout, clientObj, viewedAt = Date.now()
         drinks,
         abilityCombatTriggersMap: loadout?.abilityCombatTriggersMap || {},
         consumableCombatTriggersMap: loadout?.consumableCombatTriggersMap || {},
+        // The talismans in the loadout's belt, which the game sends beside the worn items
+        talismans: Array.isArray(loadout?.slottedTalismans) ? loadout.slottedTalismans : [],
     };
     const [built] = buildMetzLoadouts([snapshot], abilityLevels);
     if (!built) return null;

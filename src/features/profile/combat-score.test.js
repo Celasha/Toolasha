@@ -28,7 +28,11 @@ vi.mock('../../utils/formatters.js', () => ({
     numberFormatter: (v) => String(v),
     localizeDecimal: (text) => String(text),
 }));
-vi.mock('../combat/combat-sim-export.js', () => ({ constructExportObject: vi.fn(), getProfileList: vi.fn() }));
+vi.mock('../combat/combat-sim-export.js', () => ({
+    constructExportObject: vi.fn(),
+    getProfileList: vi.fn(async () => []),
+    getCharacterData: vi.fn(() => null),
+}));
 vi.mock('../combat/milkonomy-export.js', () => ({ constructMilkonomyExport: vi.fn() }));
 vi.mock('./character-card-button.js', () => ({
     handleViewCardClick: vi.fn(),
