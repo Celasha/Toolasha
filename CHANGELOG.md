@@ -2,17 +2,16 @@
 
 ## [3.42.8](https://github.com/Celasha/Toolasha/compare/v3.42.7...v3.42.8) (2026-12-28)
 
-
 ### Bug Fixes
 
-* count Constellation Temple keys and tokens in dungeon profit ([bfa6aa5](https://github.com/Celasha/Toolasha/commit/bfa6aa5b67c7d03afd2dcdc1412a5a56e990bea5))
-* count failed dungeon runs in daily income and key cost ([80cfc6e](https://github.com/Celasha/Toolasha/commit/80cfc6ea8519f14187971255da6cce6a8afa662e))
-* keep the header the same height when the order totals wrap ([d4b49ea](https://github.com/Celasha/Toolasha/commit/d4b49ea891fb3a57760fed016d5c4e68ff68d0fe))
-* leave the dungeon run in progress out of daily income and key cost ([c39cd99](https://github.com/Celasha/Toolasha/commit/c39cd994fe8244bf5862d601e2a75634908bfef0))
-* show market tax on chests in Combat Statistics ([8acc308](https://github.com/Celasha/Toolasha/commit/8acc308f0184a0bf3371954cf17792d6754a8930))
-* stop an open breakdown table widening its Combat Statistics card ([a3640f5](https://github.com/Celasha/Toolasha/commit/a3640f5799d8aa6ee2be251e2792cfdc78a022df))
-* stop an open Drops list widening every Combat Statistics card ([89b9af3](https://github.com/Celasha/Toolasha/commit/89b9af39fcea2289c22e72f418974570bf16730f))
-* take market tax off dungeon token value ([b43184c](https://github.com/Celasha/Toolasha/commit/b43184ca0d002be74651739ee112e7013cbf1bb1))
+- count Constellation Temple keys and tokens in dungeon profit ([bfa6aa5](https://github.com/Celasha/Toolasha/commit/bfa6aa5b67c7d03afd2dcdc1412a5a56e990bea5))
+- count failed dungeon runs in daily income and key cost ([80cfc6e](https://github.com/Celasha/Toolasha/commit/80cfc6ea8519f14187971255da6cce6a8afa662e))
+- keep the header the same height when the order totals wrap ([d4b49ea](https://github.com/Celasha/Toolasha/commit/d4b49ea891fb3a57760fed016d5c4e68ff68d0fe))
+- leave the dungeon run in progress out of daily income and key cost ([c39cd99](https://github.com/Celasha/Toolasha/commit/c39cd994fe8244bf5862d601e2a75634908bfef0))
+- show market tax on chests in Combat Statistics ([8acc308](https://github.com/Celasha/Toolasha/commit/8acc308f0184a0bf3371954cf17792d6754a8930))
+- stop an open breakdown table widening its Combat Statistics card ([a3640f5](https://github.com/Celasha/Toolasha/commit/a3640f5799d8aa6ee2be251e2792cfdc78a022df))
+- stop an open Drops list widening every Combat Statistics card ([89b9af3](https://github.com/Celasha/Toolasha/commit/89b9af39fcea2289c22e72f418974570bf16730f))
+- take market tax off dungeon token value ([b43184c](https://github.com/Celasha/Toolasha/commit/b43184ca0d002be74651739ee112e7013cbf1bb1))
 
 ## [3.42.7](https://github.com/Celasha/Toolasha/compare/v3.42.6...v3.42.7) (2026-12-27)
 
