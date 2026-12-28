@@ -86,8 +86,8 @@ export function calculateQueueTimeSeconds(actionTypeHrid) {
     if (!gameData) return 0;
 
     const skills = dataManager.getSkills();
-    const { equipment } = resolveActionContext(actionTypeHrid);
-    if (!skills || !equipment) return 0;
+    const actionContext = resolveActionContext(actionTypeHrid);
+    if (!skills || !actionContext.equipment) return 0;
 
     const queuedActions = dataManager.getCurrentActions();
     let totalSeconds = 0;
@@ -103,7 +103,7 @@ export function calculateQueueTimeSeconds(actionTypeHrid) {
 
         const stats = calculateActionStats(actionDetails, {
             skills,
-            equipment,
+            actionContext,
             itemDetailMap: gameData.itemDetailMap,
             includeCommunityBuff: true,
             includeBreakdown: false,

@@ -93,7 +93,7 @@ describe('resolveActionContext', () => {
 
         expect(result.equipment).toBe(CURRENT_EQ);
         expect(result.drinks).toEqual(CURRENT_DRINKS);
-        expect(dataManager.getEquipment).toHaveBeenCalled();
+        expect(dataManager.getEquipment).toHaveBeenCalledTimes(1);
         expect(dataManager.getActionDrinkSlots).toHaveBeenCalledWith(TYPE);
     });
 
@@ -131,14 +131,14 @@ describe('resolveActionContext', () => {
 
         expect(result.equipment).toEqual(new Map([[SNAPSHOT_EQ[0].itemLocationHrid, SNAPSHOT_EQ[0]]]));
         expect(result.drinks).toEqual(CURRENT_DRINKS);
+        expect(dataManager.getEquipment).not.toHaveBeenCalled();
         expect(dataManager.getActionDrinkSlots).toHaveBeenCalledWith(TYPE);
     });
 
     test('a slotted drink with an equipped/no-count inventory representation remains available', () => {
-        loadoutState.findCalculationSelectionForActionType.mockReturnValue({ status: 'usable', snapshot: snapshot() });
-        dataManager.getInventory.mockReturnValue([{ itemHrid: '/items/snapshot_tea' }]);
+        dataManager.getInventory.mockReturnValue([{ itemHrid: '/items/current_tea' }]);
 
-        expect(resolveActionContext(TYPE).drinks).toEqual(SNAPSHOT_DRINKS);
+        expect(resolveCurrentActionContext(TYPE).drinks).toEqual(CURRENT_DRINKS);
     });
 
     test('a matching but unavailable saved loadout fails closed to current state and stays distinguishable from no match', () => {

@@ -6,7 +6,11 @@
 
 import dataManager from '../core/data-manager.js';
 import { t } from '../core/i18n.js';
-import { createMarketplaceMutationFilter, MARKETPLACE_PANEL_SELECTOR } from './marketplace-mutations.js';
+import {
+    createMarketplaceMutationFilter,
+    MARKETPLACE_PANEL_SELECTOR,
+    isElementActuallyVisible,
+} from './marketplace-mutations.js';
 import { formatWithSeparator } from './formatters.js';
 import { translateGameName, getItemName } from './game-i18n.js';
 
@@ -25,37 +29,23 @@ function matchesMarketplaceTabLabel(text, key) {
     return text.includes(fallback) || text.includes(translateGameName('marketplacePanel', key, fallback));
 }
 
-/**
- * Return true only when an element and all element ancestors are actually visible.
- * @param {HTMLElement} element
- * @returns {boolean}
- */
-export function isElementActuallyVisible(element) {
-    if (!element || element.nodeType !== 1 || !element.isConnected) return false;
-
-    for (let current = element; current; current = current.parentElement) {
-        if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false;
-        const style = window.getComputedStyle(current);
-        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
-    }
-
-    return true;
-}
+export { isElementActuallyVisible };
 
 /**
- * Collect every visible native Marketplace tab container currently in the DOM.
+ * Collect native Marketplace tab containers. Only tab installation includes hidden panels.
  * Exposed separately from getVisibleMarketplaceTabContainer so diagnostics can report
  * *how many* candidates were found (0 vs 2+) instead of just the collapsed null.
+ * @param {boolean} [visibleOnly=true]
  * @returns {Set<HTMLElement>}
  */
-function getMarketplaceTabContainerCandidates() {
+function getMarketplaceTabContainerCandidates(visibleOnly = true) {
     const candidates = new Set();
 
     for (const panel of document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)) {
-        if (!isElementActuallyVisible(panel)) continue;
+        if (visibleOnly && !isElementActuallyVisible(panel)) continue;
 
         for (const tabsContainer of panel.querySelectorAll('.MuiTabs-flexContainer[role="tablist"]')) {
-            if (!isElementActuallyVisible(tabsContainer)) continue;
+            if (visibleOnly && !isElementActuallyVisible(tabsContainer)) continue;
             const hasNativeTab = Array.from(tabsContainer.children).some((tab) => {
                 const text = tab.textContent || '';
                 return (
@@ -78,18 +68,7 @@ function getMarketplaceTabContainerCandidates() {
  * @returns {HTMLElement|null}
  */
 export function findMarketplaceTabContainer() {
-    const containers = [];
-    for (const panel of document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)) {
-        for (const tabsContainer of panel.querySelectorAll('.MuiTabs-flexContainer[role="tablist"]')) {
-            const hasNativeTab = Array.from(tabsContainer.children).some((tab) => {
-                const text = tab.textContent || '';
-                return (
-                    matchesMarketplaceTabLabel(text, 'marketListings') || matchesMarketplaceTabLabel(text, 'myListings')
-                );
-            });
-            if (hasNativeTab) containers.push(tabsContainer);
-        }
-    }
+    const containers = Array.from(getMarketplaceTabContainerCandidates(false));
     return containers.find(isElementActuallyVisible) ?? containers[0] ?? null;
 }
 
@@ -229,7 +208,6 @@ export function createMaterialTab(material, referenceTab, onClickCallback, owner
     tab.removeAttribute('id');
     tab.removeAttribute('aria-controls');
     tab.setAttribute('data-item-hrid', material.itemHrid);
-    tab.setAttribute('data-missing-quantity', material.missing.toString());
     if (forceActionable) tab.setAttribute('data-mwi-force-actionable', 'true');
     if (owner) tab.setAttribute('data-mwi-tab-owner', owner);
 
@@ -239,16 +217,7 @@ export function createMaterialTab(material, referenceTab, onClickCallback, owner
         badgeSpan.innerHTML = buildTabBadgeHtml(material);
     }
 
-    // Disable non-tradeable and already-complete tabs.
-    if (!material.isTradeable || (material.missing <= 0 && !forceActionable)) {
-        tab.style.opacity = material.isTradeable ? '0.7' : '0.5';
-        tab.style.cursor = 'not-allowed';
-        tab.setAttribute('aria-disabled', 'true');
-    } else {
-        tab.style.opacity = '1';
-        tab.style.cursor = 'pointer';
-        tab.setAttribute('aria-disabled', 'false');
-    }
+    applyMaterialState(tab, material, forceActionable);
 
     // Remove selected state
     tab.classList.remove('Mui-selected');
@@ -269,14 +238,6 @@ export function createMaterialTab(material, referenceTab, onClickCallback, owner
     });
 
     return tab;
-}
-
-/**
- * Remove all custom material tabs from the marketplace
- */
-export function removeMaterialTabs() {
-    const customTabs = document.querySelectorAll('[data-mwi-custom-tab="true"]');
-    customTabs.forEach((tab) => tab.remove());
 }
 
 /**
@@ -302,9 +263,11 @@ export function updateTabBadge(tab, material) {
 
     badgeSpan.innerHTML = buildTabBadgeHtml(material);
 
-    tab.setAttribute('data-missing-quantity', material.missing.toString());
+    applyMaterialState(tab, material, tab.getAttribute('data-mwi-force-actionable') === 'true');
+}
 
-    const forceActionable = tab.getAttribute('data-mwi-force-actionable') === 'true';
+function applyMaterialState(tab, material, forceActionable) {
+    tab.setAttribute('data-missing-quantity', material.missing.toString());
     if (!material.isTradeable || (material.missing <= 0 && !forceActionable)) {
         tab.style.opacity = material.isTradeable ? '0.7' : '0.5';
         tab.style.cursor = 'not-allowed';
@@ -429,16 +392,8 @@ function summarizeMutation(record, sinceArmedMs) {
     return null;
 }
 
-/**
- * Diagnostic-only: native-tab selection markers, for a one-line comparison of the state at
- * different moments (armed / first invalid / now).
- * @returns {string}
- */
-function summarizeNativeTabMarkers() {
-    const candidates = getMarketplaceTabContainerCandidates();
-    if (candidates.size !== 1) return `${candidates.size} visible marketplace tab container(s)`;
-    const container = candidates.values().next().value;
-    const states = Array.from(container.children)
+function nativeTabStates(container) {
+    return Array.from(container.children)
         .filter(
             (tab) =>
                 tab.getAttribute('role') === 'tab' &&
@@ -449,6 +404,18 @@ function summarizeNativeTabMarkers() {
             (tab) =>
                 `"${(tab.textContent || '').trim()}" aria-selected=${tab.getAttribute('aria-selected')} Mui-selected=${tab.classList.contains('Mui-selected')}`
         );
+}
+
+/**
+ * Diagnostic-only: native-tab selection markers, for a one-line comparison of the state at
+ * different moments (armed / first invalid / now).
+ * @returns {string}
+ */
+function summarizeNativeTabMarkers() {
+    const candidates = getMarketplaceTabContainerCandidates();
+    if (candidates.size !== 1) return `${candidates.size} visible marketplace tab container(s)`;
+    const container = candidates.values().next().value;
+    const states = nativeTabStates(container);
     return states.join('; ') || 'no native tabs found';
 }
 
@@ -523,35 +490,14 @@ function buildMarketplaceStructureSnapshot() {
  * Setup marketplace cleanup observer.
  * Uses MutationObserver for prompt close/remount detection, with polling as a fallback.
  *
- * Accepts either the legacy call signature:
- *   setupMarketplaceCleanupObserver(onCleanup, tabsArray)
- *
- * Or a new single-object signature:
- *   setupMarketplaceCleanupObserver({ owner, onTabsGone, invalidStateGraceMs })
- *   where onTabsGone is called when the owner's tabs are missing from the current
- *   unique visible Marketplace tablist or the marketplace panel becomes hidden.
- *   invalidStateGraceMs optionally tolerates a brief React remount gap.
- *
- * @param {Function|Object} onCleanupOrOpts
- * @param {Array} [tabsArray]
+ * @param {Object} options
+ * @param {string} options.owner - Owner whose tabs must remain on the visible Market Listings tablist
+ * @param {Function} options.onTabsGone - Called when the owner loses its tabs or the marketplace closes
+ * @param {number} [options.invalidStateGraceMs=0] - Time to allow for a React remount
  * @returns {Function} Unregister function
  */
-export function setupMarketplaceCleanupObserver(onCleanupOrOpts, tabsArray) {
-    let owner = null;
-    let onTabsGone = null;
-    let legacyTabsArray = null;
-    let invalidStateGraceMs = 0;
-
-    if (typeof onCleanupOrOpts === 'function') {
-        // Legacy signature
-        onTabsGone = onCleanupOrOpts;
-        legacyTabsArray = tabsArray;
-    } else {
-        owner = onCleanupOrOpts?.owner || null;
-        onTabsGone = onCleanupOrOpts?.onTabsGone || null;
-        invalidStateGraceMs = Math.max(0, Number(onCleanupOrOpts?.invalidStateGraceMs) || 0);
-    }
-
+export function setupMarketplaceCleanupObserver({ owner, onTabsGone, invalidStateGraceMs: grace = 0 }) {
+    const invalidStateGraceMs = Math.max(0, Number(grace) || 0);
     let pollInterval = null;
     let mutationObserver = null;
     let invalidStateTimer = null;
@@ -581,11 +527,6 @@ export function setupMarketplaceCleanupObserver(onCleanupOrOpts, tabsArray) {
             return ownerTabs.some((tab) => tab.isConnected && isElementActuallyVisible(tab));
         }
 
-        if (legacyTabsArray) {
-            if (legacyTabsArray.length === 0) return true;
-            return legacyTabsArray.some((tab) => document.body.contains(tab));
-        }
-
         return true;
     }
 
@@ -607,24 +548,13 @@ export function setupMarketplaceCleanupObserver(onCleanupOrOpts, tabsArray) {
             // Full per-native-tab breakdown, not just "was something selected" - distinguishes a
             // genuine tab switch (My Listings now selected) from both native tabs losing their
             // selected marker simultaneously (a render/reconciliation glitch, not user action).
-            const nativeTabs = Array.from(container.children).filter(
-                (tab) =>
-                    tab.getAttribute('role') === 'tab' &&
-                    !tab.hasAttribute('data-mwi-custom-tab') &&
-                    !tab.hasAttribute('data-mwi-shrine-tab')
-            );
-            const states = nativeTabs
-                .map(
-                    (tab) =>
-                        `"${tab.textContent}" aria-selected=${tab.getAttribute('aria-selected')} Mui-selected=${tab.classList.contains('Mui-selected')}`
-                )
-                .join('; ');
+            const states = nativeTabStates(container).join('; ');
             return `Market Listings tab not selected (native tabs: ${states || 'none found'})`;
         }
         if (owner) {
             return `no connected/visible custom tabs remain for owner "${owner}"`;
         }
-        return 'legacy tabsArray no longer in document';
+        return 'no marketplace owner';
     }
 
     // Diagnostic-only: renders the captured mutation trail (see poll()) so the warning below
@@ -659,22 +589,24 @@ export function setupMarketplaceCleanupObserver(onCleanupOrOpts, tabsArray) {
         ].join('\n');
     }
 
+    function reportInvalidState() {
+        invalidStateNotified = true;
+        console.warn(buildCleanupReport());
+        onTabsGone();
+    }
+
     function notifyInvalidState() {
         if (invalidStateNotified || invalidStateTimer || !onTabsGone) return;
 
         if (invalidStateGraceMs <= 0) {
-            invalidStateNotified = true;
-            console.warn(buildCleanupReport());
-            onTabsGone();
+            reportInvalidState();
             return;
         }
 
         invalidStateTimer = setTimeout(() => {
             invalidStateTimer = null;
             if (isStopped || invalidStateNotified || hasValidState()) return;
-            invalidStateNotified = true;
-            console.warn(buildCleanupReport());
-            onTabsGone();
+            reportInvalidState();
         }, invalidStateGraceMs);
     }
 
@@ -714,11 +646,9 @@ export function setupMarketplaceCleanupObserver(onCleanupOrOpts, tabsArray) {
     const markersAtArm = summarizeNativeTabMarkers();
 
     if (document.body && typeof MutationObserver === 'function') {
-        // Legacy callers may track tabs outside the panel. Owner-based workflows
-        // only need to validate when a panel or one of its ancestors changes.
-        const affectsMarketplace = owner ? createMarketplaceMutationFilter() : null;
+        const affectsMarketplace = createMarketplaceMutationFilter();
         mutationObserver = new MutationObserver((mutations) => {
-            if (!affectsMarketplace || affectsMarketplace(mutations)) poll(mutations);
+            if (affectsMarketplace(mutations)) poll(mutations);
         });
         mutationObserver.observe(document.body, {
             childList: true,

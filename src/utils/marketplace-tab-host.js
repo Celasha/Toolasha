@@ -210,5 +210,3 @@ export function installMarketplaceTab(options) {
     host.start();
     return host;
 }
-
-export { MarketplaceTabHost, ORDER_ATTR, isNativeTab };

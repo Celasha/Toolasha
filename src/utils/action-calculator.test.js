@@ -39,11 +39,7 @@ vi.mock('./house-efficiency.js', () => ({
     calculateHouseEfficiency: vi.fn(() => 0),
 }));
 
-const resolveActionContextMock = vi.fn(() => ({
-    equipment: 'PREDICTION_EQUIPMENT',
-    drinks: 'PREDICTION_DRINKS',
-    source: 'saved-loadout',
-}));
+const resolveActionContextMock = vi.fn();
 vi.mock('./action-context.js', () => ({
     resolveActionContext: resolveActionContextMock,
 }));
@@ -117,14 +113,15 @@ describe('calculateActionStats actionContext atomicity (TLA-027)', () => {
     test('never mixes actionContext equipment with the predictive resolveActionContext drinks or vice versa', () => {
         const liveContext = { equipment: 'CURRENT_EQUIPMENT', drinks: 'CURRENT_DRINKS' };
 
-        calculateActionStats(actionDetails, {
-            skills: [],
+        const result = calculateActionStats(actionDetails, {
+            skills: [{ skillHrid: '/skills/woodcutting', level: 6 }],
             actionContext: liveContext,
             itemDetailMap: {},
         });
 
-        // resolveActionContext must never be consulted at all once actionContext is supplied -
-        // there is no code path left that could pull in the saved-loadout drinks.
+        expect(result).toMatchObject({ actionTime: 20, totalEfficiency: 5 });
+        expect(parseEquipmentSpeedBonuses).toHaveBeenCalledWith(liveContext.equipment, actionDetails.type, {});
+        expect(parseTeaEfficiency).toHaveBeenCalledWith(actionDetails.type, liveContext.drinks, {}, 0);
         expect(resolveActionContextMock).not.toHaveBeenCalled();
     });
 });

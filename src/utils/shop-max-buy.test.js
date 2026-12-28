@@ -31,14 +31,16 @@ import {
     normalizeCostLinesToUnit,
 } from './shop-max-buy.js';
 
+beforeEach(() => vi.clearAllMocks());
+
 function inventoryItem(itemHrid, count, enhancementLevel = 0) {
     return { itemHrid, count, enhancementLevel, itemLocationHrid: '/item_locations/inventory' };
 }
 
-function buildModal({ inputHtml = '<input type="number" value="1">', costHtml }) {
+function buildModal({ costHtml }) {
     document.body.innerHTML = `
         <div class="TasksPanel_inputContainer__1DTU-">
-            ${inputHtml}
+            <input type="number" value="1">
             <div class="TasksPanel_error__32YiV"></div>
         </div>
         <div class="None">${costHtml}</div>
@@ -47,10 +49,6 @@ function buildModal({ inputHtml = '<input type="number" value="1">', costHtml })
 }
 
 describe('resolveCostLines - icon style', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-    });
-
     test('resolves a single-currency cost row via the icon href fragment', () => {
         const inputContainer = buildModal({
             costHtml: `You Pay: 50<svg><use href="/static/media/items_sprite.abc.svg#task_token"></use></svg>`,
@@ -117,10 +115,6 @@ describe('resolveCostLines - icon style', () => {
 });
 
 describe('resolveCostLines - text style', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-    });
-
     test('resolves currency name text after the amount via getItemHridFromName', () => {
         mockGetItemHridFromName.mockReturnValue('/items/coin');
         const inputContainer = buildModal({ costHtml: `You Pay: 5,000 Coin` });
@@ -133,11 +127,11 @@ describe('resolveCostLines - text style', () => {
 
     test('resolves a multi-word localized item name', () => {
         mockGetItemHridFromName.mockReturnValue('/items/chimerical_token');
-        const inputContainer = buildModal({ costHtml: `You Pay: 1 Chimerical Token` });
+        const inputContainer = buildModal({ costHtml: `Pagar 1 Ficha quimérica` });
 
         const lines = resolveCostLines(inputContainer, 'text');
 
-        expect(mockGetItemHridFromName).toHaveBeenCalledWith('Chimerical Token');
+        expect(mockGetItemHridFromName).toHaveBeenCalledWith('Ficha quimérica');
         expect(lines).toEqual([{ itemHrid: '/items/chimerical_token', perUnitAmount: 1 }]);
     });
 
@@ -152,10 +146,6 @@ describe('resolveCostLines - text style', () => {
 });
 
 describe('computeMaxAffordable', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-    });
-
     test('returns null for an empty cost-line list', () => {
         expect(computeMaxAffordable([])).toBeNull();
     });
@@ -179,10 +169,13 @@ describe('computeMaxAffordable', () => {
         expect(max).toBe(5);
     });
 
-    test('takes the min across multiple required currencies', () => {
+    test.each([
+        [15, 1],
+        [210, 10],
+    ])('takes the limiting currency with %i labyrinth tokens', (tokens, expected) => {
         mockGetInventory.mockReturnValue([
             inventoryItem('/items/task_token', 500),
-            inventoryItem('/items/labyrinth_token', 15),
+            inventoryItem('/items/labyrinth_token', tokens),
         ]);
 
         const max = computeMaxAffordable([
@@ -190,7 +183,7 @@ describe('computeMaxAffordable', () => {
             { itemHrid: '/items/labyrinth_token', perUnitAmount: 10 },
         ]);
 
-        expect(max).toBe(1);
+        expect(max).toBe(expected);
     });
 
     test('returns null when the player cannot afford even a single unit', () => {

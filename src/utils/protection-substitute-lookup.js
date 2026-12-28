@@ -18,24 +18,14 @@ import expectedValueCalculator from '../features/market/expected-value-calculato
  */
 const UNIVERSAL_PROTECTION_ITEM_HRID = '/items/mirror_of_protection';
 
-function getSubstituteHrids() {
-    const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-    const hrids = new Set();
-    for (const details of Object.values(itemDetailMap)) {
-        for (const hrid of details.protectionItemHrids || []) {
-            hrids.add(hrid);
-        }
-    }
-    return hrids;
-}
-
 /**
  * @param {string} itemHrid
  * @returns {boolean} True if itemHrid appears in some other item's protectionItemHrids list,
  *      i.e. it's a real substitute for that item's enhancement protection.
  */
 export function isProtectionSubstitute(itemHrid) {
-    return getSubstituteHrids().has(itemHrid);
+    const items = dataManager.getInitClientData()?.itemDetailMap || {};
+    return Object.values(items).some((details) => details.protectionItemHrids?.includes(itemHrid));
 }
 
 /**

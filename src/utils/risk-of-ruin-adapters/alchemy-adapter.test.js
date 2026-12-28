@@ -36,26 +36,14 @@ describe('buildAlchemyTransmuteModel', () => {
     });
 
     test('keeps each categorical drop-table branch as its own outcome instead of averaging them', () => {
-        // Mirrors the real Sunstone shape: two mutually-exclusive success branches (a priced
-        // output and a self-return), not a single blended "success value".
         mockProfit = baseProfit({
-            successRate: 0.5,
+            selfReturnValue: 40, // payout = 40 / (0.5*0.4) = 200
             dropRevenues: [
                 // payout = revenuePerAttempt / (successRate * dropRate) = 150 / (0.5*0.6) = 500
                 { itemHrid: '/items/output_a', dropRate: 0.6, revenuePerAttempt: 150, isEssence: false, isRare: false },
+                { itemHrid: '/items/widget', dropRate: 0.4, isSelfReturn: true },
             ],
         });
-        // Add the self-return branch via a second call shape below instead (selfReturnValue is
-        // a top-level profit field, not part of dropRevenues' revenuePerAttempt for that entry).
-        mockProfit.dropRevenues.push({
-            itemHrid: '/items/widget',
-            dropRate: 0.4,
-            revenuePerAttempt: 0,
-            isEssence: false,
-            isRare: false,
-            isSelfReturn: true,
-        });
-        mockProfit.selfReturnValue = 40; // payout = 40 / (0.5*0.4) = 200
 
         const model = buildAlchemyTransmuteModel('/items/widget');
 
@@ -101,18 +89,14 @@ describe('buildAlchemyTransmuteModel', () => {
                     isEssence: true,
                     isRare: false,
                 },
+                { itemHrid: '/items/crate', dropRate: 0.5, revenuePerAttempt: 500, isRare: true },
             ],
         });
 
         const model = buildAlchemyTransmuteModel('/items/widget');
         const outcomes = sortByNet(model.outcomeDistribution);
 
-        expect(outcomes).toEqual([
-            { prob: 0.25, net: -1000 }, // fail, no essence
-            { prob: 0.25, net: -1000 + 200 }, // fail, essence hit (payout 100/0.5=200)
-            { prob: 0.25, net: -1000 + 500 }, // success, no essence
-            { prob: 0.25, net: -1000 + 500 + 200 }, // success, essence hit
-        ]);
+        expect(outcomes).toEqual([-1000, -800, -500, -300, 0, 200, 500, 700].map((net) => ({ prob: 0.125, net })));
     });
 
     test('charges catalyst cost only on success branches, never on failure', () => {
@@ -160,8 +144,8 @@ describe('buildAlchemyTransmuteModel', () => {
 
         const model = buildAlchemyTransmuteModel('/items/widget');
         const successOutcome = model.outcomeDistribution.find((o) => o.net < -1000);
-        expect(-successOutcome.net).toBeGreaterThan(1000);
-        expect(model.maxSinglePossibleLoss).toBeCloseTo(-successOutcome.net, 6);
+        expect(successOutcome.net).toBe(-5990);
+        expect(model.maxSinglePossibleLoss).toBe(5990);
     });
 
     test('stepFn resolves via drawFromDistribution using the supplied rng', () => {
@@ -233,12 +217,12 @@ describe('buildAlchemyTransmuteModel', () => {
         ]);
     });
 
-    test('propagates isOutlier flags from the underlying profit calculation into the breakdown', () => {
+    test.each([true, false])('propagates independent outlier flags for material=%s', (flag) => {
         mockProfit = baseProfit({
             successRate: 0.5,
             catalystPrice: 300,
-            catalystCost: { itemHrid: '/items/prime_catalyst', isOutlier: true },
-            requirementCosts: [{ itemHrid: '/items/mat', costPerAction: 1000, isOutlier: true }],
+            catalystCost: { itemHrid: '/items/prime_catalyst', isOutlier: !flag },
+            requirementCosts: [{ itemHrid: '/items/mat', costPerAction: 1000, isOutlier: flag }],
             dropRevenues: [
                 {
                     itemHrid: '/items/output_a',
@@ -246,17 +230,19 @@ describe('buildAlchemyTransmuteModel', () => {
                     revenuePerAttempt: 250,
                     isEssence: false,
                     isRare: false,
-                    isOutlier: true,
+                    isOutlier: flag,
                 },
+                { itemHrid: '/items/crate', dropRate: 0.5, revenuePerAttempt: 10, isRare: true, isOutlier: !flag },
             ],
             hasOutlierPrices: true,
         });
 
         const model = buildAlchemyTransmuteModel('/items/widget');
 
-        expect(model.breakdown.materialIsOutlier).toBe(true);
-        expect(model.breakdown.catalystIsOutlier).toBe(true);
-        expect(model.breakdown.mainBranches[0].isOutlier).toBe(true);
+        expect(model.breakdown.materialIsOutlier).toBe(flag);
+        expect(model.breakdown.catalystIsOutlier).toBe(!flag);
+        expect(model.breakdown.mainBranches[0].isOutlier).toBe(flag);
+        expect(model.breakdown.bonusDrops[0].isOutlier).toBe(!flag);
         expect(model.breakdown.hasOutlierPrices).toBe(true);
     });
 

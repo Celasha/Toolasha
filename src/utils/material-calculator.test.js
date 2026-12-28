@@ -104,6 +104,15 @@ describe('material-calculator queue reservations', () => {
         mockParseArtisanBonus.mockReturnValue(0.1);
     });
 
+    test('the optional action filter reserves only matching rows in a mixed queue', () => {
+        mockGetCurrentActions.mockReturnValue([
+            { actionHrid: CAKE, hasMaxCount: true, maxCount: 6, currentCount: 1 },
+            { actionHrid: DONUT, hasMaxCount: true, maxCount: 7, currentCount: 2 },
+            { actionHrid: CAKE, hasMaxCount: false, maxCount: 100, currentCount: 0 },
+        ]);
+        expect(calculateQueuedMaterialsForAction(CAKE).get(SUGAR)).toBe(9);
+        expect(calculateQueuedMaterialsForAction().get(SUGAR)).toBe(27);
+    });
     test('matches the reported Marsberry queue math exactly', () => {
         const queued = calculateQueuedMaterialsForAction();
         expect(queued.get(SUGAR)).toBe(2967); // ceil(824 remaining × 4 × 0.9)
@@ -192,34 +201,17 @@ describe('artisan material mode branching', () => {
         mockParseArtisanBonus.mockReturnValue(0.1);
     });
 
-    test('expected mode ceils the total across all actions', () => {
-        mockGetSettingValue.mockReturnValue('expected');
-        const [sugar] = calculateMaterialRequirements(CAKE, 50, false);
-        expect(sugar.required).toBe(90); // ceil(1.8 * 50)
-    });
-
-    test('worst-case mode ceils per craft before multiplying', () => {
-        mockGetSettingValue.mockReturnValue('worst-case');
-        const [sugar] = calculateMaterialRequirements(CAKE, 50, false);
-        expect(sugar.required).toBe(100); // ceil(1.8) * 50
-    });
-
-    test('hybrid mode uses worst-case rounding below 100 actions', () => {
-        mockGetSettingValue.mockReturnValue('hybrid');
-        const [sugar] = calculateMaterialRequirements(CAKE, 50, false);
-        expect(sugar.required).toBe(100); // ceil(1.8) * 50, matches worst-case below the threshold
-    });
-
-    test('hybrid mode switches to expected-value rounding at exactly 100 actions', () => {
-        mockGetSettingValue.mockReturnValue('hybrid');
-        const [sugar] = calculateMaterialRequirements(CAKE, 100, false);
-        expect(sugar.required).toBe(180); // ceil(1.8 * 100), matches expected at/above the threshold
-    });
-
-    test('hybrid mode uses expected-value rounding at infinity', () => {
-        mockGetSettingValue.mockReturnValue('hybrid');
-        const [sugar] = calculateMaterialRequirements(CAKE, Infinity, false);
-        expect(sugar.required).toBe(Infinity);
+    test.each([
+        ['expected', 51, 92],
+        ['worst-case', 51, 102],
+        ['hybrid', 99, 198],
+        ['hybrid', 100, 180],
+        ['hybrid', 101, 182],
+        ['hybrid', Infinity, Infinity],
+    ])('%s mode for %d actions requires %d sugar', (mode, count, required) => {
+        mockGetSettingValue.mockReturnValue(mode);
+        const [sugar] = calculateMaterialRequirements(CAKE, count, false);
+        expect(sugar.required).toBe(required);
     });
 
     test('unrecognized mode values fall back to expected-value rounding', () => {
@@ -261,7 +253,6 @@ describe('items that are both an input and the upgrade item (charms)', () => {
 
         expect(input).toMatchObject({ required: 24, missing: 16, isUpgradeItem: false });
         expect(upgrade).toMatchObject({ required: 4, missing: 4, isUpgradeItem: true });
-        expect(input.missing + upgrade.missing).toBe(28 - 8);
     });
 
     test('a stock that covers the input row but not both is reported on the upgrade row', () => {
@@ -293,6 +284,8 @@ describe('items that are both an input and the upgrade item (charms)', () => {
             { itemHrid: '/items/b', required: 3, missing: 0, isUpgradeItem: true },
         ];
 
-        expect(mergeMaterialsByItem(rows)).toEqual(rows);
+        const before = rows.map((row) => ({ ...row }));
+        expect(mergeMaterialsByItem(rows)).toEqual(before);
+        expect(rows).toEqual(before);
     });
 });

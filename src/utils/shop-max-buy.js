@@ -1,11 +1,7 @@
 /**
  * Shop Max Buy Helper
- * Pure functions for resolving a buy modal's cost line(s) to item hrids and computing the
- * most affordable quantity. Used by shop-max-buy-button.js's "Max" button injection.
- *
- * Cost-line detection is purely structural (the cost row is always the quantity input's next
- * sibling) rather than matching an English "You Pay" string, so it keeps working on non-English
- * clients - the same class of bug fixed in PR #750 for other name/HRID lookups.
+ * Resolve per-unit costs from the buy dialog and check them against Core inventory.
+ * The cost row always follows the quantity input, regardless of client language.
  */
 
 import dataManager from '../core/data-manager.js';
@@ -67,6 +63,11 @@ function getCandidateRows(costContainer) {
     });
 }
 
+function iconFragment(use) {
+    const href = use?.getAttribute('href') || use?.getAttribute('xlink:href');
+    return href?.split('#')[1];
+}
+
 /**
  * Resolve a buy modal's cost line(s) to item hrids + per-unit amounts.
  * @param {Element} inputContainer - the *Panel_inputContainer element the Max button is attached to
@@ -85,9 +86,7 @@ export function resolveCostLines(inputContainer, costStyle) {
         if (!parsed) continue;
 
         if (costStyle === 'icon') {
-            const use = row.querySelector('svg use');
-            const href = use?.getAttribute('href') || use?.getAttribute('xlink:href');
-            const fragment = href?.split('#')[1];
+            const fragment = iconFragment(row.querySelector('svg use'));
             if (!fragment) continue;
 
             lines.push({ itemHrid: `/items/${fragment}`, perUnitAmount: parsed.amount });
@@ -105,7 +104,7 @@ export function resolveCostLines(inputContainer, costStyle) {
 
 /**
  * Compute the max quantity affordable across every cost line (min of each line's
- * floor(owned / perUnitAmount)), clamped to >= 1.
+ * floor(owned / perUnitAmount)). Return null if any line is unaffordable.
  * @param {Array<{itemHrid: string, perUnitAmount: number}>} costLines
  * @returns {number|null} null if there are no resolvable cost lines, or owned < 1 unit's cost
  *   on any line (the caller should leave the input untouched in that case).
@@ -135,8 +134,7 @@ export function computeMaxAffordable(costLines) {
 export function resolveCommunityBuffCostLines(inputContainer) {
     const modal = inputContainer?.parentElement;
     const use = modal?.querySelector('[class*="CommunityBuff_communityBuff"] svg use');
-    const href = use?.getAttribute('href') || use?.getAttribute('xlink:href');
-    const iconName = href?.split('#')[1];
+    const iconName = iconFragment(use);
     if (!iconName) return null;
 
     const detailMap = dataManager.getInitClientData()?.communityBuffTypeDetailMap;

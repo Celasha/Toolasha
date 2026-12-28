@@ -3,9 +3,8 @@
  * Renders `infoNotification.*` WebSocket messages (see features/chat/notification-log.js) into
  * readable text. Templates live in the locale tables under the `notificationFormatter` namespace
  * (see src/locales/en.js) and are copied from the game client's own i18n bundle (English):
- * Toolasha runs outside the game's React tree and has no reachable route to its live translator
- * (it is bound to `this.props.t` on a connected component, not exposed on window), so these are
- * a static snapshot rather than a live lookup. Update the locale tables if the game adds/changes keys.
+ * update these templates when the game changes message keys. Nested names use the live
+ * game-i18n bridge with detail-map and humanized HRID fallbacks.
  */
 
 import dataManager from '../core/data-manager.js';
@@ -101,13 +100,7 @@ for (const [category, keys] of Object.entries(CATEGORIES)) {
 }
 
 /**
- * Nested `$t(table.{{var}})` resolvers, keyed by the game's own i18next namespace (identical to
- * the table name in the templates). Each resolves the game-localized name via the game-i18n
- * bridge, falling back to the English name from the init client data maps — or '' where no
- * detail map with a "name" field exists (chat icons and name colors, verified against the
- * game's static definitions) — and ultimately to humanizeHrid in resolveNestedName(). A
- * namespace the game i18n doesn't know degrades to the English fallback, same as before this
- * bridge existed.
+ * English fallbacks for the game translator. Chat icons and name colors lack detail-map names.
  */
 const NESTED_TABLE_LOOKUPS = {
     itemNames: (hrid) => dataManager.getItemDetails(hrid)?.name ?? '',
@@ -121,16 +114,9 @@ const NESTED_TABLE_LOOKUPS = {
     nameColorNames: () => '',
 };
 
-const NESTED_TABLES = Object.fromEntries(
-    Object.entries(NESTED_TABLE_LOOKUPS).map(([namespace, lookup]) => [
-        namespace,
-        (hrid) => translateGameName(namespace, hrid, lookup(hrid)),
-    ])
-);
-
 /**
  * Turn a hrid (or any slash/underscore-separated identifier) into a readable label.
- * Used both as a last-resort for unresolved nested lookups and for unknown message keys.
+ * Last resort for unresolved nested names. Unknown message keys use humanizeCamelCase.
  * @param {string} value
  * @returns {string}
  */
@@ -164,8 +150,8 @@ function humanizeCamelCase(key) {
  * @returns {string}
  */
 function resolveNestedName(tableName, rawValue) {
-    const resolver = NESTED_TABLES[tableName];
-    const resolved = resolver ? resolver(rawValue) : null;
+    const lookup = NESTED_TABLE_LOOKUPS[tableName];
+    const resolved = lookup ? translateGameName(tableName, rawValue, lookup(rawValue)) : null;
     return resolved || humanizeHrid(rawValue);
 }
 
@@ -203,8 +189,9 @@ export function formatNotificationMessage(message, variables) {
         if (value === undefined) {
             return '';
         }
-        if (NUMERIC_VARS.has(varName) && value !== '' && Number.isFinite(Number(value))) {
-            return formatWithSeparator(Number(value));
+        if (NUMERIC_VARS.has(varName) && value !== '') {
+            const number = Number(value);
+            if (Number.isFinite(number)) return formatWithSeparator(number);
         }
         return String(value);
     });
@@ -225,7 +212,7 @@ export function getNotificationCategory(message) {
  * @returns {string[]}
  */
 export function getAllNotificationCategories() {
-    return [...new Set(Object.keys(CATEGORIES))];
+    return Object.keys(CATEGORIES);
 }
 
 /**

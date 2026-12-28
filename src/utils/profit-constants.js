@@ -57,7 +57,7 @@ export const PRODUCTION_TYPES = [
 ];
 
 /**
- * All non-combat skill action types
+ * Gathering and production action types
  */
 export const ALL_SKILL_TYPES = [...GATHERING_TYPES, ...PRODUCTION_TYPES];
 

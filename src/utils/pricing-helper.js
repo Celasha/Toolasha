@@ -3,7 +3,7 @@
  * Shared logic for selecting market prices based on pricing mode settings
  */
 
-import config from '../core/config.js';
+import { resolvePricingSide } from './token-valuation.js';
 
 /**
  * Select appropriate price from market data based on pricing mode settings
@@ -19,14 +19,5 @@ export function selectPrice(
 ) {
     if (!priceData) return 0;
 
-    const pricingMode = config.getSettingValue(modeSetting, 'conservative');
-    const respectPricingMode = config.getSettingValue(respectSetting, true);
-
-    // If not respecting mode or mode is conservative/patientBuy, always use bid
-    if (!respectPricingMode || pricingMode === 'conservative' || pricingMode === 'patientBuy') {
-        return priceData.bid || 0;
-    }
-
-    // Hybrid/Optimistic: Use ask
-    return priceData.ask || 0;
+    return priceData[resolvePricingSide(modeSetting, respectSetting)] || 0;
 }

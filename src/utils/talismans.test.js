@@ -11,6 +11,7 @@ describe('toSimTalismans', () => {
             modifiers: [
                 { modifierHrid: '/talisman_modifiers/smite', grade: 2.9 },
                 { hrid: 'not a modifier', grade: 2 },
+                { hrid: '/talisman_modifiers/armor', grade: 4 },
                 { hrid: '/talisman_modifiers/echo', grade: 0 },
             ],
         },
@@ -18,11 +19,19 @@ describe('toSimTalismans', () => {
     ];
 
     test('keeps each line as hrid and grade, in slot order, and drops a talisman with no line', () => {
+        const before = structuredClone(game);
         expect(toSimTalismans(game)).toEqual([
             { slotIndex: 0, modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 6 }] },
-            { slotIndex: 1, modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 2 }] },
+            {
+                slotIndex: 1,
+                modifiers: [
+                    { hrid: '/talisman_modifiers/smite', grade: 2 },
+                    { hrid: '/talisman_modifiers/armor', grade: 4 },
+                ],
+            },
             { slotIndex: 2, modifiers: [{ hrid: '/talisman_modifiers/armor', grade: 3 }] },
         ]);
+        expect(game).toEqual(before);
     });
 
     test('wornOnly leaves out the ones in the bag', () => {
@@ -42,6 +51,7 @@ describe('mergeCharacterTalismans', () => {
             { id: 2, slotIndex: 0 },
             { id: 3, slotIndex: 2 },
         ];
+        const before = structuredClone(current);
         const merged = mergeCharacterTalismans(current, {
             endCharacterTalismans: [
                 { id: 2, slotIndex: 1 },
@@ -54,7 +64,7 @@ describe('mergeCharacterTalismans', () => {
             { id: 3, slotIndex: 2 },
             { id: 4, slotIndex: 0 },
         ]);
-        expect(current).toHaveLength(3);
+        expect(current).toEqual(before);
     });
 
     test('a message with neither list changes nothing, and no list yet starts one', () => {

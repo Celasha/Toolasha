@@ -15,18 +15,16 @@ let cachedSource = null;
 
 /**
  * @param {Object} shopItem
- * @param {string} costItemHrid
- * @param {number} costCount
- * @param {number} outputCount
+ * @param {Object} cost
  * @param {Object} itemDetailMap
  * @returns {{itemHrid: string, currencyHrid: string, tokenCost: number, outputCount: number, isOpenable: boolean}}
  */
-function normalizeEntry(shopItem, costItemHrid, costCount, outputCount, itemDetailMap) {
+function normalizeEntry(shopItem, cost, itemDetailMap) {
     return {
         itemHrid: shopItem.itemHrid,
-        currencyHrid: costItemHrid,
-        tokenCost: costCount,
-        outputCount: outputCount || 1,
+        currencyHrid: cost.itemHrid,
+        tokenCost: cost.count,
+        outputCount: shopItem.outputCount || 1,
         isOpenable: !!itemDetailMap?.[shopItem.itemHrid]?.isOpenable,
     };
 }
@@ -42,19 +40,15 @@ function computeEntries(gameData) {
     for (const shopItem of Object.values(gameData.shopItemDetailMap || {})) {
         const cost = shopItem.costs?.[0];
         if (!cost || !cost.itemHrid || cost.itemHrid === '/items/coin' || !(cost.count > 0)) continue;
-        entries.push(normalizeEntry(shopItem, cost.itemHrid, cost.count, shopItem.outputCount, itemDetailMap));
+        entries.push(normalizeEntry(shopItem, cost, itemDetailMap));
     }
 
-    for (const shopItem of Object.values(gameData.taskShopItemDetailMap || {})) {
-        const cost = shopItem.cost;
-        if (!cost?.itemHrid || !(cost.count > 0)) continue;
-        entries.push(normalizeEntry(shopItem, cost.itemHrid, cost.count, shopItem.outputCount, itemDetailMap));
-    }
-
-    for (const shopItem of Object.values(gameData.labyrinthShopItemDetailMap || {})) {
-        const cost = shopItem.cost;
-        if (!cost?.itemHrid || !(cost.count > 0)) continue;
-        entries.push(normalizeEntry(shopItem, cost.itemHrid, cost.count, shopItem.outputCount, itemDetailMap));
+    for (const shop of [gameData.taskShopItemDetailMap, gameData.labyrinthShopItemDetailMap]) {
+        for (const shopItem of Object.values(shop || {})) {
+            const cost = shopItem.cost;
+            if (!cost?.itemHrid || !(cost.count > 0)) continue;
+            entries.push(normalizeEntry(shopItem, cost, itemDetailMap));
+        }
     }
 
     return entries;

@@ -138,9 +138,8 @@ export function calculatePerActionTime(enhancingLevel, itemLevel, speedBonus = 0
  * Calculate enhancement statistics using Markov Chain matrix inversion
  * @param {Object} params - Enhancement parameters
  * @param {number} params.enhancingLevel - Effective enhancing level (includes tea bonus)
- * @param {number} params.houseLevel - Observatory house room level (used for speed calculation only)
  * @param {number} params.toolBonus - Tool success bonus % (already includes equipment + house success bonus from config)
- * @param {number} params.speedBonus - Speed bonus % (for action time calculation)
+ * @param {number} params.speedBonus - Speed bonus % including the house contribution
  * @param {number} params.itemLevel - Item level being enhanced
  * @param {number} params.targetLevel - Target enhancement level (1-20)
  * @param {number} params.startLevel - Starting enhancement level (0-19, default 0)
@@ -152,7 +151,6 @@ export function calculatePerActionTime(enhancingLevel, itemLevel, speedBonus = 0
 export function calculateEnhancement(params) {
     const {
         enhancingLevel,
-        _houseLevel,
         toolBonus,
         speedBonus = 0,
         itemLevel,
@@ -192,6 +190,7 @@ export function calculateEnhancement(params) {
     // its bounds at the top level.
     const markov = math.zeros(targetLevel + 1, targetLevel + 1);
 
+    const skipRatio = blessedTea ? Math.max(0, Math.min(1, 0.01 * guzzlingBonus)) : 0;
     for (let i = 0; i < targetLevel; i++) {
         const baseSuccessRate = BASE_SUCCESS_RATES[i] / 100.0;
         const successChance = Math.max(0, Math.min(1, baseSuccessRate * successMultiplier));
@@ -204,7 +203,6 @@ export function calculateEnhancement(params) {
             // Blessed Tea: 1% base chance to jump +2, scaled by guzzling bonus.
             // Reaching or overshooting the requested target is the same absorbing
             // completion. At target - 1 both success branches therefore merge.
-            const skipRatio = Math.max(0, Math.min(1, 0.01 * guzzlingBonus));
             const skipChance = successChance * skipRatio;
             const remainingSuccess = successChance - skipChance;
             const normalDestination = Math.min(targetLevel, i + 1);
@@ -216,12 +214,11 @@ export function calculateEnhancement(params) {
                 markov.set([i, skipDestination], skipChance);
                 markov.set([i, normalDestination], remainingSuccess);
             }
-            markov.set([i, failureDestination], 1 - successChance);
         } else {
             // Normal: Success goes to +1, failure goes to destination.
             markov.set([i, Math.min(targetLevel, i + 1)], successChance);
-            markov.set([i, failureDestination], 1.0 - successChance);
         }
+        markov.set([i, failureDestination], 1 - successChance);
     }
 
     // Absorbing state at target level
@@ -237,36 +234,20 @@ export function calculateEnhancement(params) {
     // Expected attempts from startLevel to target. A failure can send an
     // already-enhanced item below its starting level (usually back to +0), so
     // every transient state must be counted, not only startLevel..targetLevel.
-    let attempts = 0;
-    for (let i = 0; i < targetLevel; i++) {
-        attempts += M.get([startLevel, i]);
-    }
+    const visitCounts = Array.from({ length: targetLevel }, (_, i) => M.get([startLevel, i]));
+    const attempts = visitCounts.reduce((sum, visits) => sum + visits, 0);
 
     // Expected protection item uses
     let protects = 0;
     if (protectFrom > 0 && protectFrom < targetLevel) {
         for (let i = protectFrom; i < targetLevel; i++) {
-            const timesAtLevel = M.get([startLevel, i]);
+            const timesAtLevel = visitCounts[i];
             const failureChance = markov.get([i, i - 1]);
             protects += timesAtLevel * failureChance;
         }
     }
 
-    // Action time calculation
-    const baseActionTime = 12; // seconds
-    let speedMultiplier;
-
-    if (enhancingLevel > itemLevel) {
-        // Above item level: Get speed bonus from level advantage + equipment + house
-        // Note: speedBonus already includes house level bonus (1% per level)
-        speedMultiplier = 1 + (enhancingLevel - itemLevel + speedBonus) / 100;
-    } else {
-        // Below item level: Only equipment + house speed bonus
-        // Note: speedBonus already includes house level bonus (1% per level)
-        speedMultiplier = 1 + speedBonus / 100;
-    }
-
-    const perActionTime = Math.max(MIN_ACTION_TIME_SECONDS, baseActionTime / speedMultiplier);
+    const perActionTime = calculatePerActionTime(enhancingLevel, itemLevel, speedBonus);
     const totalTime = perActionTime * attempts;
 
     return {
@@ -286,7 +267,6 @@ export function calculateEnhancement(params) {
             };
         }),
 
-        // Expected number of times each state is visited (from fundamental matrix M)
-        visitCounts: Array.from({ length: targetLevel }, (_, i) => M.get([startLevel, i])),
+        visitCounts,
     };
 }

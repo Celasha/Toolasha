@@ -86,12 +86,13 @@ describe('perfProbe', () => {
 
         it('does not label handlers or record messages', async () => {
             const { perfProbe } = await loadProbe();
-            const handler = function named() {};
+            function named() {}
+            const handler = named.bind(null);
 
             perfProbe.labelHandler(handler);
             perfProbe.noteMessage('init_character_data', '{}');
 
-            expect(perfProbe.labelOf(handler)).toBe('named');
+            expect(perfProbe.labelOf(handler)).toBe('bound named');
             expect(perfProbe.recorded).toEqual([]);
         });
 
@@ -163,7 +164,8 @@ describe('perfProbe', () => {
 
         it('labels a message handler by its function name, or by where it was registered', async () => {
             const { perfProbe } = await loadProbe({ toolasha_perf: '1' });
-            const handler = function handleThing() {};
+            function handleThing() {}
+            const handler = handleThing.bind(null);
             const anonymous = (() => () => {})();
 
             perfProbe.labelHandler(handler);

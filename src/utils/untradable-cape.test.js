@@ -75,6 +75,8 @@ describe('cape base value setting', () => {
 
         expect(getCapeBaseValue()).toBe(9500000);
         expect(getCapeBaseValue('sell')).toBe(9400000);
+        expect(getItemPrice).toHaveBeenCalledWith('/items/mirror_of_protection', { context: 'profit', side: 'buy' });
+        expect(getItemPrice).toHaveBeenCalledWith('/items/mirror_of_protection', { context: 'profit', side: 'sell' });
         expect(getCapeBaseValueMode()).toBe('mirror');
     });
 

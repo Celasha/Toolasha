@@ -5,6 +5,7 @@ describe('asset-manifest skills sprite resolution', () => {
         vi.resetModules();
     });
 
+    afterEach(() => vi.unstubAllGlobals());
     test('resolves a skills_sprite entry from the manifest', async () => {
         vi.stubGlobal(
             'fetch',
@@ -19,46 +20,31 @@ describe('asset-manifest skills sprite resolution', () => {
         );
 
         const { default: assetManifest } = await import('./asset-manifest.js');
-        const url = await assetManifest.getSpriteUrl('skills');
-
-        expect(url).toBe('/static/media/skills_sprite.abc123.svg');
+        const urls = await Promise.all([assetManifest.getSpriteUrl('skills'), assetManifest.getSpriteUrl('skills')]);
+        expect(urls).toEqual(['/static/media/skills_sprite.abc123.svg', '/static/media/skills_sprite.abc123.svg']);
+        expect(await assetManifest.getSpriteUrl('skills')).toBe(urls[0]);
+        expect(fetch).toHaveBeenCalledExactlyOnceWith('https://www.milkywayidle.com/asset-manifest.json');
     });
 
-    test('returns null for skills when the manifest has no matching entry, not a guessed/hardcoded URL', async () => {
-        vi.stubGlobal(
-            'fetch',
-            vi.fn(async () => ({
-                ok: true,
-                json: async () => ({
-                    files: { 'static/media/items_sprite.xyz.svg': '/static/media/items_sprite.xyz.svg' },
-                }),
-            }))
-        );
-
-        const { default: assetManifest } = await import('./asset-manifest.js');
-
-        expect(await assetManifest.getSpriteUrl('skills')).toBeNull();
-    });
-
-    test('does not resolve skills from an unrelated sprite name (e.g. combat_monsters_sprite)', async () => {
+    test('unrelated item and monster sprites do not resolve a skills URL', async () => {
         vi.stubGlobal(
             'fetch',
             vi.fn(async () => ({
                 ok: true,
                 json: async () => ({
                     files: {
+                        'static/media/items_sprite.xyz.svg': '/static/media/items_sprite.xyz.svg',
                         'static/media/combat_monsters_sprite.aaa.svg': '/static/media/combat_monsters_sprite.aaa.svg',
                     },
                 }),
             }))
         );
-
         const { default: assetManifest } = await import('./asset-manifest.js');
-
         expect(await assetManifest.getSpriteUrl('skills')).toBeNull();
+        expect(fetch).toHaveBeenCalledWith('https://www.milkywayidle.com/asset-manifest.json');
     });
 
-    test('a failed manifest fetch degrades to null rather than throwing', async () => {
+    test('a failed fetch returns null and the next lookup retries', async () => {
         vi.stubGlobal(
             'fetch',
             vi.fn(async () => ({ ok: false, status: 500 }))
@@ -67,6 +53,8 @@ describe('asset-manifest skills sprite resolution', () => {
         const { default: assetManifest } = await import('./asset-manifest.js');
 
         expect(await assetManifest.getSpriteUrl('skills')).toBeNull();
+        fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ 'skills_sprite.abc.svg': '/retry.svg' }) });
+        expect(await assetManifest.getSpriteUrl('skills')).toBe('/retry.svg');
     });
 });
 

@@ -33,24 +33,20 @@ export function createTimerRegistry() {
         timeouts.push(timeoutId);
     };
 
-    const clearAll = () => {
-        intervals.forEach((intervalId) => {
+    const cancel = (ids, clear, name) => {
+        ids.forEach((id) => {
             try {
-                clearInterval(intervalId);
+                clear(id);
             } catch (error) {
-                console.error('[TimerRegistry] Failed to clear interval:', error);
+                console.error('[TimerRegistry] Failed to clear ' + name + ':', error);
             }
         });
-        intervals.length = 0;
+        ids.length = 0;
+    };
 
-        timeouts.forEach((timeoutId) => {
-            try {
-                clearTimeout(timeoutId);
-            } catch (error) {
-                console.error('[TimerRegistry] Failed to clear timeout:', error);
-            }
-        });
-        timeouts.length = 0;
+    const clearAll = () => {
+        cancel(intervals, clearInterval, 'interval');
+        cancel(timeouts, clearTimeout, 'timeout');
     };
 
     return {

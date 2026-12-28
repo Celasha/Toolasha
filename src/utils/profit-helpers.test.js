@@ -20,6 +20,8 @@ import {
 } from './profit-helpers.js';
 import { MARKET_TAX } from './profit-constants.js';
 import { calculateEfficiencyMultiplier } from './efficiency.js';
+import { getItemPriceOutlierInfo } from './market-data.js';
+import { getCustomPrice } from '../features/settings/custom-price-overrides.js';
 
 const priceMocks = vi.hoisted(() => ({
     marketPrice: null,
@@ -53,6 +55,7 @@ describe('calculateActionsPerHour', () => {
     test('handles fractional action times', () => {
         expect(calculateActionsPerHour(0.5)).toBe(1200); // clamped to 3s minimum: 3600 / 3
         expect(calculateActionsPerHour(2.5)).toBe(1200); // clamped to 3s minimum: 3600 / 3
+        expect(calculateActionsPerHour(4.5)).toBe(800);
     });
 
     test('returns 1200 at exactly the minimum action time', () => {
@@ -302,7 +305,6 @@ describe('calculatePriceAfterTax', () => {
     test('supports custom tax rate overrides', () => {
         const price = 200;
         expect(calculatePriceAfterTax(price, 0.18)).toBe(164);
-        expect(calculatePriceAfterTax(price, 0.18)).not.toBe(calculatePriceAfterTax(price));
     });
 
     test('handles zero price', () => {
@@ -315,28 +317,27 @@ describe('calculatePriceAfterTax', () => {
 });
 
 describe('calculateProductionActionTotalsFromBase', () => {
+    const productionInputs = () => ({
+        actionsCount: 10,
+        actionsPerHour: 5,
+        outputAmount: 3,
+        outputPrice: 100,
+        gourmetBonus: 0.1,
+        bonusDrops: [{ revenuePerAction: 5 }, { revenuePerAction: 7 }],
+        materialCosts: [{ totalCost: 20 }, { totalCost: 5 }],
+        totalTeaCostPerHour: 10,
+    });
     test('calculates production totals from action-based inputs', () => {
-        const actionsCount = 10;
-        const actionsPerHour = 5;
-        const result = calculateProductionActionTotalsFromBase({
-            actionsCount,
-            actionsPerHour,
-            outputAmount: 3,
-            outputPrice: 100,
-            gourmetBonus: 0.1,
-            bonusDrops: [{ revenuePerAction: 5 }, { revenuePerAction: 7 }],
-            materialCosts: [{ totalCost: 20 }, { totalCost: 5 }],
-            totalTeaCostPerHour: 10,
-        });
+        const result = calculateProductionActionTotalsFromBase(productionInputs());
 
-        expect(result.hoursNeeded).toBe(calculateHoursForActions(actionsCount, actionsPerHour));
+        expect(result.hoursNeeded).toBe(2);
         expect(result.totalBaseItems).toBe(30);
         expect(result.totalGourmetItems).toBeCloseTo(3, 6);
         expect(result.totalBaseRevenue).toBe(3000);
         expect(result.totalGourmetRevenue).toBeCloseTo(300, 6);
         expect(result.totalBonusRevenue).toBe(120);
         expect(result.totalRevenue).toBe(3420);
-        expect(result.totalMarketTax).toBeCloseTo(3420 * MARKET_TAX, 6);
+        expect(result.totalMarketTax).toBeCloseTo(136.8, 6);
         expect(result.totalMaterialCost).toBe(250);
         expect(result.totalTeaCost).toBe(20);
         expect(result.totalCosts).toBeCloseTo(406.8, 6);
@@ -385,16 +386,7 @@ describe('calculateProductionActionTotalsFromBase', () => {
     });
 
     test('excludeSellTax zeroes totalMarketTax without changing revenue, raising totalProfit by the tax amount', () => {
-        const base = {
-            actionsCount: 10,
-            actionsPerHour: 5,
-            outputAmount: 3,
-            outputPrice: 100,
-            gourmetBonus: 0.1,
-            bonusDrops: [{ revenuePerAction: 5 }, { revenuePerAction: 7 }],
-            materialCosts: [{ totalCost: 20 }, { totalCost: 5 }],
-            totalTeaCostPerHour: 10,
-        };
+        const base = productionInputs();
         const taxed = calculateProductionActionTotalsFromBase(base);
         const excluded = calculateProductionActionTotalsFromBase({ ...base, excludeSellTax: true });
 
@@ -405,26 +397,25 @@ describe('calculateProductionActionTotalsFromBase', () => {
 });
 
 describe('calculateGatheringActionTotalsFromBase', () => {
+    const gatheringInputs = () => ({
+        actionsCount: 10,
+        actionsPerHour: 4,
+        baseOutputs: [{ revenuePerAction: 3 }, { revenuePerAction: 2 }],
+        bonusDrops: [{ revenuePerAction: 1.5 }],
+        processingRevenueBonusPerAction: 0.5,
+        gourmetRevenueBonusPerAction: 0.75,
+        drinkCostPerHour: 6,
+    });
     test('calculates gathering totals from action-based inputs', () => {
-        const actionsCount = 10;
-        const actionsPerHour = 4;
-        const result = calculateGatheringActionTotalsFromBase({
-            actionsCount,
-            actionsPerHour,
-            baseOutputs: [{ revenuePerAction: 3 }, { revenuePerAction: 2 }],
-            bonusDrops: [{ revenuePerAction: 1.5 }],
-            processingRevenueBonusPerAction: 0.5,
-            gourmetRevenueBonusPerAction: 0.75,
-            drinkCostPerHour: 6,
-        });
+        const result = calculateGatheringActionTotalsFromBase(gatheringInputs());
 
-        expect(result.hoursNeeded).toBe(calculateHoursForActions(actionsCount, actionsPerHour));
+        expect(result.hoursNeeded).toBe(2.5);
         expect(result.totalBaseRevenue).toBe(50);
         expect(result.totalGourmetRevenue).toBe(7.5);
         expect(result.totalBonusRevenue).toBe(15);
         expect(result.totalProcessingRevenue).toBe(5);
         expect(result.totalRevenue).toBe(77.5);
-        expect(result.totalMarketTax).toBeCloseTo(77.5 * MARKET_TAX, 6);
+        expect(result.totalMarketTax).toBeCloseTo(3.1, 6);
         expect(result.totalDrinkCost).toBeCloseTo(15, 6);
         expect(result.totalCosts).toBeCloseTo(18.1, 6);
         expect(result.totalProfit).toBeCloseTo(59.4, 6);
@@ -449,16 +440,16 @@ describe('calculateGatheringActionTotalsFromBase', () => {
         expect(result.totalProfit).toBe(0);
     });
 
+    test('missing outputs still incur drink cost at a positive rate', () => {
+        const result = calculateGatheringActionTotalsFromBase({
+            actionsCount: 5,
+            actionsPerHour: 2,
+            drinkCostPerHour: 10,
+        });
+        expect(result.totalProfit).toBe(-25);
+    });
     test('excludeSellTax zeroes totalMarketTax without changing revenue, raising totalProfit by the tax amount', () => {
-        const base = {
-            actionsCount: 10,
-            actionsPerHour: 4,
-            baseOutputs: [{ revenuePerAction: 3 }, { revenuePerAction: 2 }],
-            bonusDrops: [{ revenuePerAction: 1.5 }],
-            processingRevenueBonusPerAction: 0.5,
-            gourmetRevenueBonusPerAction: 0.75,
-            drinkCostPerHour: 6,
-        };
+        const base = gatheringInputs();
         const taxed = calculateGatheringActionTotalsFromBase(base);
         const excluded = calculateGatheringActionTotalsFromBase({ ...base, excludeSellTax: true });
 
@@ -491,12 +482,13 @@ describe('Real-world profit scenarios', () => {
             outputPrice: 100,
             gourmetBonus: 0,
             materialCosts: [{ totalCost: 50 }],
-            totalTeaCostPerHour: 0,
+            totalTeaCostPerHour: 150,
             efficiencyMultiplier,
         });
 
-        // 100 completed actions: revenue = 10,000, materials = 5,000, tax = 400 → profit = 4,600
-        expect(result.totalProfit).toBe(4600);
+        expect(result.hoursNeeded).toBeCloseTo(1 / 15);
+        expect(result.totalTeaCost).toBe(10);
+        expect(result.totalProfit).toBe(4590);
     });
 
     test('Gathering with 50% efficiency', () => {
@@ -514,12 +506,13 @@ describe('Real-world profit scenarios', () => {
             actionsCount: 500,
             actionsPerHour,
             baseOutputs: [{ revenuePerAction: 20 }],
-            drinkCostPerHour: 0,
+            drinkCostPerHour: 27,
             efficiencyMultiplier: 1.5,
         });
 
-        // 500 actions × 20 revenue per action minus tax = 9,600
-        expect(result.totalProfit).toBe(9600);
+        expect(result.hoursNeeded).toBeCloseTo(10 / 27);
+        expect(result.totalDrinkCost).toBeCloseTo(10);
+        expect(result.totalProfit).toBeCloseTo(9590);
     });
 
     test('Loss-making action (material cost > sale price)', () => {
@@ -559,6 +552,10 @@ describe('resolveItemPrice', () => {
 
         const result = resolveItemPrice(ITEM, { side: 'buy', enhancementLevel: 7 });
 
+        expect(getItemPriceOutlierInfo).toHaveBeenCalledWith(
+            ITEM,
+            expect.objectContaining({ side: 'buy', enhancementLevel: 7 })
+        );
         expect(result).toEqual({ price: 500, custom: false, missing: false, isOutlier: false });
     });
 
@@ -568,6 +565,7 @@ describe('resolveItemPrice', () => {
 
         const result = resolveItemPrice(ITEM, { side: 'buy', enhancementLevel: 7 });
 
+        expect(getCustomPrice).toHaveBeenCalledWith(ITEM, 7, 'buy');
         expect(result).toEqual({ price: 999, custom: true, missing: false, isOutlier: false });
     });
 
@@ -600,6 +598,7 @@ describe('resolveItemPrice', () => {
         const result = resolveItemPrice(ITEM, { side: 'buy', enhancementLevel: 0 });
 
         expect(result).toEqual({ price: 100, custom: false, missing: false, isOutlier: false });
+        expect(resolveItemPrice(ITEM, { side: 'sell' }).missing).toBe(true);
     });
 
     test('reports isOutlier: true when the market-data outlier guard substituted this price', () => {

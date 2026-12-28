@@ -36,6 +36,11 @@ function fixedRng(value) {
     return () => value;
 }
 
+function priceKeys() {
+    marketPrices['/items/chimerical_entry_key'] = { ask: 1000, bid: 900 };
+    marketPrices['/items/chimerical_chest_key'] = { ask: 2000, bid: 1800 };
+}
+
 beforeEach(() => {
     initData.openableLootDropMap = {};
     for (const key of Object.keys(itemDetails)) delete itemDetails[key];
@@ -46,22 +51,20 @@ beforeEach(() => {
 
 describe('getChestOpenCost', () => {
     test('sums entry key + chest key ask price for a regular chest', () => {
-        marketPrices['/items/chimerical_entry_key'] = { ask: 1000, bid: 900 };
-        marketPrices['/items/chimerical_chest_key'] = { ask: 2000, bid: 1800 };
+        priceKeys();
 
         expect(getChestOpenCost('/items/chimerical_chest')).toBe(3000);
     });
 
     test('uses bid price when profitCalc_keyPricingMode is bid', () => {
         keyPricingMode = 'bid';
-        marketPrices['/items/chimerical_entry_key'] = { ask: 1000, bid: 900 };
-        marketPrices['/items/chimerical_chest_key'] = { ask: 2000, bid: 1800 };
+        priceKeys();
 
         expect(getChestOpenCost('/items/chimerical_chest')).toBe(2700);
     });
 
     test('refinement chests have no entry key cost, only a chest key cost', () => {
-        marketPrices['/items/chimerical_chest_key'] = { ask: 2000, bid: 1800 };
+        priceKeys();
 
         expect(getChestOpenCost('/items/chimerical_refinement_chest')).toBe(2000);
     });
@@ -73,8 +76,7 @@ describe('getChestOpenCost', () => {
 
 describe('getChestCostBreakdown', () => {
     test('breaks a regular chest down into entry key + chest key line items', () => {
-        marketPrices['/items/chimerical_entry_key'] = { ask: 1000, bid: 900 };
-        marketPrices['/items/chimerical_chest_key'] = { ask: 2000, bid: 1800 };
+        priceKeys();
         itemDetails['/items/chimerical_entry_key'] = { name: 'Chimerical Entry Key' };
         itemDetails['/items/chimerical_chest_key'] = { name: 'Chimerical Chest Key' };
 
@@ -98,7 +100,7 @@ describe('getChestCostBreakdown', () => {
     });
 
     test('has a null entryKey for refinement chests', () => {
-        marketPrices['/items/chimerical_chest_key'] = { ask: 2000, bid: 1800 };
+        priceKeys();
         itemDetails['/items/chimerical_chest_key'] = { name: 'Chimerical Chest Key' };
 
         const breakdown = getChestCostBreakdown('/items/chimerical_refinement_chest');
@@ -125,13 +127,15 @@ describe('getChestCostBreakdown', () => {
 describe('drawChestPayout', () => {
     test('applies market tax to a triggered, sellable drop at its realized count', () => {
         initData.openableLootDropMap['/items/test_chest'] = [
-            { itemHrid: '/items/widget', dropRate: 1, minCount: 5, maxCount: 5 },
+            { itemHrid: '/items/widget', dropRate: 1, minCount: 5, maxCount: 9 },
+            { itemHrid: COIN_HRID, dropRate: 1, minCount: 3, maxCount: 3 },
         ];
         itemDetails['/items/widget'] = { isTradable: true };
         dropPrices['/items/widget'] = 100;
 
-        const payout = drawChestPayout('/items/test_chest', fixedRng(0));
-        expect(payout).toBeCloseTo(5 * 100 * (1 - MARKET_TAX), 6);
+        dropPrices[COIN_HRID] = 1;
+        expect(drawChestPayout('/items/test_chest', fixedRng(0))).toBeCloseTo(5 * 100 * (1 - MARKET_TAX) + 3, 6);
+        expect(drawChestPayout('/items/test_chest', fixedRng(0.999))).toBeCloseTo(9 * 100 * (1 - MARKET_TAX) + 3, 6);
     });
 
     test('does not tax coin drops', () => {
@@ -207,9 +211,7 @@ describe('getMinimumGuaranteedPayout', () => {
         dropPrices['/items/guaranteed_b'] = 20;
         dropPrices['/items/rare_bonus'] = 1;
 
-        // 400*10*(1-MARKET_TAX) + 250*20*(1-MARKET_TAX) = 3840 + 4800 = 8640 - the 5% bonus entry
-        // never counts, even though its own minCount*price (2000) looks bigger than either
-        // guaranteed entry.
+        // The 5% bonus is excluded from the guaranteed floor.
         expect(getMinimumGuaranteedPayout('/items/test_chest')).toBeCloseTo(8640, 6);
     });
 
@@ -239,8 +241,7 @@ describe('getMinimumGuaranteedPayout', () => {
 
 describe('buildDungeonChestModel', () => {
     test('exposes cost, maxSinglePossibleLoss, and an empirical outcome distribution summing to 1', () => {
-        marketPrices['/items/chimerical_entry_key'] = { ask: 1000, bid: 900 };
-        marketPrices['/items/chimerical_chest_key'] = { ask: 2000, bid: 1800 };
+        priceKeys();
         initData.openableLootDropMap['/items/chimerical_chest'] = [
             { itemHrid: '/items/widget', dropRate: 0.5, minCount: 1, maxCount: 1 },
         ];
@@ -260,8 +261,7 @@ describe('buildDungeonChestModel', () => {
     });
 
     test('reduces maxSinglePossibleLoss by the guaranteed minimum payout, like a real chest', () => {
-        marketPrices['/items/chimerical_entry_key'] = { ask: 1000, bid: 900 };
-        marketPrices['/items/chimerical_chest_key'] = { ask: 2000, bid: 1800 };
+        priceKeys();
         initData.openableLootDropMap['/items/chimerical_chest'] = [
             { itemHrid: '/items/chimerical_essence', dropRate: 1, minCount: 400, maxCount: 800 },
             { itemHrid: '/items/rare_bonus', dropRate: 0.05, minCount: 2000, maxCount: 4000 },

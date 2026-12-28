@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'vitest';
+import { describe, test, expect, vi } from 'vitest';
 import { parseChatTimestamp } from './chat-timestamp.js';
 
 describe('parseChatTimestamp', () => {
@@ -67,7 +67,12 @@ describe('parseChatTimestamp', () => {
     });
 
     test('defaults the reference date to now when not provided', () => {
-        const result = parseChatTimestamp('[10-10 7:34:50 PM]');
-        expect(result).toBeInstanceOf(Date);
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date(2034, 9, 10, 20));
+            expect(parseChatTimestamp('[10-10 7:34:50 PM]')).toEqual(new Date(2034, 9, 10, 19, 34, 50));
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

@@ -77,12 +77,13 @@ function buildLevelOutcomes({
  *   expectedAttempts: number,
  *   expectedProtectionCount: number,
  *   expectedTotalCost: number,
- *   perLevelOutcomeDistributions: Array<Array<{prob: number, net: number}>>,
+ *   perLevelOutcomeDistributions: Array<Array<{prob: number, nextLevel: number, net: number}>>,
  *   stepFn: function(state: Object, rng: function(): number): Object,
  *   isTargetReached: function(state: Object): boolean,
  *   initialState: {level: number},
  *   isOutlier: boolean,
- * }|null} null if the item/params are invalid or have no usable cost data. expectedTotalCost is
+ * }|null} null when the item or calculated rates are unavailable. Partial material costs are accepted.
+ *   expectedTotalCost is
  *   the closed-form expected gold spend from startLevel to targetLevel (attempts * costPerAttempt
  *   + protectionCount * protectionCostOnFailure) — the natural costPerAction for a depth-cap
  *   check against the resulting item, since exactly one item at targetLevel is produced per

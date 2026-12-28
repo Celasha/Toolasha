@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, beforeAll, describe, expect, test } from 'vitest';
 import * as mathJs from 'mathjs';
 
 import {
@@ -13,7 +13,6 @@ beforeAll(() => {
 
 const BASE_PARAMS = Object.freeze({
     enhancingLevel: 1,
-    houseLevel: 0,
     toolBonus: 0,
     speedBonus: 0,
     itemLevel: 1,
@@ -54,6 +53,11 @@ describe('calculateEnhancement non-zero starting level', () => {
         );
     });
 
+    test('a guaranteed Blessed Tea skip needs one 50% success from +0 to +2', () => {
+        const result = calculateEnhancement({ ...BASE_PARAMS, targetLevel: 2, blessedTea: true, guzzlingBonus: 100 });
+        expect(result.attempts).toBeCloseTo(2);
+        expect(result.visitCounts[1]).toBeCloseTo(0, 12);
+    });
     test('supports the maximum +20 target without writing outside the Markov matrix', () => {
         const result = calculateEnhancement({
             ...BASE_PARAMS,
@@ -113,11 +117,17 @@ describe('calculateEnhancement when math.js failed to load (e.g. blocked cdnjs.c
                 targetLevel: 5,
                 protectFrom: 0,
             })
-        ).toThrow('math.js is not loaded');
+        ).toThrow(expect.objectContaining({ message: 'math.js is not loaded', code: 'MATH_JS_UNAVAILABLE' }));
     });
 });
 
 describe('calculateSingleLevelSuccessChance - no math.js dependency, used for Enhancing Luck', () => {
+    beforeEach(() => {
+        delete globalThis.math;
+    });
+    afterEach(() => {
+        globalThis.math = mathJs;
+    });
     test('matches the base rate exactly with no bonuses and no level advantage', () => {
         // Level 0 (+0->+1): base rate 50%. enhancingLevel === itemLevel, toolBonus 0 -> multiplier 1.
         const chance = calculateSingleLevelSuccessChance(0, 10, 0, 10);
@@ -131,17 +141,15 @@ describe('calculateSingleLevelSuccessChance - no math.js dependency, used for En
     });
 
     test('being below the item level applies the deficit penalty', () => {
-        const atLevel = calculateSingleLevelSuccessChance(0, 10, 0, 10);
         const belowLevel = calculateSingleLevelSuccessChance(0, 5, 0, 10);
-        expect(belowLevel).toBeLessThan(atLevel);
+        expect(belowLevel).toBe(0.375);
     });
 
     test('is clamped to [0, 1] even with an extreme penalty or bonus', () => {
-        const veryLow = calculateSingleLevelSuccessChance(0, 1, 0, 1000);
-        expect(veryLow).toBeGreaterThanOrEqual(0);
+        expect(calculateSingleLevelSuccessChance(0, 1, -200, 1000)).toBe(0);
 
         const veryHigh = calculateSingleLevelSuccessChance(0, 10000, 500, 1);
-        expect(veryHigh).toBeLessThanOrEqual(1);
+        expect(veryHigh).toBe(1);
     });
 
     test('returns null for a level with no base rate (out of the modeled +1..+20 range)', () => {

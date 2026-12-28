@@ -25,10 +25,21 @@ export function createCleanupRegistry() {
     const timeouts = [];
     const customCleanups = [];
 
-    const removeFrom = (array, entry) => {
-        const index = array.indexOf(entry);
-        if (index > -1) array.splice(index, 1);
-    };
+    function register(entries, cleanup, message) {
+        const run = () => {
+            try {
+                cleanup();
+            } catch (error) {
+                console.error(message, error);
+            }
+        };
+        entries.push(run);
+        return () => {
+            run();
+            const index = entries.indexOf(run);
+            if (index !== -1) entries.splice(index, 1);
+        };
+    }
 
     const registerListener = (target, event, handler, options) => {
         if (!target || !event || !handler) {
@@ -37,17 +48,11 @@ export function createCleanupRegistry() {
         }
 
         target.addEventListener(event, handler, options);
-        const entry = { target, event, handler, options };
-        listeners.push(entry);
-
-        return () => {
-            try {
-                target.removeEventListener(event, handler, options);
-            } catch (error) {
-                console.error('[CleanupRegistry] Failed to remove listener:', error);
-            }
-            removeFrom(listeners, entry);
-        };
+        return register(
+            listeners,
+            () => target.removeEventListener(event, handler, options),
+            '[CleanupRegistry] Failed to remove listener:'
+        );
     };
 
     const registerObserver = (observer) => {
@@ -56,16 +61,7 @@ export function createCleanupRegistry() {
             return () => {};
         }
 
-        observers.push(observer);
-
-        return () => {
-            try {
-                observer.disconnect();
-            } catch (error) {
-                console.error('[CleanupRegistry] Failed to disconnect observer:', error);
-            }
-            removeFrom(observers, observer);
-        };
+        return register(observers, () => observer.disconnect(), '[CleanupRegistry] Failed to disconnect observer:');
     };
 
     const registerInterval = (intervalId) => {
@@ -74,16 +70,7 @@ export function createCleanupRegistry() {
             return () => {};
         }
 
-        intervals.push(intervalId);
-
-        return () => {
-            try {
-                clearInterval(intervalId);
-            } catch (error) {
-                console.error('[CleanupRegistry] Failed to clear interval:', error);
-            }
-            removeFrom(intervals, intervalId);
-        };
+        return register(intervals, () => clearInterval(intervalId), '[CleanupRegistry] Failed to clear interval:');
     };
 
     const registerTimeout = (timeoutId) => {
@@ -92,16 +79,7 @@ export function createCleanupRegistry() {
             return () => {};
         }
 
-        timeouts.push(timeoutId);
-
-        return () => {
-            try {
-                clearTimeout(timeoutId);
-            } catch (error) {
-                console.error('[CleanupRegistry] Failed to clear timeout:', error);
-            }
-            removeFrom(timeouts, timeoutId);
-        };
+        return register(timeouts, () => clearTimeout(timeoutId), '[CleanupRegistry] Failed to clear timeout:');
     };
 
     const registerCleanup = (cleanupFn) => {
@@ -110,63 +88,14 @@ export function createCleanupRegistry() {
             return () => {};
         }
 
-        customCleanups.push(cleanupFn);
-
-        return () => {
-            try {
-                cleanupFn();
-            } catch (error) {
-                console.error('[CleanupRegistry] Custom cleanup failed:', error);
-            }
-            removeFrom(customCleanups, cleanupFn);
-        };
+        return register(customCleanups, cleanupFn, '[CleanupRegistry] Custom cleanup failed:');
     };
 
     const cleanupAll = () => {
-        listeners.forEach(({ target, event, handler, options }) => {
-            try {
-                target.removeEventListener(event, handler, options);
-            } catch (error) {
-                console.error('[CleanupRegistry] Failed to remove listener:', error);
-            }
-        });
-        listeners.length = 0;
-
-        observers.forEach((observer) => {
-            try {
-                observer.disconnect();
-            } catch (error) {
-                console.error('[CleanupRegistry] Failed to disconnect observer:', error);
-            }
-        });
-        observers.length = 0;
-
-        intervals.forEach((intervalId) => {
-            try {
-                clearInterval(intervalId);
-            } catch (error) {
-                console.error('[CleanupRegistry] Failed to clear interval:', error);
-            }
-        });
-        intervals.length = 0;
-
-        timeouts.forEach((timeoutId) => {
-            try {
-                clearTimeout(timeoutId);
-            } catch (error) {
-                console.error('[CleanupRegistry] Failed to clear timeout:', error);
-            }
-        });
-        timeouts.length = 0;
-
-        customCleanups.forEach((cleanupFn) => {
-            try {
-                cleanupFn();
-            } catch (error) {
-                console.error('[CleanupRegistry] Custom cleanup failed:', error);
-            }
-        });
-        customCleanups.length = 0;
+        for (const entries of [listeners, observers, intervals, timeouts, customCleanups]) {
+            entries.forEach((run) => run());
+            entries.length = 0;
+        }
     };
 
     return {

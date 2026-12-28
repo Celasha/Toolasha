@@ -1,13 +1,8 @@
 /**
  * Tests for getActionEfficiencyContext's hypothetical-scenario overrides (TLA-024 REOPEN/OPT-28).
  *
- * FAIL D required extending the shared context so a hypothetical scenario (Skilling
- * Optimizer/Simulator) can override equipment/drinks/skill level instead of tea-optimizer.js
- * reconstructing its own parallel global-buff collector. These tests prove: (1) providing
- * overrides never touches the live/saved resolveActionContext() path, and (2) the override path
- * produces byte-for-byte identical output to the live path when both resolve to the same
- * equipment/drinks/level - i.e. the override branch is a genuine parity path, not a second
- * divergent implementation.
+ * FAIL D covers bypassing live and saved resolution for hypothetical scenarios, and
+ * matching selected timing and efficiency fields for equivalent inputs.
  */
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 
@@ -52,6 +47,10 @@ const { resolveActionContext } = await import('./action-context.js');
 
 const MILKING_TEA = '/items/milking_tea';
 const itemDetailMap = {
+    '/items/current_tool': {
+        name: 'Current Tool',
+        equipmentDetail: { noncombatStats: { skillingSpeed: 0.25, milkingEfficiency: 0.1, skillingEfficiency: 0.02 } },
+    },
     [MILKING_TEA]: {
         name: 'Milking Tea',
         consumableDetail: { buffs: [{ typeHrid: '/buff_types/milking_level', flatBoost: 3 }] },
@@ -97,8 +96,8 @@ describe('getActionEfficiencyContext hypothetical overrides', () => {
         expect(resolveActionContext).toHaveBeenCalledWith(actionDetails.type);
     });
 
-    test('the override path is a genuine parity path: identical equipment/drinks/level produce byte-for-byte identical output to the live path', () => {
-        const sharedEquipment = new Map();
+    test('equivalent hypothetical and live gear produce matching timing and efficiency', () => {
+        const sharedEquipment = new Map([['/item_locations/tool', { itemHrid: '/items/current_tool' }]]);
         const sharedDrinks = [{ itemHrid: MILKING_TEA }];
         const sharedLevel = 12;
 
@@ -121,6 +120,10 @@ describe('getActionEfficiencyContext hypothetical overrides', () => {
             skillLevelOverride: sharedLevel,
         });
 
+        expect(viaOverride.actionTime).toBe(8);
+        expect(viaOverride.equipmentEfficiency).toBeCloseTo(12);
+        expect(viaOverride.equipmentEfficiencyItems).toHaveLength(1);
+        expect(viaOverride.equipmentEfficiencyItems[0].value).toBeCloseTo(12);
         expect(viaOverride.efficiencyBreakdown).toEqual(viaLive.efficiencyBreakdown);
         expect(viaOverride.efficiencyMultiplier).toBe(viaLive.efficiencyMultiplier);
         expect(viaOverride.actionTime).toBe(viaLive.actionTime);
@@ -148,6 +151,8 @@ describe('getActionEfficiencyContext hypothetical overrides', () => {
 
         expect(result.guildEfficiency).toBe(50);
         expect(result.guildSpeedBonus).toBe(1.0);
+        expect(result.actionTime).toBe(5);
+        expect(result.efficiencyMultiplier).toBeCloseTo(1.6);
     });
 
     test('skillLevelOverride is used instead of the live character skill level', () => {
@@ -228,7 +233,7 @@ describe('getActionEfficiencyContext live actionContextOverride (TLA-027)', () =
         expect(result.teaSkillLevelBonus).toBe(0); // liveContext.drinks is empty, not the hypothetical tea
     });
 
-    test('actionContextOverride is a genuine parity path: identical equipment/drinks produce byte-for-byte identical output to the live path', () => {
+    test('explicit current and resolved contexts match on timing and efficiency for equal inputs', () => {
         const sharedEquipment = new Map();
         const sharedDrinks = [{ itemHrid: MILKING_TEA }];
 

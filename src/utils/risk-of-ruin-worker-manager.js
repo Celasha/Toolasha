@@ -117,12 +117,11 @@ export function runBatch(model) {
 // Inline copy of createSeededRng/drawFromDistribution/runFixedOutcomeTrials/runLevelWalkTrials/
 // runBatch above, since a Blob-URL worker can't import this project's ES modules.
 // Keep this manually in sync with the exported functions above; risk-of-ruin-worker-manager.test.js
-// exercises the real exported versions, not this string.
+// runs this Blob against seeded module results for both model types.
 const WORKER_SCRIPT = `
 function createSeededRng(seed) {
     let a = seed >>> 0;
     return function () {
-        a |= 0;
         a = (a + 0x6d2b79f5) | 0;
         let t = Math.imul(a ^ (a >>> 15), 1 | a);
         t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
@@ -135,7 +134,7 @@ function drawFromDistribution(distribution, rng) {
     let cumulative = 0;
     for (let i = 0; i < distribution.length; i++) {
         cumulative += distribution[i].prob;
-        if (roll < cumulative || i === distribution.length - 1) return distribution[i];
+        if (roll < cumulative) return distribution[i];
     }
     return distribution[distribution.length - 1];
 }

@@ -12,37 +12,25 @@ import { getItemPriceOutlierInfo } from './market-data.js';
 /**
  * Calculate the total cost to build a house room to a specific level
  * @param {string} houseRoomHrid - House room HRID (e.g., '/house_rooms/dojo')
- * @param {number} currentLevel - Target level (1-8)
+ * @param {number} currentLevel - Target level
  * @returns {{cost: number, isOutlier: boolean}} Total build cost in coins, and whether any
  *   contributing material price was substituted by the market-data outlier guard
  */
 export function calculateHouseBuildCost(houseRoomHrid, currentLevel) {
-    const gameData = dataManager.getInitClientData();
-    if (!gameData) return { cost: 0, isOutlier: false };
-
-    const houseRoomDetailMap = gameData.houseRoomDetailMap;
-    if (!houseRoomDetailMap) return { cost: 0, isOutlier: false };
-
-    const houseDetail = houseRoomDetailMap[houseRoomHrid];
-    if (!houseDetail) return { cost: 0, isOutlier: false };
-
-    const upgradeCostsMap = houseDetail.upgradeCostsMap;
+    const upgradeCostsMap = dataManager.getInitClientData()?.houseRoomDetailMap?.[houseRoomHrid]?.upgradeCostsMap;
     if (!upgradeCostsMap) return { cost: 0, isOutlier: false };
 
     let totalCost = 0;
     let isOutlier = false;
 
-    // Sum costs for all levels from 1 to current
     for (let level = 1; level <= currentLevel; level++) {
         const levelUpgrades = upgradeCostsMap[level];
         if (!levelUpgrades) continue;
 
-        // Add cost for each material required at this level
         for (const item of levelUpgrades) {
             // Special case: Coins have face value of 1 (no market price)
             if (item.itemHrid === '/items/coin') {
-                const itemCost = item.count * 1;
-                totalCost += itemCost;
+                totalCost += Number(item.count);
                 continue;
             }
 
@@ -66,7 +54,6 @@ export function calculateHouseBuildCost(houseRoomHrid, currentLevel) {
                 isOutlier = true;
             }
 
-            // Use weighted average
             const weightedPrice = (askResult.value + bidResult.value) / 2;
 
             const itemCost = item.count * weightedPrice;
@@ -95,7 +82,6 @@ export function calculateBattleHousesCost(characterHouseRooms) {
     const breakdown = [];
 
     for (const [houseRoomHrid, houseData] of Object.entries(characterHouseRooms)) {
-        // Check if this is a battle house
         const isBattleHouse = battleHouses.some((battleHouse) => houseRoomHrid.includes(battleHouse));
 
         if (!isBattleHouse) continue;
@@ -106,7 +92,6 @@ export function calculateBattleHousesCost(characterHouseRooms) {
         const { cost, isOutlier } = calculateHouseBuildCost(houseRoomHrid, level);
         totalCost += cost;
 
-        // Get human-readable name
         const houseDetail = houseRoomDetailMap[houseRoomHrid];
         const houseName = houseDetail?.name || houseRoomHrid.replace('/house_rooms/', '');
 
@@ -118,7 +103,6 @@ export function calculateBattleHousesCost(characterHouseRooms) {
         });
     }
 
-    // Sort by cost descending
     breakdown.sort((a, b) => b.cost - a.cost);
 
     return { totalCost, breakdown };

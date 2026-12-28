@@ -38,23 +38,18 @@ export function isStarterAbility(abilityHrid) {
  *   price was substituted by the market-data outlier guard
  */
 export function calculateAbilityCost(abilityHrid, targetLevel) {
-    const gameData = dataManager.getInitClientData();
-    if (!gameData) return { cost: 0, isOutlier: false };
-
-    const levelXpTable = gameData.levelExperienceTable;
+    const levelXpTable = dataManager.getInitClientData()?.levelExperienceTable;
     if (!levelXpTable) return { cost: 0, isOutlier: false };
+    const books = booksForXp(abilityHrid, levelXpTable[targetLevel] || 0) + 1; // initial unlock
+    return priceBooks(abilityHrid, books);
+}
 
-    // Get XP needed to reach target level from level 0
-    const targetXp = levelXpTable[targetLevel] || 0;
+function booksForXp(abilityHrid, xp) {
+    // Books are whole purchases (CSIM-AUD-017).
+    return Math.ceil(xp / (isStarterAbility(abilityHrid) ? 50 : 500));
+}
 
-    // Determine XP per book (50 for starters, 500 for advanced)
-    const xpPerBook = isStarterAbility(abilityHrid) ? 50 : 500;
-
-    // Calculate books needed - always an integer purchase, never fractional (CSIM-AUD-017)
-    let booksNeeded = Math.ceil(targetXp / xpPerBook);
-    booksNeeded += 1; // +1 book to learn the ability initially
-
-    // Get market price for ability book
+function priceBooks(abilityHrid, booksNeeded) {
     const itemHrid = abilityHrid.replace('/abilities/', '/items/');
     const prices = getItemPrices(itemHrid, 0);
 
@@ -73,10 +68,7 @@ export function calculateAbilityCost(abilityHrid, targetLevel) {
         isOutlier = prices.bidOutlier;
     }
 
-    // Use weighted average
-    const weightedPrice = (ask + bid) / 2;
-
-    return { cost: booksNeeded * weightedPrice, isOutlier };
+    return { cost: booksNeeded * ((ask + bid) / 2), isOutlier };
 }
 
 /**
@@ -89,50 +81,11 @@ export function calculateAbilityCost(abilityHrid, targetLevel) {
  *   was substituted by the market-data outlier guard
  */
 export function calculateAbilityLevelUpCost(abilityHrid, currentLevel, currentXp, targetLevel) {
-    const gameData = dataManager.getInitClientData();
-    if (!gameData) return { cost: 0, isOutlier: false };
-
-    const levelXpTable = gameData.levelExperienceTable;
+    const levelXpTable = dataManager.getInitClientData()?.levelExperienceTable;
     if (!levelXpTable) return { cost: 0, isOutlier: false };
-
-    // Calculate XP needed
-    const targetXp = levelXpTable[targetLevel] || 0;
-    const xpNeeded = targetXp - currentXp;
-
-    // Determine XP per book
-    const xpPerBook = isStarterAbility(abilityHrid) ? 50 : 500;
-
-    // Calculate books needed - always an integer purchase, never fractional (CSIM-AUD-017)
-    let booksNeeded = Math.max(0, Math.ceil(xpNeeded / xpPerBook));
-
-    // If starting from level 0, need +1 book to learn initially
-    if (currentLevel === 0) {
-        booksNeeded += 1;
-    }
-
-    // Get market price
-    const itemHrid = abilityHrid.replace('/abilities/', '/items/');
-    const prices = getItemPrices(itemHrid, 0);
-
-    if (!prices) return { cost: 0, isOutlier: false };
-
-    // Match MCS behavior: if one price is positive and other is negative, use positive for both
-    let ask = prices.ask;
-    let bid = prices.bid;
-    let isOutlier = prices.askOutlier;
-
-    if (ask > 0 && bid < 0) {
-        bid = ask;
-    }
-    if (bid > 0 && ask < 0) {
-        ask = bid;
-        isOutlier = prices.bidOutlier;
-    }
-
-    // Weighted average
-    const weightedPrice = (ask + bid) / 2;
-
-    return { cost: booksNeeded * weightedPrice, isOutlier };
+    const remainingXp = (levelXpTable[targetLevel] || 0) - currentXp;
+    const books = Math.max(0, booksForXp(abilityHrid, remainingXp)) + (currentLevel === 0 ? 1 : 0);
+    return priceBooks(abilityHrid, books);
 }
 
 /**

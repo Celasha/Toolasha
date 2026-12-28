@@ -9,6 +9,7 @@ import { parseArtisanBonus, getDrinkConcentration } from './tea-parser.js';
 import { getEnhancingParams } from './enhancement-config.js';
 import { calculateEnhancement } from './enhancement-calculator.js';
 import { resolveActionContext } from './action-context.js';
+import { materialRow } from './material-row.js';
 
 export const ARTISAN_MATERIAL_MODE = {
     EXPECTED: 'expected',
@@ -65,7 +66,6 @@ export function calculateQueuedMaterialsForAction(actionHrid = null) {
         return queuedMaterials;
     }
 
-    // Get all queued actions
     const queuedActions = dataManager.getCurrentActions();
 
     if (!queuedActions || queuedActions.length === 0) {
@@ -74,9 +74,7 @@ export function calculateQueuedMaterialsForAction(actionHrid = null) {
 
     const artisanMode = getArtisanMaterialMode();
 
-    // Process each queued action
     for (const queuedAction of queuedActions) {
-        // If actionHrid is specified, only process matching actions
         if (actionHrid && queuedAction.actionHrid !== actionHrid) {
             continue;
         }
@@ -86,46 +84,30 @@ export function calculateQueuedMaterialsForAction(actionHrid = null) {
             continue;
         }
 
-        // Calculate remaining actions for this queued action
-        // Finite actions: maxCount is target, currentCount is progress
-        // Infinite actions: Skip for now (would require material limit calculation which is complex)
-        let actionCount = 0;
-        if (queuedAction.hasMaxCount) {
-            actionCount = queuedAction.maxCount - queuedAction.currentCount;
-        } else {
-            // Infinite action - skip for now (materials for infinite actions are complex)
-            // User can use the "Ignore queue" setting if they queue many infinite actions
-            continue;
-        }
-
+        // Infinite actions have no fixed reservation.
+        if (!queuedAction.hasMaxCount) continue;
+        const actionCount = queuedAction.maxCount - queuedAction.currentCount;
         if (actionCount <= 0) {
             continue;
         }
 
-        // Calculate artisan bonus for this action type
         const artisanBonus = calculateArtisanBonus(actionDetails);
 
-        // Process regular input items
         if (actionDetails.inputItems && actionDetails.inputItems.length > 0) {
             for (const input of actionDetails.inputItems) {
                 const basePerAction = input.count || input.amount || 1;
 
-                // Calculate total materials needed for this queued action
                 const totalForAction = calculateTotalRequired(basePerAction, artisanBonus, actionCount, artisanMode);
 
-                // Add to queued total
                 const currentQueued = queuedMaterials.get(input.itemHrid) || 0;
                 queuedMaterials.set(input.itemHrid, currentQueued + totalForAction);
             }
         }
 
-        // Process upgrade item (if exists)
         if (actionDetails.upgradeItemHrid) {
             // Upgrade items always need exactly 1 per action, no artisan reduction
-            const totalForAction = actionCount;
-
             const currentQueued = queuedMaterials.get(actionDetails.upgradeItemHrid) || 0;
-            queuedMaterials.set(actionDetails.upgradeItemHrid, currentQueued + totalForAction);
+            queuedMaterials.set(actionDetails.upgradeItemHrid, currentQueued + actionCount);
         }
     }
 
@@ -153,62 +135,28 @@ export function calculateMaterialRequirements(actionHrid, numActions, accountFor
     // Calculate artisan bonus (material reduction from Artisan Tea)
     const artisanBonus = calculateArtisanBonus(actionDetails);
 
-    // Get queued materials if accounting for queue
     // Pass null to get materials for ALL queued actions (not just matching actionHrid)
     const queuedMaterialsMap = accountForQueue ? calculateQueuedMaterialsForAction(null) : new Map();
 
     const materials = [];
 
-    // Process regular input items first
     if (actionDetails.inputItems && actionDetails.inputItems.length > 0) {
         for (const input of actionDetails.inputItems) {
             const basePerAction = input.count || input.amount || 1;
 
-            // Calculate total materials needed for requested actions
             const totalRequired = calculateTotalRequired(basePerAction, artisanBonus, numActions, artisanMode);
 
-            // Only count unenhanced items — enhanced copies are distinct items the player
-            // would not want consumed as crafting materials
-            const have = inventory
-                .filter((i) => i.itemHrid === input.itemHrid && !i.enhancementLevel)
-                .reduce((sum, i) => sum + (i.count || 0), 0);
-
-            // Calculate queued and available amounts
-            const queued = queuedMaterialsMap.get(input.itemHrid) || 0;
-            const available = Math.max(0, have - queued);
-            const missingAmount = Math.max(0, totalRequired - available);
-
             const itemDetails = gameData.itemDetailMap[input.itemHrid];
-            if (!itemDetails) {
-                continue;
-            }
+            if (!itemDetails) continue;
 
-            materials.push({
-                itemHrid: input.itemHrid,
-                itemName: itemDetails.name,
-                required: totalRequired,
-                have: have,
-                queued: queued,
-                available: available,
-                missing: missingAmount,
-                isTradeable: itemDetails.isTradable === true, // British spelling
-                isUpgradeItem: false,
-            });
+            const queued = queuedMaterialsMap.get(input.itemHrid) || 0;
+            materials.push(materialRow(inventory, input.itemHrid, itemDetails, totalRequired, { queued }));
         }
     }
 
-    // Process upgrade item at the end (if exists)
     if (actionDetails.upgradeItemHrid) {
         // Upgrade items always need exactly 1 per action, no artisan reduction
-        const totalRequired = numActions;
-
-        const have = inventory
-            .filter((i) => i.itemHrid === actionDetails.upgradeItemHrid && !i.enhancementLevel)
-            .reduce((sum, i) => sum + (i.count || 0), 0);
-
-        // Calculate queued and available amounts
         const queued = queuedMaterialsMap.get(actionDetails.upgradeItemHrid) || 0;
-        const available = Math.max(0, have - queued);
 
         // Charms need the previous tier both as an input and as the upgrade item. Both rows draw on
         // the same stock, so the input row's share is gone before the upgrade row looks at it;
@@ -216,21 +164,16 @@ export function calculateMaterialRequirements(actionHrid, numActions, accountFor
         const usedByInputRow = materials
             .filter((material) => material.itemHrid === actionDetails.upgradeItemHrid)
             .reduce((sum, material) => sum + material.required, 0);
-        const missingAmount = Math.max(0, totalRequired - Math.max(0, available - usedByInputRow));
 
         const itemDetails = gameData.itemDetailMap[actionDetails.upgradeItemHrid];
         if (itemDetails) {
-            materials.push({
-                itemHrid: actionDetails.upgradeItemHrid,
-                itemName: itemDetails.name,
-                required: totalRequired,
-                have: have,
-                queued: queued,
-                available: available,
-                missing: missingAmount,
-                isTradeable: itemDetails.isTradable === true, // British spelling
-                isUpgradeItem: true, // Flag to identify upgrade items
-            });
+            materials.push(
+                materialRow(inventory, actionDetails.upgradeItemHrid, itemDetails, numActions, {
+                    queued,
+                    isUpgradeItem: true,
+                    usedByInputRow,
+                })
+            );
         }
     }
 
@@ -358,14 +301,12 @@ export function calculateEnhancementMaterialRequirements(
         return [];
     }
 
-    // Get enhancing parameters (level, tool bonus, teas, etc.)
     const params = getEnhancingParams();
     const effectiveProtect = protectFromLevel >= 2 && protectFromLevel <= targetLevel ? protectFromLevel : 0;
 
     // Single Markov chain call for the full level range
     const calc = calculateEnhancement({
         enhancingLevel: params.enhancingLevel,
-        houseLevel: params.houseLevel,
         toolBonus: params.toolBonus,
         speedBonus: params.speedBonus,
         itemLevel: itemDetails.itemLevel || 1,
@@ -379,7 +320,6 @@ export function calculateEnhancementMaterialRequirements(
     const inventory = dataManager.getInventory();
     const materials = [];
 
-    // Process enhancement cost materials
     for (const cost of enhancementCosts) {
         // Skip coins — not tradeable, auto-deducted by the game
         if (cost.itemHrid === '/items/coin') {
@@ -392,47 +332,16 @@ export function calculateEnhancementMaterialRequirements(
         }
 
         const totalQuantity = Math.ceil(cost.count * (repeatCount ?? calc.attempts));
-        const have = inventory
-            .filter((i) => i.itemHrid === cost.itemHrid && !i.enhancementLevel)
-            .reduce((sum, i) => sum + (i.count || 0), 0);
-        const missing = Math.max(0, totalQuantity - have);
-
-        materials.push({
-            itemHrid: cost.itemHrid,
-            itemName: matDetails.name,
-            required: totalQuantity,
-            have: have,
-            queued: 0,
-            available: have,
-            missing: missing,
-            isTradeable: matDetails.isTradable === true,
-            isUpgradeItem: false,
-        });
+        materials.push(materialRow(inventory, cost.itemHrid, matDetails, totalQuantity));
     }
 
-    // Add protection item if applicable
     // Skip Philosopher's Mirror — special mechanic, not consumed as standard protection
     if (calc.protectionCount > 0 && protectionItemHrid && protectionItemHrid !== '/items/philosophers_mirror') {
         const totalProtection = Math.ceil(calc.protectionCount);
         const protDetails = gameData.itemDetailMap[protectionItemHrid];
 
         if (protDetails) {
-            const have = inventory
-                .filter((i) => i.itemHrid === protectionItemHrid && !i.enhancementLevel)
-                .reduce((sum, i) => sum + (i.count || 0), 0);
-            const missing = Math.max(0, totalProtection - have);
-
-            materials.push({
-                itemHrid: protectionItemHrid,
-                itemName: protDetails.name,
-                required: totalProtection,
-                have: have,
-                queued: 0,
-                available: have,
-                missing: missing,
-                isTradeable: protDetails.isTradable === true,
-                isUpgradeItem: false,
-            });
+            materials.push(materialRow(inventory, protectionItemHrid, protDetails, totalProtection));
         }
     }
 

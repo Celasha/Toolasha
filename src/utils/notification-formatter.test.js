@@ -41,36 +41,35 @@ vi.mock('../core/i18n.js', () => ({
     },
 }));
 
+const { formatNotificationMessage, getNotificationCategory, getAllNotificationCategories, NESTED_TABLE_NAMES } =
+    await import('./notification-formatter.js');
+
 describe('formatNotificationMessage', () => {
     beforeEach(() => {
         mockGetItemDetails.mockReset();
         mockGetInitClientData.mockReset();
     });
 
-    test('substitutes plain {{var}} placeholders', async () => {
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
-
+    test('substitutes plain {{var}} placeholders', () => {
         const text = formatNotificationMessage('infoNotification.addedFriend', [{ name: 'name', data: 'Celasha' }]);
 
         expect(text).toBe('Added friend: Celasha');
     });
 
-    test('resolves a nested $t(itemNames.{{itemHrid}}) reference via dataManager', async () => {
-        mockGetItemDetails.mockReturnValue({ name: 'Basic Torch' });
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
+    test('resolves a nested $t(itemNames.{{itemHrid}}) reference via dataManager', () => {
+        mockGetItemDetails.mockReturnValue({ name: 'Training Torch' });
 
         const text = formatNotificationMessage('infoNotification.soldItem', [
             { name: 'count', data: '1' },
             { name: 'itemHrid', data: '/items/basic_torch' },
         ]);
 
-        expect(text).toBe('Sold 1 Basic Torch');
+        expect(text).toBe('Sold 1 Training Torch');
         expect(mockGetItemDetails).toHaveBeenCalledWith('/items/basic_torch');
     });
 
-    test('falls back to a humanized hrid tail when dataManager has no entry for it', async () => {
+    test('falls back to a humanized hrid tail when dataManager has no entry for it', () => {
         mockGetItemDetails.mockReturnValue(null);
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
 
         const text = formatNotificationMessage('infoNotification.soldItem', [
             { name: 'count', data: '1' },
@@ -80,20 +79,19 @@ describe('formatNotificationMessage', () => {
         expect(text).toBe('Sold 1 Basic Torch');
     });
 
-    test('resolves houseRoomNames, buyableUpgradeNames, and skillNames tables', async () => {
+    test('resolves houseRoomNames, buyableUpgradeNames, and skillNames tables', () => {
         mockGetInitClientData.mockReturnValue({
-            houseRoomDetailMap: { '/house_rooms/kitchen': { name: 'Kitchen' } },
+            houseRoomDetailMap: { '/house_rooms/kitchen': { name: 'Camp Kitchen' } },
             buyableUpgradeDetailMap: { '/buyable_upgrades/action_queue_cap_1': { name: '+1 Action Queue' } },
-            skillDetailMap: { '/skills/milking': { name: 'Milking' } },
+            skillDetailMap: { '/skills/milking': { name: 'Dairy Work' } },
         });
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
 
         expect(
             formatNotificationMessage('infoNotification.houseConstructed', [
                 { name: 'level', data: '3' },
                 { name: 'roomHrid', data: '/house_rooms/kitchen' },
             ])
-        ).toBe('Level 3 Kitchen constructed');
+        ).toBe('Level 3 Camp Kitchen constructed');
 
         expect(
             formatNotificationMessage('infoNotification.upgradePurchased', [
@@ -107,12 +105,11 @@ describe('formatNotificationMessage', () => {
                 { name: 'level', data: '50' },
                 { name: 'skillHrid', data: '/skills/milking' },
             ])
-        ).toBe('You have reached level 50 Milking!');
+        ).toBe('You have reached level 50 Dairy Work!');
     });
 
-    test('formats large quantity variables with thousand separators', async () => {
+    test('formats large quantity variables with thousand separators', () => {
         mockGetItemDetails.mockReturnValue({ name: 'Radiant Fiber' });
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
 
         expect(
             formatNotificationMessage('infoNotification.buyOrderCompleted', [
@@ -127,15 +124,13 @@ describe('formatNotificationMessage', () => {
             formatNotificationMessage('infoNotification.buyListingProgress', [
                 { name: 'itemHrid', data: '/items/radiant_fiber' },
                 { name: 'enhancement', data: '' },
-                { name: 'filled', data: '10000' },
+                { name: 'filled', data: '2500' },
                 { name: 'total', data: '10000' },
             ])
-        ).toBe('Buy listing: Radiant Fiber - Progress: 10,000/10,000');
+        ).toBe('Buy listing: Radiant Fiber - Progress: 2,500/10,000');
     });
 
-    test('does not add separators to non-numeric variables like names and guild names', async () => {
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
-
+    test('does not add separators to non-numeric variables like names and guild names', () => {
         expect(
             formatNotificationMessage('infoNotification.guildCreated', [{ name: 'guildName', data: 'The 1000 Club' }])
         ).toBe('Created guild: The 1000 Club');
@@ -145,20 +140,17 @@ describe('formatNotificationMessage', () => {
         );
     });
 
-    test('guildCharacterRoleNames is keyed by plain role string, not a hrid', async () => {
+    test('guildCharacterRoleNames is keyed by plain role string, not a hrid', () => {
         mockGetInitClientData.mockReturnValue({
             guildCharacterRoleDetailMap: { officer: { name: 'Officer' } },
         });
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
 
         const text = formatNotificationMessage('infoNotification.guildPromotedTo', [{ name: 'role', data: 'officer' }]);
 
         expect(text).toBe('You have been promoted to guild Officer');
     });
 
-    test('unknown message keys still render readable text instead of throwing', async () => {
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
-
+    test('unknown message keys still render readable text instead of throwing', () => {
         const text = formatNotificationMessage('infoNotification.someBrandNewNotification', [
             { name: 'foo', data: 'bar' },
         ]);
@@ -167,39 +159,43 @@ describe('formatNotificationMessage', () => {
         expect(text).toContain('foo: bar');
     });
 
-    test('handles a message with no variables', async () => {
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
-
+    test('handles a message with no variables', () => {
         expect(formatNotificationMessage('infoNotification.partyCreated', [])).toBe('Party created');
         expect(formatNotificationMessage('infoNotification.partyCreated', undefined)).toBe('Party created');
     });
 });
 
 describe('getNotificationCategory', () => {
-    test('classifies known keys into their category', async () => {
-        const { getNotificationCategory } = await import('./notification-formatter.js');
-
+    test('classifies known keys into their category', () => {
         expect(getNotificationCategory('infoNotification.soldItem')).toBe('trading');
         expect(getNotificationCategory('infoNotification.guildJoined')).toBe('guild');
         expect(getNotificationCategory('infoNotification.characterLeveledUp')).toBe('progression');
     });
 
-    test('falls back to "other" for an unrecognized key', async () => {
-        const { getNotificationCategory } = await import('./notification-formatter.js');
-
+    test('falls back to "other" for an unrecognized key', () => {
         expect(getNotificationCategory('infoNotification.somethingNew')).toBe('other');
     });
 });
 
 describe('getAllNotificationCategories', () => {
-    test('returns a stable, deduplicated list including every used category', async () => {
-        const { getAllNotificationCategories } = await import('./notification-formatter.js');
-
+    test('returns a stable, deduplicated list including every used category', () => {
         const categories = getAllNotificationCategories();
 
-        expect(categories).toContain('trading');
-        expect(categories).toContain('guild');
-        expect(categories.length).toBe(new Set(categories).size);
+        expect(categories).toEqual([
+            'trading',
+            'guild',
+            'party',
+            'progression',
+            'house',
+            'social',
+            'cosmetic',
+            'loadout',
+            'purchases',
+            'community',
+            'referral',
+            'labyrinth',
+            'other',
+        ]);
     });
 });
 
@@ -226,7 +222,6 @@ describe('notificationFormatter locale templates', () => {
     test("references only tables that exist in the formatter's nested-table lookups", async () => {
         // A $t(table.{{var}}) pointing at a namespace missing from NESTED_TABLE_LOOKUPS silently
         // degrades to a humanized hrid instead of the game-localized name — fail loudly here.
-        const { NESTED_TABLE_NAMES } = await import('./notification-formatter.js');
         const { default: enLocale } = await import('../locales/en.js');
         const { default: zhLocale } = await import('../locales/zh.js');
 

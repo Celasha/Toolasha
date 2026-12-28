@@ -4,7 +4,7 @@
  * (e.g. "[10-11 12:05:07 AM]"), shared by every dungeon-tracker module that reads it from the DOM.
  */
 
-const TIMESTAMP_PATTERN = /\[(\d{1,2})([-/.])(\d{1,2})\.?\s*(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)?\]/;
+const TIMESTAMP_PATTERN = /\[(\d{1,2})[-/.](\d{1,2})\.?\s*(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)?\]/;
 
 /**
  * Parse a chat-rendered timestamp into a Date.
@@ -26,7 +26,7 @@ export function parseChatTimestamp(text, referenceDate = new Date()) {
     const match = text.match(TIMESTAMP_PATTERN);
     if (!match) return null;
 
-    const [, part1Str, , part2Str, hourStr, minStr, secStr, period] = match;
+    const [, part1Str, part2Str, hourStr, minStr, secStr, period] = match;
     const part1 = parseInt(part1Str, 10);
     const part2 = parseInt(part2Str, 10);
     let hour = parseInt(hourStr, 10);

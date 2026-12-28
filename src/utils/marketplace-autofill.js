@@ -5,15 +5,14 @@
  *
  * Exported helpers:
  *   readMarketplaceRuntimeState()  — reads live Marketplace React component state via fiber
- *   readMarketplaceItemIdentity()  — @deprecated, DOM-based; absent selector in current client
  *   createAutofillManager(observerId)
  */
 
 import domObserver from '../core/dom-observer.js';
 import { marketplaceSession } from '../core/marketplace-session.js';
+import { MARKETPLACE_PANEL_SELECTOR, isElementActuallyVisible } from './marketplace-mutations.js';
 import { translateGameName } from './game-i18n.js';
 
-const MARKETPLACE_PANEL_SELECTOR = '[class*="MarketplacePanel_marketplacePanel"]';
 const MARKETPLACE_STATE_KEYS = ['marketTabKey', 'marketListingsView', 'itemHrid', 'enhancementLevel', 'isSell'];
 const REACT_FIBER_PREFIXES = ['__reactFiber$', '__reactInternalInstance$'];
 const MAX_REACT_TREE_FIBERS = 50000;
@@ -21,20 +20,6 @@ const MAX_REACT_OWNER_DEPTH = 256;
 
 function hasMarketplaceStateSignature(state) {
     return state && typeof state === 'object' && MARKETPLACE_STATE_KEYS.every((key) => key in state);
-}
-
-function isElementVisible(element) {
-    if (!element || element.nodeType !== 1 || !element.isConnected) return false;
-
-    for (let current = element; current; current = current.parentElement) {
-        if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false;
-        const style = window.getComputedStyle(current);
-        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
-            return false;
-        }
-    }
-
-    return true;
 }
 
 function getReactRootFiber() {
@@ -133,13 +118,9 @@ function normalizeMarketplaceState(state) {
 }
 
 /**
- * Read the live Marketplace React component state from the unique visible Marketplace panel.
- * The selected component must be on that panel host fiber's bounded return ancestry.
- *
- * @returns {{ marketTabKey: string, marketListingsView: string, itemHrid: string|null,
- *             enhancementLevel: number, enhancementLevelInput: number|undefined, isSell: boolean,
- *             showPostListing: boolean|undefined, isPostNewListing: boolean|undefined,
- *             isInstantOrder: boolean|undefined, quantityInput: *, priceInput: * }|null}
+ * Resolve a unique Marketplace owner along the bounded return ancestry of this element.
+ * @param {HTMLElement} element
+ * @returns {Object|null} Live component instance or null if ownership is ambiguous
  */
 export function getMarketplaceRuntimeComponentFromElement(element) {
     let fiber = getReactFiberFromElement(element);
@@ -179,49 +160,21 @@ export function readMarketplaceRuntimeStateFromElement(element) {
     return normalizeMarketplaceState(getMarketplaceRuntimeComponentFromElement(element)?.state);
 }
 
+/**
+ * Read the live Marketplace React component state from the unique visible Marketplace panel.
+ * The selected component must be on that panel host fiber's bounded return ancestry.
+ *
+ * @returns {{ marketTabKey: string, marketListingsView: string, itemHrid: string|null,
+ *             enhancementLevel: number, enhancementLevelInput: number|undefined, isSell: boolean,
+ *             showPostListing: boolean|undefined, isPostNewListing: boolean|undefined,
+ *             isInstantOrder: boolean|undefined, quantityInput: *, priceInput: * }|null}
+ */
 export function readMarketplaceRuntimeState() {
-    const visiblePanels = Array.from(document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)).filter(isElementVisible);
+    const visiblePanels = Array.from(document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)).filter(
+        isElementActuallyVisible
+    );
     if (visiblePanels.length !== 1) return null;
     return readMarketplaceRuntimeStateFromElement(visiblePanels[0]);
-}
-
-/**
- * @deprecated Use readMarketplaceRuntimeState() instead.
- * MarketplacePanel_listingsHeader is absent in the current client — this function
- * will return null in production. Retained for test continuity only.
- * @returns {{ itemHrid: string, enhancementLevel: number }|null}
- */
-export function readMarketplaceItemIdentity() {
-    const panel = document.querySelector('[class*="MarketplacePanel_marketplacePanel"]');
-    if (!panel) return null;
-
-    const itemLink = panel.querySelector('[class*="MarketplacePanel_listingsHeader"] a[href*="/items/"]');
-    if (itemLink) {
-        const match = itemLink.getAttribute('href')?.match(/\/items\/(.+?)(?:\/|$|\?)/);
-        if (match) {
-            const itemHrid = `/items/${match[1]}`;
-            const enhInput = panel.querySelector(
-                '[class*="MarketplacePanel_listingsHeader"] input[type="number"],' +
-                    '[class*="MarketplacePanel_listingsHeader"] [class*="enhancementLevel"]'
-            );
-            const enhancementLevel = enhInput ? parseInt(enhInput.value || '0', 10) : 0;
-            return { itemHrid, enhancementLevel: isNaN(enhancementLevel) ? 0 : enhancementLevel };
-        }
-    }
-
-    const svgUse = panel.querySelector(
-        '[class*="MarketplacePanel_listingsHeader"] use[href*="items_sprite"], ' +
-            '[class*="MarketplacePanel_listingsHeader"] use[href^="#"]'
-    );
-    if (svgUse) {
-        const href = svgUse.getAttribute('href') || '';
-        const fragment = href.includes('#') ? href.split('#')[1] : href;
-        if (fragment) {
-            return { itemHrid: `/items/${fragment}`, enhancementLevel: 0 };
-        }
-    }
-
-    return null;
 }
 
 /**
@@ -379,11 +332,11 @@ export function createAutofillManager(observerId) {
         const allInputs = Array.from(modal.querySelectorAll('input[type="number"], input[type="text"]'));
         if (allInputs.length === 1) return allInputs[0];
 
+        // Labels are localized by the game (zh: Quantity 数量 / Enhancement Level 强化等级);
+        // match the translated strings alongside the English ones.
+        const quantityLabel = translateGameName('marketplacePanel', 'quantity', 'Quantity');
+        const enhancementLabel = translateGameName('marketplacePanel', 'enhancementLevel', 'Enhancement Level');
         const labeled = allInputs.filter((input) => {
-            // Labels are localized by the game (zh: Quantity 数量 / Enhancement Level 强化等级);
-            // match the translated strings alongside the English ones.
-            const quantityLabel = translateGameName('marketplacePanel', 'quantity', 'Quantity');
-            const enhancementLabel = translateGameName('marketplacePanel', 'enhancementLevel', 'Enhancement Level');
             let parent = input.parentElement;
             for (let depth = 0; parent && depth < 4; depth += 1) {
                 const text = parent.textContent || '';
@@ -399,7 +352,7 @@ export function createAutofillManager(observerId) {
     }
 
     function isVisibleBuyModal(modal) {
-        if (!modal || !modal.isConnected || !isElementVisible(modal)) return false;
+        if (!isElementActuallyVisible(modal)) return false;
         const header = modal.querySelector('[class*="MarketplacePanel_header"]');
         if (!header) return false;
         const text = header.textContent?.trim() || '';
@@ -489,12 +442,9 @@ export function createAutofillManager(observerId) {
         delays.forEach((delay) => {
             const timer = setTimeout(() => {
                 modalRetryTimers.delete(timer);
-                if (!activeTarget || activeTarget.generation !== target.generation) return;
                 if (fillVerifiedModal(modal, target)) {
                     clearRetryTimers();
                 }
-                // Keep the verified target armed after a bounded miss. A retained or unrelated
-                // modal must not destroy the workflow; the next exact Buy modal can still fill.
             }, delay);
             modalRetryTimers.add(timer);
         });

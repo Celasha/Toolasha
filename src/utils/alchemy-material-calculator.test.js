@@ -135,17 +135,18 @@ describe('alchemy-material-calculator', () => {
         });
 
         test('adds the catalyst sized as Repeat count times success rate, rounded up, flagged as an estimate', () => {
-            const materials = calculateAlchemyMaterialRequirements(LEAF, 1000, false, {
+            const materials = calculateAlchemyMaterialRequirements(LEAF, 1007, false, {
                 catalystHrid: PRIME,
                 successRate: 0.875,
             });
 
+            expect(mockGetInventory).toHaveBeenCalledTimes(1);
             expect(materials).toHaveLength(2);
             expect(materials[1]).toMatchObject({
                 itemHrid: PRIME,
-                required: 875,
+                required: 882,
                 have: 100,
-                missing: 775,
+                missing: 782,
                 isTradeable: true,
                 isEstimate: true,
             });

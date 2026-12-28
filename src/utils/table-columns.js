@@ -57,7 +57,6 @@ export function makeColumnSortable(thEl, options) {
     thEl.insertAdjacentHTML('beforeend', sortIcon('none'));
 
     thEl.addEventListener('click', (e) => {
-        e.stopPropagation();
         e.stopImmediatePropagation();
         const tbodyEl = tableEl.querySelector('tbody');
         if (!tbodyEl) return;
@@ -177,8 +176,7 @@ export function addColumn(tableEl, cssPrefix, options) {
             sortId: options.sortId || options.name,
             skipFirst: options.skipFirst || false,
             valueGetter: (trEl) => {
-                const currentIndex = Array.from(theadTr.children).indexOf(th);
-                const cell = currentIndex >= 0 ? trEl.children[currentIndex] : undefined;
+                const cell = trEl.children[th.cellIndex];
                 if (cell && cell._sortValue !== undefined) return cell._sortValue;
                 const text = normalizeGameNumbers(cell?.textContent ?? '').replace(/[^\d.-]/g, '');
                 return text ? parseFloat(text) : 0;

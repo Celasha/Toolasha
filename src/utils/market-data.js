@@ -7,7 +7,7 @@ import marketAPI from '../api/marketplace.js';
 import marketValuesAPI from '../api/market-values.js';
 import config from '../core/config.js';
 import { getCustomPrice, getCustomPriceOverrides } from './custom-price-overrides.js';
-import { formatFixed } from './formatters.js';
+import { formatFixed, formatKMB } from './formatters.js';
 
 export * from './custom-price-overrides.js';
 
@@ -39,7 +39,7 @@ export function getMarketPriceCacheKey() {
  * @returns {number|null} Price in gold, or null if no market data
  */
 export function getItemPrice(itemHrid, options = {}) {
-    return resolveItemPrice(itemHrid, options).value;
+    return getItemPriceOutlierInfo(itemHrid, options).value;
 }
 
 /**
@@ -51,11 +51,6 @@ export function getItemPrice(itemHrid, options = {}) {
  * @returns {{value: number|null, isOutlier: boolean}}
  */
 export function getItemPriceOutlierInfo(itemHrid, options = {}) {
-    return resolveItemPrice(itemHrid, options);
-}
-
-function resolveItemPrice(itemHrid, options = {}) {
-    // Validate inputs
     if (!itemHrid || typeof itemHrid !== 'string') {
         return { value: null, isOutlier: false };
     }
@@ -65,7 +60,6 @@ function resolveItemPrice(itemHrid, options = {}) {
         options = { enhancementLevel: options };
     }
 
-    // Ensure options is an object
     if (typeof options !== 'object' || options === null) {
         options = {};
     }
@@ -78,14 +72,12 @@ function resolveItemPrice(itemHrid, options = {}) {
         return { value: customPrice, isOutlier: false };
     }
 
-    // Get raw price data from API
     const priceData = marketAPI.getPrice(itemHrid, enhancementLevel);
 
     if (!priceData) {
         return { value: null, isOutlier: false };
     }
 
-    // Determine pricing mode
     const pricingMode = mode || getPricingMode(context, side);
 
     const resolveSide = (value) => {
@@ -96,18 +88,6 @@ function resolveItemPrice(itemHrid, options = {}) {
         return marketValuesAPI.checkOutlier(itemHrid, enhancementLevel, value);
     };
 
-    // Validate pricing mode
-    const validModes = ['ask', 'bid', 'average'];
-    if (!validModes.includes(pricingMode)) {
-        const warningKey = `mode:${pricingMode}`;
-        if (!loggedWarnings.has(warningKey)) {
-            console.warn(`[Market Data] Unknown pricing mode: ${pricingMode}, defaulting to ask`);
-            loggedWarnings.add(warningKey);
-        }
-        return marketValuesAPI.checkOutlier(itemHrid, enhancementLevel, priceData.ask || 0);
-    }
-
-    // Return price based on mode
     switch (pricingMode) {
         case 'ask':
             return resolveSide(priceData.ask);
@@ -129,8 +109,14 @@ function resolveItemPrice(itemHrid, options = {}) {
                 isOutlier: askResult.isOutlier || bidResult.isOutlier,
             };
         }
-        default:
-            return resolveSide(priceData.ask);
+        default: {
+            const warningKey = `mode:${pricingMode}`;
+            if (!loggedWarnings.has(warningKey)) {
+                console.warn(`[Market Data] Unknown pricing mode: ${pricingMode}, defaulting to ask`);
+                loggedWarnings.add(warningKey);
+            }
+            return marketValuesAPI.checkOutlier(itemHrid, enhancementLevel, priceData.ask || 0);
+        }
     }
 }
 
@@ -181,15 +167,8 @@ export function formatPrice(amount, options = {}) {
     const absAmount = Math.abs(amount);
     const sign = amount < 0 ? '-' : '';
 
-    if (absAmount >= 1_000_000_000) {
-        return `${sign}${formatFixed(absAmount / 1_000_000_000, decimals)}B`;
-    } else if (absAmount >= 1_000_000) {
-        return `${sign}${formatFixed(absAmount / 1_000_000, decimals)}M`;
-    } else if (absAmount >= 1_000) {
-        return `${sign}${formatFixed(absAmount / 1_000, decimals)}K`;
-    } else {
-        return `${sign}${formatFixed(absAmount, decimals)}`;
-    }
+    if (absAmount >= 1_000) return formatKMB(amount, decimals);
+    return sign + formatFixed(absAmount, decimals);
 }
 
 /**
@@ -199,17 +178,14 @@ export function formatPrice(amount, options = {}) {
  * @returns {string} Pricing mode ('ask'|'bid'|'average')
  */
 export function getPricingMode(context, side = 'sell') {
-    // If no context, default to 'ask'
     if (!context) {
         return 'ask';
     }
 
-    // Validate context is a string
     if (typeof context !== 'string') {
         return 'ask';
     }
 
-    // Get pricing mode from settings based on context
     switch (context) {
         case 'profit': {
             const profitMode = config.getSettingValue('profitCalc_pricingMode');

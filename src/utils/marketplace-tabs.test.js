@@ -112,12 +112,16 @@ describe('marketplace-tabs', () => {
         expect(click).toHaveBeenCalledTimes(1);
 
         const duplicate = nav.cloneNode(true);
+        duplicate.addEventListener('click', click);
         document.body.appendChild(duplicate);
         expect(clickMarketplaceNavigationButton()).toBe(false);
+        expect(click).toHaveBeenCalledTimes(1);
     });
 
     test('custom tabs do not duplicate the cloned native tab identity', () => {
         const { referenceTab } = makeMarketplacePanel();
+        referenceTab.classList.add('Mui-selected');
+        referenceTab.setAttribute('aria-selected', 'true');
         referenceTab.id = 'native-my-listings';
         referenceTab.setAttribute('aria-controls', 'native-panel');
 
@@ -125,6 +129,8 @@ describe('marketplace-tabs', () => {
 
         expect(tab.hasAttribute('id')).toBe(false);
         expect(tab.hasAttribute('aria-controls')).toBe(false);
+        expect(tab.classList.contains('Mui-selected')).toBe(false);
+        expect(tab.getAttribute('aria-selected')).toBe('false');
     });
 
     test('complete and non-tradeable material tabs are inert', () => {
@@ -505,6 +511,18 @@ describe('navigateToMarketplace tradability guard', () => {
 
         expect(canOpenInMarketplace('/items/gatherer_cape_refined')).toBe(false);
         expect(canOpenInMarketplace('/items/cheese')).toBe(true);
-        expect(navigateToMarketplace('/items/gatherer_cape_refined')).toBe(false);
+        const handleGoToMarketplace = vi.fn();
+        const root = document.createElement('div');
+        root.id = 'root';
+        root._reactRootContainer = { current: { stateNode: { handleGoToMarketplace } } };
+        document.body.appendChild(root);
+        try {
+            expect(navigateToMarketplace('/items/gatherer_cape_refined')).toBe(false);
+            expect(handleGoToMarketplace).not.toHaveBeenCalled();
+            expect(navigateToMarketplace('/items/cheese', 7)).toBe(true);
+            expect(handleGoToMarketplace).toHaveBeenCalledExactlyOnceWith('/items/cheese', 7);
+        } finally {
+            root.remove();
+        }
     });
 });

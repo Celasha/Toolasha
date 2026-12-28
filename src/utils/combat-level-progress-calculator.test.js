@@ -16,18 +16,17 @@ describe('calculateRawCombatLevel', () => {
         expect(result).toBe(133.2);
     });
 
-    test('an exact result has no float noise (e.g. 0.1 * 3 !== 0.30000000000000004)', () => {
-        // stamina+intelligence+attack+defense+max(melee,ranged,magic) = 3, primaryMax = attack = 1
+    test('rounds a noisy stamina contribution to one decimal', () => {
         const result = calculateRawCombatLevel({
-            stamina: 1,
-            intelligence: 1,
-            attack: 1,
+            stamina: 3,
+            intelligence: 0,
+            attack: 0,
             defense: 0,
             melee: 0,
             ranged: 0,
             magic: 0,
         });
-        expect(result).toBe(0.8);
+        expect(result).toBe(0.3);
     });
 
     test('the combat-style max is max(melee, ranged, magic)', () => {
@@ -49,7 +48,7 @@ describe('calculateRawCombatLevel', () => {
             ranged: 90,
             magic: 30,
         });
-        expect(higherRanged).toBeGreaterThan(base);
+        expect([base, higherRanged]).toEqual([50, 74]);
     });
 
     test('the primary max is max(attack, defense, melee, ranged, magic)', () => {
@@ -71,7 +70,7 @@ describe('calculateRawCombatLevel', () => {
             ranged: 20,
             magic: 15,
         });
-        expect(higherDefense).toBeGreaterThan(base);
+        expect([base, higherDefense]).toEqual([51, 69.5]);
     });
 
     test('matches the plain formula for a fresh/low character', () => {
@@ -84,8 +83,7 @@ describe('calculateRawCombatLevel', () => {
             ranged: 1,
             magic: 1,
         });
-        const expected = 0.1 * (1 + 1 + 1 + 1 + 1) + 0.5 * 1;
-        expect(result).toBeCloseTo(expected, 10);
+        expect(result).toBe(1);
     });
 });
 
@@ -139,7 +137,7 @@ describe('calculateCombatLevelFromSkills', () => {
     test('a real whole-skill level-up changes the result according to the formula', () => {
         const before = calculateCombatLevelFromSkills(makeSkills({ attack: 5 }));
         const after = calculateCombatLevelFromSkills(makeSkills({ attack: 10 }));
-        expect(after).toBeGreaterThan(before);
+        expect([before, after]).toEqual([5, 8]);
     });
 
     test('does not require a level/XP table - works from levels alone', () => {

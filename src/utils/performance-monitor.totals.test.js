@@ -10,11 +10,12 @@ describe('performanceMonitor running totals', () => {
         performanceMonitor.totalsEnabled = false;
     });
 
-    it('collects nothing while both switches are off', () => {
+    it('stores snapshots independently of disabled rolling and total measurements', () => {
         performanceMonitor.record('dom:example', 5);
         performanceMonitor.snapshot('init:example', 7);
 
         expect(performanceMonitor.active).toBe(false);
+        expect(performanceMonitor.getSnapshots().get('init:example').duration).toBe(7);
         expect(performanceMonitor.getTotals().rows).toEqual([]);
     });
 

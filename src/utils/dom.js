@@ -5,7 +5,6 @@
 
 import config from '../core/config.js';
 
-// Compiled regex pattern (created once, reused for performance)
 // Popper.js writes translate3d(x, y, 0) when devicePixelRatio is above 1 and plain translate(x, y)
 // otherwise (e.g. 100% zoom on a standard display), so both forms must be handled.
 const REGEX_POPPER_TRANSFORM = /translate(3d)?\(\s*([^,]+),\s*([^,)]+)(?:,\s*([^)]+))?\)/;
@@ -18,16 +17,20 @@ const REGEX_POPPER_TRANSFORM = /translate(3d)?\(\s*([^,]+),\s*([^,)]+)(?:,\s*([^
  * @returns {Promise<Element|null>} The element or null if timeout
  */
 export function waitForElement(selector, timeout = 10000, interval = 100) {
+    return poll(() => document.querySelector(selector), timeout, interval, '[DOM] Timeout waiting for: ' + selector);
+}
+
+function poll(query, timeout, interval, timeoutMessage) {
     return new Promise((resolve) => {
         const startTime = Date.now();
 
         const check = () => {
-            const element = document.querySelector(selector);
+            const element = query();
 
             if (element) {
                 resolve(element);
             } else if (Date.now() - startTime >= timeout) {
-                console.warn(`[DOM] Timeout waiting for: ${selector}`);
+                console.warn(timeoutMessage);
                 resolve(null);
             } else {
                 setTimeout(check, interval);
@@ -46,24 +49,15 @@ export function waitForElement(selector, timeout = 10000, interval = 100) {
  * @returns {Promise<NodeList|null>} The elements or null if timeout
  */
 export function waitForElements(selector, minCount = 1, timeout = 10000) {
-    return new Promise((resolve) => {
-        const startTime = Date.now();
-
-        const check = () => {
+    return poll(
+        () => {
             const elements = document.querySelectorAll(selector);
-
-            if (elements.length >= minCount) {
-                resolve(elements);
-            } else if (Date.now() - startTime >= timeout) {
-                console.warn(`[DOM] Timeout waiting for ${minCount}× ${selector}`);
-                resolve(null);
-            } else {
-                setTimeout(check, 100);
-            }
-        };
-
-        check();
-    });
+            return elements.length >= minCount ? elements : null;
+        },
+        timeout,
+        100,
+        '[DOM] Timeout waiting for ' + minCount + '× ' + selector
+    );
 }
 
 /**
@@ -74,19 +68,15 @@ export function waitForElements(selector, minCount = 1, timeout = 10000) {
  * @returns {HTMLDivElement} Created div
  */
 export function createStyledDiv(styles = {}, text = '', className = '') {
-    const div = document.createElement('div');
+    return createStyledElement('div', styles, text, className);
+}
 
-    if (className) {
-        div.className = className;
-    }
-
-    if (text) {
-        div.textContent = text;
-    }
-
-    Object.assign(div.style, styles);
-
-    return div;
+function createStyledElement(tag, styles, text, className) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text) element.textContent = text;
+    Object.assign(element.style, styles);
+    return element;
 }
 
 /**
@@ -97,19 +87,7 @@ export function createStyledDiv(styles = {}, text = '', className = '') {
  * @returns {HTMLSpanElement} Created span
  */
 export function createStyledSpan(styles = {}, text = '', className = '') {
-    const span = document.createElement('span');
-
-    if (className) {
-        span.className = className;
-    }
-
-    if (text) {
-        span.textContent = text;
-    }
-
-    Object.assign(span.style, styles);
-
-    return span;
+    return createStyledElement('span', styles, text, className);
 }
 
 /**
@@ -122,9 +100,6 @@ export function createColoredText(text, colorType = 'main') {
     let color;
 
     switch (colorType) {
-        case 'main':
-            color = config.SCRIPT_COLOR_MAIN;
-            break;
         case 'tooltip':
             color = config.SCRIPT_COLOR_TOOLTIP;
             break;
@@ -229,10 +204,8 @@ export function removeStyles(id) {
 export function dismissTooltips() {
     const tooltips = document.querySelectorAll('.MuiTooltip-popper');
     tooltips.forEach((tooltip) => {
-        // Find the element that triggered this tooltip and dispatch mouseleave
         // MUI tooltips listen for mouseleave on the trigger element
-        const triggerId = tooltip.id?.replace('-tooltip', '');
-        if (triggerId) {
+        if (tooltip.id && tooltip.id !== '-tooltip') {
             const trigger = document.querySelector(`[aria-describedby="${tooltip.id}"]`);
             if (trigger) {
                 if (trigger.matches(':hover')) {
@@ -276,7 +249,6 @@ export function setupScrollTooltipDismissal() {
             return;
         }
 
-        // Early exit: skip if no tooltips are visible
         if (!document.querySelector('.MuiTooltip-popper')) {
             return;
         }
@@ -301,7 +273,6 @@ export function setupScrollTooltipDismissal() {
     document.addEventListener('touchmove', markUserScroll, { capture: true, passive: true });
     document.addEventListener('keydown', handleUserKeyScroll, { capture: true });
 
-    // Return cleanup function
     return () => {
         document.removeEventListener('scroll', handleScroll, { capture: true });
         document.removeEventListener('wheel', markUserScroll, { capture: true });
@@ -363,14 +334,13 @@ export function fixTooltipOverflow(tooltipElement, { forceTop = false } = {}) {
         requestAnimationFrame(() => {
             requestAnimationFrame(() => {
                 if (!tooltipElement.isConnected) {
-                    return; // Tooltip already removed
+                    return;
                 }
 
                 const bBox = tooltipElement.getBoundingClientRect();
                 const viewportHeight = window.innerHeight;
                 const viewportWidth = window.innerWidth;
 
-                // Find the actual tooltip content element (child of popper)
                 const tooltipContent = tooltipElement.querySelector('.MuiTooltip-tooltip');
 
                 if (forceTop) {
@@ -394,9 +364,7 @@ export function fixTooltipOverflow(tooltipElement, { forceTop = false } = {}) {
                 const visibleHeight = bBox.height - contentHeight + contentHeight * scale;
                 const visibleBottom = bBox.top + visibleHeight;
 
-                // Check if tooltip extends beyond viewport
                 if (bBox.top < 0 || visibleBottom > viewportHeight) {
-                    // Get current transform
                     const transformString = tooltipElement.style.transform;
 
                     if (transformString) {
@@ -409,7 +377,6 @@ export function fixTooltipOverflow(tooltipElement, { forceTop = false } = {}) {
                             const currentY = parseFloat(match[3]);
                             const z = (match[4] || '0').trim();
 
-                            // Calculate how much to adjust Y
                             let newY;
 
                             if (visibleHeight >= viewportHeight - 2 * TOOLTIP_VIEWPORT_MARGIN) {
@@ -418,18 +385,14 @@ export function fixTooltipOverflow(tooltipElement, { forceTop = false } = {}) {
                             } else if (bBox.top < 0) {
                                 // Tooltip extends above viewport - move it down
                                 newY = currentY - bBox.top;
-                            } else if (visibleBottom > viewportHeight) {
-                                // Tooltip extends below viewport - move it up
-                                newY = currentY - (visibleBottom - viewportHeight) - 10;
+                            } else {
+                                newY = currentY - (visibleBottom - viewportHeight) - TOOLTIP_VIEWPORT_MARGIN;
                             }
 
-                            if (newY !== undefined) {
-                                // Ensure tooltip never goes above viewport (minimum y=0)
-                                newY = Math.max(0, newY);
-                                tooltipElement.style.transform = is3d
-                                    ? `translate3d(${x}, ${newY}px, ${z})`
-                                    : `translate(${x}, ${newY}px)`;
-                            }
+                            newY = Math.max(0, newY);
+                            tooltipElement.style.transform = is3d
+                                ? `translate3d(${x}, ${newY}px, ${z})`
+                                : `translate(${x}, ${newY}px)`;
                         }
                     }
                 }

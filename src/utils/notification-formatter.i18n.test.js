@@ -36,6 +36,8 @@ vi.mock('../core/i18n.js', () => ({
     t: (key) => TEMPLATES_FIXTURE[key] ?? key,
 }));
 
+const { formatNotificationMessage } = await import('./notification-formatter.js');
+
 describe('nested game-name localization', () => {
     beforeEach(() => {
         mockTranslateGameName.mockReset();
@@ -43,10 +45,9 @@ describe('nested game-name localization', () => {
         mockGetInitClientData.mockReset();
     });
 
-    test('resolves item names through the game i18next bridge with the English name as fallback', async () => {
+    test('resolves item names through the game i18next bridge with the English name as fallback', () => {
         mockGetItemDetails.mockReturnValue({ name: 'Basic Torch' });
         mockTranslateGameName.mockImplementation((_namespace, _hrid, fallback) => `译·${fallback}`);
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
 
         const text = formatNotificationMessage('infoNotification.soldItem', [
             { name: 'count', data: '1' },
@@ -57,12 +58,11 @@ describe('nested game-name localization', () => {
         expect(text).toBe('Sold 1 译·Basic Torch');
     });
 
-    test('falls back to the English detail-map name when the game has no translation', async () => {
+    test('falls back to the English detail-map name when the game has no translation', () => {
         mockGetInitClientData.mockReturnValue({
             skillDetailMap: { '/skills/milking': { name: 'Milking' } },
         });
         mockTranslateGameName.mockImplementation((_namespace, _hrid, fallback) => fallback);
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
 
         const text = formatNotificationMessage('infoNotification.characterLeveledUp', [
             { name: 'level', data: '50' },
@@ -73,10 +73,9 @@ describe('nested game-name localization', () => {
         expect(text).toBe('You have reached level 50 Milking!');
     });
 
-    test('falls back to humanizeHrid when neither the game nor a detail map knows the hrid', async () => {
+    test('falls back to humanizeHrid when neither the game nor a detail map knows the hrid', () => {
         mockGetItemDetails.mockReturnValue(null);
         mockTranslateGameName.mockImplementation((_namespace, _hrid, fallback) => fallback);
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
 
         const text = formatNotificationMessage('infoNotification.soldItem', [
             { name: 'count', data: '1' },
@@ -89,9 +88,8 @@ describe('nested game-name localization', () => {
         expect(text).toBe('Sold 1 Mystery Tea');
     });
 
-    test('tables without a detail map (chatIconNames) pass an empty fallback and land on humanizeHrid', async () => {
+    test('tables without a detail map (chatIconNames) pass an empty fallback and land on humanizeHrid', () => {
         mockTranslateGameName.mockImplementation((_namespace, _hrid, fallback) => fallback);
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
 
         const text = formatNotificationMessage('infoNotification.chatIconUnlocked', [
             { name: 'iconHrid', data: '/chat_icons/milk' },
@@ -101,12 +99,11 @@ describe('nested game-name localization', () => {
         expect(text).toBe('Unlocked chat icon: Milk');
     });
 
-    test('guildCharacterRoleNames is keyed by the plain role string, not a hrid', async () => {
+    test('guildCharacterRoleNames is keyed by the plain role string, not a hrid', () => {
         mockGetInitClientData.mockReturnValue({
             guildCharacterRoleDetailMap: { officer: { name: 'Officer' } },
         });
         mockTranslateGameName.mockImplementation((_namespace, _hrid, fallback) => `译·${fallback}`);
-        const { formatNotificationMessage } = await import('./notification-formatter.js');
 
         const text = formatNotificationMessage('infoNotification.guildPromotedTo', [{ name: 'role', data: 'officer' }]);
 

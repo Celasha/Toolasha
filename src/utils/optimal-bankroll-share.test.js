@@ -42,9 +42,8 @@ describe('calculateOptimalBankrollFraction', () => {
     });
 
     test('scales linearly with actionCount', () => {
-        const fstar1 = calculateOptimalBankrollFraction({ actionCount: 1, meanR: 1.1, varianceR: 1 });
-        const fstar10 = calculateOptimalBankrollFraction({ actionCount: 10, meanR: 1.1, varianceR: 1 });
-        expect(fstar10).toBeCloseTo(fstar1 * 10, 10);
+        expect(calculateOptimalBankrollFraction({ actionCount: 1, meanR: 1.05, varianceR: 1 })).toBeCloseTo(0.05, 10);
+        expect(calculateOptimalBankrollFraction({ actionCount: 10, meanR: 1.05, varianceR: 1 })).toBeCloseTo(0.5, 10);
     });
 
     test('is 0 when there is no edge (meanR <= 1)', () => {
@@ -82,7 +81,7 @@ describe('calculateOptimalCommit', () => {
         expect(result.hasEdge).toBe(true);
         expect(result.fstar).toBeCloseTo(0.4444444444, 6);
         expect(result.recommendedCommit).toBeCloseTo(4444.444444, 3);
-        expect(result.recommendedActionCount).toBe(Math.floor(result.recommendedCommit / 100));
+        expect(result.recommendedActionCount).toBe(44);
     });
 
     test('recommends committing nothing when the activity has negative edge', () => {

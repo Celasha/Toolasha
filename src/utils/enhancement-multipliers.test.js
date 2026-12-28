@@ -52,7 +52,6 @@ describe('ENHANCEMENT_BONUSES constant', () => {
 
     test('has all levels from 1 to 20', () => {
         for (let level = 1; level <= 20; level++) {
-            expect(ENHANCEMENT_BONUSES[level]).toBeDefined();
             expect(ENHANCEMENT_BONUSES[level]).toBeGreaterThan(0);
         }
     });
@@ -79,89 +78,19 @@ describe('getEnhancementMultiplier', () => {
         });
     });
 
-    describe('with 5× multiplier slots (accessories)', () => {
-        test('calculates multiplier for neck at +10', () => {
-            const itemDetails = {
-                equipmentDetail: { type: '/equipment_types/neck' },
-            };
-            // +10 = 0.29 bonus × 5 = 1.45 bonus → 2.45 multiplier
-            expect(getEnhancementMultiplier(itemDetails, 10)).toBe(1 + 0.29 * 5);
-            expect(getEnhancementMultiplier(itemDetails, 10)).toBe(2.45);
-        });
-
-        test('calculates multiplier for ring at +20', () => {
-            const itemDetails = {
-                equipmentDetail: { type: '/equipment_types/ring' },
-            };
-            // +20 = 1.0 bonus × 5 = 5.0 bonus → 6.0 multiplier
-            expect(getEnhancementMultiplier(itemDetails, 20)).toBe(1 + 1.0 * 5);
-            expect(getEnhancementMultiplier(itemDetails, 20)).toBe(6);
-        });
-
-        test('calculates multiplier for earring at +5', () => {
-            const itemDetails = {
-                equipmentDetail: { type: '/equipment_types/earring' },
-            };
-            // +5 = 0.12 bonus × 5 = 0.6 bonus → 1.6 multiplier
-            expect(getEnhancementMultiplier(itemDetails, 5)).toBe(1 + 0.12 * 5);
-            expect(getEnhancementMultiplier(itemDetails, 5)).toBe(1.6);
-        });
-
-        test('calculates multiplier for back at +15', () => {
-            const itemDetails = {
-                equipmentDetail: { type: '/equipment_types/back' },
-            };
-            // +15 = 0.57 bonus × 5 = 2.85 bonus → 3.85 multiplier
-            expect(getEnhancementMultiplier(itemDetails, 15)).toBeCloseTo(1 + 0.57 * 5, 10);
-            expect(getEnhancementMultiplier(itemDetails, 15)).toBeCloseTo(3.85, 10);
-        });
-
-        test('calculates multiplier for trinket at +1', () => {
-            const itemDetails = {
-                equipmentDetail: { type: '/equipment_types/trinket' },
-            };
-            // +1 = 0.02 bonus × 5 = 0.1 bonus → 1.1 multiplier
-            expect(getEnhancementMultiplier(itemDetails, 1)).toBe(1 + 0.02 * 5);
-            expect(getEnhancementMultiplier(itemDetails, 1)).toBe(1.1);
-        });
-
-        test('calculates multiplier for charm at +12', () => {
-            const itemDetails = {
-                equipmentDetail: { type: '/equipment_types/charm' },
-            };
-            // +12 = 0.384 bonus × 5 = 1.92 bonus → 2.92 multiplier
-            expect(getEnhancementMultiplier(itemDetails, 12)).toBe(1 + 0.384 * 5);
-            expect(getEnhancementMultiplier(itemDetails, 12)).toBe(2.92);
-        });
-    });
-
-    describe('with 1× multiplier slots (weapons, armor, pouch)', () => {
-        test('calculates multiplier for weapon at +10', () => {
-            const itemDetails = {
-                equipmentDetail: { type: '/equipment_types/weapon' },
-            };
-            // +10 = 0.29 bonus × 1 = 0.29 bonus → 1.29 multiplier
-            expect(getEnhancementMultiplier(itemDetails, 10)).toBe(1 + 0.29 * 1);
-            expect(getEnhancementMultiplier(itemDetails, 10)).toBe(1.29);
-        });
-
-        test('calculates multiplier for armor at +20', () => {
-            const itemDetails = {
-                equipmentDetail: { type: '/equipment_types/armor' },
-            };
-            // +20 = 1.0 bonus × 1 = 1.0 bonus → 2.0 multiplier
-            expect(getEnhancementMultiplier(itemDetails, 20)).toBe(1 + 1.0 * 1);
-            expect(getEnhancementMultiplier(itemDetails, 20)).toBe(2);
-        });
-
-        test('calculates multiplier for pouch at +5', () => {
-            const itemDetails = {
-                equipmentDetail: { type: '/equipment_types/pouch' },
-            };
-            // +5 = 0.12 bonus × 1 = 0.12 bonus → 1.12 multiplier
-            expect(getEnhancementMultiplier(itemDetails, 5)).toBe(1 + 0.12 * 1);
-            expect(getEnhancementMultiplier(itemDetails, 5)).toBe(1.12);
-        });
+    test.each([
+        ['neck', 10, 2.45],
+        ['ring', 20, 6],
+        ['earring', 5, 1.6],
+        ['back', 15, 3.85],
+        ['trinket', 1, 1.1],
+        ['charm', 12, 2.92],
+        ['weapon', 10, 1.29],
+        ['armor', 20, 2],
+        ['pouch', 5, 1.12],
+    ])('%s at +%i has multiplier %f', (slot, level, expected) => {
+        const itemDetails = { equipmentDetail: { type: '/equipment_types/' + slot } };
+        expect(getEnhancementMultiplier(itemDetails, level)).toBeCloseTo(expected, 10);
     });
 
     describe('edge cases', () => {
@@ -206,7 +135,7 @@ describe('getEnhancementMultiplier', () => {
     });
 
     describe('comparison between slot types', () => {
-        test('5× slot has 5× the bonus of 1× slot at same level', () => {
+        test.each([1, 10, 20])('accessory bonus is five times the weapon bonus at +%i', (level) => {
             const neck = {
                 equipmentDetail: { type: '/equipment_types/neck' },
             };
@@ -214,12 +143,8 @@ describe('getEnhancementMultiplier', () => {
                 equipmentDetail: { type: '/equipment_types/weapon' },
             };
 
-            const neckMultiplier = getEnhancementMultiplier(neck, 10);
-            const weaponMultiplier = getEnhancementMultiplier(weapon, 10);
-
-            // Neck: 1 + 0.29 × 5 = 2.45
-            // Weapon: 1 + 0.29 × 1 = 1.29
-            // Difference in bonus: (2.45 - 1) / (1.29 - 1) = 1.45 / 0.29 = 5
+            const neckMultiplier = getEnhancementMultiplier(neck, level);
+            const weaponMultiplier = getEnhancementMultiplier(weapon, level);
             expect((neckMultiplier - 1) / (weaponMultiplier - 1)).toBeCloseTo(5, 10);
         });
     });

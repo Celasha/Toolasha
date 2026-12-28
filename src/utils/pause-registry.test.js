@@ -11,8 +11,8 @@ const createConnectionStateStub = () => {
             on: vi.fn((event, handler) => {
                 handlers[event] = handler;
             }),
-            off: vi.fn((event) => {
-                delete handlers[event];
+            off: vi.fn((event, handler) => {
+                if (handlers[event] === handler) delete handlers[event];
             }),
         },
     };
@@ -20,25 +20,28 @@ const createConnectionStateStub = () => {
 
 describe('pause registry', () => {
     test('pauses and resumes registered work on connection events', () => {
-        // Arrange
         const { handlers, connectionState } = createConnectionStateStub();
         const pauseFn = vi.fn();
         const resumeFn = vi.fn();
         const registry = createPauseRegistry({ connectionState });
 
-        registry.register('work', pauseFn, resumeFn);
-
-        // Act
+        registry.register(' work ', pauseFn, resumeFn);
         handlers.disconnected();
-        handlers.reconnected();
-
-        // Assert
+        handlers.disconnected();
         expect(pauseFn).toHaveBeenCalledTimes(1);
+        expect(resumeFn).not.toHaveBeenCalled();
+        handlers.reconnected();
+        handlers.reconnected();
         expect(resumeFn).toHaveBeenCalledTimes(1);
+
+        registry.unregister('work');
+        handlers.disconnected();
+        expect(pauseFn).toHaveBeenCalledTimes(1);
+        registry.cleanup();
+        expect(handlers).toEqual({});
     });
 
     test('registers new work in paused state by invoking pause', () => {
-        // Arrange
         const { handlers, connectionState } = createConnectionStateStub();
         const pauseFn = vi.fn();
         const resumeFn = vi.fn();
@@ -46,10 +49,8 @@ describe('pause registry', () => {
 
         handlers.disconnected();
 
-        // Act
         registry.register('late-work', pauseFn, resumeFn);
 
-        // Assert
         expect(pauseFn).toHaveBeenCalledTimes(1);
         expect(resumeFn).not.toHaveBeenCalled();
     });

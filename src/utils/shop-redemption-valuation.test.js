@@ -7,13 +7,13 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../core/config.js', () => ({
-    default: { getSettingValue: (...args) => mocks.getSettingValue(...args) },
+    default: { getSettingValue: mocks.getSettingValue },
 }));
 vi.mock('../core/data-manager.js', () => ({
     default: { getInitClientData: vi.fn(() => mocks.gameData) },
 }));
 vi.mock('./market-data.js', () => ({
-    getItemPriceOutlierInfo: (...args) => mocks.getItemPriceOutlierInfo(...args),
+    getItemPriceOutlierInfo: mocks.getItemPriceOutlierInfo,
 }));
 
 // 特意不 mock token-valuation / special-currency-shop：真实模块 + 可控 gameData 做轻集成
@@ -126,26 +126,17 @@ describe('resolveShopRedemptionValue', () => {
         expect(resolveShopRedemptionValue('/items/seal_of_efficiency').isOutlier).toBe(true);
     });
 
-    test('uses the bid side in conservative mode and the ask side in hybrid mode', () => {
+    test.each([
+        ['conservative', 'bid'],
+        ['hybrid', 'ask'],
+    ])('%s redemption requests %s', (mode, side) => {
         mocks.getSettingValue.mockImplementation((key, fallback) =>
-            key === 'profitCalc_pricingMode' ? 'conservative' : fallback
+            key === 'profitCalc_pricingMode' ? mode : fallback
         );
-        mocks.getItemPriceOutlierInfo.mockImplementation((_itemHrid, opts) => {
-            expect(opts.mode).toBe('bid');
-            return { value: null, isOutlier: false };
-        });
-        resolveShopRedemptionValue('/items/seal_of_efficiency');
-
-        mocks.getSettingValue.mockImplementation((key, fallback) =>
-            key === 'profitCalc_pricingMode' ? 'hybrid' : fallback
-        );
-        mocks.getItemPriceOutlierInfo.mockClear();
-        mocks.getItemPriceOutlierInfo.mockImplementation((_itemHrid, opts) => {
-            expect(opts.mode).toBe('ask');
-            return { value: null, isOutlier: false };
-        });
-        resolveShopRedemptionValue('/items/seal_of_efficiency');
-        expect(mocks.getItemPriceOutlierInfo).toHaveBeenCalled();
+        mocks.getItemPriceOutlierInfo.mockReturnValue({ value: 100, isOutlier: false });
+        expect(resolveShopRedemptionValue('/items/seal_of_efficiency').value).toBe(30000);
+        expect(mocks.getItemPriceOutlierInfo).toHaveBeenCalledWith('/items/labyrinth_essence', { mode: side });
+        for (const [, options] of mocks.getItemPriceOutlierInfo.mock.calls) expect(options.mode).toBe(side);
     });
 
     test('returns null for an item with no official shop purchase', () => {
@@ -177,7 +168,14 @@ describe('resolveCurrencyValue', () => {
     });
 
     test('stays null for a currency whose every redemption output is itself unpriced (task token)', () => {
+        mocks.gameData.taskShopItemDetailMap = {
+            '/task_shop_items/crystal': {
+                itemHrid: '/items/task_crystal',
+                cost: { itemHrid: '/items/task_token', count: 50 },
+            },
+        };
         expect(resolveCurrencyValue('/items/task_token')).toBeNull();
+        expect(mocks.getItemPriceOutlierInfo).toHaveBeenCalledWith('/items/task_crystal', { mode: 'bid' });
     });
 
     test('stays null when game data is unavailable', () => {

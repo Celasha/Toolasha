@@ -21,25 +21,16 @@ import { calculateActionsPerHour, calculateEffectiveActionsPerHour, calculateDri
 import { getItemPriceOutlierInfo } from './market-data.js';
 import { calculateBonusRevenue } from './bonus-revenue-calculator.js';
 import alchemyProfitCalculator from '../features/market/alchemy-profit-calculator.js';
+import { getAlchemyBaseXP } from '../features/alchemy/alchemy-xp.js';
 import { MARKET_TAX } from './profit-constants.js';
 import { translateGameName } from './game-i18n.js';
 import { formatFixed } from './formatters.js';
 
-// Skill name to action type mapping
-export const SKILL_TO_ACTION_TYPE = {
-    milking: '/action_types/milking',
-    foraging: '/action_types/foraging',
-    woodcutting: '/action_types/woodcutting',
-    cheesesmithing: '/action_types/cheesesmithing',
-    crafting: '/action_types/crafting',
-    tailoring: '/action_types/tailoring',
-    cooking: '/action_types/cooking',
-    brewing: '/action_types/brewing',
-    alchemy: '/action_types/alchemy',
-};
-
 const GATHERING_SKILLS = ['milking', 'foraging', 'woodcutting'];
 const PRODUCTION_SKILLS = ['cheesesmithing', 'crafting', 'tailoring', 'cooking', 'brewing', 'alchemy'];
+export const SKILL_TO_ACTION_TYPE = Object.fromEntries(
+    [...GATHERING_SKILLS, ...PRODUCTION_SKILLS].map((skill) => [skill, '/action_types/' + skill])
+);
 
 /**
  * Normalize a skill display name (the game-localized panel title, e.g. zh "伐木",
@@ -77,39 +68,16 @@ export function getRelevantTeas(skillName, goal) {
     // Skill-specific teas (mutually exclusive - can only equip ONE)
     const skillTeas = [`/items/${skill}_tea`, `/items/super_${skill}_tea`, `/items/ultra_${skill}_tea`];
 
-    // General teas (can equip any combination)
-    const generalTeas = new Set();
-
-    // Universal efficiency tea
-    generalTeas.add('/items/efficiency_tea');
-
-    // Artisan tea - action level helps everyone, artisan buff helps production gold (not alchemy)
-    if (skill !== 'alchemy') {
-        generalTeas.add('/items/artisan_tea');
+    const generalTeas = [
+        '/items/efficiency_tea',
+        skill === 'alchemy' ? '/items/catalytic_tea' : '/items/artisan_tea',
+        '/items/wisdom_tea',
+    ];
+    if (goal === 'gold' && isGathering) {
+        generalTeas.push('/items/gathering_tea', '/items/processing_tea');
     }
-
-    // Catalytic tea - alchemy success rate boost
-    if (skill === 'alchemy') {
-        generalTeas.add('/items/catalytic_tea');
-    }
-
-    // Wisdom tea - always shown so users can evaluate the XP/gold trade-off in any mode
-    generalTeas.add('/items/wisdom_tea');
-
-    if (goal === 'xp') {
-        if (skill === 'cooking' || skill === 'brewing') {
-            // Gourmet tea shown on XP tab too — users may want to run it alongside XP teas
-            generalTeas.add('/items/gourmet_tea');
-        }
-    } else if (goal === 'gold') {
-        if (isGathering) {
-            // Gathering-specific gold teas
-            generalTeas.add('/items/gathering_tea');
-            generalTeas.add('/items/processing_tea');
-        } else if (skill === 'cooking' || skill === 'brewing') {
-            // Gourmet tea only applies to cooking and brewing
-            generalTeas.add('/items/gourmet_tea');
-        }
+    if ((goal === 'xp' || goal === 'gold') && (skill === 'cooking' || skill === 'brewing')) {
+        generalTeas.push('/items/gourmet_tea');
     }
 
     // Filter to only teas that exist in game data
@@ -120,7 +88,7 @@ export function getRelevantTeas(skillName, goal) {
 
     return {
         skillTeas: skillTeas.filter((hrid) => gameData.itemDetailMap[hrid]),
-        generalTeas: Array.from(generalTeas).filter((hrid) => gameData.itemDetailMap[hrid]),
+        generalTeas: generalTeas.filter((hrid) => gameData.itemDetailMap[hrid]),
     };
 }
 
@@ -136,15 +104,12 @@ function generateCombinations(teaGroups, constraints = null) {
     const { skillTeas, generalTeas } = teaGroups;
     const combinations = [];
 
-    // Helper to add combination if valid
     const addCombo = (combo) => {
-        if (combo.length <= 3) {
-            if (constraints) {
-                if ([...constraints.pinned].some((t) => !combo.includes(t))) return;
-                if (combo.some((t) => constraints.banned.has(t))) return;
-            }
-            combinations.push(combo);
+        if (constraints) {
+            for (const tea of constraints.pinned) if (!combo.includes(tea)) return;
+            if (combo.some((tea) => constraints.banned.has(tea))) return;
         }
+        combinations.push(combo);
     };
 
     // No-tea is always a valid candidate (e.g. every paid tea can be a net loss for Gold after
@@ -250,7 +215,59 @@ function parseTeaBuffs(teaHrids, itemDetailMap, drinkConcentration) {
 
     return buffs;
 }
+function getActionRates(actionDetails, buffs, playerLevel, otherEfficiency, context, alchemyItemLevel = null) {
+    const { equipment, itemDetailMap } = context;
+    const isAlchemy = alchemyItemLevel !== null;
+    const requiredLevel = isAlchemy ? alchemyItemLevel : actionDetails.levelRequirement?.level || 1;
+    const skillName = isAlchemy ? 'alchemy' : actionDetails.type.split('/').pop();
+    const teaSkillLevelBonus = buffs.skillLevels[skillName] || 0;
+    const equipmentSpeedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
+    const equipmentEfficiencyBonus = parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
 
+    const efficiencyData = calculateEfficiencyBreakdown({
+        requiredLevel,
+        skillLevel: playerLevel,
+        teaSkillLevelBonus,
+        actionLevelBonus: buffs.actionLevel,
+        houseEfficiency: otherEfficiency.house || 0,
+        equipmentEfficiency: equipmentEfficiencyBonus,
+        teaEfficiency: buffs.efficiency,
+        communityEfficiency: otherEfficiency.community || 0,
+        achievementEfficiency: otherEfficiency.achievement || 0,
+        personalEfficiency: otherEfficiency.personal || 0,
+        guildEfficiency: otherEfficiency.guild || 0,
+    });
+    const efficiencyMultiplier = calculateEfficiencyMultiplier(efficiencyData.totalEfficiency);
+    const baseTime = (actionDetails.baseTimeCost || (isAlchemy ? 20e9 : 3e9)) / 1e9;
+    const actionTime = baseTime / (1 + equipmentSpeedBonus + (otherEfficiency.speed || 0));
+    return { baseActionsPerHour: calculateActionsPerHour(actionTime), efficiencyMultiplier };
+}
+
+// Candidate tea wisdom is already in buffs. Exclude drinks from the equipment lookup.
+function getCandidateXpMultiplier(skillHrid, actionType, equipment, otherEfficiency, buffs) {
+    const xpData = calculateExperienceMultiplier(skillHrid, actionType, {
+        equipment,
+        drinks: [],
+        houseRoomLevelOverride: otherEfficiency.houseRoomLevelOverride,
+    });
+    return combineExperienceMultiplier(xpData.totalWisdom + buffs.wisdom, xpData.charmExperience || 0);
+}
+
+function getActionBonusRevenue(actionDetails, actionsPerHour, context, otherEfficiency) {
+    return calculateBonusRevenue(
+        actionDetails,
+        actionsPerHour,
+        context.equipment,
+        context.itemDetailMap,
+        otherEfficiency.houseRoomLevelOverride
+    );
+}
+
+function calculateGoldPerHour(action, buffs, playerLevel, otherEfficiency, gameData, calcContext, isGathering) {
+    return isGathering
+        ? calculateGatheringGoldPerHour(action, buffs, playerLevel, otherEfficiency, gameData, calcContext)
+        : calculateProductionGoldPerHour(action, buffs, playerLevel, otherEfficiency, calcContext);
+}
 /**
  * Calculate XP/hour for an action with a specific tea combination
  * @param {Object} actionDetails - Action details from game data
@@ -265,58 +282,22 @@ function calculateXpPerHour(actionDetails, buffs, playerLevel, otherEfficiency, 
         return 0;
     }
 
-    const { equipment, itemDetailMap } = context;
-    const requiredLevel = actionDetails.levelRequirement?.level || 1;
-    const skillName = actionDetails.type.split('/').pop();
-
-    // Calculate tea skill level bonus for this skill
-    const teaSkillLevelBonus = buffs.skillLevels[skillName] || 0;
-
-    // Get equipment speed bonus
-    const equipmentSpeedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-    // Get equipment efficiency bonus
-    const equipmentEfficiencyBonus = parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-    // Calculate efficiency breakdown
-    const efficiencyData = calculateEfficiencyBreakdown({
-        requiredLevel,
-        skillLevel: playerLevel,
-        teaSkillLevelBonus,
-        actionLevelBonus: buffs.actionLevel,
-        houseEfficiency: otherEfficiency.house || 0,
-        equipmentEfficiency: equipmentEfficiencyBonus,
-        teaEfficiency: buffs.efficiency,
-        communityEfficiency: otherEfficiency.community || 0,
-        achievementEfficiency: otherEfficiency.achievement || 0,
-        personalEfficiency: otherEfficiency.personal || 0,
-        guildEfficiency: otherEfficiency.guild || 0,
-    });
-
-    const totalEfficiency = efficiencyData.totalEfficiency;
-    const efficiencyMultiplier = calculateEfficiencyMultiplier(totalEfficiency);
-
-    // Calculate actions per hour with equipment + personal + guild (Tempo) speed bonus
-    const baseTime = (actionDetails.baseTimeCost || 3e9) / 1e9;
-    const actionTime = baseTime / (1 + equipmentSpeedBonus + (otherEfficiency.speed || 0));
-    const baseActionsPerHour = calculateActionsPerHour(actionTime);
+    const { baseActionsPerHour, efficiencyMultiplier } = getActionRates(
+        actionDetails,
+        buffs,
+        playerLevel,
+        otherEfficiency,
+        context
+    );
     const actionsPerHour = calculateEffectiveActionsPerHour(baseActionsPerHour, efficiencyMultiplier);
 
-    // Get the FULL XP multiplier from all sources, scoped to this candidate's equipment - never
-    // the live/saved action context. Tea wisdom is excluded here (drinks: []) since this
-    // hypothetical combo's tea wisdom is already tracked separately in buffs.wisdom.
-    const skillHrid = actionDetails.experienceGain.skillHrid;
-    const xpData = calculateExperienceMultiplier(skillHrid, actionDetails.type, {
-        equipment,
-        drinks: [],
-        houseRoomLevelOverride: otherEfficiency.houseRoomLevelOverride,
-    });
-
-    const totalWisdomWithOurTea = xpData.totalWisdom + buffs.wisdom;
-    const charmExperience = xpData.charmExperience || 0;
-    const xpMultiplier = combineExperienceMultiplier(totalWisdomWithOurTea, charmExperience);
-
-    // XP per hour
+    const xpMultiplier = getCandidateXpMultiplier(
+        actionDetails.experienceGain.skillHrid,
+        actionDetails.type,
+        context.equipment,
+        otherEfficiency,
+        buffs
+    );
     const baseXp = actionDetails.experienceGain.value;
     return actionsPerHour * baseXp * xpMultiplier;
 }
@@ -332,41 +313,13 @@ function calculateXpPerHour(actionDetails, buffs, playerLevel, otherEfficiency, 
  * @returns {number} Gold per hour (profit after market tax)
  */
 function calculateGatheringGoldPerHour(actionDetails, buffs, playerLevel, otherEfficiency, gameData, context) {
-    const { equipment, itemDetailMap } = context;
-    const requiredLevel = actionDetails.levelRequirement?.level || 1;
-    const skillName = actionDetails.type.split('/').pop();
-
-    // Calculate tea skill level bonus for this skill
-    const teaSkillLevelBonus = buffs.skillLevels[skillName] || 0;
-
-    // Get equipment speed bonus
-    const equipmentSpeedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-    // Get equipment efficiency bonus
-    const equipmentEfficiencyBonus = parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-    // Calculate efficiency
-    const efficiencyData = calculateEfficiencyBreakdown({
-        requiredLevel,
-        skillLevel: playerLevel,
-        teaSkillLevelBonus,
-        actionLevelBonus: buffs.actionLevel,
-        houseEfficiency: otherEfficiency.house || 0,
-        equipmentEfficiency: equipmentEfficiencyBonus,
-        teaEfficiency: buffs.efficiency,
-        communityEfficiency: otherEfficiency.community || 0,
-        achievementEfficiency: otherEfficiency.achievement || 0,
-        personalEfficiency: otherEfficiency.personal || 0,
-        guildEfficiency: otherEfficiency.guild || 0,
-    });
-
-    const totalEfficiency = efficiencyData.totalEfficiency;
-    const efficiencyMultiplier = calculateEfficiencyMultiplier(totalEfficiency);
-
-    // Calculate actions per hour (with speed bonus, WITHOUT efficiency - efficiency applied to outputs)
-    const baseTime = (actionDetails.baseTimeCost || 3e9) / 1e9;
-    const actionTime = baseTime / (1 + equipmentSpeedBonus + (otherEfficiency.speed || 0));
-    const actionsPerHour = calculateActionsPerHour(actionTime);
+    const { baseActionsPerHour: actionsPerHour, efficiencyMultiplier } = getActionRates(
+        actionDetails,
+        buffs,
+        playerLevel,
+        otherEfficiency,
+        context
+    );
 
     // Calculate revenue from drops
     let totalRevenue = 0;
@@ -390,7 +343,7 @@ function calculateGatheringGoldPerHour(actionDetails, buffs, playerLevel, otherE
         if (rawPriceInfo.value === null) hasMissingPrice = true;
         if (rawPriceInfo.isOutlier) isOutlier = true;
         const rawPrice = rawPriceInfo.value || 0;
-
+        const rawRevenue = actionsPerHour * dropRate * avgAmountPerAction * efficiencyMultiplier * rawPrice;
         // Check for processing conversion
         if (processingChance > 0) {
             const processedData = getActionIndex(gameData.actionDetailMap).processingByInput.get(drop.itemHrid);
@@ -415,26 +368,15 @@ function calculateGatheringGoldPerHour(actionDetails, buffs, playerLevel, otherE
                     efficiencyMultiplier *
                     (processedPerAction * (processedPrice - conversionRatio * rawPrice));
 
-                // Total = base raw revenue + processing net gain
-                const baseRawItemsPerHour = actionsPerHour * dropRate * avgAmountPerAction * efficiencyMultiplier;
-                totalRevenue += baseRawItemsPerHour * rawPrice + processingNetValue;
+                totalRevenue += rawRevenue + processingNetValue;
                 continue;
             }
         }
 
-        // No processing - simple calculation
-        const itemsPerHour = actionsPerHour * dropRate * avgAmountPerAction * efficiencyMultiplier;
-        totalRevenue += itemsPerHour * rawPrice;
+        totalRevenue += rawRevenue;
     }
 
-    // Add bonus revenue from essence and rare find drops
-    const bonusRevenue = calculateBonusRevenue(
-        actionDetails,
-        actionsPerHour,
-        equipment,
-        itemDetailMap,
-        otherEfficiency.houseRoomLevelOverride
-    );
+    const bonusRevenue = getActionBonusRevenue(actionDetails, actionsPerHour, context, otherEfficiency);
     if (bonusRevenue?.hasMissingPrices) hasMissingPrice = true;
     const efficiencyBoostedBonusRevenue = bonusRevenue.totalBonusRevenue * efficiencyMultiplier;
     totalRevenue += efficiencyBoostedBonusRevenue;
@@ -451,46 +393,17 @@ function calculateGatheringGoldPerHour(actionDetails, buffs, playerLevel, otherE
  * @param {Object} buffs - Parsed tea buffs
  * @param {number} playerLevel - Player's skill level
  * @param {Object} otherEfficiency - Other efficiency sources
- * @param {Object} gameData - Full game data
  * @param {Object} context - Additional context (equipment, itemDetailMap)
  * @returns {number} Gold per hour (profit after market tax)
  */
-function calculateProductionGoldPerHour(actionDetails, buffs, playerLevel, otherEfficiency, gameData, context) {
-    const { equipment, itemDetailMap } = context;
-    const requiredLevel = actionDetails.levelRequirement?.level || 1;
-    const skillName = actionDetails.type.split('/').pop();
-
-    // Calculate tea skill level bonus for this skill
-    const teaSkillLevelBonus = buffs.skillLevels[skillName] || 0;
-
-    // Get equipment speed bonus
-    const equipmentSpeedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-    // Get equipment efficiency bonus
-    const equipmentEfficiencyBonus = parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-    // Calculate efficiency
-    const efficiencyData = calculateEfficiencyBreakdown({
-        requiredLevel,
-        skillLevel: playerLevel,
-        teaSkillLevelBonus,
-        actionLevelBonus: buffs.actionLevel,
-        houseEfficiency: otherEfficiency.house || 0,
-        equipmentEfficiency: equipmentEfficiencyBonus,
-        teaEfficiency: buffs.efficiency,
-        communityEfficiency: otherEfficiency.community || 0,
-        achievementEfficiency: otherEfficiency.achievement || 0,
-        personalEfficiency: otherEfficiency.personal || 0,
-        guildEfficiency: otherEfficiency.guild || 0,
-    });
-
-    const totalEfficiency = efficiencyData.totalEfficiency;
-    const efficiencyMultiplier = calculateEfficiencyMultiplier(totalEfficiency);
-
-    // Calculate actions per hour (with speed bonus, WITHOUT efficiency - efficiency applied to outputs)
-    const baseTime = (actionDetails.baseTimeCost || 3e9) / 1e9;
-    const actionTime = baseTime / (1 + equipmentSpeedBonus + (otherEfficiency.speed || 0));
-    const actionsPerHour = calculateActionsPerHour(actionTime);
+function calculateProductionGoldPerHour(actionDetails, buffs, playerLevel, otherEfficiency, context) {
+    const { baseActionsPerHour: actionsPerHour, efficiencyMultiplier } = getActionRates(
+        actionDetails,
+        buffs,
+        playerLevel,
+        otherEfficiency,
+        context
+    );
 
     // Calculate input costs (with artisan reduction for regular inputs)
     // Use 'buy' side for inputs to match tile calculation
@@ -499,34 +412,18 @@ function calculateProductionGoldPerHour(actionDetails, buffs, playerLevel, other
     let isOutlier = false;
     const artisanReduction = 1 - buffs.artisan;
 
-    // Add upgrade item cost (NOT affected by Artisan Tea)
-    if (actionDetails.upgradeItemHrid) {
-        const upgradePriceInfo = getItemPriceOutlierInfo(actionDetails.upgradeItemHrid, {
-            context: 'profit',
-            side: 'buy',
-        });
-        let upgradePrice = upgradePriceInfo.value || 0;
-        // Special case: Coins have no market price but have face value of 1
-        if (actionDetails.upgradeItemHrid === '/items/coin') {
-            if (upgradePrice === 0) upgradePrice = 1;
-        } else if (upgradePriceInfo.value === null) {
-            hasMissingPrice = true;
-        }
-        if (upgradePriceInfo.isOutlier) isOutlier = true;
-        inputCost += upgradePrice; // Always 1 upgrade item, no artisan reduction
+    function inputPrice(itemHrid) {
+        const quote = getItemPriceOutlierInfo(itemHrid, { context: 'profit', side: 'buy' });
+        if (quote.isOutlier) isOutlier = true;
+        if (itemHrid === '/items/coin') return quote.value || 1;
+        if (quote.value === null) hasMissingPrice = true;
+        return quote.value || 0;
     }
 
-    // Add regular input item costs (affected by Artisan Tea)
+    // Artisan only discounts regular materials.
+    if (actionDetails.upgradeItemHrid) inputCost += inputPrice(actionDetails.upgradeItemHrid);
     for (const input of actionDetails.inputItems || []) {
-        const priceInfo = getItemPriceOutlierInfo(input.itemHrid, { context: 'profit', side: 'buy' });
-        let price = priceInfo.value || 0;
-        // Special case: Coins have no market price but have face value of 1
-        if (input.itemHrid === '/items/coin') {
-            if (price === 0) price = 1;
-        } else if (priceInfo.value === null) {
-            hasMissingPrice = true;
-        }
-        if (priceInfo.isOutlier) isOutlier = true;
+        const price = inputPrice(input.itemHrid);
         const effectiveCount = input.count * artisanReduction;
         inputCost += price * effectiveCount;
     }
@@ -552,14 +449,7 @@ function calculateProductionGoldPerHour(actionDetails, buffs, playerLevel, other
     // Profit per hour (with efficiency applied once)
     const grossProfitPerHour = actionsPerHour * profitPerAction * efficiencyMultiplier;
 
-    // Add bonus revenue from essence and rare find drops (same as tile calculation)
-    const bonusRevenue = calculateBonusRevenue(
-        actionDetails,
-        actionsPerHour,
-        equipment,
-        itemDetailMap,
-        otherEfficiency.houseRoomLevelOverride
-    );
+    const bonusRevenue = getActionBonusRevenue(actionDetails, actionsPerHour, context, otherEfficiency);
     if (bonusRevenue?.hasMissingPrices) hasMissingPrice = true;
     const efficiencyBoostedBonusRevenue = (bonusRevenue?.totalBonusRevenue || 0) * efficiencyMultiplier;
 
@@ -573,14 +463,14 @@ function calculateProductionGoldPerHour(actionDetails, buffs, playerLevel, other
 
 /**
  * Calculate Gold/hour for an alchemy action with a specific tea combination
- * @param {Object} alchemyContext - { actionType: 'coinify'|'decompose'|'transmute', itemHrid, enhancementLevel }
+ * @param {Object} alchemyContext - { actionType: 'coinify'|'decompose'|'transmute'|'unrefine', itemHrid, enhancementLevel }
  * @param {Object} buffs - Parsed tea buffs (includes alchemySuccess)
  * @param {Object} calcContext - { equipment, itemDetailMap } - the hypothetical equipment being
  *   scored (candidate or baseline), never the player's live gear
  * @param {string[]} teaHrids - The exact tea combination being scored (never the player's live
  *   drinks) - besides alchemy_success (carried separately via buffs/teaBonusOverride), this
  *   combo's own efficiency/wisdom/etc. contribution and its own tea cost both come from here.
- * @returns {{profitPerHour: number, hasMissingPrice: boolean}} Profit after all costs, and whether
+ * @returns {{profitPerHour: number, hasMissingPrice: boolean, isOutlier: boolean}} Profit after all costs, and whether
  *   the underlying calculator had to bail for lack of market data (e.g. no price for the item) -
  *   distinct from a genuine, priced 0/negative profit.
  */
@@ -588,38 +478,15 @@ function calculateAlchemyGoldPerHour(alchemyContext, buffs, calcContext, teaHrid
     const { actionType, itemHrid, enhancementLevel = 0 } = alchemyContext;
     const teaBonusOverride = buffs.alchemySuccess || 0;
 
-    // Speed/efficiency must reflect the hypothetical equipment actually being scored (this
-    // candidate/baseline), never the player's live-equipped gear - and drinks must be exactly the
-    // combo under test, never whatever the player happens to be drinking live right now. Passing
-    // this combo's own real drinks (not an empty array) lets the underlying calculator credit its
-    // real efficiency/wisdom contribution and charge its real tea cost - both derived from the
-    // SAME activeDrinks internally, so a combo can't get efficiency credit for a tea it wasn't
-    // actually charged for, or vice versa. teaBonusOverride still separately carries this combo's
-    // alchemy_success bonus for the success-rate search, which the calculator can't derive from
-    // the drink list alone (that's a `ratioBoost`, not a flat/efficiency buff).
+    // Candidate drinks supply both bonuses and costs. The separate ratioBoost
+    // override is needed for the calculator's success-rate search.
     const actionContext = {
         equipment: calcContext.equipment,
         drinks: (teaHrids || []).filter(Boolean).map((hrid) => ({ itemHrid: hrid })),
     };
 
-    let profitData = null;
-    if (actionType === 'coinify') {
-        profitData = alchemyProfitCalculator.calculateCoinifyProfit(
-            itemHrid,
-            enhancementLevel,
-            false,
-            teaBonusOverride,
-            actionContext
-        );
-    } else if (actionType === 'decompose') {
-        profitData = alchemyProfitCalculator.calculateDecomposeProfit(
-            itemHrid,
-            enhancementLevel,
-            false,
-            teaBonusOverride,
-            actionContext
-        );
-    } else if (actionType === 'transmute') {
+    let profitData;
+    if (actionType === 'transmute') {
         profitData = alchemyProfitCalculator.calculateTransmuteProfit(
             itemHrid,
             false,
@@ -627,14 +494,11 @@ function calculateAlchemyGoldPerHour(alchemyContext, buffs, calcContext, teaHrid
             null,
             actionContext
         );
-    } else if (actionType === 'unrefine') {
-        profitData = alchemyProfitCalculator.calculateUnrefineProfit(
-            itemHrid,
-            enhancementLevel,
-            false,
-            teaBonusOverride,
-            actionContext
-        );
+    } else {
+        const args = [itemHrid, enhancementLevel, false, teaBonusOverride, actionContext];
+        if (actionType === 'coinify') profitData = alchemyProfitCalculator.calculateCoinifyProfit(...args);
+        else if (actionType === 'decompose') profitData = alchemyProfitCalculator.calculateDecomposeProfit(...args);
+        else if (actionType === 'unrefine') profitData = alchemyProfitCalculator.calculateUnrefineProfit(...args);
     }
 
     if (!profitData) return { profitPerHour: 0, hasMissingPrice: true, isOutlier: false };
@@ -714,21 +578,9 @@ function calculateAlchemyXpPerHour(alchemyContext, buffs, playerLevel, otherEffi
 
     // Base XP from alchemy formula (depends on action type + item level)
     const itemLevel = itemDetails.itemLevel;
-    let baseXP;
-    switch (actionType) {
-        case 'coinify':
-            baseXP = itemLevel + 10;
-            break;
-        case 'decompose':
-        case 'unrefine': // Same XP multiplier as decompose (AlchemyExpMultiplierMap: 1.4 for both)
-            baseXP = itemLevel * 1.4 + 14;
-            break;
-        case 'transmute':
-            baseXP = itemLevel * 1.6 + 16;
-            break;
-        default:
-            return 0;
-    }
+    // Unrefine has Decompose's XP formula and its own guaranteed success rate.
+    const baseXP = getAlchemyBaseXP(actionType === 'unrefine' ? 'decompose' : actionType, itemLevel);
+    if (!baseXP) return 0;
 
     // Success rate with this tea's alchemy bonus (affects XP: failures give 10%)
     const teaBonusOverride = buffs.alchemySuccess || 0;
@@ -746,45 +598,26 @@ function calculateAlchemyXpPerHour(alchemyContext, buffs, playerLevel, otherEffi
     const successRate = Math.max(0, Math.min(1.0, baseSuccessRate * (1 + levelPenalty) * (1 + teaBonusOverride)));
 
     // XP per action: success gives full XP, failure gives 10%
-    // Wisdom multiplier, scoped to this scenario's equipment — never the live/saved context.
-    // Tea wisdom is excluded here (drinks: []) since buffs.wisdom already tracks this combo's tea.
-    const { equipment, itemDetailMap } = calcContext;
-    const xpData = calculateExperienceMultiplier('/skills/alchemy', '/action_types/alchemy', {
-        equipment,
-        drinks: [],
-        houseRoomLevelOverride: otherEfficiency.houseRoomLevelOverride,
-    });
-    const totalWisdomWithOurTea = xpData.totalWisdom + buffs.wisdom;
-    const charmExperience = xpData.charmExperience || 0;
-    const wisdomMultiplier = combineExperienceMultiplier(totalWisdomWithOurTea, charmExperience);
+    const wisdomMultiplier = getCandidateXpMultiplier(
+        '/skills/alchemy',
+        '/action_types/alchemy',
+        calcContext.equipment,
+        otherEfficiency,
+        buffs
+    );
 
     const fullXP = baseXP * wisdomMultiplier;
     const xpPerAction = successRate * fullXP + (1 - successRate) * fullXP * 0.1;
 
     // Actions per hour (uses item level for efficiency, not action level requirement)
-    const requiredLevel = itemLevel;
-    const teaSkillLevelBonus = buffs.skillLevels['alchemy'] || 0;
-    const equipmentSpeedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-    const equipmentEfficiencyBonus = parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-    const efficiencyData = calculateEfficiencyBreakdown({
-        requiredLevel,
-        skillLevel: playerLevel,
-        teaSkillLevelBonus,
-        actionLevelBonus: buffs.actionLevel,
-        houseEfficiency: otherEfficiency.house || 0,
-        equipmentEfficiency: equipmentEfficiencyBonus,
-        teaEfficiency: buffs.efficiency,
-        communityEfficiency: otherEfficiency.community || 0,
-        achievementEfficiency: otherEfficiency.achievement || 0,
-        personalEfficiency: otherEfficiency.personal || 0,
-        guildEfficiency: otherEfficiency.guild || 0,
-    });
-
-    const efficiencyMultiplier = calculateEfficiencyMultiplier(efficiencyData.totalEfficiency);
-    const baseTime = (actionDetails.baseTimeCost || 20e9) / 1e9;
-    const actionTime = baseTime / (1 + equipmentSpeedBonus + (otherEfficiency.speed || 0));
-    const baseActionsPerHour = calculateActionsPerHour(actionTime);
+    const { baseActionsPerHour, efficiencyMultiplier } = getActionRates(
+        actionDetails,
+        buffs,
+        playerLevel,
+        otherEfficiency,
+        calcContext,
+        itemLevel
+    );
     const actionsPerHour = calculateEffectiveActionsPerHour(baseActionsPerHour, efficiencyMultiplier);
 
     return actionsPerHour * xpPerAction;
@@ -840,13 +673,8 @@ function getActionsForSkill(skillName, playerLevel, selectedActionHrids = null) 
         if (selectedActionHrids && !selectedActionHrids.has(hrid)) continue;
 
         const requiredLevel = action.levelRequirement?.level || 1;
-        if (playerLevel >= requiredLevel) {
-            available.push(action);
-        } else if (selectedActionHrids) {
-            // An explicitly selected action keeps its exact identity in the fixed cohort even
-            // when locked at base level - a tea combination may unlock it (see
-            // isActionExecutable). Only the ordinary "All" listing (selectedActionHrids === null)
-            // pre-filters by base level for display purposes.
+        // Explicit selections stay in the cohort because a tea may unlock them.
+        if (selectedActionHrids || playerLevel >= requiredLevel) {
             available.push(action);
         } else {
             excluded.push({ action, reason: 'level', requiredLevel });
@@ -970,13 +798,8 @@ function getCommunityEfficiencyForActionType(actionType, isProduction, gameData)
  * Get other (non-tea) efficiency sources for an action type - house, community, achievement,
  * personal, guild (Force/Tempo), and the non-tea share of gathering/processing/gourmet.
  *
- * FAIL D / OPT-28: previously this independently re-collected all of these from dataManager
- * itself, duplicating the exact same house/achievement/personal/guild logic
- * getActionEfficiencyContext() already owns for profit-calculator.js and gathering-profit.js -
- * two independent implementations of the same math that could silently drift apart. Now sourced
- * from that one shared function instead, with drinksOverride: [] so its own tea-derived fields
- * stay at zero - tea-optimizer tracks the searched/hypothetical tea combo's contribution
- * separately via parseTeaBuffs(), which is what makes it a tea *search*.
+ * Exclude drinks from getActionEfficiencyContext because parseTeaBuffs scores
+ * each candidate's drinks separately (OPT-28).
  *
  * None of these values depend on equipment, skill level, or the specific action beyond its
  * actionType, so a minimal synthetic action is sufficient - this keeps the call decoupled from
@@ -1038,7 +861,8 @@ function buildNonTeaEfficiencySources(actionType, isProduction, houseRoomLevelOv
  * @param {string} goal - 'xp' or 'gold'
  * @param {string|null} locationName - Optional location name to filter actions (e.g., "Silly Cow Valley")
  * @param {string|null} actionNameFilter - Optional action name to restrict optimization to a single action
- * @returns {Object} Optimization result
+ * @returns {Object} Ranked alternatives, cohort counts and diagnostics including
+ *   per-action scores, candidate buffs and tea cost, or an error for invalid input.
  */
 export function findOptimalTeas(
     skillName,
@@ -1082,15 +906,12 @@ export function findOptimalTeas(
         }
     }
 
-    // Get drink concentration
     const equipment = equipmentOverride ?? dataManager.getEquipment();
     const drinkConcentration = getDrinkConcentration(equipment, gameData.itemDetailMap);
 
-    // Get relevant teas and generate combinations
     const relevantTeas = getRelevantTeas(normalizedSkill, goal);
     const combinations = generateCombinations(relevantTeas, constraints);
 
-    // Get actions for this skill (available and excluded)
     const actionData = getActionsForSkill(normalizedSkill, playerLevel, selectedActionHrids);
     let actions = actionData.available;
     let excludedActions = actionData.excluded;
@@ -1162,11 +983,7 @@ export function findOptimalTeas(
     for (const combo of combinations) {
         const buffs = parseTeaBuffs(combo, gameData.itemDetailMap, drinkConcentration);
 
-        // FAIL A / OPT-22/23: an explicitly selected action that's locked at base level stays in
-        // `actions` (see getActionsForSkill) so its exact identity survives in the fixed cohort,
-        // but a combo that doesn't actually unlock it can't legitimately run this scenario at all
-        // - exclude the whole combo rather than silently scoring around the locked action (which
-        // would either shrink the fixed cohort or credit an action that can't be performed).
+        // OPT-22/23: reject combinations that cannot run the entire selected cohort.
         const comboSkillLevelBonus = buffs.skillLevels[normalizedSkill] || 0;
         if (actions.some((action) => !isActionExecutable(action, playerLevel, comboSkillLevelBonus))) continue;
 
@@ -1187,11 +1004,7 @@ export function findOptimalTeas(
             if (goal === 'xp') {
                 score = calculateAlchemyXpPerHour(alchemyContext, buffs, playerLevel, otherEfficiency, calcContext);
             } else {
-                // Tea cost for this combo is already charged internally (calculateAlchemyGoldPerHour
-                // now passes the combo's own real drinks through, so the underlying calculator
-                // both credits its efficiency/wisdom contribution AND charges its real cost) -
-                // teaCostPerHour here must NOT also be subtracted, or this combo's tea cost would
-                // be double-counted.
+                // Alchemy already charges this combination through its drinks.
                 const goldResult = calculateAlchemyGoldPerHour(alchemyContext, buffs, calcContext, combo);
                 score = goldResult.profitPerHour;
                 if (goldResult.hasMissingPrice) hasMissingPrice = true;
@@ -1205,26 +1018,15 @@ export function findOptimalTeas(
                 let score;
                 if (goal === 'xp') {
                     score = calculateXpPerHour(action, buffs, playerLevel, otherEfficiency, calcContext);
-                } else if (isGathering) {
-                    const goldResult = calculateGatheringGoldPerHour(
-                        action,
-                        buffs,
-                        playerLevel,
-                        otherEfficiency,
-                        gameData,
-                        calcContext
-                    );
-                    score = goldResult.profitPerHour - teaCostPerHour.total;
-                    if (goldResult.hasMissingPrice) hasMissingPrice = true;
-                    if (goldResult.isOutlier) hasOutlierPrice = true;
                 } else {
-                    const goldResult = calculateProductionGoldPerHour(
+                    const goldResult = calculateGoldPerHour(
                         action,
                         buffs,
                         playerLevel,
                         otherEfficiency,
                         gameData,
-                        calcContext
+                        calcContext,
+                        isGathering
                     );
                     score = goldResult.profitPerHour - teaCostPerHour.total;
                     if (goldResult.hasMissingPrice) hasMissingPrice = true;
@@ -1283,8 +1085,7 @@ export function findOptimalTeas(
         }))
         .sort((a, b) => a.requiredLevel - b.requiredLevel);
 
-    // Handle case where no actions are available (all excluded by level)
-    if (results.length === 0 || !results[0]) {
+    if (results.length === 0) {
         return {
             optimal: null,
             isConsistent: false,
@@ -1304,9 +1105,7 @@ export function findOptimalTeas(
 
     // Check if top result is consistent across all actions
     const topResult = results[0];
-    const isConsistent = topResult.actionScores.every((as, _i, _arr) => {
-        return as.score > 0;
-    });
+    const isConsistent = topResult.profitableCount === topResult.actionScores.length;
 
     return {
         optimal: {
@@ -1372,6 +1171,22 @@ function getRepresentativeAlchemyItemHrid(playerLevel, itemDetailMap) {
     return bestHrid ?? fallbackHrid;
 }
 
+function getFixedEquipmentEfficiency(
+    actionType,
+    isProduction,
+    isGathering,
+    equipment,
+    gameData,
+    houseRoomLevelOverride = null
+) {
+    const otherEfficiency = buildNonTeaEfficiencySources(actionType, isProduction, houseRoomLevelOverride);
+    if (isGathering) {
+        const equipGathering = parseGatheringQuantityBonus(equipment, gameData.itemDetailMap);
+        if (equipGathering > 0) otherEfficiency.gathering = (otherEfficiency.gathering || 0) + equipGathering;
+    }
+    return otherEfficiency;
+}
+
 /**
  * Score a hypothetical equipment setup (optionally with a specific tea combination) for a skill
  * and goal. Used both to rank equipment candidates independently (teaHrids=[], the default) and
@@ -1389,9 +1204,8 @@ function getRepresentativeAlchemyItemHrid(playerLevel, itemDetailMap) {
  * @param {{hrid: string, level: number}|null} [houseRoomLevelOverride] - Hypothetical level for
  *   one specific house room (Skilling Optimizer house-room upgrade candidate scoring), applied on
  *   top of the character's real current levels for every other room - never mutates real state.
- * @returns {{score: number, hasMissingPrice: boolean}} Average XP/hr or Gold/hr across the
- *   selected action cohort, plus whether a required Gold price was unresolved (always false for
- *   'xp' goal, which never touches market prices)
+ * @returns {{score: number, hasMissingPrice: boolean, isOutlier: boolean}} Average score
+ *   across the fixed cohort with price flags. XP ignores costs but can report a tea outlier.
  */
 export function scoreEquipmentSetup(
     skillName,
@@ -1415,43 +1229,27 @@ export function scoreEquipmentSetup(
     const actionType = SKILL_TO_ACTION_TYPE[normalizedSkill];
     if (!actionType) return { score: 0, hasMissingPrice: false, isOutlier: false };
 
-    const otherEfficiency = buildNonTeaEfficiencySources(actionType, isProduction, houseRoomLevelOverride);
-
-    // Add equipment gathering quantity bonus — not captured by the standard speed/efficiency parsers
-    if (isGathering) {
-        const equipGathering = parseGatheringQuantityBonus(equipment, gameData.itemDetailMap);
-        if (equipGathering > 0) otherEfficiency.gathering = (otherEfficiency.gathering || 0) + equipGathering;
-    }
+    const otherEfficiency = getFixedEquipmentEfficiency(
+        actionType,
+        isProduction,
+        isGathering,
+        equipment,
+        gameData,
+        houseRoomLevelOverride
+    );
 
     const { available: actions } = getActionsForSkill(normalizedSkill, playerLevel, selectedActionHrids);
     if (!actions.length) return { score: 0, hasMissingPrice: false, isOutlier: false };
 
     const filteredTeas = (teaHrids || []).filter(Boolean);
     const drinkConcentration = getDrinkConcentration(equipment, gameData.itemDetailMap);
-    const buffs = filteredTeas.length
-        ? parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkConcentration)
-        : {
-              efficiency: 0,
-              wisdom: 0,
-              gathering: 0,
-              processing: 0,
-              artisan: 0,
-              gourmet: 0,
-              actionLevel: 0,
-              alchemySuccess: 0,
-              skillLevels: {},
-          };
+    const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkConcentration);
     const teaCostData = filteredTeas.length ? calculateTeaCostPerHour(filteredTeas, drinkConcentration) : null;
     const teaCostPerHour = teaCostData?.total || 0;
 
     const calcContext = { equipment, itemDetailMap: gameData.itemDetailMap };
 
-    // Alchemy XP is derived from item level, not from action data — standard calculateXpPerHour
-    // always returns 0 for alchemy. Alchemy Gold needs a real item+action-type to price against
-    // (Coinify/Decompose/Transmute economics are entirely item-specific) - with a resolved
-    // alchemyContext (the player's active/queued action, or a manual override), score both goals
-    // against it directly. Without one, XP falls back to a representative-item estimate and Gold
-    // fails closed to 0 rather than mistakenly returning an XP value for a Gold request.
+    // Context-free Alchemy can estimate XP from a representative item but cannot price Gold.
     if (normalizedSkill === 'alchemy') {
         if (!alchemyContext) {
             if (goal === 'gold') return { score: 0, hasMissingPrice: false, isOutlier: false };
@@ -1478,10 +1276,7 @@ export function scoreEquipmentSetup(
             };
         }
 
-        // Tea cost for this combo is already charged internally (calculateAlchemyGoldPerHour
-        // passes the combo's own real drinks through, so the underlying calculator both credits
-        // its efficiency/wisdom contribution AND charges its real cost) - teaCostPerHour here
-        // must NOT also be subtracted, or this combo's tea cost would be double-counted.
+        // The alchemy calculator charges the drinks internally.
         const goldResult = calculateAlchemyGoldPerHour(alchemyContext, buffs, calcContext, filteredTeas);
         return {
             score: goldResult.profitPerHour,
@@ -1491,46 +1286,26 @@ export function scoreEquipmentSetup(
     }
 
     let totalScore = 0;
-    let count = 0;
     let hasMissingPrice = false;
     let isOutlier = teaCostData?.hasOutlierPrice || false;
     const teaSkillLevelBonus = buffs.skillLevels[normalizedSkill] || 0;
 
     for (const action of actions) {
-        // FAIL A: an explicitly selected action that's locked at base level stays in `actions`
-        // (see getActionsForSkill). This fixed tea combination isn't being searched here, so if it
-        // doesn't unlock the action, that action simply can't run under this setup - score it as 0
-        // rather than crediting a reduced-but-nonzero rate for an action that couldn't execute at
-        // all, while still counting it in the fixed-cohort divisor below.
-        if (!isActionExecutable(action, playerLevel, teaSkillLevelBonus)) {
-            count++;
-            continue;
-        }
+        // Locked actions contribute zero but stay in the fixed divisor.
+        if (!isActionExecutable(action, playerLevel, teaSkillLevelBonus)) continue;
 
         let score;
         if (goal === 'xp') {
             score = calculateXpPerHour(action, buffs, playerLevel, otherEfficiency, calcContext);
-        } else if (isGathering) {
-            const goldResult = calculateGatheringGoldPerHour(
-                action,
-                buffs,
-                playerLevel,
-                otherEfficiency,
-                gameData,
-                calcContext
-            );
-            score = goldResult.profitPerHour;
-            if (goldResult.hasMissingPrice) hasMissingPrice = true;
-            if (goldResult.isOutlier) isOutlier = true;
-            if (filteredTeas.length) score -= teaCostPerHour;
         } else {
-            const goldResult = calculateProductionGoldPerHour(
+            const goldResult = calculateGoldPerHour(
                 action,
                 buffs,
                 playerLevel,
                 otherEfficiency,
                 gameData,
-                calcContext
+                calcContext,
+                isGathering
             );
             score = goldResult.profitPerHour;
             if (goldResult.hasMissingPrice) hasMissingPrice = true;
@@ -1541,12 +1316,19 @@ export function scoreEquipmentSetup(
         // Fixed cohort: every selected action contributes its signed score, whether profitable
         // or not, so the divisor never changes because an action becomes unprofitable.
         totalScore += score;
-        count++;
     }
 
-    return { score: count > 0 ? totalScore / count : 0, hasMissingPrice, isOutlier };
+    return { score: totalScore / actions.length, hasMissingPrice, isOutlier };
 }
 
+const PERCENT_SUFFIXES = new Map([
+    ['/buff_types/efficiency', '% eff'],
+    ['/buff_types/wisdom', '% XP'],
+    ['/buff_types/gathering', '% gathering'],
+    ['/buff_types/processing', '% processing'],
+    ['/buff_types/artisan', '% mat savings'],
+    ['/buff_types/gourmet', '% extra output'],
+]);
 /**
  * Get buff description for a tea
  * @param {string} teaHrid - Tea item HRID
@@ -1567,35 +1349,16 @@ export function getTeaBuffDescription(teaHrid, drinkConcentration = 0) {
         const scaledValue = baseValue * dcMultiplier;
         const dcBonus = baseValue * drinkConcentration;
 
-        switch (buff.typeHrid) {
-            case '/buff_types/efficiency':
-                descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% eff', true));
-                break;
-            case '/buff_types/wisdom':
-                descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% XP', true));
-                break;
-            case '/buff_types/gathering':
-                descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% gathering', true));
-                break;
-            case '/buff_types/processing':
-                descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% processing', true));
-                break;
-            case '/buff_types/artisan':
-                descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% mat savings', true));
-                break;
-            case '/buff_types/gourmet':
-                descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% extra output', true));
-                break;
-            case '/buff_types/action_level':
-                descriptions.push(formatBuffWithDC(scaledValue, dcBonus, ' action lvl', false));
-                break;
-            default:
-                if (buff.typeHrid.endsWith('_level')) {
-                    const skill = buff.typeHrid.match(/\/buff_types\/(\w+)_level/)?.[1];
-                    if (skill) {
-                        descriptions.push(formatBuffWithDC(scaledValue, dcBonus, ` ${skill}`, false));
-                    }
-                }
+        const suffix = PERCENT_SUFFIXES.get(buff.typeHrid);
+        if (suffix) {
+            descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, suffix, true));
+        } else if (buff.typeHrid === '/buff_types/action_level') {
+            descriptions.push(formatBuffWithDC(scaledValue, dcBonus, ' action lvl', false));
+        } else if (buff.typeHrid.endsWith('_level')) {
+            const skill = buff.typeHrid.match(/\/buff_types\/(\w+)_level/)?.[1];
+            if (skill) {
+                descriptions.push(formatBuffWithDC(scaledValue, dcBonus, ` ${skill}`, false));
+            }
         }
     }
 
@@ -1611,20 +1374,15 @@ export function getTeaBuffDescription(teaHrid, drinkConcentration = 0) {
  * @returns {string} Formatted string like "+8.8 tailoring (+.8)"
  */
 function formatBuffWithDC(scaledValue, dcBonus, suffix, isPercent) {
-    // Format the main value
-    const mainFormatted = isPercent
-        ? `+${Number.isInteger(scaledValue) ? scaledValue : formatFixed(scaledValue, 1)}${suffix}`
-        : `+${Number.isInteger(scaledValue) ? scaledValue : formatFixed(scaledValue, 1)}${suffix}`;
+    const mainFormatted = `+${Number.isInteger(scaledValue) ? scaledValue : formatFixed(scaledValue, 1)}${suffix}`;
 
     // If no DC bonus, just return the main value
     if (dcBonus === 0) {
         return mainFormatted;
     }
 
-    // Format the DC bonus (with % suffix if percentage)
-    const dcFormatted = isPercent
-        ? `(+${dcBonus < 1 ? formatFixed(dcBonus, 1) : dcBonus.toFixed(0)}%)`
-        : `(+${dcBonus < 1 ? formatFixed(dcBonus, 1) : dcBonus.toFixed(0)})`;
+    const bonus = dcBonus < 1 ? formatFixed(dcBonus, 1) : dcBonus.toFixed(0);
+    const dcFormatted = '(+' + bonus + (isPercent ? '%)' : ')');
 
     return `${mainFormatted} ${dcFormatted}`;
 }
@@ -1662,11 +1420,7 @@ export function calculateSkillPerformance(skillName, equipment, teaHrids, player
     const drinkConcentration = getDrinkConcentration(equipment, gameData.itemDetailMap);
     const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkConcentration);
 
-    const otherEfficiency = buildNonTeaEfficiencySources(actionType, isProduction);
-    if (isGathering) {
-        const equipGathering = parseGatheringQuantityBonus(equipment, gameData.itemDetailMap);
-        if (equipGathering > 0) otherEfficiency.gathering = (otherEfficiency.gathering || 0) + equipGathering;
-    }
+    const otherEfficiency = getFixedEquipmentEfficiency(actionType, isProduction, isGathering, equipment, gameData);
 
     const teaCost = calculateTeaCostPerHour(filteredTeas, drinkConcentration);
     const calcContext = { equipment, itemDetailMap: gameData.itemDetailMap };
@@ -1678,16 +1432,20 @@ export function calculateSkillPerformance(skillName, equipment, teaHrids, player
     const teaSkillLevelBonus = buffs.skillLevels[normalizedSkill] || 0;
 
     for (const action of actions) {
-        // FAIL A: this fixed drink selection isn't a search - if it doesn't unlock an explicitly
-        // selected but base-locked action, that action can't run at all under this setup. Credit
-        // it as 0 rather than a reduced-but-nonzero rate, but keep it in the fixed-cohort divisor.
+        // Locked actions contribute zero but stay in the fixed divisor.
         if (!isActionExecutable(action, playerLevel, teaSkillLevelBonus)) continue;
 
         totalXp += calculateXpPerHour(action, buffs, playerLevel, otherEfficiency, calcContext);
 
-        const goldResult = isGathering
-            ? calculateGatheringGoldPerHour(action, buffs, playerLevel, otherEfficiency, gameData, calcContext)
-            : calculateProductionGoldPerHour(action, buffs, playerLevel, otherEfficiency, gameData, calcContext);
+        const goldResult = calculateGoldPerHour(
+            action,
+            buffs,
+            playerLevel,
+            otherEfficiency,
+            gameData,
+            calcContext,
+            isGathering
+        );
         if (goldResult.hasMissingPrice) hasMissingPrice = true;
         if (goldResult.isOutlier) isOutlier = true;
         // Fixed cohort: every selected action contributes its signed Gold/hr, whether profitable

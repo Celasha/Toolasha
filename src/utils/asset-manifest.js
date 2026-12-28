@@ -21,7 +21,6 @@ const SPRITE_KEYS = {
 };
 
 let manifestPromise = null;
-let cachedUrls = null;
 
 /**
  * Sprite URLs named by the main bundle this page loaded.
@@ -86,7 +85,6 @@ async function readManifestSprites() {
  * @returns {Promise<Object>} Map of sprite key → full URL
  */
 async function fetchManifest() {
-    if (cachedUrls) return cachedUrls;
     if (manifestPromise) return manifestPromise;
 
     manifestPromise = (async () => {
@@ -94,8 +92,7 @@ async function fetchManifest() {
         const complete = Object.keys(SPRITE_KEYS).every((key) => urls[key]);
         if (!complete) urls = { ...(await readManifestSprites()), ...urls };
 
-        if (Object.keys(urls).length > 0) cachedUrls = urls;
-        else manifestPromise = null;
+        if (Object.keys(urls).length === 0) manifestPromise = null;
         return urls;
     })();
 

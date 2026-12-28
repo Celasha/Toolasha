@@ -16,8 +16,7 @@ export function createPauseRegistry(options = {}) {
     const connectionStateRef = options.connectionState || connectionState;
     let isPaused = false;
 
-    const normalizeId = (id) => (typeof id === 'string' ? id.trim() : id);
-    const isValidId = (id) => typeof id === 'string' && id.trim().length > 0;
+    const normalizeId = (id) => (typeof id === 'string' ? id.trim() : '');
 
     /**
      * Register pausable work by unique id.
@@ -26,12 +25,12 @@ export function createPauseRegistry(options = {}) {
      * @param {Function} resumeFn - Callback invoked on resume.
      */
     const register = (id, pauseFn, resumeFn) => {
-        if (!isValidId(id) || typeof pauseFn !== 'function' || typeof resumeFn !== 'function') {
+        const normalizedId = normalizeId(id);
+        if (!normalizedId || typeof pauseFn !== 'function' || typeof resumeFn !== 'function') {
             console.warn('[PauseRegistry] register called with invalid arguments');
             return;
         }
 
-        const normalizedId = normalizeId(id);
         if (registry.has(normalizedId)) {
             console.warn(`[PauseRegistry] register called with duplicate id: ${normalizedId}`);
         }
@@ -53,21 +52,18 @@ export function createPauseRegistry(options = {}) {
      * @param {string} id - Identifier to remove.
      */
     const unregister = (id) => {
-        if (!isValidId(id)) {
+        const normalizedId = normalizeId(id);
+        if (!normalizedId) {
             console.warn('[PauseRegistry] unregister called with invalid id');
             return;
         }
 
-        registry.delete(normalizeId(id));
+        registry.delete(normalizedId);
     };
 
     const callAll = (actionLabel, handlerKey) => {
         for (const [entryId, entry] of registry.entries()) {
             const handler = entry[handlerKey];
-            if (typeof handler !== 'function') {
-                continue;
-            }
-
             try {
                 handler();
             } catch (error) {
@@ -100,17 +96,9 @@ export function createPauseRegistry(options = {}) {
         callAll('resume', 'resumeFn');
     };
 
-    const handleDisconnected = () => {
-        pauseAll();
-    };
-
-    const handleReconnected = () => {
-        resumeAll();
-    };
-
     if (connectionStateRef && typeof connectionStateRef.on === 'function') {
-        connectionStateRef.on('disconnected', handleDisconnected);
-        connectionStateRef.on('reconnected', handleReconnected);
+        connectionStateRef.on('disconnected', pauseAll);
+        connectionStateRef.on('reconnected', resumeAll);
     } else {
         console.warn('[PauseRegistry] connectionState unavailable; pause/resume events not wired');
     }
@@ -123,8 +111,8 @@ export function createPauseRegistry(options = {}) {
             return;
         }
 
-        connectionStateRef.off('disconnected', handleDisconnected);
-        connectionStateRef.off('reconnected', handleReconnected);
+        connectionStateRef.off('disconnected', pauseAll);
+        connectionStateRef.off('reconnected', resumeAll);
     };
 
     return {

@@ -92,7 +92,7 @@ describe('timeReadable', () => {
             expect(timeReadable(86400)).toBe('1 day');
         });
 
-        test('formats days with hours and minutes', () => {
+        test('omits zero minutes', () => {
             expect(timeReadable(90000)).toBe('1 day 1h'); // Minutes omitted when 0
         });
 
@@ -101,7 +101,7 @@ describe('timeReadable', () => {
         });
 
         test('formats days, hours, and minutes', () => {
-            expect(timeReadable(93600)).toBe('1 day 2h'); // Minutes omitted when 0
+            expect(timeReadable(93660)).toBe('1 day 2h 1m');
         });
     });
 
@@ -111,8 +111,7 @@ describe('timeReadable', () => {
         });
 
         test('formats years, months, and days', () => {
-            expect(timeReadable(100000000)).toContain('year');
-            expect(timeReadable(100000000)).toContain('month');
+            expect(timeReadable(100000000)).toBe('3 years 2 months 2 days');
         });
 
         test('formats multiple years', () => {
@@ -417,6 +416,22 @@ describe('formatCompactNumber', () => {
 });
 
 describe('formatLargeNumber', () => {
+    test.each([
+        ['full', 1250000, '1,250,000'],
+        [false, 1250000, '1,250,000'],
+        ['compact', 1250000, '1.25M'],
+        ['threshold', 9999, '9,999'],
+        ['threshold', 10000, '10.00K'],
+        ['threshold', -12500, '-12.50K'],
+    ])('%s display mode for %i with configured precision', (mode, value, expected) => {
+        const settings = { formatting_useKMBFormat: mode, formatting_precision: '2' };
+        config.getSettingValue.withImplementation(
+            (key, fallback) => settings[key] ?? fallback,
+            () => {
+                expect(formatLargeNumber(value)).toBe(expected);
+            }
+        );
+    });
     test('uses K/M/B format when enabled', () => {
         expect(formatLargeNumber(1500000)).toBe('1.5M');
         expect(formatLargeNumber(2300)).toBe('2.3K');
@@ -537,6 +552,8 @@ describe('browser number format', () => {
         expect(formatKMB3Digits(8210)).toBe('8,21K');
         expect(networthFormatter(1234567)).toBe('1,23M');
         expect(formatPercentage(0.125)).toBe('12,5%');
+        expect(formatCompactNumber(1250, 2)).toBe('1,25K');
+        expect(formatLargeNumber(1250, 2)).toBe('1,25K');
         expect(formatWithSeparator(1234567.5)).toBe('1.234.567,5');
         expect(coinFormatter(1500)).toBe('1.500');
     });
@@ -569,8 +586,16 @@ describe('reused Intl formatters', () => {
         const first = createDateTimeFormatter();
         expect(dates.map(first)).toEqual(expected);
         expect(config.getSettingValue).toHaveBeenCalledTimes(2);
-        config.getSettingValue.mockReturnValueOnce('DD-MM').mockReturnValueOnce('12hour');
-        const next = createDateTimeFormatter();
+        expect(config.getSettingValue).toHaveBeenCalledWith('market_listingDateFormat', 'MM-DD');
+        expect(config.getSettingValue).toHaveBeenCalledWith('market_listingTimeFormat', '24hour');
+        const settings = { market_listingDateFormat: 'DD-MM', market_listingTimeFormat: '12hour' };
+        let next;
+        config.getSettingValue.withImplementation(
+            (key, fallback) => settings[key] ?? fallback,
+            () => {
+                next = createDateTimeFormatter();
+            }
+        );
         expect(next(dates[1])).toBe('24-12 3:04:03 PM');
         expect(first(dates[1])).toBe(expected[1]);
     });

@@ -166,11 +166,18 @@ describe('marketplace-autofill', () => {
         });
         const { modal, input } = makeBuyModal(component, { title: 'Buy Listing' });
         const inputEvents = vi.fn();
-        input.addEventListener('input', inputEvents);
+        const instanceSetter = vi.fn();
+        Object.defineProperty(input, 'value', {
+            configurable: true,
+            get: Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').get,
+            set: instanceSetter,
+        });
+        modal.addEventListener('input', inputEvents);
 
         emitModal(modal);
 
         expect(input.value).toBe('900');
+        expect(instanceSetter).not.toHaveBeenCalled();
         expect(inputEvents).toHaveBeenCalledTimes(1);
         expect(marketplaceSession.isActive(sessionId)).toBe(true);
         manager.cleanup();
@@ -293,6 +300,10 @@ describe('marketplace-autofill', () => {
 
     test('re-arm replaces an older item target and only the newest generation can fill', () => {
         const { manager, sessionId } = startManager({ quantityProvider: () => 11 });
+        const pending = makeMarketplaceComponent({ itemHrid: '/items/other' });
+        const stale = makeBuyModal(pending);
+        emitModal(stale.modal);
+        expect(stale.input.value).toBe('1');
         expect(
             manager.arm({
                 sessionId,
@@ -302,6 +313,9 @@ describe('marketplace-autofill', () => {
                 quantityProvider: () => 22,
             })
         ).toBe(true);
+        pending.state.itemHrid = '/items/cheese';
+        vi.advanceTimersByTime(1500);
+        expect(stale.input.value).toBe('1');
 
         const oldComponent = makeMarketplaceComponent({ itemHrid: '/items/cheese' });
         const oldModal = makeBuyModal(oldComponent);

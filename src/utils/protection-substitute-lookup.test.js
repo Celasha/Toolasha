@@ -30,6 +30,8 @@ beforeEach(() => {
 describe('isProtectionSubstitute', () => {
     test("true for an item appearing in some other item's protectionItemHrids", () => {
         expect(isProtectionSubstitute('/items/chimerical_quiver')).toBe(true);
+        expect(isProtectionSubstitute('/items/sinister_cape')).toBe(true);
+        expect(isProtectionSubstitute('/items/philosophers_mirror')).toBe(false);
     });
 
     test('false for an item that is not listed as a protection substitute anywhere', () => {

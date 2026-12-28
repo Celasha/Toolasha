@@ -78,18 +78,23 @@ describe('craft cost helpers', () => {
         state.settings.profitCalc_craftUpgradeItems = true;
         expect(calculateOneLevelCraftCost('/items/trident', 'ask')).toBe(410 + 700);
         expect(calculateOneLevelCraftCost('/items/trident', 'bid')).toBe(2 * 90 + 4 * 45 + 10 + 650);
+        state.productionCost = { '/items/jackalope|ask': 1200, '/items/fang|ask': 1 };
+        expect(calculateOneLevelCraftCost('/items/trident', 'ask')).toBe(1410);
     });
 
     test('an item without a recipe has no craft cost', () => {
         expect(calculateOneLevelCraftCost('/items/fang', 'ask')).toBe(0);
     });
 
-    test('the whole-tree cost always crafts the item itself and ignores task mode and time cost', () => {
+    test.each([
+        [true, false],
+        [false, true],
+    ])('whole-tree buy intermediates %s, skip processing %s', (buy, skip) => {
         planCalls.totalCost = 900;
         state.settings = {
-            actionPanel_craftingPlanBuyIntermediates: true,
-            actionPanel_craftingPlanNoProcessing: true,
-            actionPanel_craftingPlanTaskMode: true,
+            actionPanel_craftingPlanBuyIntermediates: buy,
+            actionPanel_craftingPlanNoProcessing: skip,
+            actionPanel_craftingPlanTaskMode: false,
             actionPanel_craftingPlanTimeCost: true,
         };
 
@@ -97,8 +102,8 @@ describe('craft cost helpers', () => {
 
         const [hrid, quantity, mode, , , , , buyRawOnly, forceRootCraft, timeCost, skipProcessing] = planCalls.calls[0];
         expect([hrid, quantity, mode]).toEqual(['/items/trident', 1, 'bid']);
-        expect(buyRawOnly).toBe(true);
-        expect(skipProcessing).toBe(true);
+        expect(buyRawOnly).toBe(buy);
+        expect(skipProcessing).toBe(skip);
         expect(forceRootCraft).toBe(true);
         expect(timeCost).toBe(0);
     });

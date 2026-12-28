@@ -59,6 +59,11 @@ describe('parseItemCount', () => {
         test('returns default on empty string', () => expect(parseItemCount('', 0)).toBe(0));
         test('returns default on null', () => expect(parseItemCount(null, 0)).toBe(0));
         test('returns default on unparseable', () => expect(parseItemCount('abc', 0)).toBe(0));
+        test('uses the omitted and explicit nonzero fallbacks', () => {
+            expect(parseItemCount('abc')).toBe(1);
+            expect(parseItemCount('abc', 7)).toBe(7);
+            expect(parseItemCount(null, 8)).toBe(8);
+        });
     });
 });
 

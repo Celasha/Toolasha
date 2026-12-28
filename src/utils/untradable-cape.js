@@ -50,7 +50,7 @@ export function isRefinedCape(itemHrid) {
  * @returns {number} 0, or the Mirror of Protection price when the setting is on "mirror"
  */
 export function getCapeBaseValue(side = 'buy') {
-    if (config.getSettingValue(CAPE_BASE_VALUE_SETTING, CAPE_BASE_VALUE_ZERO) !== CAPE_BASE_VALUE_MIRROR) {
+    if (getCapeBaseValueMode() !== CAPE_BASE_VALUE_MIRROR) {
         return 0;
     }
     return getItemPrice(MIRROR_OF_PROTECTION_HRID, { context: 'profit', side }) || 0;

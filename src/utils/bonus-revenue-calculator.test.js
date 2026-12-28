@@ -13,6 +13,7 @@ vi.mock('./market-data.js', () => ({
 vi.mock('../features/market/expected-value-calculator.js', () => ({
     default: {
         getCachedValue: vi.fn(),
+        calculateSingleContainer: vi.fn(),
     },
 }));
 
@@ -38,6 +39,8 @@ describe('calculateBonusRevenue', () => {
     });
 
     test('calculates bonus drops from base actions per hour', () => {
+        parseEssenceFindBonus.mockReturnValue(25);
+        parseRareFindBonus.mockReturnValue(100);
         const actionDetails = {
             type: '/action_types/gathering',
             essenceDropTable: [{ itemHrid: '/items/essence', minCount: 1, maxCount: 3, dropRate: 0.1 }],
@@ -50,16 +53,12 @@ describe('calculateBonusRevenue', () => {
 
         const result = calculateBonusRevenue(actionDetails, 100, new Map(), itemDetailMap);
 
-        expect(result.totalBonusRevenue).toBe(2000);
-        expect(result.bonusDrops).toHaveLength(2);
-
-        const essenceDrop = result.bonusDrops.find((drop) => drop.itemHrid === '/items/essence');
-        expect(essenceDrop.dropsPerHour).toBe(20);
-        expect(essenceDrop.revenuePerHour).toBe(1000);
-
-        const rareDrop = result.bonusDrops.find((drop) => drop.itemHrid === '/items/cache');
-        expect(rareDrop.dropsPerHour).toBe(5);
-        expect(rareDrop.revenuePerHour).toBe(1000);
+        expect(result.totalBonusRevenue).toBe(3250);
+        expect(result.bonusDrops).toMatchObject([
+            { type: 'essence', itemHrid: '/items/essence', dropsPerHour: 25, revenuePerHour: 1250 },
+            { type: 'rare_find', itemHrid: '/items/cache', dropsPerHour: 10, revenuePerHour: 2000 },
+        ]);
+        expect(expectedValueCalculator.calculateSingleContainer).not.toHaveBeenCalled();
     });
 
     test('flags an essence drop as outlier when the bid price was substituted, instead of reading marketAPI.getPrice raw', () => {
@@ -86,6 +85,7 @@ describe('calculateBonusRevenue', () => {
 
         const result = calculateBonusRevenue(actionDetails, 100, new Map(), itemDetailMap);
 
+        expect(getItemPriceOutlierInfo).toHaveBeenCalledWith('/items/gem', { mode: 'bid' });
         expect(result.bonusDrops[0].isOutlier).toBe(true);
     });
 
@@ -105,6 +105,8 @@ describe('calculateBonusRevenue', () => {
     });
 
     test('openable-container drops (EV-derived) are never flagged as outlier', () => {
+        expectedValueCalculator.getCachedValue.mockReturnValueOnce(null);
+        expectedValueCalculator.calculateSingleContainer.mockReturnValueOnce(300);
         const actionDetails = {
             type: '/action_types/gathering',
             rareDropTable: [{ itemHrid: '/items/cache', minCount: 1, maxCount: 1, dropRate: 0.05 }],
@@ -113,6 +115,8 @@ describe('calculateBonusRevenue', () => {
 
         const result = calculateBonusRevenue(actionDetails, 100, new Map(), itemDetailMap);
 
+        expect(expectedValueCalculator.calculateSingleContainer).toHaveBeenCalledWith('/items/cache');
+        expect(result.totalBonusRevenue).toBe(1500);
         expect(result.bonusDrops[0].isOutlier).toBe(false);
         expect(getItemPriceOutlierInfo).not.toHaveBeenCalled();
     });

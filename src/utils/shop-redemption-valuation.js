@@ -54,7 +54,7 @@ export function resolveCurrencyValue(currencyHrid, { containerValueLookup } = {}
             }
         }
         if (!(outputValue > 0)) continue;
-        const valuePerToken = (outputValue * (entry.outputCount || 1)) / entry.tokenCost;
+        const valuePerToken = (outputValue * entry.outputCount) / entry.tokenCost;
         if (valuePerToken > bestValuePerToken) {
             bestValuePerToken = valuePerToken;
             bestIsOutlier = isOutlier;
@@ -81,7 +81,7 @@ export function resolveShopRedemptionValue(itemHrid, opts = {}) {
     const currencyValue = resolveCurrencyValue(purchase.currencyHrid, opts);
     if (!currencyValue || !(currencyValue.value > 0)) return null;
 
-    const outputCount = purchase.outputCount || 1;
+    const outputCount = purchase.outputCount;
     return {
         value: (currencyValue.value * purchase.tokenCost) / outputCount,
         isOutlier: currencyValue.isOutlier || false,

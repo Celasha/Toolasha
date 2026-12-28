@@ -209,6 +209,17 @@ describe('getItemPrices', () => {
         });
     });
 
+    test('reports a corrected Bid independently from the original Ask', () => {
+        setPrice('/items/sword', 7, 1100, 1);
+        setReference('/items/sword', 7, 1000);
+        expect(getItemPrices('/items/sword', 7)).toEqual({
+            ask: 1100,
+            bid: 1000,
+            average: 1050,
+            askOutlier: false,
+            bidOutlier: true,
+        });
+    });
     test('both flags are false when nothing was substituted', () => {
         setPrice('/items/sword', 0, 1000, 900);
         setReference('/items/sword', 0, 1000);
