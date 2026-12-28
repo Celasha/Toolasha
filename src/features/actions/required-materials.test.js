@@ -35,10 +35,6 @@ vi.mock('../../utils/material-calculator.js', () => ({
     calculateMaterialRequirements: mockCalculateMaterialRequirements,
     isArtisanTeaOutOfStock: vi.fn(() => false),
 }));
-vi.mock('../../utils/action-panel-helper.js', async () => {
-    const actual = await vi.importActual('../../utils/action-panel-helper.js');
-    return actual;
-});
 vi.mock('../../utils/game-lookups.js', () => ({
     getActionHridFromName: vi.fn(() => '/actions/crafting/sword'),
     getActionHridFromFiber: vi.fn(() => null),
@@ -114,11 +110,16 @@ describe('required-materials — queue-change refresh', () => {
             { itemHrid: '/items/log', required: 100, queued: 0, missing: 0 },
         ]);
 
-        buildPanel('5');
+        const input = buildPanel('5').querySelector('input');
         requiredMaterials.initialize();
         requiredMaterials.cleanup();
-        buildPanel('5');
+        mockCalculateMaterialRequirements.mockClear();
+        input.dispatchEvent(new Event('input'));
+        expect(mockCalculateMaterialRequirements).not.toHaveBeenCalled();
         requiredMaterials.initialize();
+        mockCalculateMaterialRequirements.mockClear();
+        input.dispatchEvent(new Event('input'));
+        expect(mockCalculateMaterialRequirements).toHaveBeenCalledOnce();
 
         expect(fakeDataManager.listenerCount('actions_updated')).toBe(1);
     });

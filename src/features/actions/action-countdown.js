@@ -35,7 +35,6 @@ class ActionCountdown {
         if (!this.settingChangeHandler) {
             this.settingChangeHandler = (enabled) => {
                 if (enabled) {
-                    this.initialized = false;
                     this.initialize();
                 } else {
                     this.disable();
@@ -69,11 +68,14 @@ class ActionCountdown {
         this._startLoop();
     }
 
+    _resolveSpan() {
+        if (!this.spanEl?.isConnected) this.spanEl = this.textEl?.querySelector('span');
+        return this.spanEl;
+    }
+
     _parseTotalTime() {
-        if (!this.textEl) return;
-        const span = this.spanEl?.isConnected ? this.spanEl : this.textEl.querySelector('span');
+        const span = this._resolveSpan();
         if (!span) return;
-        this.spanEl = span;
 
         const values = normalizeGameNumbers(span.textContent).match(/\d+(?:\.\d+)?/g);
         if (!values?.length) return;
@@ -81,8 +83,8 @@ class ActionCountdown {
         // When the span already contains our own "remaining / total" rendering,
         // the final value is the duration. Parsing the first value would gradually
         // shrink totalTime after every action completion.
-        const val = Number(values.length > 1 ? values[values.length - 1] : values[0]);
-        if (!isNaN(val) && val > 0) {
+        const val = Number(values.at(-1));
+        if (val > 0) {
             this.totalTime = val;
         }
     }
@@ -107,11 +109,9 @@ class ActionCountdown {
 
         for (const child of parent.children) {
             if (child === this.textEl) continue;
-            if (child.children.length > 0) {
-                for (const grandchild of child.children) {
-                    if (grandchild.className?.includes('innerBar')) {
-                        return grandchild;
-                    }
+            for (const grandchild of child.children) {
+                if (grandchild.className?.includes('innerBar')) {
+                    return grandchild;
                 }
             }
         }
@@ -149,9 +149,8 @@ class ActionCountdown {
             if (!this.totalTime) return;
         }
 
-        const span = this.spanEl?.isConnected ? this.spanEl : this.textEl.querySelector('span');
+        const span = this._resolveSpan();
         if (!span) return;
-        this.spanEl = span;
 
         if (!this.fillBar || !this.fillBar.isConnected) {
             this.fillBar = this._findFillBar();
@@ -178,7 +177,7 @@ class ActionCountdown {
 
         if (remaining === undefined && this.lastCompletedAt) {
             const elapsed = (Date.now() - this.lastCompletedAt) / 1000;
-            remaining = Math.max(0, this.totalTime - elapsed);
+            remaining = this.totalTime - elapsed;
         }
 
         if (remaining !== undefined) {
@@ -194,7 +193,7 @@ class ActionCountdown {
             this.parseTimeout = null;
         }
         if (this.textEl && this.totalTime) {
-            const span = this.spanEl?.isConnected ? this.spanEl : this.textEl.querySelector('span');
+            const span = this._resolveSpan();
             if (span) {
                 span.textContent = formatFixed(this.totalTime, 1) + 's';
             }

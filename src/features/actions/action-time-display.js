@@ -2,7 +2,7 @@
  * Action Time Display Module
  *
  * Displays estimated completion time for queued actions.
- * Uses WebSocket data from data-manager instead of DOM scraping.
+ * Matches cached action data to native header and queue labels.
  *
  * Features:
  * - Appends stats to game's action name (queue count, time/action, actions/hr)
@@ -11,6 +11,7 @@
  * - Queue tooltip enhancement (time for each action + total)
  */
 
+import { GATHERING_TYPES } from '../../utils/profit-constants.js';
 import dataManager from '../../core/data-manager.js';
 import config from '../../core/config.js';
 import domObserver from '../../core/dom-observer.js';
@@ -47,14 +48,35 @@ import { translateGameName, getActionName, getItemName } from '../../utils/game-
 import { getItemHridFromName } from '../../utils/game-lookups.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
-/**
- * Format a completion Date as a clock string, respecting user's time/date format settings.
- * @param {Date} completionTime
- * @param {boolean} includeDate - Whether to include the date portion
- * @returns {string}
- */
-function formatCompletionTime(completionTime, includeDate) {
+function formatCompletionTime(seconds) {
+    const completionTime = new Date();
+    completionTime.setSeconds(completionTime.getSeconds() + seconds);
+    const includeDate = completionTime.toDateString() !== new Date().toDateString();
     return formatDateTime(completionTime, { includeDate, includeTime: true, includeSeconds: true });
+}
+
+function getLimitLabel(limitType) {
+    if (limitType === 'gold') return t('actionTimeDisplay.limitLabelGold');
+    if (limitType?.startsWith('material:')) return t('actionTimeDisplay.limitLabelMat');
+    if (limitType?.startsWith('upgrade:')) return t('actionTimeDisplay.limitLabelUpgrade');
+    return t('actionTimeDisplay.limitLabelMax');
+}
+
+// Callers need to distinguish unavailable timing from a genuinely finished action.
+function unavailableTiming(isInfinite, isEnhancing) {
+    return {
+        totalTime: 0,
+        actionTimeSeconds: 0,
+        count: 0,
+        baseActionsNeeded: 0,
+        isTrulyInfinite: isInfinite,
+        isInfinite,
+        materialLimit: null,
+        limitType: null,
+        limitLabel: '',
+        isEnhancing,
+        timingUnavailable: true,
+    };
 }
 
 /**
@@ -73,8 +95,7 @@ function buildTimeRemainingText(mode, relativeStr, absoluteStr) {
 
 /**
  * Build the " Complete in X · Complete at Y" suffix for a queued action, per the
- * actionQueue_completionTimeStyle setting. Returns '' when the row has no reachable completion
- * (i.e. a truly-infinite action is queued at or before this row).
+ * actionQueue_completionTimeStyle setting. Callers skip unreachable rows.
  * @param {number} accumulatedTime - Cumulative seconds from now until this row finishes.
  * @returns {string}
  */
@@ -86,10 +107,7 @@ function buildCompletionText(accumulatedTime) {
         parts.push(t('actionTimeDisplay.completeIn', { time: timeReadable(accumulatedTime) }));
     }
     if (style === 'absolute' || style === 'both') {
-        const completionDate = new Date();
-        completionDate.setSeconds(completionDate.getSeconds() + accumulatedTime);
-        const isToday = completionDate.toDateString() === new Date().toDateString();
-        parts.push(t('actionTimeDisplay.completeAt', { time: formatCompletionTime(completionDate, !isToday) }));
+        parts.push(t('actionTimeDisplay.completeAt', { time: formatCompletionTime(accumulatedTime) }));
     }
 
     return parts.length ? ` ${parts.join(' · ')}` : '';
@@ -128,13 +146,11 @@ function actionNameMatches(actionHrid, actionName, domName) {
         return false;
     }
     const translatedActionName = getActionName(actionHrid, actionName);
+    const matches = (name) => actionName === name || translatedActionName === name;
     return (
-        actionName === domName ||
-        translatedActionName === domName ||
-        (domName.includes('★') && actionName === domName.replace(/\s*★/, ' (R)')) ||
-        (domName.includes('(R)') && actionName === domName.replace(/\s*\(R\)/, ' ★')) ||
-        (domName.includes('★') && translatedActionName === domName.replace(/\s*★/, ' (R)')) ||
-        (domName.includes('(R)') && translatedActionName === domName.replace(/\s*\(R\)/, ' ★'))
+        matches(domName) ||
+        (domName.includes('★') && matches(domName.replace(/\s*★/, ' (R)'))) ||
+        (domName.includes('(R)') && matches(domName.replace(/\s*\(R\)/, ' ★')))
     );
 }
 
@@ -150,10 +166,7 @@ function isToolashaInjectedElement(element) {
         return true;
     }
     const className = typeof element.className === 'string' ? element.className : '';
-    return className
-        .split(/\s+/)
-        .filter(Boolean)
-        .some((token) => token.startsWith('mwi-'));
+    return className.split(/\s+/).some((token) => token.startsWith('mwi-'));
 }
 
 // Marks a native QueuedActions edit-menu once Toolasha has enhanced it, so the width contract
@@ -224,7 +237,6 @@ export class ActionTimeDisplay {
         this.displayElement = null;
         this.profitElement = null;
         this.isInitialized = false;
-        this.updateTimer = null;
         this.unregisterQueueObserver = null;
         this.actionNameObserver = null;
         this.queueMenuObserver = null; // Observer for queue menu mutations
@@ -364,23 +376,9 @@ export class ActionTimeDisplay {
         });
 
         this.cleanupRegistry.registerCleanup(() => {
-            if (this.updateTimer) {
-                clearInterval(this.updateTimer);
-                this.updateTimer = null;
-            }
-        });
-
-        this.cleanupRegistry.registerCleanup(() => {
             if (this.actionNameObserver) {
                 this.actionNameObserver();
                 this.actionNameObserver = null;
-            }
-        });
-
-        this.cleanupRegistry.registerCleanup(() => {
-            if (this.queueMenuObserver) {
-                this.queueMenuObserver();
-                this.queueMenuObserver = null;
             }
         });
 
@@ -396,7 +394,7 @@ export class ActionTimeDisplay {
 
         this.initializeActionNameWatcher();
 
-        // Initialize queue tooltip observer
+        // Watch the native queue menu.
         this.initializeQueueObserver();
 
         // Initialize queue hover tooltip observer
@@ -435,21 +433,21 @@ export class ActionTimeDisplay {
             'ActionTimeDisplay-Queue',
             'QueuedActions_queuedActionsEditMenu',
             (queueMenu) => {
+                if (!queueMenu.isConnected) return;
                 // classList.add is a no-op if already present, so repeated mounts/reorders of the
                 // same element can never duplicate the marker.
                 queueMenu.classList.add(QUEUE_EDIT_MENU_MARKER_CLASS);
 
                 this.injectQueueTimes(queueMenu);
-
                 this.setupQueueMenuObserver(queueMenu);
             }
         );
 
         this.cleanupRegistry.registerCleanup(() => {
-            if (this.unregisterQueueObserver) {
-                this.unregisterQueueObserver();
-                this.unregisterQueueObserver = null;
-            }
+            this.queueMenuObserver?.();
+            this.queueMenuObserver = null;
+            this.unregisterQueueObserver?.();
+            this.unregisterQueueObserver = null;
         });
 
         this.cleanupRegistry.registerCleanup(() => {
@@ -564,7 +562,7 @@ export class ActionTimeDisplay {
                 }
 
                 // Add completion time
-                if (!hasInfinite && !hasTimingUnavailable && !result.isTrulyInfinite && !result.timingUnavailable) {
+                if (!hasInfinite && !hasTimingUnavailable) {
                     timeText += buildCompletionText(accumulatedTime);
                 }
 
@@ -644,8 +642,7 @@ export class ActionTimeDisplay {
         if (!actionNameElement || !actionNameElement.textContent) return null;
 
         const actionNameText = this.getCleanActionName(actionNameElement);
-        const sorted = [...currentActions].sort((a, b) => a.ordinal - b.ordinal);
-        const currentAction = this.matchCurrentActionFromText(sorted.slice(0, 1), actionNameText);
+        const currentAction = this._matchFrontAction(currentActions, actionNameText);
 
         if (!currentAction) return null;
 
@@ -677,7 +674,6 @@ export class ActionTimeDisplay {
      * @returns {Object} { totalTime, actionTimeSeconds, count, baseActionsNeeded, isTrulyInfinite, isInfinite, materialLimit, limitType, limitLabel, isEnhancing }
      */
     calculateSingleQueueActionTime(actionObj, actionDetails, inventoryLookup, actionContext = null) {
-        const context = actionContext ?? resolveActionContext(actionDetails.type);
         const isEnhancing = actionDetails.type === '/action_types/enhancing';
         const isInfinite = !actionObj.hasMaxCount || actionObj.actionHrid.includes('/combat/');
 
@@ -688,24 +684,11 @@ export class ActionTimeDisplay {
         let isTrulyInfinite = false;
         let materialLimit = null;
         let limitType = null;
-        let limitLabel = '';
 
         if (isEnhancing) {
             const enhancingTime = this.calculateEnhancingQueueTime(actionObj, actionDetails, inventoryLookup);
             if (enhancingTime?.timingUnavailable) {
-                return {
-                    totalTime: 0,
-                    actionTimeSeconds: 0,
-                    count: 0,
-                    baseActionsNeeded: 0,
-                    isTrulyInfinite: isInfinite,
-                    isInfinite,
-                    materialLimit: null,
-                    limitType: null,
-                    limitLabel: '',
-                    isEnhancing,
-                    timingUnavailable: true,
-                };
+                return unavailableTiming(isInfinite, isEnhancing);
             } else if (enhancingTime) {
                 count = enhancingTime.count;
                 totalTime = enhancingTime.totalTime;
@@ -715,24 +698,9 @@ export class ActionTimeDisplay {
                 totalTime = Infinity;
             }
         } else {
+            const context = actionContext ?? resolveActionContext(actionDetails.type);
             const timeData = this.calculateActionTime(actionDetails, actionObj.actionHrid, context);
-            if (!timeData) {
-                return {
-                    totalTime: 0,
-                    actionTimeSeconds: 0,
-                    count: 0,
-                    baseActionsNeeded: 0,
-                    isTrulyInfinite: isInfinite,
-                    isInfinite,
-                    materialLimit: null,
-                    limitType: null,
-                    limitLabel: '',
-                    isEnhancing,
-                    // Calculation failure, not a genuine zero-duration/zero-work result - callers
-                    // must fail closed to uncertain rather than treat this as an ended action.
-                    timingUnavailable: true,
-                };
-            }
+            if (!timeData) return unavailableTiming(isInfinite, isEnhancing);
 
             const { actionTime, totalEfficiency } = timeData;
 
@@ -782,17 +750,6 @@ export class ActionTimeDisplay {
             }
         }
 
-        // Derive limit label
-        if (limitType === 'gold') {
-            limitLabel = t('actionTimeDisplay.limitLabelGold');
-        } else if (limitType && limitType.startsWith('material:')) {
-            limitLabel = t('actionTimeDisplay.limitLabelMat');
-        } else if (limitType && limitType.startsWith('upgrade:')) {
-            limitLabel = t('actionTimeDisplay.limitLabelUpgrade');
-        } else {
-            limitLabel = t('actionTimeDisplay.limitLabelMax');
-        }
-
         return {
             totalTime,
             actionTimeSeconds,
@@ -802,7 +759,7 @@ export class ActionTimeDisplay {
             isInfinite,
             materialLimit,
             limitType,
-            limitLabel,
+            limitLabel: getLimitLabel(limitType),
             isEnhancing,
         };
     }
@@ -823,9 +780,7 @@ export class ActionTimeDisplay {
                     return;
                 }
 
-                this.createDisplayPanel();
-                this.setupActionNameObserver(actionNameElement);
-                this.updateDisplay();
+                this._mountHeader(actionNameElement);
             }
         );
     }
@@ -839,29 +794,16 @@ export class ActionTimeDisplay {
             return;
         }
 
-        if (this.queueMenuObserver) {
-            this.queueMenuObserver();
-            this.queueMenuObserver = null;
-        }
+        this.queueMenuObserver?.();
+        this.queueMenuObserver = createMutationWatcher(queueMenu, (mutations, observer) => {
+            if (!queueMenu.isConnected) return;
+            // Late profit writes touch only our placeholders. A mixed batch still includes a native change.
+            if (mutations.every(({ target }) => target.classList?.contains('mwi-queue-action-profit'))) return;
 
-        this.queueMenuObserver = createMutationWatcher(
-            queueMenu,
-            () => {
-                // Disconnect to prevent infinite loop (our injection triggers mutations)
-                if (this.queueMenuObserver) {
-                    this.queueMenuObserver();
-                    this.queueMenuObserver = null;
-                }
-
-                // Queue DOM changed (reordering) - re-inject times
-                // NOTE: Reconnection happens inside injectQueueTimes after async completes
-                this.injectQueueTimes(queueMenu);
-            },
-            {
-                childList: true,
-                subtree: true,
-            }
-        );
+            this.injectQueueTimes(queueMenu);
+            // Discard our synchronous row edits while continuing to watch for reorders during quotes.
+            observer.takeRecords();
+        });
     }
 
     /**
@@ -903,9 +845,7 @@ export class ActionTimeDisplay {
         const actionNameElement = document.querySelector('div[class*="Header_actionName"]');
 
         if (actionNameElement) {
-            this.createDisplayPanel();
-            this.setupActionNameObserver(actionNameElement);
-            this.updateDisplay();
+            this._mountHeader(actionNameElement);
         } else {
             // Not found, try again in 200ms
             if (this.waitForPanelTimeout) {
@@ -915,8 +855,13 @@ export class ActionTimeDisplay {
                 this.waitForPanelTimeout = null;
                 this.waitForActionPanel();
             }, 200);
-            this.cleanupRegistry.registerTimeout(this.waitForPanelTimeout);
         }
+    }
+
+    _mountHeader(actionNameElement) {
+        this.createDisplayPanel();
+        this.setupActionNameObserver(actionNameElement);
+        this.updateDisplay();
     }
 
     /**
@@ -1027,17 +972,6 @@ export class ActionTimeDisplay {
             white-space: pre-wrap;
         `;
         this.displayElement.parentNode.insertBefore(this.profitElement, this.displayElement.nextSibling);
-
-        this.cleanupRegistry.registerCleanup(() => {
-            if (this.displayElement && this.displayElement.parentNode) {
-                this.displayElement.parentNode.removeChild(this.displayElement);
-            }
-            this.displayElement = null;
-            if (this.profitElement && this.profitElement.parentNode) {
-                this.profitElement.parentNode.removeChild(this.profitElement);
-            }
-            this.profitElement = null;
-        });
     }
 
     /**
@@ -1110,14 +1044,7 @@ export class ActionTimeDisplay {
 
         // Find the matching action in cache
         const cachedActions = dataManager.getCurrentActions();
-        let action;
-
-        // Match against the front action (lowest ordinal = most active).
-        // Sort needed because the array is in insertion order, not ordinal order.
-        if (cachedActions.length > 0) {
-            const sorted = cachedActions.sort((a, b) => a.ordinal - b.ordinal);
-            action = this.matchCurrentActionFromText(sorted.slice(0, 1), actionNameText);
-        }
+        const action = this._matchFrontAction(cachedActions, actionNameText);
 
         if (!action) {
             this.displayElement.innerHTML = '';
@@ -1274,7 +1201,7 @@ export class ActionTimeDisplay {
         const equipment = liveActionContext.equipment;
         const skills = dataManager.getSkills();
         const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-        this.lastLiveContextSignature = this.buildLiveContextSignature(action, actionDetails);
+        this.lastLiveContextSignature = this.buildLiveContextSignature(action, actionDetails, liveActionContext);
 
         // For alchemy actions, use item level for efficiency calculation (not action requirement)
         let levelRequirementOverride = undefined;
@@ -1325,9 +1252,6 @@ export class ActionTimeDisplay {
 
         // Calculate items per hour based on action type
         let itemsPerHour;
-
-        // Gathering action types (need special handling for dropTable)
-        const GATHERING_TYPES = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
 
         // Production action types that benefit from Gourmet Tea
         const PRODUCTION_TYPES = ['/action_types/brewing', '/action_types/cooking'];
@@ -1444,15 +1368,7 @@ export class ActionTimeDisplay {
             remainingQueuedActions = Infinity;
         }
 
-        // Calculate time-consuming actions needed
-        let baseActionsNeeded;
-        if (!action.hasMaxCount && materialLimit !== null) {
-            // Material-limited infinite action - convert queued actions to time-consuming actions
-            baseActionsNeeded = Math.ceil(materialLimit / avgActionsPerBaseAction);
-        } else {
-            // Finite action or inventory-count infinite - remainingQueuedActions is queued actions
-            baseActionsNeeded = Math.ceil(remainingQueuedActions / avgActionsPerBaseAction);
-        }
+        const baseActionsNeeded = Math.ceil(remainingQueuedActions / avgActionsPerBaseAction);
         // Subtract time already elapsed in the currently in-progress base action — baseActionsNeeded
         // counts that active unit as a full one, so without this the ETA re-anchors to a fresh full
         // action on every reload/remount instead of continuing from the server-side unit boundary.
@@ -1499,18 +1415,6 @@ export class ActionTimeDisplay {
             }
         }
 
-        // Calculate completion time
-        const completionTime = new Date();
-        completionTime.setSeconds(completionTime.getSeconds() + totalTimeSeconds);
-
-        // Format time strings (timeReadable handles days/hours/minutes properly)
-        const timeStr = timeReadable(totalTimeSeconds);
-
-        // Format completion time
-        const now = new Date();
-        const isToday = completionTime.toDateString() === now.toDateString();
-        const clockTime = formatCompletionTime(completionTime, !isToday);
-
         // Build display HTML
         // Line 1: Append stats to game's action name div
         const statsToAppend = [];
@@ -1556,25 +1460,21 @@ export class ActionTimeDisplay {
 
         // Line 2: Time estimates in our div
         const timeRemainingMode = config.getSettingValue('actionBar_showTimeRemaining', 'both');
-        if (
-            timeRemainingMode !== 'none' &&
-            remainingQueuedActions !== Infinity &&
-            !isNaN(remainingQueuedActions) &&
-            remainingQueuedActions > 0
-        ) {
+        if (timeRemainingMode !== 'none' && remainingQueuedActions !== Infinity && remainingQueuedActions > 0) {
             const itemIconHtml = this.getItemIconHtml(limitingItemHrid);
             const matsLabel = itemIconHtml ? `${itemIconHtml}:` : '';
             let recycleHtml = '';
             if (recycleTimeSeconds !== null) {
-                const recycleCompletion = new Date();
-                recycleCompletion.setSeconds(recycleCompletion.getSeconds() + recycleTimeSeconds);
                 const recycleTimeStr = timeReadable(recycleTimeSeconds);
-                const recycleIsToday = recycleCompletion.toDateString() === new Date().toDateString();
-                const recycleClockTime = formatCompletionTime(recycleCompletion, !recycleIsToday);
+                const recycleClockTime = formatCompletionTime(recycleTimeSeconds);
                 const recycleText = buildTimeRemainingText(timeRemainingMode, recycleTimeStr, recycleClockTime);
                 recycleHtml = `<span style="color:#4dd0a0; margin-left:12px; font-size:11px;">${t('actionTimeDisplay.estWithRecycle', { text: recycleText })}</span>`;
             }
-            const timeText = buildTimeRemainingText(timeRemainingMode, timeStr, clockTime);
+            const timeText = buildTimeRemainingText(
+                timeRemainingMode,
+                timeReadable(totalTimeSeconds),
+                formatCompletionTime(totalTimeSeconds)
+            );
             this.displayElement.innerHTML = `<span style="display: inline-flex; flex-wrap: nowrap; align-items: baseline; gap: 0.25em;"><span>⏱</span>${matsLabel} ${timeText}</span>${recycleHtml}`;
         } else {
             this.displayElement.innerHTML = '';
@@ -1587,10 +1487,6 @@ export class ActionTimeDisplay {
         this.reconnectActionNameObserver(actionNameElement);
     }
 
-    /**
-     * Reconnect action name observer after making our changes
-     * @param {HTMLElement} actionNameElement - Action name element
-     */
     /**
      * The game's recent-loot chips sit in a zero-height container inside the current-action block.
      * Once that block has no width cap, a long run of chips would stretch it (and the HP/MP bars)
@@ -1616,24 +1512,7 @@ export class ActionTimeDisplay {
             return;
         }
 
-        if (this.actionNameObserver) {
-            this.actionNameObserver();
-        }
-
-        this.actionNameObserver = createMutationWatcher(
-            actionNameElement,
-            (mutations) => {
-                if (this.isSelfInflictedMutation(mutations)) {
-                    return;
-                }
-                this.updateDisplay();
-            },
-            {
-                childList: true,
-                characterData: true,
-                subtree: true,
-            }
-        );
+        this.setupActionNameObserver(actionNameElement);
     }
 
     /**
@@ -1641,7 +1520,6 @@ export class ActionTimeDisplay {
      * @param {Object} action - Current action object from dataManager
      * @param {Object} actionDetails - Action details
      * @param {HTMLElement} actionNameElement - Action name DOM element
-     * @param {string} displayMode - Display mode ('full', 'compact', 'minimal')
      */
     buildEnhancingDisplay(action, actionDetails, actionNameElement) {
         // Parse primaryItemHash to get item HRID and current enhancement level
@@ -1695,27 +1573,20 @@ export class ActionTimeDisplay {
         const baseRate = currentLevel < BASE_SUCCESS_RATES.length ? BASE_SUCCESS_RATES[currentLevel] : 30;
         const actualSuccessRate = usesMirror ? 100 : Math.min(100, baseRate * successMultiplier);
 
-        // Determine queue count
-        let queuedActions;
         let materialLimit = null;
         let limitingItemHrid = null;
 
-        if (action.hasMaxCount) {
-            queuedActions = action.maxCount - action.currentCount;
-        } else {
+        if (!action.hasMaxCount) {
             // Infinite action — calculate material limit from enhancementCosts
             const inventory = dataManager.getInventory();
             const inventoryLookup = this.buildInventoryLookup(inventory);
             const limitResult = this.calculateMaterialLimit(actionDetails, inventoryLookup, 0, action);
             if (limitResult) {
                 materialLimit = limitResult.maxActions;
-                queuedActions = materialLimit;
                 // Extract item HRID from limitType (e.g. "material:/items/foo" → "/items/foo")
                 if (limitResult.limitType?.startsWith('material:')) {
                     limitingItemHrid = limitResult.limitType.slice('material:'.length);
                 }
-            } else {
-                queuedActions = Infinity;
             }
 
             // Also check protection item availability if protection is active
@@ -1733,8 +1604,7 @@ export class ActionTimeDisplay {
                         const maxAttemptsFromProtection =
                             protectionRatio > 0 ? Math.floor(availableProtections / protectionRatio) : Infinity;
 
-                        if (maxAttemptsFromProtection < queuedActions) {
-                            queuedActions = maxAttemptsFromProtection;
+                        if (maxAttemptsFromProtection < (materialLimit ?? Infinity)) {
                             materialLimit = maxAttemptsFromProtection;
                             limitingItemHrid = protectionItemHrid;
                         }
@@ -1746,8 +1616,7 @@ export class ActionTimeDisplay {
             if (usesMirror) {
                 const byHrid = inventoryLookup?.byHrid || {};
                 const availableMirrors = byHrid['/items/philosophers_mirror'] || 0;
-                if (availableMirrors < queuedActions) {
-                    queuedActions = availableMirrors;
+                if (availableMirrors < (materialLimit ?? Infinity)) {
                     materialLimit = availableMirrors;
                     limitingItemHrid = '/items/philosophers_mirror';
                 }
@@ -1791,7 +1660,7 @@ export class ActionTimeDisplay {
             }
         }
 
-        // Build stats line — enhancing is always infinite, so skip queue count display
+        // Enhancing stats omit the queue count.
         const statsToAppend = [];
 
         if (config.getSetting('actionBar_showActionDuration')) {
@@ -1813,12 +1682,7 @@ export class ActionTimeDisplay {
         if (timeRemainingMode !== 'none' && materialTime !== null && materialTime > 0 && isFinite(materialTime)) {
             const timeStr = timeReadable(materialTime);
 
-            const completionTime = new Date();
-            completionTime.setSeconds(completionTime.getSeconds() + materialTime);
-
-            const now = new Date();
-            const isToday = completionTime.toDateString() === now.toDateString();
-            const clockTime = formatCompletionTime(completionTime, !isToday);
+            const clockTime = formatCompletionTime(materialTime);
 
             const itemIconHtml = this.getItemIconHtml(limitingItemHrid);
             const matsLabel = itemIconHtml ? `${itemIconHtml}:` : t('actionTimeDisplay.matsLabel');
@@ -1894,10 +1758,7 @@ export class ActionTimeDisplay {
             queuedActions = limitResult?.maxActions ?? Infinity;
         }
 
-        const realisticActions =
-            queuedActions === Infinity
-                ? predictions.expectedAttempts
-                : Math.min(queuedActions, predictions.expectedAttempts);
+        const realisticActions = Math.min(queuedActions, predictions.expectedAttempts);
         const elapsedInCurrentUnit = dataManager.getElapsedSecondsInCurrentUnit(
             actionObj.id,
             actionObj.currentCount,
@@ -1960,6 +1821,14 @@ export class ActionTimeDisplay {
         }
     }
 
+    _matchFrontAction(actions, actionNameText) {
+        // Cache insertion order can differ from queue order. Preserve ties and the original array.
+        let front = null;
+        for (const action of actions) {
+            if (!front || action.ordinal < front.ordinal) front = action;
+        }
+        return front && this.matchCurrentActionFromText([front], actionNameText);
+    }
     matchCurrentActionFromText(currentActions, actionNameText) {
         const { actionNameFromDom, itemNameFromDom } = this.parseActionNameFromDom(actionNameText);
         const itemHridFromDom = this.buildItemHridFromName(itemNameFromDom || actionNameFromDom);
@@ -2034,7 +1903,6 @@ export class ActionTimeDisplay {
                 this.scheduleUpdateRetry(attempt + 1);
             }
         }, delays[attempt]);
-        this.cleanupRegistry.registerTimeout(this.retryUpdateTimeout);
     }
 
     /**
@@ -2045,10 +1913,8 @@ export class ActionTimeDisplay {
     getCleanActionName(actionNameElement) {
         // Walk direct children to join their text with spaces, preserving word boundaries
         // that textContent would collapse (e.g. <span>Dragon</span><span>Fruit</span> → "Dragon Fruit")
-        const markerSpan = actionNameElement.querySelector('.mwi-appended-stats');
         const parts = [];
         for (const node of actionNameElement.childNodes) {
-            if (node === markerSpan) continue;
             // Skip Toolasha-injected children (e.g. the combat battle counter's
             // #mwi-battle-counter span) so their text can't pollute the game's action
             // name and break current-action matching - in any locale.
@@ -2080,9 +1946,6 @@ export class ActionTimeDisplay {
         // Clear any previous appended stats
         this.clearAppendedStats(actionNameElement);
 
-        // Get clean action name before appending stats
-        const cleanActionName = this.getCleanActionName(actionNameElement);
-
         // Create marker span for our additions
         const statsSpan = document.createElement('span');
         statsSpan.className = 'mwi-appended-stats';
@@ -2102,7 +1965,7 @@ export class ActionTimeDisplay {
                 vertical-align: bottom;
             `;
             // Set full text as tooltip on both stats span and parent element
-            const fullText = cleanActionName + ' ' + statsText;
+            const fullText = this.getCleanActionName(actionNameElement) + ' ' + statsText;
             statsSpan.setAttribute('title', fullText);
             actionNameElement.setAttribute('title', fullText);
         } else {
@@ -2125,10 +1988,10 @@ export class ActionTimeDisplay {
      * resolveCurrentActionContext() plus the other live modifiers the calculation reads.
      * @param {Object} action
      * @param {Object} actionDetails
+     * @param {Object} [context] Current equipment and drinks, when already resolved
      * @returns {string}
      */
-    buildLiveContextSignature(action, actionDetails) {
-        const context = resolveCurrentActionContext(actionDetails.type);
+    buildLiveContextSignature(action, actionDetails, context = resolveCurrentActionContext(actionDetails.type)) {
         const equipment = Array.from(context.equipment?.entries?.() || [])
             .map(([location, item]) => `${location}:${item?.itemHrid || ''}:${item?.enhancementLevel ?? 0}`)
             .sort();
@@ -2231,9 +2094,6 @@ export class ActionTimeDisplay {
     }
 
     /**
-     * Build inventory lookup maps for fast material queries
-     * @param {Array} inventory - Character inventory items
-    /**
      * Build an inline SVG icon HTML string for an item HRID.
      * Returns an empty string if the sprite URL cannot be found or no HRID given.
      * @param {string|null} itemHrid - e.g. "/items/mirror_of_protection"
@@ -2299,7 +2159,7 @@ export class ActionTimeDisplay {
         const byHrid = lookup?.byHrid || {};
         const byEnhancedKey = lookup?.byEnhancedKey || {};
 
-        // Check for primaryItemHash (ONLY for Alchemy actions: Coinify, Decompose, Transmute)
+        // Alchemy uses the primary item to disambiguate translated action names.
         // Crafting actions also have primaryItemHash but should use the standard input/upgrade logic
         // Format: "characterID::itemLocation::itemHrid::enhancementLevel"
         const isEnhancingAction = actionDetails.type === '/action_types/enhancing';
@@ -2435,7 +2295,7 @@ export class ActionTimeDisplay {
      * Match an action from cache by reading its name from a queue div
      * @param {HTMLElement} actionDiv - The queue action div element
      * @param {Array} cachedActions - Array of actions from dataManager
-     * @returns {Object|null} Matched action object or null
+     * @returns {Object|null|undefined} Matched action or an empty result
      */
     matchActionFromDiv(actionDiv, cachedActions, usedActionIds = new Set()) {
         // Find the action text element within the div
@@ -2501,6 +2361,7 @@ export class ActionTimeDisplay {
         // Parse action name (same logic as main display; tolerates the full-width colon
         // the game renders in Chinese, e.g. "炼金：林中精华")
         const { actionName: actionNameFromDiv, itemName: itemNameFromDiv } = splitActionAndItemNames(actionNameText);
+        let itemHridCandidates;
 
         // Match action from cache (same logic as main display, excluding already-used actions)
         return cachedActions.find((a) => {
@@ -2519,13 +2380,15 @@ export class ActionTimeDisplay {
                 // The item part of the label is likewise localized; resolve it through the
                 // dual-name index first and keep the English slug form only as a fallback
                 // for names the index cannot resolve.
-                const itemHridCandidates = new Set();
-                const resolvedItemHrid = itemNameFromDiv ? getItemHridFromName(itemNameFromDiv) : null;
-                if (resolvedItemHrid) {
-                    itemHridCandidates.add(resolvedItemHrid);
+                if (!itemHridCandidates) {
+                    itemHridCandidates = new Set();
+                    const resolvedItemHrid = itemNameFromDiv ? getItemHridFromName(itemNameFromDiv) : null;
+                    if (resolvedItemHrid) {
+                        itemHridCandidates.add(resolvedItemHrid);
+                    }
+                    const slugSource = itemNameFromDiv || actionNameFromDiv;
+                    itemHridCandidates.add(`/items/${slugSource.toLowerCase().replace(/\s+/g, '_')}`);
                 }
-                const slugSource = itemNameFromDiv || actionNameFromDiv;
-                itemHridCandidates.add(`/items/${slugSource.toLowerCase().replace(/\s+/g, '_')}`);
                 const outputItems = actionDetails.outputItems || [];
                 const dropTable = actionDetails.dropTable || [];
                 const matchesOutput = outputItems.some((item) => itemHridCandidates.has(item.itemHrid));
@@ -2558,12 +2421,12 @@ export class ActionTimeDisplay {
     }
 
     /**
-     * Inject time display into queue tooltip
+     * Inject time display into the queue menu
      * @param {HTMLElement} queueMenu - Queue menu container element
      */
     injectQueueTimes(queueMenu) {
-        // Track if we need to reconnect observer at the end
-        let shouldReconnectObserver = false;
+        // A replacement or reorder supersedes the previous quote even when the new queue is empty.
+        this.activeProfitCalculationId = null;
 
         try {
             // Get all queued actions
@@ -2588,9 +2451,6 @@ export class ActionTimeDisplay {
                 existingTotal.remove();
             }
 
-            // Observer is already disconnected by callback - we'll reconnect in finally
-            shouldReconnectObserver = true;
-
             let accumulatedTime = 0;
             let hasInfinite = false;
             let hasTimingUnavailable = false;
@@ -2601,8 +2461,7 @@ export class ActionTimeDisplay {
             const actionNameElement = document.querySelector('div[class*="Header_actionName"]');
             if (actionNameElement && actionNameElement.textContent) {
                 const actionNameText = this.getCleanActionName(actionNameElement);
-                const sorted = [...currentActions].sort((a, b) => a.ordinal - b.ordinal);
-                currentAction = this.matchCurrentActionFromText(sorted.slice(0, 1), actionNameText);
+                currentAction = this._matchFrontAction(currentActions, actionNameText);
             }
 
             // Calculate time for current action to include in total
@@ -2629,8 +2488,6 @@ export class ActionTimeDisplay {
                         if (enhancingTime?.timingUnavailable) {
                             hasTimingUnavailable = true;
                         } else if (enhancingTime) {
-                            count = enhancingTime.count;
-                            actionTimeSeconds = enhancingTime.totalTime;
                             accumulatedTime += enhancingTime.totalTime;
                         } else if (isInfinite) {
                             hasInfinite = true;
@@ -2714,9 +2571,7 @@ export class ActionTimeDisplay {
                         actionsToCalculate.push({
                             actionHrid: currentAction.actionHrid,
                             primaryItemHash: currentAction.primaryItemHash || null,
-                            timeSeconds: actionTimeSeconds,
                             count: count,
-                            baseActionsNeeded: baseActionsNeeded,
                         });
                     }
                 }
@@ -2727,8 +2582,7 @@ export class ActionTimeDisplay {
             // Track used action IDs to prevent duplicate matching (e.g., two identical infinite actions)
             const usedActionIds = new Set();
 
-            // CRITICAL FIX: Always mark current action as used to prevent queue from matching it
-            // The isCurrentActionInQueue flag only controls whether we add current action time to total
+            // A queued row must never reuse the current action's identity.
             if (currentAction) {
                 usedActionIds.add(currentAction.id);
             }
@@ -2791,9 +2645,7 @@ export class ActionTimeDisplay {
                         hasTimingUnavailable = true;
                         totalTime = 0;
                     } else if (enhancingTime) {
-                        count = enhancingTime.count;
                         totalTime = enhancingTime.totalTime;
-                        actionTimeSeconds = enhancingTime.totalTime;
                         accumulatedTime += enhancingTime.totalTime;
                     } else if (isInfinite) {
                         isTrulyInfinite = true;
@@ -2864,9 +2716,7 @@ export class ActionTimeDisplay {
                     actionsToCalculate.push({
                         actionHrid: actionObj.actionHrid,
                         primaryItemHash: actionObj.primaryItemHash || null,
-                        timeSeconds: actionTimeSeconds,
                         count: count,
-                        baseActionsNeeded: baseActionsNeeded,
                         divIndex: divIndex, // Store index to match back to DOM element
                     });
                 }
@@ -2879,7 +2729,7 @@ export class ActionTimeDisplay {
                 if (config.getSetting('actionQueue')) {
                     // Format completion time
                     let completionText = '';
-                    if (!hasInfinite && !hasTimingUnavailable && !isTrulyInfinite && !isRowTimingUnavailable) {
+                    if (!hasInfinite && !hasTimingUnavailable) {
                         completionText = buildCompletionText(accumulatedTime);
                     }
 
@@ -2897,17 +2747,7 @@ export class ActionTimeDisplay {
                     } else if (isTrulyInfinite) {
                         timeDiv.textContent = '[∞]';
                     } else if (isInfinite && materialLimit !== null) {
-                        // Material-limited infinite action
-                        let limitLabel = '';
-                        if (limitType === 'gold') {
-                            limitLabel = t('actionTimeDisplay.limitLabelGold');
-                        } else if (limitType && limitType.startsWith('material:')) {
-                            limitLabel = t('actionTimeDisplay.limitLabelMat');
-                        } else if (limitType && limitType.startsWith('upgrade:')) {
-                            limitLabel = t('actionTimeDisplay.limitLabelUpgrade');
-                        } else {
-                            limitLabel = t('actionTimeDisplay.limitLabelMax');
-                        }
+                        const limitLabel = getLimitLabel(limitType);
                         const timeStr = timeReadable(totalTime);
                         timeDiv.textContent = `[${timeStr} · ${limitLabel}: ${this.formatLargeNumber(materialLimit)}]${completionText}`;
                     } else {
@@ -3002,18 +2842,11 @@ export class ActionTimeDisplay {
 
                 // Calculate profit asynchronously (non-blocking)
                 if (willShowValue) {
-                    // Async will handle observer reconnection after updates complete
-                    shouldReconnectObserver = false;
                     this.calculateAndDisplayTotalProfit(totalDiv, actionsToCalculate, totalText, queueMenu);
                 }
             }
         } catch (error) {
             console.error('[Toolasha] Error injecting queue times:', error);
-        } finally {
-            // Reconnect observer only if async didn't take over
-            if (shouldReconnectObserver) {
-                this.setupQueueMenuObserver(queueMenu);
-            }
         }
     }
 
@@ -3022,31 +2855,32 @@ export class ActionTimeDisplay {
      * @param {HTMLElement} totalDiv - The total display div element
      * @param {Array} actionsToCalculate - Array of {actionHrid, timeSeconds, count, baseActionsNeeded, divIndex} objects
      * @param {string} baseText - Base text (time) to prepend
-     * @param {HTMLElement} queueMenu - Queue menu element to reconnect observer after updates
+     * @param {HTMLElement} queueMenu - Menu containing this calculation's profit placeholders
      */
     async calculateAndDisplayTotalProfit(totalDiv, actionsToCalculate, baseText, queueMenu) {
-        // Generate unique ID for this calculation to prevent race conditions
-        const calculationId = Date.now() + Math.random();
+        const calculationId = Symbol();
         this.activeProfitCalculationId = calculationId;
 
         try {
             let totalProfit = 0;
             let hasProfitData = false;
 
-            // Create all profit calculation promises at once (parallel execution)
-            const profitPromises = actionsToCalculate.map(
-                (action) =>
-                    Promise.race([
+            const profitPromises = actionsToCalculate.map(async (action) => {
+                let timeout;
+                try {
+                    return await Promise.race([
                         this.calculateProfitForAction(action),
-                        new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 500)),
-                    ]).catch(() => null) // Convert rejections to null
-            );
-
-            // Wait for all calculations to complete in parallel
+                        new Promise((resolve) => {
+                            timeout = setTimeout(() => resolve(null), 500);
+                        }),
+                    ]);
+                } finally {
+                    clearTimeout(timeout);
+                }
+            });
             const results = await Promise.allSettled(profitPromises);
 
-            // Check if this calculation is still valid (character might have switched)
-            if (this.activeProfitCalculationId !== calculationId) {
+            if (this.activeProfitCalculationId !== calculationId || !queueMenu.isConnected || !totalDiv.isConnected) {
                 return;
             }
 
@@ -3061,7 +2895,7 @@ export class ActionTimeDisplay {
                     // Update individual action's profit display
                     const action = actionsToCalculate[index];
                     if (action.divIndex !== undefined) {
-                        const profitDiv = document.querySelector(
+                        const profitDiv = queueMenu.querySelector(
                             `.mwi-queue-action-profit[data-div-index="${action.divIndex}"]`
                         );
                         if (profitDiv) {
@@ -3101,16 +2935,12 @@ export class ActionTimeDisplay {
             }
         } catch (error) {
             console.warn('[Action Time Display] Error calculating total profit:', error);
-        } finally {
-            // CRITICAL: Reconnect mutation observer after ALL DOM updates are complete
-            // This prevents infinite loop by ensuring observer only reconnects once all profit divs are updated
-            this.setupQueueMenuObserver(queueMenu);
         }
     }
 
     /**
      * Calculate profit or estimated value for a single action based on action count
-     * @param {Object} action - Action object with {actionHrid, timeSeconds, count, baseActionsNeeded}
+     * @param {Object} action - Action identity, optional primary item hash and count
      * @returns {Promise<number|null>} Total value (profit or revenue) or null if unavailable
      */
     async calculateProfitForAction(action) {
@@ -3314,9 +3144,10 @@ export class ActionTimeDisplay {
      */
     disable() {
         this.cleanupRegistry.cleanupAll();
+        this.displayElement?.remove();
+        this.profitElement?.remove();
         this.displayElement = null;
         this.profitElement = null;
-        this.updateTimer = null;
         this.unregisterQueueObserver = null;
         this.actionNameObserver = null;
         this.queueMenuObserver = null;

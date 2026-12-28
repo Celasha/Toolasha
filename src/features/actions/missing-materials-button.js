@@ -1,6 +1,6 @@
 /**
  * Missing Materials Marketplace Button
- * Adds button to production and enhancement panels that opens marketplace with tabs for missing materials
+ * Opens marketplace tabs for missing production, enhancement and Alchemy materials.
  */
 
 import dataManager from '../../core/data-manager.js';
@@ -8,12 +8,8 @@ import config from '../../core/config.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
 import { marketplaceSession, MARKETPLACE_OWNER } from '../../core/marketplace-session.js';
-import {
-    findActionInput,
-    attachInputListeners,
-    performInitialUpdate,
-    refreshActionPanels,
-} from '../../utils/action-panel-helper.js';
+import { findActionInput, refreshActionPanels } from '../../utils/action-panel-helper.js';
+import { trackActionPanelInputs } from './action-panel-inputs.js';
 import {
     calculateMaterialRequirements,
     mergeMaterialsByItem,
@@ -41,28 +37,23 @@ import { getProtectionItemFromUI, getProtectFromLevelFromUI } from './enhancemen
 import { calculateEnhancementPath } from '../enhancement/tooltip-enhancement.js';
 import { getEnhancingParams } from '../../utils/enhancement-config.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
-import { getActionHridFromName, getActionHridFromFiber } from '../../utils/game-lookups.js';
+import { getActionHridFromPanel } from '../../utils/action-panel-identity.js';
+import { findActionNavigator } from '../../utils/item-navigation.js';
+import { PRODUCTION_TYPES } from '../../utils/profit-constants.js';
 import { getOrCreateProductionToolsBlock, normalizeProductionToolsBlock } from './production-tools-layout.js';
 import { getActionName, getItemName, translateGameName } from '../../utils/game-i18n.js';
 import { attachMaterialButtonHover } from '../../utils/ui-components.js';
 
-/**
- * Module-level state
- */
 let cleanupObserver = null;
 let nativeTabExitCleanup = null;
-const currentMaterialsTabs = [];
 let domObserverUnregister = null;
 let enhancementDomObserverUnregister = null;
-let processedPanels = new WeakSet();
-let processedEnhancingPanels = new WeakSet();
+const productionInputs = trackActionPanelInputs(updateButtonForPanel);
 const enhancingPanelWatchers = new Map();
 let alchemyDomObserverUnregister = null;
-let processedAlchemyPanels = new WeakSet();
 const alchemyPanelWatchers = new Map();
 let alchemyDebounceTimeout = null;
 let catalystWhatIfUnsubscribe = null;
-let inventoryUpdateHandler = null;
 let activeWorkflowModel = null;
 let actionsSessionId = null;
 let enhancingReturnGeneration = 0;
@@ -75,16 +66,13 @@ const autofillManager = createAutofillManager('MissingMats-Actions');
  */
 let enhancementDebounceTimeout = null;
 
-/**
- * Production action types (where button should appear)
- */
-const PRODUCTION_TYPES = [
-    '/action_types/brewing',
-    '/action_types/cooking',
-    '/action_types/cheesesmithing',
-    '/action_types/crafting',
-    '/action_types/tailoring',
-];
+function isMissingTradeable(material) {
+    return material.isTradeable !== false && Number(material.missing) > 0;
+}
+
+function refreshAlchemyPanels() {
+    document.querySelectorAll(ALCHEMY_PANEL_SELECTOR).forEach(updateAlchemyButton);
+}
 
 /**
  * Initialize missing materials button feature
@@ -92,33 +80,26 @@ const PRODUCTION_TYPES = [
 export function initialize() {
     autofillManager.initialize();
 
-    // Watch for production action panels appearing
     domObserverUnregister = domObserver.onClass(
         'MissingMaterialsButton-ActionPanel',
         'SkillActionDetail_skillActionDetail',
-        () => processActionPanels()
+        productionInputs.scan
     );
 
-    // Watch for enhancement panels appearing
     enhancementDomObserverUnregister = domObserver.onClass(
         'MissingMaterialsButton-EnhancingPanel',
         'SkillActionDetail_enhancingComponent__17bOx',
-        (panel) => processEnhancingPanel(panel)
+        processEnhancingPanel
     );
 
     // The Alchemy button also covers the catalyst picked in the profit display's what-if
     catalystWhatIfUnsubscribe?.();
-    catalystWhatIfUnsubscribe = onCatalystWhatIfChange(() => {
-        document
-            .querySelectorAll('[class*="SkillActionDetail_alchemyComponent"]')
-            .forEach((panel) => updateAlchemyButton(panel));
-    });
+    catalystWhatIfUnsubscribe = onCatalystWhatIfChange(refreshAlchemyPanels);
 
-    // Watch for Alchemy panels appearing
     alchemyDomObserverUnregister = domObserver.onClass(
         'MissingMaterialsButton-AlchemyPanel',
         'SkillActionDetail_alchemyComponent',
-        (panel) => processAlchemyPanel(panel)
+        processAlchemyPanel
     );
 
     // Refresh the queue-aware button state when the finite action queue changes (add/remove),
@@ -128,15 +109,12 @@ export function initialize() {
         dataManager.off('actions_updated', actionsUpdatedHandler);
     }
     actionsUpdatedHandler = () => {
-        refreshActionPanels((panel, value) => updateButtonForPanel(panel, value));
-        document
-            .querySelectorAll('[class*="SkillActionDetail_alchemyComponent"]')
-            .forEach((panel) => updateAlchemyButton(panel));
+        refreshActionPanels(updateButtonForPanel);
+        refreshAlchemyPanels();
     };
     dataManager.on('actions_updated', actionsUpdatedHandler);
 
-    // Process existing panels
-    processActionPanels();
+    productionInputs.scan();
     processExistingEnhancingPanels();
     processExistingAlchemyPanels();
 }
@@ -146,12 +124,7 @@ export function initialize() {
  */
 export function cleanup() {
     enhancingReturnGeneration += 1;
-    const activeSessionId = actionsSessionId ?? activeWorkflowModel?.sessionId ?? null;
-    if (activeSessionId !== null && marketplaceSession.isActive(activeSessionId)) {
-        marketplaceSession.end(activeSessionId);
-    } else {
-        teardownActionsMarketplaceSession();
-    }
+    handleMarketplaceCleanup();
 
     if (domObserverUnregister) {
         domObserverUnregister();
@@ -178,17 +151,7 @@ export function cleanup() {
         actionsUpdatedHandler = null;
     }
 
-    // Disconnect marketplace cleanup observer
-    if (cleanupObserver) {
-        cleanupObserver();
-        cleanupObserver = null;
-    }
-
     autofillManager.cleanup();
-
-    // Remove any existing custom tabs
-    handleMarketplaceCleanup();
-
     for (const unwatchPanel of enhancingPanelWatchers.values()) {
         unwatchPanel();
     }
@@ -199,10 +162,7 @@ export function cleanup() {
     }
     alchemyPanelWatchers.clear();
 
-    // Clear processed panels
-    processedPanels = new WeakSet();
-    processedEnhancingPanels = new WeakSet();
-    processedAlchemyPanels = new WeakSet();
+    productionInputs.clear();
 
     // Clear enhancement debounce
     if (enhancementDebounceTimeout) {
@@ -216,38 +176,6 @@ export function cleanup() {
     }
 
     timerRegistry.clearAll();
-}
-
-/**
- * Process action panels - watch for input changes
- */
-function processActionPanels() {
-    const panels = document.querySelectorAll('[class*="SkillActionDetail_skillActionDetail"]');
-
-    panels.forEach((panel) => {
-        if (processedPanels.has(panel)) {
-            return;
-        }
-
-        // Find the input box using utility
-        const inputField = findActionInput(panel);
-        if (!inputField) {
-            return;
-        }
-
-        // Mark as processed
-        processedPanels.add(panel);
-
-        // Attach input listeners using utility
-        attachInputListeners(panel, inputField, (value) => {
-            updateButtonForPanel(panel, value);
-        });
-
-        // Initial update if there's already a value
-        performInitialUpdate(inputField, (value) => {
-            updateButtonForPanel(panel, value);
-        });
-    });
 }
 
 /**
@@ -294,23 +222,13 @@ function updateButtonForPanel(panel, value) {
         return;
     }
 
-    // Determine disabled state: no quantity entered (∞ parses to 0)
-    let missingMaterials = [];
-    let disabled = false;
-
-    if (numActions <= 0) {
-        disabled = true;
-    } else {
-        // Get missing materials using shared utility
-        // Check if user wants to ignore queue (default: false, meaning we DO account for queue)
-        const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false;
-        const accountForQueue = !ignoreQueue; // Invert: ignoreQueue=false means accountForQueue=true
-        missingMaterials = calculateMaterialRequirements(actionHrid, numActions, accountForQueue);
-        disabled = !missingMaterials.some((material) => material.isTradeable !== false && Number(material.missing) > 0);
+    let disabled = true;
+    if (numActions > 0) {
+        const accountForQueue = !config.getSetting('actions_missingMaterialsButton_ignoreQueue');
+        disabled = !calculateMaterialRequirements(actionHrid, numActions, accountForQueue).some(isMissingTradeable);
     }
 
-    // Create and insert button with actionHrid and numActions for live updates.
-    const button = createMissingMaterialsButton(missingMaterials, actionHrid, numActions, disabled);
+    const button = createMissingMaterialsButton(actionHrid, numActions, disabled);
     button.style.boxSizing = 'border-box';
     button.style.width = '100%';
     button.style.maxWidth = '100%';
@@ -325,7 +243,7 @@ function updateButtonForPanel(panel, value) {
     const toolsBlock = getOrCreateProductionToolsBlock(panel);
     if (toolsBlock) {
         toolsBlock.appendChild(button);
-        normalizeProductionToolsBlock(panel);
+        normalizeProductionToolsBlock(panel, toolsBlock);
     } else {
         const costSummary = panel.querySelector('#mwi-cost-summary');
         const budgetCalculator = panel.querySelector('#mwi-budget-calculator');
@@ -340,40 +258,11 @@ function updateButtonForPanel(panel, value) {
 }
 
 /**
- * Get action HRID from panel
- * @param {HTMLElement} panel - Action panel element
- * @returns {string|null} Action HRID or null
- */
-function getActionHridFromPanel(panel) {
-    // The detail modal renders no hrid-keyed icon of its own, unlike the tile list - resolve
-    // via the component's own React props first, falling back to the translated name text.
-    const hridFromFiber = getActionHridFromFiber(panel);
-    if (hridFromFiber) {
-        return hridFromFiber;
-    }
-
-    // Get action name from panel
-    const actionNameElement = panel.querySelector('[class*="SkillActionDetail_name"]');
-    if (!actionNameElement) {
-        return null;
-    }
-
-    // Read only direct text nodes to avoid picking up injected child spans
-    // (e.g. inventory count display appends "(20 in inventory)" as a child span)
-    const actionName = Array.from(actionNameElement.childNodes)
-        .filter((node) => node.nodeType === Node.TEXT_NODE)
-        .map((node) => node.textContent)
-        .join('')
-        .trim();
-    return getActionHridFromName(actionName);
-}
-
-/**
  * Process existing enhancing panels on the page
  */
 function processExistingEnhancingPanels() {
     const panels = document.querySelectorAll('[class*="SkillActionDetail_enhancingComponent"]');
-    panels.forEach((panel) => processEnhancingPanel(panel));
+    panels.forEach(processEnhancingPanel);
 }
 
 /**
@@ -381,7 +270,7 @@ function processExistingEnhancingPanels() {
  * @param {HTMLElement} panel - Enhancing panel element
  */
 function processEnhancingPanel(panel) {
-    if (!panel || processedEnhancingPanels.has(panel)) {
+    if (!panel || enhancingPanelWatchers.has(panel)) {
         return;
     }
 
@@ -392,8 +281,6 @@ function processEnhancingPanel(panel) {
         enhancingPanelWatchers.delete(trackedPanel);
     }
 
-    processedEnhancingPanels.add(panel);
-
     // Watch for changes (item swap, level change, protection change) with debounce.
     // Track the exact native observer so feature disable/re-enable cannot leave a stale
     // watcher attached to an already-processed Enhancing panel.
@@ -403,17 +290,7 @@ function processEnhancingPanel(panel) {
             // Ignore every mutation caused by the injected button itself. In particular,
             // its hover style changes must not schedule a replacement between mouseenter
             // and click, which made the Enhancing button appear enabled but act as a no-op.
-            const isOwnButtonMutation = mutations.every((m) => {
-                const targetElement = m.target?.nodeType === Node.ELEMENT_NODE ? m.target : m.target?.parentElement;
-                if (targetElement?.closest?.('#mwi-missing-mats-button')) return true;
-
-                const nodes = [...m.addedNodes, ...m.removedNodes];
-                return (
-                    nodes.length > 0 &&
-                    nodes.every((n) => n?.nodeType !== Node.ELEMENT_NODE || n.id === 'mwi-missing-mats-button')
-                );
-            });
-            if (isOwnButtonMutation) return;
+            if (mutations.every(isButtonMutation)) return;
 
             if (enhancementDebounceTimeout) {
                 clearTimeout(enhancementDebounceTimeout);
@@ -436,7 +313,11 @@ function processEnhancingPanel(panel) {
             return;
         }
         updateEnhancementButton(panel);
-        if (!panel.querySelector('#mwi-missing-mats-button') && attempt < 20) {
+        if (
+            config.getSetting('actions_missingMaterialsButton') &&
+            !panel.querySelector('#mwi-missing-mats-button') &&
+            attempt < 20
+        ) {
             const retryTimer = setTimeout(() => tryInitialButton(attempt + 1), 50);
             timerRegistry.registerTimeout(retryTimer);
         }
@@ -446,9 +327,9 @@ function processEnhancingPanel(panel) {
 }
 
 /**
- * Resolve the live SkillActionDetail class that owns the visible Enhancing component.
- * @param {HTMLElement} panel
- * @returns {Object|null}
+ * Identify the native component that owns the visible enhancing controls.
+ * @param {Object} node
+ * @returns {boolean}
  */
 function isEnhancingActionComponent(node) {
     if (
@@ -468,6 +349,7 @@ function isEnhancingActionComponent(node) {
     return !actionHrid || actionHrid === '/actions/enhancing/enhance';
 }
 
+/** Resolve the enhancing component for a native panel. */
 function getEnhancingActionComponent(panel) {
     return findActionDetailComponent(panel, isEnhancingActionComponent);
 }
@@ -644,7 +526,7 @@ function getCurrentEnhancementLevel(panel) {
 /**
  * Get repeat count from enhancement panel UI
  * @param {HTMLElement} panel - Enhancing panel element
- * @returns {number} Repeat count (defaults to 1 if not found)
+ * @returns {number|null} Repeat count, one when absent or null for unlimited
  */
 function getRepeatCountFromUI(panel) {
     // The label is localized by the game (zh: 重复), so match both languages.
@@ -745,22 +627,14 @@ function updateEnhancementButton(panel) {
         repeatCount
     );
 
-    const disabled = !missingMaterials.some(
-        (material) => material.isTradeable !== false && Number(material.missing) > 0
-    );
-
-    // Create button
+    const disabled = !missingMaterials.some(isMissingTradeable);
     const strategyInfo = autoProtection
         ? { protectFrom: resolvedProtectFrom, protectionItemHrid: resolvedProtectionItem }
         : null;
     const button = createEnhancementMissingMaterialsButton(
-        missingMaterials,
         itemHrid,
         startLevel,
         targetLevel,
-        resolvedProtectionItem,
-        resolvedProtectFrom,
-        repeatCount,
         disabled,
         strategyInfo,
         panel
@@ -768,45 +642,21 @@ function updateEnhancementButton(panel) {
 
     // The Enhancing component is a two-column flex layout. A panel-level sibling
     // becomes a third off-screen column. Keep the button inside the visible info column.
+    const infoColumn = panel.querySelector('[class*="SkillActionDetail_info"]');
+    const costsSection = infoColumn?.querySelector('[class*="SkillActionDetail_costs"]');
+    placeMaterialButton(panel, button, infoColumn, costsSection);
+}
+
+function placeMaterialButton(panel, button, infoColumn, anchor) {
     button.style.boxSizing = 'border-box';
     button.style.width = '100%';
     button.style.maxWidth = '360px';
     button.style.alignSelf = 'flex-start';
-
-    const infoColumn = panel.querySelector('[class*="SkillActionDetail_info"]');
-    const costsSection = infoColumn?.querySelector('[class*="SkillActionDetail_costs"]');
-    if (costsSection?.parentElement) {
-        costsSection.after(button);
-    } else if (infoColumn) {
-        infoColumn.prepend(button);
-    } else {
-        panel.prepend(button);
-    }
+    if (anchor?.parentElement) anchor.after(button);
+    else (infoColumn || panel).prepend(button);
 }
 
-/**
- * Create missing materials button for enhancement panels
- * @param {Array} missingMaterials - Array of missing material objects
- * @param {string} itemHrid - Item being enhanced
- * @param {number} startLevel - Current enhancement level
- * @param {number} targetLevel - Target enhancement level
- * @param {string|null} protectionItemHrid - Protection item HRID
- * @param {number} protectFromLevel - Protect from level
- * @param {boolean} disabled - Whether button should be disabled
- * @returns {HTMLElement} Button element
- */
-function createEnhancementMissingMaterialsButton(
-    missingMaterials,
-    itemHrid,
-    startLevel,
-    targetLevel,
-    protectionItemHrid,
-    protectFromLevel,
-    repeatCount,
-    disabled,
-    strategyInfo,
-    panel
-) {
+function createMaterialButton(disabled) {
     const button = document.createElement('button');
     button.id = 'mwi-missing-mats-button';
     button.type = 'button';
@@ -831,7 +681,13 @@ function createEnhancementMissingMaterialsButton(
 
     if (!disabled) {
         attachMaterialButtonHover(button);
+    }
+    return button;
+}
 
+function createEnhancementMissingMaterialsButton(itemHrid, startLevel, targetLevel, disabled, strategyInfo, panel) {
+    const button = createMaterialButton(disabled);
+    if (!disabled) {
         let activationStarted = false;
         const activate = async () => {
             if (activationStarted) return;
@@ -917,7 +773,6 @@ function createEnhancementMissingMaterialsButton(
 
 /**
  * Handle enhancement missing materials button click
- * @param {Array} missingMaterials - Array of missing material objects
  * @param {string} itemHrid - Item being enhanced
  * @param {number} startLevel - Current enhancement level
  * @param {number} targetLevel - Target enhancement level
@@ -934,57 +789,16 @@ async function handleEnhancementMissingMaterialsClick(
     strategyInfo,
     enhancingReturnState
 ) {
-    // Starting any new ACTIONS workflow invalidates an older asynchronous Enhancing Return.
-    enhancingReturnGeneration += 1;
-
-    // Claim session ownership BEFORE first await
-    const capturedSessionId = marketplaceSession.start({
-        owner: MARKETPLACE_OWNER.ACTIONS,
-        onEnd: teardownActionsMarketplaceSession,
-    });
-    actionsSessionId = capturedSessionId;
-
-    // Navigate to marketplace
-    const success = await openMarketplacePage(capturedSessionId);
-    if (!success) {
-        console.error('[MissingMats] Failed to navigate to marketplace');
-        marketplaceSession.end(capturedSessionId);
-        return;
-    }
-
-    // Guard: verify session still active after navigation
-    if (!marketplaceSession.isActive(capturedSessionId)) {
-        return;
-    }
-
-    // Wait a moment for marketplace to settle
-    await new Promise((resolve) => {
-        const delayTimeout = setTimeout(resolve, 200);
-        timerRegistry.registerTimeout(delayTimeout);
-    });
-
-    // Guard again after the extra delay
-    if (!marketplaceSession.isActive(capturedSessionId)) {
-        return;
-    }
-
-    // Recalculate materials fresh (inventory may have changed since button was rendered)
-    const freshMaterials = mergeMaterialsByItem(
-        calculateEnhancementMaterialRequirements(
-            itemHrid,
-            startLevel,
-            targetLevel,
-            protectionItemHrid,
-            protectFromLevel,
-            repeatCount
-        )
-    );
-
-    // Set activeWorkflowModel AFTER startSession
-    autofillManager.startSession({ sessionId: capturedSessionId, quantityProvider: null });
-    activeWorkflowModel = {
-        sessionId: capturedSessionId,
-        materials: freshMaterials.map((m) => ({ ...m })),
+    await startMarketplaceWorkflow({
+        computeMaterials: () =>
+            calculateEnhancementMaterialRequirements(
+                itemHrid,
+                startLevel,
+                targetLevel,
+                protectionItemHrid,
+                protectFromLevel,
+                repeatCount
+            ),
         returnContext: {
             actionHrid: null,
             numActions: 0,
@@ -999,54 +813,26 @@ async function handleEnhancementMissingMaterialsClick(
                 restoreState: enhancingReturnState,
             },
         },
-    };
-
-    // Create custom tabs in the unique visible Marketplace tablist.
-    if (!createMissingMaterialTabs(freshMaterials, strategyInfo, capturedSessionId)) {
-        marketplaceSession.end(capturedSessionId);
-        return;
-    }
-
-    // Activate the first tradeable missing material automatically (same as manual tab click).
-    const firstMaterial = freshMaterials.find((m) => m.isTradeable !== false && m.missing > 0);
-    if (!firstMaterial) {
-        marketplaceSession.end(capturedSessionId);
-        return;
-    }
-
-    const armed = autofillManager.arm({
-        sessionId: capturedSessionId,
-        itemHrid: firstMaterial.itemHrid,
-        enhancementLevel: 0,
-        modalMode: 'buy',
-        quantityProvider: () => {
-            const model = activeWorkflowModel;
-            if (model?.sessionId !== capturedSessionId) return 0;
-            return model.materials.find((entry) => entry.itemHrid === firstMaterial.itemHrid)?.missing ?? 0;
-        },
     });
-    if (!armed || !navigateToMarketplace(firstMaterial.itemHrid, 0)) {
-        marketplaceSession.end(capturedSessionId);
-        return;
-    }
-
-    // Only arm the cleanup/exit observer once our own initial navigation has been
-    // initiated. Arming it earlier lets it see a retained native "My Listings" state
-    // from before this workflow started and tear the session down mid-initialization.
-    setupActionsCleanupObserver();
-
-    // Setup inventory listener for live updates
-    setupInventoryListener();
 }
 
 const ALCHEMY_PANEL_SELECTOR = '[class*="SkillActionDetail_alchemyComponent"]';
 const alchemyBoundInputs = new WeakSet();
 
+function isButtonMutation(m) {
+    const target = m.target?.nodeType === Node.ELEMENT_NODE ? m.target : m.target?.parentElement;
+    if (target?.closest?.('#mwi-missing-mats-button')) return true;
+    const nodes = [...m.addedNodes, ...m.removedNodes];
+    return (
+        nodes.length > 0 && nodes.every((n) => n?.nodeType !== Node.ELEMENT_NODE || n.id === 'mwi-missing-mats-button')
+    );
+}
+
 /**
  * Process existing Alchemy panels on the page
  */
 function processExistingAlchemyPanels() {
-    document.querySelectorAll(ALCHEMY_PANEL_SELECTOR).forEach((panel) => processAlchemyPanel(panel));
+    document.querySelectorAll(ALCHEMY_PANEL_SELECTOR).forEach(processAlchemyPanel);
 }
 
 function scheduleAlchemyUpdate(panel) {
@@ -1064,7 +850,7 @@ function scheduleAlchemyUpdate(panel) {
  * @param {HTMLElement} panel - Alchemy component element
  */
 function processAlchemyPanel(panel) {
-    if (!panel || processedAlchemyPanels.has(panel)) {
+    if (!panel || alchemyPanelWatchers.has(panel)) {
         return;
     }
 
@@ -1074,22 +860,10 @@ function processAlchemyPanel(panel) {
         alchemyPanelWatchers.delete(trackedPanel);
     }
 
-    processedAlchemyPanels.add(panel);
-
     const unwatchPanel = createMutationWatcher(
         panel,
         (mutations) => {
-            const isOwnButtonMutation = mutations.every((m) => {
-                const targetElement = m.target?.nodeType === Node.ELEMENT_NODE ? m.target : m.target?.parentElement;
-                if (targetElement?.closest?.('#mwi-missing-mats-button')) return true;
-
-                const nodes = [...m.addedNodes, ...m.removedNodes];
-                return (
-                    nodes.length > 0 &&
-                    nodes.every((n) => n?.nodeType !== Node.ELEMENT_NODE || n.id === 'mwi-missing-mats-button')
-                );
-            });
-            if (isOwnButtonMutation) return;
+            if (mutations.every(isButtonMutation)) return;
 
             scheduleAlchemyUpdate(panel);
         },
@@ -1150,14 +924,14 @@ function updateAlchemyButton(panel) {
     }
 
     const numActions = parseInt(input?.value, 10) || 0;
-    const accountForQueue = !(config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false);
+    const accountForQueue = !config.getSetting('actions_missingMaterialsButton_ignoreQueue');
     const catalyst = getCatalystWhatIfResult();
 
     let materials = [];
     let disabled = true;
     if (numActions > 0) {
         materials = calculateAlchemyMaterialRequirements(selection.itemHrid, numActions, accountForQueue, catalyst);
-        disabled = !materials.some((material) => material.isTradeable !== false && Number(material.missing) > 0);
+        disabled = !materials.some(isMissingTradeable);
     }
 
     const stateKey = [
@@ -1171,66 +945,30 @@ function updateAlchemyButton(panel) {
     }
     existingButton?.remove();
 
-    const button = createMissingMaterialsButton(materials, null, numActions, disabled, () =>
+    const button = createMissingMaterialsButton(null, numActions, disabled, () =>
         handleAlchemyMissingMaterialsClick(selection.itemHrid, numActions, catalyst)
     );
     button.dataset.mwiState = stateKey;
-    button.style.boxSizing = 'border-box';
-    button.style.width = '100%';
-    button.style.maxWidth = '360px';
-    button.style.alignSelf = 'flex-start';
-
     const infoColumn = panel.querySelector('[class*="SkillActionDetail_info"]');
     const anchor =
         infoColumn?.querySelector('.mwi-alchemy-gold-summary') ||
         infoColumn?.querySelector('[class*="SkillActionDetail_alchemyCosts"]');
-    if (anchor?.parentElement) {
-        anchor.after(button);
-    } else if (infoColumn) {
-        infoColumn.prepend(button);
-    } else {
-        panel.prepend(button);
-    }
+    placeMaterialButton(panel, button, infoColumn, anchor);
 }
 
 /**
  * Create missing materials marketplace button
- * @param {Array} missingMaterials - Array of missing material objects
  * @param {string} actionHrid - Action HRID for recalculating materials
  * @param {number} numActions - Number of actions for recalculating materials
  * @param {boolean} disabled - Whether the button should be rendered in a disabled state
  * @param {Function|null} [onClick] - Replaces the default production workflow when provided
  * @returns {HTMLElement} Button element
  */
-function createMissingMaterialsButton(missingMaterials, actionHrid, numActions, disabled = false, onClick = null) {
-    const button = document.createElement('button');
-    button.id = 'mwi-missing-mats-button';
-    button.type = 'button';
-    button.textContent = t('guildCreditValue.missingMatsButtonLabel');
-    button.disabled = disabled;
+function createMissingMaterialsButton(actionHrid, numActions, disabled = false, onClick = null) {
+    const button = createMaterialButton(disabled);
     button.title = disabled && numActions <= 0 ? t('missingMaterialsButton.enterQuantityTooltip') : '';
-    button.style.cssText = `
-    width: 100%;
-    padding: 10px 16px;
-    margin: 8px 0 16px 0;
-    background: linear-gradient(180deg, rgba(91, 141, 239, 0.2) 0%, rgba(91, 141, 239, 0.1) 100%);
-    color: #ffffff;
-    border: 1px solid rgba(91, 141, 239, 0.4);
-    border-radius: 8px;
-    cursor: ${disabled ? 'default' : 'pointer'};
-    font-size: 14px;
-    font-weight: 600;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-    transition: all 0.2s ease;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
-    opacity: ${disabled ? '0.45' : '1'};
-`;
 
     if (!disabled) {
-        // Hover effect
-        attachMaterialButtonHover(button);
-
-        // Click handler
         button.addEventListener('click', async () => {
             try {
                 await (onClick ? onClick() : handleMissingMaterialsClick(actionHrid, numActions));
@@ -1263,7 +1001,6 @@ async function startMarketplaceWorkflow({ computeMaterials, returnContext }) {
     });
     actionsSessionId = capturedSessionId;
 
-    // Navigate to marketplace
     const success = await openMarketplacePage(capturedSessionId);
     if (!success) {
         console.error('[MissingMats] Failed to navigate to marketplace');
@@ -1271,7 +1008,6 @@ async function startMarketplaceWorkflow({ computeMaterials, returnContext }) {
         return;
     }
 
-    // Guard: verify session still active after navigation
     if (!marketplaceSession.isActive(capturedSessionId)) {
         return;
     }
@@ -1282,7 +1018,6 @@ async function startMarketplaceWorkflow({ computeMaterials, returnContext }) {
         timerRegistry.registerTimeout(delayTimeout);
     });
 
-    // Guard again after the extra delay
     if (!marketplaceSession.isActive(capturedSessionId)) {
         return;
     }
@@ -1294,45 +1029,37 @@ async function startMarketplaceWorkflow({ computeMaterials, returnContext }) {
     autofillManager.startSession({ sessionId: capturedSessionId, quantityProvider: null });
     activeWorkflowModel = {
         sessionId: capturedSessionId,
+        computeMaterials,
         materials: freshMaterials.map((m) => ({ ...m })),
         returnContext,
     };
 
     // Create custom tabs in the unique visible Marketplace tablist.
-    if (!createMissingMaterialTabs(freshMaterials, null, capturedSessionId)) {
+    if (
+        !createMissingMaterialTabs(
+            freshMaterials,
+            returnContext.enhancementContext?.strategyInfo ?? null,
+            capturedSessionId
+        )
+    ) {
         marketplaceSession.end(capturedSessionId);
         return;
     }
 
     // Activate the first tradeable missing material automatically (same as manual tab click).
-    const firstMaterial = freshMaterials.find((m) => m.isTradeable !== false && m.missing > 0);
+    const firstMaterial = freshMaterials.find(isMissingTradeable);
     if (!firstMaterial) {
         marketplaceSession.end(capturedSessionId);
         return;
     }
 
-    const armed = autofillManager.arm({
-        sessionId: capturedSessionId,
-        itemHrid: firstMaterial.itemHrid,
-        enhancementLevel: 0,
-        modalMode: 'buy',
-        quantityProvider: () => {
-            const model = activeWorkflowModel;
-            if (model?.sessionId !== capturedSessionId) return 0;
-            return model.materials.find((entry) => entry.itemHrid === firstMaterial.itemHrid)?.missing ?? 0;
-        },
-    });
-    if (!armed || !navigateToMarketplace(firstMaterial.itemHrid, 0)) {
-        marketplaceSession.end(capturedSessionId);
-        return;
-    }
+    if (!openMaterial(firstMaterial.itemHrid, capturedSessionId)) return;
 
     // Only arm the cleanup/exit observer once our own initial navigation has been
     // initiated. Arming it earlier lets it see a retained native "My Listings" state
     // from before this workflow started and tear the session down mid-initialization.
     setupActionsCleanupObserver();
 
-    // Setup inventory listener for live updates
     setupInventoryListener();
 }
 
@@ -1345,7 +1072,7 @@ async function handleMissingMaterialsClick(actionHrid, numActions) {
     await startMarketplaceWorkflow({
         computeMaterials: () => {
             // Default (off) accounts for materials already reserved by the queue.
-            const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false;
+            const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue');
             return calculateMaterialRequirements(actionHrid, numActions, !ignoreQueue);
         },
         returnContext: { actionHrid, numActions, enhancementContext: null },
@@ -1361,7 +1088,7 @@ async function handleMissingMaterialsClick(actionHrid, numActions) {
 async function handleAlchemyMissingMaterialsClick(itemHrid, numActions, catalyst = null) {
     await startMarketplaceWorkflow({
         computeMaterials: () => {
-            const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false;
+            const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue');
             return calculateAlchemyMaterialRequirements(itemHrid, numActions, !ignoreQueue, catalyst);
         },
         returnContext: {
@@ -1409,32 +1136,22 @@ async function waitForMarketplace(sessionId) {
     return false;
 }
 
-/**
- * Build the click handler for a material tab.
- * Defined outside the loop to satisfy the no-loop-func lint rule.
- * @param {{ tab: HTMLElement|null }} tabRef - Holder updated to the tab element after creation
- * @param {number} sessionId - The marketplaceSession token for this workflow
- * @returns {Function}
- */
-function makeMaterialClickHandler(tabRef, sessionId) {
-    return (_e, mat) => {
-        if (!marketplaceSession.isActive(sessionId)) return;
-        const liveMissing = parseInt(tabRef.tab?.getAttribute('data-missing-quantity') || '0', 10);
-        if (!Number.isFinite(liveMissing) || liveMissing <= 0 || mat.isTradeable === false) return;
-
-        const armed = autofillManager.arm({
-            sessionId,
-            itemHrid: mat.itemHrid,
-            enhancementLevel: 0,
-            modalMode: 'buy',
-            quantityProvider: () => {
-                const model = activeWorkflowModel;
-                if (model?.sessionId !== sessionId) return 0;
-                return model.materials.find((entry) => entry.itemHrid === mat.itemHrid)?.missing ?? 0;
-            },
-        });
-        if (!armed || !navigateToMarketplace(mat.itemHrid, 0)) marketplaceSession.end(sessionId);
-    };
+function openMaterial(itemHrid, sessionId) {
+    if (!marketplaceSession.isActive(sessionId)) return false;
+    const armed = autofillManager.arm({
+        sessionId,
+        itemHrid,
+        enhancementLevel: 0,
+        modalMode: 'buy',
+        quantityProvider: () => {
+            const model = activeWorkflowModel;
+            if (model?.sessionId !== sessionId) return 0;
+            return model.materials.find((entry) => entry.itemHrid === itemHrid)?.missing ?? 0;
+        },
+    });
+    if (armed && navigateToMarketplace(itemHrid, 0)) return true;
+    marketplaceSession.end(sessionId);
+    return false;
 }
 
 /**
@@ -1479,25 +1196,6 @@ function createStrategyIndicator(strategyInfo) {
     }
 
     return indicator;
-}
-
-/**
- * Get game object via React fiber tree traversal
- * @returns {Object|null} Game component instance
- */
-function getGameObject() {
-    const rootEl = document.getElementById('root');
-    const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-    if (!rootFiber) return null;
-
-    const stack = [rootFiber];
-    while (stack.length > 0) {
-        const fiber = stack.pop();
-        if (typeof fiber?.stateNode?.handleGoToAction === 'function') return fiber.stateNode;
-        if (fiber?.sibling) stack.push(fiber.sibling);
-        if (fiber?.child) stack.push(fiber.child);
-    }
-    return null;
 }
 
 /**
@@ -1583,7 +1281,7 @@ function shouldAbortEnhancingReturn(generation, capturedSessionId) {
 async function handleReturnToAction() {
     const capturedSessionId = activeWorkflowModel?.sessionId ?? null;
     const returnGeneration = ++enhancingReturnGeneration;
-    const game = getGameObject();
+    const game = findActionNavigator();
     if (!game) {
         console.error('[MissingMats] Return could not resolve the game navigation component');
         if (capturedSessionId !== null) marketplaceSession.end(capturedSessionId);
@@ -1855,16 +1553,11 @@ function setupActionsCleanupObserver() {
 /**
  * Idempotent teardown for the ACTIONS marketplace session.
  * Cleans up tabs, inventory listener, cleanup observer, autofill session, and workflow model.
- * Does NOT touch storedActionHrid / storedNumActions / storedEnhancementContext (Return context).
+ * Return keeps its own local snapshot before teardown clears the workflow model.
  */
 function teardownActionsMarketplaceSession() {
     removeMaterialTabsForOwner(MARKETPLACE_OWNER.ACTIONS);
-    currentMaterialsTabs.length = 0;
-
-    if (inventoryUpdateHandler) {
-        dataManager.off('items_updated', inventoryUpdateHandler);
-        inventoryUpdateHandler = null;
-    }
+    dataManager.off('items_updated', updateTabsOnInventoryChange);
 
     if (cleanupObserver) {
         cleanupObserver();
@@ -1876,8 +1569,7 @@ function teardownActionsMarketplaceSession() {
         nativeTabExitCleanup = null;
     }
 
-    const sessionIdToExit = actionsSessionId ?? activeWorkflowModel?.sessionId ?? null;
-    autofillManager.exitSession(sessionIdToExit);
+    autofillManager.exitSession(actionsSessionId);
 
     actionsSessionId = null;
     activeWorkflowModel = null;
@@ -1910,7 +1602,6 @@ function createMissingMaterialTabs(missingMaterials, strategyInfo = null, sessio
     }
 
     removeMaterialTabsForOwner(MARKETPLACE_OWNER.ACTIONS);
-    currentMaterialsTabs.length = 0;
 
     // The native tab label is localized by the game (zh: 我的挂牌), so match both languages.
     const myListingsLabel = translateGameName('marketplacePanel', 'myListings', 'My Listings');
@@ -1933,23 +1624,22 @@ function createMissingMaterialTabs(missingMaterials, strategyInfo = null, sessio
         const indicator = createStrategyIndicator(strategyInfo);
         indicator.setAttribute('data-mwi-tab-owner', MARKETPLACE_OWNER.ACTIONS);
         tabsContainer.appendChild(indicator);
-        currentMaterialsTabs.push(indicator);
     }
 
     for (const material of missingMaterials) {
-        const tabRef = { tab: null };
-        const handler = makeMaterialClickHandler(tabRef, sessionId);
-        const tab = createMaterialTab(material, referenceTab, handler, MARKETPLACE_OWNER.ACTIONS);
-        tabRef.tab = tab;
+        const tab = createMaterialTab(
+            material,
+            referenceTab,
+            (_event, mat) => openMaterial(mat.itemHrid, sessionId),
+            MARKETPLACE_OWNER.ACTIONS
+        );
         tabsContainer.appendChild(tab);
-        currentMaterialsTabs.push(tab);
     }
 
     const returnContext = activeWorkflowModel?.returnContext ?? null;
     const returnTab = createReturnTab(referenceTab, returnContext);
     if (returnTab) {
         tabsContainer.appendChild(returnTab);
-        currentMaterialsTabs.push(returnTab);
     }
 
     return true;
@@ -1960,17 +1650,8 @@ function createMissingMaterialTabs(missingMaterials, strategyInfo = null, sessio
  * Listens for inventory changes via dataManager and updates tabs accordingly
  */
 function setupInventoryListener() {
-    // Remove existing listener if any
-    if (inventoryUpdateHandler) {
-        dataManager.off('items_updated', inventoryUpdateHandler);
-    }
-
-    // Create new listener that watches for inventory-related messages
-    inventoryUpdateHandler = () => {
-        updateTabsOnInventoryChange();
-    };
-
-    dataManager.on('items_updated', inventoryUpdateHandler);
+    dataManager.off('items_updated', updateTabsOnInventoryChange);
+    dataManager.on('items_updated', updateTabsOnInventoryChange);
 }
 
 /**
@@ -1978,43 +1659,8 @@ function setupInventoryListener() {
  * Recalculates materials and updates badge display
  */
 function updateTabsOnInventoryChange() {
-    let updatedMaterials;
-
-    if (activeWorkflowModel?.returnContext?.enhancementContext) {
-        // Enhancement mode
-        const ctx = activeWorkflowModel.returnContext.enhancementContext;
-        updatedMaterials = calculateEnhancementMaterialRequirements(
-            ctx.itemHrid,
-            ctx.startLevel,
-            ctx.targetLevel,
-            ctx.protectionItemHrid,
-            ctx.protectFromLevel,
-            ctx.repeatCount
-        );
-    } else if (activeWorkflowModel?.returnContext?.alchemyContext) {
-        // Alchemy mode
-        const ctx = activeWorkflowModel.returnContext.alchemyContext;
-        const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false;
-        updatedMaterials = calculateAlchemyMaterialRequirements(
-            ctx.itemHrid,
-            ctx.numActions,
-            !ignoreQueue,
-            ctx.catalyst
-        );
-    } else if (activeWorkflowModel?.returnContext?.actionHrid && activeWorkflowModel.returnContext.numActions > 0) {
-        // Production mode
-        const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false;
-        const accountForQueue = !ignoreQueue;
-        updatedMaterials = calculateMaterialRequirements(
-            activeWorkflowModel.returnContext.actionHrid,
-            activeWorkflowModel.returnContext.numActions,
-            accountForQueue
-        );
-    } else {
-        return;
-    }
-
     if (!activeWorkflowModel) return;
+    const updatedMaterials = activeWorkflowModel.computeMaterials();
     // One row per item, as in the model: a charm listed as both input and upgrade item must not
     // let its upgrade row overwrite the input row's amounts
     const updatedByHrid = new Map(
@@ -2039,12 +1685,8 @@ function updateTabsOnInventoryChange() {
     }
 }
 
-/**
- * Handle marketplace cleanup (when leaving marketplace)
- * Called by the marketplace cleanup observer
- */
 function handleMarketplaceCleanup() {
-    const sessionId = actionsSessionId ?? activeWorkflowModel?.sessionId ?? null;
+    const sessionId = actionsSessionId;
     if (sessionId !== null && marketplaceSession.isActive(sessionId)) {
         marketplaceSession.end(sessionId);
         return;

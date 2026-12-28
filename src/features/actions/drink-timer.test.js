@@ -19,7 +19,7 @@ vi.mock('../../core/config.js', () => ({
 
 vi.mock('../../core/dom-observer.js', () => ({
     default: {
-        onClass: vi.fn(() => () => {}),
+        onClass: vi.fn(() => vi.fn()),
         onReady: vi.fn((_name, callback) => {
             callback();
             return () => {};
@@ -37,11 +37,13 @@ vi.mock('../../utils/drink-calculator.js', () => ({
 }));
 
 import config from '../../core/config.js';
+import domObserver from '../../core/dom-observer.js';
 import drinkTimerFeature from './drink-timer.js';
 
 describe('DrinkTimer feature toggle', () => {
     beforeEach(() => {
         mocks.drinkTimerEnabled = true;
+        domObserver.onClass.mockClear();
         document.body.innerHTML = '';
     });
 
@@ -61,12 +63,13 @@ describe('DrinkTimer feature toggle', () => {
         mocks.drinkTimerEnabled = false;
         drinkTimerFeature.initialize();
 
-        // No panels were scanned/created — nothing to assert on DOM directly here since
-        // domObserver.onClass is mocked, but the setting must have been checked.
-        expect(config.getSetting).toHaveBeenCalledWith('drinkTimer');
+        expect(domObserver.onClass).not.toHaveBeenCalled();
     });
 
     test('toggling the drinkTimer setting off calls cleanup, and back on calls initialize', () => {
+        drinkTimerFeature.initialize();
+        expect(domObserver.onClass).toHaveBeenCalledOnce();
+        const unregister = domObserver.onClass.mock.results[0].value;
         const container = document.createElement('div');
         container.className = 'GatheringProductionSkillPanel_consumablesContainer_abc';
         const marker = document.createElement('div');
@@ -77,17 +80,17 @@ describe('DrinkTimer feature toggle', () => {
         // Simulate the settings panel checkbox being unchecked.
         mocks.settingChangeHandlers.drinkTimer(false);
         expect(document.querySelector('.mwi-drink-timer')).toBeNull();
+        expect(unregister).toHaveBeenCalledOnce();
 
         // Simulate the checkbox being re-checked.
         mocks.drinkTimerEnabled = true;
         mocks.settingChangeHandlers.drinkTimer(true);
-        expect(config.getSetting).toHaveBeenCalledWith('drinkTimer');
+        expect(domObserver.onClass).toHaveBeenCalledTimes(2);
     });
 });
 
 test('inventory ticks only touch mounted drink panels and keep an unchanged timer in place', async () => {
     const { default: dataManager } = await import('../../core/data-manager.js');
-    const { default: domObserver } = await import('../../core/dom-observer.js');
     const { calculateDrinkRemainingSeconds } = await import('../../utils/drink-calculator.js');
     const root = document.createElement('div');
     root.id = 'root';

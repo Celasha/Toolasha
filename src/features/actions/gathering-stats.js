@@ -13,35 +13,32 @@ import { t } from '../../core/i18n.js';
 import actionPanelSort from './action-panel-sort.js';
 import actionFilter from './action-filter.js';
 import { calculateGatheringProfit } from './gathering-profit.js';
-import { updateActionStatIndicators } from './action-stat-indicators.js';
+import { ActionStatDisplay } from './action-stat-indicators.js';
 import { formatKMB } from '../../utils/formatters.js';
 import { calculateExpPerHour } from '../../utils/experience-calculator.js';
 import { getActionHridFromName, getActionHridFromIconHref } from '../../utils/game-lookups.js';
-import { getActionName } from '../../utils/game-i18n.js';
+import { GATHERING_TYPES } from '../../utils/profit-constants.js';
 
-class GatheringStats {
+const STAT_SETTINGS = [
+    'profitCalc_pricingMode',
+    'profitCalc_excludeSellTax',
+    'actionPanel_showProfitPerHour_gathering',
+    'actionPanel_showExpPerHour_gathering',
+    'loadoutSnapshot',
+];
+
+class GatheringStats extends ActionStatDisplay {
     constructor() {
-        this.actionElements = new Map(); // actionPanel → {actionHrid, displayElement}
+        super({ production: false });
         this.unregisterObserver = null;
         this.itemsUpdatedHandler = null;
-        this.actionCompletedHandler = null;
         this.consumablesUpdatedHandler = null; // Handler for tea/drink changes
-        this.buffsUpdatedHandler = null; // Handler for the native live-buff family (TLA-028)
-        this.characterSwitchingHandler = null; // Handler for character switch cleanup
-        this.pricingModeHandler = null; // Handler for pricing mode changes
-        this.excludeSellTaxHandler = null; // Handler for the sell-tax exclusion toggle
-        this.showProfitPerHourHandler = null;
-        this.showExpPerHourHandler = null;
-        this.loadoutStateHandler = null;
-        this.loadoutSnapshotSettingHandler = null;
+        this.characterSwitchingHandler = null;
+        this.settingsHandler = null;
         this.isInitialized = false;
-        this.itemsUpdatedDebounceTimer = null; // Debounce timer for items_updated events
-        this.consumablesUpdatedDebounceTimer = null; // Debounce timer for consumables_updated events
-        this.indicatorUpdateDebounceTimer = null; // Debounce timer for indicator rendering
-        this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
-        this.resizeObserver = null;
-        this.pendingFits = new WeakSet();
-        this.waitingForWidth = new WeakSet();
+        this.itemsUpdatedDebounceTimer = null;
+        this.consumablesUpdatedDebounceTimer = null;
+        this.DEBOUNCE_DELAY = 300;
     }
 
     /**
@@ -83,45 +80,19 @@ class GatheringStats {
         // House/achievement/MooPass/community/consumable/equipment/personal/guild buff changes
         // (TLA-028) don't fire items_updated/consumables_updated - route through the same
         // debounce so an achievement tier unlock etc. refreshes profit/hr and exp/hr too.
-        this.buffsUpdatedHandler = () => {
-            clearTimeout(this.itemsUpdatedDebounceTimer);
-            this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                this.updateAllStats();
-            }, this.DEBOUNCE_DELAY);
-        };
-
         this.characterSwitchingHandler = () => {
             this.clearAllReferences();
         };
 
-        // Event-driven updates (no polling needed)
         dataManager.on('items_updated', this.itemsUpdatedHandler);
         dataManager.on('consumables_updated', this.consumablesUpdatedHandler);
-        dataManager.on('buffs_updated', this.buffsUpdatedHandler);
+        dataManager.on('buffs_updated', this.itemsUpdatedHandler);
         dataManager.on('character_switching', this.characterSwitchingHandler);
 
-        this.loadoutStateHandler = () => {
-            clearTimeout(this.itemsUpdatedDebounceTimer);
-            this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                this.updateAllStats();
-            }, this.DEBOUNCE_DELAY);
-        };
-        loadoutState.onUpdate(this.loadoutStateHandler);
+        loadoutState.onUpdate(this.itemsUpdatedHandler);
 
-        this.pricingModeHandler = () => {
-            this.updateAllStats();
-        };
-        config.onSettingChange('profitCalc_pricingMode', this.pricingModeHandler);
-        this.excludeSellTaxHandler = () => {
-            this.updateAllStats();
-        };
-        config.onSettingChange('profitCalc_excludeSellTax', this.excludeSellTaxHandler);
-        this.showProfitPerHourHandler = () => this.updateAllStats();
-        this.showExpPerHourHandler = () => this.updateAllStats();
-        config.onSettingChange('actionPanel_showProfitPerHour_gathering', this.showProfitPerHourHandler);
-        config.onSettingChange('actionPanel_showExpPerHour_gathering', this.showExpPerHourHandler);
-        this.loadoutSnapshotSettingHandler = () => this.updateAllStats();
-        config.onSettingChange('loadoutSnapshot', this.loadoutSnapshotSettingHandler);
+        this.settingsHandler = () => this.updateAllStats();
+        for (const setting of STAT_SETTINGS) config.onSettingChange(setting, this.settingsHandler);
     }
 
     /**
@@ -155,8 +126,7 @@ class GatheringStats {
         const actionDetails = dataManager.getActionDetails(actionHrid);
 
         // Only show for gathering actions (no inputItems)
-        const gatheringTypes = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-        if (!actionDetails || !gatheringTypes.includes(actionDetails.type)) {
+        if (!actionDetails || !GATHERING_TYPES.includes(actionDetails.type)) {
             return;
         }
 
@@ -181,13 +151,9 @@ class GatheringStats {
             this.updateStats(actionPanel, { skipRender: true }).then(() => {
                 this.scheduleIndicatorUpdate();
             });
-            // Register with shared sort manager
             actionPanelSort.registerPanel(actionPanel, actionHrid);
-            if (existingDisplay) {
-                this.scheduleStatsLayoutSync(actionPanel, existingDisplay);
-                this.getResizeObserver().observe(existingDisplay);
-            }
-            // Trigger sort
+            this.scheduleStatsLayoutSync(actionPanel, existingDisplay);
+            this.getResizeObserver().observe(existingDisplay);
             actionPanelSort.triggerSort();
             return;
         }
@@ -195,20 +161,7 @@ class GatheringStats {
         // Create display element
         const display = document.createElement('div');
         display.className = 'mwi-gathering-stats';
-        display.style.cssText = `
-            position: absolute;
-            top: 100%;
-            left: 0;
-            right: 0;
-            font-size: 11px;
-            padding: 4px 8px;
-            text-align: center;
-            background: rgba(0, 0, 0, 0.7);
-            border-top: 1px solid var(--border-color, ${config.COLOR_BORDER});
-            z-index: 10;
-            line-height: 1.3;
-            overflow: hidden;
-        `;
+        this.styleDisplay(display);
 
         // Make sure the action panel has relative positioning and extra bottom margin
         if (actionPanel.style.position !== 'relative' && actionPanel.style.position !== 'absolute') {
@@ -217,26 +170,22 @@ class GatheringStats {
         actionPanel.style.alignSelf = 'flex-start';
         actionPanel.style.overflow = 'visible';
 
-        // Append directly to action panel with absolute positioning
         actionPanel.appendChild(display);
 
         this.scheduleStatsLayoutSync(actionPanel, display);
         this.getResizeObserver().observe(display);
 
-        // Store reference
         this.actionElements.set(actionPanel, {
             actionHrid: actionHrid,
             displayElement: display,
         });
 
-        // Register with shared sort manager
         actionPanelSort.registerPanel(actionPanel, actionHrid);
 
         this.updateStats(actionPanel).then(() => {
             this.scheduleIndicatorUpdate();
         });
 
-        // Trigger sort
         actionPanelSort.triggerSort();
     }
 
@@ -308,18 +257,11 @@ class GatheringStats {
         const isPinned = actionPanelSort.isPinned(data.actionHrid);
         const isFilterHidden = actionFilter.isFilterHidden(actionPanel);
 
-        if (hideNegativeProfit && profitPerHour !== null && profitPerHour < 0 && !isPinned) {
-            // Hide the entire action panel
+        if (isFilterHidden || (hideNegativeProfit && profitPerHour < 0 && !isPinned)) {
             actionPanel.style.display = 'none';
             return;
-        } else if (isFilterHidden) {
-            // Hide the panel if filter doesn't match
-            actionPanel.style.display = 'none';
-            return;
-        } else {
-            // Show the action panel (in case it was previously hidden)
-            actionPanel.style.display = '';
         }
+        actionPanel.style.display = '';
 
         if (skipRender) {
             return;
@@ -337,8 +279,7 @@ class GatheringStats {
         const updatePromises = [];
         for (const actionPanel of [...this.actionElements.keys()]) {
             if (document.body.contains(actionPanel)) {
-                // skipRender: bulk updates go through addBestActionIndicators
-                // which updates spans in-place — avoids double render + flash.
+                // Rebuild all base lines together before ranking and adding markers.
                 updatePromises.push(this.updateStats(actionPanel, { skipRender: true }));
             } else {
                 // Panel no longer in DOM - remove injected elements BEFORE deleting from Map
@@ -374,110 +315,9 @@ class GatheringStats {
      * Debounce indicator rendering to batch panel updates
      */
     scheduleIndicatorUpdate() {
-        clearTimeout(this.indicatorUpdateDebounceTimer);
         this.indicatorUpdateDebounceTimer = setTimeout(() => {
             this.addBestActionIndicators();
         }, this.DEBOUNCE_DELAY);
-    }
-
-    /**
-     * Find best actions and add visual indicators
-     */
-    addBestActionIndicators() {
-        let bestProfit = null;
-        let bestProfitExp = null;
-        let bestProfitHrid = null;
-        let bestExp = null;
-        let bestOverall = null;
-        let bestProfitPanels = [];
-        let bestExpPanels = [];
-        let bestOverallPanels = [];
-
-        // First pass: find the best values
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (!document.body.contains(actionPanel) || !data.displayElement) {
-                continue;
-            }
-
-            const { profitPerHour, expPerHour, hasMissingPrices } = data;
-
-            // Skip actions with missing prices for profit comparison
-            if (!hasMissingPrices && profitPerHour !== null) {
-                if (bestProfit === null || profitPerHour > bestProfit) {
-                    bestProfit = profitPerHour;
-                    bestProfitExp = expPerHour;
-                    bestProfitHrid = data.actionHrid;
-                    bestProfitPanels = [actionPanel];
-                } else if (profitPerHour === bestProfit) {
-                    bestProfitPanels.push(actionPanel);
-                }
-            }
-
-            // Find best exp/hr
-            if (expPerHour !== null && expPerHour > 0) {
-                if (bestExp === null || expPerHour > bestExp) {
-                    bestExp = expPerHour;
-                    bestExpPanels = [actionPanel];
-                } else if (expPerHour === bestExp) {
-                    bestExpPanels.push(actionPanel);
-                }
-            }
-        }
-
-        // Second pass: compute gold-neutral effective XP/hr and find best overall
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (!document.body.contains(actionPanel) || !data.displayElement) {
-                continue;
-            }
-
-            // A previously profitable comparison may no longer be available after a price update.
-            data.effectiveXpPerHour = null;
-            const { profitPerHour, expPerHour, hasMissingPrices } = data;
-            if (hasMissingPrices || profitPerHour === null || expPerHour === null || expPerHour <= 0) {
-                continue;
-            }
-
-            let effectiveXp;
-            if (profitPerHour >= 0) {
-                effectiveXp = expPerHour;
-            } else if (bestProfit > 0) {
-                const loss = Math.abs(profitPerHour);
-                const recoveryRatio = loss / bestProfit;
-                effectiveXp = (expPerHour + recoveryRatio * (bestProfitExp || 0)) / (1 + recoveryRatio);
-            } else {
-                continue;
-            }
-
-            data.effectiveXpPerHour = effectiveXp;
-
-            if (bestOverall === null || effectiveXp > bestOverall) {
-                bestOverall = effectiveXp;
-                bestOverallPanels = [actionPanel];
-            } else if (effectiveXp === bestOverall) {
-                bestOverallPanels.push(actionPanel);
-            }
-        }
-
-        // Only update text and refit lines on tiles whose indicators changed.
-        const bestProfitName = bestProfitHrid
-            ? getActionName(bestProfitHrid, dataManager.getActionDetails(bestProfitHrid)?.name || bestProfitHrid)
-            : null;
-
-        for (const [actionPanel, data] of this.actionElements.entries()) {
-            if (!document.body.contains(actionPanel) || !data.displayElement) {
-                continue;
-            }
-
-            const changed = updateActionStatIndicators(data, {
-                bestProfit,
-                bestProfitExp,
-                bestProfitName,
-                isBestProfit: bestProfitPanels.includes(actionPanel),
-                isBestExp: bestExpPanels.includes(actionPanel),
-                isBestOverall: bestOverallPanels.includes(actionPanel),
-            });
-            if (changed) this.fitLineFontSizes(actionPanel, data.displayElement);
-        }
     }
 
     /**
@@ -502,165 +342,17 @@ class GatheringStats {
             html += `<span data-stat="profit" style="color: ${profitColor};">${t('maxProduceable.profitPerHourLine', { sign: profitSign, value: formatKMB(Math.abs(profitPerHour)), note: '' })}${sellTaxNote}</span></div>`;
         }
 
-        if (showExp && expPerHour !== null && expPerHour > 0) {
+        if (showExp && expPerHour > 0) {
             html += `<div class="mwi-action-stat-line" style="white-space: nowrap;">`;
             html += `<span data-stat="exp" style="color: #fff;">${t('maxProduceable.expPerHourLine', { value: formatKMB(expPerHour) })}</span></div>`;
         }
 
-        if (showProfit && showExp && profitPerHour !== null && expPerHour !== null && expPerHour > 0) {
+        if (showProfit && showExp && profitPerHour !== null && expPerHour > 0) {
             html += `<div class="mwi-action-stat-line" style="white-space: nowrap;">`;
             html += `<span data-stat="overall" style="color: #fff;">${t('maxProduceable.effXpPerHourLine', { value: formatKMB(expPerHour) })}</span></div>`;
         }
 
-        // Keep the fitted lines, markers and warning tooltips across inventory ticks.
-        if (data.lastHtml === html && (!html || data.displayElement.firstElementChild)) {
-            // A detached tile can miss its initial animation frame and return unchanged.
-            if (
-                html &&
-                this.waitingForWidth.has(data.displayElement) &&
-                data.displayElement.style.visibility === 'hidden'
-            ) {
-                this.fitLineFontSizes(actionPanel, data.displayElement);
-            }
-            return;
-        }
-        data.lastHtml = html;
-        data.displayElement.innerHTML = html;
-        if (!html) {
-            data.displayElement.style.display = 'none';
-            this.syncStatsLayout(actionPanel, data.displayElement);
-            return;
-        }
-        data.displayElement.style.display = 'block';
-        data.displayElement.style.visibility = 'hidden';
-        this.fitLineFontSizes(actionPanel, data.displayElement);
-    }
-
-    /**
-     * Fit each stat line to the action panel width
-     * @param {HTMLElement} actionPanel - Action panel container
-     * @param {HTMLElement} displayElement - Stats container
-     */
-    fitLineFontSizes(actionPanel, displayElement, retries = 4) {
-        // A render and the best-action pass can request the same fit before a single paint.
-        if (this.pendingFits.has(displayElement)) return;
-        this.pendingFits.add(displayElement);
-        requestAnimationFrame(() => {
-            this.pendingFits.delete(displayElement);
-            if (!displayElement.isConnected) {
-                this.waitingForWidth.add(displayElement);
-                return;
-            }
-            if (displayElement.style.display === 'none') return;
-            const rawWidth = actionPanel.getBoundingClientRect().width || displayElement.getBoundingClientRect().width;
-            const availableWidth = Math.max(0, rawWidth - 16);
-            if (!availableWidth) {
-                this.waitingForWidth.add(displayElement);
-                if (retries > 0) {
-                    setTimeout(() => this.fitLineFontSizes(actionPanel, displayElement, retries - 1), 60);
-                } else {
-                    // Out of retries — reveal anyway so it's never permanently hidden.
-                    displayElement.style.visibility = '';
-                }
-                return;
-            }
-
-            this.waitingForWidth.delete(displayElement);
-            const baseFontSize = 11;
-            const minFontSize = 5;
-            const lines = displayElement.querySelectorAll('.mwi-action-stat-line');
-
-            lines.forEach((line) => {
-                const textSpan = line.querySelector('span');
-                if (!textSpan) {
-                    return;
-                }
-
-                textSpan.style.setProperty('display', 'inline-block');
-                textSpan.style.setProperty('transform-origin', 'left center');
-                textSpan.style.setProperty('transform', 'scaleX(1)');
-
-                let fontSize = baseFontSize;
-                textSpan.style.setProperty('font-size', `${fontSize}px`, 'important');
-                let textWidth = textSpan.getBoundingClientRect().width;
-                let iterations = 0;
-
-                while (textWidth > availableWidth && fontSize > minFontSize && iterations < 20) {
-                    fontSize -= 1;
-                    textSpan.style.setProperty('font-size', `${fontSize}px`, 'important');
-                    textWidth = textSpan.getBoundingClientRect().width;
-                    iterations += 1;
-                }
-
-                if (textWidth > availableWidth) {
-                    const scaleX = Math.max(0.6, availableWidth / textWidth);
-                    textSpan.style.setProperty('transform', `scaleX(${scaleX})`);
-                }
-            });
-
-            // Reveal now that sizing is complete.
-            displayElement.style.visibility = '';
-
-            this.syncStatsLayout(actionPanel, displayElement);
-            this.scheduleStatsLayoutSync(actionPanel, displayElement);
-        });
-    }
-
-    getResizeObserver() {
-        if (!this.resizeObserver) {
-            // A resize can require a new font fit even while every label stays unchanged.
-            const widths = new WeakMap();
-            this.resizeObserver = new ResizeObserver((entries) => {
-                for (const entry of entries) {
-                    const displayElement = entry.target;
-                    const actionPanel = displayElement.parentElement;
-                    if (actionPanel) {
-                        const width = entry.contentRect.width;
-                        // An initially hidden tile may deliver its first resize only once shown.
-                        const changed = widths.has(displayElement) && widths.get(displayElement) !== width;
-                        if (width && (changed || this.waitingForWidth.has(displayElement))) {
-                            this.fitLineFontSizes(actionPanel, displayElement);
-                        }
-                        widths.set(displayElement, width);
-                        this.syncStatsLayout(actionPanel, displayElement);
-                        this.scheduleStatsLayoutSync(actionPanel, displayElement);
-                    }
-                }
-            });
-        }
-        return this.resizeObserver;
-    }
-
-    syncStatsLayout(actionPanel, displayElement) {
-        if (!actionPanel || !displayElement) return;
-        if (!document.body.contains(actionPanel) || !document.body.contains(displayElement)) return;
-
-        actionPanel.style.alignSelf = 'flex-start';
-        actionPanel.style.overflow = 'visible';
-
-        if (actionPanel.style.position !== 'relative' && actionPanel.style.position !== 'absolute') {
-            actionPanel.style.position = 'relative';
-        }
-
-        if (displayElement.style.display === 'none') {
-            actionPanel.style.marginBottom = '';
-            return;
-        }
-
-        const height = Math.ceil(displayElement.getBoundingClientRect().height || displayElement.offsetHeight || 0);
-
-        if (height > 0) {
-            actionPanel.style.marginBottom = `${height}px`;
-        }
-    }
-
-    scheduleStatsLayoutSync(actionPanel, displayElement) {
-        requestAnimationFrame(() => {
-            this.syncStatsLayout(actionPanel, displayElement);
-            requestAnimationFrame(() => {
-                this.syncStatsLayout(actionPanel, displayElement);
-            });
-        });
+        this.renderStatLines(actionPanel, data, html);
     }
 
     /**
@@ -699,68 +391,33 @@ class GatheringStats {
      * Disable the gathering stats display
      */
     disable() {
-        // Clear debounce timers
         clearTimeout(this.itemsUpdatedDebounceTimer);
-        clearTimeout(this.actionCompletedDebounceTimer);
         clearTimeout(this.consumablesUpdatedDebounceTimer);
         clearTimeout(this.indicatorUpdateDebounceTimer);
         this.itemsUpdatedDebounceTimer = null;
-        this.actionCompletedDebounceTimer = null;
         this.consumablesUpdatedDebounceTimer = null;
         this.indicatorUpdateDebounceTimer = null;
 
         if (this.itemsUpdatedHandler) {
             dataManager.off('items_updated', this.itemsUpdatedHandler);
+            dataManager.off('buffs_updated', this.itemsUpdatedHandler);
+            loadoutState.offUpdate(this.itemsUpdatedHandler);
             this.itemsUpdatedHandler = null;
         }
-
         if (this.consumablesUpdatedHandler) {
             dataManager.off('consumables_updated', this.consumablesUpdatedHandler);
             this.consumablesUpdatedHandler = null;
-        }
-        if (this.buffsUpdatedHandler) {
-            dataManager.off('buffs_updated', this.buffsUpdatedHandler);
-            this.buffsUpdatedHandler = null;
         }
         if (this.characterSwitchingHandler) {
             dataManager.off('character_switching', this.characterSwitchingHandler);
             this.characterSwitchingHandler = null;
         }
-
-        if (this.loadoutStateHandler) {
-            loadoutState.offUpdate(this.loadoutStateHandler);
-            this.loadoutStateHandler = null;
+        if (this.settingsHandler) {
+            for (const setting of STAT_SETTINGS) config.offSettingChange(setting, this.settingsHandler);
+            this.settingsHandler = null;
         }
-
-        if (this.pricingModeHandler) {
-            config.offSettingChange('profitCalc_pricingMode', this.pricingModeHandler);
-            this.pricingModeHandler = null;
-        }
-
-        if (this.excludeSellTaxHandler) {
-            config.offSettingChange('profitCalc_excludeSellTax', this.excludeSellTaxHandler);
-            this.excludeSellTaxHandler = null;
-        }
-
-        if (this.showProfitPerHourHandler) {
-            config.offSettingChange('actionPanel_showProfitPerHour_gathering', this.showProfitPerHourHandler);
-            this.showProfitPerHourHandler = null;
-        }
-
-        if (this.showExpPerHourHandler) {
-            config.offSettingChange('actionPanel_showExpPerHour_gathering', this.showExpPerHourHandler);
-            this.showExpPerHourHandler = null;
-        }
-
-        if (this.loadoutSnapshotSettingHandler) {
-            config.offSettingChange('loadoutSnapshot', this.loadoutSnapshotSettingHandler);
-            this.loadoutSnapshotSettingHandler = null;
-        }
-
-        // Clear all DOM references
         this.clearAllReferences();
 
-        // Remove DOM observer
         if (this.unregisterObserver) {
             this.unregisterObserver();
             this.unregisterObserver = null;
@@ -768,7 +425,6 @@ class GatheringStats {
 
         // Remove all injected elements
         document.querySelectorAll('.mwi-gathering-stats').forEach((el) => el.remove());
-        this.actionElements.clear();
 
         this.isInitialized = false;
     }

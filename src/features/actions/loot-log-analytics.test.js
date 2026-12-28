@@ -152,7 +152,7 @@ describe('buildActionGroupKey', () => {
 describe('aggregatePivotRows', () => {
     function arcaneEntry(overrides = {}) {
         return {
-            characterActionId: Math.random(),
+            characterActionId: 1,
             actionHrid: '/actions/woodcutting/arcane_tree',
             actionCount: 100,
             startTime: '2026-08-01T00:00:00Z',
@@ -218,7 +218,6 @@ describe('aggregatePivotRows', () => {
 
     test('an entry with no xpGains/drops fields still aggregates without throwing', () => {
         const entries = [arcaneEntry({ drops: undefined, xpGains: undefined })];
-        expect(() => aggregatePivotRows(entries)).not.toThrow();
         const [row] = aggregatePivotRows(entries);
         expect(row.drops).toEqual({});
         expect(row.xpGains).toEqual({});
@@ -271,8 +270,9 @@ describe('aggregatePivotRows splitLabyrinthRuns', () => {
         expect(dun[0].entryCount).toBe(2);
     });
 
-    test('totals are identical in both modes', () => {
-        const sum = (rows) => rows.reduce((n, r) => n + r.actionCount + (r.drops['/items/a::0'] || 0), 0);
-        expect(sum(aggregatePivotRows(entries, { splitLabyrinthRuns: true }))).toBe(sum(aggregatePivotRows(entries)));
+    test.each([true, false])('preserves action and drop totals when splitLabyrinthRuns is %s', (splitLabyrinthRuns) => {
+        const rows = aggregatePivotRows(entries, { splitLabyrinthRuns });
+        expect(rows.reduce((n, row) => n + row.actionCount, 0)).toBe(32);
+        expect(rows.reduce((n, row) => n + (row.drops['/items/a::0'] || 0), 0)).toBe(3);
     });
 });

@@ -83,22 +83,37 @@ function fireSettingsLoaded() {
     mocks.settingsLoadedHandlers.slice().forEach((cb) => cb());
 }
 
+function makeProfitPanel() {
+    const panel = document.createElement('div');
+    panel.className = 'SkillActionDetail_regularComponent__3oCgr';
+    const section = document.createElement('div');
+    section.dataset.mwiActionHrid = '/actions/cooking/yogurt_can';
+    section.dataset.mwiActionType = 'production';
+    panel.appendChild(section);
+    document.body.appendChild(panel);
+    return panel;
+}
+
+beforeEach(async () => {
+    document.body.innerHTML = '';
+    mocks.settingsLoadedHandlers = [];
+    mocks.pricingMode = 'hybrid';
+    mocks.titleCallback = null;
+    mocks.settings.actionPanel_showSellTaxToggle = true;
+    mocks.settings.profitCalc_excludeSellTax = false;
+    vi.clearAllMocks();
+    await actionFilter.initialize();
+});
+
+afterEach(() => {
+    actionFilter.cleanup();
+    vi.useRealTimers();
+});
+
 describe('ActionFilter mode/profit synchronization after a character-switch settings reload', () => {
-    beforeEach(async () => {
-        document.body.innerHTML = '';
-        mocks.settingsLoadedHandlers = [];
-        mocks.pricingMode = 'hybrid';
-        mocks.titleCallback = null;
-        vi.clearAllMocks();
-        await actionFilter.initialize();
-    });
-
-    afterEach(() => {
-        actionFilter.cleanup();
-    });
-
     test('registers a settings-loaded listener at initialize, separate from the per-setting pricing mode callback', () => {
         expect(config.onSettingsLoaded).toHaveBeenCalledWith(expect.any(Function));
+        expect(config.onSettingChange).toHaveBeenCalledWith('profitCalc_pricingMode', expect.any(Function));
     });
 
     test('mode button resyncs to the loaded pricing mode once settings finish loading, without a click', () => {
@@ -127,23 +142,14 @@ describe('ActionFilter mode/profit synchronization after a character-switch sett
         expect(config.setSetting).not.toHaveBeenCalled();
     });
 
-    test('an already-rendered production profit section recomputes exactly once from the loaded mode', async () => {
+    test('an already-rendered production profit section recomputes exactly once from the loaded mode', () => {
         const title = makeTitle();
         mocks.titleCallback(title);
 
-        // A profit section rendered while the mode lookup would still fall back to hybrid.
-        const panel = document.createElement('div');
-        panel.className = 'SkillActionDetail_regularComponent__3oCgr';
-        const section = document.createElement('div');
-        section.dataset.mwiActionHrid = '/actions/cooking/yogurt_can';
-        section.dataset.mwiActionType = 'production';
-        panel.appendChild(section);
-        document.body.appendChild(panel);
+        const panel = makeProfitPanel();
 
         mocks.pricingMode = 'optimistic';
         fireSettingsLoaded();
-        await Promise.resolve();
-        await Promise.resolve();
 
         expect(displayProductionProfit).toHaveBeenCalledTimes(1);
         expect(displayProductionProfit).toHaveBeenCalledWith(
@@ -162,19 +168,6 @@ describe('ActionFilter mode/profit synchronization after a character-switch sett
 });
 
 describe('ActionFilter stale filterValue must not leak into non-filterable pages (e.g. Combat Zones)', () => {
-    beforeEach(async () => {
-        document.body.innerHTML = '';
-        mocks.settingsLoadedHandlers = [];
-        mocks.pricingMode = 'hybrid';
-        mocks.titleCallback = null;
-        vi.clearAllMocks();
-        await actionFilter.initialize();
-    });
-
-    afterEach(() => {
-        actionFilter.cleanup();
-    });
-
     function makeTile(name) {
         const tile = document.createElement('div');
         const nameDiv = document.createElement('div');
@@ -185,10 +178,22 @@ describe('ActionFilter stale filterValue must not leak into non-filterable pages
         return tile;
     }
 
+    test('a direct title retains text matching the filter without injected control labels', () => {
+        const title = makeTitle();
+        title.textContent = 'Cooking';
+        mocks.titleCallback(title);
+        actionFilter.filterInput.value = 'Cook';
+        expect(actionFilter.getCurrentSkillName()).toBe('Cooking');
+    });
+
     test('a tile registering after the filtered title bar is removed from the DOM is not hidden by the stale filter', () => {
         const title = makeTitle();
         mocks.titleCallback(title);
-        actionFilter.filterValue = 'milk';
+        vi.useFakeTimers();
+        actionFilter.handleFilterInput('milk');
+        vi.advanceTimersByTime(300);
+        expect(actionFilter.filterValue).toBe('milk');
+        actionFilter.handleFilterInput('pending');
 
         // Simulate navigating away from the filterable skill page (e.g. to Combat Zones): the
         // title bar's React node is unmounted, but no new filterable title appears to replace it.
@@ -196,6 +201,7 @@ describe('ActionFilter stale filterValue must not leak into non-filterable pages
 
         const zoneTile = makeTile('Aqua Planet');
         actionFilter.registerPanel(zoneTile, 'Aqua Planet');
+        vi.advanceTimersByTime(300);
 
         expect(actionFilter.filterValue).toBe('');
         expect(zoneTile.dataset.mwiFilterHidden).not.toBe('true');
@@ -232,21 +238,6 @@ describe('ActionFilter stale filterValue must not leak into non-filterable pages
 });
 
 describe('Sell tax toggle button', () => {
-    beforeEach(async () => {
-        document.body.innerHTML = '';
-        mocks.settingsLoadedHandlers = [];
-        mocks.pricingMode = 'hybrid';
-        mocks.titleCallback = null;
-        mocks.settings.actionPanel_showSellTaxToggle = true;
-        mocks.settings.profitCalc_excludeSellTax = false;
-        vi.clearAllMocks();
-        await actionFilter.initialize();
-    });
-
-    afterEach(() => {
-        actionFilter.cleanup();
-    });
-
     test('shows the neutral "Tax: On" label by default', () => {
         const title = makeTitle();
         mocks.titleCallback(title);
@@ -265,22 +256,14 @@ describe('Sell tax toggle button', () => {
         expect(btn.style.borderColor).toBe('rgb(255, 165, 0)');
     });
 
-    test('clicking the button flips the setting and refreshes profit displays', async () => {
+    test('clicking the button flips the setting and refreshes profit displays', () => {
         const title = makeTitle();
         mocks.titleCallback(title);
 
-        const panel = document.createElement('div');
-        panel.className = 'SkillActionDetail_regularComponent__3oCgr';
-        const section = document.createElement('div');
-        section.dataset.mwiActionHrid = '/actions/cooking/yogurt_can';
-        section.dataset.mwiActionType = 'production';
-        panel.appendChild(section);
-        document.body.appendChild(panel);
+        const panel = makeProfitPanel();
 
         const btn = document.getElementById('mwi-action-sell-tax-toggle');
         btn.click();
-        await Promise.resolve();
-        await Promise.resolve();
 
         expect(config.setSetting).toHaveBeenCalledWith('profitCalc_excludeSellTax', true);
         expect(displayProductionProfit).toHaveBeenCalledWith(

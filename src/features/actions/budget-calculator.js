@@ -17,14 +17,7 @@ import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { getActionHridFromPanel } from '../../utils/action-panel-identity.js';
 import { getOrCreateProductionToolsBlock, normalizeProductionToolsBlock } from './production-tools-layout.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
-
-const PRODUCTION_TYPES = [
-    '/action_types/brewing',
-    '/action_types/cooking',
-    '/action_types/cheesesmithing',
-    '/action_types/crafting',
-    '/action_types/tailoring',
-];
+import { PRODUCTION_TYPES } from '../../utils/profit-constants.js';
 
 const UI_ID = 'mwi-budget-calculator';
 const COIN_HRID = '/items/coin';
@@ -49,7 +42,7 @@ function parseKMB(str) {
  * @returns {HTMLInputElement|null}
  */
 function findActionInput(panel) {
-    return panel.querySelector('[class*="maxActionCountInput"] input') || null;
+    return panel.querySelector('[class*="maxActionCountInput"] input');
 }
 
 /**
@@ -65,12 +58,18 @@ function findMaxUnits(actionHrid, budget) {
     if (!PRODUCTION_TYPES.includes(actionDetail.type)) return null;
     if (!actionDetail.inputItems?.length) return null;
 
+    // A synchronous binary search must compare every probe against the same asks.
+    const asks = new Map();
+    const askFor = (hrid) => {
+        if (!asks.has(hrid)) asks.set(hrid, getItemPriceOutlierInfo(hrid, { mode: 'ask' }).value);
+        return asks.get(hrid);
+    };
+
     // Verify at least one tradeable material has a market price
     const hasTradeableMat = actionDetail.inputItems.some((input) => {
         const itemDetails = gameData.itemDetailMap[input.itemHrid];
         if (!itemDetails?.isTradable) return false;
-        const priceInfo = getItemPriceOutlierInfo(input.itemHrid, { mode: 'ask' });
-        return priceInfo.value > 0;
+        return askFor(input.itemHrid) > 0;
     });
     if (!hasTradeableMat) return null;
 
@@ -82,7 +81,6 @@ function findMaxUnits(actionHrid, budget) {
      * @returns {number}
      */
     const costForN = (n) => {
-        if (n <= 0) return 0;
         const mats = calculateMaterialRequirements(actionHrid, n, false);
         let total = 0;
         for (const mat of mats) {
@@ -91,9 +89,8 @@ function findMaxUnits(actionHrid, budget) {
                 continue;
             }
             if (!mat.isTradeable || mat.missing <= 0) continue;
-            const priceInfo = getItemPriceOutlierInfo(mat.itemHrid, { mode: 'ask' });
-            if (!priceInfo.value) continue;
-            total += mat.missing * priceInfo.value;
+            const ask = askFor(mat.itemHrid);
+            if (ask) total += mat.missing * ask;
         }
         return total;
     };
@@ -121,14 +118,15 @@ function findMaxUnits(actionHrid, budget) {
     return { n: lo, materials };
 }
 
+let closeBreakdown = null;
+
 /**
  * Show the breakdown modal for a budget calculation result.
  * @param {number} budget - The budget entered
  * @param {{n: number, materials: Array}} result
  */
 function showBreakdownModal(budget, result) {
-    // Remove any existing modal
-    document.getElementById('mwi-budget-modal-overlay')?.remove();
+    closeBreakdown?.();
 
     const overlay = document.createElement('div');
     overlay.id = 'mwi-budget-modal-overlay';
@@ -264,7 +262,9 @@ function showBreakdownModal(budget, result) {
     const close = () => {
         overlay.remove();
         document.removeEventListener('keydown', onEsc);
+        if (closeBreakdown === close) closeBreakdown = null;
     };
+    closeBreakdown = close;
     overlay.querySelector('#mwi-budget-modal-close').addEventListener('click', close);
     overlay.addEventListener('click', (e) => {
         if (e.target === overlay) close();
@@ -282,7 +282,6 @@ class BudgetCalculator {
         this.isInitialized = false;
         this.unregisterHandlers = [];
         this.timerRegistry = createTimerRegistry();
-        this.processedPanels = new WeakSet();
         this.panelObservers = new Map();
     }
 
@@ -304,7 +303,7 @@ class BudgetCalculator {
         this._pruneDisconnectedPanels();
 
         document.querySelectorAll('[class*="SkillActionDetail_skillActionDetail"]').forEach((panel) => {
-            if (this.processedPanels.has(panel)) return;
+            if (this.panelObservers.has(panel)) return;
 
             const actionHrid = getActionHridFromPanel(panel);
             if (!actionHrid) return;
@@ -314,7 +313,6 @@ class BudgetCalculator {
             if (!actionDetail || !PRODUCTION_TYPES.includes(actionDetail.type)) return;
             if (!actionDetail.inputItems?.length) return;
 
-            this.processedPanels.add(panel);
             this._attachToPanel(panel);
         });
     }
@@ -336,15 +334,14 @@ class BudgetCalculator {
      * @param {HTMLElement} panel
      */
     _attachToPanel(panel) {
-        const ui = this._createUI(panel);
+        const ui = panel.querySelector(`#${UI_ID}`) || this._createUI(panel);
 
         const position = () => {
             const existing = panel.querySelector(`#${UI_ID}`) || ui;
             const toolsBlock = getOrCreateProductionToolsBlock(panel);
             if (toolsBlock) {
-                existing.style.order = '3';
                 if (existing.parentElement !== toolsBlock) toolsBlock.appendChild(existing);
-                normalizeProductionToolsBlock(panel);
+                normalizeProductionToolsBlock(panel, toolsBlock);
                 return;
             }
 
@@ -487,12 +484,11 @@ class BudgetCalculator {
         this.timerRegistry.clearAll();
 
         document.querySelectorAll(`#${UI_ID}`).forEach((el) => el.remove());
-        document.getElementById('mwi-budget-modal-overlay')?.remove();
+        closeBreakdown?.();
 
         // Disconnect all panel observers
         this.panelObservers.forEach((obs) => obs.disconnect());
         this.panelObservers = new Map();
-        this.processedPanels = new WeakSet();
         this.isInitialized = false;
     }
 }

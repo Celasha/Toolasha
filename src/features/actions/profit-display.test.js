@@ -1,11 +1,19 @@
-import { describe, expect, it } from 'vitest';
+/* @vitest-environment jsdom */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import config from '../../core/config.js';
+import dataManager from '../../core/data-manager.js';
+import { calculateProductionProfit } from './production-profit.js';
 
 import {
     formatMissingLabel,
+    displayProductionProfit,
     getBonusDropPerHourTotals,
     getBonusDropTotalsForActions,
     formatMarketTaxText,
 } from './profit-display.js';
+
+vi.mock('./production-profit.js', () => ({ calculateProductionProfit: vi.fn() }));
+afterEach(() => vi.restoreAllMocks());
 
 describe('formatMissingLabel', () => {
     it('returns the provided value when not missing', () => {
@@ -55,7 +63,7 @@ describe('getBonusDropTotalsForActions', () => {
         const drop = { dropsPerHour: 10, revenuePerHour: 50 };
         const efficiencyMultiplier = 1.5;
         const actionsPerHour = 100;
-        const actionsCount = 150;
+        const actionsCount = 45;
 
         const perHour = getBonusDropPerHourTotals(drop, efficiencyMultiplier);
         const actionTotals = getBonusDropTotalsForActions(drop, actionsCount, actionsPerHour);
@@ -83,11 +91,9 @@ describe('formatMarketTaxText', () => {
     });
 
     it('shows Excluded wording when excludeSellTax is on, ignoring missing/amount entirely', () => {
-        const result = formatMarketTaxText(true, true, 1000, '/hr');
-
-        expect(result.line).not.toContain('-- ⚠');
-        expect(result.line).not.toContain('1.00K');
-        expect(result.section).not.toContain('1.00K');
+        const result = formatMarketTaxText(true, true, 1000, '/hr', true);
+        expect(result.line).toBe('• Market Tax: Excluded (producing for personal use)');
+        expect(result.section).toBe('Market Tax: Excluded');
     });
 
     it('appends a warning glyph when estimated and not excluded/missing', () => {
@@ -97,4 +103,71 @@ describe('formatMarketTaxText', () => {
         expect(estimated.line).not.toBe(normal.line);
         expect(estimated.line).toContain('⚠');
     });
+});
+
+it('refreshes the active production summary and breakdown together for a partial hour of completed actions', async () => {
+    vi.spyOn(config, 'getSetting').mockImplementation((key) => key === 'actionPanel_showProfitDetail');
+    vi.spyOn(dataManager, 'getActionDetails').mockReturnValue({ type: '/action_types/crafting' });
+    vi.spyOn(dataManager, 'getItemDetails').mockReturnValue({ isTradable: true });
+    calculateProductionProfit.mockResolvedValue({
+        itemHrid: '/items/cloth',
+        itemName: 'Cloth',
+        actionsPerHour: 100,
+        efficiencyMultiplier: 1.5,
+        totalEfficiency: 50,
+        levelEfficiency: 50,
+        houseEfficiency: 0,
+        teaEfficiency: 0,
+        equipmentEfficiency: 0,
+        artisanBonus: 0,
+        itemsPerHour: 150,
+        outputPrice: 10,
+        gourmetBonus: 0.1,
+        gourmetBonusItems: 15,
+        bonusRevenue: {
+            totalBonusRevenue: 125,
+            bonusDrops: [
+                {
+                    itemName: 'Essence',
+                    type: 'essence',
+                    dropRate: 0.25,
+                    dropsPerHour: 25,
+                    revenuePerHour: 125,
+                    dropsPerAction: 0.25,
+                    revenuePerAction: 1.25,
+                },
+            ],
+        },
+        materialCosts: [{ itemName: 'Cotton', amount: 1, askPrice: 2, totalCost: 2 }],
+        totalMaterialCost: 2,
+        materialCostPerHour: 300,
+        teaCosts: [{ itemName: 'Tea', drinksPerHour: 10, pricePerDrink: 3, totalCost: 30 }],
+        totalTeaCostPerHour: 30,
+        marketTax: 73.5,
+        profitPerHour: 1434,
+        profitPerDay: 34416,
+    });
+    const panel = document.createElement('div');
+    panel.innerHTML = '<div class="maxActionCountInput"><input value="45"></div>';
+    const render = () => displayProductionProfit(panel, '/actions/crafting/cloth', '.drops');
+    await render();
+    const initial = panel.querySelector('.mwi-actions-breakdown');
+    expect(initial.textContent).toContain('Essence Drops: 56');
+    expect(initial.textContent).toContain('Drink Costs: 9');
+    expect(initial.textContent).toContain('Net Profit: 430');
+    const oldSummary = panel.querySelector('#mwi-production-profit > .mwi-section-header + div');
+    expect(oldSummary.textContent).toContain('Total profit: 430');
+
+    await render();
+    const input = panel.querySelector('input');
+    input.value = '20';
+    input.dispatchEvent(new Event('input'));
+    expect(oldSummary.textContent).toContain('Total profit: 430');
+    expect(panel.querySelector('.mwi-actions-breakdown').textContent).toContain('Net Profit: 191');
+    const activeSummary = panel.querySelector('#mwi-production-profit > .mwi-section-header + div');
+    expect(activeSummary.textContent).toContain('Total profit: 191');
+    input.value = '∞';
+    input.dispatchEvent(new Event('input'));
+    expect(activeSummary.textContent).toContain('Total profit: ∞');
+    expect(panel.querySelector('.mwi-actions-breakdown')).toBeNull();
 });

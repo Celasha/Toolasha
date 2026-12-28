@@ -14,7 +14,7 @@ import { calculateGatheringProfit } from './gathering-profit.js';
 import { calculateProductionProfit } from './production-profit.js';
 import { calculateExpPerHour } from '../../utils/experience-calculator.js';
 import { calculateExperienceMultiplier } from '../../utils/experience-parser.js';
-import { numberFormatter, formatFixed } from '../../utils/formatters.js';
+import { numberFormatter, formatKMB } from '../../utils/formatters.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { calculateMaterialRequirements } from '../../utils/material-calculator.js';
 import assetManifest from '../../utils/asset-manifest.js';
@@ -22,8 +22,8 @@ import alchemyProfitCalculator from '../market/alchemy-profit-calculator.js';
 import { getActionName, getItemName } from '../../utils/game-i18n.js';
 import { resolveActionContext } from '../../utils/action-context.js';
 import { getAlchemyBaseXP } from '../alchemy/alchemy-xp.js';
-
-const GATHERING_TYPES = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
+import { findActionNavigator } from '../../utils/item-navigation.js';
+import { GATHERING_TYPES } from '../../utils/profit-constants.js';
 
 /**
  * Build the column definitions (translated at call time so the current locale is always used)
@@ -40,24 +40,6 @@ function getColumns() {
 }
 
 const GRID_COLUMNS = '28px 1fr 120px 50px 90px 90px';
-
-/**
- * Get game object via React fiber tree traversal
- * @returns {Object|null} Game component instance
- */
-function getGameObject() {
-    const rootEl = document.getElementById('root');
-    const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-    if (!rootFiber) return null;
-
-    function find(fiber) {
-        if (!fiber) return null;
-        if (fiber.stateNode?.handleGoToAction) return fiber.stateNode;
-        return find(fiber.child) || find(fiber.sibling);
-    }
-
-    return find(rootFiber);
-}
 
 /**
  * Format skill name from action type HRID
@@ -77,18 +59,7 @@ function formatSkillName(typeHrid) {
  */
 function formatCompact(value) {
     if (value === null || value === undefined) return '-';
-    const abs = Math.abs(value);
-    let formatted;
-    if (abs >= 1e9) {
-        formatted = formatFixed(value / 1e9, 1) + 'B';
-    } else if (abs >= 1e6) {
-        formatted = formatFixed(value / 1e6, 1) + 'M';
-    } else if (abs >= 1e3) {
-        formatted = formatFixed(value / 1e3, 1) + 'K';
-    } else {
-        formatted = numberFormatter(value);
-    }
-    return formatted;
+    return Math.abs(value) >= 1000 ? formatKMB(value, 1) : numberFormatter(value);
 }
 
 class PinnedActionsPage {
@@ -248,13 +219,7 @@ class PinnedActionsPage {
         this.allActions = [];
 
         for (const pinnedKey of pinnedActions) {
-            let actionHrid = pinnedKey;
-            let pinnedItemHrid = null;
-            if (pinnedKey.includes('|')) {
-                const parts = pinnedKey.split('|');
-                actionHrid = parts[0];
-                pinnedItemHrid = parts[1];
-            }
+            const [actionHrid, pinnedItemHrid] = pinnedKey.split('|');
 
             const details = dataManager.getActionDetails(actionHrid);
             if (!details) continue;
@@ -263,7 +228,7 @@ class PinnedActionsPage {
             if (pinnedItemHrid) {
                 const itemDetails = dataManager.getItemDetails(pinnedItemHrid);
                 if (itemDetails) {
-                    displayName = `${getActionName(actionHrid, details.name)} ${getItemName(pinnedItemHrid, itemDetails.name)}`;
+                    displayName = `${displayName} ${getItemName(pinnedItemHrid, itemDetails.name)}`;
                 }
             }
 
@@ -293,19 +258,17 @@ class PinnedActionsPage {
     }
 
     /**
-     * Get filtered and sorted actions based on current state
+     * Filter and sort a copy of the current actions.
      * @returns {Array} Filtered and sorted action array
      */
     getFilteredSorted() {
         let actions = [...this.allActions];
 
-        // Apply skill filter
         if (this.selectedSkills.length > 0) {
             const skillSet = new Set(this.selectedSkills);
             actions = actions.filter((a) => skillSet.has(a.skill));
         }
 
-        // Apply sort
         const col = this.sortColumn;
         const dir = this.sortDirection === 'asc' ? 1 : -1;
 
@@ -337,7 +300,6 @@ class PinnedActionsPage {
 
         const actions = this.getFilteredSorted();
 
-        // Clear container
         while (this.pageContainer.firstChild) {
             this.pageContainer.removeChild(this.pageContainer.firstChild);
         }
@@ -390,7 +352,6 @@ class PinnedActionsPage {
             btn.addEventListener('click', () => {
                 if (this.activeTab === tab) return;
                 this.activeTab = tab;
-                // Update tab button styles
                 tabBar.querySelectorAll('button').forEach((b) => {
                     const active = b.dataset.tab === tab;
                     b.style.borderBottomColor = active ? config.COLOR_ACCENT : 'transparent';
@@ -403,34 +364,31 @@ class PinnedActionsPage {
         }
         this.pageContainer.appendChild(tabBar);
 
-        // Content area
         this.contentArea = document.createElement('div');
         this.pageContainer.appendChild(this.contentArea);
 
-        this.renderContent();
+        this.renderContent(actions);
     }
 
     /**
      * Render only the content area (tab switch — no header/tab bar rebuild)
      */
-    renderContent() {
+    renderContent(actions = this.getFilteredSorted()) {
         if (!this.contentArea) return;
         while (this.contentArea.firstChild) {
             this.contentArea.removeChild(this.contentArea.firstChild);
         }
         if (this.activeTab === 'materials') {
-            this.renderMaterialsTab();
+            this.renderMaterialsTab(actions);
         } else {
-            this.renderOverviewTab();
+            this.renderOverviewTab(actions);
         }
     }
 
     /**
      * Render the overview tab (profit/hr, XP/hr table)
      */
-    renderOverviewTab() {
-        const actions = this.getFilteredSorted();
-
+    renderOverviewTab(actions = this.getFilteredSorted()) {
         if (this.allActions.length === 0) {
             const empty = document.createElement('div');
             empty.style.cssText = 'text-align: center; padding: 40px 20px; color: #999;';
@@ -531,13 +489,12 @@ class PinnedActionsPage {
                     : action.profitPerHour >= 0
                       ? config.COLOR_PROFIT || '#5fda5f'
                       : config.COLOR_LOSS || '#ff6b6b';
-            const profitPrefix = action.profitPerHour !== null && action.profitPerHour > 0 ? '+' : '';
+            const profitPrefix = action.profitPerHour > 0 ? '+' : '';
             const rowBg = ri % 2 === 1 ? 'rgba(255, 255, 255, 0.03)' : 'transparent';
 
             const row = document.createElement('div');
             row.className = 'mwi-pinned-row';
             row.dataset.actionHrid = action.actionHrid;
-            row.dataset.rowBg = rowBg;
             row.style.cssText = `
                 display: grid;
                 grid-template-columns: ${GRID_COLUMNS};
@@ -573,10 +530,10 @@ class PinnedActionsPage {
                 row.style.background = 'rgba(255, 255, 255, 0.08)';
             });
             row.addEventListener('mouseleave', () => {
-                row.style.background = row.dataset.rowBg || 'transparent';
+                row.style.background = rowBg;
             });
             row.addEventListener('click', () => {
-                const game = getGameObject();
+                const game = findActionNavigator();
                 if (game?.handleGoToAction) {
                     this.hidePage(true);
                     game.handleGoToAction(action.baseActionHrid);
@@ -586,8 +543,7 @@ class PinnedActionsPage {
             this.contentArea.appendChild(row);
         }
 
-        // No results after filtering
-        if (actions.length === 0 && this.allActions.length > 0) {
+        if (actions.length === 0) {
             const noResults = document.createElement('div');
             noResults.style.cssText = 'text-align: center; padding: 20px; color: #888;';
             noResults.textContent = t('pinnedActionsPage.noFilterMatches');
@@ -598,18 +554,16 @@ class PinnedActionsPage {
     /**
      * Render the materials tab (per-production-action material breakdown)
      */
-    async renderMaterialsTab() {
+    async renderMaterialsTab(actions = this.getFilteredSorted()) {
         const contentArea = this.contentArea;
         if (!contentArea) return;
 
-        // Fetch/use cached sprite URL
         if (!this.itemsSpriteUrl) {
             this.itemsSpriteUrl = await assetManifest.getSpriteUrl('items');
             // Guard: content area may have changed while awaiting
             if (contentArea !== this.contentArea) return;
         }
 
-        const actions = this.getFilteredSorted();
         const productionActions = actions.filter((a) => !GATHERING_TYPES.includes(a.type));
 
         if (productionActions.length === 0) {
@@ -704,7 +658,6 @@ class PinnedActionsPage {
     showSkillFilterPopup(buttonElement) {
         // Toggle close if same button
         if (this.activeFilterPopup && this.activeFilterButton === buttonElement) {
-            this.closeFilterPopup();
             return;
         }
 
@@ -762,12 +715,9 @@ class PinnedActionsPage {
         const btnRow = document.createElement('div');
         btnRow.style.cssText = 'display: flex; gap: 8px;';
 
-        const applyBtn = document.createElement('button');
-        applyBtn.textContent = t('pinnedActionsPage.applyButton');
-        applyBtn.style.cssText = `
+        const buttonStyle = `
             flex: 1;
             padding: 6px;
-            background: #4a90e2;
             color: white;
             border: none;
             border-radius: 3px;
@@ -775,18 +725,12 @@ class PinnedActionsPage {
             font-size: 0.8em;
         `;
 
+        const applyBtn = document.createElement('button');
+        applyBtn.textContent = t('pinnedActionsPage.applyButton');
+        applyBtn.style.cssText = buttonStyle + 'background: #4a90e2;';
         const clearBtn = document.createElement('button');
         clearBtn.textContent = t('pinnedActionsPage.clearButton');
-        clearBtn.style.cssText = `
-            flex: 1;
-            padding: 6px;
-            background: #666;
-            color: white;
-            border: none;
-            border-radius: 3px;
-            cursor: pointer;
-            font-size: 0.8em;
-        `;
+        clearBtn.style.cssText = buttonStyle + 'background: #666;';
 
         applyBtn.addEventListener('click', () => {
             const checked = [];
@@ -795,7 +739,6 @@ class PinnedActionsPage {
             });
             // If all are checked, treat as no filter
             this.selectedSkills = checked.length === skills.length ? [] : checked;
-            this.closeFilterPopup();
             this.renderTable();
         });
 
@@ -822,6 +765,7 @@ class PinnedActionsPage {
 
         // Close on outside click (delayed to avoid immediate close)
         const closeTimeout = setTimeout(() => {
+            if (this.activeFilterPopup !== popup) return;
             this.popupCloseHandler = (e) => {
                 if (!popup.contains(e.target) && e.target !== buttonElement) {
                     this.closeFilterPopup();
@@ -851,12 +795,13 @@ class PinnedActionsPage {
      * Compute profit/hr and XP/hr for an action on demand
      * @param {string} actionHrid - Action HRID
      * @param {Object} details - Action details from dataManager
-     * @returns {Object|null} { profitPerHour, expPerHour }
+     * @param {string|null} [pinnedItemHrid] Selected Alchemy item
+     * @returns {Promise<Object|null>} Calculated profit and experience rates
      */
     async computeStats(actionHrid, details, pinnedItemHrid = null) {
         try {
-            let profitPerHour = null;
-            let expPerHour = null;
+            let profitPerHour;
+            let expPerHour;
 
             if (pinnedItemHrid && actionHrid.startsWith('/actions/alchemy/')) {
                 const alchemyType = actionHrid.replace('/actions/alchemy/', '');
@@ -878,7 +823,6 @@ class PinnedActionsPage {
             }
 
             const stats = { profitPerHour, expPerHour };
-            if (!actionPanelSort.cachedStats) actionPanelSort.cachedStats = {};
             const cacheKey = pinnedItemHrid ? `${actionHrid}|${pinnedItemHrid}` : actionHrid;
             actionPanelSort.cachedStats[cacheKey] = stats;
 
@@ -944,6 +888,7 @@ class PinnedActionsPage {
         if (!this.isActive) return;
 
         this.closeFilterPopup();
+        this.contentArea = null;
 
         if (this._onPinChange) {
             actionPanelSort.offPinChange(this._onPinChange);
@@ -1034,28 +979,7 @@ class PinnedActionsPage {
             const clickedNav = e.target.closest('[class*="NavigationBar_nav"]');
             if (!clickedNav) return;
 
-            // Unhide the game content first so React can render into it
-            for (const { el, prevDisplay } of this.hiddenElements) {
-                el.style.display = prevDisplay;
-            }
-            this.hiddenElements = [];
-
-            // Remove our page container
-            if (this.pageContainer) {
-                this.pageContainer.remove();
-                this.pageContainer = null;
-            }
-
-            // Disconnect the mutation observer
-            if (this.navigationObserver) {
-                this.navigationObserver.disconnect();
-                this.navigationObserver = null;
-            }
-
-            this.isActive = false;
-            this.updateNavButtonState(false);
-            this.deactivatedNavItem = null;
-            this.stopNavClickInterceptor();
+            this.hidePage(true);
         };
 
         navParent.addEventListener('click', this.navClickInterceptor);

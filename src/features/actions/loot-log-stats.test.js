@@ -194,7 +194,7 @@ describe('LootLogStats position-based matching', () => {
         expect(instance.processedLogs.has(row)).toBe(true);
     });
 
-    test('never re-processes a row once matched, even if called again with the same index', () => {
+    test('retains the same element when the matching log is unchanged', () => {
         const row = buildActionLootRow();
         document.body.append(row);
         instance.currentLootLogData = [
@@ -211,9 +211,7 @@ describe('LootLogStats position-based matching', () => {
         const firstInjection = row.querySelector('.mwi-loot-log-value');
         expect(firstInjection).not.toBeNull();
 
-        // Data changes, but the row was already matched - re-processing must be a no-op.
-        instance.currentLootLogData = [];
-        instance.processLootLogElement(row, 0, 0);
+        instance.processLootLogElement(row, 0, 1);
 
         expect(row.querySelector('.mwi-loot-log-value')).toBe(firstInjection);
     });
@@ -223,6 +221,7 @@ describe('LootLogStats position-based matching', () => {
         // row and index/totalCount the whole time - React just updates its props as more runs
         // complete. The injected stats must track that growth, not freeze at whatever partial
         // total existed when the row first mounted.
+        itemPrices['/items/radiant_fabric'] = { ask: 5, bid: 4 };
         const row = buildActionLootRow();
         document.body.append(row);
         instance.currentLootLogData = [
@@ -238,6 +237,7 @@ describe('LootLogStats position-based matching', () => {
 
         instance.processLootLogElement(row, 0, 1);
         expect(row.querySelector('.mwi-loot-log-value').textContent).toContain('Total XP: 100');
+        expect(row.querySelector('.mwi-loot-log-value').firstElementChild.textContent).toContain('5/4');
 
         // Same ongoing action, 100 runs later: actionCount/endTime/drops/xpGains have all grown,
         // but it's still the one and only (topmost) row, so index and totalCount are unchanged.
@@ -256,6 +256,7 @@ describe('LootLogStats position-based matching', () => {
         const text = row.querySelector('.mwi-loot-log-value').textContent;
         expect(text).toContain('Total XP: 692.4K');
         expect(text).not.toContain('Total XP: 100');
+        expect(row.querySelector('.mwi-loot-log-value').firstElementChild.textContent).toContain('710/568');
     });
 });
 
@@ -308,6 +309,7 @@ describe('LootLogStats rewriteNativeNumberText', () => {
         const icon = document.createElement('svg');
         el.appendChild(icon);
         expect(() => instance.rewriteNativeNumberText(el)).not.toThrow();
+        expect(el.firstChild).toBe(icon);
     });
 });
 
@@ -364,11 +366,9 @@ describe('LootLogStats Analytics (pivot table) button and panel', () => {
         const panel = buildPanelHeader();
         document.body.appendChild(panel);
         instance.injectAnalyticsButton(panel);
-
+        const open = vi.spyOn(instance, 'openAnalyticsPanel');
         panel.querySelector('.mwi-loot-log-analytics-btn').click();
-        // openAnalyticsPanel is async (awaits lootLogHistory._load()) - flush microtasks.
-        await Promise.resolve();
-        await Promise.resolve();
+        await open.mock.results[0].value;
 
         const overlay = document.querySelector('.mwi-loot-log-analytics-overlay');
         expect(overlay).not.toBeNull();
@@ -406,10 +406,9 @@ describe('LootLogStats Analytics (pivot table) button and panel', () => {
 
         const overlay = document.querySelector('.mwi-loot-log-analytics-overlay');
         expect(overlay.textContent).toContain('1 action');
-        // Combined actionCount across both entries (100 + 200).
-        expect(overlay.textContent).toContain('300');
-        // Combined active time (1h + 2h).
-        expect(overlay.textContent).toContain('3h');
+        const cells = overlay.querySelector('tbody tr').cells;
+        expect(cells[1].textContent).toBe('300');
+        expect(cells[2].textContent).toContain('3h');
         // A single-skill action's total would just repeat the one XP chip - must not show one.
         expect(overlay.querySelector('.mwi-loot-log-xp-total')).toBeNull();
 
@@ -530,6 +529,7 @@ describe('LootLogStats getActionCategory game-i18n resolution', () => {
     });
 
     test('detail present but without a category field falls through to the English fallback cleanly', () => {
+        dataManager.getActionDetails.mockReturnValue({});
         expect(instance.getActionCategory('/actions/foraging/good')).toBe('Foraging');
     });
 

@@ -237,7 +237,7 @@ class LootLogStats {
      * @returns {Object|null} Log data object or null if extraction fails
      */
     extractLogData(index, totalCount) {
-        if (!this.currentLootLogData || !Array.isArray(this.currentLootLogData)) {
+        if (!Array.isArray(this.currentLootLogData)) {
             return null;
         }
 
@@ -308,7 +308,7 @@ class LootLogStats {
      * @returns {number} Average time in seconds, or 0 if invalid
      */
     calculateAverageTime(startTime, endTime, actionCount) {
-        if (!startTime || !endTime || !actionCount || actionCount === 0) {
+        if (!startTime || !endTime || !actionCount) {
             return 0;
         }
 
@@ -325,7 +325,7 @@ class LootLogStats {
      * @returns {number} Daily output value, or 0 if invalid
      */
     calculateDailyOutput(totalValue, durationSeconds) {
-        if (!totalValue || !durationSeconds || durationSeconds === 0) {
+        if (!totalValue || !durationSeconds) {
             return 0;
         }
 
@@ -338,7 +338,7 @@ class LootLogStats {
      * @returns {string} Formatted duration string
      */
     formatDuration(seconds) {
-        if (seconds === 0 || !seconds) return '—';
+        if (!seconds) return '—';
         if (seconds < 60) return t('lootLogStats.durationSubSecond', { seconds: formatFixed(seconds, 2) });
 
         const h = Math.floor(seconds / 3600);
@@ -365,11 +365,9 @@ class LootLogStats {
 
         if (!logData || !logData.drops) return;
 
-        // Calculate total value
         const { askTotal, bidTotal, hasOutlierPrice } = this.calculateTotalValue(logData.drops);
         const totalXp = this.calculateTotalXp(logData.xpGains);
 
-        // Create wrapper div
         const wrapper = document.createElement('div');
         wrapper.className = 'mwi-loot-log-value';
         wrapper.style.cssText = 'float: right; margin-left: 8px; text-align: right;';
@@ -397,7 +395,6 @@ class LootLogStats {
         header.style.cursor = 'pointer';
         wrapper.appendChild(header);
 
-        // Create details container (hidden by default)
         const details = this.buildItemBreakdown(logData.drops);
         details.style.display = 'none';
         wrapper.appendChild(details);
@@ -502,15 +499,12 @@ class LootLogStats {
                 hrid: baseHrid,
                 name,
                 count,
-                askPerItem,
-                bidPerItem,
                 askTotal: askPerItem * count,
                 bidTotal: bidPerItem * count,
                 isOutlier,
             });
         }
 
-        // Sort by ask total descending
         items.sort((a, b) => b.askTotal - a.askTotal);
 
         // Build rows
@@ -582,7 +576,10 @@ class LootLogStats {
      * @returns {SVGElement|null} SVG element or null if sprite URL unavailable
      */
     createItemIcon(itemHrid, size) {
-        const spriteUrl = this.getItemsSpriteUrl();
+        return this._spriteIcon(this.getItemsSpriteUrl(), itemHrid, size);
+    }
+
+    _spriteIcon(spriteUrl, hrid, size, titleText) {
         if (!spriteUrl) return null;
 
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -590,8 +587,13 @@ class LootLogStats {
         svg.setAttribute('height', String(size));
         svg.style.flexShrink = '0';
 
+        if (titleText !== undefined) {
+            const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+            title.textContent = titleText;
+            svg.appendChild(title);
+        }
         const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-        const iconName = itemHrid.split('/').pop();
+        const iconName = hrid.split('/').pop();
         use.setAttribute('href', `${spriteUrl}#${iconName}`);
         svg.appendChild(use);
 
@@ -954,20 +956,7 @@ class LootLogStats {
      * @returns {SVGElement|null}
      */
     createActionIcon(actionHrid, size) {
-        const spriteUrl = this.getActionsSpriteUrl();
-        if (!spriteUrl) return null;
-
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('width', String(size));
-        svg.setAttribute('height', String(size));
-        svg.style.flexShrink = '0';
-
-        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-        const iconName = actionHrid.split('/').pop();
-        use.setAttribute('href', `${spriteUrl}#${iconName}`);
-        svg.appendChild(use);
-
-        return svg;
+        return this._spriteIcon(this.getActionsSpriteUrl(), actionHrid, size);
     }
 
     /**
@@ -1046,14 +1035,7 @@ class LootLogStats {
      * (re)build the overlay, replacing any overlay already shown.
      */
     showAnalyticsOverlay() {
-        if (this.analyticsOverlay) {
-            this.analyticsOverlay.remove();
-            this.analyticsOverlay = null;
-        }
-        if (this.analyticsEscapeHandler) {
-            document.removeEventListener('keydown', this.analyticsEscapeHandler);
-            this.analyticsEscapeHandler = null;
-        }
+        this.closeAnalyticsPanel();
 
         const rows = aggregatePivotRows(this.analyticsEntries || [], { splitLabyrinthRuns: this.splitLabyrinthRuns });
         const enriched = rows.map((row) => this.enrichAnalyticsRow(row));
@@ -1081,7 +1063,7 @@ class LootLogStats {
     }
 
     /**
-     * Derive display/value/rate fields for one pivot row (pure computation over raw sums).
+     * Enrich a pivot row with live prices, localized names and rates.
      * @param {Object} row - Raw aggregated row from aggregatePivotRows()
      * @returns {Object}
      */
@@ -1408,29 +1390,19 @@ class LootLogStats {
         }
         tr.appendChild(xpCell);
 
-        const valueCell = this.buildAnalyticsCell(
-            entry.askTotal === 0 && entry.bidTotal === 0
-                ? '—'
-                : `${formatLargeNumber(entry.askTotal, 1)}/${formatLargeNumber(entry.bidTotal, 1)}` +
-                      (entry.hasOutlierPrice ? ' ⚠' : '')
-        );
-        valueCell.style.color = config.COLOR_GOLD;
-        if (entry.hasOutlierPrice) {
-            valueCell.title = t('marketData.outlierPriceWarningTooltip');
+        for (const [ask, bid] of [
+            [entry.askTotal, entry.bidTotal],
+            [entry.goldPerHourAsk, entry.goldPerHourBid],
+        ]) {
+            const text =
+                ask === 0 && bid === 0
+                    ? '—'
+                    : `${formatLargeNumber(ask, 1)}/${formatLargeNumber(bid, 1)}` + (entry.hasOutlierPrice ? ' ⚠' : '');
+            const cell = this.buildAnalyticsCell(text);
+            cell.style.color = config.COLOR_GOLD;
+            if (entry.hasOutlierPrice) cell.title = t('marketData.outlierPriceWarningTooltip');
+            tr.appendChild(cell);
         }
-        tr.appendChild(valueCell);
-
-        const goldPerHourCell = this.buildAnalyticsCell(
-            entry.goldPerHourAsk === 0 && entry.goldPerHourBid === 0
-                ? '—'
-                : `${formatLargeNumber(entry.goldPerHourAsk, 1)}/${formatLargeNumber(entry.goldPerHourBid, 1)}` +
-                      (entry.hasOutlierPrice ? ' ⚠' : '')
-        );
-        goldPerHourCell.style.color = config.COLOR_GOLD;
-        if (entry.hasOutlierPrice) {
-            goldPerHourCell.title = t('marketData.outlierPriceWarningTooltip');
-        }
-        tr.appendChild(goldPerHourCell);
 
         const detailRow = document.createElement('tr');
         const detailCell = document.createElement('td');
@@ -1532,23 +1504,7 @@ class LootLogStats {
      */
     createSkillIcon(skillHrid, size) {
         const spriteUrl = this.getSkillsSpriteUrl();
-        if (!spriteUrl) return null;
-
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('width', String(size));
-        svg.setAttribute('height', String(size));
-        svg.style.flexShrink = '0';
-
-        const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-        title.textContent = this.getSkillName(skillHrid);
-        svg.appendChild(title);
-
-        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-        const iconName = skillHrid.split('/').pop();
-        use.setAttribute('href', `${spriteUrl}#${iconName}`);
-        svg.appendChild(use);
-
-        return svg;
+        return spriteUrl && this._spriteIcon(spriteUrl, skillHrid, size, this.getSkillName(skillHrid));
     }
 
     /**
@@ -1602,7 +1558,7 @@ class LootLogStats {
         this.timerRegistry.clearAll();
 
         // Reset state
-        this.processedLogs = new WeakSet();
+        this.processedLogs = new WeakMap();
         this.currentLootLogData = null;
         this.itemsSpriteUrl = null;
         this.actionsSpriteUrl = null;

@@ -48,7 +48,7 @@ export function containerHasEssenceItem(container) {
  * @param {Element} row - A drop row
  * @returns {string|null}
  */
-export function getRowItemHrid(row) {
+function getRowItemHrid(row) {
     const icon = row?.querySelector?.('use');
     const href = icon?.getAttribute('href') || icon?.getAttribute('xlink:href');
     return getItemHridFromIconHref(href);
@@ -61,11 +61,9 @@ export function getRowItemHrid(row) {
  * @param {Set<string>} rareHrids - Item HRIDs of the action's rare drop table
  * @returns {boolean}
  */
-export function containerIsRareTable(container, rareHrids) {
+function containerIsRareTable(container, rareHrids) {
     if (!container || rareHrids.size === 0) return false;
-    const hrids = Array.from(container.children)
-        .map((row) => getRowItemHrid(row))
-        .filter(Boolean);
+    const hrids = Array.from(container.children).map(getRowItemHrid).filter(Boolean);
     return hrids.length > 0 && hrids.every((hrid) => rareHrids.has(hrid));
 }
 
@@ -74,6 +72,17 @@ const formatTotal = (value) =>
         minimumFractionDigits: 1,
         maximumFractionDigits: 1,
     });
+
+function cloneTotal(element) {
+    const clone = element.cloneNode(true);
+    clone.classList.add('mwi-output-total');
+    clone.style.cssText = `
+            color: ${config.COLOR_TEXT_SECONDARY};
+            font-weight: 600;
+            margin-top: 2px;
+        `;
+    return clone;
+}
 
 class OutputTotals {
     constructor() {
@@ -120,26 +129,21 @@ class OutputTotals {
     attachToActionPanel(detailPanel) {
         this.pruneDisconnectedInputs();
 
-        // Find the input box using utility
         const inputBox = findActionInput(detailPanel);
         if (!inputBox) {
             return;
         }
 
-        // Avoid duplicate observers
         if (this.observedInputs.has(inputBox)) {
             return;
         }
 
-        // Attach input listeners using utility
-        const cleanup = attachInputListeners(detailPanel, inputBox, (_value) => {
+        const cleanup = attachInputListeners(detailPanel, inputBox, () => {
             this.updateOutputTotals(detailPanel, inputBox);
         });
 
-        // Store cleanup function
         this.observedInputs.set(inputBox, cleanup);
 
-        // Initial update if there's already a value
         performInitialUpdate(inputBox, () => {
             this.updateOutputTotals(detailPanel, inputBox);
         });
@@ -190,37 +194,30 @@ class OutputTotals {
         // Get alchemy success rate (1.0 for non-alchemy actions)
         const successRate = this.getSuccessRate(detailPanel);
 
-        // Find main drop container
         let dropTable = detailPanel.querySelector('[class*="SkillActionDetail_dropTable"]');
         if (!dropTable) return;
 
         const outputItems = detailPanel.querySelector('[class*="SkillActionDetail_outputItems"]');
         if (outputItems) dropTable = outputItems;
 
-        // Track processed containers to avoid duplicates
-        const processedContainers = new Set();
-
         // Process main outputs (affected by success rate)
         this.processDropContainer(dropTable, amount, isIndeterminate, placeholderLabel, successRate);
-        processedContainers.add(dropTable);
 
         // Process Essences and Rares - find all dropTable containers
         // Note: essences and rares are NOT affected by success rate (drop on every action)
         const allDropTables = detailPanel.querySelectorAll('[class*="SkillActionDetail_dropTable"]');
         const actionHrid = this.getActionHridFromPanel(detailPanel);
-        const rareDropTable = (actionHrid && dataManager.getActionDetails(actionHrid)?.rareDropTable) || [];
+        const actionDetails = actionHrid ? dataManager.getActionDetails(actionHrid) : null;
+        const rareDropTable = actionDetails?.rareDropTable || [];
         const rareHrids = new Set(rareDropTable.map((drop) => drop.itemHrid));
         const rareContainers = [];
 
         allDropTables.forEach((container) => {
-            if (processedContainers.has(container)) {
-                return;
-            }
+            if (container === dropTable) return;
 
             // Check for essences (locale-independent, by item HRID)
             if (containerHasEssenceItem(container)) {
                 this.processDropContainer(container, amount, isIndeterminate, placeholderLabel);
-                processedContainers.add(container);
                 return;
             }
 
@@ -232,7 +229,6 @@ class OutputTotals {
             }
             if (isRare) {
                 this.processDropContainer(container, amount, isIndeterminate, placeholderLabel);
-                processedContainers.add(container);
                 rareContainers.push(container);
             }
         });
@@ -241,8 +237,7 @@ class OutputTotals {
             this.addRareToOutputTotals(dropTable, rareContainers);
         }
 
-        // Process XP element
-        this.processXpElement(detailPanel, amount, isIndeterminate, placeholderLabel);
+        this.processXpElement(detailPanel, amount, isIndeterminate, placeholderLabel, actionDetails ?? null);
     }
 
     /**
@@ -289,35 +284,12 @@ class OutputTotals {
                 return;
             }
 
-            // Check if this child has multiple drop elements
-            const hasDropElements =
-                child.children.length > 1 && child.querySelector('[class*="SkillActionDetail_drop"]');
-
-            if (hasDropElements) {
-                // Process multiple drop elements (typical for outputs/essences/rares)
-                const dropElements = child.querySelectorAll('[class*="SkillActionDetail_drop"]');
-                dropElements.forEach((dropEl) => {
-                    // Skip if this drop element already has a total
-                    if (dropEl.nextSibling?.classList?.contains('mwi-output-total')) {
-                        return;
-                    }
-                    const clone = this.processChildElement(
-                        dropEl,
-                        amount,
-                        isIndeterminate,
-                        placeholderLabel,
-                        successRate
-                    );
-                    if (clone) {
-                        dropEl.after(clone);
-                    }
-                });
-            } else {
-                // Process single element
-                const clone = this.processChildElement(child, amount, isIndeterminate, placeholderLabel, successRate);
-                if (clone) {
-                    child.parentNode.insertBefore(clone, child.nextSibling);
-                }
+            const drops =
+                child.children.length > 1 ? child.querySelectorAll('[class*="SkillActionDetail_drop"]') : null;
+            for (const drop of drops?.length ? drops : [child]) {
+                if (drop !== child && drop.nextSibling?.classList?.contains('mwi-output-total')) continue;
+                const clone = this.processChildElement(drop, amount, isIndeterminate, placeholderLabel, successRate);
+                if (clone) drop.after(clone);
             }
         });
     }
@@ -345,59 +317,31 @@ class OutputTotals {
         const rateMatch = dropRateText.match(/~?([\d.]+)%/);
         const dropRate = rateMatch ? parseFloat(rateMatch[1]) / 100 : 1; // Default to 100%
 
-        // Create styled clone (same as MWIT-E)
-        const clone = outputElement.cloneNode(true);
-        clone.classList.add('mwi-output-total');
+        const clone = cloneTotal(outputElement);
         const itemHrid = getRowItemHrid(child);
         if (itemHrid) clone.dataset.itemHrid = itemHrid;
-
-        const color = config.COLOR_TEXT_SECONDARY;
-
-        clone.style.cssText = `
-            color: ${color};
-            font-weight: 600;
-            margin-top: 2px;
-        `;
 
         if (isIndeterminate) {
             clone.innerText = placeholderLabel;
             return clone;
         }
 
-        // Parse output values
         const output = normalizeGameNumbers(outputElement.innerText).split('-');
 
-        // Calculate and set the expected output
         if (output.length > 1) {
             // Range output (e.g., "1.3 - 4")
             const minOutput = parseFloat(output[0].trim());
             const maxOutput = parseFloat(output[1].trim());
-            const expectedMin = (minOutput * amount * dropRate * successRate).toLocaleString(undefined, {
-                minimumFractionDigits: 1,
-                maximumFractionDigits: 1,
-            });
-            const expectedMax = (maxOutput * amount * dropRate * successRate).toLocaleString(undefined, {
-                minimumFractionDigits: 1,
-                maximumFractionDigits: 1,
-            });
-            const expectedAvg = (((minOutput + maxOutput) / 2) * amount * dropRate * successRate).toLocaleString(
-                undefined,
-                {
-                    minimumFractionDigits: 1,
-                    maximumFractionDigits: 1,
-                }
-            );
-            clone.innerText = `${expectedMin} - ${expectedMax} (${expectedAvg})`;
-            clone.dataset.total = String(((minOutput + maxOutput) / 2) * amount * dropRate * successRate);
+            const min = minOutput * amount * dropRate * successRate;
+            const max = maxOutput * amount * dropRate * successRate;
+            const average = ((minOutput + maxOutput) / 2) * amount * dropRate * successRate;
+            clone.innerText = `${formatTotal(min)} - ${formatTotal(max)} (${formatTotal(average)})`;
+            clone.dataset.total = String(average);
         } else {
-            // Single value output
             const value = parseFloat(output[0].trim());
-            const expectedValue = (value * amount * dropRate * successRate).toLocaleString(undefined, {
-                minimumFractionDigits: 1,
-                maximumFractionDigits: 1,
-            });
-            clone.innerText = `${expectedValue}`;
-            clone.dataset.total = String(value * amount * dropRate * successRate);
+            const total = value * amount * dropRate * successRate;
+            clone.innerText = formatTotal(total);
+            clone.dataset.total = String(total);
         }
 
         return clone;
@@ -416,7 +360,6 @@ class OutputTotals {
             return hridFromFiber;
         }
 
-        // Find action name element
         const nameElement = detailPanel.querySelector('[class*="SkillActionDetail_name"]');
 
         if (!nameElement) {
@@ -432,35 +375,23 @@ class OutputTotals {
      * Process XP element and display total XP
      * @param {HTMLElement} detailPanel - The action detail panel
      * @param {number} amount - Number of actions
+     * @param {boolean} isIndeterminate
+     * @param {string} placeholderLabel
+     * @param {Object|null} [actionDetails] Previously resolved action details, if available.
      */
-    processXpElement(detailPanel, amount, isIndeterminate, placeholderLabel) {
-        // Find XP element
+    processXpElement(detailPanel, amount, isIndeterminate, placeholderLabel, actionDetails) {
         const xpElement = detailPanel.querySelector('[class*="SkillActionDetail_expGain"]');
         if (!xpElement) {
             return;
         }
 
-        // Get action HRID
-        const actionHrid = this.getActionHridFromPanel(detailPanel);
-        if (!actionHrid) {
-            return;
+        if (actionDetails === undefined) {
+            const actionHrid = this.getActionHridFromPanel(detailPanel);
+            actionDetails = actionHrid ? dataManager.getActionDetails(actionHrid) : null;
         }
+        if (!actionDetails?.experienceGain) return;
 
-        const actionDetails = dataManager.getActionDetails(actionHrid);
-        if (!actionDetails || !actionDetails.experienceGain) {
-            return;
-        }
-
-        // Create clone for total display
-        const clone = xpElement.cloneNode(true);
-        clone.classList.add('mwi-output-total');
-
-        // Apply secondary color for XP
-        clone.style.cssText = `
-            color: ${config.COLOR_TEXT_SECONDARY};
-            font-weight: 600;
-            margin-top: 2px;
-        `;
+        const clone = cloneTotal(xpElement);
 
         if (isIndeterminate) {
             clone.childNodes[0].textContent = placeholderLabel;
@@ -473,14 +404,9 @@ class OutputTotals {
             const modifiedXP = baseXP * xpData.totalMultiplier;
             const totalXP = modifiedXP * amount;
 
-            // Set total XP text (formatted with 1 decimal place and thousand separators)
-            clone.childNodes[0].textContent = totalXP.toLocaleString(undefined, {
-                minimumFractionDigits: 1,
-                maximumFractionDigits: 1,
-            });
+            clone.childNodes[0].textContent = formatTotal(totalXP);
         }
 
-        // Insert after original XP element
         xpElement.parentNode.insertBefore(clone, xpElement.nextSibling);
     }
 
@@ -488,7 +414,6 @@ class OutputTotals {
      * Disable the output totals display
      */
     disable() {
-        // Clean up all input observers
         for (const cleanup of this.observedInputs.values()) {
             cleanup();
         }
@@ -499,7 +424,6 @@ class OutputTotals {
             this.unregisterObserver = null;
         }
 
-        // Remove all injected elements
         document.querySelectorAll('.mwi-output-total').forEach((el) => el.remove());
 
         this.isInitialized = false;

@@ -42,11 +42,6 @@ vi.mock('../../core/dom-observer.js', () => ({
     default: { onClass: vi.fn(() => vi.fn()) },
 }));
 
-vi.mock('../../utils/action-panel-helper.js', async () => {
-    const actual = await vi.importActual('../../utils/action-panel-helper.js');
-    return actual;
-});
-
 vi.mock('../../utils/material-calculator.js', () => ({
     calculateMaterialRequirements: mockCalculateMaterialRequirements,
 }));
@@ -86,7 +81,7 @@ describe('cost-summary', () => {
         mockCalculateMaterialRequirements.mockReset();
     });
 
-    test('uses Ask purchase prices for direct, missing, plan and finished-item comparisons', () => {
+    function setupSwordPlan() {
         mockCalculateMaterialRequirements.mockReturnValue([
             { itemHrid: '/items/cheese', required: 10, missing: 4, isTradeable: true },
             { itemHrid: '/items/log', required: 2, missing: 1, isTradeable: true },
@@ -98,9 +93,14 @@ describe('cost-summary', () => {
             return null;
         });
         mockComputeBestCraftingPlan.mockReturnValue({ totalCost: 55 });
+    }
+
+    test('uses Ask purchase prices for direct, missing, plan and finished-item comparisons', () => {
+        setupSwordPlan();
 
         const block = buildBlock('/actions/crafting/sword', 1, '/items/sword', 3);
 
+        expect(mockGetItemPrice).toHaveBeenCalledTimes(3);
         expect(mockGetItemPrice).toHaveBeenNthCalledWith(1, '/items/cheese', { mode: 'ask', side: 'buy' });
         expect(mockGetItemPrice).toHaveBeenNthCalledWith(2, '/items/log', { mode: 'ask', side: 'buy' });
         expect(mockGetItemPrice).toHaveBeenNthCalledWith(3, '/items/sword', { mode: 'ask', side: 'buy' });
@@ -119,14 +119,13 @@ describe('cost-summary', () => {
             { itemHrid: '/items/task_crystal', required: 2, missing: 1, isTradeable: false },
         ]);
         mockComputeBestCraftingPlan.mockReturnValue(null);
-        mockGetItemPrice.mockReturnValue(null);
+        mockGetItemPrice.mockImplementation((_hrid, options) => (options?.mode === 'ask' ? null : 90));
 
         const block = buildBlock('/actions/tailoring/small_pouch', 1, null, 0);
 
         expect(readRows(block)[0]).toEqual(['Direct recipe cost', '5000*']);
         expect(readRows(block)[1]).toEqual(['Missing direct mats', '2000*']);
-        expect(mockGetItemPrice).not.toHaveBeenCalledWith('/items/coin', expect.anything());
-        expect(mockGetItemPrice).not.toHaveBeenCalledWith('/items/task_crystal', expect.anything());
+        expect(mockGetItemPrice).not.toHaveBeenCalled();
     });
 
     test('renders only the compact four-line summary with no pricing footer or separator', () => {
@@ -170,23 +169,14 @@ describe('cost-summary', () => {
 
         expect(rows[0]).toEqual(['Direct recipe cost', '—']);
         expect(rows[1]).toEqual(['Missing direct mats', '—']);
+        expect(mockGetItemPrice).toHaveBeenCalledTimes(2);
         expect(mockGetItemPrice).toHaveBeenCalledWith('/items/unpriced', { mode: 'ask', side: 'buy' });
         expect(mockGetItemPrice).toHaveBeenCalledWith('/items/output', { mode: 'ask', side: 'buy' });
     });
 
     test('flags the direct and missing rows when a material price was an outlier, independent of other rows', () => {
-        mockCalculateMaterialRequirements.mockReturnValue([
-            { itemHrid: '/items/cheese', required: 10, missing: 4, isTradeable: true },
-            { itemHrid: '/items/log', required: 2, missing: 1, isTradeable: true },
-        ]);
-        mockGetItemPrice.mockImplementation((itemHrid) => {
-            if (itemHrid === '/items/cheese') return 5;
-            if (itemHrid === '/items/log') return 10;
-            if (itemHrid === '/items/sword') return 100;
-            return null;
-        });
+        setupSwordPlan();
         mockOutlierHrids.add('/items/log');
-        mockComputeBestCraftingPlan.mockReturnValue({ totalCost: 55 });
 
         const block = buildBlock('/actions/crafting/sword', 1, '/items/sword', 3);
         const rows = readRows(block);

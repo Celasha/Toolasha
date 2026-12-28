@@ -9,7 +9,11 @@
 import storage from '../../core/storage.js';
 import dataManager from '../../core/data-manager.js';
 import { dismissTooltips } from '../../utils/dom.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
+
+function descending(a, b) {
+    if (a === null) return b === null ? 0 : 1;
+    return b === null ? -1 : b - a;
+}
 
 class ActionPanelSort {
     constructor() {
@@ -19,7 +23,6 @@ class ActionPanelSort {
         this.sortMode = 'default'; // 'default' | 'profit' | 'xp' | 'coinsPerXp' | 'craftable'
         this.sortTimeout = null; // Debounce timer
         this.initialized = false;
-        this.timerRegistry = createTimerRegistry();
         this.handlers = {};
         this.pinChangeListeners = [];
         this.sortModeListeners = [];
@@ -49,11 +52,7 @@ class ActionPanelSort {
     async initialize() {
         if (this.initialized) return;
 
-        const pinnedData = await storage.getJSON(this._getPinnedStorageKey(), 'settings', []);
-        this.pinnedActions = new Set(pinnedData);
-        this.sortMode = await storage.get(this._getSortStorageKey(), 'settings', 'default');
-        this.initialized = true;
-        this._notifySortModeListeners();
+        await this.onCharacterInitialized();
 
         // Listen for character switch to clear character-specific data
         if (!this.handlers.characterSwitch) {
@@ -215,14 +214,13 @@ class ActionPanelSort {
             this.pinnedActions.add(actionHrid);
         }
 
-        // Save to storage
         await storage.setJSON(this._getPinnedStorageKey(), Array.from(this.pinnedActions), 'settings', true);
 
         for (const cb of this.pinChangeListeners) {
             try {
                 cb();
-            } catch {
-                /* ignore */
+            } catch (error) {
+                console.error('[ActionPanelSort] Pin change listener failed', error);
             }
         }
 
@@ -268,15 +266,11 @@ class ActionPanelSort {
      * Clear all panel references (called during character switch to prevent memory leaks)
      */
     clearAllPanels() {
-        // Clear sort timeout
         if (this.sortTimeout) {
             clearTimeout(this.sortTimeout);
             this.sortTimeout = null;
         }
 
-        this.timerRegistry.clearAll();
-
-        // Clear all panel references
         this.panels.clear();
     }
 
@@ -284,13 +278,6 @@ class ActionPanelSort {
      * Trigger a debounced sort
      */
     triggerSort() {
-        this.scheduleSortIfEnabled();
-    }
-
-    /**
-     * Schedule a sort to run after a short delay (debounced)
-     */
-    scheduleSortIfEnabled() {
         const hasPinnedActions = this.pinnedActions.size > 0;
 
         // Only sort if a sort mode is active OR there are pinned actions
@@ -298,17 +285,14 @@ class ActionPanelSort {
             return;
         }
 
-        // Clear existing timeout
         if (this.sortTimeout) {
             clearTimeout(this.sortTimeout);
         }
 
-        // Schedule new sort after 300ms of inactivity (reduced from 500ms)
         this.sortTimeout = setTimeout(() => {
             this.sortPanelsByProfit();
             this.sortTimeout = null;
         }, 300);
-        this.timerRegistry.registerTimeout(this.sortTimeout);
     }
 
     /**
@@ -377,7 +361,6 @@ class ActionPanelSort {
             }
 
             // Reorder DOM elements using DocumentFragment to batch reflows
-            // This prevents 50 individual reflows (one per appendChild)
             const fragment = document.createDocumentFragment();
             panels.forEach(({ panel }) => {
                 fragment.appendChild(panel);
@@ -391,34 +374,13 @@ class ActionPanelSort {
      * @private
      */
     _compareByMode(a, b, sortMode) {
-        if (sortMode === 'profit') {
-            if (a.profit === null && b.profit === null) return 0;
-            if (a.profit === null) return 1;
-            if (b.profit === null) return -1;
-            return b.profit - a.profit;
-        }
-
-        if (sortMode === 'xp') {
-            if (a.exp === null && b.exp === null) return 0;
-            if (a.exp === null) return 1;
-            if (b.exp === null) return -1;
-            return b.exp - a.exp;
-        }
-
+        if (sortMode === 'profit') return descending(a.profit, b.profit);
+        if (sortMode === 'xp') return descending(a.exp, b.exp);
+        if (sortMode === 'craftable') return descending(a.maxProduceable, b.maxProduceable);
         if (sortMode === 'coinsPerXp') {
             const aRatio = a.profit !== null && a.exp ? a.profit / a.exp : null;
             const bRatio = b.profit !== null && b.exp ? b.profit / b.exp : null;
-            if (aRatio === null && bRatio === null) return 0;
-            if (aRatio === null) return 1;
-            if (bRatio === null) return -1;
-            return bRatio - aRatio;
-        }
-
-        if (sortMode === 'craftable') {
-            if (a.maxProduceable === null && b.maxProduceable === null) return 0;
-            if (a.maxProduceable === null) return 1;
-            if (b.maxProduceable === null) return -1;
-            return b.maxProduceable - a.maxProduceable;
+            return descending(aRatio, bRatio);
         }
 
         // 'default' — sort ascending by required level, falling back to insertion order

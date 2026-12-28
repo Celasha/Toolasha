@@ -100,6 +100,10 @@ describe('production-tools-layout', () => {
         normalizeProductionToolsBlock(panel);
 
         expect(Array.from(block.children)).toEqual([summary, budget]);
+        const replacement = appendTool(panel, 'mwi-missing-mats-button');
+        normalizeProductionToolsBlock(panel);
+        expect(Array.from(block.children)).toEqual([summary, budget, replacement]);
+        expect([replacement, summary, budget].map((el) => el.style.order)).toEqual(['1', '2', '3']);
         expect(panel.querySelectorAll('#mwi-production-tools-block')).toHaveLength(1);
     });
 

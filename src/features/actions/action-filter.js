@@ -9,20 +9,29 @@
 import config from '../../core/config.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
 import actionPanelSort from './action-panel-sort.js';
 import { displayGatheringProfit, displayProductionProfit } from './profit-display.js';
 
+const BUTTON_STYLE = `
+    padding: 8px 12px;
+    font-size: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.23);
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+    font-family: inherit;
+    flex-shrink: 0;
+`;
+
 class ActionFilter {
     constructor() {
-        this.panels = new Map(); // actionPanel → {actionName, container}
-        this.filterValue = ''; // Current filter text
-        this.filterInput = null; // Reference to the input element
-        this.sortButton = null; // Reference to the sort toggle button
-        this.modeButton = null; // Reference to the profit mode toggle button
-        this.noResultsMessage = null; // Reference to "No matching actions" message
+        this.panels = new Map();
+        this.filterValue = '';
+        this.filterInput = null;
+        this.sortButton = null;
+        this.modeButton = null;
+        this.noResultsMessage = null;
         this.initialized = false;
-        this.timerRegistry = createTimerRegistry();
         this.filterTimeout = null;
         this.unregisterHandlers = [];
         this.currentTitleElement = null; // Track which title we're attached to
@@ -106,7 +115,6 @@ class ActionFilter {
             return;
         }
 
-        // Track the new title element
         this.currentTitleElement = titleElement;
 
         // Reset UI refs for new page (panels are NOT cleared — they may have been
@@ -145,9 +153,8 @@ class ActionFilter {
         input.style.color = 'inherit';
         input.style.width = '200px';
         input.style.fontFamily = 'inherit';
-        input.style.flexShrink = '0'; // Don't shrink the input
+        input.style.flexShrink = '0';
 
-        // Add focus styles
         input.addEventListener('focus', () => {
             input.style.borderColor = config.COLOR_ACCENT;
             input.style.outline = 'none';
@@ -165,7 +172,6 @@ class ActionFilter {
         // Insert at the beginning of the title element (before the skill name div)
         titleElement.insertBefore(input, titleElement.firstChild);
 
-        // Store reference
         this.filterInput = input;
 
         if (!config.getSetting('actionPanel_showFilter')) {
@@ -190,16 +196,7 @@ class ActionFilter {
             sortBtn.style.borderColor = isActive ? config.COLOR_ACCENT : 'rgba(255, 255, 255, 0.23)';
             sortBtn.style.color = isActive ? config.COLOR_ACCENT : 'inherit';
         };
-        sortBtn.style.cssText = `
-            padding: 8px 12px;
-            font-size: 14px;
-            border: 1px solid rgba(255, 255, 255, 0.23);
-            border-radius: 4px;
-            background: transparent;
-            cursor: pointer;
-            font-family: inherit;
-            flex-shrink: 0;
-        `;
+        sortBtn.style.cssText = BUTTON_STYLE;
         updateSortBtn();
         this._updateSortBtn = updateSortBtn;
         sortBtn.addEventListener('click', () => {
@@ -224,16 +221,7 @@ class ActionFilter {
             const mode = config.getSettingValue('profitCalc_pricingMode', 'hybrid');
             modeBtn.textContent = t('actionFilter.modeLabel', { mode: config.getPricingModeLabel(mode) });
         };
-        modeBtn.style.cssText = `
-            padding: 8px 12px;
-            font-size: 14px;
-            border: 1px solid rgba(255, 255, 255, 0.23);
-            border-radius: 4px;
-            background: transparent;
-            cursor: pointer;
-            font-family: inherit;
-            flex-shrink: 0;
-        `;
+        modeBtn.style.cssText = BUTTON_STYLE;
         updateModeBtn();
         this._updateModeBtn = updateModeBtn;
         modeBtn.addEventListener('click', async () => {
@@ -258,16 +246,7 @@ class ActionFilter {
             const enabled = config.getSetting('profitCalc_craftUpgradeItems');
             craftBtn.textContent = enabled ? t('actionFilter.craftOnLabel') : t('actionFilter.craftOffLabel');
         };
-        craftBtn.style.cssText = `
-            padding: 8px 12px;
-            font-size: 14px;
-            border: 1px solid rgba(255, 255, 255, 0.23);
-            border-radius: 4px;
-            background: transparent;
-            cursor: pointer;
-            font-family: inherit;
-            flex-shrink: 0;
-        `;
+        craftBtn.style.cssText = BUTTON_STYLE;
         updateCraftBtn();
         this._updateCraftBtn = updateCraftBtn;
         craftBtn.addEventListener('click', async () => {
@@ -295,16 +274,7 @@ class ActionFilter {
             sellTaxBtn.style.color = enabled ? config.COLOR_WARNING : '';
             sellTaxBtn.style.borderColor = enabled ? config.COLOR_WARNING : 'rgba(255, 255, 255, 0.23)';
         };
-        sellTaxBtn.style.cssText = `
-            padding: 8px 12px;
-            font-size: 14px;
-            border: 1px solid rgba(255, 255, 255, 0.23);
-            border-radius: 4px;
-            background: transparent;
-            cursor: pointer;
-            font-family: inherit;
-            flex-shrink: 0;
-        `;
+        sellTaxBtn.style.cssText = BUTTON_STYLE;
         updateSellTaxBtn();
         this._updateSellTaxBtn = updateSellTaxBtn;
         sellTaxBtn.addEventListener('click', async () => {
@@ -364,19 +334,15 @@ class ActionFilter {
      * @param {string} value - Filter text
      */
     handleFilterInput(value) {
-        // Clear existing timeout
         if (this.filterTimeout) {
             clearTimeout(this.filterTimeout);
         }
 
-        // Schedule filter update after 300ms of inactivity
         this.filterTimeout = setTimeout(() => {
             this.filterValue = value.toLowerCase().trim();
             this.applyFilter();
             this.filterTimeout = null;
         }, 300);
-
-        this.timerRegistry.registerTimeout(this.filterTimeout);
     }
 
     /**
@@ -395,12 +361,8 @@ class ActionFilter {
             this.currentTitleElement = null;
         }
 
-        // Store the container for later "no results" check
-        const container = actionPanel.parentElement;
-
         this.panels.set(actionPanel, {
             actionName: actionName.toLowerCase(),
-            container: container,
         });
 
         // Apply current filter if one is active
@@ -445,26 +407,16 @@ class ActionFilter {
     applyFilter() {
         let totalPanels = 0;
         let visiblePanels = 0;
-        const containerMap = new Map(); // Track panels per container
 
-        // Apply filter to each panel
-        for (const [actionPanel, data] of this.panels.entries()) {
+        for (const actionPanel of this.panels.keys()) {
             // Clean up detached panels
             if (!actionPanel.parentElement) {
-                this.panels.delete(actionPanel);
+                this.unregisterPanel(actionPanel);
                 continue;
             }
 
             totalPanels++;
 
-            // Track container
-            if (!containerMap.has(data.container)) {
-                containerMap.set(data.container, { total: 0, visible: 0 });
-            }
-            const containerStats = containerMap.get(data.container);
-            containerStats.total++;
-
-            // Apply filter
             this.applyFilterToPanel(actionPanel);
 
             // Check if panel should be visible
@@ -472,7 +424,6 @@ class ActionFilter {
 
             if (!isFilterHidden) {
                 visiblePanels++;
-                containerStats.visible++;
             }
 
             // Apply display directly — don't rely on other features to read the data attribute
@@ -506,18 +457,20 @@ class ActionFilter {
      * Clear filter and reset state
      */
     clearFilter() {
-        // Clear input value
+        if (this.filterTimeout) {
+            clearTimeout(this.filterTimeout);
+            this.filterTimeout = null;
+        }
         if (this.filterInput) {
             this.filterInput.value = '';
         }
 
-        // Reset filter value
         this.filterValue = '';
 
         // Reset filter attributes on still-attached panels; purge detached ones
         for (const [actionPanel] of this.panels.entries()) {
             if (!actionPanel.parentElement) {
-                this.panels.delete(actionPanel);
+                this.unregisterPanel(actionPanel);
             } else {
                 actionPanel.dataset.mwiFilterHidden = 'false';
             }
@@ -574,23 +527,19 @@ class ActionFilter {
             return null;
         }
 
-        // The title element contains multiple children:
-        // - Our injected filter input
-        // - A div with the skill name text
-        // Find the div that contains the skill name (not our input)
         for (const child of this.currentTitleElement.children) {
-            if (child.id === 'mwi-action-filter') continue;
             if (child.tagName === 'DIV' && child.textContent) {
                 return child.textContent.trim();
             }
         }
 
-        // Fallback: try to get text content minus input value
-        const text = this.currentTitleElement.textContent.trim();
-        if (this.filterInput && this.filterInput.value) {
-            return text.replace(this.filterInput.value, '').trim();
-        }
-
+        // Some titles use direct text instead of a name div. Exclude injected controls.
+        const controls = [this.filterInput, this.sortButton, this.modeButton, this.craftButton, this.sellTaxButton];
+        const text = Array.from(this.currentTitleElement.childNodes)
+            .filter((node) => !controls.includes(node))
+            .map((node) => node.textContent)
+            .join('')
+            .trim();
         return text || null;
     }
 
@@ -626,14 +575,6 @@ class ActionFilter {
      * Cleanup function for disabling filter
      */
     cleanup() {
-        // Clear timeout
-        if (this.filterTimeout) {
-            clearTimeout(this.filterTimeout);
-            this.filterTimeout = null;
-        }
-
-        this.timerRegistry.clearAll();
-
         // Unregister observers
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
@@ -659,7 +600,6 @@ class ActionFilter {
             this.unregisterSortModeHandler = null;
         }
 
-        // Clear filter
         this.clearFilter();
         this.panels.clear();
 

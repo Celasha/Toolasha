@@ -2,13 +2,6 @@
 
 /**
  * Locale regression tests for queue/header action matching (ZH-I18N-REMAINING-ISSUES #28).
- *
- * Five probe scenarios (3 lesions, 5 control groups):
- *   1. EN queue entry, no battle counter            - baseline, unchanged behavior
- *   2. EN header + active #mwi-battle-counter       - counter text must not pollute the name
- *   3. ZH queue entry with full-width colon "："     - action/item split + dual-name match
- *   4. ZH queue entry without colon (gathering)      - translated action-name match
- *   5. ZH enhancing queue entry ("奶酪剑 +3")        - translated item-name match via hash
  */
 
 import { beforeEach, describe, expect, test, vi } from 'vitest';
@@ -259,43 +252,24 @@ describe('ActionTimeDisplay locale-aware queue/header matching (#28)', () => {
         expect(matched).toBe(cachedActions[0]);
     });
 
-    test('scenario 2 (EN + battle counter): #mwi-battle-counter text does not pollute the header name', () => {
+    test.each([
+        ['Chimerical Den', 'Battle #3'],
+        ['奇美拉巢穴', '第 3 场战斗'],
+    ])('ignores the injected battle counter in the %s header', (name, counterText) => {
+        if (name !== 'Chimerical Den') seedChineseTranslations();
         const actionNameElement = document.createElement('div');
         actionNameElement.className = 'Header_actionName__abc';
-        actionNameElement.appendChild(document.createTextNode('Chimerical Den'));
+        actionNameElement.appendChild(document.createTextNode(name));
         const counter = document.createElement('span');
         counter.id = 'mwi-battle-counter';
-        counter.textContent = 'Battle #3';
+        counter.textContent = counterText;
         actionNameElement.appendChild(counter);
         document.body.appendChild(actionNameElement);
-
-        // Pre-fix, getCleanActionName joined the counter text in ("Chimerical Den Battle #3")
-        // and matchCurrentActionFromText could not match the running combat action.
-        expect(instance.getCleanActionName(actionNameElement)).toBe('Chimerical Den');
-
+        const cleanName = instance.getCleanActionName(actionNameElement);
+        expect(cleanName).toBe(name);
         const matched = instance.matchCurrentActionFromText(
             [{ id: 9, actionHrid: '/actions/combat/chimerical_den', primaryItemHash: null }],
-            instance.getCleanActionName(actionNameElement)
-        );
-        expect(matched?.id).toBe(9);
-    });
-
-    test('scenario 2b (ZH + battle counter): localized counter text does not pollute either', () => {
-        seedChineseTranslations();
-        const actionNameElement = document.createElement('div');
-        actionNameElement.className = 'Header_actionName__abc';
-        actionNameElement.appendChild(document.createTextNode('奇美拉巢穴'));
-        const counter = document.createElement('span');
-        counter.id = 'mwi-battle-counter';
-        counter.textContent = '第 3 场战斗';
-        actionNameElement.appendChild(counter);
-        document.body.appendChild(actionNameElement);
-
-        expect(instance.getCleanActionName(actionNameElement)).toBe('奇美拉巢穴');
-
-        const matched = instance.matchCurrentActionFromText(
-            [{ id: 9, actionHrid: '/actions/combat/chimerical_den', primaryItemHash: null }],
-            instance.getCleanActionName(actionNameElement)
+            cleanName
         );
         expect(matched?.id).toBe(9);
     });
@@ -358,6 +332,7 @@ describe('ActionTimeDisplay locale-aware queue/header matching (#28)', () => {
     });
 
     test('EN enhancing entry still matches via the slug-built HRID fallback', () => {
+        delete itemDetailsMap['/items/cheese_sword'];
         const cachedActions = [
             {
                 id: 3,
@@ -389,8 +364,9 @@ describe('ActionTimeDisplay locale-aware queue/header matching (#28)', () => {
         const divB = makeQueueDiv('#2Coinify: Foraging Essence');
         const used = new Set();
 
-        expect(instance.matchActionFromDiv(divA, cachedActions, used)).toBe(cachedActions[0]);
-        used.add(instance.matchActionFromDiv(divA, cachedActions, used).id);
+        const first = instance.matchActionFromDiv(divA, cachedActions, used);
+        expect(first).toBe(cachedActions[0]);
+        used.add(first.id);
         expect(instance.matchActionFromDiv(divB, cachedActions, used)).toBe(cachedActions[1]);
     });
 

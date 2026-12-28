@@ -68,9 +68,9 @@ describe('QuickInputButtons uses the resolved action context', () => {
         const feature = new QuickInputButtons();
         mocks.getActionDrinkSlots.mockReturnValue([{ itemHrid: '/items/enhancing_tea' }]);
 
-        const result = feature.getConsumableSpeed({ type: '/action_types/enhancing' }, new Map(), {}, []);
+        const result = feature.calculateSpeedBreakdown({ type: '/action_types/enhancing' }, new Map(), {}, []);
 
-        expect(result).toEqual([]);
+        expect(result).toEqual({ equipmentAndTools: [], consumables: [], total: 0 });
         expect(mocks.getActionDrinkSlots).not.toHaveBeenCalled();
     });
 });

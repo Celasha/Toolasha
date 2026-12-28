@@ -38,20 +38,18 @@ import { MIN_ACTION_TIME_SECONDS } from '../../utils/profit-constants.js';
 import { createCleanupRegistry } from '../../utils/cleanup-registry.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import scrollSimulator from '../combat/scroll-simulator.js';
-import { SCROLL_BUFF_ITEMS } from '../../utils/scroll-buff-values.js';
+import { scrollSpriteHtml } from './scroll-sprite.js';
+import { getHouseRoomForActionType } from '../../utils/house-efficiency.js';
+import { findActionInput } from '../../utils/action-panel-helper.js';
 
-let _qibSpriteUrl = null;
-function scrollSpriteHtml(buffTypeHrid, size = 14) {
-    if (_qibSpriteUrl === null) {
-        const el = document.querySelector('use[href*="items_sprite"]');
-        _qibSpriteUrl = el ? el.getAttribute('href').split('#')[0] : '';
-    }
-    const itemSuffix = SCROLL_BUFF_ITEMS[buffTypeHrid];
-    if (!_qibSpriteUrl || !itemSuffix) return '';
-    return (
-        `<svg width="${size}" height="${size}" style="vertical-align:middle;margin-right:3px">` +
-        `<use href="${_qibSpriteUrl}#${itemSuffix}"></use></svg>`
-    );
+function getQueueInput(panel) {
+    return findActionInput(panel) || panel.querySelector('input[type="number"]:not([id^="mwi-"])');
+}
+
+function getGuildSpeed(actionType) {
+    return (dataManager.characterData?.guildActionTypeBuffsMap?.[actionType] || [])
+        .filter((buff) => buff.typeHrid === '/buff_types/action_speed')
+        .reduce((sum, buff) => sum + (buff.flatBoost || 0) + (buff.ratioBoost || 0), 0);
 }
 
 /**
@@ -162,7 +160,7 @@ class QuickInputButtons {
     /**
      * Parse a comma-separated preset string into a sorted array of positive numbers.
      * Returns defaults if the string is blank or yields no valid values.
-     * Capped at 8 entries to avoid UI overflow.
+     * Custom lists are capped at 8 entries to avoid UI overflow.
      * @param {string} raw - Comma-separated string from settings
      * @param {number[]} defaults - Fallback values
      * @returns {number[]}
@@ -228,14 +226,11 @@ class QuickInputButtons {
 
         const activePresetValues = this._parsePresets(
             config.getSettingValue('actionPanel_quickInputs_countPresets', ''),
-            [10, 100, 1000]
+            this.presetValues
         );
         activePresetValues.forEach((value) => {
             const button = this.createButton(formatKMB(value), () => {
-                const currentInput =
-                    panel.querySelector('[class*="maxActionCountInput"] input') ||
-                    panel.querySelector('input[type="number"]') ||
-                    numberInput;
+                const currentInput = getQueueInput(panel) || numberInput;
                 if (this.addMode) {
                     const current = parseInt(currentInput.value) || 0;
                     this.setInputValue(currentInput, current + value);
@@ -247,10 +242,7 @@ class QuickInputButtons {
         });
 
         const maxButton = this.createButton(t('alchemyBestItems.maxPlaceholder'), () => {
-            const currentInput =
-                panel.querySelector('[class*="maxActionCountInput"] input') ||
-                panel.querySelector('input[type="number"]') ||
-                numberInput;
+            const currentInput = getQueueInput(panel) || numberInput;
             const nameEl = panel.querySelector('[class*="SkillActionDetail_name"]');
             const currentName = nameEl?.textContent?.trim();
             const currentDetails =
@@ -304,10 +296,8 @@ class QuickInputButtons {
      * @private
      */
     _pruneDetachedPanelListeners() {
-        for (const [trackedPanel, unregisters] of this.panelUnregisters) {
-            if (trackedPanel.isConnected) continue;
-            unregisters.forEach((unregister) => unregister());
-            this.panelUnregisters.delete(trackedPanel);
+        for (const trackedPanel of this.panelUnregisters.keys()) {
+            if (!trackedPanel.isConnected) this._releasePanelListeners(trackedPanel);
         }
     }
 
@@ -346,37 +336,22 @@ class QuickInputButtons {
 
         let actionDetails = null;
         try {
-            // Check if already injected for this same action
             const actionNameElement = panel.querySelector('[class*="SkillActionDetail_name"]');
             const currentActionName = actionNameElement?.textContent?.trim() || '';
             const previousActionName = panel.dataset.mwiInjectedAction || '';
 
-            if (panel.querySelector('.mwi-collapsible-section') || panel.querySelector('.mwi-quick-input-btn')) {
+            if (panel.querySelector('[data-mwi-quick-inputs]')) {
                 if (currentActionName && currentActionName === previousActionName) {
                     return;
                 }
                 // Action changed (React reused the panel) — remove old injections and release
                 // the listeners/observers wired to the previous action's closures.
                 this._releasePanelListeners(panel);
-                panel.querySelectorAll('.mwi-collapsible-section').forEach((el) => el.remove());
-                panel.querySelectorAll('.mwi-quick-input-btn').forEach((el) => el.remove());
+                panel.querySelectorAll('[data-mwi-quick-inputs]').forEach((el) => el.remove());
             }
 
-            // Find the queue input field - prioritize maxActionCountInput container
-            // to avoid matching other number inputs (e.g., crafting plan gold/hr input)
-            let numberInput = null;
-            const maxInputContainer = panel.querySelector('[class*="maxActionCountInput"]');
-            if (maxInputContainer) {
-                numberInput = maxInputContainer.querySelector('input');
-            }
-            if (!numberInput) {
-                numberInput = panel.querySelector('input[type="number"]');
-            }
-            if (!numberInput) {
-                // This is a panel type that doesn't have queue inputs (Enhancing, Alchemy, etc.)
-                // Skip silently - not an error, just not applicable
-                return;
-            }
+            const numberInput = getQueueInput(panel);
+            if (!numberInput) return;
 
             // Cache game data once for all method calls
             const gameData = dataManager.getInitClientData();
@@ -385,7 +360,6 @@ class QuickInputButtons {
                 return;
             }
 
-            // Get action details for time-based calculations
             if (!actionNameElement) {
                 console.warn('[Quick Input Buttons] No action name element found');
                 return;
@@ -411,7 +385,6 @@ class QuickInputButtons {
                 scrollSimulator.getScrollSetForActionType(actionDetails.type)
             );
 
-            // Calculate action duration and efficiency
             // One atomic equipment+drinks context for the whole panel, so speed, efficiency and the
             // displayed breakdown never mix current gear with saved-loadout drinks (or vice versa).
             const actionContext = resolveActionContext(actionDetails.type);
@@ -423,17 +396,14 @@ class QuickInputButtons {
             const efficiencyMultiplier = 1 + totalEfficiency / 100;
             let levelContext = null;
 
-            // Find the container to insert after (same as original MWI Tools)
             const inputContainer = numberInput.parentNode.parentNode.parentNode;
             if (!inputContainer) {
                 return;
             }
 
-            // Get equipment details for display
             const equipment = actionContext.equipment;
             const itemDetailMap = gameData.itemDetailMap || {};
 
-            // Calculate speed breakdown
             const baseTime = actionDetails.baseTimeCost / 1e9;
             const equipmentSpeedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap);
             const personalSpeedBonus = dataManager.getPersonalBuffFlatBoost(
@@ -442,9 +412,7 @@ class QuickInputButtons {
             );
             // Guild shrine speed is listed in the breakdown and applied by calculateActionStats, so the
             // displayed total and "Base -> time" line must include it too.
-            const guildSpeedBonus = (dataManager.characterData?.guildActionTypeBuffsMap?.[actionDetails.type] || [])
-                .filter((buff) => buff.typeHrid === '/buff_types/action_speed')
-                .reduce((sum, buff) => sum + (buff.flatBoost || 0) + (buff.ratioBoost || 0), 0);
+            const guildSpeedBonus = getGuildSpeed(actionDetails.type);
             const speedBonus = equipmentSpeedBonus + personalSpeedBonus + guildSpeedBonus;
 
             let speedSection = null;
@@ -524,7 +492,7 @@ class QuickInputButtons {
                                 : '';
                         speedLines.push(
                             t('alchemyProfitDisplay.speedDetailLine', {
-                                name: getItemName(item.hrid, item.name),
+                                name: item.name,
                                 enh: '',
                                 value: `${formatFixed(item.speed, 2)}%`,
                             }) + detailText
@@ -595,10 +563,12 @@ class QuickInputButtons {
                     }
                 }
 
-                // Add Efficiency breakdown
-                speedLines.push(''); // Empty line
+                const actionsPerHourWithEfficiency = Math.round(
+                    calculateEffectiveActionsPerHour(calculateActionsPerHour(actionTime), efficiencyMultiplier)
+                );
+                speedLines.push('');
                 speedLines.push(
-                    `<span style="font-weight: 500; color: var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY});">${t('alchemyProfitDisplay.efficiencyOutputLine', { efficiency: formatFixed(totalEfficiency, 2), multiplier: formatFixed(efficiencyMultiplier, 2), actionsPerHour: Math.round(calculateActionsPerHour(actionTime) * efficiencyMultiplier) })}</span>`
+                    `<span style="font-weight: 500; color: var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY});">${t('alchemyProfitDisplay.efficiencyOutputLine', { efficiency: formatFixed(totalEfficiency, 2), multiplier: formatFixed(efficiencyMultiplier, 2), actionsPerHour: actionsPerHourWithEfficiency })}</span>`
                 );
 
                 // Detailed efficiency breakdown
@@ -746,118 +716,67 @@ class QuickInputButtons {
                         ? computeProgressiveQueueTime(queueCount, levelContext, totalEfficiency, actionTime)
                         : Math.ceil(queueCount / efficiencyMultiplier) * actionTime;
 
-                const updateTotalTime = () => {
-                    const inputValue = numberInput.value;
-
-                    if (inputValue === '∞') {
-                        totalTimeLine.textContent = t('taskProfitDisplay.totalTimeLine', { time: '∞' });
-                        return;
-                    }
-
-                    const queueCount = parseInt(inputValue) || 0;
-                    if (queueCount > 0) {
-                        const totalSeconds = computeTotalSeconds(queueCount);
-                        totalTimeLine.textContent = t('taskProfitDisplay.totalTimeLine', {
-                            time: timeReadable(totalSeconds),
-                        });
-                    } else {
-                        totalTimeLine.textContent = t('taskProfitDisplay.totalTimeLine', { time: '0s' });
-                    }
-                };
-
                 speedLines.push(''); // Empty line before total time
                 speedContent.innerHTML = speedLines.join('<br>');
                 speedContent.appendChild(totalTimeLine);
 
-                // Initial update
-                updateTotalTime();
-
-                // Create initial summary for Action Speed & Time
-                const actionsPerHourWithEfficiency = Math.round(
-                    calculateEffectiveActionsPerHour(calculateActionsPerHour(actionTime), efficiencyMultiplier)
-                );
-                const initialSummary = t('alchemyProfitDisplay.speedTimeSummary', {
-                    actionsPerHour: actionsPerHourWithEfficiency,
-                    time: '0s',
-                });
+                const readDuration = () => {
+                    const value = numberInput.value;
+                    if (value === '∞') return '∞';
+                    const count = parseInt(value) || 0;
+                    return count > 0 ? timeReadable(computeTotalSeconds(count)) : '0s';
+                };
+                const summaryFor = (time) =>
+                    t('alchemyProfitDisplay.speedTimeSummary', {
+                        actionsPerHour: actionsPerHourWithEfficiency,
+                        time,
+                    });
+                const initialTime = readDuration();
+                totalTimeLine.textContent = t('taskProfitDisplay.totalTimeLine', { time: initialTime });
 
                 speedSection = createCollapsibleSection(
                     '⏱',
                     t('alchemyProfitDisplay.actionSpeedTimeTitle'),
-                    initialSummary,
+                    summaryFor(initialTime),
                     speedContent,
                     false // Collapsed by default
                 );
 
-                // Get the summary div to update it dynamically
                 const speedSummaryDiv = speedSection.querySelector('.mwi-section-header + div');
 
-                // Enhanced updateTotalTime to also update the summary
-                const enhancedUpdateTotalTime = () => {
-                    updateTotalTime();
-
-                    // Update summary when collapsed
-                    if (speedSummaryDiv) {
-                        const inputValue = numberInput.value;
-                        if (inputValue === '∞') {
-                            speedSummaryDiv.textContent = t('alchemyProfitDisplay.speedTimeSummary', {
-                                actionsPerHour: actionsPerHourWithEfficiency,
-                                time: '∞',
-                            });
-                        } else {
-                            const queueCount = parseInt(inputValue) || 0;
-                            if (queueCount > 0) {
-                                const totalSeconds = computeTotalSeconds(queueCount);
-                                speedSummaryDiv.textContent = t('alchemyProfitDisplay.speedTimeSummary', {
-                                    actionsPerHour: actionsPerHourWithEfficiency,
-                                    time: timeReadable(totalSeconds),
-                                });
-                            } else {
-                                speedSummaryDiv.textContent = t('alchemyProfitDisplay.speedTimeSummary', {
-                                    actionsPerHour: actionsPerHourWithEfficiency,
-                                    time: '0s',
-                                });
-                            }
-                        }
-                    }
+                const updateTotalTime = () => {
+                    const time = readDuration();
+                    totalTimeLine.textContent = t('taskProfitDisplay.totalTimeLine', { time });
+                    if (speedSummaryDiv) speedSummaryDiv.textContent = summaryFor(time);
                 };
 
                 // Watch for input changes and reflect them in both the detail line and summary
-                const inputObserverCleanup = createMutationWatcher(
-                    numberInput,
-                    () => {
-                        enhancedUpdateTotalTime();
-                    },
-                    {
-                        attributes: true,
-                        attributeFilter: ['value'],
-                    }
-                );
+                const inputObserverCleanup = createMutationWatcher(numberInput, updateTotalTime, {
+                    attributes: true,
+                    attributeFilter: ['value'],
+                });
                 this._trackPanelUnregister(panel, this.cleanupRegistry.registerCleanup(inputObserverCleanup));
 
-                const updateOnInputEnhanced = () => enhancedUpdateTotalTime();
-                const updateOnChangeEnhanced = () => enhancedUpdateTotalTime();
-                const updateOnClickEnhanced = () => {
-                    const clickTimeout = setTimeout(enhancedUpdateTotalTime, 50);
-                    this._trackPanelUnregister(panel, this.cleanupRegistry.registerTimeout(clickTimeout));
+                for (const event of ['input', 'change']) {
+                    this._trackPanelUnregister(
+                        panel,
+                        this.cleanupRegistry.registerListener(numberInput, event, updateTotalTime)
+                    );
+                }
+                let clickTimeout;
+                const updateAfterClick = () => {
+                    clearTimeout(clickTimeout);
+                    clickTimeout = setTimeout(updateTotalTime, 50);
                 };
-
                 this._trackPanelUnregister(
                     panel,
-                    this.cleanupRegistry.registerListener(numberInput, 'input', updateOnInputEnhanced)
+                    this.cleanupRegistry.registerCleanup(() => clearTimeout(clickTimeout))
                 );
                 this._trackPanelUnregister(
                     panel,
-                    this.cleanupRegistry.registerListener(numberInput, 'change', updateOnChangeEnhanced)
+                    this.cleanupRegistry.registerListener(panel, 'click', updateAfterClick)
                 );
-                this._trackPanelUnregister(
-                    panel,
-                    this.cleanupRegistry.registerListener(panel, 'click', updateOnClickEnhanced)
-                );
-
-                // Initial update with enhanced version
-                enhancedUpdateTotalTime();
-            } // End hasNormalXP check - speedSection only created for non-combat
+            }
 
             const levelProgressSection = this.createLevelProgressSection(
                 actionDetails,
@@ -865,73 +784,55 @@ class QuickInputButtons {
                 gameData,
                 numberInput,
                 totalEfficiency,
-                levelContext
+                levelContext,
+                panel
             );
 
-            let queueContent = null;
-
-            if (hasNormalXP) {
-                queueContent = document.createElement('div');
-                queueContent.style.cssText = `
+            const queueContent = document.createElement('div');
+            queueContent.style.cssText = `
                     color: var(--text-color-secondary, ${config.COLOR_TEXT_SECONDARY});
                     font-size: 0.9em;
                     margin-top: 8px;
                     margin-bottom: 8px;
                 `;
 
-                // FIRST ROW: Time-based buttons (hours)
+            if (hasNormalXP) {
                 queueContent.appendChild(document.createTextNode(t('quickInputButtons.doPrefixLabel')));
 
                 const activePresetHours = this._parsePresets(
                     config.getSettingValue('actionPanel_quickInputs_hourPresets', ''),
-                    [0.5, 1, 2, 3, 4, 5, 6, 10, 12, 24]
+                    this.presetHours
                 );
                 activePresetHours.forEach((hours) => {
                     const button = this.createButton(this._formatHoursLabel(hours), () => {
-                        // How many actions fit in X hours?
-                        // With efficiency, queued actions complete more quickly
-                        // Time (seconds) = hours × 3600
-                        // Time-consuming actions = Time / actionTime
-                        // Queue count (actions) = Time-consuming actions × efficiencyMultiplier
-                        // Round to whole number (input doesn't accept decimals)
                         const totalSeconds = hours * 60 * 60;
                         const baseActions = totalSeconds / actionTime;
                         const actionCount = Math.round(baseActions * efficiencyMultiplier);
-                        this.setInputValue(numberInput, actionCount);
+                        this.setInputValue(getQueueInput(panel) || numberInput, actionCount);
                     });
                     queueContent.appendChild(button);
                 });
 
                 queueContent.appendChild(document.createTextNode(' '));
                 queueContent.appendChild(document.createElement('div')); // Line break
-
-                // SECOND ROW: Count-based buttons (times)
-                queueContent.appendChild(this._createCountPresetRow(panel, numberInput, gameData, actionDetails));
-            } else {
-                // Combat: count presets only (no hour-based buttons)
-                queueContent = document.createElement('div');
-                queueContent.style.cssText = `
-                    color: var(--text-color-secondary, ${config.COLOR_TEXT_SECONDARY});
-                    font-size: 0.9em;
-                    margin-top: 8px;
-                    margin-bottom: 8px;
-                `;
-                queueContent.appendChild(this._createCountPresetRow(panel, numberInput, gameData, actionDetails));
             }
+            queueContent.appendChild(this._createCountPresetRow(panel, numberInput, gameData, actionDetails));
 
-            // Insert sections into DOM
             const hideSpeedTime = !config.getSetting('actionPanel_showSpeedTime');
             const hideLevelProgress = !config.getSetting('actionPanel_showLevelProgress');
 
+            queueContent.dataset.mwiQuickInputs = 'true';
             inputContainer.insertAdjacentElement('afterend', queueContent);
             let lastInserted = queueContent;
 
             if (speedSection && !hideSpeedTime) {
+                speedSection.dataset.mwiQuickInputs = 'true';
                 lastInserted.insertAdjacentElement('afterend', speedSection);
                 lastInserted = speedSection;
             }
 
             if (levelProgressSection && !hideLevelProgress) {
+                levelProgressSection.dataset.mwiQuickInputs = 'true';
                 lastInserted.insertAdjacentElement('afterend', levelProgressSection);
             }
 
@@ -968,8 +869,7 @@ class QuickInputButtons {
     disable() {
         this.cleanupRegistry.cleanupAll();
         this.panelUnregisters.clear();
-        document.querySelectorAll('.mwi-collapsible-section').forEach((section) => section.remove());
-        document.querySelectorAll('.mwi-quick-input-btn').forEach((button) => button.remove());
+        document.querySelectorAll('[data-mwi-quick-inputs]').forEach((el) => el.remove());
         document.querySelectorAll('[class*="SkillActionDetail_regularComponent"]').forEach((el) => {
             el.style.maxHeight = '';
             el.style.overflowY = '';
@@ -1060,18 +960,7 @@ class QuickInputButtons {
      */
     getHouseRoomName(actionType) {
         const houseRooms = dataManager.getHouseRooms();
-        const roomMapping = {
-            '/action_types/cheesesmithing': '/house_rooms/forge',
-            '/action_types/cooking': '/house_rooms/kitchen',
-            '/action_types/crafting': '/house_rooms/workshop',
-            '/action_types/foraging': '/house_rooms/garden',
-            '/action_types/milking': '/house_rooms/dairy_barn',
-            '/action_types/tailoring': '/house_rooms/sewing_parlor',
-            '/action_types/woodcutting': '/house_rooms/log_shed',
-            '/action_types/brewing': '/house_rooms/brewery',
-        };
-
-        const roomHrid = roomMapping[actionType];
+        const roomHrid = getHouseRoomForActionType(actionType);
         if (!roomHrid) return t('taskProfitDisplay.unknownRoomLabel');
 
         const room = houseRooms.get(roomHrid);
@@ -1096,44 +985,24 @@ class QuickInputButtons {
      * @returns {Object} Speed breakdown by source
      */
     calculateSpeedBreakdown(actionData, equipment, itemDetailMap, drinks) {
-        const breakdown = {
-            equipmentAndTools: [],
-            consumables: [],
-            total: 0,
-        };
-
-        // Get all equipment speed bonuses using the existing parser
-        const allSpeedBonuses = debugEquipmentSpeedBonuses(equipment, itemDetailMap);
-
-        // Determine which speed types are relevant for this action
         const actionType = actionData.type;
         const skillName = actionType.replace('/action_types/', '');
         const skillSpecificSpeed = skillName + 'Speed';
 
         // Filter for relevant speeds (skill-specific or generic skillingSpeed)
-        const relevantSpeeds = allSpeedBonuses.filter((item) => {
+        const relevantSpeeds = debugEquipmentSpeedBonuses(equipment, itemDetailMap).filter((item) => {
             return item.speedType === skillSpecificSpeed || item.speedType === 'skillingSpeed';
         });
 
-        // Add to breakdown
-        for (const item of relevantSpeeds) {
-            breakdown.equipmentAndTools.push(item);
-            breakdown.total += item.scaledBonus * 100; // Convert to percentage
-        }
-
-        // Consumables (teas)
-        const consumableSpeed = this.getConsumableSpeed(actionData, equipment, itemDetailMap, drinks);
-        breakdown.consumables = consumableSpeed;
-        breakdown.total += consumableSpeed.reduce((sum, c) => sum + c.speed, 0);
-
-        // Guild shrine action speed
-        const guildBuffs = dataManager.characterData?.guildActionTypeBuffsMap?.[actionData.type] || [];
-        const guildSpeed =
-            guildBuffs.reduce(
-                (sum, b) =>
-                    b.typeHrid === '/buff_types/action_speed' ? sum + (b.flatBoost || 0) + (b.ratioBoost || 0) : sum,
-                0
-            ) * 100;
+        const consumables = this.getConsumableSpeed(actionData, equipment, itemDetailMap, drinks);
+        const breakdown = {
+            equipmentAndTools: relevantSpeeds,
+            consumables,
+            total:
+                relevantSpeeds.reduce((sum, item) => sum + item.scaledBonus * 100, 0) +
+                consumables.reduce((sum, tea) => sum + tea.speed, 0),
+        };
+        const guildSpeed = getGuildSpeed(actionType) * 100;
         if (guildSpeed > 0) {
             breakdown.guild = guildSpeed;
             breakdown.total += guildSpeed;
@@ -1157,12 +1026,10 @@ class QuickInputButtons {
 
         const consumables = [];
 
-        // Only Enhancing is relevant (all actions except combat)
         if (actionType === '/action_types/combat') {
             return consumables;
         }
 
-        // Get drink concentration using existing utility
         const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
 
         // Check drink slots for Enhancing Teas
@@ -1171,25 +1038,18 @@ class QuickInputButtons {
             '/items/super_enhancing_tea': 0.04,
             '/items/ultra_enhancing_tea': 0.06,
         };
-        const enhancingTeas = {};
-        for (const [hrid, baseSpeed] of Object.entries(enhancingTeaBaseSpeeds)) {
-            const teaItemDetails = dataManager.getItemDetails(hrid);
-            enhancingTeas[hrid] = {
-                name: getItemName(hrid, teaItemDetails?.name || hrid.split('/').pop().replace(/_/g, ' ')),
-                baseSpeed,
-            };
-        }
-
         for (const drink of drinkSlots) {
             if (!drink || !drink.itemHrid) continue;
 
-            const teaInfo = enhancingTeas[drink.itemHrid];
-            if (teaInfo) {
-                const scaledSpeed = teaInfo.baseSpeed * (1 + drinkConcentration);
+            const hrid = drink.itemHrid;
+            const baseSpeed = enhancingTeaBaseSpeeds[hrid];
+            if (baseSpeed) {
+                const scaledSpeed = baseSpeed * (1 + drinkConcentration);
+                const teaItemDetails = dataManager.getItemDetails(hrid);
                 consumables.push({
-                    hrid: drink.itemHrid,
-                    name: teaInfo.name,
-                    baseSpeed: teaInfo.baseSpeed * 100,
+                    hrid,
+                    name: getItemName(hrid, teaItemDetails?.name || hrid.split('/').pop().replace(/_/g, ' ')),
+                    baseSpeed: baseSpeed * 100,
                     drinkConcentration: drinkConcentration * 100,
                     speed: scaledSpeed * 100,
                 });
@@ -1281,17 +1141,8 @@ class QuickInputButtons {
                     (item) => item.itemHrid === actionDetails.upgradeItemHrid && item.enhancementLevel === 0
                 );
                 const availableAmount = upgradeItem?.count || 0;
-                const baseRequirement = 1; // Upgrade items always require exactly 1
-
-                // Upgrade items are NOT affected by Artisan Tea (only regular inputItems are)
-                // Materials are consumed PER ACTION (including instant repeats)
-                // Efficiency gives bonus actions for FREE (no material cost)
-                const materialsPerAction = baseRequirement;
-
-                if (materialsPerAction > 0) {
-                    const possibleActions = Math.floor(availableAmount / materialsPerAction);
-                    maxActions = Math.min(maxActions, possibleActions);
-                }
+                // One upgrade item is required per action, unaffected by Artisan Tea.
+                maxActions = Math.min(maxActions, Math.floor(availableAmount));
             }
 
             // Check regular input items (materials like lumber, etc.)
@@ -1376,7 +1227,7 @@ class QuickInputButtons {
         const baseXP = experienceGain.value;
         const modifiedXP = baseXP * xpData.totalMultiplier;
 
-        return { skillHrid, skill, currentLevel, currentXP, levelExperienceTable, xpData, baseXP, modifiedXP };
+        return { currentLevel, currentXP, levelExperienceTable, xpData, baseXP, modifiedXP };
     }
 
     /**
@@ -1387,9 +1238,10 @@ class QuickInputButtons {
      * @param {HTMLInputElement} numberInput - Queue input element
      * @param {number} totalEfficiency - Current efficiency percentage
      * @param {Object|null} levelContext - Pre-computed from _buildLevelContext; null returns null
+     * @param {HTMLElement} [panel] - Owning action panel for queue listener cleanup
      * @returns {HTMLElement|null} Level progress section or null if not applicable
      */
-    createLevelProgressSection(actionDetails, actionTime, gameData, numberInput, totalEfficiency, levelContext) {
+    createLevelProgressSection(actionDetails, actionTime, gameData, numberInput, totalEfficiency, levelContext, panel) {
         try {
             if (!levelContext) {
                 return null;
@@ -1449,11 +1301,8 @@ class QuickInputButtons {
                 const totalXPBonus = (xpData.totalMultiplier - 1) * 100;
                 lines.push(t('alchemyProfitDisplay.totalXpBonusLine', { value: formatFixed(totalXPBonus, 2) }));
 
-                // List all sources that contribute
-
-                // Equipment skill-specific XP (e.g., Celestial Shears foragingExperience)
-                if (xpData.charmBreakdown && xpData.charmBreakdown.length > 0) {
-                    for (const item of xpData.charmBreakdown) {
+                for (const items of [xpData.charmBreakdown, xpData.wisdomBreakdown]) {
+                    for (const item of items || []) {
                         const enhText = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
                         lines.push(
                             t('alchemyProfitDisplay.xpItemBonusLine', {
@@ -1465,64 +1314,22 @@ class QuickInputButtons {
                     }
                 }
 
-                // Equipment wisdom (e.g., Necklace Of Wisdom, Philosopher's Necklace skillingExperience)
-                if (xpData.wisdomBreakdown && xpData.wisdomBreakdown.length > 0) {
-                    for (const item of xpData.wisdomBreakdown) {
-                        const enhText = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                        lines.push(
-                            t('alchemyProfitDisplay.xpItemBonusLine', {
-                                name: getItemName(item.itemHrid, item.name),
-                                enh: enhText,
-                                value: formatFixed(item.value, 2),
-                            })
-                        );
-                    }
-                }
-
-                // House rooms
-                if (xpData.breakdown.houseWisdom > 0) {
+                const { houseWisdom, communityWisdom, consumableWisdom, achievementWisdom, mooPassWisdom } =
+                    xpData.breakdown;
+                if (houseWisdom > 0)
+                    lines.push(t('alchemyProfitDisplay.xpHouseRoomsLine', { value: formatFixed(houseWisdom, 2) }));
+                if (communityWisdom > 0)
                     lines.push(
-                        t('alchemyProfitDisplay.xpHouseRoomsLine', {
-                            value: formatFixed(xpData.breakdown.houseWisdom, 2),
-                        })
+                        t('alchemyProfitDisplay.xpCommunityBuffLine', { value: formatFixed(communityWisdom, 2) })
                     );
-                }
-
-                // Community buff
-                if (xpData.breakdown.communityWisdom > 0) {
+                if (consumableWisdom > 0)
+                    lines.push(t('alchemyProfitDisplay.xpWisdomTeaLine', { value: formatFixed(consumableWisdom, 2) }));
+                if (achievementWisdom > 0)
                     lines.push(
-                        t('alchemyProfitDisplay.xpCommunityBuffLine', {
-                            value: formatFixed(xpData.breakdown.communityWisdom, 2),
-                        })
+                        t('alchemyProfitDisplay.xpAchievementLine', { value: formatFixed(achievementWisdom, 2) })
                     );
-                }
-
-                // Tea/Coffee
-                if (xpData.breakdown.consumableWisdom > 0) {
-                    lines.push(
-                        t('alchemyProfitDisplay.xpWisdomTeaLine', {
-                            value: formatFixed(xpData.breakdown.consumableWisdom, 2),
-                        })
-                    );
-                }
-
-                // Achievement wisdom
-                if (xpData.breakdown.achievementWisdom > 0) {
-                    lines.push(
-                        t('alchemyProfitDisplay.xpAchievementLine', {
-                            value: formatFixed(xpData.breakdown.achievementWisdom, 2),
-                        })
-                    );
-                }
-
-                // MooPass wisdom
-                if (xpData.breakdown.mooPassWisdom > 0) {
-                    lines.push(
-                        t('alchemyProfitDisplay.xpMooPassLine', {
-                            value: formatFixed(xpData.breakdown.mooPassWisdom, 2),
-                        })
-                    );
-                }
+                if (mooPassWisdom > 0)
+                    lines.push(t('alchemyProfitDisplay.xpMooPassLine', { value: formatFixed(mooPassWisdom, 2) }));
 
                 // Personal buff (Scroll of Wisdom)
                 if (xpData.breakdown.personalWisdom > 0) {
@@ -1634,7 +1441,7 @@ class QuickInputButtons {
                     targetLevelResult.innerHTML = `
                         ${t('alchemyProfitDisplay.actionsTimeResult', { actions: formatWithSeparator(result.actionsNeeded), time: timeReadable(result.timeNeeded) })}
                     `;
-                    targetLevelResult.style.color = 'var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY})';
+                    targetLevelResult.style.color = `var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY})`;
 
                     // Auto-fill queue input when target level changes
                     this.setInputValue(numberInput, result.actionsNeeded);
@@ -1677,8 +1484,16 @@ class QuickInputButtons {
                 targetLevelResult.style.color = `var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY})`;
             };
 
-            numberInput.addEventListener('input', updateFromQuantity);
-            numberInput.addEventListener('change', updateFromQuantity);
+            for (const event of ['input', 'change']) {
+                if (panel) {
+                    this._trackPanelUnregister(
+                        panel,
+                        this.cleanupRegistry.registerListener(numberInput, event, updateFromQuantity)
+                    );
+                } else {
+                    numberInput.addEventListener(event, updateFromQuantity);
+                }
+            }
 
             // If restoring a saved target level, compute and display the result immediately
             if (initialTargetLevel !== nextLevel) {

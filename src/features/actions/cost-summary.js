@@ -9,35 +9,26 @@ import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
-import {
-    findActionInput,
-    attachInputListeners,
-    performInitialUpdate,
-    refreshActionPanels,
-} from '../../utils/action-panel-helper.js';
+import { refreshActionPanels } from '../../utils/action-panel-helper.js';
+import { trackActionPanelInputs } from './action-panel-inputs.js';
 import { calculateMaterialRequirements } from '../../utils/material-calculator.js';
 import { getItemPriceOutlierInfo, formatPrice } from '../../utils/market-data.js';
 import { computeBestCraftingPlan } from '../../features/crafting-plan/crafting-plan-calculator.js';
 import { getActionHridFromPanel } from '../../utils/action-panel-identity.js';
 import { getOrCreateProductionToolsBlock, normalizeProductionToolsBlock } from './production-tools-layout.js';
+import { PRODUCTION_TYPES } from '../../utils/profit-constants.js';
 
 const UI_ID = 'mwi-cost-summary';
 
-const PRODUCTION_TYPES = [
-    '/action_types/brewing',
-    '/action_types/cooking',
-    '/action_types/cheesesmithing',
-    '/action_types/crafting',
-    '/action_types/tailoring',
-];
-
 let domObserverUnregister = null;
-let processedPanels = new WeakSet();
+const inputs = trackActionPanelInputs(updatePanel);
 let actionsUpdatedHandler = null;
 
 export function initialize() {
-    domObserverUnregister = domObserver.onClass('CostSummary-ActionPanel', 'SkillActionDetail_skillActionDetail', () =>
-        processActionPanels()
+    domObserverUnregister = domObserver.onClass(
+        'CostSummary-ActionPanel',
+        'SkillActionDetail_skillActionDetail',
+        inputs.scan
     );
 
     // Refresh Missing direct mats when the finite action queue changes (add/remove), since the
@@ -46,10 +37,10 @@ export function initialize() {
     if (actionsUpdatedHandler) {
         dataManager.off('actions_updated', actionsUpdatedHandler);
     }
-    actionsUpdatedHandler = () => refreshActionPanels((panel, value) => updatePanel(panel, value));
+    actionsUpdatedHandler = () => refreshActionPanels(updatePanel);
     dataManager.on('actions_updated', actionsUpdatedHandler);
 
-    processActionPanels();
+    inputs.scan();
 }
 
 export function cleanup() {
@@ -62,19 +53,7 @@ export function cleanup() {
         actionsUpdatedHandler = null;
     }
     document.querySelectorAll(`#${UI_ID}`).forEach((el) => el.remove());
-    processedPanels = new WeakSet();
-}
-
-function processActionPanels() {
-    const panels = document.querySelectorAll('[class*="SkillActionDetail_skillActionDetail"]');
-    panels.forEach((panel) => {
-        if (processedPanels.has(panel)) return;
-        const inputField = findActionInput(panel);
-        if (!inputField) return;
-        processedPanels.add(panel);
-        attachInputListeners(panel, inputField, (value) => updatePanel(panel, value));
-        performInitialUpdate(inputField, (value) => updatePanel(panel, value));
-    });
+    inputs.clear();
 }
 
 function updatePanel(panel, value) {
@@ -106,9 +85,8 @@ function updatePanel(panel, value) {
 function insertBlock(panel, block) {
     const toolsBlock = getOrCreateProductionToolsBlock(panel);
     if (toolsBlock) {
-        block.style.order = '2';
         toolsBlock.appendChild(block);
-        normalizeProductionToolsBlock(panel);
+        normalizeProductionToolsBlock(panel, toolsBlock);
         return;
     }
 

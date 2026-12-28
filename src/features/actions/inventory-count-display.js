@@ -11,16 +11,7 @@ import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
 import { formatKMB } from '../../utils/formatters.js';
 import { getActionHridFromName, getActionHridFromIconHref, getActionHridFromFiber } from '../../utils/game-lookups.js';
-
-const GATHERING_TYPES = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-const PRODUCTION_TYPES = [
-    '/action_types/brewing',
-    '/action_types/cooking',
-    '/action_types/cheesesmithing',
-    '/action_types/crafting',
-    '/action_types/tailoring',
-    '/action_types/alchemy',
-];
+import { GATHERING_TYPES, PRODUCTION_TYPES } from '../../utils/profit-constants.js';
 
 /**
  * Build an itemHrid → count map from the current inventory.
@@ -61,19 +52,19 @@ function getPrimaryOutputHrid(actionDetails) {
         return actionDetails.dropTable[1]?.itemHrid ?? firstDrop.itemHrid;
     }
 
-    if (PRODUCTION_TYPES.includes(actionDetails.type)) {
+    if (PRODUCTION_TYPES.includes(actionDetails.type) || actionDetails.type === '/action_types/alchemy') {
         return actionDetails.outputItems?.[0]?.itemHrid ?? null;
     }
 
     return null;
 }
 
-/**
- * @param {number} count
- * @returns {string}
- */
-function formatCount(count) {
-    return formatKMB(count);
+function detailCount(count) {
+    return count > 0 ? t('inventoryCountDisplay.inInventorySuffix', { count: formatKMB(count) }) : '';
+}
+
+function detailContainer(name, panel) {
+    return name?.closest('[class*="SkillActionDetail_info"]') ?? name?.parentElement ?? panel;
 }
 
 class InventoryCountDisplay {
@@ -103,7 +94,7 @@ class InventoryCountDisplay {
         };
         config.onSettingChange('inventoryCountDisplay', this.settingChangeHandler);
 
-        if (config.getSetting('inventoryCountDisplay', true)) {
+        if (config.getSetting('inventoryCountDisplay')) {
             this._enable();
         }
     }
@@ -145,8 +136,6 @@ class InventoryCountDisplay {
         this.detailPanels.clear();
     }
 
-    // ─── Tile observer ────────────────────────────────────────────────────────
-
     // The shared observer injects all tiles from a new panel synchronously.
     // Limit reuse to that turn, as inventory data can change between deliveries.
     _getBatchCounts() {
@@ -171,9 +160,7 @@ class InventoryCountDisplay {
     }
 
     /**
-     * Inject a count strip just below the tile using the same pattern as
-     * gathering-stats / max-produceable: position absolute at top:100% with
-     * marginBottom on the panel so the grid row makes room for it.
+     * Position an inventory count at the bottom of a skill tile.
      * @param {HTMLElement} actionPanel
      */
     _injectTile(actionPanel) {
@@ -236,12 +223,10 @@ class InventoryCountDisplay {
 
     _updateTileSpan(span, outputHrid, countMap) {
         const count = countMap.get(outputHrid) || 0;
-        const text = count > 0 ? formatCount(count) : '';
+        const text = count > 0 ? formatKMB(count) : '';
         if (span.textContent !== text) span.textContent = text;
         span.style.color = config.COLOR_INV_COUNT;
     }
-
-    // ─── Detail panel observer ────────────────────────────────────────────────
 
     _setupDetailObserver() {
         const unregister = domObserver.onClass(
@@ -278,7 +263,7 @@ class InventoryCountDisplay {
         // The span is inserted as a sibling of infoContainer (outside panel's subtree
         // in that case), so we must scope the guard to infoContainer.parentElement
         // rather than panel to reliably find and remove any previously inserted span.
-        const infoContainer = nameEl.closest('[class*="SkillActionDetail_info"]') ?? nameEl.parentElement;
+        const infoContainer = detailContainer(nameEl, panel);
         const scopeEl = infoContainer.parentElement ?? infoContainer;
         scopeEl.querySelector('.mwi-inv-count-detail')?.remove();
 
@@ -295,7 +280,7 @@ class InventoryCountDisplay {
             margin-top: 2px;
             pointer-events: none;
         `;
-        span.textContent = count > 0 ? t('inventoryCountDisplay.inInventorySuffix', { count: formatCount(count) }) : '';
+        span.textContent = detailCount(count);
 
         // Insert after the info container (nameEl's parent) so it sits on its own
         // line below the action name row. Inserting after nameEl itself puts the span
@@ -303,8 +288,6 @@ class InventoryCountDisplay {
         infoContainer.after(span);
         this.detailPanels.add(panel);
     }
-
-    // ─── Refresh ──────────────────────────────────────────────────────────────
 
     _refreshAll() {
         const countMap = buildCountMap();
@@ -323,20 +306,16 @@ class InventoryCountDisplay {
                 continue;
             }
             const nameEl = panel.querySelector('[class*="SkillActionDetail_name"]');
-            const infoContainer = nameEl
-                ? (nameEl.closest('[class*="SkillActionDetail_info"]') ?? nameEl.parentElement)
-                : panel;
+            const infoContainer = detailContainer(nameEl, panel);
             const scopeEl = infoContainer.parentElement ?? infoContainer;
             const span = scopeEl.querySelector('.mwi-inv-count-detail');
             if (!span || !span.dataset.outputHrid) continue;
             const count = countMap.get(span.dataset.outputHrid) || 0;
             span.style.color = config.COLOR_INV_COUNT;
-            const text = count > 0 ? t('inventoryCountDisplay.inInventorySuffix', { count: formatCount(count) }) : '';
+            const text = detailCount(count);
             if (span.textContent !== text) span.textContent = text;
         }
     }
-
-    // ─── Helpers ──────────────────────────────────────────────────────────────
 
     _getActionHridFromTile(actionPanel) {
         // Resolve via the tile's icon sprite href first - locale-independent, unlike the

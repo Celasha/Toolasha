@@ -10,7 +10,7 @@ afterEach(() => {
 });
 
 describe('InventoryCountDisplay tile registration', () => {
-    test('does not rebuild the inventory map when a registered tile is only reordered', () => {
+    test('does not rebuild the inventory map when a registered tile is only reordered', async () => {
         const feature = new InventoryCountDisplay();
         const panel = document.createElement('div');
         panel.innerHTML = '<div class="SkillAction_name__test">Test Action</div>';
@@ -24,7 +24,10 @@ describe('InventoryCountDisplay tile registration', () => {
         const inventorySpy = vi.spyOn(dataManager, 'getInventory').mockReturnValue([]);
 
         feature._injectTile(panel);
+        const first = panel.querySelector('.mwi-inv-count-tile');
+        await Promise.resolve(); // Let the per-batch inventory cache expire.
         feature._injectTile(panel);
+        expect(panel.querySelector('.mwi-inv-count-tile')).toBe(first);
 
         expect(inventorySpy).toHaveBeenCalledTimes(1);
         expect(panel.querySelectorAll('.mwi-inv-count-tile')).toHaveLength(1);

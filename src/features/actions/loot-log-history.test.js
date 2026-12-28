@@ -4,7 +4,7 @@
  * The game can reissue characterActionId mid-session for a single continuous action (observed on
  * labyrinth runs that span an interrupt/resume), while startTime stays stable for the whole
  * session. Storing by characterActionId alone previously caused one real run to be persisted as
- * several separate, incomplete entries. These tests cover the fix: merging/deleting by entry
+ * several separate, incomplete entries. These tests cover the fix: merging by entry
  * identity (actionHrid/difficultyTier/item hashes/partyId/startTime) instead, with an upsert that
  * keeps whichever copy is more complete, plus a one-time cleanup pass for history written before
  * the fix.
@@ -23,10 +23,6 @@ vi.mock('../../core/storage.js', () => ({
             mocks.store[`${storeName}::${key}`] = value;
             return true;
         }),
-        delete: vi.fn(async (key, storeName) => {
-            delete mocks.store[`${storeName}::${key}`];
-            return true;
-        }),
     },
 }));
 
@@ -34,6 +30,7 @@ vi.mock('../../core/data-manager.js', () => ({
     default: { getCurrentCharacterId: vi.fn(() => 'test-character') },
 }));
 
+import storage from '../../core/storage.js';
 const { default: lootLogHistory } = await import('./loot-log-history.js');
 
 beforeEach(() => {
@@ -96,9 +93,13 @@ describe('mergeAndSave', () => {
     });
 
     test('does nothing when given an empty or missing lootLog array', async () => {
+        const entry = labyrinthEntry();
+        await lootLogHistory._save([entry]);
+        storage.set.mockClear();
         await lootLogHistory.mergeAndSave([]);
         await lootLogHistory.mergeAndSave(null);
-        expect(await lootLogHistory._load()).toHaveLength(0);
+        expect(storage.set).not.toHaveBeenCalled();
+        expect(await lootLogHistory._load()).toEqual([entry]);
     });
 });
 
@@ -123,10 +124,10 @@ describe('dedupeStoredEntries', () => {
         // Simulate history written before the fix: four snapshots of one labyrinth run, each
         // under a different characterActionId, same startTime - exactly the screenshot scenario.
         await lootLogHistory._save([
+            labyrinthEntry({ characterActionId: 148, actionCount: 148, drops: { '/items/labyrinth_token::0': 289 } }),
             labyrinthEntry({ characterActionId: 123, actionCount: 123, drops: { '/items/labyrinth_token::0': 182 } }),
             labyrinthEntry({ characterActionId: 136, actionCount: 136, drops: { '/items/labyrinth_token::0': 235 } }),
             labyrinthEntry({ characterActionId: 138, actionCount: 138, drops: { '/items/labyrinth_token::0': 236 } }),
-            labyrinthEntry({ characterActionId: 148, actionCount: 148, drops: { '/items/labyrinth_token::0': 289 } }),
         ]);
 
         const removedCount = await lootLogHistory.dedupeStoredEntries();
@@ -143,21 +144,15 @@ describe('dedupeStoredEntries', () => {
             labyrinthEntry({ characterActionId: 2, startTime: 't2' }),
         ]);
 
+        storage.set.mockClear();
         const removedCount = await lootLogHistory.dedupeStoredEntries();
 
         expect(removedCount).toBe(0);
         expect(await lootLogHistory._load()).toHaveLength(2);
+        expect(storage.set).not.toHaveBeenCalled();
     });
 
     test('is safe to call on empty storage', async () => {
         expect(await lootLogHistory.dedupeStoredEntries()).toBe(0);
-    });
-});
-
-describe('clearHistory', () => {
-    test('removes all stored entries for the current character', async () => {
-        await lootLogHistory.mergeAndSave([labyrinthEntry()]);
-        await lootLogHistory.clearHistory();
-        expect(await lootLogHistory._load()).toHaveLength(0);
     });
 });

@@ -35,28 +35,15 @@ export function findNativeExperienceRow(panel) {
  * @returns {HTMLElement|null}
  */
 export function renderInlineXpRate(panel, xpPerHour, { approximate = false, owner } = {}) {
-    const existing = panel?.querySelector(`${INLINE_RATE_SELECTOR}[data-mwi-inline-xp-owner="${owner || ''}"]`);
-
-    if (!Number.isFinite(xpPerHour) || xpPerHour <= 0) {
-        existing?.remove();
-        return null;
-    }
-
-    const experienceRow = findNativeExperienceRow(panel);
-    if (!experienceRow) {
-        existing?.remove();
-        return null;
-    }
-
-    // A React rerender can replace the native row while leaving a stale Toolasha
-    // node elsewhere in the panel. Always keep exactly one node on the live row.
-    panel.querySelectorAll(`${INLINE_RATE_SELECTOR}[data-mwi-inline-xp-owner="${owner || ''}"]`).forEach((node) => {
-        if (node.parentElement !== experienceRow) node.remove();
+    const experienceRow = Number.isFinite(xpPerHour) && xpPerHour > 0 ? findNativeExperienceRow(panel) : null;
+    let rate;
+    // Preserve exactly one marker for this owner on the live row after a React remount.
+    panel?.querySelectorAll(`${INLINE_RATE_SELECTOR}[data-mwi-inline-xp-owner="${owner || ''}"]`).forEach((node) => {
+        if (!rate && node.parentElement === experienceRow) rate = node;
+        else node.remove();
     });
-
-    const rate =
-        experienceRow.querySelector(`${INLINE_RATE_SELECTOR}[data-mwi-inline-xp-owner="${owner || ''}"]`) ||
-        document.createElement('span');
+    if (!experienceRow) return null;
+    rate ??= document.createElement('span');
 
     rate.setAttribute('data-mwi-inline-xp-rate', 'true');
     rate.setAttribute('data-mwi-inline-xp-owner', owner || '');
