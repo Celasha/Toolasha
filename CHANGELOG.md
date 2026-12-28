@@ -1,5 +1,26 @@
 # Changelog
 
+## [3.43.0](https://github.com/Celasha/Toolasha/compare/v3.42.8...v3.43.0) (2026-12-28)
+
+### Features
+
+- Metz export carries talismans, total level and the enhancing setup ([f7b8994](https://github.com/Celasha/Toolasha/commit/f7b899430a31afedbd47ae1bc94dbba47b09d508))
+- show which party profiles are held for the Metz import in the profile window ([135782b](https://github.com/Celasha/Toolasha/commit/135782b7764138ac3001bfff50c788b0c6bd28f3))
+- the party profile list shows each member's group loadout ([8b1a128](https://github.com/Celasha/Toolasha/commit/8b1a128ec665e3efc5147e5bf9f946e166a916d7))
+
+### Bug Fixes
+
+- speed up dungeon history expansion and keep task breakdowns open ([7444ec3](https://github.com/Celasha/Toolasha/commit/7444ec3a383f0373487a933cf35430d671fe2e49))
+
+### Performance Improvements
+
+- reduce repeated work during gameplay and dungeon history updates ([e305193](https://github.com/Celasha/Toolasha/commit/e30519384b52640666fa4a0d4d198c9393cab187))
+
+### Tests
+
+- add offline performance replays and measured results ([7b0ab82](https://github.com/Celasha/Toolasha/commit/7b0ab82c08f697b0cf7dff18f4fde04f256c686c))
+- verify 500-run expansion and record paired CPU changes ([250f0ff](https://github.com/Celasha/Toolasha/commit/250f0fff3d7987de8938d8ac7ccdcc4a8d96c7d5))
+
 ## [3.42.8](https://github.com/Celasha/Toolasha/compare/v3.42.7...v3.42.8) (2026-12-28)
 
 ### Bug Fixes
