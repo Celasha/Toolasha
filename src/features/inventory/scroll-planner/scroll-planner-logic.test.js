@@ -12,7 +12,8 @@ import {
 const itemDetailMap = {
     '/items/seal_of_gathering': { categoryHrid: '/item_categories/scroll', isOpenable: true, sortIndex: 2 },
     '/items/seal_of_damage': { categoryHrid: '/item_categories/scroll', isOpenable: true, sortIndex: 1 },
-    '/items/bishops_scroll': { categoryHrid: '/item_categories/resource', isOpenable: false, sortIndex: 3 },
+    '/items/bishops_scroll': { categoryHrid: '/item_categories/resource', isOpenable: true, sortIndex: 3 },
+    '/items/closed_scroll': { categoryHrid: '/item_categories/scroll', isOpenable: false, sortIndex: 4 },
 };
 const SCROLLS = ['/items/seal_of_damage', '/items/seal_of_gathering'];
 
@@ -37,10 +38,12 @@ describe('getOwnedCount', () => {
     it('sums unenhanced inventory stacks only', () => {
         const items = [
             inv('/items/seal_of_damage', 4),
+            inv('/items/seal_of_damage', 3),
+            inv('/items/seal_of_gathering', 10),
             inv('/items/seal_of_damage', 9, { itemLocationHrid: '/item_locations/equipment' }),
             inv('/items/seal_of_damage', 2, { enhancementLevel: 1 }),
         ];
-        expect(getOwnedCount(items, '/items/seal_of_damage')).toBe(4);
+        expect(getOwnedCount(items, '/items/seal_of_damage')).toBe(7);
     });
     it('is zero without items', () => {
         expect(getOwnedCount(null, '/items/seal_of_damage')).toBe(0);
@@ -48,10 +51,10 @@ describe('getOwnedCount', () => {
 });
 
 describe('normalizePlan', () => {
-    it('drops unknown items, non-positive and non-numeric quantities, and floors decimals', () => {
+    it.each([0, -3, 'a'])('drops unknown HRIDs and invalid quantity %s and floors decimals', (invalid) => {
         expect(
             normalizePlan(
-                { '/items/seal_of_damage': 3.9, '/items/seal_of_gathering': 0, '/items/nope': 5, x: 'a' },
+                { '/items/seal_of_damage': 3.9, '/items/seal_of_gathering': invalid, '/items/nope': 5 },
                 SCROLLS
             )
         ).toEqual({ '/items/seal_of_damage': 3 });

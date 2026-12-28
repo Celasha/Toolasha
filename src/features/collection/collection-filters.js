@@ -15,10 +15,7 @@ import marketAPI from '../../api/marketplace.js';
 import { getActionEfficiencyContext } from '../../utils/efficiency.js';
 import { formatRelativeTime, formatFixed } from '../../utils/formatters.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
-
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
+import { tileItemId } from './collection-tile.js';
 
 const DUNGEON_ITEMS = {
     d1: new Set([
@@ -26,7 +23,6 @@ const DUNGEON_ITEMS = {
         'chimerical_refinement_chest',
         'chimerical_token',
         'chimerical_quiver',
-        'chimerical_quiver_refined',
         'griffin_leather',
         'manticore_sting',
         'jackalope_antler',
@@ -49,7 +45,6 @@ const DUNGEON_ITEMS = {
         'sinister_refinement_chest',
         'sinister_token',
         'sinister_cape',
-        'sinister_cape_refined',
         'acrobats_ribbon',
         'magicians_cloth',
         'chaotic_chain',
@@ -69,7 +64,6 @@ const DUNGEON_ITEMS = {
         'enchanted_refinement_chest',
         'enchanted_token',
         'enchanted_cloak',
-        'enchanted_cloak_refined',
         'royal_cloth',
         'knights_ingot',
         'bishops_scroll',
@@ -162,10 +156,6 @@ const ACTION_TO_ITEM = {
     arcane_tree: 'arcane_log',
 };
 
-// ---------------------------------------------------------------------------
-// Helper functions
-// ---------------------------------------------------------------------------
-
 /**
  * Parse a formatted number string (e.g. "1.5K", "2.3M") into a plain number.
  * @param {string} s
@@ -188,7 +178,6 @@ function unformatNumber(s) {
  */
 function formatCount(n) {
     if (typeof n !== 'number') return 'NaN';
-    if (n === 0) return '0';
     if (Math.abs(n) < 10_000) {
         return n % 1 === 0 ? String(n) : formatFixed(n, 1);
     }
@@ -219,26 +208,14 @@ function tierColorClass(n) {
 
 /**
  * Return the next tier threshold for a given count.
- * Returns Infinity if already at max tier (≥ 1,000,000).
+ * Sorting thresholds continue beyond badge colors to 10^15.
  * @param {number} n
  * @returns {number}
  */
 function nextTierThreshold(n) {
-    if (n < 10) return 10;
-    if (n < 100) return 100;
-    if (n < 1_000) return 1_000;
-    if (n < 10_000) return 10_000;
-    if (n < 100_000) return 100_000;
-    if (n < 1_000_000) return 1_000_000;
-    if (n < 10_000_000) return 10_000_000;
-    if (n < 100_000_000) return 100_000_000;
-    if (n < 1_000_000_000) return 1_000_000_000;
-    if (n < 10_000_000_000) return 10_000_000_000;
-    if (n < 100_000_000_000) return 100_000_000_000;
-    if (n < 1_000_000_000_000) return 1_000_000_000_000;
-    if (n < 10_000_000_000_000) return 10_000_000_000_000;
-    if (n < 100_000_000_000_000) return 100_000_000_000_000;
-    if (n < 1_000_000_000_000_000) return 1_000_000_000_000_000;
+    for (let tier = 10; tier <= 1e15; tier *= 10) {
+        if (n < tier) return tier;
+    }
     return Infinity;
 }
 
@@ -259,7 +236,6 @@ function matchDungeon(dungeon, itemId) {
 function buildFlags(includeFilters = true, includeFavorites = true) {
     // Each flag object:
     //   { label, className, checked, fn, generateCSS? }
-    const matchFromTo = (from, to, _itemId, n) => from <= n && n <= to;
     const matchNoDungeon = (itemId) =>
         !matchDungeon('d1', itemId) &&
         !matchDungeon('d2', itemId) &&
@@ -315,18 +291,12 @@ function buildFlags(includeFilters = true, includeFavorites = true) {
         });
     }
 
-    // Fill in derived fields (same logic as original script)
     flags.forEach((f) => {
-        if ('from' in f && !f.label) {
-            f.label = f.from + '-' + (f.to === Infinity ? '∞' : f.to);
-        }
-        if ('from' in f && !f.className) {
-            f.className = 'cf-c' + f.from + '-' + f.to;
-        }
-        if ('from' in f && !f.fn) {
-            const from = f.from;
-            const to = f.to;
-            f.fn = (itemId, n) => matchFromTo(from, to, itemId, n);
+        if ('from' in f) {
+            const { from, to } = f;
+            f.label ??= from + '-' + (to === Infinity ? '∞' : to);
+            f.className = 'cf-c' + from + '-' + to;
+            f.fn = (_itemId, n) => from <= n && n <= to;
         }
         if ('dungeon' in f && !f.label) {
             f.label = f.dungeon.toUpperCase();
@@ -337,10 +307,6 @@ function buildFlags(includeFilters = true, includeFavorites = true) {
 
     return flags;
 }
-
-// ---------------------------------------------------------------------------
-// Checkbox HTML builder (mirrors original script)
-// ---------------------------------------------------------------------------
 
 /**
  * Build MUI-style checkbox HTML for a flag entry.
@@ -367,8 +333,7 @@ function buildCheckboxLabel(f) {
     return (
         `<label class="MuiFormControlLabel-root MuiFormControlLabel-labelPlacementEnd Checkbox_checkbox__dP0DH css-1jaw3da">` +
         `<span class="MuiButtonBase-root MuiCheckbox-root MuiCheckbox-colorPrimary MuiCheckbox-sizeSmall ` +
-        `PrivateSwitchBase-root MuiCheckbox-root MuiCheckbox-colorPrimary MuiCheckbox-sizeSmall ${checkedClass} ` +
-        `MuiCheckbox-root MuiCheckbox-colorPrimary MuiCheckbox-sizeSmall css-zun73v">` +
+        `PrivateSwitchBase-root ${checkedClass} css-zun73v">` +
         checkedSvg +
         uncheckedSvg +
         `</span>` +
@@ -376,10 +341,6 @@ function buildCheckboxLabel(f) {
         `</label>`
     );
 }
-
-// ---------------------------------------------------------------------------
-// CSS generation
-// ---------------------------------------------------------------------------
 
 /**
  * Build the CSS string for all flag hide-rules + star styles.
@@ -476,10 +437,6 @@ ${starCSS}
 `;
 }
 
-// ---------------------------------------------------------------------------
-// Main class
-// ---------------------------------------------------------------------------
-
 class CollectionFilters {
     constructor() {
         this.unregisterHandlers = [];
@@ -496,10 +453,6 @@ class CollectionFilters {
         this.itemActionCache = null;
         this.characterInitializedHandler = null;
     }
-
-    // -------------------------------------------------------------------------
-    // Feature interface
-    // -------------------------------------------------------------------------
 
     setupSettingListener() {
         const reinit = () => {
@@ -538,11 +491,9 @@ class CollectionFilters {
         // Rebuild flags based on which features are active
         this.flags = buildFlags(filtersOn, favoritesOn);
 
-        // Inject CSS
         this._buildCSS();
 
-        // Load persisted state
-        await this._load();
+        await this._load(this.flags);
         if (signal.aborted) return;
 
         // Watch for Collections panel controls bar being added to the DOM
@@ -624,17 +575,12 @@ class CollectionFilters {
         document.querySelectorAll('.toolasha-cf').forEach((el) => el.remove());
     }
 
-    // -------------------------------------------------------------------------
-    // Storage helpers
-    // -------------------------------------------------------------------------
-
     _charKey(key) {
         return `${key}:${dataManager.getCurrentCharacterId()}`;
     }
 
-    async _load() {
-        // Reset flags to defaults before loading saved state
-        this.flags = buildFlags(this._filtersEnabled, this._favoritesEnabled);
+    async _load(flags = buildFlags(this._filtersEnabled, this._favoritesEnabled)) {
+        this.flags = flags;
 
         const [savedFlags, savedFavorites, savedCollections, savedShowUncollected, savedTimestamp] = await Promise.all([
             storage.getJSON(this._charKey('flags'), 'collections', {}),
@@ -651,9 +597,7 @@ class CollectionFilters {
             }
         });
 
-        if (savedFlags.__sortMode) {
-            this.sortMode = savedFlags.__sortMode;
-        }
+        this.sortMode = savedFlags.__sortMode || 'default';
 
         this.favorites = this._favoritesEnabled ? savedFavorites : {};
         this.collections = savedCollections;
@@ -683,10 +627,6 @@ class CollectionFilters {
         await storage.setJSON(this._charKey('showUncollected'), value, 'collections');
     }
 
-    // -------------------------------------------------------------------------
-    // CSS
-    // -------------------------------------------------------------------------
-
     _buildCSS() {
         this._removeCSS();
         const style = document.createElement('style');
@@ -699,10 +639,6 @@ class CollectionFilters {
         document.getElementById('toolasha-cf-styles')?.remove();
     }
 
-    // -------------------------------------------------------------------------
-    // Collections panel rendering
-    // -------------------------------------------------------------------------
-
     /**
      * Scan the Collections panel and apply filter classes + inject controls.
      * @param {Element} panelEl — the .AchievementsPanel_controls__3bGFT element
@@ -713,41 +649,28 @@ class CollectionFilters {
 
         this._restoreFavoriteTiles(catsEl);
 
-        // --- Scan all collection tiles ---
         let tileCount = 0;
         catsEl.querySelectorAll('.Collection_collectionContainer__3ZlUO').forEach((el) => {
             tileCount++;
-            const useEl = el.querySelector('use');
-            if (!useEl) return;
-            const href = useEl.getAttribute('href') || useEl.getAttribute('xlink:href') || '';
-            const itemId = href.split('#')[1] || '';
+            const itemId = tileItemId(el);
             if (!itemId) return;
 
             const countText = el.querySelector('[class*="Collection_count"]')?.textContent ?? '0';
             const n = unformatNumber(countText);
 
-            // Update cached counts
             this.collections[itemId] = n;
 
             // Apply/remove filter classes (only when filters enabled)
             if (this._filtersEnabled) {
                 this.flags.forEach((f) => {
                     if (f.fn === null) return;
-                    if (f.fn(itemId, n)) {
-                        el.classList.add(f.className);
-                    } else {
-                        el.classList.remove(f.className);
-                    }
+                    el.classList.toggle(f.className, Boolean(f.fn(itemId, n)));
                 });
             }
 
             // Favorites class + star button (only when favorites enabled)
             if (this._favoritesEnabled) {
-                if (this.favorites[itemId]) {
-                    el.classList.add('cf-favorite');
-                } else {
-                    el.classList.remove('cf-favorite');
-                }
+                el.classList.toggle('cf-favorite', Boolean(this.favorites[itemId]));
 
                 let starEl = el.querySelector('.toolasha-cf.star');
                 if (!starEl) {
@@ -757,6 +680,8 @@ class CollectionFilters {
                         'click',
                         (event) => {
                             event.stopPropagation();
+                            const itemId = tileItemId(el);
+                            if (!itemId) return;
                             if (this.favorites[itemId]) {
                                 delete this.favorites[itemId];
                                 el.classList.remove('cf-favorite');
@@ -778,11 +703,9 @@ class CollectionFilters {
         this.collectionsLastUpdated = Date.now();
         storage.set(this._charKey('collectionsUpdatedAt'), this.collectionsLastUpdated, 'collections');
 
-        // --- Inject checkboxes ---
         // Remove old Toolasha checkboxes (but not stars, which are inside catsEl)
         panelEl.querySelectorAll('.toolasha-cf').forEach((el) => el.remove());
 
-        // Determine showUncollected from the native checkbox
         const nativeCheckbox = panelEl.parentElement.querySelector(
             '.AchievementsPanel_controls__3bGFT > .AchievementsPanel_checkboxControl__3e6CJ'
         );
@@ -796,10 +719,8 @@ class CollectionFilters {
             });
         }
 
-        // Inject checkbox HTML
         panelEl.insertAdjacentHTML('beforeend', this.flags.map((f) => buildCheckboxHtml(f)).join(''));
 
-        // Inject sort dropdown
         panelEl.insertAdjacentHTML(
             'beforeend',
             `<div class="toolasha-cf cf-sort-row" style="display:flex;align-items:center;gap:6px;margin-top:4px;">` +
@@ -820,7 +741,6 @@ class CollectionFilters {
         // Counts and tile identity can change in place after a delayed server refresh.
         // Invalidate once, then defer the rescan until the next filter interaction.
         let gridChanged = false;
-        // Wire click handlers on each injected checkbox
         this.flags.forEach((f) => {
             const checkEl = panelEl.querySelector('.' + f.className + '.toolasha-cf');
             if (!checkEl) return;
@@ -839,17 +759,11 @@ class CollectionFilters {
             });
         });
 
-        // --- Apply show-* classes on catsEl ---
         catsEl.classList.add('toolasha-cf');
         this.flags.forEach((f) => {
-            if (f.checked) {
-                catsEl.classList.add('show-' + f.className);
-            } else {
-                catsEl.classList.remove('show-' + f.className);
-            }
+            catsEl.classList.toggle('show-' + f.className, Boolean(f.checked));
         });
 
-        // --- Restore showUncollected ---
         if (nativeCheckbox) {
             const isChecked = nativeCheckbox.querySelector('label > span')?.classList.contains('Mui-checked') ?? false;
             if (this.showUncollected && !isChecked) {
@@ -888,10 +802,8 @@ class CollectionFilters {
             );
         }
 
-        // --- Apply sorting ---
         this._applySorting(catsEl);
 
-        // --- Render favorites section at top ---
         this._renderFavoritesSection(catsEl);
 
         // --- Watch for tiles being added (tiles load after controls bar) ---
@@ -939,15 +851,10 @@ class CollectionFilters {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Favorites section
-    // -------------------------------------------------------------------------
-
     _restoreFavoriteTiles(catsEl) {
         const parent = catsEl.parentElement;
         if (!parent) return;
 
-        // Move tiles back to their original positions (reverse order to keep references valid)
         const existingSection = parent.querySelector('.toolasha-cf-favorites-section');
         if (existingSection) {
             const movedTiles = Array.from(existingSection.querySelectorAll('.Collection_collectionContainer__3ZlUO'));
@@ -986,7 +893,6 @@ class CollectionFilters {
         header.textContent = t('collectionFilters.favoritesLabel');
         section.appendChild(header);
 
-        // Restore in reverse so an adjacent favorite is already back when its predecessor moves.
         for (const tile of favTiles) {
             tile._favOrigParent = tile.parentElement;
             tile._favOrigNext = tile.nextSibling;
@@ -995,10 +901,6 @@ class CollectionFilters {
 
         parent.insertBefore(section, catsEl);
     }
-
-    // -------------------------------------------------------------------------
-    // Sorting
-    // -------------------------------------------------------------------------
 
     /**
      * Apply CSS order to collection tiles based on the current sortMode.
@@ -1020,9 +922,7 @@ class CollectionFilters {
         }
 
         const scored = tiles.map((el) => {
-            const useEl = el.querySelector('use');
-            const href = useEl?.getAttribute('href') || useEl?.getAttribute('xlink:href') || '';
-            const itemId = href.split('#')[1] || '';
+            const itemId = tileItemId(el);
             const n = this.collections[itemId] ?? 0;
             const threshold = nextTierThreshold(n);
             const needed = threshold === Infinity ? Infinity : threshold - n;
@@ -1039,7 +939,7 @@ class CollectionFilters {
                 const itemsPerHour = this._getEffectiveItemsPerHour(itemId);
                 score = itemsPerHour > 0 && needed !== Infinity ? needed / itemsPerHour : Infinity;
             }
-            return { el, score, itemId };
+            return { el, score };
         });
 
         scored.sort((a, b) => a.score - b.score);
@@ -1079,44 +979,22 @@ class CollectionFilters {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Time-to-next-tier helpers
-    // -------------------------------------------------------------------------
-
     /**
      * Lazily build a map of itemId → actionDetails for the first action that produces each item.
-     * Gathering actions take priority over production (first-come wins, and actionDetailMap
-     * iteration order is stable within a session).
+     * First match in actionDetailMap order wins, checking outputs before drops within an action.
      */
     _buildItemActionCache() {
         if (this.itemActionCache) return;
         this.itemActionCache = {};
         const actionDetailMap = dataManager.getInitClientData()?.actionDetailMap ?? {};
         for (const actionDetails of Object.values(actionDetailMap)) {
-            // Production actions use outputItems
-            if (actionDetails.outputItems?.length) {
-                for (const output of actionDetails.outputItems) {
-                    const itemId = output.itemHrid?.split('/').pop();
-                    if (itemId && !(itemId in this.itemActionCache)) {
-                        this.itemActionCache[itemId] = {
-                            actionDetails,
-                            outputIndex: actionDetails.outputItems.indexOf(output),
-                            source: 'outputItems',
-                        };
-                    }
-                }
-            }
-            // Gathering actions use dropTable
-            if (actionDetails.dropTable?.length) {
-                for (const drop of actionDetails.dropTable) {
-                    const itemId = drop.itemHrid?.split('/').pop();
-                    if (itemId && !(itemId in this.itemActionCache)) {
-                        this.itemActionCache[itemId] = {
-                            actionDetails,
-                            outputIndex: actionDetails.dropTable.indexOf(drop),
-                            source: 'dropTable',
-                        };
-                    }
+            for (const source of ['outputItems', 'dropTable']) {
+                const entries = actionDetails[source];
+                if (!entries?.length) continue;
+                for (const [outputIndex, item] of entries.entries()) {
+                    const itemId = item.itemHrid?.split('/').pop();
+                    if (itemId && !(itemId in this.itemActionCache))
+                        this.itemActionCache[itemId] = { actionDetails, outputIndex, source };
                 }
             }
         }
@@ -1159,10 +1037,6 @@ class CollectionFilters {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Skilling badges
-    // -------------------------------------------------------------------------
-
     /**
      * Get staleness color override for collection badges.
      * Returns null when data is fresh enough to use the normal tier color.
@@ -1200,10 +1074,7 @@ class CollectionFilters {
         const stalenessColor = this._getBadgeStalenessColor();
 
         containerEl.querySelectorAll('.SkillAction_skillAction__1esCp').forEach((el) => {
-            const useEl = el.querySelector('use');
-            if (!useEl) return;
-            const href = useEl.getAttribute('href') || useEl.getAttribute('xlink:href') || '';
-            let itemId = href.split('#')[1] || '';
+            let itemId = tileItemId(el);
             if (!itemId) return;
 
             if (itemId in ACTION_TO_ITEM) {
@@ -1216,7 +1087,6 @@ class CollectionFilters {
             const nameEl = el.querySelector('.SkillAction_name__2VPXa');
             if (!nameEl) return;
 
-            // Remove old badge
             el.querySelector('.toolasha-cf.collection-badge')?.remove();
 
             const tooltip = this._getBadgeStalenessTooltip(n);

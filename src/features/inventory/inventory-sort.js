@@ -11,6 +11,7 @@ import { t } from '../../core/i18n.js';
 import { formatKMB } from '../../utils/formatters.js';
 import dataManager from '../../core/data-manager.js';
 import inventoryBadgeManager from './inventory-badge-manager.js';
+import { inventoryValueKey } from './inventory-value-key.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { getItemCategoryName } from '../../utils/game-i18n.js';
 
@@ -44,7 +45,6 @@ class InventorySort {
         this.modeChangeListeners = [];
         this.unregisterHandlers = [];
         this.currentInventoryElem = null;
-        this.warnedItems = new Set(); // Track items we've already warned about
         this.isCalculating = false; // Guard flag to prevent recursive calls
         this.isInitialized = false;
         this.itemsUpdatedHandler = null;
@@ -67,17 +67,11 @@ class InventorySort {
             }
         });
 
-        config.onSettingChange('color_accent', () => {
-            if (this.isInitialized) {
-                this.refresh();
-            }
-        });
-
-        config.onSettingChange('invSort_showBadges', () => {
-            if (this.isInitialized) {
-                this.refresh();
-            }
-        });
+        const refresh = () => {
+            if (this.isInitialized) this.refresh();
+        };
+        config.onSettingChange('color_accent', refresh);
+        config.onSettingChange('invSort_showBadges', refresh);
 
         config.onSettingChange('invSort_collapseAll', (value) => {
             if (!this.isInitialized) return;
@@ -88,11 +82,7 @@ class InventorySort {
             });
         });
 
-        config.onSettingChange('invSort_badgesOnNone', () => {
-            if (this.isInitialized) {
-                this.refresh();
-            }
-        });
+        config.onSettingChange('invSort_badgesOnNone', refresh);
     }
 
     /**
@@ -107,7 +97,6 @@ class InventorySort {
             return;
         }
 
-        // Load persisted settings
         await this.loadSettings();
 
         // Register with badge manager for coordinated rendering (MUST BE BEFORE checking existing inventory)
@@ -117,7 +106,6 @@ class InventorySort {
             50 // Priority: render before bid/ask badges (lower = earlier)
         );
 
-        // Check if inventory is already open
         // The game can have more than one inventory in the page at once (a hidden copy in the side
         // panel and a visible one in the main panel, depending on the window width), so every copy
         // gets its own controls.
@@ -127,15 +115,12 @@ class InventorySort {
             this.applyCurrentSort();
         }
 
-        // Watch for inventory panel (for future opens/reloads)
         const unregister = domObserver.onClass('InventorySort', 'Inventory_items', (elem) => {
-            this.currentInventoryElem = elem;
             this.injectSortControls(elem);
             this.applyCurrentSort();
         });
         this.unregisterHandlers.push(unregister);
 
-        // Store handler reference for cleanup with debouncing
         this.itemsUpdatedHandler = () => {
             clearTimeout(this.itemsUpdatedDebounceTimer);
             this.itemsUpdatedDebounceTimer = setTimeout(() => {
@@ -146,10 +131,8 @@ class InventorySort {
             }, this.DEBOUNCE_DELAY);
         };
 
-        // Listen for inventory changes to recalculate prices
         dataManager.on('items_updated', this.itemsUpdatedHandler);
 
-        // Listen for market data updates to refresh badges
         this.setupMarketDataListener();
 
         this.isInitialized = true;
@@ -159,9 +142,7 @@ class InventorySort {
      * Setup listener for market data updates
      */
     setupMarketDataListener() {
-        // Listen for market price updates
         const priceUpdateHandler = () => {
-            // Debounce price updates to avoid excessive recalculation
             clearTimeout(this.priceUpdateDebounceTimer);
             this.priceUpdateDebounceTimer = setTimeout(() => {
                 if (this.currentInventoryElem && this.isInitialized) {
@@ -172,7 +153,6 @@ class InventorySort {
 
         marketAPI.on(priceUpdateHandler);
 
-        // Store handler for cleanup
         this.priceUpdateHandler = priceUpdateHandler;
 
         // If market data isn't loaded yet, retry periodically
@@ -187,7 +167,6 @@ class InventorySort {
                 if (marketAPI.isLoaded()) {
                     clearInterval(retryCheck);
 
-                    // Refresh if inventory is still open
                     if (this.currentInventoryElem) {
                         this.applyCurrentSort();
                     }
@@ -218,9 +197,9 @@ class InventorySort {
     /**
      * Save settings to storage
      */
-    saveSettings() {
+    async saveSettings() {
         try {
-            storage.setJSON(
+            const saved = await storage.setJSON(
                 'inventorySort',
                 {
                     mode: this.currentMode,
@@ -228,6 +207,7 @@ class InventorySort {
                 'settings',
                 true // immediate write for user preference
             );
+            if (saved === false) console.error('[InventorySort] Failed to save settings');
         } catch (error) {
             console.error('[InventorySort] Failed to save settings:', error);
         }
@@ -238,15 +218,12 @@ class InventorySort {
      * @param {Element} inventoryElem - Inventory items container
      */
     injectSortControls(inventoryElem) {
-        // Set current inventory element
         this.currentInventoryElem = inventoryElem;
 
-        // Check if this inventory already has its controls
         if (inventoryElem.previousElementSibling?.classList.contains('mwi-inventory-sort-controls')) {
             return;
         }
 
-        // Create controls container
         const controlsContainer = document.createElement('div');
         controlsContainer.className = 'mwi-inventory-sort-controls';
         controlsContainer.style.cssText = `
@@ -260,7 +237,6 @@ class InventorySort {
             gap: 3px;
         `;
 
-        // Sort label and buttons
         const sortLabel = document.createElement('span');
         sortLabel.textContent = t('inventorySort.sortLabel');
 
@@ -268,7 +244,6 @@ class InventorySort {
         const bidButton = this.createSortButton(t('inventorySort.bidButtonLabel'), 'bid');
         const noneButton = this.createSortButton(t('inventorySort.noneButtonLabel'), 'none');
 
-        // Assemble controls
         controlsContainer.appendChild(sortLabel);
         controlsContainer.appendChild(askButton);
         controlsContainer.appendChild(bidButton);
@@ -277,10 +252,8 @@ class InventorySort {
             controlsContainer.appendChild(this.createCollapseButton(inventoryElem));
         }
 
-        // Insert before inventory
         inventoryElem.insertAdjacentElement('beforebegin', controlsContainer);
 
-        // Update button states
         this.updateButtonStates();
     }
 
@@ -457,9 +430,7 @@ class InventorySort {
         // badges are still updated, but tile order is managed by custom tabs.
         if (inventoryElem.classList.contains('toolasha-ct-active')) return;
 
-        // Process each category
         for (const categoryDiv of inventoryElem.children) {
-            // Get category name
             const categoryButton = categoryDiv.querySelector('[class*="Inventory_categoryButton"]');
             if (!categoryButton) continue;
 
@@ -481,14 +452,12 @@ class InventorySort {
                 label.style.order = Number.MIN_SAFE_INTEGER;
             }
 
-            // Get all item elements
             const itemElems = categoryDiv.querySelectorAll('[class*="Item_itemContainer"]');
 
             if (shouldSort && this.currentMode !== 'none') {
                 // Sort by price (prices already calculated by badge manager)
                 this.sortItemsByPrice(itemElems, this.currentMode);
             } else {
-                // Reset to default order
                 itemElems.forEach((itemElem) => {
                     if (itemElem.style.order !== '0') itemElem.style.order = '0';
                 });
@@ -502,16 +471,13 @@ class InventorySort {
      * @param {string} mode - 'ask' or 'bid'
      */
     sortItemsByPrice(itemElems, mode) {
-        // Convert NodeList to array with values
         const items = Array.from(itemElems).map((elem) => ({
             elem,
             value: parseFloat(elem.dataset[mode + 'Value']) || 0,
         }));
 
-        // Sort by value descending (highest first)
         items.sort((a, b) => b.value - a.value);
 
-        // Assign sequential order values (0, 1, 2, 3...)
         items.forEach((item, index) => {
             if (item.elem.style.order !== String(index)) item.elem.style.order = index;
         });
@@ -522,28 +488,11 @@ class InventorySort {
      * @param {Element} itemElem - Item container element
      */
     renderBadgesForItem(itemElem) {
-        // Determine if badges should be shown and which value to use
-        let showBadges = false;
-        let badgeValueKey = null;
-
-        if (this.currentMode === 'none') {
-            // When sort mode is 'none', check invSort_badgesOnNone setting
-            const badgesOnNone = config.getSettingValue('invSort_badgesOnNone', 'None');
-            if (badgesOnNone !== 'None') {
-                showBadges = true;
-                badgeValueKey = badgesOnNone.toLowerCase() + 'Value'; // 'askValue' or 'bidValue'
-            }
-        } else {
-            // When sort mode is 'ask' or 'bid', check invSort_showBadges setting
-            const showBadgesSetting = config.getSetting('invSort_showBadges');
-            if (showBadgesSetting) {
-                showBadges = true;
-                badgeValueKey = this.currentMode + 'Value'; // 'askValue' or 'bidValue'
-            }
-        }
-
-        // Show badge if enabled
-        if (showBadges && badgeValueKey) {
+        const badgeValueKey =
+            this.currentMode === 'none' || config.getSetting('invSort_showBadges')
+                ? inventoryValueKey(this.currentMode, null)
+                : null;
+        if (badgeValueKey) {
             const stackValue = parseFloat(itemElem.dataset[badgeValueKey]) || 0;
             const existingBadge = itemElem.querySelector('.mwi-stack-price');
 
@@ -582,10 +531,8 @@ class InventorySort {
      * @param {string} [outlierTitle] - Tooltip text when flagged, empty string otherwise
      */
     renderPriceBadge(itemElem, stackValue, outlierSuffix = '', outlierTitle = '') {
-        // Ensure item has relative positioning
         itemElem.style.position = 'relative';
 
-        // Create badge element
         const badge = document.createElement('div');
         badge.className = 'mwi-stack-price';
         badge.style.cssText = `
@@ -603,7 +550,6 @@ class InventorySort {
         badge.textContent = formatKMB(stackValue, 2) + outlierSuffix;
         badge.title = outlierTitle;
 
-        // Insert into item
         const itemInner = itemElem.querySelector('[class*="Item_item"]');
         if (itemInner) {
             itemInner.appendChild(badge);
@@ -614,15 +560,12 @@ class InventorySort {
      * Refresh badges (called when badge setting changes)
      */
     refresh() {
-        // Update controls container color
         document.querySelectorAll('.mwi-inventory-sort-controls').forEach((controls) => {
             controls.style.color = config.COLOR_ACCENT;
         });
 
-        // Update button states (which includes colors)
         this.updateButtonStates();
 
-        // Update all price badge colors
         document.querySelectorAll('.mwi-stack-price').forEach((badge) => {
             badge.style.color = config.COLOR_ACCENT;
         });
@@ -632,7 +575,6 @@ class InventorySort {
      * Disable and cleanup
      */
     disable() {
-        // Clear debounce timers
         clearTimeout(this.itemsUpdatedDebounceTimer);
         this.itemsUpdatedDebounceTimer = null;
         clearTimeout(this.priceUpdateDebounceTimer);
@@ -650,21 +592,16 @@ class InventorySort {
 
         this.timerRegistry.clearAll();
 
-        // Unregister from badge manager
         inventoryBadgeManager.unregisterProvider('inventory-stack-price');
 
-        // Remove controls
         document.querySelectorAll('.mwi-inventory-sort-controls').forEach((controls) => controls.remove());
 
-        // Remove all badges
         const badges = document.querySelectorAll('.mwi-stack-price');
         badges.forEach((badge) => badge.remove());
 
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
 
-        // Clear caches and state
-        this.warnedItems.clear();
         this.currentInventoryElem = null;
         this.isInitialized = false;
     }

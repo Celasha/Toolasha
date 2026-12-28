@@ -1,14 +1,10 @@
 // @vitest-environment jsdom
 /**
- * TLA-042 end-to-end: the real "Buy Missing Materials" click handler wired to the REAL
- * `computeBestCraftingPlan` and the REAL `computeInventoryAwareMissingMaterials`, using the exact
- * live Umbral Tunic fixture from the bug report. Only the data boundary (data-manager, market
- * data, marketplace UI plumbing) is mocked — this proves the fix reaches the user-visible
- * Marketplace tab/autofill quantities, not just the pure fulfillment function in isolation.
+ * Exercise the real planner and fulfillment against the reported Umbral Tunic inventory.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-const mockPrices = new Map();
+const arm = vi.hoisted(() => vi.fn(() => true));
 
 const { mockDataManager, mockFindActionInput, mockCreateMaterialTab, mockUpdateTabBadge } = vi.hoisted(() => ({
     mockFindActionInput: vi.fn(),
@@ -57,11 +53,7 @@ vi.mock('../../core/data-manager.js', () => ({ default: mockDataManager }));
 import { marketplaceSession, MARKETPLACE_OWNER } from '../../core/marketplace-session.js';
 
 vi.mock('../../utils/market-data.js', () => ({
-    getItemPrice: vi.fn((itemHrid) => (mockPrices.has(itemHrid) ? mockPrices.get(itemHrid) : null)),
-    getItemPriceOutlierInfo: vi.fn((itemHrid) => ({
-        value: mockPrices.has(itemHrid) ? mockPrices.get(itemHrid) : null,
-        isOutlier: false,
-    })),
+    getItemPriceOutlierInfo: vi.fn(() => ({ value: null, isOutlier: false })),
     getPricingMode: vi.fn(() => 'ask'),
 }));
 vi.mock('../../utils/game-lookups.js', () => ({
@@ -115,7 +107,7 @@ vi.mock('../../utils/marketplace-autofill.js', () => ({
     createAutofillManager: vi.fn(() => ({
         initialize: vi.fn(),
         startSession: vi.fn(),
-        arm: vi.fn(() => true),
+        arm,
         exitSession: vi.fn(),
         cleanup: vi.fn(),
     })),
@@ -154,7 +146,7 @@ function buildActionPanel() {
 beforeEach(() => {
     vi.useFakeTimers();
     capturedPanelCallback = null;
-    mockPrices.clear();
+    vi.clearAllMocks();
     marketplaceSession.endAll();
 
     const itemDetailMap = {
@@ -210,12 +202,10 @@ describe('Crafting Plan — Buy Missing Materials end-to-end (TLA-042 CP-MM01/20
     test('CP-MM01/CP-MM20: the live Umbral fixture creates a tab for 15 missing Hide, never 287', async () => {
         renderAndClickBuyButton();
         await vi.advanceTimersByTimeAsync(250);
-        await Promise.resolve();
 
         expect(mockCreateMaterialTab).toHaveBeenCalledTimes(1);
         const [material] = mockCreateMaterialTab.mock.calls[0];
         expect(material).toMatchObject({ itemHrid: HIDE, required: 16, missing: 15 });
-        expect(material.missing).not.toBe(287);
         expect(marketplaceSession.getActive()?.owner).toBe(MARKETPLACE_OWNER.CRAFTING_PLAN);
     });
 
@@ -245,7 +235,9 @@ describe('Crafting Plan — Buy Missing Materials end-to-end (TLA-042 CP-MM01/20
     test('CP-MM21: buying some Hide converges the badge toward zero using the corrected required total', async () => {
         renderAndClickBuyButton();
         await vi.advanceTimersByTimeAsync(250);
-        await Promise.resolve();
+        const [target] = arm.mock.calls[0];
+        expect(target).toMatchObject({ itemHrid: HIDE, modalMode: 'buy', enhancementLevel: 0 });
+        expect(target.quantityProvider()).toBe(15);
 
         // Player buys 10 Hide; inventory now has 11 total.
         setInventory({ [LEATHER]: 136, [HIDE]: 11, [BEAST_TUNIC]: 1 });
@@ -256,6 +248,9 @@ describe('Crafting Plan — Buy Missing Materials end-to-end (TLA-042 CP-MM01/20
         expect(mockUpdateTabBadge).toHaveBeenCalled();
         const lastCall = mockUpdateTabBadge.mock.calls.at(-1);
         expect(lastCall[1]).toMatchObject({ itemHrid: HIDE, required: 16, missing: 5 });
+        expect(target.quantityProvider()).toBe(5);
+        marketplaceSession.endAll();
+        expect(target.quantityProvider()).toBe(0);
     });
 });
 

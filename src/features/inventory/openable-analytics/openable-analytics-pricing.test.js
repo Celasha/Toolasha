@@ -38,9 +38,16 @@ describe('allowOtherSidePricing', () => {
         expect(allowOtherSidePricing()).toBe(false);
     });
 
-    test('is independent of the untradeable-valuation setting', () => {
-        config.getSetting.mockImplementation((key) => key !== 'openableAnalytics_valueUntradeables');
-        expect(openableValuationOptions()).toEqual({ allowIndirect: false, allowOtherSide: true });
-        config.getSetting.mockReset();
+    test.each([
+        [false, true],
+        [true, false],
+    ])('independently reads indirect %s and other side %s', (allowIndirect, allowOtherSide) => {
+        const settings = {
+            openableAnalytics_valueUntradeables: allowIndirect,
+            expectedValue_otherSideFallback: allowOtherSide,
+        };
+        config.getSetting.mockClear().mockImplementation((key) => settings[key]);
+        expect(openableValuationOptions()).toEqual({ allowIndirect, allowOtherSide });
+        expect(config.getSetting.mock.calls.map(([key]) => key).sort()).toEqual(Object.keys(settings).sort());
     });
 });

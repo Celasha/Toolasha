@@ -1,14 +1,15 @@
 import { describe, test, expect, vi, beforeEach } from 'vitest';
+vi.mock('../../../core/config.js', () => ({ default: { getSetting: vi.fn() } }));
+const { default: config } = await import('../../../core/config.js');
 
 vi.mock('../../../core/data-manager.js', () => ({
     default: {
         getItemDetails: vi.fn(() => ({ isTradable: true })),
-        getInitClientData: vi.fn(() => ({ openableLootDropMap: {} })),
+        getInitClientData: vi.fn(),
     },
 }));
 vi.mock('../../market/expected-value-calculator.js', () => ({
     default: {
-        COIN_HRID: '/items/coin',
         resolveSellSideValue: vi.fn(),
     },
 }));
@@ -19,6 +20,7 @@ const { calculatePerOpeningVariance, calculateIncomeStdDev } = await import('./o
 
 beforeEach(() => {
     vi.clearAllMocks();
+    config.getSetting.mockReturnValue(true);
     dataManager.getItemDetails.mockReturnValue({ isTradable: true });
     dataManager.getInitClientData.mockReturnValue({ openableLootDropMap: {} });
 });
@@ -117,7 +119,8 @@ describe('calculatePerOpeningVariance', () => {
         expect(calculatePerOpeningVariance('/items/box')).toBeCloseTo(230425);
     });
 
-    test('variance sampling uses the same indirect pricing as the expected-income figure', () => {
+    test.each([true, false])('uses the selected indirect valuation setting %s for variance', (allowIndirect) => {
+        config.getSetting.mockImplementation((key) => key === 'openableAnalytics_valueUntradeables' && allowIndirect);
         dataManager.getItemDetails.mockReturnValue({ isTradable: false });
         dataManager.getInitClientData.mockReturnValue({
             openableLootDropMap: {
@@ -133,11 +136,11 @@ describe('calculatePerOpeningVariance', () => {
         const variance = calculatePerOpeningVariance('/items/box');
 
         expect(expectedValueCalculator.resolveSellSideValue).toHaveBeenCalledWith('/items/seal', 0, {
-            allowIndirect: true,
-            allowOtherSide: true,
+            allowIndirect,
+            allowOtherSide: false,
         });
         // perUnit = 30000 (non-tradable, untaxed); Var = 30000^2 * (0.5*0 + 0.5*0.5*10^2) = 2.25e10
-        expect(variance).toBeCloseTo(22500000000);
+        expect(variance).toBeCloseTo(allowIndirect ? 22500000000 : 0);
     });
 });
 
@@ -161,13 +164,13 @@ describe('calculateIncomeStdDev', () => {
         expect(calculateIncomeStdDev('/items/unknown_box', 10)).toBeNull();
     });
 
-    test('returns null for a non-positive container count', () => {
+    test.each([0, -2])('returns null for non-positive container count %i', (count) => {
         dataManager.getInitClientData.mockReturnValue({
             openableLootDropMap: {
                 '/items/box': [{ itemHrid: '/items/gem', dropRate: 0.5, minCount: 10, maxCount: 10 }],
             },
         });
 
-        expect(calculateIncomeStdDev('/items/box', 0)).toBeNull();
+        expect(calculateIncomeStdDev('/items/box', count)).toBeNull();
     });
 });

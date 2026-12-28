@@ -1,9 +1,7 @@
 /**
  * Inventory-Aware Missing Materials Fulfillment (TLA-042)
  *
- * The displayed Best Crafting Plan (`computeBestCraftingPlan`) answers an inventory-independent
- * question — "what is the economically preferred route to reproduce this item?" — and its
- * displayed economics must not change in this ticket.
+ * The displayed plan compares production costs independently of items already owned.
  *
  * "Buy Missing Materials" answers a different question: for the exact selected root action count
  * and the inventory already owned, what still needs to be acquired to execute the chosen route?
@@ -71,7 +69,6 @@ function resolveRecipe(actionDetailMap, actionHrid, itemHrid) {
  * @param {number} params.numActions - Exact selected root action count
  * @param {string} params.mode - Pricing mode passed through to the strategy oracle
  * @param {boolean} params.buyRawOnly - "Buy raw materials only" setting
- * @param {boolean} params.forceRootCraft - Task mode; applies only to the root, never recursive deficits
  * @param {number} params.timeCostPerHour - Gold value per hour of player time (0 = disabled)
  * @param {boolean} params.skipProcessing - "No processing" setting
  * @param {Map<string, number>} [params.owned] - Unenhanced inventory counts shared with the progress display
@@ -86,7 +83,6 @@ export function computeInventoryAwareMissingMaterials({
     numActions,
     mode,
     buyRawOnly,
-    forceRootCraft,
     timeCostPerHour,
     skipProcessing,
     owned,
@@ -117,11 +113,12 @@ export function computeInventoryAwareMissingMaterials({
     }
 
     function addBuyRequirement(itemHrid, missingQuantity) {
-        if (!(missingQuantity > 0)) return;
         buyRequirements.set(itemHrid, (buyRequirements.get(itemHrid) || 0) + missingQuantity);
     }
 
-    function fulfill(itemHrid, quantity, depth, visited, isRoot, forcedActions) {
+    const visited = new Set();
+    function fulfill(itemHrid, quantity, depth) {
+        const isRoot = depth === 0;
         if (!(quantity > 0)) return;
 
         let remaining = quantity;
@@ -151,7 +148,7 @@ export function computeInventoryAwareMissingMaterials({
                 depth,
                 MAX_DEPTH,
                 buyRawOnly,
-                forceRootCraft,
+                false,
                 timeCostPerHour,
                 skipProcessing,
                 strategyRun
@@ -165,7 +162,7 @@ export function computeInventoryAwareMissingMaterials({
             return;
         }
 
-        const actionsNeeded = isRoot ? forcedActions : Math.ceil(remaining / recipe.outputCount);
+        const actionsNeeded = isRoot ? numActions : Math.ceil(remaining / recipe.outputCount);
 
         craftQuantities?.set(itemHrid, (craftQuantities.get(itemHrid) || 0) + actionsNeeded * recipe.outputCount);
 
@@ -174,11 +171,11 @@ export function computeInventoryAwareMissingMaterials({
             // Match the artisan mode selected on the Best Crafting Plan panel, so purchase
             // quantities agree with what's displayed there.
             const required = calculateTotalRequired(input.count || 1, recipe.artisanBonus, actionsNeeded, artisanMode);
-            fulfill(input.itemHrid, required, depth + 1, visited, false, null);
+            fulfill(input.itemHrid, required, depth + 1);
         }
         if (recipe.upgradeItemHrid) {
             // Upgrade item is one per action and is never Artisan-reduced.
-            fulfill(recipe.upgradeItemHrid, actionsNeeded, depth + 1, visited, false, null);
+            fulfill(recipe.upgradeItemHrid, actionsNeeded, depth + 1);
         }
         visited.delete(itemHrid);
 
@@ -188,11 +185,10 @@ export function computeInventoryAwareMissingMaterials({
         }
     }
 
-    fulfill(rootItemHrid, numActions * rootOutputCount, 0, new Set(), true, numActions);
+    fulfill(rootItemHrid, numActions * rootOutputCount, 0);
 
     const materials = [];
     for (const [itemHrid, missing] of buyRequirements) {
-        if (!(missing > 0)) continue;
         const itemDetails = dataManager.getItemDetails(itemHrid);
         materials.push({
             itemHrid,

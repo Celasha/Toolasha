@@ -64,7 +64,7 @@ export function getArtisanBonus(actionType) {
  * @param {boolean} [buyRawOnly=false] - When true, always craft items that have a recipe; only buy uncraftable items
  * @param {boolean} [forceRootCraft=false] - When true, forces the root item (depth 0) to be crafted
  * @param {number} [timeCostPerHour=0] - Gold value per hour of player time (0 = disabled)
- * @param {boolean} [skipProcessing=false] - When true, forces buy for processing actions (single input, no upgrade)
+ * @param {boolean} [skipProcessing=false] - Buy materials and lumber identified by action category.
  * @param {Object} [run] - Scratch state shared only within a synchronous plan or fulfillment pass
  * @param {boolean} [run.strategyOnly] - Fulfillment probes may return the cached decision without a display tree
  * @returns {CraftingPlanNode|{strategy: string, actionHrid: string|null, unitCost: number}}
@@ -87,28 +87,6 @@ export function computeBestCraftingPlan(
     // recipe unresolved until a shallower visit, so keep normal expansion in that case.
     if (run.strategyOnly && !run.hitGuard && memo.has(itemHrid)) return memo.get(itemHrid);
 
-    const itemDetails = dataManager.getItemDetails(itemHrid);
-    const itemName = itemDetails?.name || itemHrid.split('/').pop();
-    const isTradable = itemDetails?.isTradable ?? false;
-    const artisanMode = getArtisanMaterialMode();
-
-    // Get market buy price (min of market ask and shop cost)
-    let buyPrice = null;
-    let buyPriceOutlier = false;
-    if (isTradable) {
-        const marketPriceInfo = getItemPriceOutlierInfo(itemHrid, { mode, context: 'profit', side: 'buy' });
-        if (marketPriceInfo.value !== null && marketPriceInfo.value > 0) {
-            buyPrice = marketPriceInfo.value;
-            buyPriceOutlier = marketPriceInfo.isOutlier;
-        }
-    }
-    const shopCost = getShopCoinCost(itemHrid);
-    if (shopCost > 0 && (buyPrice === null || shopCost < buyPrice)) {
-        buyPrice = shopCost;
-        buyPriceOutlier = false; // Shop cost is a fixed vendor price, never a market outlier
-    }
-
-    // Coins always cost 1 each
     if (itemHrid === '/items/coin') {
         return {
             itemHrid,
@@ -124,6 +102,27 @@ export function computeBestCraftingPlan(
             actionsNeeded: 0,
             children: [],
         };
+    }
+
+    const itemDetails = dataManager.getItemDetails(itemHrid);
+    const itemName = itemDetails?.name || itemHrid.split('/').pop();
+    const isTradable = itemDetails?.isTradable ?? false;
+    const artisanMode = getArtisanMaterialMode();
+
+    // Get market buy price (min of market ask and shop cost)
+    let buyPrice = null;
+    let buyPriceOutlier = false;
+    if (isTradable) {
+        const marketPriceInfo = getItemPriceOutlierInfo(itemHrid, { mode, context: 'profit', side: 'buy' });
+        if (marketPriceInfo.value > 0) {
+            buyPrice = marketPriceInfo.value;
+            buyPriceOutlier = marketPriceInfo.isOutlier;
+        }
+    }
+    const shopCost = getShopCoinCost(itemHrid);
+    if (shopCost > 0 && (buyPrice === null || shopCost < buyPrice)) {
+        buyPrice = shopCost;
+        buyPriceOutlier = false; // Shop cost is a fixed vendor price, never a market outlier
     }
 
     const planChild = (hrid, count) =>
@@ -142,8 +141,9 @@ export function computeBestCraftingPlan(
             run
         );
 
-    const expandChildren = (decision, actions) =>
-        decision.childrenTemplate.map((child) =>
+    const expandChildren = (decision, actions) => {
+        visited.add(itemHrid);
+        const children = decision.childrenTemplate.map((child) =>
             planChild(
                 child.itemHrid,
                 child.isUpgrade
@@ -151,8 +151,42 @@ export function computeBestCraftingPlan(
                     : calculateTotalRequired(child.basePerAction, decision.artisanBonus, actions, artisanMode)
             )
         );
+        visited.delete(itemHrid);
+        return children;
+    };
 
-    // Check memo for previously computed unit cost
+    const buyLeaf = (unitCost, cache) => {
+        if (cache) {
+            memo.set(itemHrid, {
+                strategy: 'buy',
+                unitCost,
+                craftCost: null,
+                actionHrid: null,
+                outputCount: 1,
+                childrenTemplate: [],
+            });
+        }
+        return {
+            itemHrid,
+            itemName,
+            quantity,
+            strategy: 'buy',
+            unitCost,
+            totalCost: unitCost * quantity,
+            buyPrice,
+            isOutlier: buyPriceOutlier,
+            craftCost: null,
+            actionHrid: null,
+            actionsNeeded: 0,
+            children: [],
+        };
+    };
+
+    // A memoized recipe can recurse back into itself while reconstructing guarded branches.
+    if (visited.has(itemHrid)) {
+        run.hitGuard = true;
+        return buyLeaf(buyPrice ?? Infinity, false);
+    }
     if (memo.has(itemHrid)) {
         const cachedUnitCost = memo.get(itemHrid);
         const actionsNeeded =
@@ -173,91 +207,29 @@ export function computeBestCraftingPlan(
         };
     }
 
-    // Circular dependency or depth limit — must buy
-    if (visited.has(itemHrid) || depth >= maxDepth) {
+    if (depth >= maxDepth) {
         run.hitGuard = true;
-        return {
-            itemHrid,
-            itemName,
-            quantity,
-            strategy: 'buy',
-            unitCost: buyPrice ?? Infinity,
-            totalCost: (buyPrice ?? Infinity) * quantity,
-            buyPrice,
-            isOutlier: buyPriceOutlier,
-            craftCost: null,
-            actionHrid: null,
-            actionsNeeded: 0,
-            children: [],
-        };
+        return buyLeaf(buyPrice ?? Infinity, false);
     }
 
-    // Find production action
     run.productionByItem ??= indexProductionActions();
     const production = run.productionByItem.get(itemHrid);
     if (!production) {
-        // No recipe — must buy
-        const unitCost = buyPrice ?? 0;
-        memo.set(itemHrid, {
-            strategy: 'buy',
-            unitCost,
-            craftCost: null,
-            actionHrid: null,
-            outputCount: 1,
-            childrenTemplate: [],
-        });
-        return {
-            itemHrid,
-            itemName,
-            quantity,
-            strategy: 'buy',
-            unitCost,
-            totalCost: unitCost * quantity,
-            buyPrice,
-            isOutlier: buyPriceOutlier,
-            craftCost: null,
-            actionHrid: null,
-            actionsNeeded: 0,
-            children: [],
-        };
+        return buyLeaf(buyPrice ?? 0, true);
     }
 
-    // Skip processing actions if flag is set
     // Processing = material conversion actions (milk → cheese, fiber → fabric, log → lumber)
     // Identified by category ending in /material or /lumber (vs equipment crafting like /feet, /crossbow)
     const isProcessingAction =
         production.action.category?.endsWith('/material') || production.action.category?.endsWith('/lumber');
     if (skipProcessing && isProcessingAction) {
-        const unitCost = buyPrice ?? Infinity;
-        memo.set(itemHrid, {
-            strategy: 'buy',
-            unitCost,
-            craftCost: null,
-            actionHrid: null,
-            outputCount: 1,
-            childrenTemplate: [],
-        });
-        return {
-            itemHrid,
-            itemName,
-            quantity,
-            strategy: 'buy',
-            unitCost,
-            totalCost: unitCost * quantity,
-            buyPrice,
-            isOutlier: buyPriceOutlier,
-            craftCost: null,
-            actionHrid: null,
-            actionsNeeded: 0,
-            children: [],
-        };
+        return buyLeaf(buyPrice ?? Infinity, true);
     }
 
-    // Recurse into crafting
     visited.add(itemHrid);
     const { actionHrid, action, outputCount } = production;
     const artisanBonus = getArtisanBonus(action.type);
-    const actionsForOne = 1 / outputCount; // actions per 1 output item
+    const actionsForOne = 1 / outputCount;
     const actionsNeeded = Math.ceil(quantity / outputCount);
 
     let craftCostPerUnit = 0;
@@ -289,12 +261,10 @@ export function computeBestCraftingPlan(
 
     visited.delete(itemHrid);
 
-    // Add time cost to craft cost if enabled
     if (timeCostPerHour > 0) {
         const gameData = dataManager.getInitClientData();
-        const actionDetails = gameData?.actionDetailMap?.[actionHrid];
-        if (actionDetails) {
-            const stats = calculateActionStats(actionDetails, {
+        if (gameData) {
+            const stats = calculateActionStats(action, {
                 skills: dataManager.getSkills(),
                 equipment: dataManager.getEquipment(),
                 itemDetailMap: gameData.itemDetailMap,
@@ -305,7 +275,6 @@ export function computeBestCraftingPlan(
         }
     }
 
-    // Buy vs craft decision
     // When buyRawOnly is true, always craft (we only reach here if a recipe exists)
     // When forceRootCraft is true and depth === 0, always craft the root item
     const shouldBuy =
@@ -313,7 +282,6 @@ export function computeBestCraftingPlan(
     const strategy = shouldBuy ? 'buy' : 'craft';
     const unitCost = shouldBuy ? buyPrice : craftCostPerUnit;
 
-    // Cache the decision
     const decision = {
         strategy,
         unitCost,

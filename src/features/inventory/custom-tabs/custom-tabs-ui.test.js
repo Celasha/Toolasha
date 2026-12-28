@@ -88,6 +88,7 @@ vi.mock('../../../utils/game-i18n.js', async (importOriginal) => {
 
 vi.mock('../../../core/loadout-state.js', () => ({
     default: {
+        getStateInfo: vi.fn(),
         onUpdate: vi.fn(),
         offUpdate: vi.fn(),
         getAllSnapshots: vi.fn(() => []),
@@ -153,33 +154,37 @@ describe('CustomTabsUI layout invalidation', () => {
         ui._tileObserver?.disconnect();
     });
 
-    test('self-heals when the Unorganized header loses its identifying class while still attached', () => {
-        // areInjectedLayoutElementsAttached() only checks that injected elements are still
-        // DOM-attached (element.parentElement === container); it does not check that they still
-        // carry the class every selector-based lookup relies on. If something strips or replaces
-        // the header's className while the node itself stays attached (and composition/tile
-        // count are unchanged, so neither existing invalidation check fires), the pre-existing
-        // "injected elements attached" guard reports everything fine while
-        // `.toolasha-ct-unorg-header` can no longer find it — reproducing "header absent while
-        // unassigned tiles exist and remain hidden" without a page reload.
-        const container = makeInvContainer([makeTile('Milk'), makeTile('Egg')]);
+    test.each([true, false])(
+        'restores a missing Unorganized class on a lightweight pass (empty settings cache %s)',
+        (empty) => {
+            // areInjectedLayoutElementsAttached() only checks that injected elements are still
+            // DOM-attached (element.parentElement === container); it does not check that they still
+            // carry the class every selector-based lookup relies on. If something strips or replaces
+            // the header's className while the node itself stays attached (and composition/tile
+            // count are unchanged, so neither existing invalidation check fires), the pre-existing
+            // "injected elements attached" guard reports everything fine while
+            // `.toolasha-ct-unorg-header` can no longer find it — reproducing "header absent while
+            // unassigned tiles exist and remain hidden" without a page reload.
+            const container = makeInvContainer([makeTile('Milk'), makeTile('Egg')]);
 
-        ui._applyLayoutSync(container);
-        const header = container.querySelector('.toolasha-ct-unorg-header');
-        expect(header).not.toBeNull();
+            ui._applyLayoutSync(container);
+            const header = container.querySelector('.toolasha-ct-unorg-header');
+            expect(header).not.toBeNull();
 
-        // Strip the identifying class without detaching the node — it remains a child of
-        // invContainer (and remains the same object reference inside ui._injectedEls), so the
-        // structural attachment check alone cannot detect anything wrong.
-        header.className = '';
-        expect(container.querySelector('.toolasha-ct-unorg-header')).toBeNull();
+            // Strip the identifying class without detaching the node — it remains a child of
+            // invContainer (and remains the same object reference inside ui._injectedEls), so the
+            // structural attachment check alone cannot detect anything wrong.
+            header.className = '';
+            mocks.showUnorganizedCacheEmpty = empty;
+            expect(container.querySelector('.toolasha-ct-unorg-header')).toBeNull();
 
-        ui._applyLayoutSync(container);
-        const restored = container.querySelector('.toolasha-ct-unorg-header');
-        expect(restored).not.toBeNull();
-        expect(restored.textContent).toContain('Unorganized (2)');
-        expect(container.querySelectorAll('.toolasha-ct-visible').length).toBe(2);
-    });
+            ui._applyLayoutSync(container);
+            const restored = container.querySelector('.toolasha-ct-unorg-header');
+            expect(restored).not.toBeNull();
+            expect(restored.textContent).toContain('Unorganized (2)');
+            expect(container.querySelectorAll('.toolasha-ct-visible').length).toBe(2);
+        }
+    );
 
     test('does not recreate an Unorganized header when there is nothing unassigned', () => {
         const container = makeInvContainer([makeTile('Milk')]);
@@ -190,6 +195,9 @@ describe('CustomTabsUI layout invalidation', () => {
         };
 
         ui._applyLayoutSync(container);
+        const inject = ui._injectActionButtons.mockClear();
+        ui._applyLayoutSync(container);
+        expect(inject).not.toHaveBeenCalled();
         expect(container.querySelector('.toolasha-ct-unorg-header')).toBeNull();
     });
 
@@ -244,12 +252,7 @@ describe('CustomTabsUI layout invalidation', () => {
     });
 
     test('a single unassigned enhanced physical tile is counted once in Unorganized, not once per key', () => {
-        // _buildTileMap registers one physical enhanced tile under BOTH its base hrid
-        // ('/items/sword') and its enhanced hrid ('/items/sword+3') keys — same DOM element,
-        // two map entries. _injectUnorganized iterates every tileMap entry and pushes tiles from
-        // each one into remainingEntries without deduplicating by tile identity, so a single
-        // unassigned enhanced tile can be counted/processed twice: once via its base key, once
-        // via its enhanced key.
+        // An enhanced tile is indexed by both base and exact HRID, but rendered once.
         const container = makeInvContainer([makeTile('Sword', 3)]);
         ui._applyLayoutSync(container);
 
@@ -338,13 +341,24 @@ describe('CustomTabsUI layout invalidation', () => {
             return makeInvContainer(tiles);
         }
 
-        test('shows the section total when "Show category totals" is on, regardless of the badge settings', () => {
-            mocks.categoryTotals = true;
-            const container = setup([100, 50]);
-
-            ui._applyLayoutSync(container);
-
-            expect(container.querySelector('.toolasha-ct-section-value').textContent).toBe('150');
+        test.each([
+            ['none', 150],
+            ['ask', 150],
+            ['bid', 120],
+        ])('uses the correct %s valuation for the section total', async (mode, expected) => {
+            const { default: sort } = await import('../inventory-sort.js');
+            sort.currentMode = mode;
+            try {
+                mocks.categoryTotals = true;
+                const container = setup([100, 50]);
+                container.querySelectorAll('.Item_itemContainer_abc').forEach((tile, i) => {
+                    tile.dataset.bidValue = [90, 30][i];
+                });
+                ui._applyLayoutSync(container);
+                expect(container.querySelector('.toolasha-ct-section-value').textContent).toBe(String(expected));
+            } finally {
+                sort.currentMode = 'none';
+            }
         });
 
         test('shows no section total when "Show category totals" is off', () => {
@@ -392,7 +406,9 @@ describe('CustomTabsUI layout invalidation', () => {
                 });
             });
 
+            const inject = vi.spyOn(ui, '_injectActionButtons');
             await ui._applyLayout();
+            expect(inject).toHaveBeenCalledTimes(2);
 
             expect(container.querySelector('.toolasha-ct-section-value').textContent).toBe('150');
         });
@@ -437,9 +453,10 @@ describe('CustomTabsUI layout invalidation', () => {
         const rebuildSpy = vi.spyOn(ui, '_injectActionButtons');
         rebuildSpy.mockClear();
 
-        // No DOM changes at all — simulates an items_updated event carrying only a quantity
-        // change that doesn't touch tile identity/composition.
+        const tile = container.querySelector('.Item_itemContainer_abc');
+        tile.insertAdjacentHTML('beforeend', '<span class="Item_count">23</span>');
         ui._applyLayoutSync(container);
+        expect(tile.classList.contains('toolasha-ct-visible')).toBe(true);
 
         expect(rebuildSpy).not.toHaveBeenCalled();
     });
@@ -448,11 +465,7 @@ describe('CustomTabsUI layout invalidation', () => {
         // Reproduces the confirmed 2.87.9 mechanism: config.clearSettingsCache() (fired during
         // character-switching, and again by an independent settings-ui.js character_initialized
         // listener that never repairs it) synchronously empties config.settingsMap.
-        // custom-tabs-ui.js reads inventoryTabs_showUnorganized via getSettingValue() with NO
-        // default argument at both call sites, so while settingsMap lacks the key it resolves
-        // to whatever the caller passed as fallback (undefined here) — falsy — even though the
-        // checkbox's schema default is true. getSetting() has a schema-fallback for exactly this
-        // case; getSettingValue() does not, and that's the gap this exercises.
+        // getSetting uses the schema default when the cache is empty.
         mocks.showUnorganizedCacheEmpty = true;
 
         const container = makeInvContainer([makeTile('Milk')]);
@@ -463,27 +476,6 @@ describe('CustomTabsUI layout invalidation', () => {
         expect(header.textContent).toContain('Unorganized (1)');
         const milkTile = container.querySelector('svg[aria-label="Milk"]').closest('.Item_itemContainer_abc');
         expect(milkTile.classList.contains('toolasha-ct-visible')).toBe(true);
-    });
-
-    test('the Unorganized self-heal invariant on the lightweight path is not defeated by a config-cache-empty window', () => {
-        // Exercises the OTHER getSettingValue('inventoryTabs_showUnorganized') call site — the
-        // self-heal check gating a lightweight-path rebuild — not the full-rebuild injection
-        // call site covered above.
-        const container = makeInvContainer([makeTile('Milk'), makeTile('Egg')]);
-        ui._applyLayoutSync(container);
-        expect(container.querySelector('.toolasha-ct-unorg-header').textContent).toContain('Unorganized (2)');
-
-        // Assign Milk to a tab (membership change, no composition/count change) at the exact
-        // moment the config cache happens to be empty.
-        ui._config = {
-            version: 1,
-            tabs: [{ id: 'tab-1', name: 'Food', color: null, open: true, items: ['/items/milk'], children: [] }],
-            selectedTabId: null,
-        };
-        mocks.showUnorganizedCacheEmpty = true;
-        ui._applyLayoutSync(container);
-
-        expect(container.querySelector('.toolasha-ct-unorg-header').textContent).toContain('Unorganized (1)');
     });
 });
 
@@ -529,10 +521,7 @@ describe('CustomTabsUI action buttons survive removal of the piggybacked sort-co
         // Reproduces the reported bug: inventory-sort.js's disable() removes the whole
         // .mwi-inventory-sort-controls element it owns, with no awareness that Custom Tabs
         // piggybacked its +Tab/Export/Import/Expand All/Collapse All buttons inside it.
-        // Because _injectActionButtons() returns null when it merges into that row,
-        // _applyLayoutSync's dirty-check (_injectedEls / areInjectedLayoutElementsAttached)
-        // never learns the buttons exist, so it can't detect they went missing and never
-        // re-injects them on the next layout pass.
+        // Check recovery even when the normal section headers remain connected.
         const sortControls = makeSortControls();
         const container = makeInvContainer([makeTile('Milk')]);
         ui._applyLayoutSync(container);
@@ -687,7 +676,6 @@ describe('CustomTabsUI loadout binding enhancement resolution', () => {
         loadoutState = (await import('../../../core/loadout-state.js')).default;
         vi.clearAllMocks();
         ui = new CustomTabsUI();
-        ui._isActive = false;
         ui._config = {
             version: 1,
             selectedTabId: 'tab-1',
@@ -704,41 +692,55 @@ describe('CustomTabsUI loadout binding enhancement resolution', () => {
         vi.spyOn(ui, '_save').mockImplementation(() => {});
     });
 
-    test('full sync tracks a canonical effective upgrade without mutating loadout truth', () => {
-        loadoutState.getSnapshotsById.mockReturnValue({
+    test.each(['none', 'cache', 'server'])(
+        'replays %s loadout state on subscription only when authoritative',
+        async (authority) => {
+            const storage = (await import('../../../core/storage.js')).default;
+            const read = vi.spyOn(storage, 'getJSON').mockResolvedValueOnce(ui._config);
+            loadoutState.getStateInfo.mockReturnValue({ authority });
+            loadoutState.getSnapshotsById.mockReturnValue({
+                one: { name: 'Combat', equipment: [{ itemHrid: '/items/sword', enhancementLevel: 7 }] },
+            });
+            try {
+                await ui.initialize();
+                const listener = loadoutState.onUpdate.mock.lastCall[0];
+                expect(loadoutState.onUpdate).toHaveBeenCalledBefore(loadoutState.getStateInfo);
+                expect(ui._config.tabs[0].items).toEqual([authority === 'none' ? '/items/sword+5' : '/items/sword+7']);
+                expect(ui._save).toHaveBeenCalledTimes(authority === 'none' ? 0 : 1);
+                listener();
+                expect(ui._config.tabs[0].items).toEqual(['/items/sword+7']);
+            } finally {
+                ui.cleanup();
+                read.mockRestore();
+            }
+            expect(loadoutState.offUpdate).toHaveBeenCalledWith(loadoutState.onUpdate.mock.lastCall[0]);
+        }
+    );
+
+    test.each([
+        [5, 10],
+        [10, 7],
+        [7, 0],
+    ])('syncs +%d to +%d without mutating loadout truth', (from, to) => {
+        const before = '/items/sword+' + from;
+        const after = to ? '/items/sword+' + to : '/items/sword';
+        ui._config.tabs[0].items = [before];
+        ui._config.tabs[0].loadoutBindings.Combat = [before];
+        const snapshots = {
             one: {
                 name: 'Combat',
-                equipment: [{ itemHrid: '/items/sword', enhancementLevel: 10, isAvailable: true }],
+                equipment: [{ itemHrid: '/items/sword', enhancementLevel: to, isAvailable: true }],
                 unavailableEquipment: [],
                 food: [],
                 drinks: [],
             },
-        });
-
+        };
+        const original = structuredClone(snapshots);
+        loadoutState.getSnapshotsById.mockReturnValue(snapshots);
         ui._onLoadoutSnapshotUpdate();
-
-        expect(ui._config.tabs[0].items).toEqual(['/items/sword+10']);
-        expect(ui._config.tabs[0].loadoutBindings.Combat).toEqual(['/items/sword+10']);
-        expect(ui._save).toHaveBeenCalled();
-    });
-
-    test('full sync tracks a canonical effective downgrade from +10 to +7', () => {
-        ui._config.tabs[0].items = ['/items/sword+10'];
-        ui._config.tabs[0].loadoutBindings.Combat = ['/items/sword+10'];
-        loadoutState.getSnapshotsById.mockReturnValue({
-            one: {
-                name: 'Combat',
-                equipment: [{ itemHrid: '/items/sword', enhancementLevel: 7, isAvailable: true }],
-                unavailableEquipment: [],
-                food: [],
-                drinks: [],
-            },
-        });
-
-        ui._onLoadoutSnapshotUpdate();
-
-        expect(ui._config.tabs[0].items).toEqual(['/items/sword+7']);
-        expect(ui._config.tabs[0].loadoutBindings.Combat).toEqual(['/items/sword+7']);
+        expect(snapshots).toEqual(original);
+        expect(ui._config.tabs[0].items).toEqual([after]);
+        expect(ui._config.tabs[0].loadoutBindings.Combat).toEqual([after]);
         expect(ui._save).toHaveBeenCalled();
     });
 
@@ -858,7 +860,6 @@ describe('CustomTabsUI "Add to Tab" item-menu dropdown', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
         ui = new CustomTabsUI();
-        ui._isActive = false;
         ui._config = {
             version: 1,
             selectedTabId: null,
@@ -996,7 +997,6 @@ describe('CustomTabsUI toolbar: Clear All tabs', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
         ui = new CustomTabsUI();
-        ui._isActive = false;
         ui._config = {
             version: 1,
             selectedTabId: 'tab-1',
@@ -1051,7 +1051,6 @@ describe('CustomTabsUI toolbar: Import Native Categories', () => {
             key === 'inventoryTabs_categoryAddAll' ? true : fallback
         );
         ui = new CustomTabsUI();
-        ui._isActive = false;
         ui._config = { version: 1, tabs: [], selectedTabId: null };
         vi.spyOn(ui, '_save').mockImplementation(() => Promise.resolve());
         vi.spyOn(ui, '_findContentContainer').mockReturnValue(null);
@@ -1104,14 +1103,11 @@ describe('CustomTabsUI tab-editor search: bilingual item matching', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
         ui = new CustomTabsUI();
-        ui._isActive = false;
         ui._config = {
             version: 1,
             selectedTabId: null,
             tabs: [{ id: 'tab-2', name: 'Weapons', color: null, open: true, items: [], children: [] }],
         };
-        vi.spyOn(ui, '_save').mockImplementation(() => {});
-        vi.spyOn(ui, '_findContentContainer').mockReturnValue(null);
         mocks.localizedNames.set('/items/milk', '牛奶');
     });
 

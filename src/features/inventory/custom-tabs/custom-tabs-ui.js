@@ -15,10 +15,8 @@ import { t } from '../../../core/i18n.js';
 import domObserver from '../../../core/dom-observer.js';
 import dataManager from '../../../core/data-manager.js';
 import inventorySort from '../inventory-sort.js';
+import { inventoryValueKey } from '../inventory-value-key.js';
 import inventoryBadgeManager from '../inventory-badge-manager.js';
-// Lazy accessor: in production multi-bundle builds, the Market bundle can't statically import
-// from Combat (it loads first). Resolve at runtime via window.Toolasha.Combat, with a fallback
-// to the static import for dev single-bundle builds.
 import loadoutState from '../../../core/loadout-state.js';
 import { formatKMB } from '../../../utils/formatters.js';
 import { getItemName, getItemCategoryName, getActionTypeName, translateGameName } from '../../../utils/game-i18n.js';
@@ -32,6 +30,7 @@ import {
     setTabColor,
     moveTab,
     addItem,
+    updateTabItems,
     moveItem,
     addLineBreak,
     removeItem,
@@ -48,10 +47,6 @@ import {
     getBaseHrid,
     LINEBREAK_HRID,
 } from './custom-tabs-data.js';
-
-// ---------------------------------------------------------------------------
-// CSS
-// ---------------------------------------------------------------------------
 
 const PANEL_CSS = `
 /* ---------- Toolasha-active mode on Inventory_items ---------- */
@@ -127,8 +122,6 @@ const PANEL_CSS = `
     display: flex;
     align-items: center;
     padding: 2px 0 4px;
-    flex-basis: 100%;
-    flex-shrink: 0;
     box-sizing: border-box;
     gap: 4px;
 }
@@ -152,8 +145,6 @@ const PANEL_CSS = `
     padding: 2px 10px 2px calc(10px + var(--depth, 0) * 20px);
     cursor: pointer;
     user-select: none;
-    flex-basis: 100%;
-    flex-shrink: 0;
     box-sizing: border-box;
     border-bottom: 1px solid #2a2a2a;
     color: #d4d4d4;
@@ -225,8 +216,6 @@ const PANEL_CSS = `
     cursor: pointer;
     color: #888;
     font-size: 12px;
-    flex-basis: 100%;
-    flex-shrink: 0;
     box-sizing: border-box;
 }
 .toolasha-ct-unorg-header:hover { color: #aaa; }
@@ -237,7 +226,6 @@ const PANEL_CSS = `
     padding: 12px 10px;
     text-align: center;
     font-size: 12px;
-    flex-basis: 100%;
 }
 
 /* Drag indicator */
@@ -245,12 +233,10 @@ const PANEL_CSS = `
     border-top: 2px solid #4a9eff;
 }
 
-/* Line break injected between tiles to force a flex row wrap */
+/* A full-width grid item separates rows of tiles. */
 .toolasha-ct-linebreak {
-    flex-basis: 100%;
-    width: 100%;
-    height: 0;
-    flex-shrink: 0;
+width:100%;
+height:0;
 }
 
 /* ---------- Editor modal ---------- */
@@ -542,6 +528,33 @@ function getSpriteBaseUrl() {
     return null;
 }
 
+function tileHrid(hrid, tile) {
+    const enhEl = tile.querySelector('[class*="Item_enhancementLevel"]');
+    const level = enhEl ? parseInt(enhEl.textContent.trim().replace('+', ''), 10) : 0;
+    return level > 0 ? `${hrid}+${level}` : hrid;
+}
+function iconHrefFor(hrid) {
+    return `${getSpriteBaseUrl() || ''}#${hrid.replace('/items/', '')}`;
+}
+function appendTabTotal(parent, total) {
+    if (!(total > 0)) return;
+    const valueBadge = document.createElement('span');
+    valueBadge.className = 'toolasha-ct-section-value';
+    valueBadge.textContent = formatKMB(total, 2);
+    parent.appendChild(valueBadge);
+}
+
+function equipmentHrid(eq) {
+    return eq.enhancementLevel > 0 ? `${eq.itemHrid}+${eq.enhancementLevel}` : eq.itemHrid;
+}
+
+// Consumables keep their intended HRIDs through temporary stockouts.
+function appendConsumables(items, snapshot) {
+    for (const group of [snapshot.food, snapshot.drinks, snapshot.unavailableFood, snapshot.unavailableDrinks]) {
+        for (const entry of group || []) if (entry.itemHrid) items.push(entry.itemHrid);
+    }
+}
+
 // Color presets for tab accents
 const COLOR_PRESETS = ['#e06060', '#e0a030', '#40c060', '#40a0e0', '#a060e0', '#e060c0'];
 
@@ -553,10 +566,8 @@ export default class CustomTabsUI {
         this._invContainer = null;
         this._injectedEls = []; // Elements we injected into Inventory_items (headers, topbar)
         this._unregisterHandlers = [];
-        this._onItemsUpdated = null;
         this._styleEl = null;
         this._unorgOpen = true;
-        this._editorTabId = null;
         this._deleteConfirmId = null;
         this._dragInProgress = false; // Suppress click-toggles immediately after a drag-drop
         this._inventoryTabEl = null; // Ref to native Inventory tab button (for restore on cleanup)
@@ -575,20 +586,14 @@ export default class CustomTabsUI {
         this._savedCategoryTabLabel = null;
     }
 
-    // -----------------------------------------------------------------------
-    // Lifecycle
-    // -----------------------------------------------------------------------
-
     async initialize() {
         const charId = dataManager.getCurrentCharacterId();
         this._config = await loadConfig(charId);
 
-        // Inject CSS
         this._styleEl = document.createElement('style');
         this._styleEl.textContent = PANEL_CSS;
         document.head.appendChild(this._styleEl);
 
-        // Inject tab button into character panel tab bar
         this._tryInjectTabButton();
 
         const unregister = domObserver.onClass('CustomTabs', 'TabsComponent_tabsContainer', () => {
@@ -634,14 +639,18 @@ export default class CustomTabsUI {
         // enhancement level changes. A 200ms debounce caused the enhanced item to disappear
         // from the custom tab for ~200ms while the new tile had no toolasha-ct-visible class.
         let rafId = null;
-        this._onItemsUpdated = (_data) => {
+        const onItemsUpdated = () => {
             if (rafId) cancelAnimationFrame(rafId);
             rafId = requestAnimationFrame(() => {
                 rafId = null;
                 if (this._isActive) this._applyLayout();
             });
         };
-        dataManager.on('items_updated', this._onItemsUpdated);
+        dataManager.on('items_updated', onItemsUpdated);
+        this._unregisterHandlers.push(() => {
+            dataManager.off('items_updated', onItemsUpdated);
+            if (rafId !== null) cancelAnimationFrame(rafId);
+        });
 
         // New game data means the name lookup below is out of date
         const onClientData = () => {
@@ -665,11 +674,9 @@ export default class CustomTabsUI {
         this._unregisterHandlers.push(unregisterItemAction);
 
         // Subscribe to loadout snapshot updates for auto-sync of loadout bindings
-        this._loadoutBindingHandler = () => this._onLoadoutSnapshotUpdate();
-        loadoutState.onUpdate(this._loadoutBindingHandler);
-        this._unregisterHandlers.push(() => {
-            loadoutState.offUpdate(this._loadoutBindingHandler);
-        });
+        const onLoadoutUpdate = () => this._onLoadoutSnapshotUpdate();
+        loadoutState.onUpdate(onLoadoutUpdate);
+        this._unregisterHandlers.push(() => loadoutState.offUpdate(onLoadoutUpdate));
 
         // On character switch, Core accepts the incoming character's loadouts only after the
         // departing feature instance has been synchronously cleaned up. The new instance can
@@ -690,36 +697,26 @@ export default class CustomTabsUI {
 
         this._clearLayout();
 
-        if (this._onItemsUpdated) {
-            dataManager.off('items_updated', this._onItemsUpdated);
-            this._onItemsUpdated = null;
-        }
         for (const unreg of this._unregisterHandlers) {
             if (typeof unreg === 'function') unreg();
         }
         this._unregisterHandlers = [];
 
         this._tabBtn?.remove();
-        this._actionBtnsEl?.remove();
-        this._actionBtnsEl = null;
         this._styleEl?.remove();
         document.querySelectorAll('.toolasha-ct-add-to-tab').forEach((el) => el.remove());
         document.querySelectorAll('.toolasha-ct-add-to-tab-panel').forEach((el) => el.remove());
         this._isActive = false;
     }
 
-    // -----------------------------------------------------------------------
-    // Tab button injection
-    // -----------------------------------------------------------------------
-
-    _findCharacterTabList() {
+    _findInventoryTab() {
         const allTabLists = document.querySelectorAll('[role="tablist"]');
         // The Inventory tab label is localized by the game (zh: 库存), so match both.
         const inventoryLabel = translateGameName('characterManagement', 'inventory', 'Inventory');
         for (const tl of allTabLists) {
             for (const tab of tl.querySelectorAll('[role="tab"]')) {
                 const text = tab.textContent.trim();
-                if (text === 'Inventory' || text === inventoryLabel) return tl;
+                if (text === 'Inventory' || text === inventoryLabel) return { tabList: tl, inventoryTab: tab };
             }
         }
         return null;
@@ -727,7 +724,7 @@ export default class CustomTabsUI {
 
     _tryInjectTabButton() {
         try {
-            const tabList = this._findCharacterTabList();
+            const { tabList, inventoryTab } = this._findInventoryTab() ?? {};
             if (!tabList) return;
             if (tabList.querySelector('.toolasha-inv-tab')) return;
 
@@ -744,13 +741,7 @@ export default class CustomTabsUI {
                 this._activatePanel();
             });
 
-            // The Inventory tab label is localized by the game (zh: 库存), so match both.
-            const inventoryLabel = translateGameName('characterManagement', 'inventory', 'Inventory');
-            const inventoryTab = [...tabList.querySelectorAll('[role="tab"]')].find((t) => {
-                const text = t.textContent.trim();
-                return text === 'Inventory' || text === inventoryLabel;
-            });
-            if (inventoryTab) this._inventoryTabEl = inventoryTab;
+            this._inventoryTabEl = inventoryTab;
             if (inventoryTab?.nextSibling) {
                 tabList.insertBefore(btn, inventoryTab.nextSibling);
             } else {
@@ -772,10 +763,6 @@ export default class CustomTabsUI {
             console.error('[CustomTabs] _tryInjectTabButton failed:', err);
         }
     }
-
-    // -----------------------------------------------------------------------
-    // Panel activation / deactivation
-    // -----------------------------------------------------------------------
 
     /**
      * Apply (or remove) the "show Toolasha tab by default" behaviour.
@@ -819,7 +806,6 @@ export default class CustomTabsUI {
             }
         }
 
-        // Hide the game's content panels (Equipment, Abilities, etc.)
         this._hideGameContent();
 
         this._applyLayout();
@@ -865,15 +851,11 @@ export default class CustomTabsUI {
      * @returns {HTMLElement|null}
      */
     _findContentContainer() {
-        const tabList = this._findCharacterTabList();
+        const tabList = this._findInventoryTab()?.tabList;
         if (!tabList) return null;
         const wrapper = tabList.closest('[class*="TabsComponent_tabsContainer"]');
         return wrapper?.nextElementSibling || null;
     }
-
-    // -----------------------------------------------------------------------
-    // Layout: CSS order approach — tiles stay in Inventory_items
-    // -----------------------------------------------------------------------
 
     /**
      * Find the game's Inventory_items element
@@ -909,10 +891,7 @@ export default class CustomTabsUI {
                 // assigned are excluded.
                 fresh = tiles.filter((tile) => {
                     if (seenTiles.has(tile)) return false;
-                    const enhEl = tile.querySelector('[class*="Item_enhancementLevel"]');
-                    const level = enhEl ? parseInt(enhEl.textContent.trim().replace('+', ''), 10) : 0;
-                    const tileHrid = level > 0 ? `${hrid}+${level}` : hrid;
-                    return !assignedSet.has(tileHrid);
+                    return !assignedSet.has(tileHrid(hrid, tile));
                 });
             }
             for (const tile of fresh) seenTiles.add(tile);
@@ -965,10 +944,7 @@ export default class CustomTabsUI {
             } else {
                 if (assignedSet.has(hrid)) continue;
                 for (const tile of tiles) {
-                    const enhEl = tile.querySelector('[class*="Item_enhancementLevel"]');
-                    const level = enhEl ? parseInt(enhEl.textContent.trim().replace('+', ''), 10) : 0;
-                    const tileHrid = level > 0 ? `${hrid}+${level}` : hrid;
-                    if (!assignedSet.has(tileHrid)) return true;
+                    if (!assignedSet.has(tileHrid(hrid, tile))) return true;
                 }
             }
         }
@@ -1000,24 +976,19 @@ export default class CustomTabsUI {
 
         this._invContainer = invContainer;
 
-        // Add the active class — this makes Inventory_items a flex container,
-        // applies display:contents to category wrappers, hides category labels,
-        // and hides ALL tiles by default (via CSS).
+        // The active grid flattens category wrappers,
+        // hides native headings and hides tiles until assigned.
         invContainer.classList.add('toolasha-ct-active');
         this._applyTileGap(invContainer);
 
-        // Ensure the Inventory panel is visible
         this._showInventoryPanel();
 
         if (needsFullRebuild) {
             this._removeInjectedEls();
         }
 
-        // Build tile map from all tiles currently in invContainer
-        let tileMap = this._buildTileMap(invContainer);
-        if (this._selectNativeAllCategoryTab(invContainer)) {
-            tileMap = this._buildTileMap(invContainer);
-        }
+        this._selectNativeAllCategoryTab(invContainer);
+        const tileMap = this._buildTileMap(invContainer);
 
         // A native category the player has collapsed renders none of its item tiles into the
         // DOM at all (not just visually hidden) — so any owned item inside one is invisible to
@@ -1079,7 +1050,6 @@ export default class CustomTabsUI {
         }
 
         if (needsFullRebuild) {
-            // Full rebuild: inject action buttons + headers
             let orderCounter = 0;
 
             // The tile values are written by the badge pass that runs after this layout, so on a
@@ -1108,7 +1078,7 @@ export default class CustomTabsUI {
             }
 
             if (config.getSetting('inventoryTabs_showUnorganized')) {
-                orderCounter = this._injectUnorganized(invContainer, tileMap, orderCounter);
+                this._injectUnorganized(invContainer, tileMap, orderCounter);
             }
 
             this._lastRebuildComposition = composition;
@@ -1201,7 +1171,6 @@ export default class CustomTabsUI {
         // Show tiles for open tabs, assigning order values after their header
         this._applyTileOrderForTabs(this._config.tabs, tileMap, headerOrderMap);
 
-        // Handle unorganized bucket
         const unorgHeader = invContainer.querySelector('.toolasha-ct-unorg-header');
         if (unorgHeader && this._unorgOpen) {
             const unorgOrder = parseInt(unorgHeader.style.order, 10);
@@ -1277,7 +1246,6 @@ export default class CustomTabsUI {
         const contentContainer = this._findContentContainer();
         if (!contentContainer) return;
 
-        // Show the content container itself
         contentContainer.style.display = '';
 
         // Hide all child panels, then show only the first one (Inventory)
@@ -1304,7 +1272,6 @@ export default class CustomTabsUI {
         if (this._invContainer) {
             this._invContainer.classList.remove('toolasha-ct-active');
 
-            // Remove visible class and inline order from all tiles
             const tiles = this._invContainer.querySelectorAll('[class*="Item_itemContainer"]');
             for (const tile of tiles) {
                 tile.classList.remove('toolasha-ct-visible');
@@ -1312,7 +1279,6 @@ export default class CustomTabsUI {
             }
         }
 
-        // Restore content container panels visibility
         const contentContainer = this._findContentContainer();
         if (contentContainer) {
             for (const child of contentContainer.children) {
@@ -1333,19 +1299,11 @@ export default class CustomTabsUI {
         this._injectedEls = [];
     }
     /**
-     * Create the top bar with sort proxy buttons and tab action buttons.
-     * Shown only on the Toolasha tab; hides the external sort controls row.
-     * @returns {HTMLElement}
-     */
-    /**
      * Create the tab action buttons and place them to the right of the sort controls row.
      * Falls back to a topbar inside the inventory container if sort controls aren't present.
-     * @param {HTMLElement} invContainer
      * @returns {HTMLElement|null} topbar element if fallback was used, null if appended to sort controls
      */
     _injectActionButtons() {
-        this._actionBtnsEl?.remove();
-
         const actionsDiv = document.createElement('div');
         actionsDiv.className = 'toolasha-ct-action-btns';
         actionsDiv.style.cssText = 'display:flex;gap:4px;flex-shrink:0;';
@@ -1477,14 +1435,10 @@ export default class CustomTabsUI {
             if (!map.has(hrid)) map.set(hrid, []);
             map.get(hrid).push(tile);
             // Check for enhancement level badge element
-            const enhEl = tile.querySelector('[class*="Item_enhancementLevel"]');
-            if (enhEl) {
-                const level = parseInt(enhEl.textContent.trim().replace('+', ''), 10);
-                if (!isNaN(level) && level > 0) {
-                    const enhancedHrid = `${hrid}+${level}`;
-                    if (!map.has(enhancedHrid)) map.set(enhancedHrid, []);
-                    map.get(enhancedHrid).push(tile);
-                }
+            const enhancedHrid = tileHrid(hrid, tile);
+            if (enhancedHrid !== hrid) {
+                if (!map.has(enhancedHrid)) map.set(enhancedHrid, []);
+                map.get(enhancedHrid).push(tile);
             }
         }
         return map;
@@ -1581,7 +1535,7 @@ export default class CustomTabsUI {
 
     /**
      * Claim tiles for a given hrid from the tileMap.
-     * - Base hrid (/items/foo): claims all tiles (all enhancement levels)
+     * - Base hrid: claims tiles except those reserved by enhanced keys.
      * - Enhanced hrid (/items/foo+3): claims only +3 tiles and removes them from the base key too
      * @param {string} hrid
      * @param {Map} tileMap
@@ -1593,7 +1547,7 @@ export default class CustomTabsUI {
         tileMap.delete(hrid);
         if (/\+\d+$/.test(hrid)) {
             // Enhanced hrid: also remove these tiles from the base key to prevent double-claim
-            const baseHrid = hrid.replace(/\+\d+$/, '');
+            const baseHrid = getBaseHrid(hrid);
             const baseEntries = tileMap.get(baseHrid);
             if (baseEntries) {
                 const claimedSet = new Set(entries);
@@ -1616,8 +1570,6 @@ export default class CustomTabsUI {
                 // Put the reserved tiles back so their enhanced-hrid tab can claim them
                 const reserved = entries.filter((t) => reservedTiles.has(t));
                 tileMap.set(hrid, reserved);
-            } else {
-                // nothing reserved, already deleted from map above
             }
             return claimable;
         }
@@ -1678,19 +1630,8 @@ export default class CustomTabsUI {
     _getHridFromTile(tile) {
         const hrid = this._getBaseHridFromTile(tile);
         if (!hrid) return null;
-        const enhEl = tile.querySelector('[class*="Item_enhancementLevel"]');
-        if (enhEl) {
-            const level = parseInt(enhEl.textContent.trim().replace('+', ''), 10);
-            if (!isNaN(level) && level > 0) {
-                return `${hrid}+${level}`;
-            }
-        }
-        return hrid;
+        return tileHrid(hrid, tile);
     }
-
-    // -----------------------------------------------------------------------
-    // Accordion headers — injected into Inventory_items with CSS order
-    // -----------------------------------------------------------------------
 
     /**
      * Inject accordion headers into invContainer for the given tabs.
@@ -1719,7 +1660,6 @@ export default class CustomTabsUI {
      * @returns {number} updated orderCounter
      */
     _injectSectionHeader(invContainer, tab, depth, tileMap, orderCounter) {
-        // Create and inject the header element
         const header = document.createElement('div');
         header.className = 'toolasha-ct-section-header';
         header.dataset.tabId = tab.id;
@@ -1737,7 +1677,7 @@ export default class CustomTabsUI {
         });
         header.addEventListener('dragend', () => {
             header.style.opacity = '';
-            // Use a microtask delay so any click that fires immediately after dragend
+            // Delay until the next task so a click immediately following dragend
             // (before the event queue clears) is still suppressed by the flag.
             setTimeout(() => {
                 this._dragInProgress = false;
@@ -1759,14 +1699,12 @@ export default class CustomTabsUI {
         header.addEventListener('drop', (e) => {
             e.preventDefault();
             header.classList.remove('toolasha-ct-section--drag-over', 'toolasha-ct-tile-drop-target');
-            // Check for tile drop first
             const tileData = e.dataTransfer.getData('application/x-toolasha-tile');
             if (tileData) {
                 const { hrid, sourceTabId } = JSON.parse(tileData);
                 this._onTileDropOnTab(hrid, sourceTabId, tab.id);
                 return;
             }
-            // Otherwise handle tab reorder
             const draggedId = e.dataTransfer.getData('text/plain');
             if (draggedId && draggedId !== tab.id) this._onReorderTab(draggedId, tab.id);
         });
@@ -1784,10 +1722,11 @@ export default class CustomTabsUI {
         const rightGroup = document.createElement('span');
         rightGroup.className = 'toolasha-ct-section-right';
 
-        if (tab.items.filter((h) => h !== LINEBREAK_HRID).length > 0) {
+        const realItems = tab.items.filter((h) => h !== LINEBREAK_HRID);
+        if (realItems.length > 0) {
             const countBadge = document.createElement('span');
             countBadge.className = 'toolasha-ct-section-count';
-            countBadge.textContent = `(${tab.items.filter((h) => h !== LINEBREAK_HRID).length})`;
+            countBadge.textContent = `(${realItems.length})`;
             rightGroup.appendChild(countBadge);
         }
 
@@ -1796,35 +1735,20 @@ export default class CustomTabsUI {
         const actions = document.createElement('span');
         actions.className = 'toolasha-ct-section-actions';
 
-        const editBtn = document.createElement('button');
-        editBtn.className = 'toolasha-ct-node-btn';
-        editBtn.textContent = '✏';
-        editBtn.title = t('customTabsUi.editTabTooltip');
-        editBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this._openEditor(tab.id);
-        });
-        actions.appendChild(editBtn);
-
-        const addSubBtn = document.createElement('button');
-        addSubBtn.className = 'toolasha-ct-node-btn';
-        addSubBtn.textContent = '+';
-        addSubBtn.title = t('customTabsUi.addSubtabTooltip');
-        addSubBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this._onAddTab(tab.id);
-        });
-        actions.appendChild(addSubBtn);
-
-        const delBtn = document.createElement('button');
-        delBtn.className = 'toolasha-ct-node-btn';
-        delBtn.textContent = '×';
-        delBtn.title = t('customTabsUi.deleteTabTooltip');
-        delBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this._onDeleteTab(tab.id);
-        });
-        actions.appendChild(delBtn);
+        const actionButton = (label, title, action) => {
+            const button = document.createElement('button');
+            button.className = 'toolasha-ct-node-btn';
+            button.textContent = label;
+            button.title = title;
+            button.addEventListener('click', (e) => {
+                e.stopPropagation();
+                action();
+            });
+            actions.appendChild(button);
+        };
+        actionButton('✏', t('customTabsUi.editTabTooltip'), () => this._openEditor(tab.id));
+        actionButton('+', t('customTabsUi.addSubtabTooltip'), () => this._onAddTab(tab.id));
+        actionButton('×', t('customTabsUi.deleteTabTooltip'), () => this._onDeleteTab(tab.id));
 
         header.appendChild(actions);
         header.addEventListener('click', () => {
@@ -1874,7 +1798,6 @@ export default class CustomTabsUI {
 
             // Warn when items are owned but missing from the DOM (collapsed game category).
             // Do NOT warn when the items simply aren't in the inventory.
-            const realItems = tab.items.filter((h) => h !== LINEBREAK_HRID);
             if (realItems.length > 0 && sectionTiles.length === 0) {
                 const ownedHrids = new Set(
                     (dataManager.getInventory() || [])
@@ -1902,24 +1825,14 @@ export default class CustomTabsUI {
                     warn.textContent = '⚠';
                     warn.title = t('customTabsUi.itemsHiddenWarningTooltip');
                     warn.style.cssText = 'color:#ff3333;margin-left:4px;cursor:default;font-size:13px;flex-shrink:0;';
-                    const actionsEl = header.querySelector('.toolasha-ct-section-actions');
-                    if (actionsEl) header.insertBefore(warn, actionsEl);
-                    else header.appendChild(warn);
+                    header.insertBefore(warn, actions);
                 }
             }
 
-            // Sum badge values across all tiles in this section
             const valueKey = this._categoryTotalValueKey();
             if (valueKey) {
                 const total = sectionTiles.reduce((sum, t) => sum + (parseFloat(t.dataset[valueKey]) || 0), 0);
-                if (total > 0) {
-                    const valueBadge = document.createElement('span');
-                    valueBadge.className = 'toolasha-ct-section-value';
-                    valueBadge.textContent = formatKMB(total, 2);
-                    const rightEl = header.querySelector('.toolasha-ct-section-right');
-                    if (rightEl) rightEl.appendChild(valueBadge);
-                    else header.appendChild(valueBadge);
-                }
+                appendTabTotal(rightGroup, total);
             }
 
             // For sections without line breaks, sort tiles by price and assign orders now
@@ -1927,7 +1840,6 @@ export default class CustomTabsUI {
                 orderCounter = this._assignTileOrders(sectionTiles, orderCounter, tab.id);
             }
 
-            // Recurse into children
             if (tab.children.length > 0) {
                 orderCounter = this._injectAccordionHeaders(
                     invContainer,
@@ -1938,25 +1850,12 @@ export default class CustomTabsUI {
                 );
             }
         } else {
-            // Collapsed — leave this tab's own items in tileMap so that any
-            // sibling/parent open tab sharing those items can still display them.
-            // Unorganized bucket already filters assigned items via getAssignedItemSet,
-            // so we don't need to delete them here to keep them out of unorganized.
-            // Children are still hidden (parent is closed), so remove them.
-
             // Show rolled-up value on the collapsed header (own items + all descendants)
             // Must peek BEFORE claiming tiles so values are still in the map.
             const valueKey = this._categoryTotalValueKey();
             if (valueKey) {
                 const total = this._peekTileValue(tab, tileMap, valueKey);
-                if (total > 0) {
-                    const valueBadge = document.createElement('span');
-                    valueBadge.className = 'toolasha-ct-section-value';
-                    valueBadge.textContent = formatKMB(total, 2);
-                    const rightEl = header.querySelector('.toolasha-ct-section-right');
-                    if (rightEl) rightEl.appendChild(valueBadge);
-                    else header.appendChild(valueBadge);
-                }
+                appendTabTotal(rightGroup, total);
             }
 
             // Consume own items so lower tabs cannot claim them (topmost-tab-wins priority)
@@ -1988,17 +1887,13 @@ export default class CustomTabsUI {
     }
 
     /**
-     * Which tile value the section totals add up. Governed only by "Show category totals in
-     * inventory" and independent of the stack-price badge settings: the sort mode's own value
-     * for Ask/Bid, and the Ask value when sorting is off.
+     * Use the active sort price for category totals. Without sorting, follow
+     * the configured badgesOnNone side or fall back to Ask.
      * @returns {?string} dataset key ('askValue' | 'bidValue'), or null when totals are off
      */
     _categoryTotalValueKey() {
         if (!config.getSetting('invCategoryTotals')) return null;
-        const mode = inventorySort.currentMode;
-        if (mode === 'ask' || mode === 'bid') return mode + 'Value';
-        const badgesOnNone = config.getSettingValue('invSort_badgesOnNone', 'None');
-        return badgesOnNone !== 'None' ? badgesOnNone.toLowerCase() + 'Value' : 'askValue';
+        return inventoryValueKey(inventorySort.currentMode, 'askValue');
     }
 
     /**
@@ -2129,20 +2024,15 @@ export default class CustomTabsUI {
         });
     }
 
-    // -----------------------------------------------------------------------
-    // Unorganized bucket
-    // -----------------------------------------------------------------------
-
     /**
      * Inject the unorganized bucket header and show unassigned tiles
      * @param {HTMLElement} invContainer
      * @param {Map} tileMap - remaining tiles not placed in any tab
      * @param {number} orderCounter
-     * @returns {number} updated orderCounter
      */
     _injectUnorganized(invContainer, tileMap, orderCounter) {
         const remainingEntries = this._collectUnassignedTileEntries(tileMap);
-        if (remainingEntries.length === 0) return orderCounter;
+        if (!remainingEntries.length) return;
 
         const totalTiles = remainingEntries.reduce((sum, e) => sum + e.tiles.length, 0);
 
@@ -2209,15 +2099,9 @@ export default class CustomTabsUI {
                 return itemSortA - itemSortB;
             });
             const unorgTiles = remainingEntries.flatMap(({ tiles }) => tiles);
-            orderCounter = this._assignTileOrders(unorgTiles, orderCounter, '');
+            this._assignTileOrders(unorgTiles, orderCounter, '');
         }
-
-        return orderCounter;
     }
-
-    // -----------------------------------------------------------------------
-    // Tile drag & drop action handlers
-    // -----------------------------------------------------------------------
 
     /**
      * Handle a tile dropped onto a tab header (add or move item to that tab)
@@ -2225,21 +2109,22 @@ export default class CustomTabsUI {
      * @param {string} sourceTabId - empty string if from unorganized
      * @param {string} targetTabId
      */
-    async _onTileDropOnTab(hrid, sourceTabId, targetTabId) {
+    _onTileDropOnTab(hrid, sourceTabId, targetTabId) {
         if (sourceTabId === targetTabId) return;
         let newConfig;
         if (!sourceTabId) {
-            // From unorganized → add to target tab
             newConfig = addItem(this._config, targetTabId, hrid);
         } else {
-            // From another tab → move
             newConfig = moveItem(this._config, sourceTabId, targetTabId, hrid);
         }
-        this._config = newConfig;
+        this._commitLayout(newConfig, 'tile drop on tab');
+    }
+    _commitLayout(next, operation) {
+        this._config = next;
         this._removeInjectedEls();
         this._applyLayout();
         this._save().catch((error) => {
-            console.error('[CustomTabs] Failed to persist tile drop on tab:', error);
+            console.error(`[CustomTabs] Failed to persist ${operation}:`, error);
         });
     }
 
@@ -2248,15 +2133,10 @@ export default class CustomTabsUI {
      * @param {string} hrid
      * @param {string} sourceTabId
      */
-    async _onTileDropOnUnorganized(hrid, sourceTabId) {
+    _onTileDropOnUnorganized(hrid, sourceTabId) {
         if (!sourceTabId) return;
         const newConfig = removeItem(this._config, sourceTabId, hrid);
-        this._config = newConfig;
-        this._removeInjectedEls();
-        this._applyLayout();
-        this._save().catch((error) => {
-            console.error('[CustomTabs] Failed to persist tile drop on unorganized:', error);
-        });
+        this._commitLayout(newConfig, 'tile drop on unorganized');
     }
 
     /**
@@ -2266,7 +2146,7 @@ export default class CustomTabsUI {
      * @param {string} targetHrid
      * @param {boolean} insertAfter - true to insert after target, false for before
      */
-    async _onTileReorder(tabId, draggedHrid, targetHrid, insertAfter) {
+    _onTileReorder(tabId, draggedHrid, targetHrid, insertAfter) {
         if (draggedHrid === targetHrid) return;
         const result = findTab(this._config, tabId);
         if (!result) return;
@@ -2281,20 +2161,10 @@ export default class CustomTabsUI {
         // If dragging forward, adjust for removal shift
         if (fromIndex < toIndex) toIndex--;
         const newConfig = reorderItem(this._config, tabId, fromIndex, toIndex);
-        this._config = newConfig;
-        this._removeInjectedEls();
-        this._applyLayout();
-        this._save().catch((error) => {
-            console.error('[CustomTabs] Failed to persist tile reorder:', error);
-        });
+        this._commitLayout(newConfig, 'tile reorder');
     }
 
-    // -----------------------------------------------------------------------
-    // Tab editor modal
-    // -----------------------------------------------------------------------
-
     _openEditor(tabId) {
-        this._editorTabId = tabId;
         this._deleteConfirmId = null;
         this._expandedSearchHrids = new Set();
         const result = findTab(this._config, tabId);
@@ -2405,12 +2275,10 @@ export default class CustomTabsUI {
             swatchContainer.appendChild(sw);
         }
 
-        // Divider
         const divider = document.createElement('span');
         divider.className = 'toolasha-ct-swatch-divider';
         swatchContainer.appendChild(divider);
 
-        // Native color picker
         const colorPicker = document.createElement('input');
         colorPicker.type = 'color';
         colorPicker.className = 'toolasha-ct-color-picker';
@@ -2424,7 +2292,6 @@ export default class CustomTabsUI {
         });
         swatchContainer.appendChild(colorPicker);
 
-        // Hex text input
         const hexInput = document.createElement('input');
         hexInput.type = 'text';
         hexInput.className = 'toolasha-ct-hex-input';
@@ -2441,7 +2308,6 @@ export default class CustomTabsUI {
         });
         swatchContainer.appendChild(hexInput);
 
-        // Set initial active state
         updateActiveStates(tab.color);
 
         this._renderCategoryButtons(modal.querySelector('.toolasha-ct-categories'), tabId);
@@ -2498,9 +2364,7 @@ export default class CustomTabsUI {
             if (clearConfirm) {
                 const currentTab = findTab(this._config, tabId)?.tab;
                 if (currentTab) {
-                    for (const hrid of [...currentTab.items]) {
-                        this._config = removeItem(this._config, tabId, hrid);
-                    }
+                    this._config = updateTabItems(this._config, tabId, currentTab.items, true);
                     this._save();
                     this._renderCategoryButtons(modal.querySelector('.toolasha-ct-categories'), tabId);
                     this._renderAssignedItems(modal.querySelector('.toolasha-ct-assigned-list'), tabId);
@@ -2542,6 +2406,13 @@ export default class CustomTabsUI {
             }
         }
 
+        const refreshAfterAdd = (flatRow) => {
+            this._save();
+            if (flatRow) flatRow.remove();
+            else this._renderSearchResults(container, query, tabId, categoryFilter);
+            this._renderAssignedItems(container.parentElement.querySelector('.toolasha-ct-assigned-list'), tabId);
+            if (this._isActive) this._applyLayout();
+        };
         let count = 0;
 
         for (const [hrid, details] of Object.entries(initData.itemDetailMap)) {
@@ -2557,9 +2428,8 @@ export default class CustomTabsUI {
                 continue;
             }
 
-            const iconId = hrid.replace('/items/', '');
-            const spriteUrl = getSpriteBaseUrl();
-            const iconHref = spriteUrl ? `${spriteUrl}#${iconId}` : `#${iconId}`;
+            const iconHref = iconHrefFor(hrid);
+            const itemName = getItemName(hrid, details.name);
 
             const ownedLevels = levelMap.get(hrid);
             const maxLevel = details.equipmentDetail ? 20 : 0;
@@ -2572,7 +2442,7 @@ export default class CustomTabsUI {
                     const headerRow = document.createElement('div');
                     headerRow.className = 'toolasha-ct-search-result toolasha-ct-search-group-header';
                     headerRow.innerHTML = `<svg viewBox="0 0 32 32"><use href="${iconHref}"></use></svg><span>${this._escHtml(
-                        getItemName(hrid, details.name)
+                        itemName
                     )}</span><span class="toolasha-ct-expand-btn">▲</span>`;
                     headerRow.addEventListener('click', () => {
                         this._expandedSearchHrids.delete(hrid);
@@ -2587,19 +2457,11 @@ export default class CustomTabsUI {
                         t('customTabsUi.addAllLevelsLabel', { maxLevel })
                     )}</span>`;
                     addAllRow.addEventListener('click', () => {
-                        for (let level = 0; level <= maxLevel; level++) {
-                            const levelHrid = level === 0 ? hrid : `${hrid}+${level}`;
-                            if (!currentItems.has(levelHrid)) {
-                                this._config = addItem(this._config, tabId, levelHrid);
-                            }
-                        }
-                        this._save();
-                        this._renderSearchResults(container, query, tabId, categoryFilter);
-                        this._renderAssignedItems(
-                            container.parentElement.querySelector('.toolasha-ct-assigned-list'),
-                            tabId
+                        const levels = Array.from({ length: maxLevel + 1 }, (_, level) =>
+                            level === 0 ? hrid : `${hrid}+${level}`
                         );
-                        if (this._isActive) this._applyLayout();
+                        this._config = updateTabItems(this._config, tabId, levels);
+                        refreshAfterAdd();
                     });
                     container.appendChild(addAllRow);
 
@@ -2611,7 +2473,6 @@ export default class CustomTabsUI {
                         const owned = ownedLevels?.has(level);
                         const levelRow = document.createElement('div');
                         levelRow.className = 'toolasha-ct-search-result toolasha-ct-search-level-row';
-                        const itemName = getItemName(hrid, details.name);
                         const displayName = level === 0 ? itemName : `${itemName} +${level}`;
                         const ownedDot = owned
                             ? `<span style="color:#7dcea0;margin-left:4px;" title="${this._escHtml(t('customTabsUi.inInventoryTooltip'))}">●</span>`
@@ -2619,13 +2480,7 @@ export default class CustomTabsUI {
                         levelRow.innerHTML = `<svg viewBox="0 0 32 32"><use href="${iconHref}"></use></svg><span>${this._escHtml(displayName)}</span>${ownedDot}`;
                         levelRow.addEventListener('click', () => {
                             this._config = addItem(this._config, tabId, levelHrid);
-                            this._save();
-                            this._renderSearchResults(container, query, tabId, categoryFilter);
-                            this._renderAssignedItems(
-                                container.parentElement.querySelector('.toolasha-ct-assigned-list'),
-                                tabId
-                            );
-                            if (this._isActive) this._applyLayout();
+                            refreshAfterAdd();
                         });
                         container.appendChild(levelRow);
                     }
@@ -2641,9 +2496,8 @@ export default class CustomTabsUI {
                     const row = document.createElement('div');
                     row.className = 'toolasha-ct-search-result toolasha-ct-search-group-header';
                     row.innerHTML = `<svg viewBox="0 0 32 32"><use href="${iconHref}"></use></svg><span>${this._escHtml(
-                        getItemName(hrid, details.name)
+                        itemName
                     )}</span>${ownedBadges ? `<span class="toolasha-ct-level-badges">${this._escHtml(ownedBadges)}</span>` : ''}<span class="toolasha-ct-expand-btn">▶</span>`;
-                    // Clicking the expand button expands the group
                     row.querySelector('.toolasha-ct-expand-btn').addEventListener('click', (e) => {
                         e.stopPropagation();
                         if (!this._expandedSearchHrids) this._expandedSearchHrids = new Set();
@@ -2653,32 +2507,19 @@ export default class CustomTabsUI {
                     // Clicking the item name/icon adds the base (unenhanced) item
                     row.addEventListener('click', () => {
                         this._config = addItem(this._config, tabId, hrid);
-                        this._save();
-                        this._renderSearchResults(container, query, tabId, categoryFilter);
-                        this._renderAssignedItems(
-                            container.parentElement.querySelector('.toolasha-ct-assigned-list'),
-                            tabId
-                        );
-                        if (this._isActive) this._applyLayout();
+                        refreshAfterAdd();
                     });
                     container.appendChild(row);
                 }
             } else {
-                // Flat row — no enhanced variants in inventory
                 const row = document.createElement('div');
                 row.className = 'toolasha-ct-search-result';
                 row.innerHTML = `<svg viewBox="0 0 32 32"><use href="${iconHref}"></use></svg><span>${this._escHtml(
-                    getItemName(hrid, details.name)
+                    itemName
                 )}</span>`;
                 row.addEventListener('click', () => {
                     this._config = addItem(this._config, tabId, hrid);
-                    this._save();
-                    row.remove();
-                    this._renderAssignedItems(
-                        container.parentElement.querySelector('.toolasha-ct-assigned-list'),
-                        tabId
-                    );
-                    if (this._isActive) this._applyLayout();
+                    refreshAfterAdd(row);
                 });
                 container.appendChild(row);
             }
@@ -2707,6 +2548,17 @@ export default class CustomTabsUI {
             return;
         }
 
+        const clearHighlight = () => {
+            container
+                .querySelectorAll('.toolasha-ct-drag-over')
+                .forEach((el) => el.classList.remove('toolasha-ct-drag-over'));
+        };
+        const move = (from, to) => {
+            this._config = reorderItem(this._config, tabId, from, to);
+            this._save();
+            this._renderAssignedItems(container, tabId);
+            if (this._isActive) this._applyLayout();
+        };
         let dragFromIndex = null;
 
         tab.items.forEach((hrid, index) => {
@@ -2731,9 +2583,7 @@ export default class CustomTabsUI {
                 const details = dataManager.getItemDetails(baseHrid);
                 const baseName = getItemName(baseHrid, details?.name || baseHrid);
                 const name = level > 0 ? `${baseName} +${level}` : baseName;
-                const iconId = baseHrid.replace('/items/', '');
-                const spriteUrl = getSpriteBaseUrl();
-                const iconHref = spriteUrl ? `${spriteUrl}#${iconId}` : `#${iconId}`;
+                const iconHref = iconHrefFor(baseHrid);
 
                 const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
                 icon.setAttribute('viewBox', '0 0 32 32');
@@ -2752,16 +2602,12 @@ export default class CustomTabsUI {
             });
             row.addEventListener('dragend', () => {
                 row.style.opacity = '';
-                container
-                    .querySelectorAll('.toolasha-ct-drag-over')
-                    .forEach((el) => el.classList.remove('toolasha-ct-drag-over'));
+                clearHighlight();
             });
             row.addEventListener('dragover', (e) => {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'move';
-                container
-                    .querySelectorAll('.toolasha-ct-drag-over')
-                    .forEach((el) => el.classList.remove('toolasha-ct-drag-over'));
+                clearHighlight();
                 row.classList.add('toolasha-ct-drag-over');
             });
             row.addEventListener('dragleave', () => {
@@ -2771,47 +2617,23 @@ export default class CustomTabsUI {
                 e.preventDefault();
                 row.classList.remove('toolasha-ct-drag-over');
                 if (dragFromIndex !== null && dragFromIndex !== index) {
-                    this._config = reorderItem(this._config, tabId, dragFromIndex, index);
-                    this._save();
-                    this._renderAssignedItems(container, tabId);
-                    if (this._isActive) this._applyLayout();
+                    move(dragFromIndex, index);
                 }
                 dragFromIndex = null;
             });
 
-            const toTopBtn = document.createElement('button');
-            toTopBtn.className = 'toolasha-ct-node-btn';
-            toTopBtn.textContent = '⇈';
-            toTopBtn.title = t('customTabsUi.moveToTopTooltip');
-            toTopBtn.style.marginLeft = '0';
-            if (index === 0) {
-                toTopBtn.style.visibility = 'hidden';
-            } else {
-                toTopBtn.addEventListener('click', () => {
-                    this._config = reorderItem(this._config, tabId, index, 0);
-                    this._save();
-                    this._renderAssignedItems(container, tabId);
-                    if (this._isActive) this._applyLayout();
-                });
-            }
-            row.appendChild(toTopBtn);
-
-            const toBottomBtn = document.createElement('button');
-            toBottomBtn.className = 'toolasha-ct-node-btn';
-            toBottomBtn.textContent = '⇊';
-            toBottomBtn.title = t('customTabsUi.moveToBottomTooltip');
-            toBottomBtn.style.marginLeft = '0';
-            if (index >= tab.items.length - 1) {
-                toBottomBtn.style.visibility = 'hidden';
-            } else {
-                toBottomBtn.addEventListener('click', () => {
-                    this._config = reorderItem(this._config, tabId, index, tab.items.length - 1);
-                    this._save();
-                    this._renderAssignedItems(container, tabId);
-                    if (this._isActive) this._applyLayout();
-                });
-            }
-            row.appendChild(toBottomBtn);
+            const moveButton = (text, title, to) => {
+                const button = document.createElement('button');
+                button.className = 'toolasha-ct-node-btn';
+                button.textContent = text;
+                button.title = title;
+                button.style.marginLeft = '0';
+                if (index === to) button.style.visibility = 'hidden';
+                else button.addEventListener('click', () => move(index, to));
+                row.appendChild(button);
+            };
+            moveButton('⇈', t('customTabsUi.moveToTopTooltip'), 0);
+            moveButton('⇊', t('customTabsUi.moveToBottomTooltip'), tab.items.length - 1);
 
             const removeBtn = document.createElement('button');
             removeBtn.className = 'toolasha-ct-node-btn';
@@ -2834,10 +2656,6 @@ export default class CustomTabsUI {
         if (scrollParent) scrollParent.scrollTop = scrollPos;
     }
 
-    // -----------------------------------------------------------------------
-    // Category helpers
-    // -----------------------------------------------------------------------
-
     _getCategories() {
         const initData = dataManager.getInitClientData();
         if (!initData?.itemCategoryDetailMap) return [];
@@ -2848,33 +2666,28 @@ export default class CustomTabsUI {
         return categories.sort((a, b) => a.sortIndex - b.sortIndex);
     }
 
-    _getItemsInCategory(categoryHrid) {
-        const initData = dataManager.getInitClientData();
-        if (!initData?.itemDetailMap) return [];
-        const addAllItems = config.getSettingValue('inventoryTabs_categoryAddAll');
-        const ownedHrids = addAllItems ? null : this._getOwnedItemHrids();
-        const items = [];
-        for (const [hrid, details] of Object.entries(initData.itemDetailMap)) {
-            if (details.categoryHrid === categoryHrid) {
-                if (!ownedHrids || ownedHrids.has(hrid)) items.push({ hrid, sortIndex: details.sortIndex ?? 9999 });
-            }
+    _itemsByCategory() {
+        const items = new Map();
+        const owned = config.getSettingValue('inventoryTabs_categoryAddAll')
+            ? null
+            : new Set(
+                  (dataManager.getInventory() || [])
+                      .filter((item) => item.itemLocationHrid === '/item_locations/inventory')
+                      .map((item) => item.itemHrid)
+              );
+        for (const [hrid, details] of Object.entries(dataManager.getInitClientData()?.itemDetailMap || {})) {
+            if (owned && !owned.has(hrid)) continue;
+            if (!items.has(details.categoryHrid)) items.set(details.categoryHrid, []);
+            items.get(details.categoryHrid).push({ hrid, sortIndex: details.sortIndex ?? 9999 });
         }
-        items.sort((a, b) => a.sortIndex - b.sortIndex);
-        return items.map((item) => item.hrid);
-    }
-
-    _getOwnedItemHrids() {
-        const inventory = dataManager.getInventory() || [];
-        const set = new Set();
-        for (const item of inventory) {
-            if (item.itemLocationHrid === '/item_locations/inventory') {
-                set.add(item.itemHrid);
-                if (item.enhancementLevel > 0) {
-                    set.add(`${item.itemHrid}+${item.enhancementLevel}`);
-                }
-            }
+        for (const [category, entries] of items) {
+            entries.sort((a, b) => a.sortIndex - b.sortIndex);
+            items.set(
+                category,
+                entries.map((entry) => entry.hrid)
+            );
         }
-        return set;
+        return items;
     }
 
     _renderCategoryButtons(container, tabId) {
@@ -2883,8 +2696,9 @@ export default class CustomTabsUI {
         const currentTab = findTab(this._config, tabId)?.tab;
         const currentItems = new Set(currentTab?.items || []);
 
+        const itemsByCategory = this._itemsByCategory();
         for (const cat of categories) {
-            const catItems = this._getItemsInCategory(cat.hrid);
+            const catItems = itemsByCategory.get(cat.hrid) || [];
             if (catItems.length === 0) continue;
 
             const allAlreadyAdded = catItems.every((hrid) => currentItems.has(hrid));
@@ -2896,35 +2710,14 @@ export default class CustomTabsUI {
                 ? t('customTabsUi.removeCategoryTooltip', { count: catItems.length, categoryName: catDisplayName })
                 : t('customTabsUi.addCategoryTooltip', { count: catItems.length, categoryName: catDisplayName });
 
-            if (allAlreadyAdded) {
-                btn.addEventListener('click', () => {
-                    for (const hrid of catItems) {
-                        if (currentItems.has(hrid)) {
-                            this._config = removeItem(this._config, tabId, hrid);
-                            currentItems.delete(hrid);
-                        }
-                    }
-                    this._save();
-                    this._renderCategoryButtons(container, tabId);
-                    const modal = container.closest('.toolasha-ct-modal');
-                    if (modal) this._renderAssignedItems(modal.querySelector('.toolasha-ct-assigned-list'), tabId);
-                    if (this._isActive) this._applyLayout();
-                });
-            } else {
-                btn.addEventListener('click', () => {
-                    for (const hrid of catItems) {
-                        if (!currentItems.has(hrid)) {
-                            this._config = addItem(this._config, tabId, hrid);
-                            currentItems.add(hrid);
-                        }
-                    }
-                    this._save();
-                    this._renderCategoryButtons(container, tabId);
-                    const modal = container.closest('.toolasha-ct-modal');
-                    if (modal) this._renderAssignedItems(modal.querySelector('.toolasha-ct-assigned-list'), tabId);
-                    if (this._isActive) this._applyLayout();
-                });
-            }
+            btn.addEventListener('click', () => {
+                this._config = updateTabItems(this._config, tabId, catItems, allAlreadyAdded);
+                this._save();
+                this._renderCategoryButtons(container, tabId);
+                const modal = container.closest('.toolasha-ct-modal');
+                if (modal) this._renderAssignedItems(modal.querySelector('.toolasha-ct-assigned-list'), tabId);
+                if (this._isActive) this._applyLayout();
+            });
             container.appendChild(btn);
         }
     }
@@ -2935,19 +2728,19 @@ export default class CustomTabsUI {
      */
     _onLoadoutSnapshotUpdate() {
         const snapshots = loadoutState.getSnapshotsById();
-        const currentSnapshotNames = new Set(Object.values(snapshots).map((s) => s.name));
+        const byName = new Map();
+        for (const snapshot of Object.values(snapshots)) {
+            if (!byName.has(snapshot.name)) byName.set(snapshot.name, snapshot);
+        }
         const includeConsumables = config.getSetting('inventoryTabs_loadoutIncludeConsumables');
 
         let anyChanged = false;
 
-        // Walk all tabs looking for loadoutBindings
         const walkAndSync = (tabs) => {
             for (const tab of tabs) {
                 if (tab.loadoutBindings && Object.keys(tab.loadoutBindings).length > 0) {
-                    // Sync each binding against current snapshot
                     for (const [loadoutName, boundItems] of Object.entries(tab.loadoutBindings)) {
-                        // Find the matching snapshot
-                        const snapshot = Object.values(snapshots).find((s) => s.name === loadoutName);
+                        const snapshot = byName.get(loadoutName);
                         if (!snapshot) continue; // Will be cleaned up by orphan logic below
 
                         // Build new snapshot items list. If Core cannot resolve a current effective
@@ -2958,9 +2751,7 @@ export default class CustomTabsUI {
                         const newItems = [];
                         for (const eq of snapshot.equipment || []) {
                             if (!eq.itemHrid) continue;
-                            const hrid =
-                                eq.enhancementLevel > 0 ? `${eq.itemHrid}+${eq.enhancementLevel}` : eq.itemHrid;
-                            newItems.push(hrid);
+                            newItems.push(equipmentHrid(eq));
                         }
                         for (const missing of snapshot.unavailableEquipment || []) {
                             if (!missing.itemHrid) continue;
@@ -2969,23 +2760,7 @@ export default class CustomTabsUI {
                             );
                             if (existingBoundItem) newItems.push(existingBoundItem);
                         }
-                        if (includeConsumables) {
-                            for (const f of snapshot.food || []) {
-                                if (f.itemHrid) newItems.push(f.itemHrid);
-                            }
-                            for (const d of snapshot.drinks || []) {
-                                if (d.itemHrid) newItems.push(d.itemHrid);
-                            }
-                            // Consumable identity remains unambiguous even while stock is zero.
-                            // Keep the loadout-bound tab tied to the intended food/drink instead of
-                            // deleting that binding just because the item is temporarily unavailable.
-                            for (const f of snapshot.unavailableFood || []) {
-                                if (f.itemHrid) newItems.push(f.itemHrid);
-                            }
-                            for (const d of snapshot.unavailableDrinks || []) {
-                                if (d.itemHrid) newItems.push(d.itemHrid);
-                            }
-                        }
+                        if (includeConsumables) appendConsumables(newItems, snapshot);
 
                         const result = syncLoadoutBinding(this._config, tab.id, loadoutName, newItems);
                         if (result.changed) {
@@ -2995,7 +2770,7 @@ export default class CustomTabsUI {
                     }
 
                     // Clean orphaned bindings (loadout deleted/renamed)
-                    const orphanResult = cleanOrphanedBindings(this._config, tab.id, currentSnapshotNames);
+                    const orphanResult = cleanOrphanedBindings(this._config, tab.id, byName);
                     if (orphanResult.changed) {
                         this._config = orphanResult.config;
                         anyChanged = true;
@@ -3049,23 +2824,9 @@ export default class CustomTabsUI {
             const loadoutItems = [];
             for (const eq of snapshot.equipment || []) {
                 if (!eq.itemHrid || eq.isAvailable === false) continue;
-                const hrid = eq.enhancementLevel > 0 ? `${eq.itemHrid}+${eq.enhancementLevel}` : eq.itemHrid;
-                loadoutItems.push(hrid);
+                loadoutItems.push(equipmentHrid(eq));
             }
-            if (includeConsumables) {
-                for (const f of snapshot.food || []) {
-                    if (f.itemHrid) loadoutItems.push(f.itemHrid);
-                }
-                for (const d of snapshot.drinks || []) {
-                    if (d.itemHrid) loadoutItems.push(d.itemHrid);
-                }
-                for (const f of snapshot.unavailableFood || []) {
-                    if (f.itemHrid) loadoutItems.push(f.itemHrid);
-                }
-                for (const d of snapshot.unavailableDrinks || []) {
-                    if (d.itemHrid) loadoutItems.push(d.itemHrid);
-                }
-            }
+            if (includeConsumables) appendConsumables(loadoutItems, snapshot);
 
             const newItems = loadoutItems.filter((h) => !currentItems.has(h));
             const allAdded = newItems.length === 0 && loadoutItems.length > 0;
@@ -3091,10 +2852,7 @@ export default class CustomTabsUI {
 
             btn.addEventListener('click', () => {
                 if (hasUnavailableEquipment) return;
-                for (const hrid of newItems) {
-                    this._config = addItem(this._config, tabId, hrid);
-                    currentItems.add(hrid);
-                }
+                this._config = updateTabItems(this._config, tabId, newItems);
                 // Record binding so this tab auto-syncs with loadout changes
                 if (loadoutItems.length > 0) {
                     this._config = addLoadoutBinding(this._config, tabId, snapshot.name, loadoutItems);
@@ -3118,10 +2876,6 @@ export default class CustomTabsUI {
             select.appendChild(opt);
         }
     }
-
-    // -----------------------------------------------------------------------
-    // Event handlers
-    // -----------------------------------------------------------------------
 
     _onAddTab(parentId) {
         const result = addTab(this._config, parentId, t('customTabsUi.newTabDefaultName'));
@@ -3148,12 +2902,7 @@ export default class CustomTabsUI {
     }
 
     _onSetAllTabsOpen(open) {
-        this._config = setAllTabsOpen(this._config, open);
-        this._removeInjectedEls();
-        this._applyLayout();
-        this._save().catch((error) => {
-            console.error('[CustomTabs] Failed to persist expand/collapse all:', error);
-        });
+        this._commitLayout(setAllTabsOpen(this._config, open), 'expand/collapse all');
     }
 
     /**
@@ -3162,12 +2911,7 @@ export default class CustomTabsUI {
     _onClearAllTabs() {
         if (!this._config?.tabs?.length) return;
         if (!confirm(t('customTabsUi.clearAllTabsConfirm'))) return;
-        this._config = { ...this._config, tabs: [], selectedTabId: null };
-        this._removeInjectedEls();
-        this._applyLayout();
-        this._save().catch((error) => {
-            console.error('[CustomTabs] Failed to persist clear all tabs:', error);
-        });
+        this._commitLayout({ ...this._config, tabs: [], selectedTabId: null }, 'clear all tabs');
     }
 
     /**
@@ -3179,22 +2923,18 @@ export default class CustomTabsUI {
     _onImportNativeCategories() {
         const categories = this._getCategories();
         if (!categories.length) return;
+        const prev = this._config;
         const existingNames = new Set(this._flattenTabs(this._config.tabs).map(({ tab }) => tab.name));
+        const itemsByCategory = this._itemsByCategory();
         for (const cat of categories) {
             if (existingNames.has(cat.name)) continue;
-            const catItems = this._getItemsInCategory(cat.hrid);
+            const catItems = itemsByCategory.get(cat.hrid) || [];
             if (!catItems.length) continue;
             const result = addTab(this._config, null, cat.name);
-            this._config = result.config;
-            for (const hrid of catItems) {
-                this._config = addItem(this._config, result.tabId, hrid);
-            }
+            existingNames.add(cat.name);
+            this._config = updateTabItems(result.config, result.tabId, catItems);
         }
-        this._removeInjectedEls();
-        this._applyLayout();
-        this._save().catch((error) => {
-            console.error('[CustomTabs] Failed to persist imported native categories:', error);
-        });
+        if (this._config !== prev) this._commitLayout(this._config, 'imported native categories');
     }
 
     _onReorderTab(draggedId, targetId) {
@@ -3214,22 +2954,10 @@ export default class CustomTabsUI {
         this._applyLayout();
     }
 
-    // -----------------------------------------------------------------------
-    // Persistence
-    // -----------------------------------------------------------------------
-
     async _save() {
         const charId = dataManager.getCurrentCharacterId();
         await saveConfig(charId, this._config);
     }
-
-    // -----------------------------------------------------------------------
-    // Helpers
-    // -----------------------------------------------------------------------
-
-    // -----------------------------------------------------------------------
-    // Item action menu: "Add to Tab" button
-    // -----------------------------------------------------------------------
 
     /**
      * Inject an "Add to Tab" dropdown into the game's item action menu.
@@ -3248,7 +2976,7 @@ export default class CustomTabsUI {
 
         const enhEl = actionMenu.querySelector('[class*="Item_enhancementLevel"]');
         const enhLevel = enhEl ? parseInt(enhEl.textContent.trim().replace('+', ''), 10) : 0;
-        const itemHrid = !isNaN(enhLevel) && enhLevel > 0 ? `${hrid}+${enhLevel}` : hrid;
+        const itemHrid = enhLevel > 0 ? `${hrid}+${enhLevel}` : hrid;
 
         // Build wrapper in the same style as marketplace shortcuts
         const wrapper = document.createElement('div');

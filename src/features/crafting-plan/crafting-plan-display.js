@@ -12,8 +12,9 @@ import { marketplaceSession, MARKETPLACE_OWNER } from '../../core/marketplace-se
 import { computeBestCraftingPlan } from './crafting-plan-calculator.js';
 import { buildInventoryLedger, computeInventoryAwareMissingMaterials } from './inventory-aware-fulfillment.js';
 import {
-    collectCraftSteps,
-    calculateCraftingPlanMetrics,
+    getCraftMetrics,
+    createPlanDivider,
+    styleTotalRow,
     createRow,
     formatCraftingPlanSummary,
     renderCraftingPlanBreakdown,
@@ -42,8 +43,6 @@ import { compactActionPanelSection } from '../actions/production-tools-layout.js
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 import { findActionNavigator } from '../../utils/item-navigation.js';
 
-export { calculateCraftingPlanMetrics, formatCraftingPlanSummary };
-
 const UI_ID = 'mwi-crafting-plan';
 
 /**
@@ -71,7 +70,6 @@ function getArtisanModes() {
         { value: ARTISAN_MATERIAL_MODE.HYBRID, label: t('craftingPlanDisplay.artisanModeHybrid') },
     ];
 }
-const craftingPlanTabs = [];
 let cleanupObserver = null;
 let nativeTabExitCleanup = null;
 const autofillManager = createAutofillManager('CraftingPlan');
@@ -87,14 +85,9 @@ const PRODUCTION_TYPES = [
     '/action_types/tailoring',
 ];
 
-/**
- * Get the primary output item for an action.
- * @param {Object} actionDetail
- * @returns {{ itemHrid: string, count: number }|null}
- */
-function getPrimaryOutput(actionDetail) {
-    if (!actionDetail?.outputItems?.length) return null;
-    return actionDetail.outputItems[0];
+function readActionCount(panel) {
+    const value = parseInt(findActionInput(panel)?.value, 10);
+    return Number.isFinite(value) && value > 0 ? value : 1;
 }
 
 /**
@@ -211,9 +204,7 @@ function buildSavingsSection(savings, quantity, timeCostEnabled, craftSeconds) {
             rightColor: saved ? '#4ade80' : '#f87171',
         }
     );
-    totalRow.style.borderTop = '1px solid var(--border-color, #333)';
-    totalRow.style.marginTop = '4px';
-    totalRow.style.paddingTop = '4px';
+    styleTotalRow(totalRow);
     container.appendChild(totalRow);
 
     const perHour = calculateSavingsPerHour(savings.saving, craftSeconds);
@@ -247,10 +238,9 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     const actionDetail = gameData?.actionDetailMap?.[actionHrid];
     if (!actionDetail) return null;
 
-    // Only production actions
     if (!PRODUCTION_TYPES.includes(actionDetail.type)) return null;
 
-    const output = getPrimaryOutput(actionDetail);
+    const output = actionDetail.outputItems?.[0];
     if (!output) return null;
 
     const pricingModeSetting = getProfitPricingModeSetting();
@@ -264,12 +254,7 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     const goldPerHour = Number(config.getSettingValue('actionPanel_craftingPlanGoldPerHour', 0)) || 0;
 
     // The panel input counts actions; the plan counts items, and one action can make several
-    let requestedActions = 1;
-    if (matchQuantity) {
-        const inputField = findActionInput(panel);
-        const parsed = parseInt(inputField?.value, 10);
-        requestedActions = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
-    }
+    const requestedActions = matchQuantity ? readActionCount(panel) : 1;
     const requestedQuantity = requestedActions * (output.count || 1);
 
     let plan;
@@ -295,23 +280,15 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     // Don't show if item has no production recipe (true raw material)
     if (plan.craftCost === null) return null;
 
-    const craftSteps = [];
-    collectCraftSteps(plan, craftSteps);
-    const craftMetrics =
-        plan.strategy === 'craft' && craftSteps.length > 0
-            ? calculateCraftingPlanMetrics(craftSteps)
-            : { steps: [], totalCraftSeconds: 0, totalXP: 0 };
+    const craftMetrics = getCraftMetrics(plan);
 
-    // Build content
     const content = document.createElement('div');
 
-    // === Summary comparison ===
     const unitCostText = plan.unitCost === Infinity ? '?' : formatWithSeparator(Math.round(plan.unitCost));
     const buyText =
         (plan.buyPrice !== null ? formatWithSeparator(Math.round(plan.buyPrice)) : t('combatSimUi.notAvailableLabel')) +
         buildOutlierPriceWarningIcon(plan.isOutlier);
-    const craftText =
-        plan.craftCost !== null ? formatWithSeparator(Math.round(plan.craftCost)) : t('combatSimUi.notAvailableLabel');
+    const craftText = formatWithSeparator(Math.round(plan.craftCost));
     const strategyText =
         plan.strategy === 'buy'
             ? t('craftingPlanDisplay.strategyBuyFromMarket')
@@ -339,144 +316,62 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     `;
     content.appendChild(summary);
 
-    // === Pricing mode toggle ===
-    const pricingModes = getPricingModes();
-    const currentMode = pricingModes.find((m) => m.value === pricingModeSetting) || pricingModes[0];
-    content.appendChild(
-        createModePillRow(t('craftingPlanDisplay.pricingPillLabel'), currentMode.label, () => {
-            const idx = pricingModes.findIndex((m) => m.value === pricingModeSetting);
-            const next = pricingModes[(idx + 1) % pricingModes.length];
-            config.setSettingValue('profitCalc_pricingMode', next.value);
-            if (onToggle) onToggle();
-        })
+    function modeRow(label, modes, selected, key, title) {
+        const index = modes.findIndex((m) => m.value === selected);
+        const current = modes[index] || modes[0];
+        content.appendChild(
+            createModePillRow(
+                label,
+                current.label,
+                () => {
+                    config.setSettingValue(key, modes[(index + 1) % modes.length].value);
+                    onToggle?.();
+                },
+                title
+            )
+        );
+    }
+    modeRow(t('craftingPlanDisplay.pricingPillLabel'), getPricingModes(), pricingModeSetting, 'profitCalc_pricingMode');
+    modeRow(
+        t('craftingPlanDisplay.artisanModePillLabel'),
+        getArtisanModes(),
+        artisanMode,
+        'actions_artisanMaterialMode',
+        t('craftingPlanDisplay.artisanModeTooltip')
     );
 
-    // === Artisan material mode toggle ===
-    const artisanModes = getArtisanModes();
-    const currentArtisanMode = artisanModes.find((m) => m.value === artisanMode) || artisanModes[0];
-    content.appendChild(
-        createModePillRow(
-            t('craftingPlanDisplay.artisanModePillLabel'),
-            currentArtisanMode.label,
-            () => {
-                const idx = artisanModes.findIndex((m) => m.value === artisanMode);
-                const next = artisanModes[(idx + 1) % artisanModes.length];
-                config.setSettingValue('actions_artisanMaterialMode', next.value);
-                if (onToggle) onToggle();
-            },
-            t('craftingPlanDisplay.artisanModeTooltip')
-        )
+    function option(label, key, checked, changed) {
+        const toggleRow = document.createElement('label');
+        toggleRow.style.cssText = `
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.85em;
+        color: var(--text-color-secondary, #888);
+        cursor: pointer;
+        margin-bottom: 4px;
+    `;
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = checked;
+        checkbox.style.cssText = 'margin: 0; cursor: pointer;';
+        checkbox.addEventListener('change', () => {
+            config.setSetting(key, checkbox.checked);
+            changed?.(checkbox.checked);
+            onToggle?.();
+        });
+        toggleRow.append(checkbox, document.createTextNode(label));
+        content.appendChild(toggleRow);
+        return toggleRow;
+    }
+    option(t('craftingPlanDisplay.matchQuantityLabel'), 'actionPanel_craftingPlanMatchQuantity', matchQuantity);
+    option(
+        t('craftingPlanDisplay.buyRawMaterialsOnlyLabel'),
+        'actionPanel_craftingPlanBuyIntermediates',
+        buyIntermediates
     );
-
-    // === Match action quantity toggle ===
-    const matchQuantityRow = document.createElement('label');
-    matchQuantityRow.style.cssText = `
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.85em;
-        color: var(--text-color-secondary, #888);
-        cursor: pointer;
-        margin-bottom: 4px;
-    `;
-    const matchQuantityCheckbox = document.createElement('input');
-    matchQuantityCheckbox.type = 'checkbox';
-    matchQuantityCheckbox.checked = matchQuantity;
-    matchQuantityCheckbox.style.cssText = 'margin: 0; cursor: pointer;';
-    matchQuantityCheckbox.addEventListener('change', () => {
-        config.setSetting('actionPanel_craftingPlanMatchQuantity', matchQuantityCheckbox.checked);
-        if (onToggle) onToggle();
-    });
-    matchQuantityRow.appendChild(matchQuantityCheckbox);
-    matchQuantityRow.appendChild(document.createTextNode(t('craftingPlanDisplay.matchQuantityLabel')));
-    content.appendChild(matchQuantityRow);
-
-    // === Buy intermediates toggle ===
-    const toggleRow = document.createElement('label');
-    toggleRow.style.cssText = `
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.85em;
-        color: var(--text-color-secondary, #888);
-        cursor: pointer;
-        margin-bottom: 4px;
-    `;
-    const checkbox = document.createElement('input');
-    checkbox.type = 'checkbox';
-    checkbox.checked = buyIntermediates;
-    checkbox.style.cssText = 'margin: 0; cursor: pointer;';
-    checkbox.addEventListener('change', () => {
-        config.setSetting('actionPanel_craftingPlanBuyIntermediates', checkbox.checked);
-        if (onToggle) onToggle();
-    });
-    toggleRow.appendChild(checkbox);
-    toggleRow.appendChild(document.createTextNode(t('craftingPlanDisplay.buyRawMaterialsOnlyLabel')));
-    content.appendChild(toggleRow);
-
-    // === No processing toggle ===
-    const noProcessingRow = document.createElement('label');
-    noProcessingRow.style.cssText = `
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.85em;
-        color: var(--text-color-secondary, #888);
-        cursor: pointer;
-        margin-bottom: 4px;
-    `;
-    const noProcessingCheckbox = document.createElement('input');
-    noProcessingCheckbox.type = 'checkbox';
-    noProcessingCheckbox.checked = noProcessing;
-    noProcessingCheckbox.style.cssText = 'margin: 0; cursor: pointer;';
-    noProcessingCheckbox.addEventListener('change', () => {
-        config.setSetting('actionPanel_craftingPlanNoProcessing', noProcessingCheckbox.checked);
-        if (onToggle) onToggle();
-    });
-    noProcessingRow.appendChild(noProcessingCheckbox);
-    noProcessingRow.appendChild(document.createTextNode(t('craftingPlanDisplay.noProcessingLabel')));
-    content.appendChild(noProcessingRow);
-
-    // === Task mode toggle ===
-    const taskToggleRow = document.createElement('label');
-    taskToggleRow.style.cssText = `
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.85em;
-        color: var(--text-color-secondary, #888);
-        cursor: pointer;
-        margin-bottom: 4px;
-    `;
-    const taskCheckbox = document.createElement('input');
-    taskCheckbox.type = 'checkbox';
-    taskCheckbox.checked = taskMode;
-    taskCheckbox.style.cssText = 'margin: 0; cursor: pointer;';
-    taskCheckbox.addEventListener('change', () => {
-        config.setSetting('actionPanel_craftingPlanTaskMode', taskCheckbox.checked);
-        if (onToggle) onToggle();
-    });
-    taskToggleRow.appendChild(taskCheckbox);
-    taskToggleRow.appendChild(document.createTextNode(t('craftingPlanDisplay.taskModeLabel')));
-    content.appendChild(taskToggleRow);
-
-    // === Time cost toggle ===
-    const timeCostRow = document.createElement('label');
-    timeCostRow.style.cssText = `
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.85em;
-        color: var(--text-color-secondary, #888);
-        cursor: pointer;
-        margin-bottom: 4px;
-    `;
-    const timeCostCheckbox = document.createElement('input');
-    timeCostCheckbox.type = 'checkbox';
-    timeCostCheckbox.checked = timeCostEnabled;
-    timeCostCheckbox.style.cssText = 'margin: 0; cursor: pointer;';
-    timeCostRow.appendChild(timeCostCheckbox);
-    timeCostRow.appendChild(document.createTextNode(t('craftingPlanDisplay.factorTimeCostLabel')));
+    option(t('craftingPlanDisplay.noProcessingLabel'), 'actionPanel_craftingPlanNoProcessing', noProcessing);
+    option(t('craftingPlanDisplay.taskModeLabel'), 'actionPanel_craftingPlanTaskMode', taskMode);
 
     const goldInput = document.createElement('input');
     goldInput.type = 'number';
@@ -493,12 +388,15 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     goldLabel.style.fontSize = '0.85em';
     goldLabel.style.display = timeCostEnabled ? '' : 'none';
 
-    timeCostCheckbox.addEventListener('change', () => {
-        config.setSetting('actionPanel_craftingPlanTimeCost', timeCostCheckbox.checked);
-        goldInput.style.display = timeCostCheckbox.checked ? '' : 'none';
-        goldLabel.style.display = timeCostCheckbox.checked ? '' : 'none';
-        if (onToggle) onToggle();
-    });
+    const timeCostRow = option(
+        t('craftingPlanDisplay.factorTimeCostLabel'),
+        'actionPanel_craftingPlanTimeCost',
+        timeCostEnabled,
+        (enabled) => {
+            goldInput.style.display = enabled ? '' : 'none';
+            goldLabel.style.display = enabled ? '' : 'none';
+        }
+    );
     goldInput.addEventListener('change', () => {
         config.setSettingValue('actionPanel_craftingPlanGoldPerHour', parseInt(goldInput.value) || 0);
         if (onToggle) onToggle();
@@ -506,10 +404,8 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
 
     timeCostRow.appendChild(goldInput);
     timeCostRow.appendChild(goldLabel);
-    content.appendChild(timeCostRow);
 
-    // Only show breakdown if crafting is the optimal strategy
-    if (plan.strategy !== 'craft' || plan.children.length === 0) {
+    function finishSection(refreshInventory) {
         const costText = formatCraftingPlanSummary(plan, craftMetrics.totalCraftSeconds);
         const section = createCollapsibleSection(
             '',
@@ -521,8 +417,10 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
         );
         section.id = UI_ID;
         section.className = 'mwi-crafting-plan-section';
+        if (refreshInventory) section.refreshInventoryProgress = refreshInventory;
         return compactActionPanelSection(section);
     }
+    if (plan.strategy !== 'craft' || !plan.children.length) return finishSection();
 
     const computeFulfillment = (numActions, craftQuantities, owned) =>
         computeInventoryAwareMissingMaterials({
@@ -534,7 +432,6 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
             numActions,
             mode,
             buyRawOnly: buyIntermediates,
-            forceRootCraft: taskMode,
             timeCostPerHour: timeCostEnabled ? goldPerHour : 0,
             skipProcessing: noProcessing,
         });
@@ -545,12 +442,6 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
         getInventoryProgress: () =>
             buildInventoryProgress((craft, owned) => computeFulfillment(requestedActions, craft, owned)),
         onShoppingListRendered: (shoppingListContainer) => {
-            const divider = document.createElement('div');
-            divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
-            content.appendChild(divider);
-            content.appendChild(shoppingListContainer);
-
-            // === Buy Missing Materials button ===
             const buyButton = document.createElement('button');
             buyButton.type = 'button';
             buyButton.textContent = t('craftingPlanDisplay.buyMissingMaterialsButton');
@@ -564,8 +455,7 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
                 let capturedSessionId = null;
                 try {
                     const panel = buyButton.closest('[class*="SkillActionDetail_skillActionDetail"]');
-                    const inputField = findActionInput(panel);
-                    const numActions = parseInt(inputField?.value) || 1;
+                    const numActions = readActionCount(panel);
                     const fulfillment = computeFulfillment(numActions);
                     const missingMaterials = fulfillment.filter(
                         (material) => material.isTradeable && material.missing > 0
@@ -598,7 +488,7 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
                     }
                     if (!marketplaceSession.isActive(capturedSessionId)) return;
 
-                    const materials = missingMaterials.map((material) => ({ ...material }));
+                    const materials = missingMaterials;
                     activeWorkflowModel = {
                         sessionId: capturedSessionId,
                         materials,
@@ -614,30 +504,7 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
                         return;
                     }
 
-                    const firstMaterial = activeWorkflowModel.materials.find(
-                        (material) => material.isTradeable !== false && material.missing > 0
-                    );
-                    if (!firstMaterial) {
-                        marketplaceSession.end(capturedSessionId);
-                        return;
-                    }
-
-                    const armed = autofillManager.arm({
-                        sessionId: capturedSessionId,
-                        itemHrid: firstMaterial.itemHrid,
-                        enhancementLevel: 0,
-                        modalMode: 'buy',
-                        quantityProvider: () => {
-                            const model = activeWorkflowModel;
-                            if (model?.sessionId !== capturedSessionId) return 0;
-                            return model.byHrid.get(firstMaterial.itemHrid)?.missing ?? 0;
-                        },
-                    });
-                    if (!armed) {
-                        marketplaceSession.end(capturedSessionId);
-                        return;
-                    }
-                    if (!navigateToMarketplace(firstMaterial.itemHrid, 0)) {
+                    if (!armAndNavigate(capturedSessionId, materials[0].itemHrid)) {
                         marketplaceSession.end(capturedSessionId);
                         return;
                     }
@@ -683,37 +550,19 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
         },
     });
     if (breakdown.children.length > 0) {
-        const divider = document.createElement('div');
-        divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
-        content.appendChild(divider);
+        content.appendChild(createPlanDivider());
         content.appendChild(breakdown);
     }
 
     const savings = calculateCraftingSavings(plan);
     if (savings) {
-        const divider = document.createElement('div');
-        divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
-        content.appendChild(divider);
+        content.appendChild(createPlanDivider());
         content.appendChild(
             buildSavingsSection(savings, requestedQuantity, timeCostEnabled, craftMetrics.totalCraftSeconds)
         );
     }
 
-    const costText = formatCraftingPlanSummary(plan, craftMetrics.totalCraftSeconds);
-    const section = createCollapsibleSection(
-        '',
-        t('craftingPlanDisplay.bestCraftingPlanTitle'),
-        costText,
-        content,
-        defaultOpen,
-        0
-    );
-    section.id = UI_ID;
-    section.className = 'mwi-crafting-plan-section';
-    section.refreshInventoryProgress = breakdown.refreshInventory;
-    compactActionPanelSection(section);
-
-    return section;
+    return finishSection(breakdown.refreshInventory);
 }
 
 /**
@@ -773,7 +622,6 @@ async function openCraftingPlanMarketplace(sessionId) {
 function teardownCraftingPlanMarketplaceSession() {
     const sessionId = craftingPlanSessionId ?? activeWorkflowModel?.sessionId ?? null;
     removeMaterialTabsForOwner(MARKETPLACE_OWNER.CRAFTING_PLAN);
-    craftingPlanTabs.length = 0;
 
     if (inventoryUpdateHandler) {
         dataManager.off('items_updated', inventoryUpdateHandler);
@@ -848,12 +696,25 @@ function reinjectCraftingPlanMarketplaceTabs(tabContainer) {
     return createCraftingPlanTabs(model.materials, tabContainer, model.sessionId);
 }
 
-function createCraftingPlanTabs(missingMaterials, tabsContainer = null, sessionId = craftingPlanSessionId) {
+function armAndNavigate(sessionId, itemHrid) {
+    const armed = autofillManager.arm({
+        sessionId,
+        itemHrid,
+        enhancementLevel: 0,
+        modalMode: 'buy',
+        quantityProvider: () => {
+            const model = activeWorkflowModel;
+            if (model?.sessionId !== sessionId) return 0;
+            return model.byHrid.get(itemHrid)?.missing ?? 0;
+        },
+    });
+    return armed && navigateToMarketplace(itemHrid, 0);
+}
+function createCraftingPlanTabs(missingMaterials, tabsContainer, sessionId) {
     const container = tabsContainer || getVisibleMarketplaceTabContainer();
     if (!container || !marketplaceSession.isActive(sessionId)) return false;
 
     removeMaterialTabsForOwner(MARKETPLACE_OWNER.CRAFTING_PLAN);
-    craftingPlanTabs.length = 0;
 
     // The My Listings tab label is localized by the game (zh: 我的挂牌), so match the
     // translated label too.
@@ -868,27 +729,11 @@ function createCraftingPlanTabs(missingMaterials, tabsContainer = null, sessionI
     nativeTabExitCleanup = watchNativeTabExit(container, () => marketplaceSession.end(sessionId));
 
     for (const material of missingMaterials) {
-        const tabRef = { tab: null };
-        // activeWorkflowModel (read inside quantityProvider below) is module-level state,
-        // not a per-iteration loop variable — this intentionally reads its live value when
-        // the quantity provider is invoked later, not a stale snapshot from loop creation.
-        // eslint-disable-next-line no-loop-func
         const handler = () => {
             if (!marketplaceSession.isActive(sessionId)) return;
-            const liveMissing = Number.parseInt(tabRef.tab?.getAttribute('data-missing-quantity') || '0', 10);
+            const liveMissing = Number.parseInt(tab.getAttribute('data-missing-quantity') || '0', 10);
             if (!Number.isFinite(liveMissing) || liveMissing <= 0 || material.isTradeable === false) return;
-            const armed = autofillManager.arm({
-                sessionId,
-                itemHrid: material.itemHrid,
-                enhancementLevel: 0,
-                modalMode: 'buy',
-                quantityProvider: () => {
-                    const model = activeWorkflowModel;
-                    if (model?.sessionId !== sessionId) return 0;
-                    return model.byHrid.get(material.itemHrid)?.missing ?? 0;
-                },
-            });
-            if (!armed || !navigateToMarketplace(material.itemHrid, 0)) marketplaceSession.end(sessionId);
+            if (!armAndNavigate(sessionId, material.itemHrid)) marketplaceSession.end(sessionId);
         };
         const tab = createMaterialTab(
             { ...material, itemName: getItemName(material.itemHrid, material.itemName) },
@@ -896,15 +741,12 @@ function createCraftingPlanTabs(missingMaterials, tabsContainer = null, sessionI
             handler,
             MARKETPLACE_OWNER.CRAFTING_PLAN
         );
-        tabRef.tab = tab;
         container.appendChild(tab);
-        craftingPlanTabs.push(tab);
     }
 
     if (activeWorkflowModel?.returnContext) {
         const returnTab = createCraftingPlanReturnTab(referenceTab, activeWorkflowModel.returnContext, sessionId);
         container.appendChild(returnTab);
-        craftingPlanTabs.push(returnTab);
     }
 
     return true;
@@ -1002,48 +844,24 @@ class CraftingPlanDisplay {
     }
 
     _attachToPanel(panel, actionHrid) {
-        const rebuild = () => {
-            const existing = panel.querySelector(`#${UI_ID}`);
-            const wasOpen = existing?.querySelector('.mwi-section-header span')?.textContent === '▼';
-            if (existing) existing.remove();
-
-            const newUI = buildPlanUI(actionHrid, panel, rebuild, wasOpen);
-            if (!newUI) return;
-
-            const profitSection = panel.querySelector('[data-mwi-profit-display]');
-            if (profitSection) {
-                profitSection.parentNode.insertBefore(newUI, profitSection);
-            } else {
-                panel.appendChild(newUI);
-            }
-        };
-
-        const ui = buildPlanUI(actionHrid, panel, rebuild);
-        if (!ui) return;
-
-        const inputField = findActionInput(panel);
-        if (inputField) attachInputListeners(panel, inputField, () => rebuild());
-
+        let ui;
         const position = () => {
-            const existing = panel.querySelector(`#${UI_ID}`);
-            // Insert before Profitability section
+            if (!ui) return;
             const profitSection = panel.querySelector('[data-mwi-profit-display]');
-
             if (profitSection) {
-                if (existing) {
-                    if (existing.nextElementSibling !== profitSection) {
-                        profitSection.parentNode.insertBefore(existing, profitSection);
-                    }
-                } else {
-                    profitSection.parentNode.insertBefore(ui, profitSection);
-                }
-                return;
-            }
-
-            // Fallback: append to panel
-            if (!existing) panel.appendChild(ui);
+                if (ui.nextElementSibling !== profitSection) profitSection.parentNode.insertBefore(ui, profitSection);
+            } else if (!panel.contains(ui)) panel.appendChild(ui);
         };
-
+        const rebuild = () => {
+            const wasOpen = ui?.querySelector('.mwi-section-header span')?.textContent === '▼';
+            ui?.remove();
+            ui = buildPlanUI(actionHrid, panel, rebuild, wasOpen);
+            position();
+        };
+        ui = buildPlanUI(actionHrid, panel, rebuild);
+        if (!ui) return;
+        const inputField = findActionInput(panel);
+        if (inputField) attachInputListeners(panel, inputField, rebuild);
         position();
 
         // Watch for profit section or crafting plan being added/removed

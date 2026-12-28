@@ -40,36 +40,6 @@ vi.mock('./openable-analytics-data-collector.js', () => ({
     },
 }));
 
-// A few `openableAnalytics.*` keys used here (actualLabel, expectedLabel, partialLabel,
-// lifetimeScopeLabel, luckTooltip) already exist in src/locales/en.js; the rest (luckShortLabel,
-// viewAnalyticsLink, gainedItemPartialTooltip, luckUnavailableTooltip) are merged centrally
-// elsewhere and aren't there yet. Mock i18n.js with the exact English text the production code
-// was written against, mirroring the real i18n.js fallback contract (unknown key -> key itself).
-const OPENABLE_ANALYTICS_FIXTURE = {
-    actualLabel: 'Actual',
-    expectedLabel: 'Expected',
-    luckShortLabel: 'Luck',
-    partialLabel: '[Partial]',
-    gainedItemPartialTooltip: 'One or more gained items could not be priced.',
-    luckTooltip:
-        'Luck is Actual loot value minus Expected loot value. It does not include the container/key cost and is not opening profit.',
-    luckUnavailableTooltip: "Some required values are missing, so Luck can't be calculated. {{luckTooltip}}",
-    viewAnalyticsLink: 'View Analytics',
-    lifetimeScopeLabel: 'Lifetime',
-    valueSourceShop: 'Shop: {{cost}} {{currency}} at {{perToken}} each = {{unit}} per item',
-    valueSourceCurrency: 'Per token: {{perToken}}',
-};
-
-vi.mock('../../../core/i18n.js', () => ({
-    default: { getLocale: () => 'en' },
-    t: (key, params = {}) => {
-        const shortKey = key.replace(/^openableAnalytics\./, '');
-        const template = OPENABLE_ANALYTICS_FIXTURE[shortKey];
-        if (template === undefined) return key;
-        return template.replace(/\{\{(\w+)\}\}/g, (match, name) => (name in params ? String(params[name]) : match));
-    },
-}));
-
 const {
     default: openableAnalyticsModalInjector,
     MODAL_CONTENT_CLASS,
@@ -110,14 +80,14 @@ function monetaryRecord(overrides = {}) {
         containerHrid: '/items/chest',
         containerCount: 6,
         gainedItems: [
-            { itemHrid: '/items/coin', enhancementLevel: 0, count: 42938 },
+            { itemHrid: '/items/coin', enhancementLevel: 0, count: 1068938 },
             { itemHrid: '/items/shard_of_protection', enhancementLevel: 0, count: 8 },
             { itemHrid: '/items/pearl', enhancementLevel: 0, count: 1 },
         ],
         actualValue: 1470000,
         actualValueComplete: true,
         actualValueBreakdown: [
-            { itemHrid: '/items/coin', enhancementLevel: 0, count: 42938, value: 42938, resolved: true },
+            { itemHrid: '/items/coin', enhancementLevel: 0, count: 1068938, value: 1068938, resolved: true },
             { itemHrid: '/items/shard_of_protection', enhancementLevel: 0, count: 8, value: 400000, resolved: true },
             { itemHrid: '/items/pearl', enhancementLevel: 0, count: 1, value: 1062, resolved: true },
         ],
@@ -130,7 +100,9 @@ function monetaryRecord(overrides = {}) {
     };
 }
 
+const viewAnalytics = vi.fn();
 beforeEach(() => {
+    viewAnalytics.mockClear();
     mocks.registrations = [];
     mocks.unsubscribeCollectorCallbacks = [];
     mocks.latestRecord = monetaryRecord();
@@ -145,7 +117,7 @@ beforeEach(() => {
     };
     document.body.innerHTML = '';
     openableAnalyticsModalInjector.cleanup();
-    openableAnalyticsModalInjector.initialize();
+    openableAnalyticsModalInjector.initialize({ onViewAnalytics: viewAnalytics });
 });
 
 describe('modal ownership (section 5)', () => {
@@ -160,9 +132,8 @@ describe('modal ownership (section 5)', () => {
     });
 
     test('does not touch a modalContent node from an unrelated class match', () => {
-        const other = document.createElement('div');
+        const other = buildModal();
         other.className = 'SomeOtherPanel_modalContent__abc';
-        document.body.appendChild(other);
 
         modalCallbacks().forEach((cb) => cb(other));
 
@@ -210,8 +181,8 @@ describe('modal ownership (section 5)', () => {
         modalCallbacks().forEach((cb) => cb(modal));
         expect(modal.querySelectorAll(`.${LINE_CLASS}`)).toHaveLength(1);
 
-        // React reuses the same modalContent node for a later buff-only result.
-        modal.querySelector(`[class*="Inventory_gainedItems"]`)?.remove();
+        expect(modal.querySelectorAll(`.${ITEM_VALUE_LABEL_CLASS}`)).toHaveLength(2);
+        // Data may arrive before React replaces the previous reward icons.
         mocks.latestRecord = {
             containerHrid: '/items/seal_of_rare_find',
             containerCount: 1,
@@ -236,9 +207,7 @@ describe('footer UI contract (section 6)', () => {
         const modal = buildModal();
         modalCallbacks().forEach((cb) => cb(modal));
 
-        expect(modal.textContent).toContain('Actual');
-        expect(modal.textContent).toContain('Expected');
-        expect(modal.textContent).toContain('Luck');
+        expect(modal.textContent).toContain('Actual 1,470K · Expected 2,190K · Luck -720K (-32.9%)');
         expect(modal.textContent).not.toMatch(/\d+ opened/);
     });
 
@@ -299,7 +268,7 @@ describe('footer UI contract (section 6)', () => {
         const modal = buildModal();
         modalCallbacks().forEach((cb) => cb(modal));
 
-        expect(modal.textContent).toMatch(/Lifetime ×10/);
+        expect(modal.textContent).toContain('Lifetime ×10 · Luck -1,300K (-20.6%)');
     });
 
     test('imported-only Lifetime history (this is the first live event) still shows a Lifetime row', () => {
@@ -315,7 +284,7 @@ describe('footer UI contract (section 6)', () => {
         const modal = buildModal();
         modalCallbacks().forEach((cb) => cb(modal));
 
-        expect(modal.textContent).toMatch(/Lifetime ×501/);
+        expect(modal.textContent).toContain('Lifetime ×501 · Luck -720K (-32.9%)');
     });
 
     test('AGG-1: Lifetime Luck is hidden when one folded valuation record is not Luck-eligible', () => {
@@ -380,13 +349,24 @@ describe('per-item value labels (section 7)', () => {
         expect(itemContainersOf(modal)[0].querySelector(`.${ITEM_VALUE_LABEL_CLASS}`)).toBeNull();
     });
 
-    test('re-rendering updates labels in place rather than adding a second one', () => {
+    test('collector updates replace item values, footer and analytics target on the mounted modal', () => {
         const modal = buildModal(3);
         modalCallbacks().forEach((cb) => cb(modal));
-        modalCallbacks().forEach((cb) => cb(modal));
-
+        expect(mocks.unsubscribeCollectorCallbacks).toHaveLength(1);
+        mocks.latestRecord = monetaryRecord({
+            containerHrid: '/items/other',
+            actualValue: 1870000,
+            luckValue: -320000,
+            luckPercent: -14.6,
+        });
+        mocks.latestRecord.actualValueBreakdown[1].value = 800000;
+        mocks.unsubscribeCollectorCallbacks[0](mocks.latestRecord);
         const items = itemContainersOf(modal);
         expect(items[1].querySelectorAll(`.${ITEM_VALUE_LABEL_CLASS}`)).toHaveLength(1);
+        expect(items[1].querySelector(`.${ITEM_VALUE_LABEL_CLASS}`).textContent).toBe('≈800K');
+        expect(modal.textContent).toContain('Luck -320K (-14.6%)');
+        modal.querySelector('.toolasha-openable-analytics-view-link').click();
+        expect(viewAnalytics).toHaveBeenCalledWith('/items/other');
     });
 
     test('DOM item-count/breakdown mismatch clears any previously stamped labels before failing closed', () => {
@@ -437,7 +417,7 @@ describe('derived value tooltips', () => {
                         source: 'shopRedemption',
                         currencyHrid: '/items/enchanted_token',
                         tokenCost: 27000,
-                        outputCount: 1,
+                        outputCount: 2,
                     },
                 },
             ],
@@ -447,7 +427,8 @@ describe('derived value tooltips', () => {
 
         const label = itemContainersOf(modal)[0].querySelector(`.${ITEM_VALUE_LABEL_CLASS}`);
         expect(label.title).toContain('27,000');
-        expect(label.title).toContain('2,870 each');
+        expect(label.title).toContain('/items/enchanted_token');
+        expect(label.title).toContain('5,741 each');
         expect(label.title).toContain('77.5M per item');
     });
 

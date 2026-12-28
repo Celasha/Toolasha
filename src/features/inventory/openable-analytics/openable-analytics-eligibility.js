@@ -17,19 +17,20 @@ export const OPENABLE_MODEL_STATUS = Object.freeze({
 });
 
 function getCurrentDropTable(containerHrid) {
-    if (!containerHrid || !dataManager.getItemDetails(containerHrid)) return { status: 'unknown', dropTable: null };
+    if (!containerHrid || !dataManager.getItemDetails(containerHrid))
+        return { status: OPENABLE_MODEL_STATUS.UNKNOWN, dropTable: null };
 
     const openableLootDropMap = dataManager.getInitClientData?.()?.openableLootDropMap;
     if (!openableLootDropMap || typeof openableLootDropMap !== 'object') {
-        return { status: 'unknown', dropTable: null };
+        return { status: OPENABLE_MODEL_STATUS.UNKNOWN, dropTable: null };
     }
 
     const dropTable = openableLootDropMap[containerHrid];
     if (!Array.isArray(dropTable) || dropTable.length === 0) {
-        return { status: 'no_item_loot', dropTable: [] };
+        return { status: OPENABLE_MODEL_STATUS.NO_ITEM_LOOT, dropTable: [] };
     }
 
-    return { status: 'present', dropTable };
+    return { status: classifyDropTable(dropTable), dropTable };
 }
 
 /**
@@ -42,10 +43,10 @@ function getCurrentDropTable(containerHrid) {
  * @returns {'randomized'|'deterministic'|'no_item_loot'|'unknown'}
  */
 export function getOpenableModelStatus(containerHrid) {
-    const { status, dropTable } = getCurrentDropTable(containerHrid);
-    if (status === 'unknown') return OPENABLE_MODEL_STATUS.UNKNOWN;
-    if (status === 'no_item_loot') return OPENABLE_MODEL_STATUS.NO_ITEM_LOOT;
+    return getCurrentDropTable(containerHrid).status;
+}
 
+function classifyDropTable(dropTable) {
     let activeDrops = 0;
     let randomized = false;
 
@@ -55,36 +56,29 @@ export function getOpenableModelStatus(containerHrid) {
         if (rate <= 0) continue;
 
         activeDrops += 1;
-        if (!drop?.itemHrid) return OPENABLE_MODEL_STATUS.UNKNOWN;
-
-        const minCount = drop?.minCount;
-        const maxCount = drop?.maxCount;
-        if (!Number.isFinite(minCount) || !Number.isFinite(maxCount)) {
-            // A probability below 1 already proves variance even if count metadata is incomplete.
-            if (rate !== 1) {
-                randomized = true;
-                continue;
-            }
-            return OPENABLE_MODEL_STATUS.UNKNOWN;
+        if (!drop.itemHrid) return OPENABLE_MODEL_STATUS.UNKNOWN;
+        // A probability below 1 already proves variance even if count metadata is incomplete.
+        if (rate !== 1) {
+            randomized = true;
+            continue;
         }
-
-        if (rate !== 1 || minCount !== maxCount) randomized = true;
+        const { minCount, maxCount } = drop;
+        if (!Number.isFinite(minCount) || !Number.isFinite(maxCount)) return OPENABLE_MODEL_STATUS.UNKNOWN;
+        if (minCount !== maxCount) randomized = true;
     }
 
     if (activeDrops === 0) return OPENABLE_MODEL_STATUS.NO_ITEM_LOOT;
     return randomized ? OPENABLE_MODEL_STATUS.RANDOMIZED : OPENABLE_MODEL_STATUS.DETERMINISTIC;
 }
 
-function getDeterministicExpectedTotals(containerHrid, containerCount) {
+function getDeterministicExpectedTotals(dropTable, containerCount) {
     if (!Number.isSafeInteger(containerCount) || containerCount <= 0) return null;
-    if (getOpenableModelStatus(containerHrid) !== OPENABLE_MODEL_STATUS.DETERMINISTIC) return null;
-
-    const { dropTable } = getCurrentDropTable(containerHrid);
     const totals = {};
     for (const drop of dropTable) {
         if (!(drop?.dropRate > 0)) continue;
         const count = drop.minCount * containerCount;
         if (!Number.isSafeInteger(count) || count < 0) return null;
+        if (count === 0) continue;
         totals[drop.itemHrid] = (totals[drop.itemHrid] || 0) + count;
     }
     return totals;
@@ -104,14 +98,11 @@ function normalizeObservedTotals(gainedItems) {
 
 function normalizedTotalsEqual(left, right) {
     if (!left || !right) return false;
-    const leftKeys = Object.keys(left)
-        .filter((key) => left[key] !== 0)
-        .sort();
-    const rightKeys = Object.keys(right)
-        .filter((key) => right[key] !== 0)
-        .sort();
-    if (leftKeys.length !== rightKeys.length) return false;
-    return leftKeys.every((key, index) => key === rightKeys[index] && left[key] === right[key]);
+    const keys = Object.keys(left);
+    return (
+        keys.length === Object.keys(right).length &&
+        keys.every((key) => Object.hasOwn(right, key) && left[key] === right[key])
+    );
 }
 
 /**
@@ -127,7 +118,7 @@ function normalizedTotalsEqual(left, right) {
  * @returns {boolean}
  */
 export function shouldTrackOpenableOpening(containerHrid, containerCount, gainedItems = []) {
-    const modelStatus = getOpenableModelStatus(containerHrid);
+    const { status: modelStatus, dropTable } = getCurrentDropTable(containerHrid);
     if (modelStatus === OPENABLE_MODEL_STATUS.RANDOMIZED || modelStatus === OPENABLE_MODEL_STATUS.UNKNOWN) {
         return true;
     }
@@ -137,7 +128,7 @@ export function shouldTrackOpenableOpening(containerHrid, containerCount, gained
         return observedTotals === null || Object.keys(observedTotals).length > 0;
     }
 
-    const expectedTotals = getDeterministicExpectedTotals(containerHrid, containerCount);
+    const expectedTotals = getDeterministicExpectedTotals(dropTable, containerCount);
     return !normalizedTotalsEqual(observedTotals, expectedTotals);
 }
 

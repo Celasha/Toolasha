@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('../../core/config.js', () => ({
     default: {
@@ -61,6 +61,7 @@ describe('InventorySort.renderBadgesForItem outlier warning icons', () => {
         inventorySort.currentMode = 'ask';
         const itemElem = buildItemElem({ askValue: 5000, priceOutlier: '0' });
         inventorySort.renderBadgesForItem(itemElem);
+        const original = itemElem.querySelector('.mwi-stack-price');
 
         itemElem.dataset.priceOutlier = '1';
         inventorySort.renderBadgesForItem(itemElem);
@@ -69,6 +70,7 @@ describe('InventorySort.renderBadgesForItem outlier warning icons', () => {
         expect(badge.textContent).toBe('K5000:0 ⚠');
         expect(badge.title).toBe('outlier-tooltip');
         expect(itemElem.querySelectorAll('.mwi-stack-price').length).toBe(1);
+        expect(badge).toBe(original);
     });
 });
 
@@ -133,7 +135,11 @@ describe('InventorySort with more than one inventory in the page', () => {
 });
 
 describe('InventorySort collapse all button', () => {
-    const buildCategories = (labels) => {
+    beforeEach(async () => {
+        const config = (await import('../../core/config.js')).default;
+        config.getSetting.mockImplementation((key) => key === 'invSort_collapseAll');
+    });
+    const buildCategories = (labels, hidden = '') => {
         document.body.innerHTML = `<div class="Inventory_items__x"><div class="TabPanel_tabPanel__x">${labels
             .map(
                 (label) =>
@@ -141,6 +147,11 @@ describe('InventorySort collapse all button', () => {
             )
             .join('')}</div></div>`;
         const inventory = document.querySelector('.Inventory_items__x');
+        if (hidden)
+            inventory.insertAdjacentHTML(
+                'beforeend',
+                `<div class="TabPanel_tabPanel__x TabPanel_hidden__x"><div class="Inventory_itemGrid__x"><span class="Inventory_categoryButton__x">${hidden}</span></div></div>`
+            );
         // The game folds and unfolds a heading by redrawing its text
         document.querySelectorAll('.Inventory_categoryButton__x').forEach((heading) => {
             const name = heading.textContent.replace(/^\+ /, '');
@@ -157,7 +168,6 @@ describe('InventorySort collapse all button', () => {
         config.getSetting.mockImplementation(() => false);
         inventorySort.injectSortControls(buildCategories(['Food']));
         expect(document.querySelector('.mwi-inventory-collapse-all')).toBeNull();
-        config.getSetting.mockImplementation((key) => key === 'invSort_collapseAll');
     });
 
     test('folds every open heading, then opens them all again', () => {
@@ -176,12 +186,12 @@ describe('InventorySort collapse all button', () => {
     });
 
     test('leaves out headings that are hidden and tabs that are not showing', () => {
-        const inventory = buildCategories(['Food', 'Drinks']);
+        const inventory = buildCategories(['Food', 'Drinks'], 'Loots');
         headings()[0].style.display = 'none';
         inventorySort.injectSortControls(inventory);
 
         document.querySelector('.mwi-inventory-collapse-all').click();
 
-        expect(headings().map((heading) => heading.textContent)).toEqual(['Food', '+ Drinks (3)']);
+        expect(headings().map((heading) => heading.textContent)).toEqual(['Food', '+ Drinks (3)', 'Loots']);
     });
 });

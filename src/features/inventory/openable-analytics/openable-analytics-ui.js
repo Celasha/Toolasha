@@ -13,7 +13,9 @@ import domObserver from '../../../core/dom-observer.js';
 import { formatLargeNumber, formatFixed } from '../../../utils/formatters.js';
 import { getItemName } from '../../../utils/game-i18n.js';
 import openableAnalyticsDataCollector from './openable-analytics-data-collector.js';
-import openableAnalyticsModalInjector, { formatLuckPercent, luckColor } from './openable-analytics-modal-injector.js';
+import openableAnalyticsModalInjector from './openable-analytics-modal-injector.js';
+import { aggregateLuck } from './openable-analytics-luck.js';
+import { formatLuckPercent, formatPercent, luckColor } from './openable-analytics-formatters.js';
 import { detectImportSource, parseEdibleExport, parseCombatSuiteExport } from './openable-analytics-import-parsers.js';
 import { calculateOpeningCost, calculateEntryKeyCost } from './openable-analytics-cost.js';
 import { calculateCharacterLuck } from './openable-analytics-character.js';
@@ -28,11 +30,6 @@ const IMPORT_SOURCE_LABELS = {
     'import:edible': 'Edible Tools',
     'import:mwi-combat-suite': 'MWI Combat Suite',
 };
-
-function containerLabel(containerHrid) {
-    const details = dataManager.getItemDetails(containerHrid);
-    return getItemName(containerHrid, details?.name || containerHrid);
-}
 
 function containerSortIndex(containerHrid) {
     return dataManager.getItemDetails(containerHrid)?.sortIndex ?? 9999;
@@ -59,9 +56,8 @@ function readEdibleLocalStorage() {
 }
 
 /**
- * Sort Loot rows: positive known value descending, then known-zero rows, then unavailable-value
- * rows, then alphabetically by display name as a tie-breaker. Uses property existence (not
- * truthiness) so a legitimate resolved value of 0 is never treated the same as "unavailable".
+ * Positive known values sort descending with stable ties. Zero and unavailable
+ * values follow in separate alphabetical groups, using key presence to distinguish them.
  */
 function sortLootEntries(entries, itemValueTotals) {
     const rank = (itemHrid) => {
@@ -75,6 +71,33 @@ function sortLootEntries(entries, itemValueTotals) {
         if (rankA === 0) return itemValueTotals[hridB] - itemValueTotals[hridA];
         return itemLabel(hridA).localeCompare(itemLabel(hridB));
     });
+}
+
+function column(label, valueText, color) {
+    const col = document.createElement('div');
+    col.style.textAlign = 'right';
+    const header = document.createElement('div');
+    header.style.cssText = 'opacity:0.7; font-size:11px;';
+    header.textContent = label;
+    const value = document.createElement('div');
+    value.textContent = valueText;
+    if (color) value.style.color = color;
+    col.appendChild(header);
+    col.appendChild(value);
+    return col;
+}
+
+function amountColumn(label, value, percent = null) {
+    return value === null
+        ? column(label, '—')
+        : column(label, formatSignedLargeNumber(value) + formatLuckPercent(percent), luckColor(value));
+}
+
+function appendImportHeading(wrapper, title) {
+    const heading = document.createElement('div');
+    heading.textContent = title;
+    heading.style.cssText = 'font-weight:600; font-size:12px; margin-bottom:6px;';
+    wrapper.appendChild(heading);
 }
 
 class OpenableAnalyticsUI {
@@ -138,7 +161,7 @@ class OpenableAnalyticsUI {
         button.className = className;
         button.textContent = '🎁';
         button.title = t('openableAnalytics.title');
-        button.setAttribute('aria-label', t('openableAnalytics.title'));
+        button.setAttribute('aria-label', button.title);
         button.onclick = () => this.showPopup();
         return button;
     }
@@ -171,11 +194,7 @@ class OpenableAnalyticsUI {
             'cursor:pointer; font-size:14px; opacity:0.7; padding:2px 4px; border-radius:3px; line-height:1; background:none; border:none; display:inline-flex; align-items:center;';
 
         const toggle = container.querySelector('#mwi-networth-toggle');
-        if (toggle?.nextSibling) {
-            container.insertBefore(button, toggle.nextSibling);
-        } else {
-            container.appendChild(button);
-        }
+        container.insertBefore(button, toggle?.nextSibling ?? null);
     }
 
     /**
@@ -186,10 +205,8 @@ class OpenableAnalyticsUI {
      */
     showPopup({ containerHrid } = {}) {
         this.scope = 'lifetime';
-        this.expandedContainer =
-            containerHrid && openableAnalyticsDataCollector.getKnownContainers().includes(containerHrid)
-                ? containerHrid
-                : null;
+        this.expandedContainer = containerHrid || null;
+        this.deleteContainerError = null;
         this.manageDataOpen = false;
         this.pendingImport = null;
 
@@ -299,8 +316,6 @@ class OpenableAnalyticsUI {
     setScope(scope) {
         if (scope === this.scope) return;
         this.scope = scope;
-        const stillExists = this.getContainersForScope().includes(this.expandedContainer);
-        if (!stillExists) this.expandedContainer = null;
         this.renderBody();
     }
 
@@ -316,18 +331,29 @@ class OpenableAnalyticsUI {
         this.popupBody.appendChild(this.buildScopeToggle());
 
         const containers = this.getContainersForScope();
-        if (!this.getContainersForScope().includes(this.expandedContainer)) {
+        if (!containers.includes(this.expandedContainer)) {
             this.expandedContainer = null;
         }
 
         if (containers.length === 0) {
             this.popupBody.appendChild(this.buildEmptyState());
         } else {
-            const characterSummary = this.buildCharacterSummary(containers);
+            const entries = containers.map((containerHrid) => ({
+                containerHrid,
+                aggregate: this.getAggregate(containerHrid),
+            }));
+            const characterSummary = this.buildCharacterSummary(entries);
             if (characterSummary) this.popupBody.appendChild(characterSummary);
-            this.popupBody.appendChild(this.buildAccordion(containers));
+            this.popupBody.appendChild(this.buildAccordion(entries));
         }
 
+        // The collector removes the row synchronously, before the save reports a failure.
+        if (this.deleteContainerError) {
+            const error = document.createElement('div');
+            error.style.cssText = `margin-top:6px; font-size:12px; color:${config.COLOR_WARNING};`;
+            error.textContent = this.deleteContainerError;
+            this.popupBody.appendChild(error);
+        }
         this.popupBody.appendChild(this.buildManageData());
     }
 
@@ -381,34 +407,18 @@ class OpenableAnalyticsUI {
     /**
      * Character-wide Actual / Expected / Luck across every container in the current scope. A single
      * container would only repeat its own row, so the summary needs at least two.
-     * @param {Array<string>} containers
+     * @param {Array<{containerHrid: string, aggregate: Object}>} containers
      * @returns {HTMLElement|null}
      */
     buildCharacterSummary(containers) {
         if (containers.length < 2) return null;
 
-        const character = calculateCharacterLuck(
-            containers.map((containerHrid) => ({ containerHrid, aggregate: this.getAggregate(containerHrid) }))
-        );
+        const character = calculateCharacterLuck(containers);
         if (character.includedCount === 0) return null;
 
         const wrapper = document.createElement('div');
         wrapper.className = 'toolasha-openable-analytics-character';
         wrapper.style.cssText = 'border:1px solid #3a3a3a; border-radius:6px; padding:8px 10px; margin-bottom:14px;';
-
-        const column = (label, valueText, color) => {
-            const col = document.createElement('div');
-            col.style.textAlign = 'right';
-            const header = document.createElement('div');
-            header.style.cssText = 'opacity:0.7; font-size:11px;';
-            header.textContent = label;
-            const value = document.createElement('div');
-            value.textContent = valueText;
-            if (color) value.style.color = color;
-            col.appendChild(header);
-            col.appendChild(value);
-            return col;
-        };
 
         const row = document.createElement('div');
         row.style.cssText = 'display:flex; align-items:center; gap:12px; font-size:13px;';
@@ -420,10 +430,7 @@ class OpenableAnalyticsUI {
         row.appendChild(column(t('openableAnalytics.actualLabel'), formatLargeNumber(character.actualTotal)));
         row.appendChild(column(t('openableAnalytics.expectedLabel'), formatLargeNumber(character.expectedTotal)));
 
-        const luckText =
-            formatSignedLargeNumber(character.luckValue) +
-            (character.luckPercent !== null ? formatLuckPercent(character.luckPercent) : '');
-        const luckCol = column(t('openableAnalytics.luckLabel'), luckText, luckColor(character.luckValue));
+        const luckCol = amountColumn(t('openableAnalytics.luckLabel'), character.luckValue, character.luckPercent);
         luckCol.firstChild.title = t('openableAnalytics.luckTooltip');
         row.appendChild(luckCol);
         wrapper.appendChild(row);
@@ -455,17 +462,18 @@ class OpenableAnalyticsUI {
         wrapper.style.cssText = 'margin-bottom:16px;';
 
         // Stable game-native order (item sortIndex) - never reordered by Luck/value/count/recent activity.
-        const sorted = [...containers].sort((a, b) => containerSortIndex(a) - containerSortIndex(b));
+        const sorted = [...containers].sort(
+            (a, b) => containerSortIndex(a.containerHrid) - containerSortIndex(b.containerHrid)
+        );
 
-        for (const containerHrid of sorted) {
-            wrapper.appendChild(this.buildAccordionRow(containerHrid));
+        for (const { containerHrid, aggregate } of sorted) {
+            wrapper.appendChild(this.buildAccordionRow(containerHrid, aggregate));
         }
 
         return wrapper;
     }
 
-    buildAccordionRow(containerHrid) {
-        const aggregate = this.getAggregate(containerHrid);
+    buildAccordionRow(containerHrid, aggregate) {
         const isOpen = this.expandedContainer === containerHrid;
 
         const details = document.createElement('details');
@@ -484,12 +492,7 @@ class OpenableAnalyticsUI {
         const name = document.createElement('span');
         name.style.cssText =
             'flex:1; min-width:0; display:flex; align-items:center; gap:5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;';
-        const icon = this.createItemIcon(containerHrid, 16);
-        if (icon) name.appendChild(icon);
-        const nameText = document.createElement('span');
-        nameText.textContent = containerLabel(containerHrid);
-        nameText.style.cssText = 'overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0;';
-        name.appendChild(nameText);
+        this.appendItemLabel(name, containerHrid);
 
         const count = document.createElement('span');
         count.textContent = `×${aggregate.containersOpened}`;
@@ -504,29 +507,21 @@ class OpenableAnalyticsUI {
             count.appendChild(infoMark);
         }
 
-        const luckEligible =
-            (aggregate.valuationRecordCount || 0) > 0 &&
-            aggregate.luckEligibleRecordCount === aggregate.valuationRecordCount;
-        const luckValue = luckEligible ? aggregate.actualValueTotal - aggregate.expectedValueTotal : null;
-        const luckPercent =
-            luckEligible && aggregate.expectedValueTotal > 0 ? (luckValue / aggregate.expectedValueTotal) * 100 : null;
+        const { luckEligible, luckValue, luckPercent } = aggregateLuck(aggregate);
 
         const luck = document.createElement('span');
         luck.style.cssText = 'flex-shrink:0; min-width:56px; text-align:right;';
         if (!luckEligible) {
             luck.textContent = '—';
         } else if (luckPercent !== null) {
-            luck.textContent = formatLuckPercent(luckPercent)
-                .trim()
-                .replace(/^\(|\)$/g, '');
-            luck.style.color = luckColor(luckValue);
+            luck.textContent = formatPercent(luckPercent);
         } else {
             // Complete Expected of exactly zero: percent is meaningless, but the absolute Luck
             // value is still valid - show that instead of making the row look unavailable.
             luck.textContent = formatSignedLargeNumber(luckValue);
-            luck.style.color = luckColor(luckValue);
         }
 
+        if (luckEligible) luck.style.color = luckColor(luckValue);
         summary.appendChild(name);
         summary.appendChild(count);
         summary.appendChild(luck);
@@ -543,12 +538,7 @@ class OpenableAnalyticsUI {
         const wrapper = document.createElement('div');
         wrapper.style.cssText = 'padding:10px 4px 4px 4px;';
 
-        const luckEligible =
-            (aggregate.valuationRecordCount || 0) > 0 &&
-            aggregate.luckEligibleRecordCount === aggregate.valuationRecordCount;
-        const luckValue = luckEligible ? aggregate.actualValueTotal - aggregate.expectedValueTotal : null;
-        const luckPercent =
-            luckEligible && aggregate.expectedValueTotal > 0 ? (luckValue / aggregate.expectedValueTotal) * 100 : null;
+        const { luckEligible, luckValue, luckPercent } = aggregateLuck(aggregate);
 
         const actualComplete = (aggregate.actualValuePartialEvents || 0) === 0;
         const openingCost = calculateOpeningCost(containerHrid, aggregate.containersOpened);
@@ -568,39 +558,9 @@ class OpenableAnalyticsUI {
         const expectedHasAny = aggregate.expectedValueAvailableEvents > 0;
         expectedCol.innerHTML = `<div style="opacity:0.7; font-size:11px;">${t('openableAnalytics.expectedLabel')}</div>${expectedHasAny ? formatLargeNumber(aggregate.expectedValueTotal) : '—'}`;
 
-        const profitCol = document.createElement('div');
-        profitCol.style.textAlign = 'right';
-        const profitHeader = document.createElement('div');
-        profitHeader.style.cssText = 'opacity:0.7; font-size:11px;';
-        profitHeader.textContent = t('openableAnalytics.profitLabel');
-        const profitValueEl = document.createElement('div');
-        if (!profitEligible) {
-            profitValueEl.textContent = '—';
-        } else {
-            profitValueEl.textContent = formatSignedLargeNumber(profitValue);
-            profitValueEl.style.color = luckColor(profitValue);
-        }
-        profitCol.appendChild(profitHeader);
-        profitCol.appendChild(profitValueEl);
-
-        const luckCol = document.createElement('div');
-        luckCol.style.textAlign = 'right';
-        const luckHeader = document.createElement('div');
-        luckHeader.style.cssText = 'opacity:0.7; font-size:11px;';
-        const luckInfo = document.createElement('span');
-        luckInfo.textContent = t('openableAnalytics.luckLabel');
-        luckInfo.title = t('openableAnalytics.luckTooltip');
-        luckHeader.appendChild(luckInfo);
-        const luckValueEl = document.createElement('div');
-        if (!luckEligible) {
-            luckValueEl.textContent = '—';
-        } else {
-            luckValueEl.textContent =
-                formatSignedLargeNumber(luckValue) + (luckPercent !== null ? formatLuckPercent(luckPercent) : '');
-            luckValueEl.style.color = luckColor(luckValue);
-        }
-        luckCol.appendChild(luckHeader);
-        luckCol.appendChild(luckValueEl);
+        const profitCol = amountColumn(t('openableAnalytics.profitLabel'), profitValue);
+        const luckCol = amountColumn(t('openableAnalytics.luckLabel'), luckEligible ? luckValue : null, luckPercent);
+        luckCol.firstChild.title = t('openableAnalytics.luckTooltip');
 
         summaryRow.appendChild(actualCol);
         summaryRow.appendChild(expectedCol);
@@ -613,30 +573,13 @@ class OpenableAnalyticsUI {
             entryKeyRow.style.cssText =
                 'display:flex; justify-content:space-between; margin-bottom:10px; font-size:13px;';
 
-            const entryKeyCol = document.createElement('div');
-            const entryKeyHeader = document.createElement('div');
-            entryKeyHeader.style.cssText = 'opacity:0.7; font-size:11px;';
-            entryKeyHeader.textContent = t('openableAnalytics.entryKeyCostLabel');
-            entryKeyHeader.title = t('openableAnalytics.entryKeyCostTooltip');
-            const entryKeyValueEl = document.createElement('div');
-            entryKeyValueEl.textContent = entryKeyCost.complete ? formatLargeNumber(entryKeyCost.cost) : '—';
-            entryKeyCol.appendChild(entryKeyHeader);
-            entryKeyCol.appendChild(entryKeyValueEl);
-
-            const netProfitCol = document.createElement('div');
-            netProfitCol.style.textAlign = 'right';
-            const netProfitHeader = document.createElement('div');
-            netProfitHeader.style.cssText = 'opacity:0.7; font-size:11px;';
-            netProfitHeader.textContent = t('openableAnalytics.netProfitLabel');
-            const netProfitValueEl = document.createElement('div');
-            if (!netProfitEligible) {
-                netProfitValueEl.textContent = '—';
-            } else {
-                netProfitValueEl.textContent = formatSignedLargeNumber(netProfitValue);
-                netProfitValueEl.style.color = luckColor(netProfitValue);
-            }
-            netProfitCol.appendChild(netProfitHeader);
-            netProfitCol.appendChild(netProfitValueEl);
+            const entryKeyCol = column(
+                t('openableAnalytics.entryKeyCostLabel'),
+                entryKeyCost.complete ? formatLargeNumber(entryKeyCost.cost) : '—'
+            );
+            entryKeyCol.style.textAlign = '';
+            entryKeyCol.firstChild.title = t('openableAnalytics.entryKeyCostTooltip');
+            const netProfitCol = amountColumn(t('openableAnalytics.netProfitLabel'), netProfitValue);
 
             entryKeyRow.appendChild(entryKeyCol);
             entryKeyRow.appendChild(netProfitCol);
@@ -652,28 +595,19 @@ class OpenableAnalyticsUI {
 
         wrapper.appendChild(this.buildLootTable(aggregate));
 
-        if (this.expandedContainer) {
-            const deleteRow = document.createElement('div');
-            deleteRow.style.cssText = 'margin-top:10px;';
-            const deleteButton = document.createElement('button');
-            deleteButton.type = 'button';
-            deleteButton.textContent = t('openableAnalytics.deleteContainerButton', {
-                containerName: containerLabel(containerHrid),
-            });
-            deleteButton.disabled = this.mutationInFlight;
-            deleteButton.style.cssText = this.destructiveButtonStyle();
-            deleteButton.onclick = () => this.handleDeleteContainer(containerHrid);
-            deleteRow.appendChild(deleteButton);
+        const deleteRow = document.createElement('div');
+        deleteRow.style.cssText = 'margin-top:10px;';
+        const deleteButton = document.createElement('button');
+        deleteButton.type = 'button';
+        deleteButton.textContent = t('openableAnalytics.deleteContainerButton', {
+            containerName: itemLabel(containerHrid),
+        });
+        deleteButton.disabled = this.mutationInFlight;
+        deleteButton.style.cssText = this.destructiveButtonStyle();
+        deleteButton.onclick = () => this.handleDeleteContainer(containerHrid);
+        deleteRow.appendChild(deleteButton);
 
-            if (this.deleteContainerError?.containerHrid === containerHrid) {
-                const error = document.createElement('div');
-                error.style.cssText = `margin-top:6px; font-size:12px; color:${config.COLOR_WARNING};`;
-                error.textContent = this.deleteContainerError.message;
-                deleteRow.appendChild(error);
-            }
-
-            wrapper.appendChild(deleteRow);
-        }
+        wrapper.appendChild(deleteRow);
 
         return wrapper;
     }
@@ -716,12 +650,7 @@ class OpenableAnalyticsUI {
                 'padding:2px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:0;';
             const itemCellInner = document.createElement('div');
             itemCellInner.style.cssText = 'display:flex; align-items:center; gap:5px; min-width:0;';
-            const icon = this.createItemIcon(itemHrid, 16);
-            if (icon) itemCellInner.appendChild(icon);
-            const nameSpan = document.createElement('span');
-            nameSpan.textContent = itemLabel(itemHrid);
-            nameSpan.style.cssText = 'overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0;';
-            itemCellInner.appendChild(nameSpan);
+            this.appendItemLabel(itemCellInner, itemHrid);
             itemCell.appendChild(itemCellInner);
 
             const qtyCell = document.createElement('td');
@@ -742,6 +671,15 @@ class OpenableAnalyticsUI {
         return wrapper;
     }
 
+    /** @private */
+    appendItemLabel(parent, itemHrid) {
+        const icon = this.createItemIcon(itemHrid, 16);
+        if (icon) parent.appendChild(icon);
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = itemLabel(itemHrid);
+        nameSpan.style.cssText = 'overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0;';
+        parent.appendChild(nameSpan);
+    }
     /**
      * Create an SVG item icon element, matching Toolasha's existing sprite-icon convention.
      * @param {string} itemHrid - Item HRID
@@ -758,7 +696,7 @@ class OpenableAnalyticsUI {
         svg.style.flexShrink = '0';
 
         const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-        const iconName = itemHrid === '/items/coin' ? 'coin' : itemHrid.split('/').pop();
+        const iconName = itemHrid.split('/').pop();
         use.setAttribute('href', `${spriteUrl}#${iconName}`);
         svg.appendChild(use);
 
@@ -810,10 +748,7 @@ class OpenableAnalyticsUI {
         const wrapper = document.createElement('div');
         wrapper.style.cssText = 'margin-bottom:12px;';
 
-        const heading = document.createElement('div');
-        heading.textContent = t('openableAnalytics.historicalImportsHeading');
-        heading.style.cssText = 'font-weight:600; font-size:12px; margin-bottom:6px;';
-        wrapper.appendChild(heading);
+        appendImportHeading(wrapper, t('openableAnalytics.historicalImportsHeading'));
 
         const sources = openableAnalyticsDataCollector.getImportSourceKeys();
         if (sources.length === 0) {
@@ -848,14 +783,20 @@ class OpenableAnalyticsUI {
         return wrapper;
     }
 
+    /** @private */
+    importControl(label, onClick) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.style.cssText = this.controlButtonStyle();
+        button.onclick = onClick;
+        return button;
+    }
     buildImportControls() {
         const wrapper = document.createElement('div');
         wrapper.style.cssText = 'margin-bottom:12px; padding-top:10px; border-top:1px solid #2a2a2a;';
 
-        const heading = document.createElement('div');
-        heading.textContent = t('openableAnalytics.importHistoryLabel');
-        heading.style.cssText = 'font-weight:600; font-size:12px; margin-bottom:6px;';
-        wrapper.appendChild(heading);
+        appendImportHeading(wrapper, t('openableAnalytics.importHistoryLabel'));
 
         if (this.pendingImport?.needsPlayerSelection) {
             wrapper.appendChild(this.buildEdiblePlayerPicker());
@@ -871,12 +812,11 @@ class OpenableAnalyticsUI {
         controls.style.cssText = 'display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;';
 
         if (readEdibleLocalStorage() !== null) {
-            const edibleButton = document.createElement('button');
-            edibleButton.type = 'button';
-            edibleButton.textContent = t('openableAnalytics.importFromEdibleButton');
-            edibleButton.style.cssText = this.controlButtonStyle();
-            edibleButton.onclick = () => this.beginImport(readEdibleLocalStorage(), 'edible');
-            controls.appendChild(edibleButton);
+            controls.appendChild(
+                this.importControl(t('openableAnalytics.importFromEdibleButton'), () =>
+                    this.beginImport(readEdibleLocalStorage(), 'edible')
+                )
+            );
         }
 
         const fileButtonWrap = document.createElement('div');
@@ -920,12 +860,9 @@ class OpenableAnalyticsUI {
                 'width:100%; height:70px; background:#2a2a2a; color:#fff; border:1px solid #4a4a4a; border-radius:4px; padding:6px; font-size:12px; box-sizing:border-box; resize:vertical; margin-bottom:6px;';
             wrapper.appendChild(textarea);
 
-            const submitButton = document.createElement('button');
-            submitButton.type = 'button';
-            submitButton.textContent = t('openableAnalytics.previewImportButton');
-            submitButton.style.cssText = this.controlButtonStyle();
-            submitButton.onclick = () => this.beginImport(textarea.value);
-            wrapper.appendChild(submitButton);
+            wrapper.appendChild(
+                this.importControl(t('openableAnalytics.previewImportButton'), () => this.beginImport(textarea.value))
+            );
         } else {
             wrapper.appendChild(pasteLink);
         }
@@ -976,7 +913,7 @@ class OpenableAnalyticsUI {
 
     applyParseResult(source, rawText, result) {
         if (result.needsPlayerSelection) {
-            this.pendingImport = { needsPlayerSelection: true, players: result.players, rawText, source };
+            this.pendingImport = { needsPlayerSelection: true, players: result.players, rawText };
             this.renderBody();
             return;
         }
@@ -998,7 +935,7 @@ class OpenableAnalyticsUI {
         const overlaps = this.detectOverlap(prefixedSource, result.containers);
 
         this.pendingImport = {
-            source,
+            totalOpenings: result.containers.reduce((sum, c) => sum + c.containerCount, 0),
             prefixedSource,
             containers: result.containers,
             warnings: result.warnings,
@@ -1045,15 +982,20 @@ class OpenableAnalyticsUI {
         }
         wrapper.appendChild(select);
 
-        const confirmButton = document.createElement('button');
-        confirmButton.type = 'button';
-        confirmButton.textContent = t('openableAnalytics.continueButton');
-        confirmButton.style.cssText = this.controlButtonStyle();
-        confirmButton.onclick = () => {
+        const confirmButton = this.importControl(t('openableAnalytics.continueButton'), () => {
             const result = parseEdibleExport(this.pendingImport.rawText, { playerId: select.value });
             this.applyParseResult('edible', this.pendingImport.rawText, result);
-        };
+        });
 
+        const cancelButton = this.cancelImportButton();
+
+        wrapper.appendChild(confirmButton);
+        wrapper.appendChild(cancelButton);
+        return wrapper;
+    }
+
+    /** @private */
+    cancelImportButton(disabled = false) {
         const cancelButton = document.createElement('button');
         cancelButton.type = 'button';
         cancelButton.textContent = t('settings.cancelButton');
@@ -1062,44 +1004,40 @@ class OpenableAnalyticsUI {
             this.pendingImport = null;
             this.renderBody();
         };
-
-        wrapper.appendChild(confirmButton);
-        wrapper.appendChild(cancelButton);
-        return wrapper;
+        cancelButton.disabled = disabled;
+        return cancelButton;
     }
-
     buildImportPreflight() {
-        const { source, containers, warnings, alreadyExists, overlaps, ownerMismatch, ownerName } = this.pendingImport;
+        const {
+            prefixedSource,
+            containers,
+            totalOpenings,
+            warnings,
+            alreadyExists,
+            overlaps,
+            ownerMismatch,
+            ownerName,
+        } = this.pendingImport;
         const wrapper = document.createElement('div');
 
         const summary = document.createElement('div');
-        const totalOpenings = containers.reduce((sum, c) => sum + c.containerCount, 0);
         summary.style.cssText = 'font-size:12px; margin-bottom:6px;';
         summary.textContent = t('openableAnalytics.importPreflightSummary', {
-            sourceLabel: IMPORT_SOURCE_LABELS[`import:${source}`],
+            sourceLabel: IMPORT_SOURCE_LABELS[prefixedSource],
             openings: formatLargeNumber(totalOpenings),
             containerCount: containers.length,
         });
         wrapper.appendChild(summary);
 
-        if (ownerMismatch === true) {
-            const warn = document.createElement('div');
-            warn.style.cssText = `font-size:12px; color:${config.COLOR_WARNING}; margin-bottom:6px;`;
-            warn.textContent = t('openableAnalytics.ownerMismatchWarning', { ownerName });
-            wrapper.appendChild(warn);
-        } else if (ownerMismatch === null) {
-            const warn = document.createElement('div');
-            warn.style.cssText = `font-size:12px; color:${config.COLOR_WARNING}; margin-bottom:6px;`;
-            warn.textContent = t('openableAnalytics.ownerUnknownWarning');
-            wrapper.appendChild(warn);
-        }
-
-        if (overlaps) {
-            const warn = document.createElement('div');
-            warn.style.cssText = `font-size:12px; color:${config.COLOR_INFO}; margin-bottom:6px;`;
-            warn.textContent = t('openableAnalytics.overlapWarning');
-            wrapper.appendChild(warn);
-        }
+        const appendWarning = (message, color = config.COLOR_WARNING) => {
+            const warning = document.createElement('div');
+            warning.style.cssText = `font-size:12px; color:${color}; margin-bottom:6px;`;
+            warning.textContent = message;
+            wrapper.appendChild(warning);
+        };
+        if (ownerMismatch === true) appendWarning(t('openableAnalytics.ownerMismatchWarning', { ownerName }));
+        else if (ownerMismatch === null) appendWarning(t('openableAnalytics.ownerUnknownWarning'));
+        if (overlaps) appendWarning(t('openableAnalytics.overlapWarning'), config.COLOR_INFO);
 
         if (warnings?.length > 0) {
             const warn = document.createElement('div');
@@ -1119,15 +1057,7 @@ class OpenableAnalyticsUI {
         confirmButton.style.cssText = this.controlButtonStyle();
         confirmButton.onclick = () => this.handleConfirmImport();
 
-        const cancelButton = document.createElement('button');
-        cancelButton.type = 'button';
-        cancelButton.textContent = t('settings.cancelButton');
-        cancelButton.disabled = this.mutationInFlight;
-        cancelButton.style.cssText = this.controlButtonStyle() + 'margin-left:6px;';
-        cancelButton.onclick = () => {
-            this.pendingImport = null;
-            this.renderBody();
-        };
+        const cancelButton = this.cancelImportButton(this.mutationInFlight);
 
         wrapper.appendChild(confirmButton);
         wrapper.appendChild(cancelButton);
@@ -1135,7 +1065,7 @@ class OpenableAnalyticsUI {
     }
 
     async handleConfirmImport() {
-        const { prefixedSource, containers, alreadyExists } = this.pendingImport;
+        const { prefixedSource, containers, alreadyExists, totalOpenings } = this.pendingImport;
         this.mutationInFlight = true;
         this.renderBody();
 
@@ -1145,7 +1075,6 @@ class OpenableAnalyticsUI {
         this.mutationInFlight = false;
         if (!this.popupOverlay) return;
 
-        const totalOpenings = containers.reduce((sum, c) => sum + c.containerCount, 0);
         this.pendingImport = persisted
             ? {
                   statusMessage: t('openableAnalytics.importCompleteStatus', {
@@ -1182,7 +1111,7 @@ class OpenableAnalyticsUI {
     }
 
     async handleDeleteContainer(containerHrid) {
-        if (!confirm(t('openableAnalytics.deleteContainerConfirm', { containerName: containerLabel(containerHrid) }))) {
+        if (!confirm(t('openableAnalytics.deleteContainerConfirm', { containerName: itemLabel(containerHrid) }))) {
             return;
         }
 
@@ -1194,9 +1123,7 @@ class OpenableAnalyticsUI {
 
         this.mutationInFlight = false;
         if (!this.popupOverlay) return;
-        this.deleteContainerError = persisted
-            ? null
-            : { containerHrid, message: t('openableAnalytics.deletionSaveErrorMessage') };
+        this.deleteContainerError = persisted ? null : t('openableAnalytics.deletionSaveErrorMessage');
         this.renderBody();
     }
 

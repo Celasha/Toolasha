@@ -1,7 +1,7 @@
 /**
  * Openable Analytics Import Parsers
- * Parses pasted/uploaded historical container-opening data from other tools into the same
- * `{containerHrid, containerCount, itemTotals}` shape the data collector's live tracking uses,
+ * Parses historical container-opening data for importContainers into the
+ * `{containerHrid, containerCount, itemTotals}` snapshot shape,
  * so recomputation always goes through Toolasha's own pricing/EV stack rather than trusting a
  * source tool's own stored numbers.
  *
@@ -24,7 +24,7 @@ const ITEM_HRID_PATTERN = /^\/items\/[a-z0-9_]+$/;
  *      coerced string, negative, fractional, or unsafe number.
  */
 function isValidCount(value) {
-    return typeof value === 'number' && Number.isFinite(value) && Number.isSafeInteger(value) && value >= 0;
+    return Number.isSafeInteger(value) && value >= 0;
 }
 
 /**
@@ -56,7 +56,7 @@ export function buildItemNameToHridMap() {
 
 /**
  * Detect which supported import format a pasted/uploaded text matches, from its validated JSON
- * shape alone - the source-select dropdown is intentionally removed (section 16).
+ * shape alone.
  * @param {string} rawText
  * @returns {{source: 'edible'|'mwi-combat-suite'|null, error?: string}}
  */
@@ -121,7 +121,7 @@ export function parseCombatSuiteExport(rawText) {
         if (containerCount === undefined || containerCount === 0) {
             continue; // no openings recorded - silently ignored, not a warning
         }
-        if (!isValidCount(containerCount) || containerCount === 0) {
+        if (!isValidCount(containerCount)) {
             warnings.push(
                 t('openableAnalytics.importSkippedInvalidOpenedCount', { name: chest?.name || containerHrid })
             );
@@ -131,7 +131,7 @@ export function parseCombatSuiteExport(rawText) {
         // Distinguish a missing/malformed loot block (corrupted data) from an explicitly present
         // empty one (a real record of "opened N times, gained nothing"). Importing the former as
         // if it were the latter would silently fabricate Actual 0 / a huge Expected / Luck -100%.
-        const total = chest?.total || {};
+        const total = chest.total;
         if (!('loot' in total)) {
             warnings.push(t('openableAnalytics.importSkippedMissingLootData', { name: chest?.name || containerHrid }));
             continue;
@@ -172,12 +172,7 @@ export function parseCombatSuiteExport(rawText) {
         // itself excluded something.
         containers.push({ containerHrid, containerCount, itemTotals, sourceDataComplete: !hadInvalidItem });
     }
-
-    if (containers.length === 0) {
-        return { ...emptyResult(), warnings, ownerName, ownerMismatch };
-    }
-
-    return { status: 'ready', containers, warnings, ownerName, ownerMismatch };
+    return importResult(containers, warnings, ownerName, ownerMismatch);
 }
 
 /**
@@ -281,7 +276,7 @@ export function parseEdibleExport(rawText, { playerId } = {}) {
             continue;
         }
 
-        if (!('获得物品' in (chest || {}))) {
+        if (!('获得物品' in chest)) {
             warnings.push(t('openableAnalytics.importSkippedMissingGainedItemData', { chestName }));
             continue;
         }
@@ -333,25 +328,19 @@ export function parseEdibleExport(rawText, { playerId } = {}) {
     // Edible is name-keyed/localized. If nothing at all could be resolved, this isn't legitimate
     // valid-empty history - it's a locale/format the current item list can't match against.
     if (!anyChestNameResolved && Object.keys(chestData).length > 0) {
-        return { ...invalidResult(t('openableAnalytics.importNoChestNamesMatched')) };
+        return invalidResult(t('openableAnalytics.importNoChestNamesMatched'));
     }
 
-    if (containers.length === 0) {
-        return { ...emptyResult(), warnings, ownerName, ownerMismatch };
-    }
-
-    return { status: 'ready', containers, warnings, ownerName, ownerMismatch };
+    return importResult(containers, warnings, ownerName, ownerMismatch);
 }
 
 function invalidResult(message) {
     return { status: 'invalid', message, containers: [], warnings: [] };
 }
 
-function emptyResult() {
-    return {
-        status: 'empty',
-        message: t('openableAnalytics.importEmptyHistory'),
-        containers: [],
-        warnings: [],
-    };
+function importResult(containers, warnings, ownerName, ownerMismatch) {
+    const result = { containers, warnings, ownerName, ownerMismatch };
+    return containers.length
+        ? { status: 'ready', ...result }
+        : { status: 'empty', message: t('openableAnalytics.importEmptyHistory'), ...result };
 }

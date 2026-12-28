@@ -23,9 +23,7 @@ class AutoAllButton {
             return;
         }
 
-        // Subscribe to tooltip appearances
         tooltipObserver.subscribe('auto-all-button', (element, eventType) => {
-            // Only process when tooltip opens
             if (eventType === 'opened') {
                 this.handleContainer(element);
             }
@@ -37,16 +35,16 @@ class AutoAllButton {
      * @param {Element} container - Container element
      */
     handleContainer(container) {
-        // Skip if already processed
         if (this.processedContainers.has(container)) {
             return;
         }
 
-        // Mark as processed immediately
         this.processedContainers.add(container);
 
         // Small delay to let content fully render
+        const owner = this.processedContainers;
         setTimeout(() => {
+            if (owner !== this.processedContainers || !container.isConnected) return;
             try {
                 this.processContainer(container);
             } catch (error) {
@@ -60,7 +58,6 @@ class AutoAllButton {
      * @param {Element} container - Container element
      */
     processContainer(container) {
-        // Find item name
         let itemName = null;
 
         // Method 1: Look for span with Item_name class
@@ -81,37 +78,30 @@ class AutoAllButton {
             return;
         }
 
-        // Get game data
         const gameData = dataManager.getInitClientData();
         if (!gameData || !gameData.itemDetailMap) {
             return;
         }
 
-        // Find item HRID from name
         const itemHrid = this.findItemHrid(itemName, gameData);
         if (!itemHrid) {
             return;
         }
 
-        // Check if item is openable or an ability book - exit early if neither
         const itemDetails = gameData.itemDetailMap[itemHrid];
         const isOpenable = itemDetails?.isOpenable;
         const isAbilityBook = itemDetails?.categoryHrid === '/item_categories/ability_book';
-        if (!itemDetails || (!isOpenable && !isAbilityBook)) {
+        if (!isOpenable && !isAbilityBook) {
             return;
         }
 
         // A guided scroll run owns the quantity field of Scroll of... menus
-        if (isScrollRunActive() && itemHrid.startsWith('/items/seal_of_')) {
+        if (
+            itemHrid.startsWith('/items/seal_of_') &&
+            (isScrollRunActive() || config.getSetting('autoAllButton_excludeSeals'))
+        )
             return;
-        }
 
-        // Skip seals if the exclude setting is on
-        if (config.getSetting('autoAllButton_excludeSeals') && itemHrid.startsWith('/items/seal_of_')) {
-            return;
-        }
-
-        // Item IS openable - find and click the "All" button
         this.clickAllButton(container);
     }
 

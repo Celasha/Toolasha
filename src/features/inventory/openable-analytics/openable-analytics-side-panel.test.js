@@ -1,21 +1,11 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createDeferred } from '../../../test-support/deferred.js';
 
 const mocks = vi.hoisted(() => ({
     registrations: [],
     latestRecord: null,
-    lifetimeAggregate: {
-        containersOpened: 0,
-        actualValueTotal: 0,
-        actualValuePartialEvents: 0,
-        expectedValueTotal: 0,
-        expectedValueAvailableEvents: 0,
-        expectedValuePartialEvents: 0,
-        valuationRecordCount: 0,
-        luckEligibleRecordCount: 0,
-        eventsCount: 0,
-        hasImportedData: false,
-    },
+    lifetimeAggregate: null,
     isMonetaryRewardModal: vi.fn(() => true),
     settings: { openableAnalytics_sidePanel: true },
     openingCost: { cost: 0, complete: true },
@@ -28,8 +18,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../core/dom-observer.js', () => ({
     default: {
         onClass: vi.fn((_name, classNames, callback) => {
-            mocks.registrations.push({ classNames, callback });
-            return vi.fn();
+            const registration = { classNames, callback };
+            mocks.registrations.push(registration);
+            return () => {
+                mocks.registrations = mocks.registrations.filter((r) => r !== registration);
+            };
         }),
     },
 }));
@@ -60,7 +53,9 @@ vi.mock('./openable-analytics-data-collector.js', () => ({
         getLifetimeAggregate: vi.fn(() => mocks.lifetimeAggregate),
         onUpdate: vi.fn((callback) => {
             mocks.onUpdateCallback = callback;
-            return vi.fn();
+            return () => {
+                mocks.onUpdateCallback = null;
+            };
         }),
     },
 }));
@@ -112,6 +107,23 @@ function buildModal({ left = 500, top = 100 } = {}) {
     return container;
 }
 
+function fooDrop() {
+    return {
+        itemHrid: '/items/foo',
+        itemName: 'Foo',
+        dropRate: 0.5,
+        avgCount: 2,
+        priceEach: 100,
+        expectedValue: 100,
+        hasPriceData: true,
+    };
+}
+function currentStat(panel, label) {
+    const card = panel.firstElementChild;
+    return [...card.querySelectorAll('div')].find((el) => el.textContent === label).nextElementSibling.textContent;
+}
+
+afterEach(() => openableAnalyticsSidePanel.cleanup());
 beforeEach(() => {
     mocks.registrations = [];
     mocks.latestRecord = monetaryRecord();
@@ -128,7 +140,7 @@ beforeEach(() => {
         hasImportedData: false,
     };
     mocks.isMonetaryRewardModal.mockReturnValue(true);
-    mocks.settings.openableAnalytics_sidePanel = true;
+    mocks.settings = { openableAnalytics_sidePanel: true };
     mocks.openingCost = { cost: 0, complete: true };
     mocks.entryKeyCost = null;
     mocks.incomeStdDev = 100;
@@ -187,9 +199,11 @@ describe('OpenableAnalyticsSidePanel', () => {
         modalCallback()(modal);
 
         const panel = document.getElementById(PANEL_ID);
-        // panel.scrollWidth is 0 in jsdom (no real layout), so it falls back to NATURAL_PANEL_WIDTH (300)
-        expect(panel.style.left).toBe(`${500 - 8 - 300}px`);
-        expect(parseFloat(panel.style.left)).toBeLessThan(500);
+        Object.defineProperty(panel, 'scrollWidth', { value: 280 });
+        openableAnalyticsSidePanel.positionPanel(panel, modal);
+        expect(panel.style.width).toBe('280px');
+        expect(panel.style.top).toBe('100px');
+        expect(panel.style.left).toBe('212px');
     });
 
     test('shrinks the panel width rather than flipping to the right when the modal is near the left edge', () => {
@@ -208,6 +222,8 @@ describe('OpenableAnalyticsSidePanel', () => {
         expect(document.getElementById(PANEL_ID)).not.toBeNull();
 
         openableAnalyticsSidePanel.cleanup();
+        expect(mocks.registrations).toHaveLength(0);
+        expect(mocks.onUpdateCallback).toBeNull();
 
         expect(document.getElementById(PANEL_ID)).toBeNull();
     });
@@ -219,7 +235,7 @@ describe('OpenableAnalyticsSidePanel', () => {
         document.querySelector('#' + PANEL_ID + ' [data-close-panel]').click();
         expect(document.getElementById(PANEL_ID)).toBeNull();
 
-        modalCallback()(modal);
+        mocks.onUpdateCallback();
         expect(document.getElementById(PANEL_ID)).toBeNull();
     });
 
@@ -271,10 +287,6 @@ describe('OpenableAnalyticsSidePanel', () => {
 });
 
 describe('OpenableAnalyticsSidePanel entry key cost / net profit', () => {
-    afterEach(() => {
-        openableAnalyticsSidePanel.cleanup();
-    });
-
     test('shows no Entry key cost / Net profit rows for a non-dungeon container', () => {
         mocks.openingCost = { cost: 100, complete: true };
         mocks.entryKeyCost = null;
@@ -294,11 +306,8 @@ describe('OpenableAnalyticsSidePanel entry key cost / net profit', () => {
         modalCallback()(modal);
 
         const panel = document.getElementById(PANEL_ID);
-        expect(panel.textContent).toContain('Entry key cost');
-        expect(panel.textContent).toContain('Net profit');
-        // profit = 600 - 100 = 500; netProfit = 500 - 50 = 450
-        expect(panel.textContent).toContain('50');
-        expect(panel.textContent).toContain('+450');
+        expect(currentStat(panel, 'Entry key cost')).toBe('50');
+        expect(currentStat(panel, 'Net profit')).toBe('+450');
     });
 
     test('Net profit is unavailable when the entry key price cannot be resolved', () => {
@@ -310,31 +319,13 @@ describe('OpenableAnalyticsSidePanel entry key cost / net profit', () => {
 
         const panel = document.getElementById(PANEL_ID);
         expect(panel.textContent).toContain('Entry key cost');
-        expect(panel.textContent).toContain('Net profit');
-        const netProfitRow = Array.from(panel.querySelectorAll('div')).find((el) =>
-            el.textContent.includes('Net profit')
-        );
-        expect(netProfitRow.parentElement.textContent).toContain('—');
+        expect(currentStat(panel, 'Net profit')).toBe('—');
     });
 });
 
 describe('OpenableAnalyticsSidePanel expandable breakdown rows', () => {
-    afterEach(() => {
-        openableAnalyticsSidePanel.cleanup();
-    });
-
     test('clicking "Expected income" toggles its drop breakdown open and closed', () => {
-        expectedValueCalculator.getDropBreakdown.mockReturnValue([
-            {
-                itemHrid: '/items/foo',
-                itemName: 'Foo',
-                dropRate: 0.5,
-                avgCount: 2,
-                priceEach: 100,
-                expectedValue: 100,
-                hasPriceData: true,
-            },
-        ]);
+        expectedValueCalculator.getDropBreakdown.mockReturnValue([fooDrop()]);
         const modal = buildModal();
         modalCallback()(modal);
 
@@ -352,17 +343,9 @@ describe('OpenableAnalyticsSidePanel expandable breakdown rows', () => {
     });
 
     test('"Expected income" breakdown is priced on the same basis as the Expected income total (allowIndirect)', () => {
-        expectedValueCalculator.getDropBreakdown.mockReturnValue([
-            {
-                itemHrid: '/items/foo',
-                itemName: 'Foo',
-                dropRate: 0.5,
-                avgCount: 2,
-                priceEach: 100,
-                expectedValue: 100,
-                hasPriceData: true,
-            },
-        ]);
+        mocks.settings.expectedValue_otherSideFallback = false;
+        mocks.settings.openableAnalytics_valueUntradeables = true;
+        expectedValueCalculator.getDropBreakdown.mockReturnValue([fooDrop()]);
         const modal = buildModal();
         modalCallback()(modal);
 
@@ -371,21 +354,15 @@ describe('OpenableAnalyticsSidePanel expandable breakdown rows', () => {
 
         expect(expectedValueCalculator.getDropBreakdown).toHaveBeenCalledWith('/items/chest', {
             allowIndirect: true,
-            allowOtherSide: true,
+            allowOtherSide: false,
         });
+        expect(expectedValueCalculator.getDropBreakdown).toHaveBeenCalledTimes(1);
+        expect(document.querySelector('[data-content-key="current-expected"]').textContent).toContain('600');
     });
 
     test('"Expected income" breakdown merges multiple drop-table rows for the same item into one', () => {
         expectedValueCalculator.getDropBreakdown.mockReturnValue([
-            {
-                itemHrid: '/items/foo',
-                itemName: 'Foo',
-                dropRate: 0.5,
-                avgCount: 2,
-                priceEach: 100,
-                expectedValue: 100,
-                hasPriceData: true,
-            },
+            fooDrop(),
             {
                 itemHrid: '/items/foo',
                 itemName: 'Foo',
@@ -422,8 +399,13 @@ describe('OpenableAnalyticsSidePanel expandable breakdown rows', () => {
 
         const currentToggle = document.querySelector('[data-toggle-key="current-income"]');
         expect(currentToggle).not.toBeNull();
+        const sibling = document.querySelector('[data-content-key="history-income"]');
+        expect(sibling.style.display).toBe('none');
         currentToggle.click();
+        expect(sibling.style.display).toBe('none');
         const currentContent = document.querySelector('[data-content-key="current-income"]');
+        expect(currentContent.style.display).toBe('block');
+        expect(currentContent.textContent).toContain('300');
         expect(currentContent.textContent).toContain('Foo');
         expect(currentContent.textContent).toContain('this opening');
 
@@ -431,6 +413,8 @@ describe('OpenableAnalyticsSidePanel expandable breakdown rows', () => {
         expect(historyToggle).not.toBeNull();
         historyToggle.click();
         const historyContent = document.querySelector('[data-content-key="history-income"]');
+        expect(historyContent.style.display).toBe('block');
+        expect(currentContent.style.display).toBe('block');
         expect(historyContent.textContent).toContain('Foo');
         expect(historyContent.textContent).toContain('×12');
         expect(historyContent.textContent).toContain('lifetime openings');
@@ -448,6 +432,7 @@ describe('OpenableAnalyticsSidePanel expandable breakdown rows', () => {
 
         document.querySelector('[data-toggle-key="history-income"]').click();
         const content = document.querySelector('[data-content-key="history-income"]');
+        expect(content.style.display).toBe('block');
         expect(content.textContent).toContain('Mystery Item');
         expect(content.textContent).toContain('no price yet');
     });
@@ -462,6 +447,7 @@ describe('OpenableAnalyticsSidePanel expandable breakdown rows', () => {
 
         document.querySelector('[data-toggle-key="current-income"]').click();
         const content = document.querySelector('[data-content-key="current-income"]');
+        expect(content.style.display).toBe('block');
         expect(content.textContent).toContain('Mystery Item');
         expect(content.textContent).toContain('no price yet');
     });
@@ -473,36 +459,19 @@ describe('OpenableAnalyticsSidePanel expandable breakdown rows', () => {
         document.querySelector('[data-toggle-key="current-expected"]').click();
         expect(document.querySelector('[data-content-key="current-expected"]').style.display).toBe('block');
 
+        mocks.latestRecord = monetaryRecord({ containerCount: 8 });
+        expectedValueCalculator.getDropBreakdown.mockReturnValue([fooDrop()]);
         mocks.onUpdateCallback();
+        expect(document.querySelector('[data-content-key="current-expected"]').textContent).toContain('800');
 
         expect(document.querySelector('[data-content-key="current-expected"]').style.display).toBe('block');
     });
 });
 
 describe('OpenableAnalyticsSidePanel item icons', () => {
-    afterEach(() => {
-        openableAnalyticsSidePanel.cleanup();
-    });
-
-    // Flushes the async asset-manifest fetch kicked off by initialize() so itemsSpriteUrl is
-    // cached before the panel renders, matching the real-world "manifest already resolved" case.
-    async function flushSpriteUrlFetch() {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-
     test('renders an item icon next to each row in the Expected income breakdown', async () => {
-        expectedValueCalculator.getDropBreakdown.mockReturnValue([
-            {
-                itemHrid: '/items/foo',
-                itemName: 'Foo',
-                dropRate: 0.5,
-                avgCount: 2,
-                priceEach: 100,
-                expectedValue: 100,
-                hasPriceData: true,
-            },
-        ]);
-        await flushSpriteUrlFetch();
+        expectedValueCalculator.getDropBreakdown.mockReturnValue([fooDrop()]);
+        await assetManifest.getSpriteUrl.mock.results.at(-1).value;
         const modal = buildModal();
         modalCallback()(modal);
 
@@ -517,7 +486,7 @@ describe('OpenableAnalyticsSidePanel item icons', () => {
             actualValueBreakdown: [{ itemHrid: '/items/foo', count: 3, value: 300, resolved: true }],
         });
         dataManager.getItemDetails.mockReturnValue({ name: 'Foo' });
-        await flushSpriteUrlFetch();
+        await assetManifest.getSpriteUrl.mock.results.at(-1).value;
         const modal = buildModal();
         modalCallback()(modal);
 
@@ -527,22 +496,11 @@ describe('OpenableAnalyticsSidePanel item icons', () => {
         expect(use.getAttribute('href')).toBe(`${mocks.itemsSpriteUrl}#foo`);
     });
 
-    test('renders no icon (and no broken image) when the sprite manifest has not resolved yet', () => {
-        expectedValueCalculator.getDropBreakdown.mockReturnValue([
-            {
-                itemHrid: '/items/foo',
-                itemName: 'Foo',
-                dropRate: 0.5,
-                avgCount: 2,
-                priceEach: 100,
-                expectedValue: 100,
-                hasPriceData: true,
-            },
-        ]);
-        // Re-initialize with a never-resolving fetch so itemsSpriteUrl deterministically stays
-        // null at render time, instead of racing the mock's normally-immediate resolution.
+    test('renders icons automatically only after the pending manifest resolves', async () => {
+        expectedValueCalculator.getDropBreakdown.mockReturnValue([fooDrop()]);
+        const sprite = createDeferred();
         openableAnalyticsSidePanel.cleanup();
-        assetManifest.getSpriteUrl.mockImplementationOnce(() => new Promise(() => {}));
+        assetManifest.getSpriteUrl.mockReturnValueOnce(sprite.promise);
         openableAnalyticsSidePanel.initialize();
 
         const modal = buildModal();
@@ -552,5 +510,10 @@ describe('OpenableAnalyticsSidePanel item icons', () => {
         const content = document.querySelector('[data-content-key="current-expected"]');
         expect(content.querySelector('svg')).toBeNull();
         expect(content.textContent).toContain('Foo');
+        sprite.resolve(mocks.itemsSpriteUrl);
+        await sprite.promise;
+        expect(document.querySelector('[data-content-key="current-expected"] use').getAttribute('href')).toBe(
+            mocks.itemsSpriteUrl + '#foo'
+        );
     });
 });

@@ -9,7 +9,6 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
  */
 
 const mockPrices = new Map(); // itemHrid -> ask price (or undefined = no market price)
-const mockShopCosts = new Map(); // itemHrid -> shop coin cost
 
 const { mockDataManager } = vi.hoisted(() => ({
     mockDataManager: {
@@ -24,14 +23,13 @@ const { mockDataManager } = vi.hoisted(() => ({
 
 vi.mock('../../core/data-manager.js', () => ({ default: mockDataManager }));
 vi.mock('../../utils/market-data.js', () => ({
-    getItemPrice: vi.fn((itemHrid) => (mockPrices.has(itemHrid) ? mockPrices.get(itemHrid) : null)),
     getItemPriceOutlierInfo: vi.fn((itemHrid) => ({
         value: mockPrices.has(itemHrid) ? mockPrices.get(itemHrid) : null,
         isOutlier: false,
     })),
 }));
 vi.mock('../../utils/game-lookups.js', () => ({
-    getShopCoinCost: vi.fn((itemHrid) => mockShopCosts.get(itemHrid) || 0),
+    getShopCoinCost: vi.fn(() => 0),
 }));
 vi.mock('../../utils/action-calculator.js', () => ({
     calculateActionStats: vi.fn(() => ({ actionTime: 1, totalEfficiency: 0 })),
@@ -84,7 +82,6 @@ const BASE_PARAMS = {
 beforeEach(() => {
     vi.clearAllMocks();
     mockPrices.clear();
-    mockShopCosts.clear();
     mockDataManager.getEquipment.mockReturnValue(new Map());
     mockDataManager.getActionDrinkSlots.mockReturnValue([]);
     setInventory({});
@@ -99,11 +96,11 @@ const BEAST_TUNIC = '/items/beast_tunic';
 const TUNIC_ACTION = '/actions/tailoring/umbral_tunic';
 const LEATHER_ACTION = '/actions/tailoring/umbral_leather';
 
-function setUmbralFixture() {
+function setUmbralFixture(leatherTradable = false) {
     setGameData(
         {
             [TUNIC]: item('Umbral Tunic'),
-            [LEATHER]: item('Umbral Leather'),
+            [LEATHER]: item('Umbral Leather', { isTradable: leatherTradable }),
             [HIDE]: item('Umbral Hide', { isTradable: true }),
             [BEAST_TUNIC]: item('Beast Tunic', { isTradable: true }),
         },
@@ -135,9 +132,6 @@ describe('CP-MM01: exact live Umbral fixture', () => {
         expect(materials).toEqual([
             { itemHrid: HIDE, itemName: 'Umbral Hide', required: 16, missing: 15, isTradeable: true },
         ]);
-        expect(materials.find((m) => m.itemHrid === HIDE).missing).not.toBe(287);
-        expect(materials.some((m) => m.itemHrid === LEATHER)).toBe(false);
-        expect(materials.some((m) => m.itemHrid === BEAST_TUNIC)).toBe(false);
     });
 });
 
@@ -174,27 +168,16 @@ describe('CP-MM02: full intermediate stock stops the subtree entirely', () => {
         const materials = computeInventoryAwareMissingMaterials(umbralParams());
 
         expect(materials).toEqual([]);
+        expect(mockDataManager.getItemDetails).not.toHaveBeenCalledWith(HIDE);
+        expect(getItemPriceOutlierInfo).not.toHaveBeenCalled();
     });
 });
 
 describe('CP-MM04: partial intermediate + buy strategy buys only the deficit', () => {
     test('Leather resolves to buy (cheap market price) -> only the 8-unit deficit is requested, not 144', () => {
-        setUmbralFixture();
+        setUmbralFixture(true);
         mockPrices.set(LEATHER, 1); // cheap enough that buy beats crafting from Hide
         setInventory({ [LEATHER]: 136, [BEAST_TUNIC]: 1 });
-        // Make Leather tradable so its cheap price is actually considered.
-        setGameData(
-            {
-                [TUNIC]: item('Umbral Tunic'),
-                [LEATHER]: item('Umbral Leather', { isTradable: true }),
-                [HIDE]: item('Umbral Hide', { isTradable: true }),
-                [BEAST_TUNIC]: item('Beast Tunic', { isTradable: true }),
-            },
-            {
-                [TUNIC_ACTION]: action(TUNIC, 1, [[LEATHER, 144]], BEAST_TUNIC),
-                [LEATHER_ACTION]: action(LEATHER, 1, [[HIDE, 2]]),
-            }
-        );
         mockPrices.set(HIDE, 1_000_000); // Hide expensive on its own so craft-from-Hide loses badly
 
         const materials = computeInventoryAwareMissingMaterials(umbralParams());
@@ -233,20 +216,19 @@ describe('CP-MM05: owned upgrade item stops its own subtree', () => {
 
         const materials = computeInventoryAwareMissingMaterials(umbralParams());
 
-        expect(materials.some((m) => m.itemHrid === UPGRADE_RAW)).toBe(false);
+        expect(materials).toMatchObject([{ itemHrid: HIDE, missing: 1 }]);
+        expect(mockDataManager.getItemDetails).not.toHaveBeenCalledWith(UPGRADE_RAW);
     });
 
     test('upgrade item not owned -> its own raw materials ARE requested', () => {
         setFixture();
-        setInventory({});
 
         const materials = computeInventoryAwareMissingMaterials(umbralParams());
 
-        expect(materials).toEqual(
-            expect.arrayContaining([
-                { itemHrid: UPGRADE_RAW, itemName: 'Upgrade Raw', required: 5, missing: 5, isTradeable: true },
-            ])
-        );
+        expect(materials).toEqual([
+            { itemHrid: HIDE, itemName: 'Hide', required: 1, missing: 1, isTradeable: true },
+            { itemHrid: UPGRADE_RAW, itemName: 'Upgrade Raw', required: 5, missing: 5, isTradeable: true },
+        ]);
     });
 });
 
@@ -329,7 +311,6 @@ describe('CP-MM08/CP-MM09: intermediate outputCount > 1 uses ceil actions, and b
                 [B_ACTION]: action(B, 1, [[A, 1]]),
             }
         );
-        setInventory({});
 
         const materials = computeInventoryAwareMissingMaterials(
             umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT })
@@ -384,7 +365,6 @@ describe('CP-MM11: nested three-level rounding matches hand-computed expectation
                 [Y_ACTION]: action(Y, 2, [[RAW, 1]]),
             }
         );
-        setInventory({});
 
         const materials = computeInventoryAwareMissingMaterials(
             umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT })
@@ -458,7 +438,6 @@ describe('CP-MM14: "Buy raw materials only" preserved for recursive deficits', (
         );
         mockPrices.set(MID, 1); // Mid is cheap to buy directly...
         mockPrices.set(RAW, 100); // ...while crafting it from priced Raw is comparatively expensive
-        setInventory({});
 
         const withoutFlag = computeInventoryAwareMissingMaterials(
             umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT, buyRawOnly: false })
@@ -492,7 +471,6 @@ describe('CP-MM15: "No processing" preserved for recursive deficits', () => {
                 [MID_ACTION]: action(MID, 1, [[RAW, 4]], null, { category: '/action_types/material' }),
             }
         );
-        setInventory({});
 
         const materials = computeInventoryAwareMissingMaterials(
             umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT, skipProcessing: true })
@@ -523,7 +501,6 @@ describe('CP-MM16: Task mode force-craft applies only to the root, never to recu
         );
         mockPrices.set(MID, 1); // Mid naturally resolves to buy on its own economics
         mockPrices.set(RAW, 100); // crafting Mid from priced Raw would be comparatively expensive
-        setInventory({});
 
         const materials = computeInventoryAwareMissingMaterials(
             umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT, forceRootCraft: true })
@@ -553,11 +530,14 @@ describe('CP-MM17: time-cost strategy behavior is preserved', () => {
                 [MID_ACTION]: action(MID, 1, [[RAW, 1]]),
             }
         );
-        mockPrices.set(MID, 100); // buy price close to raw craft cost
-        setInventory({});
+        mockPrices.set(MID, 100);
+        mockPrices.set(RAW, 50);
+        expect(
+            computeInventoryAwareMissingMaterials(umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT }))
+        ).toMatchObject([{ itemHrid: RAW, missing: 1 }]);
 
         const { calculateActionStats } = await import('../../utils/action-calculator.js');
-        calculateActionStats.mockReturnValue({ actionTime: 3600, totalEfficiency: 0 }); // 1 real hour/action
+        calculateActionStats.mockReturnValueOnce({ actionTime: 3600, totalEfficiency: 0 }); // 1 real hour/action
 
         const materials = computeInventoryAwareMissingMaterials(
             umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT, timeCostPerHour: 1_000_000 })
@@ -569,21 +549,25 @@ describe('CP-MM17: time-cost strategy behavior is preserved', () => {
 });
 
 describe('CP-MM18: pricing mode is passed through to every market lookup', () => {
-    test('the configured mode string reaches getItemPrice for a recursive deficit', () => {
+    test('uses bid for each recursive buy lookup', () => {
         const ROOT = '/items/mode_root';
         const MID = '/items/mode_mid';
         const ROOT_ACTION = '/actions/crafting/mode_root';
         setGameData(
-            { [ROOT]: item('Root'), [MID]: item('Mid', { isTradable: true }) },
-            { [ROOT_ACTION]: action(ROOT, 1, [[MID, 1]]) }
+            {
+                [ROOT]: item('Root'),
+                [MID]: item('Mid', { isTradable: true }),
+                [HIDE]: item('Hide', { isTradable: true }),
+            },
+            { [ROOT_ACTION]: action(ROOT, 1, [[MID, 1]]), '/actions/crafting/mode_mid': action(MID, 1, [[HIDE, 1]]) }
         );
-        setInventory({});
 
         computeInventoryAwareMissingMaterials(
-            umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT, mode: 'optimistic' })
+            umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT, mode: 'bid' })
         );
-
-        expect(getItemPriceOutlierInfo).toHaveBeenCalledWith(MID, expect.objectContaining({ mode: 'optimistic' }));
+        expect(getItemPriceOutlierInfo.mock.calls.map(([hrid]) => hrid)).toEqual([MID, HIDE]);
+        for (const [, opts] of getItemPriceOutlierInfo.mock.calls)
+            expect(opts).toMatchObject({ mode: 'bid', side: 'buy' });
     });
 });
 
@@ -591,7 +575,7 @@ describe('CP-MM19: circular/depth guard preserved', () => {
     test('a chain deeper than MAX_DEPTH resolves to a buy fallback at the cutoff instead of recursing forever', () => {
         const ROOT = '/items/deep_root';
         const ROOT_ACTION = '/actions/crafting/deep_root';
-        const LEVELS = 20; // deeper than MAX_DEPTH (15), with no recipe ever defined past the cutoff
+        const LEVELS = 20;
         const levelItem = (i) => `/items/deep_l${i}`;
         const levelAction = (i) => `/actions/crafting/deep_l${i}`;
 
@@ -605,19 +589,10 @@ describe('CP-MM19: circular/depth guard preserved', () => {
             actionDetailMap[levelAction(i)] = action(levelItem(i), 1, [[levelItem(i + 1), 1]]);
         }
         setGameData(itemDetailMap, actionDetailMap);
-        setInventory({});
 
-        let materials;
-        expect(() => {
-            materials = computeInventoryAwareMissingMaterials(
-                umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT })
-            );
-        }).not.toThrow();
-
-        // The cutoff must land at some bounded level, never expanding the full 20-level chain.
-        expect(materials).toHaveLength(1);
-        const cutoffLevel = Number(materials[0].itemHrid.replace('/items/deep_l', ''));
-        expect(cutoffLevel).toBeLessThan(LEVELS);
-        expect(materials[0].missing).toBe(1);
+        const materials = computeInventoryAwareMissingMaterials(
+            umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT })
+        );
+        expect(materials).toMatchObject([{ itemHrid: levelItem(15), missing: 1 }]);
     });
 });

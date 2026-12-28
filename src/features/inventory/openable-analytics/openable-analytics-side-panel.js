@@ -18,7 +18,9 @@ import { openableValuationOptions } from './openable-analytics-pricing.js';
 import expectedValueCalculator from '../../market/expected-value-calculator.js';
 import assetManifest from '../../../utils/asset-manifest.js';
 import { createMutationWatcher } from '../../../utils/dom-observer-helpers.js';
-import { coinFormatter, formatWithSeparator, localizeDecimal } from '../../../utils/formatters.js';
+import { formatWithSeparator } from '../../../utils/formatters.js';
+import { aggregateLuck } from './openable-analytics-luck.js';
+import { formatMoney, formatSignedMoney, formatPercent, luckColor } from './openable-analytics-formatters.js';
 import { getItemName } from '../../../utils/game-i18n.js';
 import { buildOutlierPriceWarningIcon } from '../../../utils/warning-icon.js';
 
@@ -28,33 +30,6 @@ const MIN_PANEL_WIDTH = 150;
 const NATURAL_PANEL_WIDTH = 300;
 const PANEL_ID = 'mwi-openable-analytics-side-panel';
 const MAX_BREAKDOWN_ROWS = 8;
-
-function formatMoney(value) {
-    if (value === null || value === undefined) return '—';
-    return coinFormatter(Math.round(value));
-}
-
-function formatSignedMoney(value) {
-    if (value === null || value === undefined) return '—';
-    const rounded = Math.round(value);
-    const sign = rounded > 0 ? '+' : '';
-    return sign + coinFormatter(rounded);
-}
-
-function formatPercent(percent) {
-    if (percent === null || percent === undefined) return '—';
-    let rounded = percent.toFixed(1);
-    if (rounded === '-0.0') rounded = '0.0';
-    const sign = parseFloat(rounded) > 0 ? '+' : '';
-    return `${sign}${localizeDecimal(rounded)}%`;
-}
-
-function luckColor(value) {
-    if (value === null || value === undefined) return config.COLOR_TEXT_SECONDARY || '#888888';
-    if (value > 0) return config.COLOR_PROFIT;
-    if (value < 0) return config.COLOR_LOSS;
-    return config.COLOR_TEXT_SECONDARY || '#888888';
-}
 
 /**
  * Derive the card's stat set from a container HRID, an amount-opened count, and the same
@@ -103,14 +78,7 @@ function mapRecordToCardInputs(record) {
 }
 
 function mapAggregateToCardInputs(lifetimeAggregate) {
-    const luckAvailable =
-        (lifetimeAggregate.valuationRecordCount || 0) > 0 &&
-        lifetimeAggregate.luckEligibleRecordCount === lifetimeAggregate.valuationRecordCount;
-    const luckValue = luckAvailable ? lifetimeAggregate.actualValueTotal - lifetimeAggregate.expectedValueTotal : null;
-    const luckPercent =
-        luckAvailable && lifetimeAggregate.expectedValueTotal > 0
-            ? (luckValue / lifetimeAggregate.expectedValueTotal) * 100
-            : null;
+    const { luckEligible: luckAvailable, luckValue, luckPercent } = aggregateLuck(lifetimeAggregate);
 
     return {
         amount: lifetimeAggregate.containersOpened,
@@ -151,17 +119,12 @@ function buildStatRow(label, valueHtml, { stacked = false } = {}) {
  * @param {string} toggleKey - Unique key for this row's expand state
  * @param {string} contentHtml - Breakdown HTML shown when expanded
  * @param {boolean} expanded
- * @param {{stacked?: boolean}} [options]
  * @returns {{toggleHtml: string, detailHtml: string}}
  */
-function buildExpandableStatRow(label, valueHtml, toggleKey, contentHtml, expanded, { stacked = false } = {}) {
+function buildExpandableStatRow(label, valueHtml, toggleKey, contentHtml, expanded) {
     const chevron = `<span class="mwi-oa-chevron" style="display:inline-block; width:11px;">${expanded ? '▾' : '▸'}</span>`;
-    const toggleRowHtml = stacked
-        ? `<div style="font-size:12px; color:${config.COLOR_TEXT_SECONDARY || '#aaa'};">${chevron}${label}</div><div style="font-size:13px; color:${config.COLOR_TEXT_PRIMARY || '#fff'};">${valueHtml}</div>`
-        : `<span style="color:${config.COLOR_TEXT_SECONDARY || '#aaa'};">${chevron}${label}</span><span style="color:${config.COLOR_TEXT_PRIMARY || '#fff'};">${valueHtml}</span>`;
-    const toggleRowStyle = stacked
-        ? 'padding:3px 0; cursor:pointer;'
-        : 'display:flex; justify-content:space-between; align-items:baseline; gap:10px; font-size:13px; padding:3px 0; cursor:pointer;';
+    const toggleRowHtml = `<div style="font-size:12px; color:${config.COLOR_TEXT_SECONDARY || '#aaa'};">${chevron}${label}</div><div style="font-size:13px; color:${config.COLOR_TEXT_PRIMARY || '#fff'};">${valueHtml}</div>`;
+    const toggleRowStyle = 'padding:3px 0; cursor:pointer;';
     const toggleHtml = `
         <div data-toggle-key="${toggleKey}" style="${toggleRowStyle}" title="${t('openableAnalytics.clickForDetailsTooltip')}">
             ${toggleRowHtml}
@@ -182,10 +145,10 @@ function buildExpandableStatRow(label, valueHtml, toggleKey, contentHtml, expand
  * hasn't resolved yet or the item has no hrid, so breakdown rows never show a broken image.
  * @param {string|null} spriteUrl
  * @param {string} itemHrid
- * @param {number} [size]
  * @returns {string}
  */
-function buildItemIconHtml(spriteUrl, itemHrid, size = 16) {
+function buildItemIconHtml(spriteUrl, itemHrid) {
+    const size = 16;
     if (!spriteUrl || !itemHrid) return '';
     const slug = itemHrid.replace('/items/', '');
     return `<span style="display:inline-flex; align-items:center; justify-content:center; width:${size}px; height:${size}px; margin-right:4px; flex-shrink:0;"><svg width="${size}" height="${size}"><use href="${spriteUrl}#${slug}"></use></svg></span>`;
@@ -231,16 +194,12 @@ function mergeDropsByItem(drops) {
  * Breakdown for the "Expected income" row: every item this container can drop, valued at
  * current market prices and scaled to the card's own opened count - the same drop table backs
  * both the Current and History cards, only the scaling amount differs.
- * @param {string} containerHrid
+ * @param {Array} drops
  * @param {number} amount
  * @param {string|null} spriteUrl
  * @returns {string}
  */
-function buildExpectedBreakdownContent(containerHrid, amount, spriteUrl) {
-    // Same valuation basis as the Expected income total (calculateExpectedValueForOpening):
-    // without `allowIndirect` shop-redemption-priced drops (seals, labyrinth tokens) would show
-    // "(no price yet)" here while the total above them was computed from exactly those prices.
-    const drops = mergeDropsByItem(expectedValueCalculator.getDropBreakdown(containerHrid, openableValuationOptions()));
+function buildExpectedBreakdownContent(drops, amount, spriteUrl) {
     if (!drops.length) {
         return `<div>${t('openableAnalytics.noDropDataMessage')}</div>`;
     }
@@ -270,7 +229,13 @@ function buildCurrentIncomeBreakdownContent(record, spriteUrl) {
         return `<div>${t('openableAnalytics.noItemDataForOpeningMessage')}</div>`;
     }
 
-    const rows = record.actualValueBreakdown
+    const rows = buildIncomeRows(record.actualValueBreakdown, spriteUrl);
+
+    return `<div style="margin-bottom:4px;">${t('openableAnalytics.itemsReceivedHeader')}</div>${rows}`;
+}
+
+function buildIncomeRows(items, spriteUrl) {
+    return items
         .map((item) => {
             const itemDetails = dataManager.getItemDetails(item.itemHrid);
             const name = getItemName(item.itemHrid, itemDetails?.name || item.itemHrid);
@@ -281,15 +246,15 @@ function buildCurrentIncomeBreakdownContent(record, spriteUrl) {
             return `<div style="display:flex; justify-content:space-between; gap:8px; padding:1px 0;"><span style="display:flex; align-items:center; min-width:0;">${icon}${name} ×${formatWithSeparator(item.count)}${priceNote}</span><span style="flex-shrink:0;">${formatMoney(item.value)}</span></div>`;
         })
         .join('');
+}
 
-    return `<div style="margin-bottom:4px;">${t('openableAnalytics.itemsReceivedHeader')}</div>${rows}`;
+function signedAmount(value) {
+    return value === null ? '—' : `<span style="color:${luckColor(value)}">${formatSignedMoney(value)}</span>`;
 }
 
 /**
  * Breakdown for the History card's "Income" row: cumulative item counts/values across every
- * lifetime opening of this container. Sourced from the same `itemTotals`/`itemValueTotals` the
- * lifetime aggregate already accumulates per opening (see `foldRecordIntoAggregate` in
- * openable-analytics-storage.js) - no new tracking needed, just surfacing what's already recorded.
+ * lifetime opening, using the aggregate's itemTotals and itemValueTotals.
  * An item present in `itemTotals` but missing from `itemValueTotals` was never resolved to a
  * price across any opening and is flagged rather than silently valued at 0.
  * @param {Object|null} aggregate - Lifetime aggregate (see mapAggregateToCardInputs)
@@ -317,17 +282,7 @@ function buildHistoryIncomeBreakdownContent(aggregate, spriteUrl) {
             ? `<div style="opacity:0.7; margin-top:2px;">${t('openableAnalytics.moreItemsNotShown', { count: omittedCount })}</div>`
             : '';
 
-    const rows = shown
-        .map((item) => {
-            const itemDetails = dataManager.getItemDetails(item.itemHrid);
-            const name = getItemName(item.itemHrid, itemDetails?.name || item.itemHrid);
-            const priceNote = item.resolved
-                ? ''
-                : ` <span style="color:${config.COLOR_WARNING || '#ffa500'};">${t('openableAnalytics.noPriceYetNote')}</span>`;
-            const icon = buildItemIconHtml(spriteUrl, item.itemHrid);
-            return `<div style="display:flex; justify-content:space-between; gap:8px; padding:1px 0;"><span style="display:flex; align-items:center; min-width:0;">${icon}${name} ×${formatWithSeparator(item.count)}${priceNote}</span><span style="flex-shrink:0;">${formatMoney(item.value)}</span></div>`;
-        })
-        .join('');
+    const rows = buildIncomeRows(shown, spriteUrl);
 
     return `<div style="margin-bottom:4px;">${t('openableAnalytics.cumulativeItemsHeader')}</div>${rows}${omittedNote}`;
 }
@@ -337,34 +292,25 @@ function buildHistoryIncomeBreakdownContent(aggregate, spriteUrl) {
  * @param {Object} stats
  * @param {Object} options
  * @param {string} options.keyPrefix - 'current' or 'history', keeps the two cards' toggle keys distinct
- * @param {string} options.containerHrid
+ * @param {Array} options.drops
  * @param {Object|null} options.record - Single opening record (Current card only, null for History)
  * @param {Object|null} options.aggregate - Lifetime aggregate (History card only, null for Current)
  * @param {Set<string>} options.expandedSections
  * @param {string|null} options.spriteUrl
  * @returns {string}
  */
-function buildCard(title, stats, { keyPrefix, containerHrid, record, aggregate, expandedSections, spriteUrl }) {
+function buildCard(title, stats, { keyPrefix, drops, record, aggregate, expandedSections, spriteUrl }) {
     const incomeKey = `${keyPrefix}-income`;
     const expectedKey = `${keyPrefix}-expected`;
 
     const incomeValueHtml = `${formatMoney(stats.income)}${stats.incomeIncomplete ? buildPartialBadge() : ''}`;
-    const profitHtml =
-        stats.profit === null
-            ? '—'
-            : `<span style="color:${luckColor(stats.profit)}">${formatSignedMoney(stats.profit)}</span>`;
+    const profitHtml = signedAmount(stats.profit);
     const entryKeyCostRowsHtml = stats.entryKeyCostApplicable
         ? `${buildStatRow(
               `<span title="${t('openableAnalytics.entryKeyCostTooltip')}">${t('openableAnalytics.entryKeyCostLabel')}</span>`,
               formatMoney(stats.entryKeyCostValue),
               { stacked: true }
-          )}${buildStatRow(
-              t('openableAnalytics.netProfitLabel'),
-              stats.netProfit === null
-                  ? '—'
-                  : `<span style="color:${luckColor(stats.netProfit)}">${formatSignedMoney(stats.netProfit)}</span>`,
-              { stacked: true }
-          )}`
+          )}${buildStatRow(t('openableAnalytics.netProfitLabel'), signedAmount(stats.netProfit), { stacked: true })}`
         : '';
     const luckHtml =
         stats.luckPercent === null
@@ -375,10 +321,7 @@ function buildCard(title, stats, { keyPrefix, containerHrid, record, aggregate, 
             ? ''
             : ` <span style="color:${config.COLOR_TEXT_SECONDARY || '#aaa'}; font-size:11px;" title="${t('openableAnalytics.incomeRangeTooltip')}">± ${formatMoney(stats.stdDev)}</span>`;
     const expectedValueHtml = `${formatMoney(stats.expectedIncome)}${rangeHtml}${stats.expectedIncomeIncomplete ? buildPartialBadge() : ''}`;
-    const vsExpectedHtml =
-        stats.higher === null
-            ? '—'
-            : `<span style="color:${luckColor(stats.higher)}">${formatSignedMoney(stats.higher)}</span>`;
+    const vsExpectedHtml = signedAmount(stats.higher);
 
     const incomeBreakdownHtml = record
         ? buildCurrentIncomeBreakdownContent(record, spriteUrl)
@@ -389,17 +332,15 @@ function buildCard(title, stats, { keyPrefix, containerHrid, record, aggregate, 
         incomeValueHtml,
         incomeKey,
         incomeBreakdownHtml,
-        expandedSections.has(incomeKey),
-        { stacked: true }
+        expandedSections.has(incomeKey)
     );
 
     const expectedRow = buildExpandableStatRow(
         t('openableAnalytics.expectedIncomeLabel'),
         expectedValueHtml,
         expectedKey,
-        buildExpectedBreakdownContent(containerHrid, stats.amount, spriteUrl),
-        expandedSections.has(expectedKey),
-        { stacked: true }
+        buildExpectedBreakdownContent(drops, stats.amount, spriteUrl),
+        expandedSections.has(expectedKey)
     );
 
     return `
@@ -539,22 +480,21 @@ class OpenableAnalyticsSidePanel {
         const currentStats = computeStats(record.containerHrid, mapRecordToCardInputs(record));
         const historyStats = computeStats(record.containerHrid, mapAggregateToCardInputs(lifetimeAggregate));
 
+        // Both cards value the same drops using the same settings. Only their quantities differ.
+        const drops = mergeDropsByItem(
+            expectedValueCalculator.getDropBreakdown(record.containerHrid, openableValuationOptions())
+        );
+        const options = { drops, expandedSections: this.expandedSections, spriteUrl: this.itemsSpriteUrl };
         this.currentPanel.innerHTML =
             buildCard(t('openableAnalytics.currentCardTitle'), currentStats, {
+                ...options,
                 keyPrefix: 'current',
-                containerHrid: record.containerHrid,
                 record,
-                aggregate: null,
-                expandedSections: this.expandedSections,
-                spriteUrl: this.itemsSpriteUrl,
             }) +
             buildCard(t('openableAnalytics.historyCardTitle'), historyStats, {
+                ...options,
                 keyPrefix: 'history',
-                containerHrid: record.containerHrid,
-                record: null,
                 aggregate: lifetimeAggregate,
-                expandedSections: this.expandedSections,
-                spriteUrl: this.itemsSpriteUrl,
             }) +
             buildCloseButton();
         this.positionPanel(this.currentPanel, modal);
@@ -678,4 +618,4 @@ class OpenableAnalyticsSidePanel {
 const openableAnalyticsSidePanel = new OpenableAnalyticsSidePanel();
 
 export default openableAnalyticsSidePanel;
-export { computeStats, mapRecordToCardInputs, mapAggregateToCardInputs, buildCard, PANEL_ID };
+export { PANEL_ID };

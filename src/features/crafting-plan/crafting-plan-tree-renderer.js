@@ -183,6 +183,32 @@ export function formatCraftingPlanSummary(plan, totalCraftSeconds = 0) {
 }
 
 /**
+ * Collect the steps and calculate metrics once for a plan.
+ * @param {Object} plan
+ * @returns {Object} Step metrics and total time and XP
+ */
+export function getCraftMetrics(plan) {
+    const craftSteps = [];
+    collectCraftSteps(plan, craftSteps);
+    return plan.strategy === 'craft' && craftSteps.length
+        ? calculateCraftingPlanMetrics(craftSteps)
+        : { steps: [], totalCraftSeconds: 0, totalXP: 0 };
+}
+
+/** @returns {HTMLElement} A divider between plan sections. */
+export function createPlanDivider() {
+    const divider = document.createElement('div');
+    divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
+    return divider;
+}
+
+/** @param {HTMLElement} row - Total row in any plan section. */
+export function styleTotalRow(row) {
+    row.style.borderTop = '1px solid var(--border-color, #333)';
+    row.style.marginTop = '4px';
+    row.style.paddingTop = '4px';
+}
+/**
  * Write a shopping list row. With an inventory status it reads "have/needed": green when enough
  * is owned, red when some still has to be bought, grey when none is needed because owned
  * intermediates already cover it.
@@ -196,10 +222,11 @@ function paintShoppingRow(row, item, status) {
     const name = getItemName(item.itemHrid, item.itemName);
     const titles = item.isOutlier ? [t('marketData.outlierPriceWarningTooltip')] : [];
 
-    let amount = `x${formatWithSeparator(qty)}`;
+    const amount = status
+        ? `${formatWithSeparator(status.have)}/${formatWithSeparator(qty)}`
+        : `x${formatWithSeparator(qty)}`;
     let color = '';
     if (status) {
-        amount = `${formatWithSeparator(status.have)}/${formatWithSeparator(qty)}`;
         if (status.have >= qty) {
             color = '#4ade80';
         } else if (status.missing > 0) {
@@ -229,7 +256,6 @@ function mergeCraftSteps(steps) {
         const existing = merged.get(step.actionHrid);
         if (existing) {
             existing.quantity += step.quantity;
-            existing.actionsNeeded += step.actionsNeeded;
             existing.totalSeconds += step.totalSeconds;
         } else {
             merged.set(step.actionHrid, { ...step });
@@ -252,23 +278,24 @@ function paintCraftSteps(stepRows, getCraftRemaining) {
         const isNext = remaining > 0 && !nextMarked;
         if (isNext) nextMarked = true;
 
-        const seconds = remaining === null ? step.totalSeconds : (step.totalSeconds * remaining) / (step.quantity || 1);
-        const details = [];
-        if (seconds > 0) details.push(timeReadable(seconds));
-        if (step.expPerHour > 0) details.push(`${formatKMB(step.expPerHour)} xp/hr`);
-        const suffix = details.length > 0 ? ` (${details.join(' · ')})` : '';
-
         const marker = done ? '✓ ' : isNext ? '▶ ' : '';
         const name = getItemName(step.itemHrid, step.itemName);
         const label = `${marker}${index + 1}. ${name}`;
         if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
 
-        let amount = `x${formatWithSeparator(step.quantity)}${suffix}`;
-        if (done) {
-            amount = t('craftingPlanTreeRenderer.stepDoneLabel');
-        } else if (remaining !== null) {
-            const count = formatWithSeparator(remaining);
-            amount = `${t('craftingPlanTreeRenderer.stepRemainingLabel', { count })}${suffix}`;
+        let amount;
+        if (done) amount = t('craftingPlanTreeRenderer.stepDoneLabel');
+        else {
+            const seconds =
+                remaining === null ? step.totalSeconds : (step.totalSeconds * remaining) / (step.quantity || 1);
+            const details = [];
+            if (seconds > 0) details.push(timeReadable(seconds));
+            if (step.expPerHour > 0) details.push(`${formatKMB(step.expPerHour)} xp/hr`);
+            const suffix = details.length > 0 ? ` (${details.join(' · ')})` : '';
+            const count = formatWithSeparator(remaining ?? step.quantity);
+            amount =
+                (remaining === null ? 'x' + count : t('craftingPlanTreeRenderer.stepRemainingLabel', { count })) +
+                suffix;
         }
         if (row.lastChild.textContent !== amount) row.lastChild.textContent = amount;
 
@@ -295,22 +322,13 @@ function paintCraftSteps(stepRows, getCraftRemaining) {
  *   may be omitted if there's nothing to show for that part of the plan).
  */
 export function renderCraftingPlanBreakdown(plan, options = {}) {
-    let craftMetrics = options.craftMetrics;
-    if (!craftMetrics) {
-        const craftSteps = [];
-        collectCraftSteps(plan, craftSteps);
-        craftMetrics =
-            plan.strategy === 'craft' && craftSteps.length > 0
-                ? calculateCraftingPlanMetrics(craftSteps)
-                : { steps: [], totalCraftSeconds: 0, totalXP: 0 };
-    }
+    const craftMetrics = options.craftMetrics || getCraftMetrics(plan);
 
     const container = document.createElement('div');
     const progress = options.getInventoryProgress?.() ?? null;
     const shoppingRows = [];
     const stepRows = [];
 
-    // === Shopping List (what to buy) ===
     const buyItems = new Map();
     collectBuyItems(plan, buyItems);
 
@@ -326,7 +344,6 @@ export function renderCraftingPlanBreakdown(plan, options = {}) {
         shoppingHeader.textContent = t('craftingPlanTreeRenderer.shoppingListHeader');
         shoppingListContainer.appendChild(shoppingHeader);
 
-        // Sort by total cost descending
         const sortedItems = [...buyItems.values()].sort((a, b) => b.totalCost - a.totalCost);
 
         for (const item of sortedItems) {
@@ -338,7 +355,6 @@ export function renderCraftingPlanBreakdown(plan, options = {}) {
             shoppingListContainer.appendChild(row);
         }
 
-        // Total buy cost
         const totalBuyCost = sortedItems.reduce((sum, item) => sum + item.totalCost, 0);
         const totalRow = createRow(
             t('craftingPlanTreeRenderer.totalMaterialCostLabel'),
@@ -347,9 +363,7 @@ export function renderCraftingPlanBreakdown(plan, options = {}) {
                 leftColor: 'var(--text-color-primary, #fff)',
             }
         );
-        totalRow.style.borderTop = '1px solid var(--border-color, #333)';
-        totalRow.style.marginTop = '4px';
-        totalRow.style.paddingTop = '4px';
+        styleTotalRow(totalRow);
         shoppingListContainer.appendChild(totalRow);
 
         if (options.onShoppingListRendered) {
@@ -359,12 +373,9 @@ export function renderCraftingPlanBreakdown(plan, options = {}) {
         container.appendChild(shoppingListContainer);
     }
 
-    // === Crafting Steps (what to craft, in order) ===
     if (craftMetrics.steps.length > 0) {
         if (buyItems.size > 0) {
-            const divider = document.createElement('div');
-            divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
-            container.appendChild(divider);
+            container.appendChild(createPlanDivider());
         }
 
         const stepsHeader = document.createElement('div');
@@ -392,9 +403,7 @@ export function renderCraftingPlanBreakdown(plan, options = {}) {
                     leftColor: 'var(--text-color-primary, #fff)',
                 }
             );
-            totalTimeRow.style.borderTop = '1px solid var(--border-color, #333)';
-            totalTimeRow.style.marginTop = '4px';
-            totalTimeRow.style.paddingTop = '4px';
+            styleTotalRow(totalTimeRow);
             container.appendChild(totalTimeRow);
         }
 

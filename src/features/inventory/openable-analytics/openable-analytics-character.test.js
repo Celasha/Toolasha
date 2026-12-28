@@ -61,7 +61,8 @@ describe('calculateCharacterLuck', () => {
 
         // sqrt(100 * 10 + 400 * 5) = sqrt(3000)
         expect(result.stdDev).toBeCloseTo(Math.sqrt(3000));
-        expect(result.sigma).toBeCloseTo(result.luckValue / Math.sqrt(3000));
+        expect(result.luckValue).toBe(-300);
+        expect(result.sigma).toBeCloseTo(-300 / Math.sqrt(3000));
     });
 
     test('leaves out a container whose Luck is not fully eligible and counts it', () => {

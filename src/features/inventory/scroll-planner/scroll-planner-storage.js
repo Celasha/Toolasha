@@ -41,7 +41,7 @@ export async function loadRun(characterId) {
 
 /**
  * @param {string} characterId
- * @param {Object} run
+ * @param {Object|null} run - Null clears the current run.
  * @returns {Promise<boolean>}
  */
 export async function saveRun(characterId, run) {
@@ -56,8 +56,5 @@ export async function saveRun(characterId, run) {
  * @returns {Promise<boolean>}
  */
 export async function clearRun(characterId) {
-    if (!characterId) {
-        return false;
-    }
-    return storage.setJSON(runKey(characterId), null, STORE_NAME, true);
+    return saveRun(characterId, null);
 }

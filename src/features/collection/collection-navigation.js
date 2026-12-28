@@ -12,6 +12,19 @@ import { navigateToItem, getGameObject } from '../../utils/item-navigation.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { getItemName } from '../../utils/game-i18n.js';
 
+import { tileItemId } from './collection-tile.js';
+
+function releaseTile(tile, { handler, originalCursor }) {
+    tile.removeEventListener('click', handler);
+    delete tile.dataset.mwiCollectionNav;
+    tile.style.cursor = originalCursor;
+}
+
+function openDictionary(itemHrid) {
+    const game = getGameObject();
+    if (game?.handleOpenItemDictionary && dataManager.getItemDetails(itemHrid)) game.handleOpenItemDictionary(itemHrid);
+}
+
 class CollectionNavigation {
     constructor() {
         this.unregisterHandlers = [];
@@ -46,14 +59,12 @@ class CollectionNavigation {
         this.unregisterHandlers.push(unregisterTiles);
 
         // Watch for the collection panel appearing so we can attach a rescan observer
-        // (covers filter checkbox toggles that show/hide existing tiles without re-adding them)
         const unregisterPanel = domObserver.onClass('CollectionNavigation', 'Collection_collections', (panel) => {
             this.attachPanelObserver(panel);
             this.rescanGrayTiles(panel);
         });
         this.unregisterHandlers.push(unregisterPanel);
 
-        // Also attach to any panel already in the DOM
         const existingPanel = document.querySelector('[class*="Collection_collections"]');
         if (existingPanel) {
             this.attachPanelObserver(existingPanel);
@@ -65,7 +76,6 @@ class CollectionNavigation {
         });
         this.unregisterHandlers.push(unregisterTooltips);
 
-        // Process any tiles already in the DOM
         document.querySelectorAll('[class*="Collection_tierGray"]').forEach((tile) => {
             this.handleCollectionTile(tile);
         });
@@ -80,18 +90,13 @@ class CollectionNavigation {
             this.panelObserver = null;
             this.observedPanel = null;
         }
-        for (const [tile, { handler, originalCursor }] of this.tileClickHandlers) {
-            tile.removeEventListener('click', handler);
-            delete tile.dataset.mwiCollectionNav;
-            tile.style.cursor = originalCursor;
-        }
+        for (const [tile, binding] of this.tileClickHandlers) releaseTile(tile, binding);
         this.tileClickHandlers.clear();
         this.isInitialized = false;
     }
 
     /**
-     * Attach a MutationObserver to the collection panel to catch filter toggles
-     * that show/hide existing tiles without re-adding them to the DOM.
+     * Rescan after changes to the panel subtree.
      * @param {Element} panel
      */
     attachPanelObserver(panel) {
@@ -108,7 +113,7 @@ class CollectionNavigation {
     }
 
     /**
-     * Scan all currently visible gray tiles in the panel and attach listeners to any not yet marked.
+     * Scan mounted gray tiles and attach any missing listeners.
      * @param {Element} panel
      */
     rescanGrayTiles(panel) {
@@ -134,11 +139,9 @@ class CollectionNavigation {
      * Drop strong references to collection tiles that were unmounted.
      */
     pruneDetachedTileHandlers() {
-        for (const [tile, { handler, originalCursor }] of this.tileClickHandlers) {
+        for (const [tile, binding] of this.tileClickHandlers) {
             if (tile.isConnected) continue;
-            tile.removeEventListener('click', handler);
-            delete tile.dataset.mwiCollectionNav;
-            tile.style.cursor = originalCursor;
+            releaseTile(tile, binding);
             this.tileClickHandlers.delete(tile);
         }
     }
@@ -157,7 +160,6 @@ class CollectionNavigation {
             }
         }
 
-        // Avoid duplicate listeners
         if (this.tileClickHandlers.has(targetTile)) {
             return;
         }
@@ -208,7 +210,6 @@ class CollectionNavigation {
             box-shadow: 0 4px 16px rgba(0,0,0,0.6);
         `;
 
-        // Item name header
         const nameDiv = document.createElement('div');
         nameDiv.textContent = itemName;
         nameDiv.style.cssText = `
@@ -220,21 +221,15 @@ class CollectionNavigation {
         `;
         popover.appendChild(nameDiv);
 
-        // View Action button
         const viewActionBtn = this.createNavButton('View Action', () => {
             this.dismissPopover();
             navigateToItem(itemHrid);
         });
         popover.appendChild(viewActionBtn);
 
-        // Item Dictionary button
         const dictBtn = this.createNavButton('Item Dictionary', () => {
             this.dismissPopover();
-            const game = getGameObject();
-            const itemDetails = dataManager.getItemDetails(itemHrid);
-            if (game?.handleOpenItemDictionary && itemDetails) {
-                game.handleOpenItemDictionary(itemHrid);
-            }
+            openDictionary(itemHrid);
         });
         popover.appendChild(dictBtn);
 
@@ -254,7 +249,6 @@ class CollectionNavigation {
         popover.style.left = `${left}px`;
         popover.style.top = `${top}px`;
 
-        // Dismiss on outside click
         this.outsideClickHandler = (e) => {
             if (!popover.contains(e.target) && e.target !== tile) {
                 this.dismissPopover();
@@ -267,7 +261,6 @@ class CollectionNavigation {
             document.addEventListener('mousedown', this.outsideClickHandler);
         }, 0);
 
-        // Dismiss on Escape
         this.escapeKeyHandler = (e) => {
             if (e.key === 'Escape') {
                 this.dismissPopover();
@@ -315,8 +308,6 @@ class CollectionNavigation {
             return;
         }
 
-        tooltipEl.dataset.mwiCollectionEnhanced = 'true';
-
         const nameEl = tooltipEl.querySelector('[class*="Collection_name"]');
         if (!nameEl) {
             return;
@@ -332,14 +323,8 @@ class CollectionNavigation {
         });
         actionMenu.appendChild(viewActionBtn);
 
-        const dictBtn = this.createNavButton('Item Dictionary', () => {
-            const game = getGameObject();
-            const itemDetails = dataManager.getItemDetails(itemHrid);
-            if (game?.handleOpenItemDictionary && itemDetails) {
-                game.handleOpenItemDictionary(itemHrid);
-            }
-        });
-        actionMenu.appendChild(dictBtn);
+        actionMenu.appendChild(this.createNavButton('Item Dictionary', () => openDictionary(itemHrid)));
+        tooltipEl.dataset.mwiCollectionEnhanced = 'true';
     }
 
     /**
@@ -348,22 +333,8 @@ class CollectionNavigation {
      * @returns {string|null}
      */
     extractHridFromTile(tile) {
-        const useEl = tile.querySelector('use');
-        if (!useEl) {
-            return null;
-        }
-
-        const href = useEl.getAttribute('href') || useEl.getAttribute('xlink:href');
-        if (!href) {
-            return null;
-        }
-
-        const name = href.split('#')[1];
-        if (!name) {
-            return null;
-        }
-
-        return `/items/${name}`;
+        const name = tileItemId(tile);
+        return name ? `/items/${name}` : null;
     }
 
     /**

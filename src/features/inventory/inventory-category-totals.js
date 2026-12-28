@@ -11,6 +11,7 @@
 import config from '../../core/config.js';
 import inventoryBadgeManager from './inventory-badge-manager.js';
 import inventorySort from './inventory-sort.js';
+import { inventoryValueKey } from './inventory-value-key.js';
 import { formatKMB } from '../../utils/formatters.js';
 import * as dom from '../../utils/dom.js';
 import { getItemCategoryName } from '../../utils/game-i18n.js';
@@ -43,7 +44,7 @@ const CSS = `
 class InventoryCategoryTotals {
     constructor() {
         this.isInitialized = false;
-        this.pendingUpdate = false;
+        this.pendingUpdate = null;
     }
 
     initialize() {
@@ -60,9 +61,6 @@ class InventoryCategoryTotals {
         dom.addStyles(CSS, CSS_ID);
 
         inventoryBadgeManager.registerProvider('inventory-category-totals', () => this.scheduleUpdate(), 200);
-
-        // Trigger an immediate render pass so totals appear without needing a manual refresh
-        inventoryBadgeManager.clearProcessedTracking();
     }
 
     disable() {
@@ -75,16 +73,14 @@ class InventoryCategoryTotals {
         dom.removeStyles(CSS_ID);
 
         this.isInitialized = false;
-        this.pendingUpdate = false;
+        clearTimeout(this.pendingUpdate);
+        this.pendingUpdate = null;
     }
 
     scheduleUpdate() {
-        if (this.pendingUpdate) {
-            return;
-        }
-        this.pendingUpdate = true;
-        setTimeout(() => {
-            this.pendingUpdate = false;
+        if (this.pendingUpdate !== null) return;
+        this.pendingUpdate = setTimeout(() => {
+            this.pendingUpdate = null;
             this.updateAllCategoryTotals();
         }, 0);
     }
@@ -96,13 +92,7 @@ class InventoryCategoryTotals {
         }
 
         // Derive pricing mode from inventory sort controls (same source as badges)
-        let valueKey;
-        if (inventorySort.currentMode === 'none') {
-            const badgesOnNone = config.getSettingValue('invSort_badgesOnNone', 'None');
-            valueKey = badgesOnNone !== 'None' ? badgesOnNone.toLowerCase() + 'Value' : 'askValue';
-        } else {
-            valueKey = inventorySort.currentMode + 'Value';
-        }
+        const valueKey = inventoryValueKey(inventorySort.currentMode, 'askValue');
 
         // Category containers are Inventory_itemGrid elements (one Inventory_label + that
         // category's Item_itemContainer tiles as flat siblings) nested inside the active tab
@@ -138,17 +128,16 @@ class InventoryCategoryTotals {
                 }
             }
 
-            this.injectOrUpdateLabel(labelEl, total);
+            this.injectOrUpdateLabel(labelEl, total, existingSpan);
         }
     }
 
     /**
      * @param {HTMLElement} labelEl
      * @param {number} total
+     * @param {HTMLElement|null} [span] - Existing injected total, if already queried.
      */
-    injectOrUpdateLabel(labelEl, total) {
-        let span = labelEl.querySelector(`[${SPAN_ATTR}]`);
-
+    injectOrUpdateLabel(labelEl, total, span = labelEl.querySelector(`[${SPAN_ATTR}]`)) {
         if (total <= 0) {
             if (span) {
                 span.remove();

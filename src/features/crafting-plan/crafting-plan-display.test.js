@@ -34,15 +34,6 @@ vi.mock('./crafting-plan-calculator.js', () => ({
     MAX_DEPTH: 15,
 }));
 vi.mock('../../utils/ui-components.js', () => ({ createCollapsibleSection: vi.fn() }));
-vi.mock('../../utils/formatters.js', () => ({
-    formatKMB: vi.fn((value) => (value === 1700 ? '1.7K' : String(value))),
-    formatWithSeparator: vi.fn((value) => String(value)),
-    timeReadable: vi.fn((value) => {
-        if (value === 133.4) return '0h 02m 13s';
-        if (value === 70) return '0h 01m 10s';
-        return `${value}s`;
-    }),
-}));
 vi.mock('../../utils/game-lookups.js', () => ({ getActionHridFromName: vi.fn() }));
 vi.mock('../../utils/action-panel-helper.js', () => ({ findActionInput: vi.fn(), attachInputListeners: vi.fn() }));
 vi.mock('../../utils/marketplace-tabs.js', () => ({
@@ -71,12 +62,8 @@ vi.mock('../../utils/efficiency.js', () => ({ calculateEfficiencyMultiplier: moc
 vi.mock('../../utils/experience-calculator.js', () => ({ calculateExpPerHour: mockCalculateExpPerHour }));
 vi.mock('../actions/production-tools-layout.js', () => ({ compactActionPanelSection: vi.fn((section) => section) }));
 
-import {
-    calculateCraftingPlanMetrics,
-    calculateCraftingSavings,
-    calculateSavingsPerHour,
-    formatCraftingPlanSummary,
-} from './crafting-plan-display.js';
+import { calculateCraftingPlanMetrics, formatCraftingPlanSummary } from './crafting-plan-tree-renderer.js';
+import { calculateCraftingSavings, calculateSavingsPerHour } from './crafting-plan-display.js';
 
 const ACTION_HRID = '/actions/cooking/marsberry_cake';
 
@@ -143,7 +130,7 @@ describe('formatCraftingPlanSummary', () => {
 
     test('appends the total for a multi-unit plan', () => {
         const plan = { strategy: 'craft', unitCost: 500, quantity: 3, totalCost: 1500 };
-        expect(formatCraftingPlanSummary(plan, 0)).toBe('500/ea (×3: 1500)');
+        expect(formatCraftingPlanSummary(plan, 0)).toBe('500/ea (×3: 1.5K)');
     });
 
     test('omits the total when the plan cannot be priced', () => {

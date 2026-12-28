@@ -55,8 +55,3 @@ export function calculateEntryKeyCost(containerHrid, containerCount) {
 
     return { cost: price * containerCount, complete: true };
 }
-
-export default {
-    calculateOpeningCost,
-    calculateEntryKeyCost,
-};

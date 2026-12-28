@@ -30,11 +30,7 @@ class OpenableAnalyticsDataCollector {
         this.characterId = null;
         this.lifecycleGeneration = 0;
         this.lootOpenedHandler = null;
-        this.lifetime = {};
-        this.history = [];
-        this.session = {};
-        this.imports = {};
-        this.latestRecord = null;
+        this.clearViews();
         this.updateListeners = new Set();
         this.stateChangeListeners = new Set();
         // One ordered persistence lane for opening/import/reset mutations. It intentionally
@@ -42,6 +38,26 @@ class OpenableAnalyticsDataCollector {
         // reset, and initialize() waits on it so a same-character re-enable never loads a
         // pre-write snapshot (OA-3, OA-4, OA-11).
         this.persistenceQueue = Promise.resolve();
+    }
+
+    /** @private */
+    clearViews() {
+        this.lifetime = {};
+        this.history = [];
+        this.session = {};
+        this.imports = {};
+        this.latestRecord = null;
+    }
+
+    /** @private */
+    persistOpeningSnapshot(characterId) {
+        const historySnapshot = this.history;
+        const lifetimeSnapshot = this.lifetime;
+        return this.enqueuePersistence(async () => {
+            const historyOk = await saveHistory(characterId, historySnapshot);
+            const lifetimeOk = await saveLifetime(characterId, lifetimeSnapshot);
+            return historyOk && lifetimeOk;
+        });
     }
 
     /**
@@ -105,13 +121,8 @@ class OpenableAnalyticsDataCollector {
         // records keep their event-time valuations. Runs synchronously before the loot_opened
         // handler is registered; any repair persists through the ordered queue below.
         if (this.repairPartialHistory()) {
-            const repairCharacterId = characterId;
-            const historySnapshot = this.history;
-            const lifetimeSnapshot = this.lifetime;
-            this.enqueuePersistence(async () => {
-                const historyOk = await saveHistory(repairCharacterId, historySnapshot);
-                const lifetimeOk = await saveLifetime(repairCharacterId, lifetimeSnapshot);
-                return historyOk && lifetimeOk;
+            this.persistOpeningSnapshot(characterId).then((saved) => {
+                if (!saved) console.error('[OpenableAnalytics] Could not save the repaired history.');
             });
             this.notifyStateChange();
         }
@@ -167,10 +178,8 @@ class OpenableAnalyticsDataCollector {
     }
 
     /**
-     * Build and record one opening from already-normalized input. This is the shared entry
-     * point for both the live WebSocket path and the historical-import adapters (Edible Tools /
-     * MWI Combat Suite) - an importer can call this directly with `source: 'import:...'` without
-     * needing to go through `loot_opened` at all.
+     * Record a live opening in the session, lifetime and recent history.
+     * Imports use importContainers and separate snapshots with the same valuation math.
      * @param {Object} input - See `buildOpeningRecord` for shape
      * @param {Object} [options]
      * @param {number} [options.generation] - Lifecycle generation to guard against a stale
@@ -205,14 +214,7 @@ class OpenableAnalyticsDataCollector {
         // Queue persistence behind everything already queued (including any earlier opening or
         // a reset). A later reset therefore cannot resurrect this opening, and this opening
         // cannot be lost to a reset that was already in flight when it arrived (OA-4).
-        const characterId = record.characterId;
-        const historySnapshot = this.history;
-        const lifetimeSnapshot = this.lifetime;
-        const persisted = await this.enqueuePersistence(async () => {
-            const historyOk = await saveHistory(characterId, historySnapshot);
-            const lifetimeOk = await saveLifetime(characterId, lifetimeSnapshot);
-            return historyOk && lifetimeOk;
-        });
+        const persisted = await this.persistOpeningSnapshot(record.characterId);
         if (!persisted) {
             console.error('[OpenableAnalytics] Could not save this opening. It may not persist after reload.');
         }
@@ -534,11 +536,7 @@ class OpenableAnalyticsDataCollector {
     async resetAll() {
         if (!this.characterId) return false;
         const characterId = this.characterId;
-        this.lifetime = {};
-        this.history = [];
-        this.imports = {};
-        this.session = {};
-        this.latestRecord = null;
+        this.clearViews();
         this.notifyStateChange();
 
         const persisted = await this.enqueuePersistence(() => storageResetAll(characterId));
@@ -562,11 +560,7 @@ class OpenableAnalyticsDataCollector {
 
         this.isInitialized = false;
         this.characterId = null;
-        this.lifetime = {};
-        this.history = [];
-        this.imports = {};
-        this.session = {};
-        this.latestRecord = null;
+        this.clearViews();
         this.updateListeners.clear();
         this.stateChangeListeners.clear();
         // Deliberately do not reset persistenceQueue: an accepted old-lifecycle write must

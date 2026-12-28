@@ -37,10 +37,6 @@ beforeEach(() => {
 });
 
 describe('getOpenableModelStatus', () => {
-    test('classifies a variable current drop table as randomized', () => {
-        expect(getOpenableModelStatus('/items/chest')).toBe(OPENABLE_MODEL_STATUS.RANDOMIZED);
-    });
-
     test('classifies a known openable with no current drop table as no-item-loot', () => {
         expect(getOpenableModelStatus('/items/scroll')).toBe(OPENABLE_MODEL_STATUS.NO_ITEM_LOOT);
     });
@@ -100,7 +96,12 @@ describe('shouldTrackOpenableOpening', () => {
         ).toBe(true);
     });
 
-    test('keeps randomized openables tracked', () => {
+    test.each([
+        [1, 2],
+        [0.5, 1],
+    ])('retains randomized outcomes for rate %d and maxCount %d', (dropRate, maxCount) => {
+        mocks.openableLootDropMap['/items/chest'] = [{ itemHrid: '/items/coin', dropRate, minCount: 1, maxCount }];
+        expect(getOpenableModelStatus('/items/chest')).toBe(OPENABLE_MODEL_STATUS.RANDOMIZED);
         expect(shouldTrackOpenableOpening('/items/chest', 1, [{ itemHrid: '/items/coin', count: 1 }])).toBe(true);
         expect(shouldExposeOpenableContainer('/items/chest')).toBe(true);
     });

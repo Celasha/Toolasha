@@ -21,8 +21,6 @@ class InventoryBadgePrices {
     constructor() {
         this.unregisterHandlers = [];
         this.currentInventoryElem = null;
-        this.warnedItems = new Set();
-        this.isCalculating = false;
         this.isInitialized = false;
         this.itemsUpdatedHandler = null;
         this.itemsUpdatedDebounceTimer = null; // Debounce timer for items_updated events
@@ -34,7 +32,6 @@ class InventoryBadgePrices {
      * Setup setting change listener (always active, even when feature is disabled)
      */
     setupSettingListener() {
-        // Listen for main toggle changes
         config.onSettingChange('invBadgePrices', (enabled) => {
             if (enabled) {
                 this.initialize();
@@ -43,17 +40,11 @@ class InventoryBadgePrices {
             }
         });
 
-        config.onSettingChange('color_invBadge_bid', () => {
-            if (this.isInitialized) {
-                this.refresh();
-            }
-        });
-
-        config.onSettingChange('color_invBadge_ask', () => {
-            if (this.isInitialized) {
-                this.refresh();
-            }
-        });
+        const refreshColors = () => {
+            if (this.isInitialized) this.refresh();
+        };
+        config.onSettingChange('color_invBadge_bid', refreshColors);
+        config.onSettingChange('color_invBadge_ask', refreshColors);
     }
 
     /**
@@ -70,28 +61,24 @@ class InventoryBadgePrices {
 
         this.isInitialized = true;
 
-        // Check if inventory is already open
         const existingInv = document.querySelector('[class*="Inventory_items"]');
         if (existingInv) {
             this.currentInventoryElem = existingInv;
             this.updateBadges();
         }
 
-        // Watch for inventory panel
         const unregister = domObserver.onClass('InventoryBadgePrices', 'Inventory_items', (elem) => {
             this.currentInventoryElem = elem;
             this.updateBadges();
         });
         this.unregisterHandlers.push(unregister);
 
-        // Register with badge manager for coordinated rendering
         inventoryBadgeManager.registerProvider(
             'inventory-badge-prices',
             (itemElem) => this.renderBadgesForItem(itemElem),
             100 // Priority: render after stack prices
         );
 
-        // Store handler reference for cleanup with debouncing
         this.itemsUpdatedHandler = () => {
             clearTimeout(this.itemsUpdatedDebounceTimer);
             this.itemsUpdatedDebounceTimer = setTimeout(() => {
@@ -102,10 +89,8 @@ class InventoryBadgePrices {
             }, this.DEBOUNCE_DELAY);
         };
 
-        // Listen for inventory changes to recalculate prices
         dataManager.on('items_updated', this.itemsUpdatedHandler);
 
-        // Listen for market data updates
         this.setupMarketDataListener();
     }
 
@@ -155,33 +140,13 @@ class InventoryBadgePrices {
      * @param {Element} itemElem - Item container element
      */
     renderBadgesForItem(itemElem) {
-        // Get per-item prices from dataset
-        const bidPrice = parseFloat(itemElem.dataset.bidPrice) || 0;
-        const askPrice = parseFloat(itemElem.dataset.askPrice) || 0;
         const isOutlier = itemElem.dataset.priceOutlier === '1';
-
-        // Create or update bid badge
-        const existingBid = itemElem.querySelector('.mwi-badge-price-bid');
-        if (bidPrice > 0) {
-            if (existingBid) {
-                this.updatePriceBadgeText(existingBid, bidPrice, isOutlier);
-            } else {
-                this.renderPriceBadge(itemElem, bidPrice, 'bid', isOutlier);
-            }
-        } else if (existingBid) {
-            existingBid.remove();
-        }
-
-        // Create or update ask badge
-        const existingAsk = itemElem.querySelector('.mwi-badge-price-ask');
-        if (askPrice > 0) {
-            if (existingAsk) {
-                this.updatePriceBadgeText(existingAsk, askPrice, isOutlier);
-            } else {
-                this.renderPriceBadge(itemElem, askPrice, 'ask', isOutlier);
-            }
-        } else if (existingAsk) {
-            existingAsk.remove();
+        for (const side of ['bid', 'ask']) {
+            const price = parseFloat(itemElem.dataset[side + 'Price']) || 0;
+            const existing = itemElem.querySelector('.mwi-badge-price-' + side);
+            if (price <= 0) existing?.remove();
+            else if (existing) this.updatePriceBadgeText(existing, price, isOutlier);
+            else this.renderPriceBadge(itemElem, price, side, isOutlier);
         }
     }
 
@@ -243,6 +208,12 @@ class InventoryBadgePrices {
         }
     }
 
+    /** @private */
+    removeBadges() {
+        const badges = document.querySelectorAll('.mwi-badge-price-bid, .mwi-badge-price-ask');
+        badges.forEach((badge) => badge.remove());
+    }
+
     /**
      * Refresh badges (called when settings change)
      */
@@ -250,11 +221,8 @@ class InventoryBadgePrices {
         // Clear badge manager's processed tracking to force re-render
         inventoryBadgeManager.clearProcessedTracking();
 
-        // Remove all existing badges so they can be recreated with new settings
-        const badges = document.querySelectorAll('.mwi-badge-price-bid, .mwi-badge-price-ask');
-        badges.forEach((badge) => badge.remove());
+        this.removeBadges();
 
-        // Trigger re-render
         this.updateBadges();
     }
 
@@ -262,7 +230,6 @@ class InventoryBadgePrices {
      * Disable and cleanup
      */
     disable() {
-        // Clear debounce timer
         clearTimeout(this.itemsUpdatedDebounceTimer);
         this.itemsUpdatedDebounceTimer = null;
 
@@ -273,8 +240,7 @@ class InventoryBadgePrices {
 
         inventoryBadgeManager.unregisterProvider('inventory-badge-prices');
 
-        const badges = document.querySelectorAll('.mwi-badge-price-bid, .mwi-badge-price-ask');
-        badges.forEach((badge) => badge.remove());
+        this.removeBadges();
 
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
