@@ -15,6 +15,7 @@ import {
     KEY_PRICING_MODE_CHEAPEST,
 } from '../../utils/dungeon-key-cost.js';
 import { calculateZScore, classifyLuck } from './run-loot-luck.js';
+import { resolveDungeonLootDuration } from './dungeon-loot-seconds.js';
 
 // Maps regular dungeon chest HRIDs to their required entry key HRIDs (1:1 relationship)
 const DUNGEON_CHEST_KEYS = {
@@ -474,8 +475,8 @@ export function formatLootList(lootMap) {
  *   no meaningful "expected" concept for a party member Toolasha did not simulate); null/omitted
  *   for every other player. `sampleSize` is the waves of the current run and `elapsedSeconds` its
  *   age; `actualLoot` is the run's cumulative loot over that same window.
- * @param {number} [dungeonLootSeconds=0] - Seconds the dungeon chests on record cover (see
- *   resolveDungeonLootSeconds); when set on a dungeon run, income, market tax and key costs are
+ * @param {number} [dungeonLootSeconds=0] - Seconds to rate the dungeon chests on record over (see
+ *   resolveDungeonLootDuration); when set on a dungeon run, income, market tax and key costs are
  *   rated over it instead of all elapsed time
  * @returns {Object} Calculated statistics
  */
@@ -492,7 +493,8 @@ export function calculatePlayerStats(
     // Use provided duration or default to 0 (will show 0 for rates if no duration)
     const duration = durationSeconds || 0;
 
-    // Dungeon loot is rated over the time its chests cover, not over the run still in progress
+    // Dungeon loot is rated over the time its chests cover: the run still in progress is left out,
+    // time spent failing beyond one average run is not
     const lootDuration = incomeBreakdownData.isDungeonRun && dungeonLootSeconds > 0 ? dungeonLootSeconds : duration;
 
     // Calculate daily income
@@ -703,7 +705,7 @@ export function calculateAllPlayerStats(combatData, durationSeconds = null, expe
             player,
             durationSeconds,
             player.isCurrentPlayer ? expectedLootData : null,
-            combatData.dungeonLootSeconds || 0
+            resolveDungeonLootDuration(combatData, duration)
         );
         // Add EPH and formatted duration to each player's stats
         stats.encountersPerHour = encountersPerHour;
