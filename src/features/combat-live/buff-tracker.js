@@ -79,11 +79,10 @@ export class BuffTracker {
      * A new wave: the monsters are new, so nothing on them carries over. Player buffs run on.
      */
     beginWave() {
-        for (const key of [...this.units.keys()]) {
-            if (key.startsWith(`${SIDE_MONSTER}:`)) this.units.delete(key);
-        }
-        for (const key of [...this.exposeHolders.keys()]) {
-            if (key.startsWith(`${SIDE_MONSTER}:`)) this.exposeHolders.delete(key);
+        for (const map of [this.units, this.exposeHolders]) {
+            for (const key of map.keys()) {
+                if (key.startsWith(`${SIDE_MONSTER}:`)) map.delete(key);
+            }
         }
         this.pending.clear();
     }
@@ -325,7 +324,7 @@ export class BuffTracker {
         const key = unitKey(target.side, target.index);
         const entries = this.units.get(key) || new Map();
         // Casting again refreshes the timer
-        entries.set(id, { id, ...entry, expiresAt: entry.at + entry.durationMs });
+        entries.set(id, { id, ...entry, expiresAt: entry.durationMs === null ? null : entry.at + entry.durationMs });
         this.units.set(key, entries);
     }
 
@@ -352,7 +351,6 @@ export class BuffTracker {
                 : // No cast to blame (an enrage, or one we missed): shown while the flag is up, without a countdown
                   { kind: KIND_STATUS, status: event.status, abilityHrid: '', durationMs: null, at }
         );
-        if (!known) this.units.get(key).get(id).expiresAt = null;
     }
 
     /**

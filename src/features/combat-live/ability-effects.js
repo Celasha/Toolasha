@@ -12,7 +12,7 @@ const NS_PER_MS = 1e6;
  * @returns {number} Longest damage-over-time duration among its effects in ms, 0 when it has none
  */
 export function getDotDurationMs(abilityHrid) {
-    const effects = dataManager.getInitClientData()?.abilityDetailMap?.[abilityHrid]?.abilityEffects || [];
+    const effects = getAbilityEffects(abilityHrid);
     let longest = 0;
     for (const effect of effects) {
         if (effect.damageOverTimeRatio > 0 && effect.damageOverTimeDuration > longest) {

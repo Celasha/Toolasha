@@ -6,10 +6,8 @@
 import domObserver from '../../core/dom-observer.js';
 import webSocketHook from '../../core/websocket.js';
 import config from '../../core/config.js';
-import { t } from '../../core/i18n.js';
 import { leaderboardXPTracker } from './leaderboard-xp-tracker.js';
-import { fNum, rankBadge, addColumn, makeColumnSortable } from '../../utils/table-columns.js';
-import { translateGameName } from '../../utils/game-i18n.js';
+import { renderXPLeaderboard } from './xp-columns.js';
 
 const CSS_PREFIX = 'mwi-leaderboard-xp';
 
@@ -49,69 +47,7 @@ class LeaderboardXPDisplay {
 
         const resolvedCategory = category || leaderboardXPTracker.getLastLeaderboardCategory();
 
-        const containerEl = tableEl.closest('[class*="LeaderboardPanel_content"]');
-        if (containerEl) containerEl.style.maxWidth = '1000px';
-
-        const tbodyEl = tableEl.querySelector('tbody');
-        if (!tbodyEl) return;
-
-        const rows = Array.from(tbodyEl.children);
-        const theadTr = tableEl.querySelector('thead tr');
-        if (!theadTr) return;
-
-        const allStats = [];
-        for (const row of rows) {
-            const name = row.children[1]?.textContent?.trim();
-            const stats = name
-                ? leaderboardXPTracker.getPlayerStats(name, resolvedCategory)
-                : { lastXPH: 0, lastDayXPH: 0 };
-            allStats.push({ name, lastXPH: stats.lastXPH, lastDayXPH: stats.lastDayXPH });
-        }
-
-        const byLastXPH = allStats.slice().sort((a, b) => b.lastXPH - a.lastXPH);
-        const byLastDayXPH = allStats.slice().sort((a, b) => b.lastDayXPH - a.lastDayXPH);
-        for (let i = 0; i < byLastXPH.length; i++) byLastXPH[i].lastXPH_rank = i + 1;
-        for (let i = 0; i < byLastDayXPH.length; i++) byLastDayXPH[i].lastDayXPH_rank = i + 1;
-
-        const insertAfter = theadTr.children.length - 1;
-
-        addColumn(tableEl, CSS_PREFIX, {
-            name: t('guildXpDisplay.lastXph'),
-            insertAfter,
-            data: allStats.map((s) => s.lastXPH),
-            format: (v, i) => (!v || v <= 0 ? '' : `${fNum(v)} ${rankBadge(allStats[i].lastXPH_rank)}`),
-            makeSortable: true,
-            sortId: 'lastXPH',
-            skipFirst: true,
-            sortData: allStats.map((s) => s.lastXPH),
-        });
-
-        addColumn(tableEl, CSS_PREFIX, {
-            name: t('guildXpDisplay.lastDayXph'),
-            insertAfter: insertAfter + 1,
-            data: allStats.map((s) => s.lastDayXPH),
-            format: (v, i) => (!v || v <= 0 ? '' : `${fNum(v)} ${rankBadge(allStats[i].lastDayXPH_rank)}`),
-            makeSortable: true,
-            sortId: 'lastDayXPH',
-            skipFirst: true,
-            sortData: allStats.map((s) => s.lastDayXPH),
-        });
-
-        // The header label is localized by the game (zh: 排名), so match both languages.
-        const rankLabel = translateGameName('leaderboardPanel', 'rank', 'Rank');
-        const rankHeader = Array.from(theadTr.children).find(
-            (el) => el.textContent.trim() === 'Rank' || el.textContent.trim() === rankLabel
-        );
-        if (rankHeader && !rankHeader.querySelector('.mwi-col-sort-icon')) {
-            makeColumnSortable(rankHeader, {
-                sortId: 'rank',
-                skipFirst: true,
-                valueGetter: (trEl) => {
-                    const text = trEl.children[0]?.textContent?.replace(/[^\d]/g, '');
-                    return text ? parseInt(text, 10) : 0;
-                },
-            });
-        }
+        renderXPLeaderboard(tableEl, CSS_PREFIX, (name) => leaderboardXPTracker.getPlayerStats(name, resolvedCategory));
     }
 
     _refreshLeaderboardIfVisible(category) {

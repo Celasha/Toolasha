@@ -2,8 +2,8 @@
  * Combat Live
  *
  * Live combat meters fed by the game's own battle messages: party damage (DPS and true DPS),
- * damage taken, and mana. All state lives in BattleEventTracker / BattleStats (pure logic); this
- * module only owns the WebSocket subscriptions and the panel lifecycle.
+ * healing, damage taken and mana. Coordinates battle tracking, buffs, recording, history and
+ * the panel and overlay lifecycles.
  */
 
 import config from '../../core/config.js';
@@ -103,6 +103,11 @@ class CombatLive {
         });
     }
 
+    getTrackedSelf() {
+        const selfId = String(dataManager.getCurrentCharacterId() ?? '');
+        return this.tracker.players.find((unit) => selfId && String(unit.id) === selfId);
+    }
+
     /**
      * What the mana food optimizer needs: the foods, their prices, and the viewer's own limits.
      * @param {Object} live - Summary already calculated for this refresh
@@ -111,8 +116,7 @@ class CombatLive {
     getManaFoodContext(live) {
         const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap;
         if (!itemDetailMap) return null;
-        const selfId = String(dataManager.getCurrentCharacterId() ?? '');
-        const self = this.tracker.players.find((unit) => selfId && String(unit.id) === selfId);
+        const self = this.getTrackedSelf();
         const spent = self ? live.players.find((row) => row.name === self.name) : null;
         const mode = getPricingMode('profit', 'buy');
         return {
@@ -167,7 +171,7 @@ class CombatLive {
      * Keep the finished session in the history, then start the meters over.
      */
     archiveAndReset() {
-        this.history.archive(this.stats.getSummary()).catch((error) => {
+        this.history.archive(this.stats.getSummary({ includeChartDetails: false })).catch((error) => {
             console.error('[CombatLive] Failed to save the finished session:', error);
         });
         this.stats.reset();
@@ -186,9 +190,7 @@ class CombatLive {
         );
         this.stats.setPlayers(this.tracker.players.map((player) => player.name));
         this.stats.setLoadouts(this.tracker.players);
-        const selfId = String(dataManager.getCurrentCharacterId() ?? '');
-        const self = this.tracker.players.find((player) => selfId && String(player.id) === selfId);
-        this.stats.setSelf(self?.name ?? null);
+        this.stats.setSelf(this.getTrackedSelf()?.name ?? null);
         if (this.isRecording()) {
             this.recorder.recordNewBattle(data, now, dataManager.getCurrentCharacterId());
         }
@@ -211,15 +213,7 @@ class CombatLive {
         const events = this.tracker.handleBattleUpdated(data);
         const hits = this.stats.record(events, now);
         ownDamageFilter.noteHits(hits, now);
-        this.buffs.record(events, now, {
-            p: this.tracker.players.map((unit) => ({
-                index: unit.index,
-                hp: unit.hp,
-                curse: unit.curse,
-                weaken: unit.weaken,
-            })),
-            m: this.tracker.monsters.map((unit) => ({ index: unit.index, hp: unit.hp })),
-        });
+        this.buffs.record(events, now, { p: this.tracker.players, m: this.tracker.monsters });
         this.lastMessageAt = now;
     }
 

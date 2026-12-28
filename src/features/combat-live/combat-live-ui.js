@@ -1,7 +1,7 @@
 /**
  * Combat Live UI
  *
- * One draggable floating panel with three tabs (Damage, Damage taken, Mana). The display logic is a
+ * One draggable floating panel with four tabs (Damage, Healing, Damage taken, Mana). The display logic is a
  * pure model builder (`buildTabModel`) so it can be tested without a DOM; the panel only turns that
  * model into elements. Text is always set with textContent: player and monster names come from the
  * game and are never interpolated into HTML.
@@ -45,12 +45,12 @@ const COLLAPSED_KEY = 'combatLive_collapsed';
 const TAB_KEY = 'combatLive_tab';
 const SECTIONS_KEY = 'combatLive_collapsedSections';
 const OPEN_SECTIONS_KEY = 'combatLive_openSections';
-// Not worth the room until asked for
-const FOLDED_BY_DEFAULT = new Set(['mana.optimizer']);
 const HIDDEN_COLUMNS_KEY = 'combatLive_hiddenColumns';
 export const CHART_SECTION = 'damage.chart';
 export const GRAPH_SECTION = 'damage.chart.graph';
 export const OPTIMIZER_SECTION = 'mana.optimizer';
+const FOLDED_BY_DEFAULT = new Set([OPTIMIZER_SECTION]);
+const PACE_COLORS = { up: '#4ade80', down: '#f87171', flat: '#9aa4b2' };
 const REFRESH_MS = 500;
 // Each party member's tape is shorter than the single one, so several fit
 const PLAYER_TAPE_HEIGHT = 30;
@@ -96,6 +96,29 @@ const percent = (value) => `${Math.round(value * 100)}%`;
  */
 const accuracy = ({ hits, misses }) => (hits > 0 ? percent((hits - misses) / hits) : '–');
 
+function rankingRow(name, value, perSecond, total) {
+    return {
+        name: name || '?',
+        value,
+        valueText: number(value),
+        rateText: `${rate(perSecond)}/s`,
+        share: total > 0 ? value / total : 0,
+    };
+}
+
+async function readStoredSet(key) {
+    const values = await storage.get(key, STORAGE_STORE, []);
+    return new Set(Array.isArray(values) ? values : []);
+}
+
+function toggleMember(set, id) {
+    if (!set.delete(id)) set.add(id);
+}
+
+function formatHistoryDate(date) {
+    return new Date(date).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
 /**
  * Leave out a column until some row has something to show in it, so a table starts narrow and grows as
  * data arrives (no DPS or kill time before the first kill, no death columns before the first death).
@@ -119,7 +142,7 @@ export function pruneEmptyColumns(headers, rows, keys) {
 /**
  * Build what a tab shows from a BattleStats summary.
  * @param {Object} summary - BattleStats.getSummary()
- * @param {string} tab - 'damage' | 'taken' | 'mana'
+ * @param {string} tab - 'damage' | 'healing' | 'taken' | 'mana'
  * @param {{showPartyDamage?: boolean}} [options] - showPartyDamage: split damage per party member in a party
  * @returns {{stats: Array<[string, string]>, secondary: ?{title: string, headers: string[], rows: Array<{kind: string, cells: string[]}>}, headers: string[], rows: Array<{kind: string, cells: string[]}>, note: string}}
  */
@@ -147,13 +170,7 @@ export function buildTabModel(summary, tab, options = {}) {
         ];
         model.keys = ['enemy', 'damage', 'dps', 'killTime', 'kills'];
         if (splitParty) {
-            model.ranking = summary.dealt.map((row) => ({
-                name: row.name || '?',
-                value: row.damage,
-                valueText: number(row.damage),
-                rateText: `${rate(row.dps)}/s`,
-                share: party.damage > 0 ? row.damage / party.damage : 0,
-            }));
+            model.ranking = summary.dealt.map((row) => rankingRow(row.name, row.damage, row.dps, party.damage));
         }
         model.rows = monsters.map((monster) => ({
             kind: 'row',
@@ -255,7 +272,8 @@ export function buildTabModel(summary, tab, options = {}) {
             t('combatLive.colShare'),
         ];
         model.keys = ['player', 'healing', 'hps', 'share'];
-        for (const healer of [...healers].filter((row) => row.healing > 0).sort((a, b) => b.healing - a.healing)) {
+        const activeHealers = healers.filter((row) => row.healing > 0).sort((a, b) => b.healing - a.healing);
+        for (const healer of activeHealers) {
             model.rows.push({
                 kind: 'player',
                 cells: [healer.name || '?', number(healer.healing), rate(healer.hps), percent(healer.healing / total)],
@@ -273,14 +291,8 @@ export function buildTabModel(summary, tab, options = {}) {
             }
         }
         model.info = t('combatLive.healingInfo');
-        if (healers.filter((row) => row.healing > 0).length > 1) {
-            model.ranking = healers.map((row) => ({
-                name: row.name || '?',
-                value: row.healing,
-                valueText: number(row.healing),
-                rateText: `${rate(row.hps)}/s`,
-                share: total > 0 ? row.healing / total : 0,
-            }));
+        if (activeHealers.length > 1) {
+            model.ranking = healers.map((row) => rankingRow(row.name, row.healing, row.hps, total));
         }
         if (!total) model.note = t('combatLive.noHealing');
     } else if (tab === 'taken') {
@@ -295,13 +307,9 @@ export function buildTabModel(summary, tab, options = {}) {
         model.keys = ['player', 'taken', 'perSecond', 'healed', 'deaths', 'deathsPerHour'];
         const takenTotal = players.reduce((sum, player) => sum + player.damage, 0);
         if (players.length > 1) {
-            model.ranking = players.map((player) => ({
-                name: player.name || '?',
-                value: player.damage,
-                valueText: number(player.damage),
-                rateText: `${rate(player.damageTakenPerSecond)}/s`,
-                share: takenTotal > 0 ? player.damage / takenTotal : 0,
-            }));
+            model.ranking = players.map((row) =>
+                rankingRow(row.name, row.damage, row.damageTakenPerSecond, takenTotal)
+            );
         }
         model.rows = players.map((player) => ({
             kind: 'row',
@@ -405,18 +413,14 @@ class CombatLiveUI {
         this.tab = await storage.get(TAB_KEY, STORAGE_STORE, 'damage');
         if (!TABS.includes(this.tab)) this.tab = 'damage';
         this.collapsed = Boolean(await storage.get(COLLAPSED_KEY, STORAGE_STORE, false));
-        const savedSections = await storage.get(SECTIONS_KEY, STORAGE_STORE, []);
-        this.collapsedSections = new Set(Array.isArray(savedSections) ? savedSections : []);
-        const savedOpen = await storage.get(OPEN_SECTIONS_KEY, STORAGE_STORE, []);
-        this.openSections = new Set(Array.isArray(savedOpen) ? savedOpen : []);
-        const savedColumns = await storage.get(HIDDEN_COLUMNS_KEY, STORAGE_STORE, []);
-        this.hiddenColumns = new Set(Array.isArray(savedColumns) ? savedColumns : []);
+        this.collapsedSections = await readStoredSet(SECTIONS_KEY);
+        this.openSections = await readStoredSet(OPEN_SECTIONS_KEY);
+        this.hiddenColumns = await readStoredSet(HIDDEN_COLUMNS_KEY);
         await this.deps?.history?.load();
         // cleanup() may have run while the saved state was loading
         if (!this.deps) return;
         this.unsubscribeHistory = this.deps.history?.onChange(() => {
-            this.lastSignature = '';
-            this.refresh();
+            this.invalidateAndRefresh();
         });
 
         this.buildPanel();
@@ -450,8 +454,7 @@ class CombatLiveUI {
             background: rgba(0, 200, 150, 0.12); border-radius: 7px 7px 0 0; user-select: none;
         `;
         const title = this.textEl('span', t('combatLive.panelTitle'), 'font-weight:700; color:#00c896;');
-        // Your pace at a glance, whether the panel is open or folded: DPS now, how it compares with your
-        // average, and the last minute as a sparkline
+        // Average DPS, current pace and the last five minutes, even when the panel is folded.
         const summary = this.textEl('span', '', 'margin-left:auto; display:flex; align-items:center; gap:6px;');
         const summaryDps = this.textEl('span', '', 'color:#ddd; font-weight:600;');
         const summaryTrend = this.textEl('span', '', 'font-size:11px; font-weight:600;');
@@ -461,8 +464,7 @@ class CombatLiveUI {
         summary.append(summaryDps, summaryTrend, sparkline);
         const resetButton = this.buttonEl('↺', t('combatLive.resetTooltip'), () => {
             this.deps.onReset();
-            this.lastSignature = '';
-            this.refresh();
+            this.invalidateAndRefresh();
         });
         const copyButton = this.buttonEl('⧉', t('combatLive.copyRecordingTooltip'), () => this.copyRecording());
         copyButton.style.display = 'none';
@@ -623,12 +625,10 @@ class CombatLiveUI {
 
     toggleSection(id) {
         if (FOLDED_BY_DEFAULT.has(id)) {
-            if (this.openSections.has(id)) this.openSections.delete(id);
-            else this.openSections.add(id);
+            toggleMember(this.openSections, id);
             storage.set(OPEN_SECTIONS_KEY, [...this.openSections], STORAGE_STORE);
         } else {
-            if (this.collapsedSections.has(id)) this.collapsedSections.delete(id);
-            else this.collapsedSections.add(id);
+            toggleMember(this.collapsedSections, id);
             storage.set(SECTIONS_KEY, [...this.collapsedSections], STORAGE_STORE);
         }
 
@@ -639,6 +639,10 @@ class CombatLiveUI {
             chart.content.style.display = collapsed ? 'none' : 'block';
         }
         // Re-render the tab on the next refresh, and redraw the chart now that it is showing again
+        this.invalidateAndRefresh();
+    }
+
+    invalidateAndRefresh() {
         this.lastSignature = '';
         this.refresh();
     }
@@ -668,19 +672,7 @@ class CombatLiveUI {
     async copyRecording() {
         const recording = this.deps?.getRecording();
         if (!recording) return;
-        const button = this.elements.copyButton;
-        try {
-            await navigator.clipboard.writeText(recording);
-            button.textContent = '✓';
-        } catch (error) {
-            console.error('[CombatLive] Failed to copy recording:', error);
-            button.textContent = '✗';
-        }
-        this.timerRegistry.registerTimeout(
-            setTimeout(() => {
-                button.textContent = '⧉';
-            }, 1500)
-        );
+        return this.copyText(recording, this.elements.copyButton, '⧉', 'recording');
     }
 
     selectTab(tab) {
@@ -764,7 +756,7 @@ class CombatLiveUI {
             config.getSetting('combatLive_showChart') !== false;
         const live = this.deps.getSummary({ includeChartDetails });
         this.updateSummary(live);
-        this.updateChart(this.viewing ? {} : live);
+        this.updateChart(live, includeChartDetails);
         if (this.collapsed) return;
         const summary = this.viewing ? this.viewing.summary : live;
 
@@ -806,7 +798,7 @@ class CombatLiveUI {
         const pace = buildPaceModel(data);
         summaryDps.textContent = t('combatLive.headerSummary', { dps: rate(data.averageDps) });
         summaryTrend.textContent = `${pace.arrow} ${pace.percent}%`;
-        summaryTrend.style.color = { up: '#4ade80', down: '#f87171', flat: '#9aa4b2' }[pace.direction];
+        summaryTrend.style.color = PACE_COLORS[pace.direction];
         container.title = t('combatLive.headerTooltip', {
             now: rate(data.currentDps),
             average: rate(data.averageDps),
@@ -821,15 +813,12 @@ class CombatLiveUI {
      * Redraw the DPS visual, or hide it when it does not apply (other tab, collapsed, setting off, or
      * no player to follow).
      * @param {Object} summary - BattleStats.getSummary()
+     * @param {boolean} includeChartDetails - Whether this refresh requested chart data
      */
-    updateChart(summary) {
+    updateChart(summary, includeChartDetails) {
         const chart = this.elements.chart;
-        const partyCharts = this.partyCharts(summary);
-        const visible =
-            this.tab === 'damage' &&
-            !this.collapsed &&
-            config.getSetting('combatLive_showChart') !== false &&
-            Boolean(summary.chart || partyCharts);
+        const partyCharts = includeChartDetails && this.partyCharts(summary);
+        const visible = includeChartDetails && Boolean(summary.chart || partyCharts);
         chart.block.style.display = visible ? 'block' : 'none';
         if (!visible) return;
         const folded = this.collapsedSections.has(CHART_SECTION);
@@ -855,7 +844,7 @@ class CombatLiveUI {
 
         const data = summary.chart;
         const pace = buildPaceModel(data);
-        const trendColor = { up: '#4ade80', down: '#f87171', flat: '#9aa4b2' }[pace.direction];
+        const trendColor = PACE_COLORS[pace.direction];
         chart.paceNow.textContent = t('combatLive.dpsNow', { dps: rate(data.currentDps) });
         chart.paceTrend.textContent = t('combatLive.paceVsAverage', {
             arrow: pace.arrow,
@@ -976,7 +965,7 @@ class CombatLiveUI {
 
             const pace = buildPaceModel(data);
             block.pace.textContent = `${t('combatLive.dpsNow', { dps: rate(data.currentDps) })} ${pace.arrow} ${pace.percent}%`;
-            block.pace.style.color = { up: '#4ade80', down: '#f87171', flat: '#9aa4b2' }[pace.direction];
+            block.pace.style.color = PACE_COLORS[pace.direction];
             if (folded) continue;
 
             drawHitTape(block.canvas, buildTapeModel(data.hits, data.now), TAPE_WIDTH, PLAYER_TAPE_HEIGHT);
@@ -1030,25 +1019,19 @@ class CombatLiveUI {
     }
 
     toggleColumn(id) {
-        if (this.hiddenColumns.has(id)) this.hiddenColumns.delete(id);
-        else this.hiddenColumns.add(id);
+        toggleMember(this.hiddenColumns, id);
         storage.set(HIDDEN_COLUMNS_KEY, [...this.hiddenColumns], STORAGE_STORE);
-        this.lastSignature = '';
-        this.refresh();
+        this.invalidateAndRefresh();
     }
 
     togglePicker(sectionId) {
-        if (this.openPickers.has(sectionId)) this.openPickers.delete(sectionId);
-        else this.openPickers.add(sectionId);
-        this.lastSignature = '';
-        this.refresh();
+        toggleMember(this.openPickers, sectionId);
+        this.invalidateAndRefresh();
     }
 
     toggleInfo(sectionId) {
-        if (this.openInfo.has(sectionId)) this.openInfo.delete(sectionId);
-        else this.openInfo.add(sectionId);
-        this.lastSignature = '';
-        this.refresh();
+        toggleMember(this.openInfo, sectionId);
+        this.invalidateAndRefresh();
     }
 
     /**
@@ -1138,18 +1121,15 @@ class CombatLiveUI {
         controls.append(
             field(t('combatLive.optimizerTarget'), target, (value) => {
                 this.optimizer.target = value >= 0 ? value : 0;
-                this.lastSignature = '';
-                this.refresh();
+                this.invalidateAndRefresh();
             }),
             field(t('combatLive.optimizerSlots'), this.optimizer.slots, (value) => {
                 this.optimizer.slots = Math.max(1, Math.min(6, Math.round(value) || 1));
-                this.lastSignature = '';
-                this.refresh();
+                this.invalidateAndRefresh();
             }),
             this.smallButton(t('combatLive.optimizerUseMine'), t('combatLive.optimizerUseMineTooltip'), () => {
                 this.optimizer.target = null;
-                this.lastSignature = '';
-                this.refresh();
+                this.invalidateAndRefresh();
             })
         );
         wrap.append(controls);
@@ -1378,13 +1358,14 @@ class CombatLiveUI {
      * @param {string} text
      * @param {HTMLElement} button
      * @param {string} label - What the button says normally
+     * @param {string} [kind] - Source to identify in copy errors
      */
-    async copyText(text, button, label) {
+    async copyText(text, button, label, kind = 'results') {
         try {
             await navigator.clipboard.writeText(text);
             button.textContent = '✓';
         } catch (error) {
-            console.error('[CombatLive] Failed to copy results:', error);
+            console.error(`[CombatLive] Failed to copy ${kind}:`, error);
             button.textContent = '✗';
         }
         this.timerRegistry.registerTimeout(
@@ -1424,7 +1405,7 @@ class CombatLiveUI {
         const copy = this.smallButton(copyLabel, t('combatLive.copyResultsTooltip'), (button) => {
             const source = this.viewing
                 ? { summary: this.viewing.summary, label: this.viewing.label, date: this.viewing.date }
-                : { summary: this.deps.getSummary(), label: '', date: Date.now() };
+                : { summary: this.deps.getSummary({ includeChartDetails: false }), label: '', date: Date.now() };
             this.copyText(summaryToText(source.summary, source), button, copyLabel);
         });
         const past = this.smallButton(
@@ -1432,8 +1413,7 @@ class CombatLiveUI {
             t('combatLive.pastRunsTooltip'),
             () => {
                 this.historyOpen = !this.historyOpen;
-                this.lastSignature = '';
-                this.refresh();
+                this.invalidateAndRefresh();
             }
         );
         row.append(copy, past);
@@ -1460,12 +1440,7 @@ class CombatLiveUI {
             row.style.cssText = `display:flex; align-items:center; gap:4px; padding:2px 4px; border-radius:3px; background:${
                 this.viewing?.id === entry.id ? 'rgba(0,200,150,0.15)' : 'rgba(255,255,255,0.04)'
             };`;
-            const when = new Date(entry.date).toLocaleString([], {
-                month: 'short',
-                day: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit',
-            });
+            const when = formatHistoryDate(entry.date);
             const title = this.textEl(
                 'span',
                 `${entry.label || when} · ${timeReadable(entry.summary.seconds || 0)} · ${rate(entry.summary.party?.dps || 0)} DPS`,
@@ -1474,8 +1449,7 @@ class CombatLiveUI {
             title.title = entry.label ? when : t('combatLive.viewTooltip');
             title.addEventListener('click', () => {
                 this.viewing = entry;
-                this.lastSignature = '';
-                this.refresh();
+                this.invalidateAndRefresh();
             });
 
             const star = this.buttonEl(entry.favorite ? '★' : '☆', t('combatLive.favoriteTooltip'), () =>
@@ -1505,18 +1479,12 @@ class CombatLiveUI {
         const banner = document.createElement('div');
         banner.style.cssText =
             'display:flex; align-items:center; gap:6px; margin-bottom:6px; padding:3px 6px; border-radius:3px; background:rgba(0,200,150,0.15); font-size:11px;';
-        const when = new Date(this.viewing.date).toLocaleString([], {
-            month: 'short',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-        });
+        const when = formatHistoryDate(this.viewing.date);
         banner.append(
             this.textEl('span', t('combatLive.viewingPast', { when: this.viewing.label || when }), 'flex:1;'),
             this.smallButton(t('combatLive.backToLive'), t('combatLive.backToLive'), () => {
                 this.viewing = null;
-                this.lastSignature = '';
-                this.refresh();
+                this.invalidateAndRefresh();
             })
         );
         return banner;

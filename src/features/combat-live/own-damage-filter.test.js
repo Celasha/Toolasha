@@ -105,11 +105,13 @@ describe('OwnDamageFilter', () => {
     });
 
     test('matches by kind and by monster', () => {
-        const crit = show(0, 0, SPLAT.crit, '100');
+        const earlier = show(0, 0, SPLAT.crit, '100');
+        const crit = show(1, 1, SPLAT.crit, '100');
         const other = show(1, 0, SPLAT.damage, '100');
-        filter.noteHits([hit('Them', 100, { crit: true })]);
+        filter.noteHits([hit('Them', 100, { index: 1, crit: true })]);
 
         expect(crit.style.visibility).toBe('hidden');
+        expect(earlier.style.visibility).toBe('');
         expect(other.style.visibility).toBe('');
     });
 

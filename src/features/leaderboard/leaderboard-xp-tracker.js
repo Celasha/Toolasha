@@ -10,67 +10,9 @@
 import webSocketHook from '../../core/websocket.js';
 import storage from '../../core/storage.js';
 import config from '../../core/config.js';
+import { pushXP, calcXPH, WINDOW_1H, WINDOW_1D } from './xp-history.js';
 
 const STORE_NAME = 'leaderboardHistory';
-const WINDOW_10M = 10 * 60 * 1000;
-const WINDOW_1H = 60 * 60 * 1000;
-const WINDOW_1D = 24 * 60 * 60 * 1000;
-const WINDOW_1W = 7 * 24 * 60 * 60 * 1000;
-
-// ─── History compaction helpers ──────────────────────────────────────────────
-
-function pushXP(arr, d) {
-    if (arr.length === 0 || d.xp >= arr[arr.length - 1].xp) {
-        arr.push(d);
-    } else {
-        return;
-    }
-
-    if (arr.length <= 2) return;
-
-    let recentLength = 0;
-    for (let i = arr.length - 1; i >= 0; i--) {
-        if (d.t - arr[i].t <= WINDOW_10M) {
-            recentLength++;
-        } else {
-            break;
-        }
-    }
-    if (recentLength > 2) {
-        arr.splice(arr.length - recentLength + 1, recentLength - 2);
-    }
-
-    let sameLength = 0;
-    for (let i = arr.length - 1; i >= 0; i--) {
-        if (arr[i].xp === d.xp && d.t - arr[i].t <= WINDOW_1H) {
-            sameLength++;
-        } else {
-            break;
-        }
-    }
-    if (sameLength > 1) {
-        arr.splice(arr.length - sameLength, sameLength - 1);
-    }
-
-    let oldLength = 0;
-    for (let i = 0; i < arr.length; i++) {
-        if (d.t - arr[i].t > WINDOW_1W) {
-            oldLength++;
-        } else {
-            break;
-        }
-    }
-    if (oldLength > 0) {
-        arr.splice(0, oldLength);
-    }
-}
-
-function calcXPH(prev, cur) {
-    const tDeltaMs = cur.t - prev.t;
-    if (tDeltaMs <= 0) return 0;
-    return ((cur.xp - prev.xp) / tDeltaMs) * 3600000;
-}
-
 function calcStats(arr) {
     const empty = { lastXPH: 0, lastHourXPH: 0, lastDayXPH: 0 };
     if (!arr || arr.length < 2) return empty;
@@ -93,8 +35,6 @@ function calcStats(arr) {
         lastDayXPH: calcXPH(day, last),
     };
 }
-
-// ─── Tracker class ──────────────────────────────────────────────────────────
 
 class LeaderboardXPTracker {
     constructor() {

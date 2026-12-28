@@ -13,6 +13,14 @@ const players = (chests) => [
 ];
 
 describe('resolveDungeonLootSeconds', () => {
+    const previousRun = () => ({
+        combatStartTime: 't1',
+        dungeonChestCount: 4,
+        dungeonLootSeconds: 4100,
+        dungeonClearCount: 2,
+        dungeonWatchSeconds: 5,
+    });
+
     test('stamps the time and counts a clear when the chest count grows within a run', () => {
         const previous = {
             combatStartTime: 't1',
@@ -30,14 +38,7 @@ describe('resolveDungeonLootSeconds', () => {
     });
 
     test('keeps the last stamp and clear count while a run is in progress', () => {
-        const previous = {
-            combatStartTime: 't1',
-            dungeonChestCount: 4,
-            dungeonLootSeconds: 4100,
-            dungeonClearCount: 2,
-            dungeonWatchSeconds: 5,
-        };
-        expect(resolveDungeonLootSeconds(previous, players(2), 't1', 5900)).toEqual({
+        expect(resolveDungeonLootSeconds(previousRun(), players(2), 't1', 5900)).toEqual({
             dungeonChestCount: 4,
             dungeonLootSeconds: 4100,
             dungeonClearCount: 2,
@@ -57,14 +58,7 @@ describe('resolveDungeonLootSeconds', () => {
     });
 
     test('starts over on a new combat', () => {
-        const previous = {
-            combatStartTime: 't1',
-            dungeonChestCount: 4,
-            dungeonLootSeconds: 4100,
-            dungeonClearCount: 2,
-            dungeonWatchSeconds: 5,
-        };
-        expect(resolveDungeonLootSeconds(previous, players(0), 't2', 30)).toEqual({
+        expect(resolveDungeonLootSeconds(previousRun(), players(0), 't2', 30)).toEqual({
             dungeonChestCount: 0,
             dungeonLootSeconds: 0,
             dungeonClearCount: 0,

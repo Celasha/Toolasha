@@ -2,9 +2,7 @@
  * Guild Credit Value Display
  *
  * Injects cost-efficiency tables into guild credit exchange modals and shrine
- * upgrade modals. Shows both sell-side (opportunity cost) and buy-side
- * (acquisition cost) columns. Pricing mode is taken from the user's profit
- * calculation settings.
+ * upgrade modals. Both start sorted by ask price and can also rank by bid price.
  */
 
 import config from '../../core/config.js';
@@ -222,12 +220,7 @@ function createGuildReturnTab(referenceTab, returnLabel, sessionId) {
 
         // Resolve the live navigation button at click time. The sidebar can remount
         // while Marketplace is open, so a button captured during tab creation may be detached.
-        const guildButton = getVisibleGuildNavigationButton();
-        if (!guildButton) {
-            marketplaceSession.end(sessionId);
-            return;
-        }
-        guildButton.click();
+        getVisibleGuildNavigationButton()?.click();
         marketplaceSession.end(sessionId);
     });
 
@@ -269,12 +262,7 @@ function buildTopConversions(itemDetailMap, n) {
         }
     }
     for (const creditHrid of Object.keys(byCredit)) {
-        byCredit[creditHrid].sort((a, b) => {
-            if (a.askGPC === null && b.askGPC === null) return 0;
-            if (a.askGPC === null) return 1;
-            if (b.askGPC === null) return -1;
-            return a.askGPC - b.askGPC;
-        });
+        byCredit[creditHrid].sort((a, b) => comparePrices(a.askGPC, b.askGPC));
         byCredit[creditHrid] = byCredit[creditHrid].slice(0, n);
     }
     return byCredit;
@@ -289,6 +277,101 @@ function getGuildInventoryCounts(materials) {
         counts.set(item.itemHrid, (counts.get(item.itemHrid) || 0) + (item.count || 0));
     }
     return counts;
+}
+
+function comparePrices(a, b) {
+    if (a === b) return 0;
+    if (a === null) return 1;
+    if (b === null) return -1;
+    return a - b;
+}
+
+function displayPrice(value, isOutlier) {
+    return value ? formatKMB(value) + buildOutlierPriceWarningIcon(isOutlier) : '–';
+}
+
+function exchangeQuantityInput(modalEl) {
+    return modalEl.querySelector('input[class*="Input_input"]');
+}
+
+function itemsForCredits(required, option) {
+    return Math.ceil(required / option.creditCount) * option.itemCount;
+}
+
+function styleGuildButton(button) {
+    const background = 'linear-gradient(180deg,rgba(91,141,239,0.2) 0%,rgba(91,141,239,0.1) 100%)';
+    button.style.cssText = `
+        width:100%; padding:8px 12px; background:${background};
+        color:#fff; border:1px solid rgba(91,141,239,0.4); border-radius:6px;
+        cursor:pointer; font-size:12px; font-weight:600;
+    `;
+    button.addEventListener('mouseenter', () => {
+        button.style.background = 'linear-gradient(180deg,rgba(91,141,239,0.35) 0%,rgba(91,141,239,0.25) 100%)';
+    });
+    button.addEventListener('mouseleave', () => {
+        button.style.background = background;
+    });
+}
+
+function appendPriceTable(wrapper, { heading, secondColumn, askLabel, bidLabel }, buildTbody) {
+    let sortKey = 'ask';
+    const hdr = document.createElement('div');
+    hdr.style.cssText = 'font-size:11px; color:#9ca3af; margin-bottom:6px; text-align:center;';
+    hdr.textContent = heading;
+    wrapper.appendChild(hdr);
+
+    const table = document.createElement('table');
+    table.style.cssText = 'width:100%; border-collapse:collapse;';
+
+    const thead = document.createElement('thead');
+    const thRow = document.createElement('tr');
+    thRow.style.cssText = 'font-size:11px; border-bottom:1px solid rgba(255,255,255,0.1);';
+
+    [
+        { text: t('guildCreditValue.columnItem'), align: 'left' },
+        secondColumn,
+        { text: t('guildCreditValue.columnAskEach'), align: 'right' },
+        { text: t('guildCreditValue.columnBidEach'), align: 'right' },
+    ].forEach(({ text, align }) => {
+        const th = document.createElement('th');
+        th.style.cssText = `text-align:${align}; padding:3px 6px; font-weight:500; color:#6b7280;`;
+        th.textContent = text;
+        thRow.appendChild(th);
+    });
+
+    const askTh = document.createElement('th');
+    askTh.textContent = askLabel;
+    const bidTh = document.createElement('th');
+    bidTh.textContent = bidLabel;
+    thRow.appendChild(askTh);
+    thRow.appendChild(bidTh);
+    thead.appendChild(thRow);
+    table.appendChild(thead);
+
+    const updateThStyles = () => {
+        const isAsk = sortKey === 'ask';
+        const active = 'font-weight:600; color:#e0e0e0; text-decoration:underline;';
+        const inactive = 'font-weight:500; color:#6b7280;';
+        askTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${isAsk ? active : inactive}`;
+        bidTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${!isAsk ? active : inactive}`;
+    };
+    updateThStyles();
+
+    let currentTbody = buildTbody(sortKey);
+    table.appendChild(currentTbody);
+
+    const setSort = (key) => {
+        sortKey = key;
+        updateThStyles();
+        const newTbody = buildTbody(sortKey);
+        table.replaceChild(newTbody, currentTbody);
+        currentTbody = newTbody;
+    };
+
+    askTh.addEventListener('click', () => setSort('ask'));
+    bidTh.addEventListener('click', () => setSort('bid'));
+
+    wrapper.appendChild(table);
 }
 
 class GuildCreditValue {
@@ -309,7 +392,7 @@ class GuildCreditValue {
         this._guildSessionId = null;
         removeMaterialTabsForOwner(MARKETPLACE_OWNER.GUILD);
         // Also remove shrine tabs (they have a different attribute)
-        document.querySelectorAll('[data-mwi-shrine-tab="true"]').forEach((el) => el.remove());
+        removeShrineMarketTabs();
         if (this._guildInventoryHandler) {
             dataManager.off('items_updated', this._guildInventoryHandler);
             this._guildInventoryHandler = null;
@@ -333,7 +416,7 @@ class GuildCreditValue {
         }
 
         removeMaterialTabsForOwner(MARKETPLACE_OWNER.GUILD);
-        document.querySelectorAll('[data-mwi-shrine-tab="true"]').forEach((el) => el.remove());
+        removeShrineMarketTabs();
 
         const referenceTab = Array.from(tabContainer.children).find((btn) => isMyListingsTabLabel(btn.textContent));
         if (!referenceTab) return false;
@@ -344,26 +427,16 @@ class GuildCreditValue {
         if (scroller) scroller.style.overflow = 'visible';
         if (muiRoot) muiRoot.style.height = 'auto';
 
+        return this._appendGuildMarketplaceTabs(tabContainer, referenceTab, model);
+    }
+
+    _appendGuildMarketplaceTabs(tabContainer, referenceTab, model) {
+        const { sessionId: capturedSessionId } = model;
         for (const mat of model.materials) {
-            const capturedMat = mat;
             const tab = createMaterialTab(
                 { ...mat, itemName: getItemName(mat.itemHrid, mat.itemName) },
                 referenceTab,
-                (_e, m) => {
-                    if (!marketplaceSession.isActive(capturedSessionId)) return;
-                    const currentModel = this._guildActiveWorkflowModel;
-                    const entry = currentModel?.materials.find((e) => e.itemHrid === capturedMat.itemHrid);
-                    const armed = this.autofillManager.arm({
-                        sessionId: capturedSessionId,
-                        itemHrid: m.itemHrid,
-                        enhancementLevel: 0,
-                        modalMode: 'buy',
-                        quantityProvider: () => entry?.missing ?? 0,
-                    });
-                    if (!armed || !navigateToMarketplace(m.itemHrid, 0)) {
-                        marketplaceSession.end(capturedSessionId);
-                    }
-                },
+                (_event, material) => this._openGuildMaterial(capturedSessionId, material.itemHrid),
                 MARKETPLACE_OWNER.GUILD
             );
             tab.setAttribute('data-required-quantity', mat.required.toString());
@@ -379,6 +452,21 @@ class GuildCreditValue {
             marketplaceSession.end(capturedSessionId);
         });
         return true;
+    }
+
+    _openGuildMaterial(sessionId, itemHrid) {
+        if (!marketplaceSession.isActive(sessionId)) return false;
+        const entry = this._guildActiveWorkflowModel?.materials.find((material) => material.itemHrid === itemHrid);
+        const armed = this.autofillManager.arm({
+            sessionId,
+            itemHrid,
+            enhancementLevel: 0,
+            modalMode: 'buy',
+            quantityProvider: () => entry?.missing ?? 0,
+        });
+        if (armed && navigateToMarketplace(itemHrid, 0)) return true;
+        marketplaceSession.end(sessionId);
+        return false;
     }
 
     initialize() {
@@ -454,23 +542,18 @@ class GuildCreditValue {
         const exchangeBtn = modalEl.querySelector('button');
         if (!exchangeBtn) return;
 
-        let sortKey = 'ask';
-
-        const buildTbody = () => {
+        const buildTbody = (sortKey) => {
             const sorted = [...rows].sort((a, b) => {
                 const aVal = sortKey === 'bid' ? a.buyGPC : a.sellGPC;
                 const bVal = sortKey === 'bid' ? b.buyGPC : b.sellGPC;
-                if (aVal === null && bVal === null) return 0;
-                if (aVal === null) return 1;
-                if (bVal === null) return -1;
-                return aVal - bVal;
+                return comparePrices(aVal, bVal);
             });
             const tbody = document.createElement('tbody');
             sorted.forEach((row, i) => {
                 const isTop = i === 0;
                 const tr = document.createElement('tr');
                 tr.style.cssText = `border-bottom:1px solid rgba(255,255,255,0.05); color:${isTop ? '#4ade80' : '#e0e0e0'};`;
-                const rate = row.creditCount === 1 ? `${row.itemCount} → 1` : `${row.itemCount} → ${row.creditCount}`;
+                const rate = `${row.itemCount} → ${row.creditCount}`;
                 const localizedName = getItemName(row.hrid, row.name);
                 const nameDisplay = row.isToken
                     ? `${localizedName} <span style="color:#6b7280;font-size:9px;">${t('guildCreditValue.tokensLabel')}</span>`
@@ -480,10 +563,10 @@ class GuildCreditValue {
                 tr.innerHTML = `
                 <td style="padding:4px 6px; text-align:left;">${nameDisplay}</td>
                 <td style="padding:4px 6px; text-align:center; color:#9ca3af;">${rate}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${askEach ? formatKMB(askEach) + buildOutlierPriceWarningIcon(row.sellOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${bidEach ? formatKMB(bidEach) + buildOutlierPriceWarningIcon(row.buyOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right; ${sortKey === 'bid' ? 'color:#9ca3af;' : `font-weight:${isTop ? '700' : '400'};`}">${row.sellGPC ? formatKMB(row.sellGPC) + buildOutlierPriceWarningIcon(row.sellOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right; ${sortKey === 'ask' ? 'color:#9ca3af;' : `font-weight:${isTop ? '700' : '400'};`}">${row.buyGPC ? formatKMB(row.buyGPC) + buildOutlierPriceWarningIcon(row.buyOutlier) : '–'}</td>
+                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(askEach, row.sellOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(bidEach, row.buyOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right; ${sortKey === 'bid' ? 'color:#9ca3af;' : `font-weight:${isTop ? '700' : '400'};`}">${displayPrice(row.sellGPC, row.sellOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right; ${sortKey === 'ask' ? 'color:#9ca3af;' : `font-weight:${isTop ? '700' : '400'};`}">${displayPrice(row.buyGPC, row.buyOutlier)}</td>
             `;
                 tbody.appendChild(tr);
             });
@@ -494,63 +577,16 @@ class GuildCreditValue {
         wrapper.className = CSS_CLASS;
         wrapper.style.cssText = 'margin-top:12px; font-size:12px; width:100%; max-height:260px; overflow-y:auto;';
 
-        const hdr = document.createElement('div');
-        hdr.style.cssText = 'font-size:11px; color:#9ca3af; margin-bottom:6px; text-align:center;';
-        hdr.textContent = t('guildCreditValue.rankingHeader');
-        wrapper.appendChild(hdr);
-
-        const table = document.createElement('table');
-        table.style.cssText = 'width:100%; border-collapse:collapse;';
-
-        const thead = document.createElement('thead');
-        const thRow = document.createElement('tr');
-        thRow.style.cssText = 'font-size:11px; border-bottom:1px solid rgba(255,255,255,0.1);';
-
-        [
-            { text: t('guildCreditValue.columnItem'), align: 'left' },
-            { text: t('guildCreditValue.columnRate'), align: 'center' },
-            { text: t('guildCreditValue.columnAskEach'), align: 'right' },
-            { text: t('guildCreditValue.columnBidEach'), align: 'right' },
-        ].forEach(({ text, align }) => {
-            const th = document.createElement('th');
-            th.style.cssText = `text-align:${align}; padding:3px 6px; font-weight:500; color:#6b7280;`;
-            th.textContent = text;
-            thRow.appendChild(th);
-        });
-
-        const askTh = document.createElement('th');
-        askTh.textContent = t('guildCreditValue.columnAskPerCredit');
-        const bidTh = document.createElement('th');
-        bidTh.textContent = t('guildCreditValue.columnBidPerCredit');
-        thRow.appendChild(askTh);
-        thRow.appendChild(bidTh);
-        thead.appendChild(thRow);
-        table.appendChild(thead);
-
-        const updateThStyles = () => {
-            const isAsk = sortKey === 'ask';
-            const active = 'font-weight:600; color:#e0e0e0; text-decoration:underline;';
-            const inactive = 'font-weight:500; color:#6b7280;';
-            askTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${isAsk ? active : inactive}`;
-            bidTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${!isAsk ? active : inactive}`;
-        };
-        updateThStyles();
-
-        let currentTbody = buildTbody();
-        table.appendChild(currentTbody);
-
-        const setSort = (key) => {
-            sortKey = key;
-            updateThStyles();
-            const newTbody = buildTbody();
-            table.replaceChild(newTbody, currentTbody);
-            currentTbody = newTbody;
-        };
-
-        askTh.addEventListener('click', () => setSort('ask'));
-        bidTh.addEventListener('click', () => setSort('bid'));
-
-        wrapper.appendChild(table);
+        appendPriceTable(
+            wrapper,
+            {
+                heading: t('guildCreditValue.rankingHeader'),
+                secondColumn: { text: t('guildCreditValue.columnRate'), align: 'center' },
+                askLabel: t('guildCreditValue.columnAskPerCredit'),
+                bidLabel: t('guildCreditValue.columnBidPerCredit'),
+            },
+            buildTbody
+        );
 
         if (rows.some((row) => row.isToken)) {
             const tokenNote = document.createElement('div');
@@ -562,11 +598,11 @@ class GuildCreditValue {
         exchangeBtn.insertAdjacentElement('afterend', wrapper);
 
         // React can replace the quantity input while keeping the same modal.
-        const refreshAdvisor = () => this._renderExchangeAdvisor(modalEl, creditHrid, rows);
+        const refreshAdvisor = () => this._renderExchangeAdvisor(modalEl, rows);
         let input;
         let unbind;
         const bindQuantity = () => {
-            const nextInput = modalEl.querySelector('input[class*="Input_input"]');
+            const nextInput = exchangeQuantityInput(modalEl);
             if (input === nextInput) return;
             unbind?.();
             input = nextInput;
@@ -595,7 +631,6 @@ class GuildCreditValue {
         // selected, so this also needs the initial call here (covers a pre-selected item).
         this._renderExchangeAllButton(modalEl, creditHrid);
 
-        // Shrine upgrade planner
         if (config.getSetting('guildShrineUpgradePlanner', true)) {
             this._renderShrinePlanner(modalEl);
         }
@@ -607,7 +642,6 @@ class GuildCreditValue {
         const gameData = dataManager.getInitClientData();
         if (!gameData?.guildBuffDetailMap) return;
 
-        // Group buffs by shrine
         const byShrine = {};
         for (const [buffHrid, buff] of Object.entries(gameData.guildBuffDetailMap)) {
             const shrineHrid = buff.shrineHrid;
@@ -626,14 +660,14 @@ class GuildCreditValue {
 
         // Aggregate total costs across all target levels selected
         const aggregateCosts = (plans) => {
-            const tokens = { total: 0 };
+            let tokens = 0;
             const credits = {};
             for (const { buffHrid, fromLevel, toLevel } of plans) {
                 const levelCosts = gameData.guildBuffDetailMap[buffHrid]?.levelCosts || {};
                 for (let lvl = fromLevel + 1; lvl <= toLevel; lvl++) {
                     const cost = levelCosts[String(lvl)];
                     if (!cost) continue;
-                    tokens.total += cost.guildTokenCost || 0;
+                    tokens += cost.guildTokenCost || 0;
                     for (const { itemHrid, count } of cost.creditCosts || []) {
                         credits[itemHrid] = (credits[itemHrid] || 0) + count;
                     }
@@ -646,7 +680,6 @@ class GuildCreditValue {
         wrapper.className = 'mwi-shrine-planner';
         wrapper.style.cssText = 'margin-top:10px; font-size:12px; width:100%;';
 
-        // Collapsible header
         const header = document.createElement('div');
         header.style.cssText = `
         display:flex; justify-content:space-between; align-items:center;
@@ -673,7 +706,7 @@ class GuildCreditValue {
         });
 
         // Track target inputs for cost recalculation
-        const planInputs = []; // [{buffHrid, currentLevel, capLevel, inputEl}]
+        const planInputs = []; // [{buffHrid, currentLevel, inputEl}]
 
         const totalsEl = document.createElement('div');
         totalsEl.style.cssText =
@@ -703,15 +736,13 @@ class GuildCreditValue {
             titleEl.textContent = t('guildCreditValue.shrinePlannerTotalCostTitle');
             totalsEl.appendChild(titleEl);
 
-            // Guild tokens row
-            if (tokens.total > 0) {
+            if (tokens > 0) {
                 const row = document.createElement('div');
                 row.style.cssText = 'display:flex; justify-content:space-between; padding:2px 0; font-size:12px;';
-                row.innerHTML = `<span style="color:#aaa;">${t('guildCreditValue.guildTokensLabel')}</span><span style="color:#e0e0e0; font-weight:600;">${tokens.total.toLocaleString()}</span>`;
+                row.innerHTML = `<span style="color:#aaa;">${t('guildCreditValue.guildTokensLabel')}</span><span style="color:#e0e0e0; font-weight:600;">${tokens.toLocaleString()}</span>`;
                 totalsEl.appendChild(row);
             }
 
-            // Credit costs
             for (const [itemHrid, count] of Object.entries(credits)) {
                 const name = getItemName(itemHrid, itemDetailMap[itemHrid]?.name || itemHrid.split('/').pop());
                 const priceInfo = getItemPriceOutlierInfo(itemHrid, { mode: 'ask' });
@@ -727,7 +758,6 @@ class GuildCreditValue {
             }
         };
 
-        // Build rows per shrine
         for (const [shrineHrid, buffs] of Object.entries(byShrine).sort()) {
             const shrineLabel = SHRINE_LABELS[shrineHrid] || shrineHrid.split('/').pop();
             const shrineCapLevel = dataManager.getGuildBuildingLevel(shrineHrid);
@@ -780,7 +810,7 @@ class GuildCreditValue {
                 row.appendChild(capLabel);
                 shrineSection.appendChild(row);
 
-                planInputs.push({ buffHrid, currentLevel, capLevel, inputEl: input });
+                planInputs.push({ buffHrid, currentLevel, inputEl: input });
             }
 
             body.appendChild(shrineSection);
@@ -800,7 +830,7 @@ class GuildCreditValue {
      * Resolve the selected item HRID from the modal's ItemSelector SVG.
      * Uses the `<use href>` fragment (locale-independent) rather than the
      * aria-label (which is localized and breaks name→HRID matching in non-English
-     * clients). Falls back to the aria-label name lookup for older DOM shapes.
+     * clients).
      * @param {Element} modalEl - The modal content element
      * @returns {string|null} Item HRID or null
      */
@@ -812,17 +842,12 @@ class GuildCreditValue {
         return getItemHridFromIconHref(href);
     }
 
-    _renderExchangeAdvisor(modalEl, creditHrid, rows) {
+    _renderExchangeAdvisor(modalEl, rows) {
         modalEl.querySelectorAll('.mwi-exchange-advisor').forEach((el) => el.remove());
 
-        // Resolve the selected item HRID from the icon's sprite href (locale-independent)
         const selectedItemHrid = this._getSelectedItemHrid(modalEl);
 
-        // Find best and selected rows (rows are pre-built from _render)
-        const validRows = rows.filter((r) => r.sellGPC !== null || r.buyGPC !== null);
-        if (validRows.length === 0) return;
-
-        const bestRow = pickBestRow(validRows);
+        const bestRow = pickBestRow(rows);
         if (!bestRow) return;
 
         const advisor = document.createElement('div');
@@ -832,55 +857,52 @@ class GuildCreditValue {
         border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.2);
     `;
 
+        const showAdvisor = () => modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
         if (!selectedItemHrid) {
-            // No item selected yet
             advisor.innerHTML = `<div style="color:#6b7280; text-align:center;">${t('guildCreditValue.advisorSelectItemHint')}</div>`;
-            modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+            showAdvisor();
             return;
         }
 
-        const selectedRow = validRows.find((r) => r.hrid === selectedItemHrid);
+        const selectedRow = rows.find((r) => r.hrid === selectedItemHrid);
 
         if (!selectedRow) {
             // Item in modal has no conversion for this credit type
             advisor.innerHTML = `<div style="color:#6b7280; text-align:center;">${t('guildCreditValue.advisorNoConversionHint')}</div>`;
-            modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+            showAdvisor();
             return;
         }
 
+        const bestName = `<b style="color:#e0e0e0;">${getItemName(bestRow.hrid, bestRow.name)}</b>`;
         if (selectedRow.isToken) {
             // Guild Tokens aren't sold on the market, so there is no sell-and-rebuy to compare.
-            const bestName = `<b style="color:#e0e0e0;">${getItemName(bestRow.hrid, bestRow.name)}</b>`;
             advisor.innerHTML = `<div style="color:#6b7280; text-align:center;">${t('guildCreditValue.advisorTokenSelected', { name: bestName })}</div>`;
-            modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+            showAdvisor();
             return;
         }
 
         if (selectedRow === bestRow) {
             advisor.style.borderColor = 'rgba(74,222,128,0.4)';
             advisor.innerHTML = `<div style="color:#4ade80; font-weight:600; text-align:center;">${t('guildCreditValue.advisorOptimalChoice')}</div>`;
-            modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+            showAdvisor();
             return;
         }
 
-        // Calculate sell → rebuy scenario
-        const SELLER_TAX = MARKET_TAX;
         // "You give" is the real quantity input (a text input; the number inputs belong to the
         // Shrine Upgrade Planner) and holds an item count, so convert it to batches.
-        const giveInput = modalEl.querySelectorAll('input[class*="Input_input"]')[0];
+        const giveInput = exchangeQuantityInput(modalEl);
         const batches = resolveBatches(giveInput?.value, selectedRow.itemCount);
         const sellPrice = selectedRow.buyPrice; // bid price = what market will buy at
         const directCredits = batches * selectedRow.creditCount;
 
-        if (!sellPrice || sellPrice <= 0 || !bestRow.sellPrice || bestRow.sellPrice <= 0) {
-            const bestName = `<b style="color:#e0e0e0;">${getItemName(bestRow.hrid, bestRow.name)}</b>`;
+        if (!sellPrice || sellPrice <= 0) {
             advisor.innerHTML = `<div style="color:#6b7280; text-align:center;">${t('guildCreditValue.advisorNoPriceData', { name: bestName })}</div>`;
-            modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+            showAdvisor();
             return;
         }
 
         const gross = batches * selectedRow.itemCount * sellPrice;
-        const tax = Math.floor(gross * SELLER_TAX);
+        const tax = Math.floor(gross * MARKET_TAX);
         const net = gross - tax;
 
         // How many batches of the best item can we buy with net proceeds?
@@ -896,7 +918,7 @@ class GuildCreditValue {
 
         advisor.style.borderColor = creditDiff > 0 ? 'rgba(74,222,128,0.3)' : 'rgba(255,107,107,0.3)';
         advisor.innerHTML = `
-        <div style="color:#9ca3af; margin-bottom:6px; font-size:11px;">${t('guildCreditValue.advisorSellRebuyHeader', { taxPercent: SELLER_TAX * 100 })}</div>
+        <div style="color:#9ca3af; margin-bottom:6px; font-size:11px;">${t('guildCreditValue.advisorSellRebuyHeader', { taxPercent: MARKET_TAX * 100 })}</div>
         <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
             <span style="color:#aaa;">${t('guildCreditValue.advisorDirectExchangeLabel')}</span>
             <span style="color:#e0e0e0; font-weight:600;">${t('guildCreditValue.creditsAmount', { amount: directCredits.toLocaleString() })}</span>
@@ -906,7 +928,7 @@ class GuildCreditValue {
             <span style="color:#e0e0e0;">${formatKMB(net)}</span>
         </div>
         <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
-            <span style="color:#aaa;">${t('guildCreditValue.advisorBuyLabel', { name: `<b style="color:#e0e0e0;">${getItemName(bestRow.hrid, bestRow.name)}</b>` })}</span>
+            <span style="color:#aaa;">${t('guildCreditValue.advisorBuyLabel', { name: bestName })}</span>
             <span style="color:#e0e0e0; font-weight:600;">${t('guildCreditValue.creditsAmount', { amount: bestCredits.toLocaleString() })}</span>
         </div>
         <div style="display:flex; justify-content:space-between; border-top:1px solid rgba(255,255,255,0.1); padding-top:6px;">
@@ -915,7 +937,7 @@ class GuildCreditValue {
         </div>
     `;
 
-        modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+        showAdvisor();
     }
 
     /**
@@ -932,30 +954,22 @@ class GuildCreditValue {
         // Input component's class (verified via live DOM: `Input_input__<hash>`), NOT
         // type="number" — the Shrine Upgrade Planner injected lower in this same modal owns
         // the type="number" inputs instead. Fixed JSX order: give-input first, receive second.
-        const giveInput = modalEl.querySelectorAll('input[class*="Input_input"]')[0];
+        const giveInput = exchangeQuantityInput(modalEl);
         if (!giveInput) return;
 
         const gameData = dataManager.getInitClientData();
         if (!gameData) return;
 
-        // Resolve the selected item HRID from the icon's sprite href (locale-independent)
         const selectedItemHrid = this._getSelectedItemHrid(modalEl);
         if (!selectedItemHrid) return;
 
         const itemDetail = gameData.itemDetailMap?.[selectedItemHrid];
         const conv = (itemDetail?.guildCreditConversions || []).find((c) => c.creditItemHrid === creditHrid);
         if (!conv) return;
-        const conversion = { hrid: selectedItemHrid, itemCount: conv.itemCount };
+        const owned = getGuildInventoryCounts([{ itemHrid: selectedItemHrid }]).get(selectedItemHrid);
 
-        const inventory = dataManager.getInventory() || [];
-        const owned = inventory
-            .filter(
-                (item) => item.itemHrid === conversion.hrid && item.itemLocationHrid === '/item_locations/inventory'
-            )
-            .reduce((sum, item) => sum + (item.count || 0), 0);
-
-        const maxBatches = Math.min(Math.floor(owned / conversion.itemCount), MAX_GUILD_CREDIT_EXCHANGE_BATCH_COUNT);
-        const maxUnits = maxBatches * conversion.itemCount;
+        const maxBatches = Math.min(Math.floor(owned / conv.itemCount), MAX_GUILD_CREDIT_EXCHANGE_BATCH_COUNT);
+        const maxUnits = maxBatches * conv.itemCount;
         if (maxUnits <= 0) return;
 
         const btn = document.createElement('button');
@@ -1002,19 +1016,9 @@ class GuildCreditValue {
 
         const copyBtn = document.createElement('button');
         copyBtn.className = 'mwi-trial-copy-btn';
-        copyBtn.style.cssText = `
-        width:100%; padding:8px 12px; margin-bottom:6px;
-        background:linear-gradient(180deg,rgba(91,141,239,0.2) 0%,rgba(91,141,239,0.1) 100%);
-        color:#fff; border:1px solid rgba(91,141,239,0.4); border-radius:6px;
-        cursor:pointer; font-size:12px; font-weight:600;
-    `;
+        styleGuildButton(copyBtn);
+        copyBtn.style.marginBottom = '6px';
         copyBtn.textContent = t('guildCreditValue.copyListButtonLabel');
-        copyBtn.addEventListener('mouseenter', () => {
-            copyBtn.style.background = 'linear-gradient(180deg,rgba(91,141,239,0.35) 0%,rgba(91,141,239,0.25) 100%)';
-        });
-        copyBtn.addEventListener('mouseleave', () => {
-            copyBtn.style.background = 'linear-gradient(180deg,rgba(91,141,239,0.2) 0%,rgba(91,141,239,0.1) 100%)';
-        });
         copyBtn.addEventListener('click', async () => {
             const names = Array.from(memberList.querySelectorAll('[class*="GuildPanel_memberName"]'))
                 .map((el) => el.textContent.trim())
@@ -1114,18 +1118,10 @@ class GuildCreditValue {
             if (isCredit && effectiveRequired > 0) {
                 const creditOptions = topConversions[itemHrid] || [];
                 const askTop = creditOptions.find((o) => o.askGPC !== null);
-                const bidTop = [...creditOptions].sort((a, b) => {
-                    if (a.bidGPC === null) return 1;
-                    if (b.bidGPC === null) return -1;
-                    return a.bidGPC - b.bidGPC;
-                })[0];
-                sellSub = askTop?.askPrice
-                    ? Math.ceil(effectiveRequired / askTop.creditCount) * askTop.itemCount * askTop.askPrice
-                    : null;
+                const bidTop = [...creditOptions].sort((a, b) => comparePrices(a.bidGPC, b.bidGPC))[0];
+                sellSub = askTop?.askPrice ? itemsForCredits(effectiveRequired, askTop) * askTop.askPrice : null;
                 sellSubOutlier = askTop?.askOutlier || false;
-                buySub = bidTop?.bidPrice
-                    ? Math.ceil(effectiveRequired / bidTop.creditCount) * bidTop.itemCount * bidTop.bidPrice
-                    : null;
+                buySub = bidTop?.bidPrice ? itemsForCredits(effectiveRequired, bidTop) * bidTop.bidPrice : null;
                 buySubOutlier = bidTop?.bidOutlier || false;
             }
 
@@ -1138,7 +1134,6 @@ class GuildCreditValue {
             rows.push({
                 itemHrid,
                 itemName,
-                required,
                 effectiveRequired,
                 owned,
                 sellEach,
@@ -1150,15 +1145,12 @@ class GuildCreditValue {
                 sellSubOutlier,
                 buySubOutlier,
                 isCredit,
-                creditHrid: isCredit ? itemHrid : null,
             });
         });
 
         if (rows.length === 0) return;
 
-        let sortKey = 'ask';
-
-        const buildTbody = () => {
+        const buildTbody = (sortKey) => {
             const tbody = document.createElement('tbody');
             rows.forEach((row) => {
                 const tr = document.createElement('tr');
@@ -1166,25 +1158,22 @@ class GuildCreditValue {
                 tr.innerHTML = `
                 <td style="padding:4px 6px; text-align:left;">${getItemName(row.itemHrid, row.itemName)}</td>
                 <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${row.effectiveRequired.toLocaleString()}${row.owned > 0 ? ` <span style="color:#6b7280;font-size:10px;">${t('guildCreditValue.ownedSuffix', { count: row.owned.toLocaleString() })}</span>` : ''}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${row.sellEach ? formatKMB(row.sellEach) + buildOutlierPriceWarningIcon(row.sellEachOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${row.buyEach ? formatKMB(row.buyEach) + buildOutlierPriceWarningIcon(row.buyEachOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right;">${row.sellSub ? formatKMB(row.sellSub) + buildOutlierPriceWarningIcon(row.sellSubOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${row.buySub ? formatKMB(row.buySub) + buildOutlierPriceWarningIcon(row.buySubOutlier) : '–'}</td>
+                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.sellEach, row.sellEachOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.buyEach, row.buyEachOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right;">${displayPrice(row.sellSub, row.sellSubOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.buySub, row.buySubOutlier)}</td>
             `;
                 tbody.appendChild(tr);
 
-                if (row.isCredit && row.creditHrid) {
-                    const options = [...(topConversions[row.creditHrid] || [])];
+                if (row.isCredit) {
+                    const options = [...(topConversions[row.itemHrid] || [])];
                     options.sort((a, b) => {
                         const aVal = sortKey === 'bid' ? a.bidGPC : a.askGPC;
                         const bVal = sortKey === 'bid' ? b.bidGPC : b.askGPC;
-                        if (aVal === null && bVal === null) return 0;
-                        if (aVal === null) return 1;
-                        if (bVal === null) return -1;
-                        return aVal - bVal;
+                        return comparePrices(aVal, bVal);
                     });
                     options.forEach((opt, idx) => {
-                        const qtyNeeded = Math.ceil(row.effectiveRequired / opt.creditCount) * opt.itemCount;
+                        const qtyNeeded = itemsForCredits(row.effectiveRequired, opt);
                         const askTotal = opt.askPrice ? opt.askPrice * qtyNeeded : null;
                         const bidTotal = opt.bidPrice ? opt.bidPrice * qtyNeeded : null;
                         const isTop = idx === 0;
@@ -1197,10 +1186,10 @@ class GuildCreditValue {
                         subTr.innerHTML = `
                         <td style="padding:2px 6px 2px 16px; text-align:left; color:${nameColor};">${rankPrefix} ${getItemName(opt.hrid, opt.name)}</td>
                         <td style="padding:2px 6px; text-align:right; color:${nameColor};">${qtyNeeded.toLocaleString()}</td>
-                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${opt.askPrice ? formatKMB(opt.askPrice) + buildOutlierPriceWarningIcon(opt.askOutlier) : '–'}</td>
-                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${opt.bidPrice ? formatKMB(opt.bidPrice) + buildOutlierPriceWarningIcon(opt.bidOutlier) : '–'}</td>
-                        <td style="padding:2px 6px; text-align:right; ${askStyle}">${askTotal ? formatKMB(askTotal) + buildOutlierPriceWarningIcon(opt.askOutlier) : '–'}</td>
-                        <td style="padding:2px 6px; text-align:right; ${bidStyle}">${bidTotal ? formatKMB(bidTotal) + buildOutlierPriceWarningIcon(opt.bidOutlier) : '–'}</td>
+                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.askPrice, opt.askOutlier)}</td>
+                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.bidPrice, opt.bidOutlier)}</td>
+                        <td style="padding:2px 6px; text-align:right; ${askStyle}">${displayPrice(askTotal, opt.askOutlier)}</td>
+                        <td style="padding:2px 6px; text-align:right; ${bidStyle}">${displayPrice(bidTotal, opt.bidOutlier)}</td>
                     `;
                         tbody.appendChild(subTr);
                     });
@@ -1222,63 +1211,16 @@ class GuildCreditValue {
         wrapper.className = 'mwi-shrine-cost';
         wrapper.style.cssText = 'margin-top:12px; font-size:12px; width:100%;';
 
-        const hdr = document.createElement('div');
-        hdr.style.cssText = 'font-size:11px; color:#9ca3af; margin-bottom:6px; text-align:center;';
-        hdr.textContent = t('guildCreditValue.upgradeCostHeader');
-        wrapper.appendChild(hdr);
-
-        const table = document.createElement('table');
-        table.style.cssText = 'width:100%; border-collapse:collapse;';
-
-        const thead = document.createElement('thead');
-        const thRow = document.createElement('tr');
-        thRow.style.cssText = 'font-size:11px; border-bottom:1px solid rgba(255,255,255,0.1);';
-
-        [
-            { text: t('guildCreditValue.columnItem'), align: 'left' },
-            { text: t('guildCreditValue.columnQty'), align: 'right' },
-            { text: t('guildCreditValue.columnAskEach'), align: 'right' },
-            { text: t('guildCreditValue.columnBidEach'), align: 'right' },
-        ].forEach(({ text, align }) => {
-            const th = document.createElement('th');
-            th.style.cssText = `text-align:${align}; padding:3px 6px; font-weight:500; color:#6b7280;`;
-            th.textContent = text;
-            thRow.appendChild(th);
-        });
-
-        const askTh = document.createElement('th');
-        askTh.textContent = t('guildCreditValue.columnAskCost');
-        const bidTh = document.createElement('th');
-        bidTh.textContent = t('guildCreditValue.columnBidCost');
-        thRow.appendChild(askTh);
-        thRow.appendChild(bidTh);
-        thead.appendChild(thRow);
-        table.appendChild(thead);
-
-        const updateThStyles = () => {
-            const isAsk = sortKey === 'ask';
-            const active = 'font-weight:600; color:#e0e0e0; text-decoration:underline;';
-            const inactive = 'font-weight:500; color:#6b7280;';
-            askTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${isAsk ? active : inactive}`;
-            bidTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${!isAsk ? active : inactive}`;
-        };
-        updateThStyles();
-
-        let currentTbody = buildTbody();
-        table.appendChild(currentTbody);
-
-        const setSort = (key) => {
-            sortKey = key;
-            updateThStyles();
-            const newTbody = buildTbody();
-            table.replaceChild(newTbody, currentTbody);
-            currentTbody = newTbody;
-        };
-
-        askTh.addEventListener('click', () => setSort('ask'));
-        bidTh.addEventListener('click', () => setSort('bid'));
-
-        wrapper.appendChild(table);
+        appendPriceTable(
+            wrapper,
+            {
+                heading: t('guildCreditValue.upgradeCostHeader'),
+                secondColumn: { text: t('guildCreditValue.columnQty'), align: 'right' },
+                askLabel: t('guildCreditValue.columnAskCost'),
+                bidLabel: t('guildCreditValue.columnBidCost'),
+            },
+            buildTbody
+        );
 
         if (!allSellPriced || !allBuyPriced) {
             const note = document.createElement('div');
@@ -1290,10 +1232,10 @@ class GuildCreditValue {
         // Build missing mats list from top-1 conversion per credit row
         const missingMats = [];
         for (const row of rows) {
-            if (!row.isCredit || !row.creditHrid) continue;
-            const top = (topConversions[row.creditHrid] || [])[0];
+            if (!row.isCredit) continue;
+            const top = (topConversions[row.itemHrid] || [])[0];
             if (!top?.hrid) continue;
-            const qtyNeeded = Math.ceil(row.effectiveRequired / top.creditCount) * top.itemCount;
+            const qtyNeeded = itemsForCredits(row.effectiveRequired, top);
             const have = counts.get(top.hrid) || 0;
             const missing = Math.max(0, qtyNeeded - have);
             if (missing > 0) {
@@ -1310,21 +1252,9 @@ class GuildCreditValue {
         if (missingMats.length > 0) {
             const missingBtn = document.createElement('button');
             missingBtn.type = 'button';
-            missingBtn.style.cssText = `
-            width:100%; padding:8px 12px; margin-top:8px;
-            background:linear-gradient(180deg,rgba(91,141,239,0.2) 0%,rgba(91,141,239,0.1) 100%);
-            color:#fff; border:1px solid rgba(91,141,239,0.4); border-radius:6px;
-            cursor:pointer; font-size:12px; font-weight:600;
-        `;
+            styleGuildButton(missingBtn);
+            missingBtn.style.marginTop = '8px';
             missingBtn.textContent = t('guildCreditValue.missingMatsButtonLabel');
-            missingBtn.addEventListener('mouseenter', () => {
-                missingBtn.style.background =
-                    'linear-gradient(180deg,rgba(91,141,239,0.35) 0%,rgba(91,141,239,0.25) 100%)';
-            });
-            missingBtn.addEventListener('mouseleave', () => {
-                missingBtn.style.background =
-                    'linear-gradient(180deg,rgba(91,141,239,0.2) 0%,rgba(91,141,239,0.1) 100%)';
-            });
             missingBtn.addEventListener('click', async () => {
                 let sessionId = null;
                 try {
@@ -1341,7 +1271,6 @@ class GuildCreditValue {
                         return;
                     }
 
-                    // Wait for the marketplace tablist to render
                     let tabsContainer = null;
                     let referenceTab = null;
                     for (let i = 0; i < 20; i++) {
@@ -1360,7 +1289,6 @@ class GuildCreditValue {
                     }
                     if (!marketplaceSession.isActive(sessionId)) return;
 
-                    // Allow tabs to wrap and make the scroller visible
                     const scroller = tabsContainer.closest('[class*="MuiTabs-scroller"]');
                     const muiRoot = scroller?.closest('[class*="MuiTabs-root"]');
                     tabsContainer.style.flexWrap = 'wrap';
@@ -1369,7 +1297,7 @@ class GuildCreditValue {
 
                     // Remove any existing guild and shrine tabs before inserting new ones
                     removeMaterialTabsForOwner(MARKETPLACE_OWNER.GUILD);
-                    document.querySelectorAll('[data-mwi-shrine-tab="true"]').forEach((el) => el.remove());
+                    removeShrineMarketTabs();
 
                     this._guildActiveWorkflowModel = {
                         sessionId,
@@ -1377,67 +1305,17 @@ class GuildCreditValue {
                         returnLabel: shrineReturnLabel,
                     };
 
-                    // Arm autofill
                     this.autofillManager.startSession({ sessionId });
 
-                    for (const mat of missingMats) {
-                        const capturedMat = mat;
-                        const tab = createMaterialTab(
-                            { ...mat, itemName: getItemName(mat.itemHrid, mat.itemName) },
-                            referenceTab,
-                            (_e, m) => {
-                                if (!marketplaceSession.isActive(sessionId)) return;
-                                const model = this._guildActiveWorkflowModel;
-                                const entry = model?.materials.find((e) => e.itemHrid === capturedMat.itemHrid);
-                                const armed = this.autofillManager.arm({
-                                    sessionId,
-                                    itemHrid: m.itemHrid,
-                                    enhancementLevel: 0,
-                                    modalMode: 'buy',
-                                    quantityProvider: () => entry?.missing ?? 0,
-                                });
-                                if (!armed || !navigateToMarketplace(m.itemHrid, 0)) marketplaceSession.end(sessionId);
-                            },
-                            MARKETPLACE_OWNER.GUILD
-                        );
-                        tab.setAttribute('data-required-quantity', mat.required.toString());
-                        tab.setAttribute('data-item-name', mat.itemName);
-                        tabsContainer.appendChild(tab);
-                    }
-
-                    // Add Return tab that resolves the live Guild navigation control at click time.
-                    if (!getVisibleGuildNavigationButton()) {
+                    if (
+                        !this._appendGuildMarketplaceTabs(tabsContainer, referenceTab, this._guildActiveWorkflowModel)
+                    ) {
                         marketplaceSession.end(sessionId);
                         return;
                     }
-                    tabsContainer.appendChild(
-                        createGuildReturnTab(referenceTab, this._guildActiveWorkflowModel?.returnLabel, sessionId)
-                    );
-
-                    if (this._shrineTabCleanup) this._shrineTabCleanup();
-                    this._shrineTabCleanup = watchNativeTabExit(tabsContainer, () => {
-                        marketplaceSession.end(sessionId);
-                    });
 
                     // Arm and navigate to first missing material automatically.
-                    if (!marketplaceSession.isActive(sessionId)) return;
-                    const firstMat = missingMats[0];
-                    if (firstMat) {
-                        const firstEntry = this._guildActiveWorkflowModel?.materials.find(
-                            (e) => e.itemHrid === firstMat.itemHrid
-                        );
-                        const armed = this.autofillManager.arm({
-                            sessionId,
-                            itemHrid: firstMat.itemHrid,
-                            enhancementLevel: 0,
-                            modalMode: 'buy',
-                            quantityProvider: () => firstEntry?.missing ?? 0,
-                        });
-                        if (!armed || !navigateToMarketplace(firstMat.itemHrid, 0)) {
-                            marketplaceSession.end(sessionId);
-                            return;
-                        }
-                    }
+                    if (!this._openGuildMaterial(sessionId, missingMats[0].itemHrid)) return;
 
                     // Watch for inventory/market changes and update shrine tabs accordingly
                     const inventoryUpdateHandler = () => {
@@ -1478,21 +1356,20 @@ class GuildCreditValue {
                     this._guildInventoryHandler = inventoryUpdateHandler;
 
                     // Watch for tab disappearance; reinject on React remount or tear down on panel exit
-                    const capturedSessionId = sessionId;
                     this._guildCleanupObserver = setupMarketplaceCleanupObserver({
                         owner: MARKETPLACE_OWNER.GUILD,
                         invalidStateGraceMs: MARKETPLACE_REMOUNT_GRACE_MS,
                         onTabsGone: () => {
-                            if (!marketplaceSession.isActive(capturedSessionId)) return;
+                            if (!marketplaceSession.isActive(sessionId)) return;
                             const visibleContainer = getVisibleMarketplaceTabContainer();
                             if (
                                 visibleContainer &&
                                 isMarketplaceMarketListingsSelected(visibleContainer) &&
-                                this._reinjectGuildMarketplaceTabs(visibleContainer, capturedSessionId)
+                                this._reinjectGuildMarketplaceTabs(visibleContainer, sessionId)
                             ) {
                                 return;
                             }
-                            marketplaceSession.end(capturedSessionId);
+                            marketplaceSession.end(sessionId);
                         },
                     });
                 } catch (error) {
@@ -1553,18 +1430,12 @@ class GuildCreditValue {
         this.autofillManager.cleanup();
         this.unregisterObservers.forEach((fn) => fn());
         this.unregisterObservers = [];
-        if (this._shrineTabCleanup) {
-            this._shrineTabCleanup();
-            this._shrineTabCleanup = null;
-        }
-        removeShrineMarketTabs();
-        document.querySelectorAll(`.${CSS_CLASS}`).forEach((el) => el.remove());
-        document.querySelectorAll('.mwi-shrine-cost').forEach((el) => el.remove());
-        document.querySelectorAll('.mwi-trial-copy-btn').forEach((el) => el.remove());
-        document.querySelectorAll('.mwi-trial-tier').forEach((el) => el.remove());
-        document.querySelectorAll('.mwi-exchange-advisor').forEach((el) => el.remove());
-        document.querySelectorAll('.mwi-shrine-planner').forEach((el) => el.remove());
-        document.querySelectorAll('.mwi-guild-exchange-all-btn').forEach((el) => el.remove());
+        document
+            .querySelectorAll(
+                `.${CSS_CLASS}, .mwi-shrine-cost, .mwi-trial-copy-btn, .mwi-trial-tier,
+            .mwi-exchange-advisor, .mwi-shrine-planner, .mwi-guild-exchange-all-btn`
+            )
+            .forEach((el) => el.remove());
         this.initialized = false;
     }
 }

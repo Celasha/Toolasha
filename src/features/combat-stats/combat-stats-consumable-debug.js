@@ -10,6 +10,11 @@
 
 const MAX_LOG_ENTRIES = 50;
 
+function appendBounded(log, entry) {
+    log.push(entry);
+    if (log.length > MAX_LOG_ENTRIES) log.shift();
+}
+
 function createItemStats() {
     return {
         eventsAccepted: 0,
@@ -116,7 +121,7 @@ class ConsumableDebugRecorder {
             } else if (entry.action === 'restock') item.gapRestocks++;
         }
         if (result.unobserved) {
-            this.unobservedGaps.push({
+            appendBounded(this.unobservedGaps, {
                 at: new Date(now).toISOString(),
                 gapSeconds: Math.round(gapSeconds),
                 excludedSeconds: Math.round(result.excludeSeconds),
@@ -124,18 +129,15 @@ class ConsumableDebugRecorder {
                     .filter((entry) => entry.action !== 'none')
                     .map((entry) => `${entry.itemHrid}:${entry.action}:${entry.missed}`),
             });
-            if (this.unobservedGaps.length > MAX_LOG_ENTRIES) this.unobservedGaps.shift();
         }
     }
 
     recordSocketClose(now = Date.now()) {
-        this.socketCloses.push(new Date(now).toISOString());
-        if (this.socketCloses.length > MAX_LOG_ENTRIES) this.socketCloses.shift();
+        appendBounded(this.socketCloses, new Date(now).toISOString());
     }
 
     recordTrackingReset(reason, now = Date.now()) {
-        this.trackingResets.push({ at: new Date(now).toISOString(), reason });
-        if (this.trackingResets.length > MAX_LOG_ENTRIES) this.trackingResets.shift();
+        appendBounded(this.trackingResets, { at: new Date(now).toISOString(), reason });
     }
 
     /**

@@ -55,9 +55,12 @@ describe('DamageHistory', () => {
 
     test('never looks back more than five minutes', () => {
         const history = new DamageHistory();
-        for (let t = 0; t < 700000; t += 2000) history.add('Alice', 20, t);
+        for (let t = 0; t < 700000; t += 2000) history.add('Alice', t, t);
 
-        expect(history.series('Alice', 700000)).toHaveLength(HISTORY_BUCKETS);
+        const series = history.series('Alice', 700000);
+        expect(series).toHaveLength(HISTORY_BUCKETS);
+        expect(series[0]).toBe(400000 / 2);
+        expect(series.at(-1)).toBe(698000 / 2);
     });
 
     test('a long silence starts the series over', () => {

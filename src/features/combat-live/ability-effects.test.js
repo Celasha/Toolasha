@@ -15,10 +15,12 @@ describe('getDotDurationMs', () => {
                 '/abilities/fireball': {
                     abilityEffects: [{ damageOverTimeRatio: 0, damageOverTimeDuration: 0 }],
                 },
-                '/abilities/two_effects': {
+                '/abilities/mixed_effects': {
                     abilityEffects: [
                         { damageOverTimeRatio: 0.5, damageOverTimeDuration: 4e9 },
                         { damageOverTimeRatio: 1, damageOverTimeDuration: 8e9 },
+                        { damageOverTimeRatio: 1, damageOverTimeDuration: 2e9 },
+                        { damageOverTimeRatio: 0, damageOverTimeDuration: 12e9 },
                     ],
                 },
             },
@@ -30,7 +32,7 @@ describe('getDotDurationMs', () => {
     });
 
     test('uses the longest effect when an ability has several', () => {
-        expect(getDotDurationMs('/abilities/two_effects')).toBe(8000);
+        expect(getDotDurationMs('/abilities/mixed_effects')).toBe(8000);
     });
 
     test('is 0 for an ability without damage over time, an unknown one, or before game data loads', () => {

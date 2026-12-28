@@ -6,8 +6,6 @@
  * guildShrineDetailMap and matches either the English or translated name.
  */
 
-/* @vitest-environment jsdom */
-
 import { describe, test, expect, vi } from 'vitest';
 
 vi.mock('../../core/data-manager.js', () => ({
@@ -20,7 +18,7 @@ vi.mock('../../core/data-manager.js', () => ({
         })),
     },
 }));
-vi.mock('../../core/i18n.js', () => ({ t: vi.fn(() => 'fallback') }));
+vi.mock('../../core/i18n.js', () => ({ t: vi.fn((key) => key) }));
 vi.mock('../../utils/game-i18n.js', () => ({
     getGuildShrineName: vi.fn((_hrid, fallback) => {
         const zh = {
@@ -57,6 +55,6 @@ describe('normalizeGuildShrineReturnLabel — zh client fallback (BUG #14)', () 
     });
 
     test('returns generic fallback when nothing matches', () => {
-        expect(normalizeGuildShrineReturnLabel('unrelated text')).toBe('fallback');
+        expect(normalizeGuildShrineReturnLabel('unrelated text')).toBe('guildCreditValue.returnLabelFallback');
     });
 });

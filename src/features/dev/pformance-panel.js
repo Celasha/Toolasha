@@ -31,8 +31,6 @@ class PFormancePanel {
     constructor() {
         this.panel = null;
         this.timerRegistry = createTimerRegistry();
-        this.updateIntervalId = null;
-        this.isDragging = false;
         this.stopDrag = null;
         this.isCollapsed = false;
         this.featureSectionCollapsed = false;
@@ -167,14 +165,12 @@ class PFormancePanel {
         let offsetY = 0;
 
         const onMouseMove = (e) => {
-            if (!this.isDragging) return;
             this.panel.style.left = `${e.clientX - offsetX}px`;
             this.panel.style.right = 'auto';
             this.panel.style.top = `${e.clientY - offsetY}px`;
         };
 
         const onMouseUp = () => {
-            this.isDragging = false;
             this.stopDrag = null;
             document.removeEventListener('mousemove', onMouseMove);
             document.removeEventListener('mouseup', onMouseUp);
@@ -182,7 +178,6 @@ class PFormancePanel {
 
         this.headerEl.addEventListener('mousedown', (e) => {
             bringPanelToFront(this.panel);
-            this.isDragging = true;
             this.stopDrag = onMouseUp;
             const rect = this.panel.getBoundingClientRect();
             offsetX = e.clientX - rect.left;
@@ -193,16 +188,11 @@ class PFormancePanel {
     }
 
     _startUpdating() {
-        if (this.updateIntervalId) return;
-        this.updateIntervalId = setInterval(() => this._updateContent(), 1000);
-        this.timerRegistry.registerInterval(this.updateIntervalId);
+        this.timerRegistry.registerInterval(setInterval(() => this._updateContent(), 1000));
     }
 
     _stopUpdating() {
-        if (this.updateIntervalId) {
-            this.timerRegistry.clearAll();
-            this.updateIntervalId = null;
-        }
+        this.timerRegistry.clearAll();
     }
 
     _removePanel() {
@@ -243,9 +233,10 @@ class PFormancePanel {
             }
         }
 
+        const windowSeconds = (pm.windowMs || 5000) / 1000;
         for (const [name, stats] of allStats) {
             if (name.startsWith('dom:')) {
-                domEntries.push({ name: name.slice(4), ...stats });
+                domEntries.push({ name: name.slice(4), ...stats, callsPerSec: stats.calls / windowSeconds });
             }
         }
 
@@ -254,18 +245,20 @@ class PFormancePanel {
 
         this.contentEl.innerHTML = '';
         this.contentEl.appendChild(
-            this._createSection('Feature Init', initEntries, this.featureSectionCollapsed, (v) => {
+            this._createSection('init', initEntries, this.featureSectionCollapsed, (v) => {
                 this.featureSectionCollapsed = v;
             })
         );
         this.contentEl.appendChild(
-            this._createSection('DOM Observers', domEntries, this.domSectionCollapsed, (v) => {
+            this._createSection('dom', domEntries, this.domSectionCollapsed, (v) => {
                 this.domSectionCollapsed = v;
             })
         );
     }
 
-    _createSection(title, entries, collapsed, setCollapsed) {
+    _createSection(kind, entries, collapsed, setCollapsed) {
+        const isInit = kind === 'init';
+        const title = isInit ? 'Feature Init' : 'DOM Observers';
         const section = document.createElement('div');
         section.style.marginBottom = '8px';
 
@@ -323,7 +316,7 @@ class PFormancePanel {
 
         const thead = document.createElement('thead');
         const headRow = document.createElement('tr');
-        const columns = title === 'Feature Init' ? ['Name', 'Time (ms)'] : ['Name', 'Calls/s', 'Total ms', 'CPU %'];
+        const columns = isInit ? ['Name', 'Time (ms)'] : ['Name', 'Calls/s', 'Total ms', 'CPU %'];
 
         for (const col of columns) {
             const th = document.createElement('th');
@@ -344,16 +337,10 @@ class PFormancePanel {
         for (const entry of entries) {
             const row = document.createElement('tr');
 
-            if (title === 'Feature Init') {
-                row.appendChild(this._cell(entry.name, 'left'));
-                row.appendChild(this._cell(formatFixed(entry.totalMs, 1), 'right'));
-            } else {
-                const callsPerSec = formatFixed(entry.calls / ((getPerformanceMonitor()?.windowMs || 5000) / 1000), 1);
-                row.appendChild(this._cell(entry.name, 'left'));
-                row.appendChild(this._cell(callsPerSec, 'right'));
-                row.appendChild(this._cell(formatFixed(entry.totalMs, 1), 'right'));
-                row.appendChild(this._cpuCell(entry.cpuPercent));
-            }
+            row.appendChild(this._cell(entry.name, 'left'));
+            if (!isInit) row.appendChild(this._cell(formatFixed(entry.callsPerSec, 1), 'right'));
+            row.appendChild(this._cell(formatFixed(entry.totalMs, 1), 'right'));
+            if (!isInit) row.appendChild(this._cpuCell(entry.cpuPercent));
 
             tbody.appendChild(row);
         }

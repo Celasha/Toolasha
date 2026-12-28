@@ -3,7 +3,7 @@
  *
  * A "hit tape" (one bar per hit over the last minute: height is damage, gold is a crit, hollow is a
  * miss, gaps are the time between waves) and a one-line bar of damage by ability. The builders are pure
- * so they can be tested without a canvas; only drawHitTape touches the DOM.
+ * so they can be tested without a canvas.
  */
 
 import config from '../../core/config.js';
@@ -105,14 +105,7 @@ export function buildAbilityBar(abilities, minShare = 0.03) {
     return segments;
 }
 
-/**
- * Draw the hit tape. Does nothing where there is no canvas support (tests, odd embeds).
- * @param {HTMLCanvasElement} canvas
- * @param {{bars: Array}} model - From buildTapeModel
- * @param {number} [width]
- * @param {number} [height]
- */
-export function drawHitTape(canvas, model, width = TAPE_WIDTH, height = TAPE_HEIGHT) {
+function prepareCanvas(canvas, width, height) {
     const context = canvas.getContext?.('2d');
     if (!context) return;
 
@@ -121,6 +114,19 @@ export function drawHitTape(canvas, model, width = TAPE_WIDTH, height = TAPE_HEI
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
     context.scale(ratio, ratio);
+    return context;
+}
+
+/**
+ * Draw the hit tape. Does nothing where there is no canvas support (tests, odd embeds).
+ * @param {HTMLCanvasElement} canvas
+ * @param {{bars: Array}} model - From buildTapeModel
+ * @param {number} [width]
+ * @param {number} [height]
+ */
+export function drawHitTape(canvas, model, width = TAPE_WIDTH, height = TAPE_HEIGHT) {
+    const context = prepareCanvas(canvas, width, height);
+    if (!context) return;
 
     context.fillStyle = 'rgba(255, 255, 255, 0.04)';
     context.fillRect(0, 0, width, height);
@@ -180,14 +186,8 @@ export function buildSparkModel(series, average, width = SPARK_WIDTH) {
  * @param {number} [width]
  */
 export function drawSparkline(canvas, model, width = SPARK_WIDTH) {
-    const context = canvas.getContext?.('2d');
+    const context = prepareCanvas(canvas, width, SPARK_HEIGHT);
     if (!context) return;
-
-    const ratio = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-    // Resizing the canvas also clears it
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(SPARK_HEIGHT * ratio);
-    context.scale(ratio, ratio);
 
     const usable = SPARK_HEIGHT - 2;
     const y = (value) => SPARK_HEIGHT - 1 - value * usable;
@@ -358,13 +358,9 @@ export function buildGraphModel(graph, average = 0, width = GRAPH_WIDTH, height 
  * @param {{colorFor: function(string): string, selfName: ?string, formatValue: function(number): string, formatTime: function(number): string}} options
  */
 export function drawDpsGraph(canvas, model, { colorFor, selfName, formatValue, formatTime }) {
-    const context = canvas.getContext?.('2d');
-    if (!context || !model) return;
-
-    const ratio = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-    canvas.width = Math.round(model.width * ratio);
-    canvas.height = Math.round(model.height * ratio);
-    context.scale(ratio, ratio);
+    if (!model) return;
+    const context = prepareCanvas(canvas, model.width, model.height);
+    if (!context) return;
 
     context.fillStyle = 'rgba(255, 255, 255, 0.04)';
     context.fillRect(model.left, model.top, model.right - model.left, model.bottom - model.top);

@@ -117,12 +117,12 @@ export class DamageHistory {
      */
     series(player, now) {
         // Someone who has not hit anything yet is a flat line at 0, so every player's series is the same length
-        const row = this.players.get(player) || new Map();
+        const row = this.players.get(player);
         const { first, last } = this.range(now);
         if (first === null) return [];
         const values = [];
         for (let index = first; index <= last; index++) {
-            values.push((row.get(index) || 0) / (HISTORY_BUCKET_MS / 1000));
+            values.push((row?.get(index) || 0) / (HISTORY_BUCKET_MS / 1000));
         }
         return values;
     }

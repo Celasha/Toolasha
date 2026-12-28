@@ -18,6 +18,10 @@ import {
     UNOBSERVED_GAP_SECONDS,
 } from './consumable-reconcile.js';
 
+function isDrink(name) {
+    return name.includes('coffee') || name.includes('drink');
+}
+
 const COMBAT_STATS_STORE = 'combatStats';
 const LEGACY_STORAGE_KEYS = Object.freeze({
     consumableTracker: 'consumableTracker',
@@ -93,7 +97,6 @@ class CombatStatsDataCollector {
         this.expectedLootTracker = new ExpectedLootTracker();
         this.dungeonCompletionHandler = null;
         this.socketCloseHandler = null;
-        this.connectionInterrupted = false;
 
         this._resetTrackingState();
     }
@@ -164,14 +167,11 @@ class CombatStatsDataCollector {
         await this.loadConsumableTracking(this.characterId);
         if (generation !== this.lifecycleGeneration || !this.isInitialized) return;
 
-        // Store handler references for cleanup
         this.newBattleHandler = (data) => this.onNewBattle(data, generation);
         this.consumableEventHandler = (data) => this.onConsumableUsed(data, generation);
 
-        // Listen for new_battle messages (fires during combat, continuously updated)
         webSocketHook.on('new_battle', this.newBattleHandler);
 
-        // Listen for battle_consumable_ability_updated (fires on each consumable use)
         webSocketHook.on('battle_consumable_ability_updated', this.consumableEventHandler);
 
         // A mid-session disconnect means some events during the gap may have been missed - flag
@@ -211,7 +211,7 @@ class CombatStatsDataCollector {
      */
     getMaxRatePerDay(itemHrid) {
         const name = itemHrid.toLowerCase();
-        if (name.includes('coffee') || name.includes('drink')) {
+        if (isDrink(name)) {
             return 345.6; // 300s / (1 + 0.20 max drink concentration) = 250s cooldown
         }
         return 1440; // 60s food cooldown
@@ -306,24 +306,15 @@ class CombatStatsDataCollector {
      */
     reconcileSelfConsumables(selfPlayer, fightingSeconds, now) {
         const tracker = this.consumableTracker;
-        const consumables = (selfPlayer?.combatConsumables || []).filter(
-            (consumable) => consumable?.itemHrid && typeof consumable.count === 'number'
-        );
-        if (consumables.length === 0) return;
-
-        const gapSeconds = tracker.lastObservedAt != null ? (now - tracker.lastObservedAt) / 1000 : null;
-        const result = reconcileSnapshot({
-            items: consumables.map((consumable) => ({
-                itemHrid: consumable.itemHrid,
-                lastKnown: tracker.inventoryAmount[consumable.itemHrid],
-                snapshot: consumable.count,
-                maxRatePerSecond: this.getMaxRatePerDay(consumable.itemHrid) / 86400,
-            })),
-            gapSeconds,
+        const reconciliation = this._reconcileConsumables(
+            tracker,
+            tracker.inventoryAmount,
+            selfPlayer,
             fightingSeconds,
-        });
-        this.applyReconciliation(tracker, result, now);
-        consumableDebugRecorder.recordReconcile(result, gapSeconds, now);
+            now
+        );
+        if (reconciliation)
+            consumableDebugRecorder.recordReconcile(reconciliation.result, reconciliation.gapSeconds, now);
     }
 
     /**
@@ -335,7 +326,11 @@ class CombatStatsDataCollector {
      * @param {number} now - Timestamp (ms)
      */
     reconcilePartyConsumables(tracker, snapshots, player, fightingSeconds, now) {
-        const consumables = (player.combatConsumables || []).filter(
+        this._reconcileConsumables(tracker, snapshots, player, fightingSeconds, now);
+    }
+
+    _reconcileConsumables(tracker, snapshots, player, fightingSeconds, now) {
+        const consumables = (player?.combatConsumables || []).filter(
             (consumable) => consumable?.itemHrid && typeof consumable.count === 'number'
         );
         if (consumables.length === 0) return;
@@ -352,6 +347,7 @@ class CombatStatsDataCollector {
             fightingSeconds,
         });
         this.applyReconciliation(tracker, result, now);
+        return { result, gapSeconds };
     }
 
     /**
@@ -360,14 +356,8 @@ class CombatStatsDataCollector {
      */
     getDefaultConsumed(itemHrid) {
         const name = itemHrid.toLowerCase();
-        if (name.includes('coffee') || name.includes('drink')) return 2;
-        if (
-            name.includes('donut') ||
-            name.includes('cupcake') ||
-            name.includes('cake') ||
-            name.includes('gummy') ||
-            name.includes('yogurt')
-        )
+        if (isDrink(name)) return 2;
+        if (name.includes('donut') || name.includes('cake') || name.includes('gummy') || name.includes('yogurt'))
             return 10;
         return 0;
     }
@@ -408,14 +398,12 @@ class CombatStatsDataCollector {
         try {
             this._resetTrackingState();
 
-            // Load current player tracker
             const saved = await this._loadCharacterScopedValue(
                 LEGACY_STORAGE_KEYS.consumableTracker,
                 null,
                 characterId
             );
             if (saved) {
-                // Restore tracking state
                 this.consumableTracker.actualConsumed = saved.actualConsumed || {};
                 this.consumableTracker.defaultConsumed = saved.defaultConsumed || {};
                 this.consumableTracker.inventoryAmount = saved.inventoryAmount || {};
@@ -442,7 +430,6 @@ class CombatStatsDataCollector {
                 }
             }
 
-            // Load party member trackers (MCS-style)
             const savedPartyTrackers = await this._loadCharacterScopedValue(
                 LEGACY_STORAGE_KEYS.partyConsumableTrackers,
                 null,
@@ -461,9 +448,9 @@ class CombatStatsDataCollector {
                         const elapsedMs = playerTracker.elapsedMs || 0;
                         const isCurrentFormat = playerTracker.trackerVersion === 2 && playerTracker.startTime;
                         this.partyConsumableTrackers[playerName] = {
-                            actualConsumed: playerTracker.actualConsumed || {},
-                            defaultConsumed: playerTracker.defaultConsumed || {},
-                            inventoryAmount: playerTracker.inventoryAmount || {},
+                            actualConsumed: playerTracker.actualConsumed,
+                            defaultConsumed: playerTracker.defaultConsumed,
+                            inventoryAmount: playerTracker.inventoryAmount,
                             startTime: isCurrentFormat ? playerTracker.startTime : now - elapsedMs,
                             lastUpdate: playerTracker.lastUpdate || null,
                             excludedMs: isCurrentFormat ? playerTracker.excludedMs || 0 : 0,
@@ -473,7 +460,6 @@ class CombatStatsDataCollector {
                 });
             }
 
-            // Load party snapshots
             const savedSnapshots = await this._loadCharacterScopedValue(
                 LEGACY_STORAGE_KEYS.partyConsumableSnapshots,
                 null,
@@ -629,12 +615,8 @@ class CombatStatsDataCollector {
         try {
             if (generation !== this.lifecycleGeneration || !this.isInitialized) return;
             // Skip ability consumptions
-            const itemHrid = data.consumable?.itemHrid;
+            const itemHrid = data?.consumable?.itemHrid;
             if (!itemHrid || itemHrid.includes('/ability/')) {
-                return;
-            }
-
-            if (!data || !data.consumable) {
                 return;
             }
 
@@ -645,28 +627,24 @@ class CombatStatsDataCollector {
             const lastEventTime = this.consumableTracker.lastEventByItem[itemHrid] || 0;
             if (now - lastEventTime < 100) {
                 consumableDebugRecorder.recordEvent(itemHrid, false);
-                return; // Skip duplicate event
+                return;
             }
             this.consumableTracker.lastEventByItem[itemHrid] = now;
             this.consumableTracker.lastObservedAt = now;
             consumableDebugRecorder.recordEvent(itemHrid, true, data.consumable.count);
 
-            // Initialize tracking if first event
             if (!this.consumableTracker.startTime) {
                 this.consumableTracker.startTime = now;
             }
 
-            // Initialize item if first time seen (MCS-style)
             if (this.consumableTracker.actualConsumed[itemHrid] === undefined) {
                 this.consumableTracker.actualConsumed[itemHrid] = 0;
                 this.consumableTracker.defaultConsumed[itemHrid] = this.getDefaultConsumed(itemHrid);
             }
 
-            // Increment consumption count
             this.consumableTracker.actualConsumed[itemHrid]++;
             this.consumableTracker.lastUpdate = now;
 
-            // Update inventory amount from event data
             if (data.consumable.count !== undefined) {
                 this.consumableTracker.inventoryAmount[itemHrid] = data.consumable.count;
             }
@@ -855,19 +833,16 @@ class CombatStatsDataCollector {
         try {
             if (generation !== this.lifecycleGeneration || !this.isInitialized) return;
             const characterId = this.characterId;
-            // Only process if we have players data
             if (!data.players || data.players.length === 0) {
                 return;
             }
 
             const battleId = data.battleId || 0;
 
-            // Calculate duration from combat start time
             const combatStartTime = new Date(data.combatStartTime).getTime() / 1000;
             const currentTime = Date.now() / 1000;
             const durationSeconds = currentTime - combatStartTime;
 
-            // Calculate elapsed tracking time (MCS-style)
             const elapsedSeconds = this.calcElapsedSeconds();
 
             // Detect new combat session and reset consumable tracking
@@ -896,10 +871,8 @@ class CombatStatsDataCollector {
                 this.expectedLootTracker.reset();
             }
 
-            // Update current battle ID
             this.currentBattleId = battleId;
 
-            // Get current character ID to identify which player is the current user
             const currentCharacterId = dataManager.getCurrentCharacterId();
 
             this.processExpectedLoot(data, currentCharacterId);
@@ -925,22 +898,16 @@ class CombatStatsDataCollector {
                     return;
                 }
 
-                // Initialize snapshot storage if needed
                 if (!this.partyConsumableSnapshots[playerName]) {
                     this.partyConsumableSnapshots[playerName] = {};
                 }
 
-                if (!this.partyLastKnownConsumables) {
-                    this.partyLastKnownConsumables = {};
-                }
                 if (!this.partyLastKnownConsumables[playerName]) {
                     this.partyLastKnownConsumables[playerName] = {};
                 }
 
-                // Initialize tracker if needed
                 if (!this.partyConsumableTrackers[playerName]) {
                     this.partyConsumableTrackers[playerName] = this.createPartyTracker();
-                    // Initialize all consumables
                     if (player.combatConsumables) {
                         player.combatConsumables.forEach((consumable) => {
                             if (consumable && consumable.itemHrid) {
@@ -954,12 +921,11 @@ class CombatStatsDataCollector {
 
                 const tracker = this.partyConsumableTrackers[playerName];
 
-                // Remove items no longer in consumables
-                if (player.combatConsumables && player.combatConsumables.length > 0 && tracker) {
-                    const currentConsumableHrids = new Set(
-                        player.combatConsumables.filter((c) => c && c.itemHrid).map((c) => c.itemHrid)
-                    );
-
+                const currentConsumableHrids = new Set(
+                    (player.combatConsumables || []).filter((c) => c?.itemHrid).map((c) => c.itemHrid)
+                );
+                // A missing or empty list may be transient. Only prune when a list has entries.
+                if (player.combatConsumables?.length > 0) {
                     Object.keys(tracker.actualConsumed).forEach((itemHrid) => {
                         if (!currentConsumableHrids.has(itemHrid)) {
                             delete tracker.actualConsumed[itemHrid];
@@ -978,8 +944,6 @@ class CombatStatsDataCollector {
                     now
                 );
 
-                // Track current consumables
-                const currentlySeenHrids = new Set();
                 if (player.combatConsumables && player.combatConsumables.length > 0) {
                     player.combatConsumables.forEach((consumable) => {
                         if (!consumable || !consumable.itemHrid) return;
@@ -987,22 +951,19 @@ class CombatStatsDataCollector {
                         const itemHrid = consumable.itemHrid;
                         const currentCount = consumable.count;
 
-                        currentlySeenHrids.add(itemHrid);
-
                         this.partyLastKnownConsumables[playerName][itemHrid] = {
                             itemHrid: itemHrid,
                             lastSeenCount: currentCount,
                         };
 
-                        // Update snapshot
                         this.partyConsumableSnapshots[playerName][itemHrid] = currentCount;
                         tracker.inventoryAmount[itemHrid] = currentCount;
                     });
                 }
 
                 // Handle items that disappeared (ran out or removed)
-                Object.keys(this.partyLastKnownConsumables[playerName] || {}).forEach((itemHrid) => {
-                    if (!currentlySeenHrids.has(itemHrid)) {
+                Object.keys(this.partyLastKnownConsumables[playerName]).forEach((itemHrid) => {
+                    if (!currentConsumableHrids.has(itemHrid)) {
                         const previousCount = this.partyConsumableSnapshots[playerName][itemHrid];
                         if (previousCount !== undefined && previousCount > 0) {
                             tracker.inventoryAmount[itemHrid] = 0;
@@ -1013,21 +974,15 @@ class CombatStatsDataCollector {
             });
 
             // Clean up trackers for players who left the party
-            Object.keys(this.partyConsumableTrackers).forEach((playerName) => {
-                if (!currentPartyMembers.has(playerName)) {
-                    delete this.partyConsumableTrackers[playerName];
+            for (const records of [
+                this.partyConsumableTrackers,
+                this.partyConsumableSnapshots,
+                this.partyLastKnownConsumables,
+            ]) {
+                for (const playerName of Object.keys(records)) {
+                    if (!currentPartyMembers.has(playerName)) delete records[playerName];
                 }
-            });
-            Object.keys(this.partyConsumableSnapshots).forEach((playerName) => {
-                if (!currentPartyMembers.has(playerName)) {
-                    delete this.partyConsumableSnapshots[playerName];
-                }
-            });
-            Object.keys(this.partyLastKnownConsumables).forEach((playerName) => {
-                if (!currentPartyMembers.has(playerName)) {
-                    delete this.partyLastKnownConsumables[playerName];
-                }
-            });
+            }
 
             // Extract combat data. Tracking state is persisted once at the end of this update.
             const combatData = {
@@ -1036,10 +991,8 @@ class CombatStatsDataCollector {
                 combatStartTime: data.combatStartTime,
                 durationSeconds: durationSeconds,
                 players: data.players.map((player) => {
-                    // Check if this player is the current user by matching character ID
                     const isCurrentPlayer = player.character.id === currentCharacterId;
 
-                    // Process consumables
                     const consumablesWithConsumed = [];
                     const seenItems = new Set();
 
@@ -1050,7 +1003,6 @@ class CombatStatsDataCollector {
                             }
                             seenItems.add(consumable.itemHrid);
 
-                            // Get tracking data
                             let actualConsumed;
                             let defaultConsumed;
                             let trackingElapsed;
@@ -1064,10 +1016,7 @@ class CombatStatsDataCollector {
                                     this.consumableTracker.defaultConsumed[consumable.itemHrid] ||
                                     this.getDefaultConsumed(consumable.itemHrid);
                                 trackingElapsed = elapsedSeconds;
-                                inventoryAmount =
-                                    this.consumableTracker.inventoryAmount[consumable.itemHrid] !== undefined
-                                        ? this.consumableTracker.inventoryAmount[consumable.itemHrid]
-                                        : consumable.count;
+                                inventoryAmount = consumable.count;
                             } else {
                                 // Party member: use snapshot-based tracking (MCS-style)
                                 const playerName = player.character.name;
@@ -1107,10 +1056,8 @@ class CombatStatsDataCollector {
                             // Per-day rate (MCS uses Math.ceil)
                             const consumedPerDay = Math.ceil(consumptionRate * 86400);
 
-                            // Estimate for this combat session
                             const estimatedConsumed = consumptionRate * durationSeconds;
 
-                            // Time until inventory runs out (MCS-style)
                             const timeToZeroSeconds =
                                 consumptionRate > 0 ? inventoryAmount / consumptionRate : Infinity;
 
@@ -1160,10 +1107,8 @@ class CombatStatsDataCollector {
                 )
             );
 
-            // Store in memory
             this.latestCombatData = combatData;
 
-            // Store in IndexedDB
             if (generation !== this.lifecycleGeneration) return;
             await storage.setJSON(
                 this._getStorageKey(LEGACY_STORAGE_KEYS.latestCombatRun, characterId),
@@ -1171,7 +1116,6 @@ class CombatStatsDataCollector {
                 COMBAT_STATS_STORE
             );
 
-            // Also save tracking state periodically
             await this.saveConsumableTracking(characterId, generation);
         } catch (error) {
             console.error('[Combat Stats] Error collecting combat data:', error);

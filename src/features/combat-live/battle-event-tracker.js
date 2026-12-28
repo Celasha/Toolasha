@@ -110,7 +110,7 @@ function applyUpdate(prev, entry) {
     const events = [];
 
     // A counter only means something once there is a previous value to compare it with
-    const acted = prev.atkCounter !== null && next.atkCounter !== null && next.atkCounter > prev.atkCounter;
+    const acted = prev.atkCounter !== null && next.atkCounter > prev.atkCounter;
     const hpDelta = next.hp - prev.hp;
 
     if (hpDelta > 0) {
@@ -120,8 +120,7 @@ function applyUpdate(prev, entry) {
         );
     } else {
         // The counter can move by more than one in a single update (several hits on one target)
-        const counterHits =
-            prev.dmgCounter !== null && next.dmgCounter !== null ? Math.max(0, next.dmgCounter - prev.dmgCounter) : 0;
+        const counterHits = prev.dmgCounter !== null ? Math.max(0, next.dmgCounter - prev.dmgCounter) : 0;
         const struck = counterHits > 0 || (prev.dmgCounter === null && hpDelta < 0);
         if (struck) {
             // Max with 0 so a miss is 0 rather than -0
@@ -135,7 +134,7 @@ function applyUpdate(prev, entry) {
                 miss: amount === 0,
             });
         }
-        if (prev.hp > 0 && next.hp <= 0 && hpDelta < 0) {
+        if (prev.hp > 0 && next.hp <= 0) {
             events.push({ ...base, type: 'death' });
         }
     }

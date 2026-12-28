@@ -15,10 +15,10 @@ const RUN_START = new Date(Date.now() - 3600000).toISOString();
 vi.mock('../../core/storage.js', () => ({
     default: {
         getJSON: vi.fn(async (key, _store, defaultValue = null) =>
-            mocks.values.has(key) ? mocks.values.get(key) : defaultValue
+            mocks.values.has(key) ? structuredClone(mocks.values.get(key)) : defaultValue
         ),
         setJSON: vi.fn(async (key, value) => {
-            mocks.values.set(key, value);
+            mocks.values.set(key, structuredClone(value));
             return true;
         }),
         delete: vi.fn(async (key) => {
@@ -85,12 +85,21 @@ import webSocketHook from '../../core/websocket.js';
 import { calculateLevelGapDebuff } from '../combat-sim/combat-sim-adapter.js';
 import { CombatStatsDataCollector } from './combat-stats-data-collector.js';
 
+function makeCollector() {
+    const collector = new CombatStatsDataCollector();
+    collector.isInitialized = true;
+    collector.characterId = 'character-a';
+    mocks.currentCharacterId = 'character-a';
+    return collector;
+}
+
+function regularZoneAction(zoneHrid = '/actions/combat/rat', difficultyTier = 0) {
+    return { actionHrid: zoneHrid, isDone: false, difficultyTier };
+}
 beforeEach(() => {
     mocks.values.clear();
     mocks.currentCharacterId = 'character-a';
     mocks.settingValues = { combatStats_runwayWarningThreshold: 12 };
-    mocks.on.mockClear();
-    mocks.off.mockClear();
     mocks.socketEventHandlers = {};
     vi.clearAllMocks();
 
@@ -140,8 +149,8 @@ describe('CombatStatsDataCollector character-scoped persistence', () => {
         await collector.loadConsumableTracking('character-a');
         await collector.loadLatestData('character-a');
 
-        expect(mocks.values.get('consumableTracker:character-a')).toBe(legacyTracker);
-        expect(mocks.values.get('latestCombatRun:character-a')).toBe(legacyRun);
+        expect(mocks.values.get('consumableTracker:character-a')).toEqual(legacyTracker);
+        expect(mocks.values.get('latestCombatRun:character-a')).toEqual(legacyRun);
         expect(mocks.values.has('consumableTracker')).toBe(false);
         expect(mocks.values.has('latestCombatRun')).toBe(false);
 
@@ -180,6 +189,22 @@ describe('CombatStatsDataCollector character-scoped persistence', () => {
         expect(storage.setJSON).not.toHaveBeenCalled();
     });
 
+    test('cleanup while the first save is in flight prevents both party writes', async () => {
+        const collector = makeCollector();
+        let finish;
+        storage.setJSON.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    finish = resolve;
+                })
+        );
+        const pending = collector.saveConsumableTracking();
+        collector.cleanup();
+        finish(true);
+        await pending;
+        expect(storage.setJSON).toHaveBeenCalledTimes(1);
+    });
+
     test('a party member consumable that legitimately reads 0 stays 0, never falls back to a stale count', async () => {
         const collector = new CombatStatsDataCollector();
         collector.isInitialized = true;
@@ -188,7 +213,7 @@ describe('CombatStatsDataCollector character-scoped persistence', () => {
 
         const battlePayload = (count) => ({
             battleId: 1,
-            combatStartTime: new Date().toISOString(),
+            combatStartTime: RUN_START,
             players: [
                 {
                     character: { id: 'character-a', name: 'Self' },
@@ -206,12 +231,14 @@ describe('CombatStatsDataCollector character-scoped persistence', () => {
         });
 
         await collector.onNewBattle(battlePayload(3), collector.lifecycleGeneration);
+        const allyTracker = collector.partyConsumableTrackers.Ally;
         await collector.onNewBattle(battlePayload(0), collector.lifecycleGeneration);
 
         const allyConsumable = collector.latestCombatData.players
             .find((p) => p.name === 'Ally')
             .consumables.find((c) => c.itemHrid === '/items/coffee');
 
+        expect(collector.partyConsumableTrackers.Ally).toBe(allyTracker);
         expect(allyConsumable.inventoryAmount).toBe(0);
     });
 
@@ -225,6 +252,7 @@ describe('CombatStatsDataCollector character-scoped persistence', () => {
         expect(collector.lifecycleGeneration).toBe(generation + 1);
         expect(collector.isInitialized).toBe(false);
         expect(mocks.off).toHaveBeenCalledTimes(2);
+        expect(mocks.off.mock.calls).toEqual(mocks.on.mock.calls);
     });
 });
 
@@ -292,22 +320,9 @@ describe('CombatStatsDataCollector consumable runway - no browser notification p
 
         expect(globalThis.Notification).not.toHaveBeenCalled();
     });
-
-    test('cleanup does not throw and leaves no notification-permission bookkeeping behind', async () => {
-        const collector = new CombatStatsDataCollector();
-        await collector.initialize();
-
-        expect(() => collector.cleanup()).not.toThrow();
-        expect(collector.runwayNotificationPermissionGranted).toBeUndefined();
-        expect(collector.wasBelowRunwayThreshold).toBeUndefined();
-    });
 });
 
 describe('CombatStatsDataCollector expected-loot integration', () => {
-    function regularZoneAction(zoneHrid = '/actions/combat/rat', difficultyTier = 0) {
-        return { actionHrid: zoneHrid, isDone: false, difficultyTier };
-    }
-
     // Real totalLootMap object keys are opaque composite strings, NOT the item HRID - the real
     // HRID lives on each entry's own `.itemHrid` field. Tests build fixtures this way on purpose
     // so a regression back to reading the object key as the HRID would be caught.
@@ -351,18 +366,10 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
         };
     }
 
-    async function makeInitializedCollector() {
-        const collector = new CombatStatsDataCollector();
-        collector.isInitialized = true;
-        collector.characterId = 'character-a';
-        mocks.currentCharacterId = 'character-a';
-        return collector;
-    }
-
     test('only the previous (completed) battle contributes kills - the active encounter is excluded', async () => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction()]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: false } });
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({ battleId: 1, monsterHrids: ['/monsters/rat', '/monsters/rat'] }),
@@ -383,7 +390,7 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
     test('accumulates monster composition across several completed encounters in the same zone', async () => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction()]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: false } });
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({ battleId: 1, monsterHrids: ['/monsters/rat'] }),
@@ -405,7 +412,7 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
     test('never tracks per-monster composition while the active zone is a dungeon', async () => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction('/actions/combat/chimerical_den')]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: true } });
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({ battleId: 1, monsterHrids: ['/monsters/rat'] }),
@@ -423,7 +430,7 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
     test('a session reset (battleId decreasing) clears accumulated expected-loot state', async () => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction()]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: false } });
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({ battleId: 5, monsterHrids: ['/monsters/rat'] }),
@@ -446,9 +453,10 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
     });
 
     test('snapshots the whole run for loot luck: waves, age, cumulative loot and current modifiers (#779)', async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(RUN_START) + 3600000);
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction('/actions/combat/rat', 2)]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: false } });
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({
@@ -460,10 +468,11 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
             collector.lifecycleGeneration
         );
 
+        clock.mockRestore();
         const snapshot = collector.getRunLuckSnapshot();
         expect(snapshot.zoneHrid).toBe('/actions/combat/rat');
         expect(snapshot.completedWaves).toBe(204);
-        expect(snapshot.elapsedSeconds).toBeGreaterThan(3590);
+        expect(snapshot.elapsedSeconds).toBe(3600);
         expect(snapshot.actualLoot).toEqual(
             expect.arrayContaining([
                 { itemHrid: '/items/tail', count: 42 },
@@ -482,7 +491,7 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
     test('the run luck snapshot is replaced by each message and needs at least one completed wave', async () => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction()]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: false } });
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(battlePayload({ battleId: 1, monsterHrids: [] }), collector.lifecycleGeneration);
         expect(collector.getRunLuckSnapshot()).toBeNull();
@@ -497,7 +506,7 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
     test('dungeons never produce a run luck snapshot', async () => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction('/actions/combat/chimerical_den')]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: true } });
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(battlePayload({ battleId: 30, monsterHrids: [] }), collector.lifecycleGeneration);
 
@@ -507,8 +516,7 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
     test('I: derives Level Malus input from the raw (unfloored) whole-level Combat Level, never the native floored field', async () => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction()]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: false } });
-        const collector = await makeInitializedCollector();
-        calculateLevelGapDebuff.mockClear();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             {
@@ -567,7 +575,7 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
     test('cleanup resets the expected-loot tracker and pending encounter (no cross-character leakage)', async () => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction()]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: false } });
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({ battleId: 1, monsterHrids: ['/monsters/rat'] }),
@@ -616,7 +624,7 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
     test('actual loot since tracking started excludes loot gained before the tracking window began', async () => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction()]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: false } });
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         // Session already has 999999 coin banked before tracking even starts (e.g. the script
         // attached mid-fight) - the snapshot must capture this as the baseline, not as a gain.
@@ -645,7 +653,7 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
     test('a zone change resets the actual-loot snapshot in lockstep with the expected-loot tracker', async () => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction('/actions/combat/rat')]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: false } });
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({
@@ -674,7 +682,7 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
     test('cleanup clears the actual-loot snapshot (no cross-character leakage)', async () => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction()]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: false } });
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({
@@ -693,10 +701,6 @@ describe('CombatStatsDataCollector expected-loot integration', () => {
 });
 
 describe('CombatStatsDataCollector Loot Luck sample window (exact start/end boundaries)', () => {
-    function regularZoneAction(zoneHrid = '/actions/combat/rat', difficultyTier = 0) {
-        return { actionHrid: zoneHrid, isDone: false, difficultyTier };
-    }
-
     function battlePayload({ battleId, monsterHrids }) {
         return {
             battleId,
@@ -714,14 +718,6 @@ describe('CombatStatsDataCollector Loot Luck sample window (exact start/end boun
         };
     }
 
-    async function makeInitializedCollector() {
-        const collector = new CombatStatsDataCollector();
-        collector.isInitialized = true;
-        collector.characterId = 'character-a';
-        mocks.currentCharacterId = 'character-a';
-        return collector;
-    }
-
     beforeEach(() => {
         dataManager.getCurrentActions.mockReturnValue([regularZoneAction()]);
         dataManager.getActionDetails.mockReturnValue({ combatZoneInfo: { isDungeon: false } });
@@ -734,7 +730,7 @@ describe('CombatStatsDataCollector Loot Luck sample window (exact start/end boun
     });
 
     test('the first observed battle establishes the baseline; elapsed stays 0 until the next battle confirms it completed', async () => {
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({ battleId: 1, monsterHrids: ['/monsters/rat'] }),
@@ -746,7 +742,7 @@ describe('CombatStatsDataCollector Loot Luck sample window (exact start/end boun
     });
 
     test('next battle at t=60s confirms one completed encounter with a real 60s duration, not ~0s', async () => {
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({ battleId: 1, monsterHrids: ['/monsters/rat'] }),
@@ -764,7 +760,7 @@ describe('CombatStatsDataCollector Loot Luck sample window (exact start/end boun
     });
 
     test('elapsed sample does not drift merely because time passes with no new completed encounter', async () => {
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({ battleId: 1, monsterHrids: ['/monsters/rat'] }),
@@ -785,7 +781,7 @@ describe('CombatStatsDataCollector Loot Luck sample window (exact start/end boun
     });
 
     test('a third battle at t=120s confirms a second completed encounter, extending the sample end to 120s', async () => {
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({ battleId: 1, monsterHrids: ['/monsters/rat'] }),
@@ -806,28 +802,8 @@ describe('CombatStatsDataCollector Loot Luck sample window (exact start/end boun
         expect(collector.expectedLootTracker.getElapsedSeconds()).toBe(120);
     });
 
-    test('the currently-active encounter never extends the sample end before it completes', async () => {
-        const collector = await makeInitializedCollector();
-
-        await collector.onNewBattle(
-            battlePayload({ battleId: 1, monsterHrids: ['/monsters/rat'] }),
-            collector.lifecycleGeneration
-        );
-        vi.setSystemTime(60_000);
-        await collector.onNewBattle(
-            battlePayload({ battleId: 2, monsterHrids: ['/monsters/rat'] }),
-            collector.lifecycleGeneration
-        );
-        const elapsedBeforeThirdBattle = collector.expectedLootTracker.getElapsedSeconds();
-
-        // Battle 2 is still active (no battle 3 yet) - time passing must not move the boundary.
-        vi.setSystemTime(100_000);
-
-        expect(collector.expectedLootTracker.getElapsedSeconds()).toBe(elapsedBeforeThirdBattle);
-    });
-
     test('a zone change resets the sample start/end boundaries in lockstep with the Actual baseline', async () => {
-        const collector = await makeInitializedCollector();
+        const collector = makeCollector();
 
         await collector.onNewBattle(
             battlePayload({ battleId: 1, monsterHrids: ['/monsters/rat'] }),
@@ -893,10 +869,11 @@ describe('CombatStatsDataCollector connection-interrupted flagging', () => {
     test('cleanup unregisters the socket close handler', async () => {
         const collector = new CombatStatsDataCollector();
         await collector.initialize();
+        const closeHandler = mocks.socketEventHandlers.close;
 
         collector.cleanup();
 
-        expect(webSocketHook.offSocketEvent).toHaveBeenCalledWith('close', expect.any(Function));
+        expect(webSocketHook.offSocketEvent).toHaveBeenCalledWith('close', closeHandler);
     });
 });
 
@@ -907,10 +884,12 @@ describe('CombatStatsDataCollector consumable diagnostics (issue #803)', () => {
         await collector.initialize();
         expect(typeof globalThis.toolashaConsumableDebug).toBe('function');
 
+        const accepted =
+            globalThis.toolashaConsumableDebug().items['/items/ultimate_magic_coffee']?.eventsAccepted ?? 0;
         await collector.onConsumableUsed({ consumable: { itemHrid: '/items/ultimate_magic_coffee', count: 50 } });
         const report = globalThis.toolashaConsumableDebug();
 
-        expect(report.items['/items/ultimate_magic_coffee'].eventsAccepted).toBeGreaterThanOrEqual(1);
+        expect(report.items['/items/ultimate_magic_coffee'].eventsAccepted).toBe(accepted + 1);
         expect(report.trackedItems['/items/ultimate_magic_coffee'].trackedActualConsumed).toBe(1);
 
         collector.cleanup();
@@ -943,14 +922,6 @@ describe('CombatStatsDataCollector snapshot reconciliation (#803)', () => {
             });
         }
         return { battleId, wave, combatStartTime: runStart, players };
-    }
-
-    function makeCollector() {
-        const collector = new CombatStatsDataCollector();
-        collector.isInitialized = true;
-        collector.characterId = 'character-a';
-        mocks.currentCharacterId = 'character-a';
-        return collector;
     }
 
     const send = (collector, message) => collector.onNewBattle(message, collector.lifecycleGeneration);

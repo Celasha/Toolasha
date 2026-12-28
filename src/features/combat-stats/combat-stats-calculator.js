@@ -9,6 +9,7 @@ import { t } from '../../core/i18n.js';
 import expectedValueCalculator from '../market/expected-value-calculator.js';
 import { calculatePriceAfterTax } from '../../utils/profit-helpers.js';
 import { getItemPriceOutlierInfo, getItemPrices, getPricingMode } from '../../utils/market-data.js';
+import { DUNGEON_ENTRY_KEYS, DUNGEON_CHEST_KEYS } from '../../utils/combat-constants.js';
 import {
     getKeyPricingModeSetting,
     getCheapestKeyCost,
@@ -17,28 +18,7 @@ import {
 import { calculateZScore, classifyLuck } from './run-loot-luck.js';
 import { resolveDungeonLootDuration } from './dungeon-loot-seconds.js';
 
-// Maps regular dungeon chest HRIDs to their required entry key HRIDs (1:1 relationship)
-const DUNGEON_CHEST_KEYS = {
-    '/items/chimerical_chest': '/items/chimerical_entry_key',
-    '/items/sinister_chest': '/items/sinister_entry_key',
-    '/items/enchanted_chest': '/items/enchanted_entry_key',
-    '/items/pirate_chest': '/items/pirate_entry_key',
-    '/items/constellation_chest': '/items/constellation_entry_key',
-};
-
-// Maps dungeon chest HRIDs (regular and refinement) to their required chest key HRIDs (1:1 relationship)
-export const DUNGEON_CHEST_CHEST_KEYS = {
-    '/items/chimerical_chest': '/items/chimerical_chest_key',
-    '/items/sinister_chest': '/items/sinister_chest_key',
-    '/items/enchanted_chest': '/items/enchanted_chest_key',
-    '/items/pirate_chest': '/items/pirate_chest_key',
-    '/items/constellation_chest': '/items/constellation_chest_key',
-    '/items/chimerical_refinement_chest': '/items/chimerical_chest_key',
-    '/items/sinister_refinement_chest': '/items/sinister_chest_key',
-    '/items/enchanted_refinement_chest': '/items/enchanted_chest_key',
-    '/items/pirate_refinement_chest': '/items/pirate_chest_key',
-    '/items/constellation_refinement_chest': '/items/constellation_chest_key',
-};
+export { DUNGEON_CHEST_KEYS as DUNGEON_CHEST_CHEST_KEYS };
 
 /**
  * A container's value before market tax: its expected value (which has the tax on its contents
@@ -51,7 +31,7 @@ export const DUNGEON_CHEST_CHEST_KEYS = {
 export function getContainerGrossValue(itemHrid) {
     const ev =
         expectedValueCalculator.getCachedValue(itemHrid) || expectedValueCalculator.calculateSingleContainer(itemHrid);
-    if (ev === null || !(ev > 0)) {
+    if (!(ev > 0)) {
         return null;
     }
     const tax = expectedValueCalculator.getContainerTax?.(itemHrid) || 0;
@@ -89,7 +69,6 @@ export function calculateIncome(lootMap) {
                     totalBid += container.gross * itemCount;
                 }
             } else {
-                // Other items: get market price
                 const prices = getItemPrices(loot.itemHrid);
                 if (prices) {
                     totalAsk += prices.ask * itemCount;
@@ -123,7 +102,7 @@ export function calculateIncomeBreakdown(lootMap) {
             continue;
         }
 
-        if (DUNGEON_CHEST_KEYS[loot.itemHrid]) {
+        if (DUNGEON_ENTRY_KEYS[loot.itemHrid]) {
             isDungeonRun = true;
         }
 
@@ -149,6 +128,12 @@ export function calculateIncomeBreakdown(lootMap) {
     return { isDungeonRun, breakdown };
 }
 
+function netUnitValue(resolved, itemDetails) {
+    return resolved.needsTax && itemDetails?.isTradable !== false
+        ? calculatePriceAfterTax(resolved.value)
+        : resolved.value;
+}
+
 /**
  * Value a list of items using the exact same valuation semantics for every caller, so Actual
  * and Expected revenue never disagree because of two different pricing paths. Missing valuation
@@ -160,7 +145,6 @@ export function calculateIncomeBreakdown(lootMap) {
 export function calculateValuedRevenue(items) {
     let revenue = 0;
     let gross = 0;
-    let isPartial = false;
     const unvaluedItemHrids = [];
 
     for (const item of items || []) {
@@ -168,20 +152,18 @@ export function calculateValuedRevenue(items) {
 
         const resolved = expectedValueCalculator.resolveSellSideValue(item.itemHrid, item.enhancementLevel || 0);
         if (!resolved) {
-            isPartial = true;
             unvaluedItemHrids.push(item.itemHrid);
             continue;
         }
 
         const itemDetails = dataManager.getItemDetails(item.itemHrid);
-        const canBeSold = itemDetails?.isTradable !== false;
-        const unitValue = resolved.needsTax && canBeSold ? calculatePriceAfterTax(resolved.value) : resolved.value;
+        const unitValue = netUnitValue(resolved, itemDetails);
 
         revenue += unitValue * item.count;
         gross += resolved.value * item.count;
     }
 
-    return { revenue, gross, tax: gross - revenue, isPartial, unvaluedItemHrids };
+    return { revenue, gross, tax: gross - revenue, isPartial: unvaluedItemHrids.length > 0, unvaluedItemHrids };
 }
 
 /**
@@ -198,8 +180,7 @@ export function calculateValuedVariance(varianceUnits) {
         if (!resolved) continue;
 
         const itemDetails = dataManager.getItemDetails(itemHrid);
-        const canBeSold = itemDetails?.isTradable !== false;
-        const unitValue = resolved.needsTax && canBeSold ? calculatePriceAfterTax(resolved.value) : resolved.value;
+        const unitValue = netUnitValue(resolved, itemDetails);
 
         variance += unitValue * unitValue * units;
     }
@@ -235,46 +216,9 @@ export function calculateKeyCosts(lootMap, durationSeconds) {
         return { price: priceInfo.value, isOutlier: priceInfo.isOutlier, plan: null };
     };
 
-    for (const loot of Object.values(lootMap)) {
-        const keyHrid = DUNGEON_CHEST_KEYS[loot.itemHrid];
-        if (!keyHrid) continue;
-
-        const chestCount = loot.count;
-        const { price: keyPrice, isOutlier, plan } = priceKey(keyHrid, chestCount);
-        if (keyPrice === null) continue;
-
-        const itemCost = keyPrice * chestCount;
-
-        totalCost += itemCost;
-
-        const keyDetails = dataManager.getItemDetails(keyHrid);
-        const keyName = keyDetails?.name || keyHrid;
-
-        const consumedPerDay = durationSeconds > 0 ? Math.ceil((chestCount / durationSeconds) * 86400) : 0;
-
-        breakdown.push({
-            itemHrid: keyHrid,
-            itemName: keyName,
-            count: chestCount,
-            consumedPerDay,
-            pricePerItem: keyPrice,
-            isOutlier,
-            totalCost: itemCost,
-            craftPlan: plan,
-        });
-    }
-
-    // Second pass: aggregate chest key costs (regular + refinement chests share the same key)
-    const chestKeyCounts = {};
-    for (const loot of Object.values(lootMap)) {
-        const keyHrid = DUNGEON_CHEST_CHEST_KEYS[loot.itemHrid];
-        if (!keyHrid) continue;
-        chestKeyCounts[keyHrid] = (chestKeyCounts[keyHrid] || 0) + loot.count;
-    }
-
-    for (const [keyHrid, count] of Object.entries(chestKeyCounts)) {
+    const addKeyCost = (keyHrid, count) => {
         const { price: keyPrice, isOutlier, plan } = priceKey(keyHrid, count);
-        if (keyPrice === null) continue;
+        if (keyPrice === null) return;
 
         const itemCost = keyPrice * count;
 
@@ -294,6 +238,23 @@ export function calculateKeyCosts(lootMap, durationSeconds) {
             totalCost: itemCost,
             craftPlan: plan,
         });
+    };
+
+    for (const loot of Object.values(lootMap)) {
+        const keyHrid = DUNGEON_ENTRY_KEYS[loot.itemHrid];
+        if (keyHrid) addKeyCost(keyHrid, loot.count);
+    }
+
+    // Second pass: aggregate chest key costs (regular + refinement chests share the same key)
+    const chestKeyCounts = {};
+    for (const loot of Object.values(lootMap)) {
+        const keyHrid = DUNGEON_CHEST_KEYS[loot.itemHrid];
+        if (!keyHrid) continue;
+        chestKeyCounts[keyHrid] = (chestKeyCounts[keyHrid] || 0) + loot.count;
+    }
+
+    for (const [keyHrid, count] of Object.entries(chestKeyCounts)) {
+        addKeyCost(keyHrid, count);
     }
 
     const finalDailyCost = durationSeconds > 0 ? calculateDailyRate(totalCost, durationSeconds) : 0;
@@ -302,8 +263,7 @@ export function calculateKeyCosts(lootMap, durationSeconds) {
 }
 
 /**
- * Calculate consumable costs based on actual consumption with baseline estimates
- * Uses weighted average: 90% actual data + 10% baseline estimate (like MCS)
+ * Price the consumption estimates supplied by the collector.
  * @param {Array} consumables - combatConsumables array from player data (with consumed field)
  * @param {number} durationSeconds - Combat duration in seconds
  * @returns {Object} { total: number, breakdown: Array } Total cost and per-item breakdown
@@ -319,7 +279,6 @@ export function calculateConsumableCosts(consumables, durationSeconds) {
     for (const consumable of consumables) {
         const consumed = consumable.consumed || 0;
         const actualConsumed = consumable.actualConsumed || 0;
-        const _elapsedSeconds = consumable.elapsedSeconds || 0;
 
         // Skip if no consumption (even estimated)
         if (consumed <= 0) {
@@ -333,7 +292,6 @@ export function calculateConsumableCosts(consumables, durationSeconds) {
 
         totalCost += itemCost;
 
-        // Get item name from data manager
         const itemDetails = dataManager.getItemDetails(consumable.itemHrid);
         const itemName = itemDetails?.name || consumable.itemHrid;
 
@@ -445,14 +403,12 @@ export function formatLootList(lootMap) {
     for (const loot of Object.values(lootMap)) {
         const itemDetails = dataManager.getItemDetails(loot.itemHrid);
 
+        const valueEach = getLootValueEach(loot.itemHrid, itemDetails);
         let totalValue = 0;
         if (loot.itemHrid === '/items/coin') {
             totalValue = loot.count;
         } else if (itemDetails?.isOpenable) {
-            const container = getContainerGrossValue(loot.itemHrid);
-            if (container) {
-                totalValue = container.gross * loot.count;
-            }
+            if (valueEach) totalValue = valueEach.ask * loot.count;
         } else {
             const prices = marketAPI.getPrice(loot.itemHrid);
             if (prices) {
@@ -466,7 +422,7 @@ export function formatLootList(lootMap) {
             itemName: itemDetails?.name || t('combatStatsCalculator.unknownItemFallback'),
             rarity: itemDetails?.rarity || 0,
             totalValue,
-            valueEach: getLootValueEach(loot.itemHrid, itemDetails),
+            valueEach,
         });
     }
 
@@ -501,7 +457,6 @@ export function calculatePlayerStats(
     expectedLootData = null,
     dungeonLootSeconds = 0
 ) {
-    // Calculate income
     const income = calculateIncome(playerData.loot);
     const incomeBreakdownData = calculateIncomeBreakdown(playerData.loot);
 
@@ -512,11 +467,9 @@ export function calculatePlayerStats(
     // time spent failing beyond one average run is not
     const lootDuration = incomeBreakdownData.isDungeonRun && dungeonLootSeconds > 0 ? dungeonLootSeconds : duration;
 
-    // Calculate daily income
     const dailyIncomeAsk = lootDuration > 0 ? calculateDailyRate(income.ask, lootDuration) : 0;
     const dailyIncomeBid = lootDuration > 0 ? calculateDailyRate(income.bid, lootDuration) : 0;
 
-    // Calculate consumable costs based on ACTUAL consumption
     const consumableData = calculateConsumableCosts(playerData.consumables, duration);
     const consumableCosts = consumableData.total;
     const consumableBreakdown = consumableData.breakdown;
@@ -551,21 +504,16 @@ export function calculatePlayerStats(
         bid: dailyIncomeBid * taxFraction,
     };
 
-    // Calculate daily profit (income minus market tax, consumables and key costs)
     const dailyProfitAsk = dailyIncomeAsk - dailyMarketTax.ask - dailyConsumableCosts - dailyKeyCosts;
     const dailyProfitBid = dailyIncomeBid - dailyMarketTax.bid - dailyConsumableCosts - dailyKeyCosts;
 
-    // Calculate total experience
     const totalExp = calculateTotalExperience(playerData.experience);
 
-    // Calculate experience per hour
     const expPerHour = duration > 0 ? (totalExp / duration) * 3600 : 0;
     const expBreakdown = calculateExperienceBreakdown(playerData.experience, duration);
 
-    // Calculate deaths per hour
     const deathsPerHour = duration > 0 ? (playerData.deathCount / duration) * 3600 : 0;
 
-    // Format loot list
     const lootList = formatLootList(playerData.loot);
 
     // First consumable projected to run out (finite runway only - never Infinity/unknown)
@@ -636,11 +584,7 @@ export function calculatePlayerStats(
 
     return {
         name: playerData.name,
-        income: {
-            ask: income.ask,
-            bid: income.bid,
-            isOutlier: income.isOutlier,
-        },
+        income,
         dailyIncome: {
             ask: dailyIncomeAsk,
             bid: dailyIncomeBid,
@@ -690,8 +634,7 @@ function buildItemDeltas(actualItems, expectedItems) {
         if (!resolved) continue;
 
         const itemDetails = dataManager.getItemDetails(itemHrid);
-        const canBeSold = itemDetails?.isTradable !== false;
-        const unitValue = resolved.needsTax && canBeSold ? calculatePriceAfterTax(resolved.value) : resolved.value;
+        const unitValue = netUnitValue(resolved, itemDetails);
 
         rows.push({
             itemHrid,
@@ -718,21 +661,21 @@ export function calculateAllPlayerStats(combatData, durationSeconds = null, expe
         return [];
     }
 
-    // Calculate encounters per hour (EPH)
     const duration = durationSeconds || combatData.durationSeconds || 0;
     const battleId = combatData.battleId || 1;
     const encountersPerHour = duration > 0 ? (3600 * (battleId - 1)) / duration : 0;
+    const dungeonLootDuration = resolveDungeonLootDuration(combatData, duration);
+    const durationFormatted = formatDuration(duration);
 
     return combatData.players.map((player) => {
         const stats = calculatePlayerStats(
             player,
             durationSeconds,
             player.isCurrentPlayer ? expectedLootData : null,
-            resolveDungeonLootDuration(combatData, duration)
+            dungeonLootDuration
         );
-        // Add EPH and formatted duration to each player's stats
         stats.encountersPerHour = encountersPerHour;
-        stats.durationFormatted = formatDuration(duration);
+        stats.durationFormatted = durationFormatted;
         return stats;
     });
 }
@@ -755,7 +698,6 @@ function formatDuration(seconds) {
         return m > 0 ? `${h}h ${m}m` : `${h}h`;
     }
 
-    // Days
     const d = Math.floor(seconds / 86400);
     const h = Math.floor((seconds % 86400) / 3600);
     if (d >= 365) {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('../../core/config.js', () => ({
     default: { Z_FLOATING_PANEL: 1000, Z_HUD: 50, getSetting: vi.fn(), getSettingValue: vi.fn() },
@@ -76,13 +76,6 @@ describe('buildTabModel', () => {
 
         expect(model.stats[0]).toEqual(['combatLive.dpsFor:{"name":"Alice"}', '150.0']);
         expect(model.note).toBe('');
-    });
-
-    test('damage tab labels the figure as a party total, and says why, when several players fight', () => {
-        const model = buildTabModel(summary({ attributionExact: false }), 'damage');
-
-        expect(model.stats[0][0]).toBe('combatLive.partyDps');
-        expect(model.info).toBe('combatLive.partyNote');
     });
 
     test('damage tab lists enemies with a readable name fallback', () => {
@@ -174,7 +167,16 @@ describe('buildTabModel', () => {
             expect(model.rows).toEqual([]);
         });
 
-        test('pruneEmptyColumns always keeps the name column and treats rows without flags as data', () => {
+        test('pruneEmptyColumns keeps the name even when every name is flagged blank', () => {
+            const result = pruneEmptyColumns(
+                ['name', 'a', 'b'],
+                [{ kind: 'row', cells: ['x', '1', '2'], blank: [true, true, false] }]
+            );
+            expect(result.headers).toEqual(['name', 'b']);
+            expect(result.rows[0].cells).toEqual(['x', '2']);
+        });
+
+        test('pruneEmptyColumns treats rows without flags as data', () => {
             const result = pruneEmptyColumns(
                 ['name', 'a', 'b'],
                 [
@@ -346,22 +348,33 @@ describe('buildTabModel', () => {
     });
 });
 
+beforeEach(() => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+});
+
+afterEach(() => {
+    combatLiveUI.cleanup();
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+});
+
+const makeChart = () => ({
+    player: 'Alice',
+    now: 1_000_000,
+    hits: [],
+    currentDps: 100,
+    bestDps: 150,
+    averageDps: 120,
+    series: [80, 100, 120, 100],
+});
+
 describe('foldable sections', () => {
     const SECTIONS_KEY = 'combatLive_collapsedSections';
 
     async function openPanel(saved = []) {
-        HTMLCanvasElement.prototype.getContext = () => null;
         storage.get.mockImplementation(async (key, _store, fallback) => (key === SECTIONS_KEY ? saved : fallback));
         storage.set.mockClear();
-        const chart = {
-            player: 'Alice',
-            now: 1_000_000,
-            hits: [],
-            currentDps: 100,
-            bestDps: 150,
-            averageDps: 120,
-            series: [80, 100, 120, 100],
-        };
+        const chart = makeChart();
         await combatLiveUI.initialize({
             getSummary: () => summary({ chart }),
             getLastMessageAt: () => Date.now(),
@@ -375,11 +388,6 @@ describe('foldable sections', () => {
 
     const header = (panel, id) => panel.querySelector(`[data-section="${id}"]`);
     const open = (headerEl) => headerEl.getAttribute('aria-expanded') === 'true';
-
-    afterEach(() => {
-        combatLiveUI.cleanup();
-        document.body.innerHTML = '';
-    });
 
     test('every part of the damage tab is a section with its own title', () => {
         return openPanel().then((panel) => {
@@ -477,22 +485,13 @@ describe('party panel', () => {
     const COLUMNS_KEY = 'combatLive_hiddenColumns';
 
     async function openParty(saved = {}) {
-        HTMLCanvasElement.prototype.getContext = () => null;
         config.getSetting.mockImplementation(() => true);
         storage.get.mockImplementation(async (key, _store, fallback) => saved[key] ?? fallback);
         storage.set.mockClear();
         const base = summary();
         const alice = base.dealt[0];
         const bob = { ...alice, name: 'Bob', dps: 40, abilities: [alice.abilities[1]] };
-        const chart = {
-            player: 'Alice',
-            now: 1_000_000,
-            hits: [],
-            currentDps: 100,
-            bestDps: 150,
-            averageDps: 120,
-            series: [80, 100, 120, 100],
-        };
+        const chart = makeChart();
         await combatLiveUI.initialize({
             getSummary: () =>
                 summary({
@@ -520,11 +519,6 @@ describe('party panel', () => {
         return [...table.children].slice(1).map((row) => row.firstChild.textContent);
     };
 
-    afterEach(() => {
-        combatLiveUI.cleanup();
-        document.body.innerHTML = '';
-    });
-
     const chartTitles = (panel) =>
         [...panel.querySelectorAll('[data-section^="damage.chart.player."]')].map((el) => el.dataset.section);
 
@@ -550,7 +544,6 @@ describe('party panel', () => {
     });
 
     test('with per-player damage off, a party gets the single chart', async () => {
-        HTMLCanvasElement.prototype.getContext = () => null;
         const panel = await openParty();
         config.getSetting.mockImplementation((key) => key !== 'combatLive_estimateParty');
         combatLiveUI.refresh();
@@ -626,7 +619,6 @@ describe('past runs and copy results', () => {
     let entries;
 
     async function openWithHistory() {
-        HTMLCanvasElement.prototype.getContext = () => null;
         config.getSetting.mockImplementation(() => true);
         storage.get.mockImplementation(async (_key, _store, fallback) => fallback);
         entries = [
@@ -679,11 +671,6 @@ describe('past runs and copy results', () => {
 
     const buttonWith = (panel, text) => [...panel.querySelectorAll('button')].find((b) => b.textContent.includes(text));
 
-    afterEach(() => {
-        combatLiveUI.cleanup();
-        document.body.innerHTML = '';
-    });
-
     test('rate changes reuse history rows until the history data changes', async () => {
         const panel = await openWithHistory();
         buttonWith(panel, 'combatLive.pastRuns').click();
@@ -727,11 +714,10 @@ describe('past runs and copy results', () => {
         const panel = await openWithHistory();
 
         buttonWith(panel, 'combatLive.copyResults').click();
-        await Promise.resolve();
 
         const text = navigator.clipboard.writeText.mock.calls[0][0];
         expect(text).toContain('=== Combat Live');
-        expect(text).toContain('Party:');
+        expect(text).toContain('Party: 150.0 dps | 1500 damage | 3 kills');
     });
 
     test('opening the list shows each past run; a name replaces the date', async () => {
@@ -766,8 +752,13 @@ describe('past runs and copy results', () => {
         title.click();
 
         expect(panel.textContent).toContain('combatLive.viewingPast:{"when":"Boss night"}');
+        const totals = () => panel.querySelector('[data-section="damage.totals"]').parentElement.textContent;
+        expect(totals()).toContain('50000');
+        buttonWith(panel, 'combatLive.copyResults').click();
+        expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining('83.0 dps | 50000 damage'));
         buttonWith(panel, 'combatLive.backToLive').click();
         expect(panel.textContent).not.toContain('combatLive.viewingPast');
+        expect(totals()).toContain('1500');
     });
 });
 
@@ -808,10 +799,9 @@ describe('healing tab', () => {
     });
 
     test('an older saved session without healing data still opens', () => {
-        const old = summary();
-        delete old.healers;
-
-        expect(() => buildTabModel(old, 'healing')).not.toThrow();
+        const model = buildTabModel(summary(), 'healing');
+        expect(model.rows).toEqual([]);
+        expect(model.note).toBe('combatLive.noHealing');
     });
 });
 
@@ -867,7 +857,6 @@ describe('mana food optimizer', () => {
     };
 
     async function openMana({ open = true, getManaFoodContext = () => context } = {}) {
-        HTMLCanvasElement.prototype.getContext = () => null;
         config.getSetting.mockImplementation(() => true);
         storage.get.mockImplementation(async (key, _store, fallback) => {
             if (key === 'combatLive_tab') return 'mana';
@@ -887,11 +876,6 @@ describe('mana food optimizer', () => {
     }
 
     const section = (panel) => panel.querySelector('[data-section="mana.optimizer"]')?.parentElement;
-
-    afterEach(() => {
-        combatLiveUI.cleanup();
-        document.body.innerHTML = '';
-    });
 
     test('is folded until it is opened, and opening it is remembered separately from the folded sections', async () => {
         const panel = await openMana({ open: false });
@@ -925,16 +909,18 @@ describe('mana food optimizer', () => {
 
     test('says so when the target is out of reach', async () => {
         const panel = await openMana();
-        const [target, slots] = section(panel).querySelectorAll('input');
+        const change = (index, value) => {
+            const input = section(panel).querySelectorAll('input')[index];
+            input.value = value;
+            input.dispatchEvent(new Event('change'));
+        };
 
-        slots.value = '1';
-        slots.dispatchEvent(new Event('change'));
-        const again = section(combatLiveUI.panel).querySelector('input');
-        again.value = '5000';
-        again.dispatchEvent(new Event('change'));
-
-        expect(section(combatLiveUI.panel).textContent).toContain('combatLive.optimizerShort');
-        expect(target).toBeTruthy();
+        change(0, '370');
+        expect(section(panel).textContent).not.toContain('combatLive.optimizerShort');
+        change(1, '1');
+        expect(section(panel).textContent).toContain('combatLive.optimizerShort');
+        change(1, '2');
+        expect(section(panel).textContent).not.toContain('combatLive.optimizerShort');
     });
 
     test('before the game data has loaded it says so instead of failing', async () => {

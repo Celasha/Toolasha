@@ -26,7 +26,7 @@ vi.mock('./guild-xp-tracker.js', () => ({
         getOwnGuildName: vi.fn(() => 'My Guild'),
         getOwnGuildID: vi.fn(() => 1),
         getMemberStats: vi.fn(() => ({ lastXPH: 123, lastDayXPH: 456 })),
-        getMemberMeta: vi.fn(() => ({})),
+        getAllGuildHistories: vi.fn(() => ({ Guild: [] })),
         getMemberXP: vi.fn(() => 999),
         getGuildStats: vi.fn(() => ({ lastHourXPH: 0, lastXPH: 0, lastDayXPH: 0, chart: [] })),
         getMemberList: vi.fn(() => []),
@@ -100,27 +100,32 @@ function buildWrappedDataGridFixture() {
     return { dataGridEl, expBlock, groupEl };
 }
 
+function slotETA(etaMs = 86400000) {
+    return {
+        targetLevel: 114,
+        xpRemaining: 5679629,
+        status: 'ok',
+        etaMs,
+        rateBasis: '24h',
+        rateValue: 26602,
+    };
+}
+
+beforeEach(() => {
+    guildXPTracker.getMemberList.mockReturnValue([]);
+    guildXPTracker.getNextMemberSlotETA.mockReturnValue(null);
+});
+
 describe('GuildXPDisplay - Next Guild Level Slot card layout', () => {
     let display;
 
     beforeEach(() => {
         vi.clearAllMocks();
         display = new GuildXPDisplay();
-        guildXPTracker.getOwnGuildName.mockReturnValue('My Guild');
-        guildXPTracker.getGuildStats.mockReturnValue({ lastHourXPH: 0, lastXPH: 0, lastDayXPH: 0, chart: [] });
-        guildXPTracker.getMemberList.mockReturnValue([]);
-        guildXPTracker.getTimeToLevel.mockReturnValue(null);
     });
 
     test('renders the compact three-line slot block and never the old "XP remaining" phrasing', () => {
-        guildXPTracker.getNextMemberSlotETA.mockReturnValue({
-            targetLevel: 114,
-            xpRemaining: 5679629,
-            status: 'ok',
-            etaMs: 7 * 86400000 + 86400000,
-            rateBasis: '24h',
-            rateValue: 26602,
-        });
+        guildXPTracker.getNextMemberSlotETA.mockReturnValue(slotETA(7 * 86400000 + 86400000));
 
         const { dataGridEl, expBlock } = buildDataGridFixture();
         display._renderOverview(dataGridEl);
@@ -134,14 +139,7 @@ describe('GuildXPDisplay - Next Guild Level Slot card layout', () => {
     });
 
     test('preserves the existing ETA tooltip/rate basis for the ok state', () => {
-        guildXPTracker.getNextMemberSlotETA.mockReturnValue({
-            targetLevel: 114,
-            xpRemaining: 5679629,
-            status: 'ok',
-            etaMs: 3600000,
-            rateBasis: '24h',
-            rateValue: 26602,
-        });
+        guildXPTracker.getNextMemberSlotETA.mockReturnValue(slotETA(3600000));
 
         const { dataGridEl, expBlock } = buildDataGridFixture();
         display._renderOverview(dataGridEl);
@@ -178,22 +176,12 @@ describe('GuildXPDisplay - Next Guild Level Slot card layout', () => {
     });
 
     test('the Exp card spans two grid rows instead of growing row 1 via height:auto', () => {
-        guildXPTracker.getNextMemberSlotETA.mockReturnValue({
-            targetLevel: 114,
-            xpRemaining: 5679629,
-            status: 'ok',
-            etaMs: 86400000,
-            rateBasis: '24h',
-            rateValue: 26602,
-        });
+        guildXPTracker.getNextMemberSlotETA.mockReturnValue(slotETA());
 
         const { dataGridEl, expBlock } = buildDataGridFixture();
         display._renderOverview(dataGridEl);
 
         expect(expBlock.classList.contains('mwi-guild-xp__exp-card')).toBe(true);
-        // The old row-expansion contract (height:auto participating in row-1 track sizing)
-        // must not reappear.
-        expect(expBlock.style.height).not.toBe('auto');
         expect(expBlock.style.height).toBe('100%');
 
         // In this fixture the block is a direct grid child, so it is also the grid item that
@@ -203,14 +191,7 @@ describe('GuildXPDisplay - Next Guild Level Slot card layout', () => {
     });
 
     test('only the Exp card/grid item receives layout treatment - siblings keep normal geometry', () => {
-        guildXPTracker.getNextMemberSlotETA.mockReturnValue({
-            targetLevel: 114,
-            xpRemaining: 5679629,
-            status: 'ok',
-            etaMs: 86400000,
-            rateBasis: '24h',
-            rateValue: 26602,
-        });
+        guildXPTracker.getNextMemberSlotETA.mockReturnValue(slotETA());
 
         const { dataGridEl, siblingBlock, membersBlock } = buildDataGridFixture();
         display._renderOverview(dataGridEl);
@@ -224,14 +205,7 @@ describe('GuildXPDisplay - Next Guild Level Slot card layout', () => {
     });
 
     test('the two-row span is applied to the actual grid item, not an arbitrary ancestor', () => {
-        guildXPTracker.getNextMemberSlotETA.mockReturnValue({
-            targetLevel: 114,
-            xpRemaining: 5679629,
-            status: 'ok',
-            etaMs: 86400000,
-            rateBasis: '24h',
-            rateValue: 26602,
-        });
+        guildXPTracker.getNextMemberSlotETA.mockReturnValue(slotETA());
 
         const { dataGridEl, expBlock, groupEl } = buildWrappedDataGridFixture();
         display._renderOverview(dataGridEl);
@@ -256,36 +230,24 @@ describe('GuildXPDisplay - Next Guild Level Slot card layout', () => {
     });
 
     test('rerender is idempotent - no duplicate slot content and no style/class accumulation', () => {
-        guildXPTracker.getNextMemberSlotETA.mockReturnValue({
-            targetLevel: 114,
-            xpRemaining: 5679629,
-            status: 'ok',
-            etaMs: 86400000,
-            rateBasis: '24h',
-            rateValue: 26602,
-        });
+        guildXPTracker.getNextMemberSlotETA.mockReturnValue(slotETA());
 
         const { dataGridEl, expBlock } = buildDataGridFixture();
         display._renderOverview(dataGridEl);
         display._renderOverview(dataGridEl);
+        guildXPTracker.getNextMemberSlotETA.mockReturnValue(slotETA(3600000));
         display._renderOverview(dataGridEl);
 
         expect(expBlock.querySelectorAll('.mwi-guild-xp').length).toBe(1);
+        expect(expBlock.querySelector('.mwi-guild-xp').textContent).toContain('ETA: 1 hour');
         expect(expBlock.classList.contains('mwi-guild-xp__exp-card')).toBe(true);
-        expect(Array.from(expBlock.classList).filter((c) => c === 'mwi-guild-xp__exp-grid-item').length).toBe(1);
+        expect(expBlock.classList.contains('mwi-guild-xp__exp-grid-item')).toBe(true);
         expect(expBlock.style.gridRow).toBe('span 2');
         expect(expBlock.style.height).toBe('100%');
     });
 
     test('cleanup removes injected content and restores the native card class/style', () => {
-        guildXPTracker.getNextMemberSlotETA.mockReturnValue({
-            targetLevel: 114,
-            xpRemaining: 5679629,
-            status: 'ok',
-            etaMs: 86400000,
-            rateBasis: '24h',
-            rateValue: 26602,
-        });
+        guildXPTracker.getNextMemberSlotETA.mockReturnValue(slotETA());
 
         const { dataGridEl, expBlock } = buildDataGridFixture();
         document.body.appendChild(dataGridEl);
@@ -305,14 +267,7 @@ describe('GuildXPDisplay - Next Guild Level Slot card layout', () => {
     });
 
     test('cleanup restores the wrapper grid item separately from the inner card', () => {
-        guildXPTracker.getNextMemberSlotETA.mockReturnValue({
-            targetLevel: 114,
-            xpRemaining: 5679629,
-            status: 'ok',
-            etaMs: 86400000,
-            rateBasis: '24h',
-            rateValue: 26602,
-        });
+        guildXPTracker.getNextMemberSlotETA.mockReturnValue(slotETA());
 
         const { dataGridEl, expBlock, groupEl } = buildWrappedDataGridFixture();
         document.body.appendChild(dataGridEl);
@@ -329,14 +284,7 @@ describe('GuildXPDisplay - Next Guild Level Slot card layout', () => {
     });
 
     test('a remounted (fresh) card is set up again rather than leaking stale styling', () => {
-        guildXPTracker.getNextMemberSlotETA.mockReturnValue({
-            targetLevel: 114,
-            xpRemaining: 5679629,
-            status: 'ok',
-            etaMs: 86400000,
-            rateBasis: '24h',
-            rateValue: 26602,
-        });
+        guildXPTracker.getNextMemberSlotETA.mockReturnValue(slotETA());
 
         const first = buildDataGridFixture();
         display._renderOverview(first.dataGridEl);
@@ -351,22 +299,19 @@ describe('GuildXPDisplay - Next Guild Level Slot card layout', () => {
         expect(second.expBlock.style.gridRow).toBe('span 2');
     });
 
-    test('does not change Guild slot/XP/ETA math - only layout style changed', () => {
-        guildXPTracker.getNextMemberSlotETA.mockReturnValue({
-            targetLevel: 114,
-            xpRemaining: 5679629,
-            status: 'ok',
-            etaMs: 7 * 86400000 + 86400000,
-            rateBasis: '24h',
-            rateValue: 26602,
-        });
-        guildXPTracker.getTimeToLevel.mockReturnValue(3600000);
+    test('shows both time to level and the separate member slot ETA', () => {
+        guildXPTracker.getNextMemberSlotETA.mockReturnValue(slotETA(7 * 86400000 + 86400000));
+        guildXPTracker.getTimeToLevel.mockReturnValueOnce(3600000);
 
         const { dataGridEl, expBlock } = buildDataGridFixture();
         display._renderOverview(dataGridEl);
 
         expect(guildXPTracker.getNextMemberSlotETA).toHaveBeenCalledWith('My Guild');
-        expect(guildXPTracker.getTimeToLevel).toHaveBeenCalledWith('My Guild');
+        expect(guildXPTracker.getTimeToLevel).toHaveBeenCalledWith(
+            'My Guild',
+            guildXPTracker.getGuildStats.mock.results[0].value
+        );
+        expect(expBlock.querySelector('.mwi-guild-xp').textContent).toBe('1 hour');
         expect(expBlock.textContent).toContain('To Lv 114 · 5,679,629 XP');
         expect(expBlock.textContent).toContain('ETA: 1 week 1 day');
     });
@@ -385,6 +330,33 @@ describe('GuildXPDisplay chart and members refresh', () => {
         expect(document.querySelector('.mwi-guild-xp__tooltip').textContent).toContain('123 XP/h');
         bar.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
         expect(document.querySelector('.mwi-guild-xp__tooltip')).toBeNull();
+    });
+
+    test('leaderboard rate and rank sorting leave the sticky first row in place', () => {
+        const display = new GuildXPDisplay();
+        const table = document.createElement('table');
+        table.innerHTML = `
+            <thead><tr><th>Rank</th><th>Name</th></tr></thead>
+            <tbody>
+                <tr><td>3</td><td>Self</td></tr>
+                <tr><td>2</td><td>A</td></tr>
+                <tr><td>1</td><td>B</td></tr>
+            </tbody>`;
+        guildXPTracker.getGuildStats
+            .mockReturnValueOnce({ lastXPH: 0, lastDayXPH: 0 })
+            .mockReturnValueOnce({ lastXPH: 9, lastDayXPH: 20 })
+            .mockReturnValueOnce({ lastXPH: 20, lastDayXPH: 9 });
+        display._renderGuildLeaderboard(table);
+        const names = () => Array.from(table.tBodies[0].rows, (row) => row.cells[1].textContent);
+        expect(table.tBodies[0].rows[0].cells[2].textContent).toBe('');
+        expect(table.tBodies[0].rows[2].cells[2].textContent).toContain('20');
+        table.querySelector('[data-sort-id="lastXPH"]').click();
+        expect(names()).toEqual(['Self', 'B', 'A']);
+        table.querySelector('th[data-sort-id="lastDayXPH"]').click();
+        expect(names()).toEqual(['Self', 'A', 'B']);
+        table.querySelector('th[data-sort-id="rank"]').click();
+        table.querySelector('th[data-sort-id="rank"]').click();
+        expect(names()).toEqual(['Self', 'B', 'A']);
     });
 
     test('skips rates for Status, coalesces tab changes and cancels pending work on disable', async () => {

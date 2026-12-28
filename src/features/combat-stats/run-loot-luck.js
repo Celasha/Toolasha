@@ -32,14 +32,14 @@ export function expectedSpawnsPerWave(randomSpawnInfo) {
     const expected = new Map();
     const spawns = (randomSpawnInfo?.spawns || []).filter((spawn) => spawn.rate > 0);
     const totalWeight = spawns.reduce((sum, spawn) => sum + spawn.rate, 0);
-    if (spawns.length === 0 || totalWeight <= 0) return expected;
+    if (totalWeight <= 0) return expected;
 
     const maxSpawnCount = randomSpawnInfo.maxSpawnCount || 0;
     const maxTotalStrength = randomSpawnInfo.maxTotalStrength;
 
     // Probability that the first i draws were all accepted with a given total strength
     let reachable = new Map([[0, 1]]);
-    for (let draw = 0; draw < maxSpawnCount; draw++) {
+    for (let draw = 0; draw < maxSpawnCount && reachable.size > 0; draw++) {
         const next = new Map();
         for (const [strengthSoFar, probability] of reachable) {
             for (const spawn of spawns) {
@@ -203,7 +203,7 @@ export function calculateZScore(actualValue, expectedValue, variance) {
  * @returns {'normal'|'lucky'|'veryLucky'|'unlucky'|'veryUnlucky'|null}
  */
 export function classifyLuck(z) {
-    if (z === null || !Number.isFinite(z)) return null;
+    if (!Number.isFinite(z)) return null;
     if (Math.abs(z) < NORMAL_Z_LIMIT) return 'normal';
     if (z > 0) return z >= STRONG_Z_LIMIT ? 'veryLucky' : 'lucky';
     return z <= -STRONG_Z_LIMIT ? 'veryUnlucky' : 'unlucky';

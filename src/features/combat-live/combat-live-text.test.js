@@ -38,7 +38,7 @@ describe('summaryToText', () => {
 
     test('says how much was not assigned, and lists healing and damage taken when there is some', () => {
         expect(text).toContain('Not assigned to a player: 1%');
-        expect(text).toContain('Healing:');
+        expect(lines[lines.indexOf('Healing:') + 1]).toMatch(/Alice\s+8\.3 hps\s+5000/);
         expect(text).toContain('Damage taken:');
         expect(text).toContain('deaths 2');
     });

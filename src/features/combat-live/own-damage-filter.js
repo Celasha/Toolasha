@@ -52,7 +52,7 @@ class OwnDamageFilter {
         this.observed = null;
         // monster index -> [{kind, text, at, foreign}], oldest first
         this.pending = new Map();
-        // splat element -> {signature, resolved}
+        // splat element -> resolved signature
         this.seen = new WeakMap();
         this.hidden = new Set();
     }
@@ -128,7 +128,7 @@ class OwnDamageFilter {
         }
         if (!area) return;
 
-        const units = [...area.querySelectorAll(UNIT_SELECTOR)];
+        const units = area.querySelectorAll(UNIT_SELECTOR);
         // The DOM and the roster disagree in size (a different view of the party): leave the cards alone
         if (units.length !== this.deps.rosterSize()) return;
         units.forEach((unit, index) => {
@@ -145,18 +145,17 @@ class OwnDamageFilter {
         }
         const signature = `${kind}:${splat.textContent}`;
         const known = this.seen.get(splat);
-        if (known?.signature === signature && known.resolved) return;
-        if (known && known.signature !== signature) this.release(splat);
+        if (known === signature) return;
+        if (known) this.release(splat);
 
         const list = this.pending.get(index) || [];
         const at = list.findIndex((entry) => entry.kind === kind && entry.text === splat.textContent);
         if (at === -1) {
             // Not heard of (yet): leave it as it is and look again next time
-            this.seen.set(splat, { signature, resolved: false });
             return;
         }
         const [entry] = list.splice(at, 1);
-        this.seen.set(splat, { signature, resolved: true });
+        this.seen.set(splat, signature);
         if (entry.foreign) {
             splat.style.visibility = 'hidden';
             this.hidden.add(splat);

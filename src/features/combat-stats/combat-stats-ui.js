@@ -12,6 +12,7 @@ import marketAPI from '../../api/marketplace.js';
 import combatStatsDataCollector from './combat-stats-data-collector.js';
 import { calculateAllPlayerStats } from './combat-stats-calculator.js';
 import { buildRunLootData } from './run-loot-luck.js';
+import { findItemsSpriteUrl } from '../../utils/dom.js';
 import {
     formatWithSeparator,
     coinFormatter,
@@ -98,10 +99,7 @@ export function formatRunway(seconds) {
     if (d >= 100) {
         return t('combatStatsUi.runwayDays', { days: d });
     }
-    const h = Math.floor((seconds % 86400) / 3600);
-    return h > 0
-        ? t('combatStatsUi.runwayDaysHours', { days: d, hours: h })
-        : t('combatStatsUi.runwayDays', { days: d });
+    return formatRunwayDays(seconds);
 }
 
 /**
@@ -110,14 +108,13 @@ export function formatRunway(seconds) {
  * @returns {string} Formatted runway string, never capped at >1y
  */
 export function formatRunwayExact(seconds) {
-    if (!Number.isFinite(seconds) || seconds <= 0) {
-        return formatRunway(seconds);
-    }
+    if (!Number.isFinite(seconds) || seconds < 86400) return formatRunway(seconds);
+    return formatRunwayDays(seconds);
+}
+
+function formatRunwayDays(seconds) {
     const d = Math.floor(seconds / 86400);
     const h = Math.floor((seconds % 86400) / 3600);
-    if (d === 0) {
-        return formatRunway(seconds);
-    }
     return h > 0
         ? t('combatStatsUi.runwayDaysHours', { days: d, hours: h })
         : t('combatStatsUi.runwayDays', { days: d });
@@ -196,6 +193,37 @@ function formatLuckModifiers(modifiers) {
     });
 }
 
+function makeWholeNumberFormatter(useKMB) {
+    const format = useKMB ? coinFormatter : formatWithSeparator;
+    return (num) => format(Math.round(num));
+}
+
+const BREAKDOWN_GRID = 'display:grid; grid-template-columns:2fr 1fr 1fr 1fr; gap:10px;';
+
+function breakdownHeader(textColor, labels) {
+    const header = document.createElement('div');
+    header.style.cssText = `${BREAKDOWN_GRID} color:${textColor}; font-weight:bold; margin-bottom:5px; padding-bottom:5px; border-bottom:1px solid #4a4a4a;`;
+    labels.forEach((label, index) => {
+        const cell = document.createElement('span');
+        if (index > 0) cell.style.textAlign = 'right';
+        cell.textContent = label;
+        header.appendChild(cell);
+    });
+    return header;
+}
+
+function breakdownTotal(textColor, value, valueColor = textColor) {
+    const total = document.createElement('div');
+    total.style.cssText = `${BREAKDOWN_GRID} color:${textColor}; font-weight:bold; margin-top:5px; padding-top:5px; border-top:1px solid #4a4a4a;`;
+    total.innerHTML = `
+        <span>${t('guildCreditValue.totalRowLabel')}</span>
+        <span></span>
+        <span></span>
+        <span style="text-align:right; color:${valueColor};">${value}</span>
+    `;
+    return total;
+}
+
 class CombatStatsUI {
     constructor() {
         this.isInitialized = false;
@@ -249,20 +277,11 @@ class CombatStatsUI {
                 for (const addedNode of mutation.addedNodes) {
                     if (addedNode.nodeType !== Node.ELEMENT_NODE) continue;
 
-                    // Check for Combat Panel appearing
-                    if (addedNode.classList?.contains('MainPanel_subPanelContainer__1i-H9')) {
-                        const combatPanel = addedNode.querySelector('[class*="CombatPanel_combatPanel"]');
-                        if (combatPanel) {
-                            this.injectButton();
-                        }
-                    }
-
-                    // Check for initial page load
-                    if (addedNode.classList?.contains('GamePage_contentPanel__Zx4FH')) {
-                        const combatPanel = addedNode.querySelector('[class*="CombatPanel_combatPanel"]');
-                        if (combatPanel) {
-                            this.injectButton();
-                        }
+                    const panelAdded =
+                        addedNode.classList?.contains('MainPanel_subPanelContainer__1i-H9') ||
+                        addedNode.classList?.contains('GamePage_contentPanel__Zx4FH');
+                    if (panelAdded && addedNode.querySelector('[class*="CombatPanel_combatPanel"]')) {
+                        this.injectButton();
                     }
                 }
             }
@@ -313,16 +332,15 @@ class CombatStatsUI {
         button.onclick = () => this.showPopup();
 
         // Insert button at the end
-        const lastTab = tabsContainer.children[tabsContainer.children.length - 1];
-        tabsContainer.insertBefore(button, lastTab.nextSibling);
+        tabsContainer.insertBefore(button, tabsContainer.lastElementChild?.nextSibling ?? null);
     }
 
     /**
      * Remove Statistics button from Combat panel tabs
      */
     removeButton() {
-        const button = document.querySelector('.toolasha-combat-stats-btn');
-        if (button) {
+        const buttons = document.querySelectorAll('.toolasha-combat-stats-btn');
+        for (const button of buttons) {
             button.remove();
         }
     }
@@ -340,12 +358,9 @@ class CombatStatsUI {
         const templateItems = resolveTemplateItems(messageTemplate);
 
         // Convert array format to string if needed
+        const formatNum = makeWholeNumberFormatter(isAbbreviationEnabled());
         let message = '';
         if (templateItems) {
-            // Format numbers
-            const useKMB = isAbbreviationEnabled();
-            const formatNum = (num) => (useKMB ? coinFormatter(Math.round(num)) : formatWithSeparator(Math.round(num)));
-
             // Build message from array
             message = templateItems
                 .map((item) => {
@@ -379,9 +394,6 @@ class CombatStatsUI {
                 .join('');
         } else {
             // Plain-text fallback (template absent or not items-shaped) — legacy replace chain
-            const useKMB = isAbbreviationEnabled();
-            const formatNum = (num) => (useKMB ? coinFormatter(Math.round(num)) : formatWithSeparator(Math.round(num)));
-
             message = (messageTemplate || t('combatStatsUi.defaultChatMessageTemplate'))
                 .replace('{income}', formatNum(stats.income[priceKey]))
                 .replace('{dailyIncome}', formatNum(stats.dailyIncome[priceKey]))
@@ -801,7 +813,6 @@ class CombatStatsUI {
             color: ${textColor};
         `;
 
-        // Create header
         const header = document.createElement('div');
         header.style.cssText = `
             display: flex;
@@ -820,7 +831,6 @@ class CombatStatsUI {
             font-size: 24px;
         `;
 
-        // Button container for reset and close
         const buttonContainer = document.createElement('div');
         buttonContainer.style.cssText = `
             display: flex;
@@ -891,7 +901,6 @@ class CombatStatsUI {
         header.appendChild(title);
         header.appendChild(buttonContainer);
 
-        // Create player cards container
         const cardsContainer = document.createElement('div');
         cardsContainer.style.cssText = `
             display: flex;
@@ -910,7 +919,6 @@ class CombatStatsUI {
             font-size: 12px;
         `;
 
-        // Assemble popup
         popup.appendChild(header);
         const banner = document.createElement('div');
         banner.textContent = t('combatStatsUi.connectionInterruptedBanner');
@@ -930,7 +938,6 @@ class CombatStatsUI {
         popup.appendChild(hiddenBar);
         popup.appendChild(cardsContainer);
 
-        // Add to page
         this.cardsContainer = cardsContainer;
         this.hiddenBar = hiddenBar;
         this.renderCards(playerStats);
@@ -953,40 +960,7 @@ class CombatStatsUI {
      * @returns {string|null} Items sprite URL or null if not found
      */
     getItemsSpriteUrl() {
-        // Find any existing item icon in the DOM
-        const itemIcon = document.querySelector('use[href*="items_sprite"]');
-        if (!itemIcon) {
-            return null;
-        }
-
-        const href = itemIcon.getAttribute('href');
-        // Extract just the sprite URL without the #symbol part
-        // e.g., "/static/media/items_sprite.53ef17dc.svg#coin" → "/static/media/items_sprite.53ef17dc.svg"
-        return href ? href.split('#')[0] : null;
-    }
-
-    /**
-     * Clone a symbol from the document into a defs element
-     * @param {string} symbolId - Symbol ID to clone
-     * @param {SVGDefsElement} defsElement - Defs element to append to
-     * @returns {boolean} True if successful
-     */
-    cloneSymbolToDefs(symbolId, defsElement) {
-        // Check if already cloned
-        if (defsElement.querySelector(`symbol[id="${symbolId}"]`)) {
-            return true;
-        }
-
-        // Find symbol in document
-        const symbol = document.querySelector(`symbol[id="${symbolId}"]`);
-        if (!symbol) {
-            return false;
-        }
-
-        // Clone and append
-        const clonedSymbol = symbol.cloneNode(true);
-        defsElement.appendChild(clonedSymbol);
-        return true;
+        return findItemsSpriteUrl();
     }
 
     /**
@@ -1015,7 +989,6 @@ class CombatStatsUI {
             }
         };
 
-        // Player name
         const nameHeader = document.createElement('div');
         nameHeader.textContent = stats.name;
         nameHeader.style.cssText = `
@@ -1049,20 +1022,30 @@ class CombatStatsUI {
         };
         nameHeader.appendChild(hideButton);
 
-        // Statistics rows
-        // Use K/M/B formatting if enabled, otherwise use separators
         const useKMB = isAbbreviationEnabled();
-        const formatNum = (num) => (useKMB ? coinFormatter(Math.round(num)) : formatWithSeparator(Math.round(num)));
-        const formatNumDecimals = (num) =>
-            useKMB
-                ? coinFormatter(Math.round(num))
-                : new Intl.NumberFormat(getNumberLocale(), {
-                      minimumFractionDigits: 3,
-                      maximumFractionDigits: 3,
-                  }).format(num);
+        const formatNum = makeWholeNumberFormatter(useKMB);
+        const formatNumDecimals = useKMB
+            ? formatNum
+            : new Intl.NumberFormat(getNumberLocale(), {
+                  minimumFractionDigits: 3,
+                  maximumFractionDigits: 3,
+              }).format;
 
         const priceKey = resolveDisplayPriceKey();
 
+        const consumableCosts = {
+            color: '#ff6b6b',
+            expandable: true,
+            breakdown: stats.consumableBreakdown,
+            isOutlier: stats.consumableBreakdown.some((item) => item.isOutlier),
+        };
+        const keyCosts = {
+            color: '#ff6b6b',
+            expandable: true,
+            isKeyCost: true,
+            breakdown: stats.keyBreakdown,
+            isOutlier: (stats.keyBreakdown || []).some((item) => item.isOutlier),
+        };
         const statsRows = [
             {
                 label: t('combatStatsUi.durationLabel'),
@@ -1088,19 +1071,13 @@ class CombatStatsUI {
             {
                 label: t('combatStatsUi.consumableCostsLabel'),
                 value: formatNumDecimals(stats.consumableCosts),
-                color: '#ff6b6b',
-                expandable: true,
-                breakdown: stats.consumableBreakdown,
-                isOutlier: stats.consumableBreakdown.some((item) => item.isOutlier),
+                ...consumableCosts,
             },
             {
                 label: t('combatStatsUi.dailyConsumableCostsLabel'),
                 value: t('combatStatsUi.perDaySuffix', { value: formatNumDecimals(stats.dailyConsumableCosts) }),
-                color: '#ff6b6b',
-                expandable: true,
-                breakdown: stats.consumableBreakdown,
+                ...consumableCosts,
                 isDaily: true,
-                isOutlier: stats.consumableBreakdown.some((item) => item.isOutlier),
             },
             {
                 label: t('combatStatsUi.lowestRunwayLabel'),
@@ -1115,23 +1092,13 @@ class CombatStatsUI {
                       {
                           label: t('combatStatsUi.keyCostsLabel'),
                           value: formatNum(stats.keyCosts[priceKey]),
-                          color: '#ff6b6b',
-                          expandable: true,
-                          breakdown: stats.keyBreakdown,
-                          hideTrackingNote: true,
-                          showKeyPricingNote: true,
-                          isOutlier: stats.keyBreakdown.some((item) => item.isOutlier),
+                          ...keyCosts,
                       },
                       {
                           label: t('combatStatsUi.dailyKeyCostsLabel'),
                           value: t('combatStatsUi.perDaySuffix', { value: formatNum(stats.dailyKeyCosts) }),
-                          color: '#ff6b6b',
-                          expandable: true,
-                          breakdown: stats.keyBreakdown,
+                          ...keyCosts,
                           isDaily: true,
-                          hideTrackingNote: true,
-                          showKeyPricingNote: true,
-                          isOutlier: stats.keyBreakdown.some((item) => item.isOutlier),
                       },
                   ]
                 : []),
@@ -1148,10 +1115,7 @@ class CombatStatsUI {
                 label: t('combatStatsUi.dailyProfitLabel'),
                 value: t('combatStatsUi.perDaySuffix', { value: formatNum(stats.dailyProfit[priceKey]) }),
                 color: stats.dailyProfit[priceKey] >= 0 ? '#51cf66' : '#ff6b6b',
-                isOutlier:
-                    stats.income.isOutlier ||
-                    stats.consumableBreakdown.some((item) => item.isOutlier) ||
-                    (stats.keyBreakdown || []).some((item) => item.isOutlier),
+                isOutlier: stats.income.isOutlier || consumableCosts.isOutlier || keyCosts.isOutlier,
             },
             ...(stats.actualVsExpected && config.getSettingValue('combatStats_showLootLuck', true)
                 ? (() => {
@@ -1294,7 +1258,6 @@ class CombatStatsUI {
                 value.title = row.title;
             }
 
-            // Add expandable indicator if applicable
             if (row.expandable) {
                 rowDiv.style.cursor = 'pointer';
                 rowDiv.style.userSelect = 'none';
@@ -1308,7 +1271,6 @@ class CombatStatsUI {
                     label.textContent = (isExpanded ? '▼ ' : '▶ ') + row.label;
 
                     if (isExpanded) {
-                        // Create breakdown
                         breakdownDiv = document.createElement('div');
                         breakdownDiv.className = 'toolasha-combat-stats-breakdown';
                         // Like the Drops list, an open breakdown fills its card and never widens it
@@ -1326,24 +1288,14 @@ class CombatStatsUI {
                         `;
 
                         if (row.itemDeltas) {
-                            const header = document.createElement('div');
-                            header.style.cssText = `
-                                display: grid;
-                                grid-template-columns: 2fr 1fr 1fr 1fr;
-                                gap: 10px;
-                                font-weight: bold;
-                                margin-bottom: 5px;
-                                padding-bottom: 5px;
-                                border-bottom: 1px solid #4a4a4a;
-                                color: ${textColor};
-                            `;
-                            header.innerHTML = `
-                                <span>${t('settings.itemLabel')}</span>
-                                <span style="text-align: right;">${t('combatStatsUi.actualPerDayColumn')}</span>
-                                <span style="text-align: right;">${t('combatStatsUi.expectedPerDayColumn')}</span>
-                                <span style="text-align: right;">${t('combatStatsUi.valueDeltaColumn')}</span>
-                            `;
-                            breakdownDiv.appendChild(header);
+                            breakdownDiv.appendChild(
+                                breakdownHeader(textColor, [
+                                    t('settings.itemLabel'),
+                                    t('combatStatsUi.actualPerDayColumn'),
+                                    t('combatStatsUi.expectedPerDayColumn'),
+                                    t('combatStatsUi.valueDeltaColumn'),
+                                ])
+                            );
 
                             if (row.itemDeltas.length === 0) {
                                 const emptyNote = document.createElement('div');
@@ -1355,9 +1307,7 @@ class CombatStatsUI {
                             for (const item of row.itemDeltas) {
                                 const itemRow = document.createElement('div');
                                 itemRow.style.cssText = `
-                                    display: grid;
-                                    grid-template-columns: 2fr 1fr 1fr 1fr;
-                                    gap: 10px;
+                                    ${BREAKDOWN_GRID}
                                     margin-bottom: 3px;
                                     color: ${textColor};
                                 `;
@@ -1427,7 +1377,6 @@ class CombatStatsUI {
                                 breakdownDiv.appendChild(skillRow);
                             }
                         } else if (row.incomeBreakdown) {
-                            // Pricing mode label
                             const pricingMode = config.getSettingValue('profitCalc_pricingMode') || 'hybrid';
                             const pricingNote = document.createElement('div');
                             pricingNote.style.cssText = `
@@ -1440,33 +1389,19 @@ class CombatStatsUI {
                             });
                             breakdownDiv.appendChild(pricingNote);
 
-                            // Column header
-                            const incomeHeader = document.createElement('div');
-                            incomeHeader.style.cssText = `
-                                display: grid;
-                                grid-template-columns: 2fr 1fr 1fr 1fr;
-                                gap: 10px;
-                                font-weight: bold;
-                                margin-bottom: 5px;
-                                padding-bottom: 5px;
-                                border-bottom: 1px solid #4a4a4a;
-                                color: ${textColor};
-                            `;
-                            incomeHeader.innerHTML = `
-                                <span>${t('combatStatsUi.chestColumnHeader')}</span>
-                                <span style="text-align: right;">${t('combatStatsUi.receivedColumnHeader')}</span>
-                                <span style="text-align: right;">${t('combatStatsUi.evEachColumnHeader')}</span>
-                                <span style="text-align: right;">${t('combatStatsUi.totalEvColumnHeader')}</span>
-                            `;
-                            breakdownDiv.appendChild(incomeHeader);
+                            breakdownDiv.appendChild(
+                                breakdownHeader(textColor, [
+                                    t('combatStatsUi.chestColumnHeader'),
+                                    t('combatStatsUi.receivedColumnHeader'),
+                                    t('combatStatsUi.evEachColumnHeader'),
+                                    t('combatStatsUi.totalEvColumnHeader'),
+                                ])
+                            );
 
-                            // One row per chest type
                             for (const chest of row.incomeBreakdown) {
                                 const chestRow = document.createElement('div');
                                 chestRow.style.cssText = `
-                                    display: grid;
-                                    grid-template-columns: 2fr 1fr 1fr 1fr;
-                                    gap: 10px;
+                                    ${BREAKDOWN_GRID}
                                     margin-bottom: 3px;
                                     color: ${textColor};
                                     cursor: pointer;
@@ -1571,28 +1506,9 @@ class CombatStatsUI {
                                 breakdownDiv.appendChild(chestRow);
                             }
 
-                            // Grand total
-                            const incomeTotalRow = document.createElement('div');
-                            incomeTotalRow.style.cssText = `
-                                display: grid;
-                                grid-template-columns: 2fr 1fr 1fr 1fr;
-                                gap: 10px;
-                                margin-top: 5px;
-                                padding-top: 5px;
-                                border-top: 1px solid #4a4a4a;
-                                font-weight: bold;
-                                color: ${textColor};
-                            `;
-                            incomeTotalRow.innerHTML = `
-                                <span>${t('guildCreditValue.totalRowLabel')}</span>
-                                <span></span>
-                                <span></span>
-                                <span style="text-align: right;">${row.value}</span>
-                            `;
-                            breakdownDiv.appendChild(incomeTotalRow);
+                            breakdownDiv.appendChild(breakdownTotal(textColor, row.value));
                         } else if (row.breakdown && row.breakdown.length > 0) {
-                            // Add key pricing note if applicable
-                            if (row.showKeyPricingNote) {
+                            if (row.isKeyCost) {
                                 const keyPricing = getKeyPricingModeSetting();
                                 const keyPricingNote = document.createElement('div');
                                 keyPricingNote.style.cssText = `
@@ -1612,33 +1528,19 @@ class CombatStatsUI {
                                 breakdownDiv.appendChild(keyPricingNote);
                             }
 
-                            // Add header
-                            const header = document.createElement('div');
-                            header.style.cssText = `
-                                display: grid;
-                                grid-template-columns: 2fr 1fr 1fr 1fr;
-                                gap: 10px;
-                                font-weight: bold;
-                                margin-bottom: 5px;
-                                padding-bottom: 5px;
-                                border-bottom: 1px solid #4a4a4a;
-                                color: ${textColor};
-                            `;
-                            header.innerHTML = `
-                                <span>${t('settings.itemLabel')}</span>
-                                <span style="text-align: right;">${t('combatStatsUi.consumedColumnHeader')}</span>
-                                <span style="text-align: right;">${t('combatStatsUi.priceColumnHeader')}</span>
-                                <span style="text-align: right;">${t('labSim.colCost')}</span>
-                            `;
-                            breakdownDiv.appendChild(header);
+                            breakdownDiv.appendChild(
+                                breakdownHeader(textColor, [
+                                    t('settings.itemLabel'),
+                                    t('combatStatsUi.consumedColumnHeader'),
+                                    t('combatStatsUi.priceColumnHeader'),
+                                    t('labSim.colCost'),
+                                ])
+                            );
 
-                            // Add each item
                             for (const item of row.breakdown) {
                                 const itemRow = document.createElement('div');
                                 itemRow.style.cssText = `
-                                    display: grid;
-                                    grid-template-columns: 2fr 1fr 1fr 1fr;
-                                    gap: 10px;
+                                    ${BREAKDOWN_GRID}
                                     margin-bottom: 3px;
                                     color: ${textColor};
                                 `;
@@ -1647,8 +1549,6 @@ class CombatStatsUI {
                                 // For total: show actual quantities and costs for this session
                                 const displayQty = row.isDaily ? item.consumedPerDay : item.count;
 
-                                const displayPrice = item.pricePerItem; // Price stays the same
-
                                 const displayCost = row.isDaily
                                     ? item.consumedPerDay * item.pricePerItem
                                     : item.totalCost;
@@ -1656,15 +1556,15 @@ class CombatStatsUI {
                                 itemRow.innerHTML = `
                                     <span>${getItemName(item.itemHrid, item.itemName)}</span>
                                     <span style="text-align: right;">${formatQuantity(displayQty, formatNum)}</span>
-                                    <span style="text-align: right;">${formatNum(displayPrice)}${buildOutlierPriceWarningIcon(item.isOutlier)}</span>
+                                    <span style="text-align: right;">${formatNum(item.pricePerItem)}${buildOutlierPriceWarningIcon(item.isOutlier)}</span>
                                     <span style="text-align: right; color: #ff6b6b;">${formatNum(displayCost)}</span>
                                 `;
                                 breakdownDiv.appendChild(itemRow);
 
-                                // Cheapest key pricing (row.showKeyPricingNote): when crafting the
+                                // Cheapest key pricing (row.isKeyCost): when crafting the
                                 // key beats buying it, show the same materials/craft-steps
                                 // breakdown Best Crafting Plan itself renders in the action panel.
-                                if (row.showKeyPricingNote && item.craftPlan) {
+                                if (row.isKeyCost && item.craftPlan) {
                                     const craftBreakdown = renderCraftingPlanBreakdown(item.craftPlan);
                                     craftBreakdown.style.cssText = `
                                         margin: 2px 0 6px 16px;
@@ -1692,28 +1592,10 @@ class CombatStatsUI {
                                 }
                             }
 
-                            // Add total row
-                            const totalRow = document.createElement('div');
-                            totalRow.style.cssText = `
-                                display: grid;
-                                grid-template-columns: 2fr 1fr 1fr 1fr;
-                                gap: 10px;
-                                margin-top: 5px;
-                                padding-top: 5px;
-                                border-top: 1px solid #4a4a4a;
-                                font-weight: bold;
-                                color: ${textColor};
-                            `;
-                            totalRow.innerHTML = `
-                                <span>${t('guildCreditValue.totalRowLabel')}</span>
-                                <span></span>
-                                <span></span>
-                                <span style="text-align: right; color: #ff6b6b;">${row.value}</span>
-                            `;
-                            breakdownDiv.appendChild(totalRow);
+                            breakdownDiv.appendChild(breakdownTotal(textColor, row.value, '#ff6b6b'));
 
                             // Add tracking info note (consumables only)
-                            if (row.breakdown.length > 0 && !row.hideTrackingNote) {
+                            if (!row.isKeyCost) {
                                 const trackingNote = document.createElement('div');
                                 trackingNote.style.cssText = `
                                     margin-top: 8px;
@@ -1724,7 +1606,6 @@ class CombatStatsUI {
                                     font-style: italic;
                                 `;
 
-                                // Format tracking duration
                                 const formatTrackingDuration = (seconds) => {
                                     if (seconds < 60) return t('combatStatsUi.trackingSeconds', { seconds });
                                     if (seconds < 3600) {
@@ -1739,7 +1620,6 @@ class CombatStatsUI {
                                             ? t('combatStatsUi.trackingHoursMinutes', { hours: h, minutes: m })
                                             : t('combatStatsUi.trackingHours', { hours: h });
                                     }
-                                    // Days
                                     const d = Math.floor(seconds / 86400);
                                     const h = Math.floor((seconds % 86400) / 3600);
                                     if (d >= 30) {
@@ -1759,26 +1639,22 @@ class CombatStatsUI {
                                 const trackingDuration = Math.floor(firstItem.elapsedSeconds || 0);
                                 const hasActualData = firstItem.actualConsumed > 0;
 
-                                if (!hasActualData) {
-                                    trackingNote.textContent = t('combatStatsUi.noConsumptionYetNote', {
+                                trackingNote.textContent = t(
+                                    hasActualData ? 'combatStatsUi.blendNote' : 'combatStatsUi.noConsumptionYetNote',
+                                    {
                                         duration: formatTrackingDuration(trackingDuration),
-                                    });
-                                } else {
-                                    trackingNote.textContent = t('combatStatsUi.blendNote', {
-                                        duration: formatTrackingDuration(trackingDuration),
-                                    });
-                                }
+                                    }
+                                );
 
                                 breakdownDiv.appendChild(trackingNote);
                             }
-                        } else if (breakdownDiv) {
+                        } else {
                             breakdownDiv.textContent = t('combatStatsUi.noConsumablesUsedMessage');
                             breakdownDiv.style.color = '#888';
                         }
 
                         rowDiv.after(breakdownDiv);
                     } else if (breakdownDiv) {
-                        // Collapse - remove breakdown
                         breakdownDiv.remove();
                         breakdownDiv = null;
                     }
@@ -1790,7 +1666,6 @@ class CombatStatsUI {
             targetContainer.appendChild(rowDiv);
         }
 
-        // Drop list
         if (stats.lootList && stats.lootList.length > 0) {
             const dropHeader = document.createElement('div');
             const dropsCollapsed = this.collapsedDrops?.has(stats.name) ?? false;
@@ -1856,7 +1731,6 @@ class CombatStatsUI {
             `;
             dropList.appendChild(dropColumnsHeader);
 
-            // Show ALL items with icons
             for (const item of stats.lootList) {
                 const itemDiv = document.createElement('div');
                 itemDiv.style.cssText = `
@@ -1875,28 +1749,15 @@ class CombatStatsUI {
                 `;
                 itemDiv.appendChild(nameCell);
 
-                // Create item icon
                 if (item.itemHrid && itemsSpriteUrl) {
                     const iconSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
                     iconSvg.setAttribute('width', '16');
                     iconSvg.setAttribute('height', '16');
                     iconSvg.style.flexShrink = '0';
 
-                    // Determine icon name based on HRID type
-                    let iconName;
-                    if (item.itemHrid.startsWith('/items/')) {
-                        // Regular items: /items/cheese → cheese
-                        iconName = item.itemHrid.split('/').pop();
-                    } else if (item.itemHrid.startsWith('/ability_books/')) {
-                        // Ability books: /ability_books/fireball → ability_book
-                        iconName = 'ability_book';
-                    } else if (item.itemHrid === '/consumables/coin') {
-                        // Coins: /consumables/coin → coin
-                        iconName = 'coin';
-                    } else {
-                        // Other types: extract last part of HRID
-                        iconName = item.itemHrid.split('/').pop();
-                    }
+                    const iconName = item.itemHrid.startsWith('/ability_books/')
+                        ? 'ability_book'
+                        : item.itemHrid.split('/').pop();
 
                     const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
                     use.setAttribute('href', `${itemsSpriteUrl}#${iconName}`);
@@ -1905,20 +1766,19 @@ class CombatStatsUI {
                     nameCell.appendChild(iconSvg);
                 }
 
-                // Create text content with KMB formatting
                 const textSpan = document.createElement('span');
                 const rarityColor = this.getRarityColor(item.rarity);
                 textSpan.innerHTML = `<span style="color: ${textColor};">${formatNum(item.count)}</span> <span style="color: ${rarityColor};">× ${getItemName(item.itemHrid, item.itemName)}</span>`;
                 nameCell.appendChild(textSpan);
 
-                const each = item.valueEach ? item.valueEach[priceKey] : null;
-                const eachCell = document.createElement('span');
-                eachCell.style.cssText = `text-align: right; color: ${textColor};`;
-                eachCell.textContent = each !== null && each !== undefined ? formatNum(each) : '—';
-                const totalCell = document.createElement('span');
-                totalCell.style.cssText = `text-align: right; color: ${textColor};`;
-                totalCell.textContent = each !== null && each !== undefined ? formatNum(each * item.count) : '—';
-                itemDiv.append(eachCell, totalCell);
+                const each = item.valueEach?.[priceKey];
+                const hasValue = each !== null && each !== undefined;
+                for (const value of hasValue ? [each, each * item.count] : [null, null]) {
+                    const cell = document.createElement('span');
+                    cell.style.cssText = `text-align: right; color: ${textColor};`;
+                    cell.textContent = hasValue ? formatNum(value) : '—';
+                    itemDiv.appendChild(cell);
+                }
 
                 // Attach EV tooltip for openable containers (chests, crates, etc.)
                 if (
@@ -1937,7 +1797,6 @@ class CombatStatsUI {
             statsContainer.appendChild(dropList);
         }
 
-        // Assemble card
         card.appendChild(nameHeader);
         card.appendChild(statsContainer);
 
@@ -2066,7 +1925,7 @@ class CombatStatsUI {
         tooltip.innerHTML = html;
         document.body.appendChild(tooltip);
 
-        // Measure after paint so offsetHeight is accurate
+        // Read layout with the hidden tooltip attached to the document.
         const rect = itemDiv.getBoundingClientRect();
         const tipW = tooltip.offsetWidth || 320;
         const tipH = tooltip.offsetHeight;
@@ -2148,11 +2007,7 @@ class CombatStatsUI {
 
         this.closePopup();
 
-        // Remove injected buttons
-        const buttons = document.querySelectorAll('.toolasha-combat-stats-btn');
-        for (const button of buttons) {
-            button.remove();
-        }
+        this.removeButton();
 
         this.isInitialized = false;
     }

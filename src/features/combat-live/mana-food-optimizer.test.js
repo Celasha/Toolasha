@@ -16,6 +16,7 @@ const itemDetailMap = {
         consumableDetail: { manapointRestore: 999, cooldownDuration: 60 * NS },
         usableInActionTypeMap: { '/action_types/combat': false },
     },
+    '/items/no_cooldown': { consumableDetail: { manapointRestore: 10 } },
     '/items/rock': {},
 };
 
@@ -68,6 +69,16 @@ describe('optimizeManaFood', () => {
 
         expect(result.items.map((item) => item.hrid).sort()).toEqual(['/items/gummy', '/items/yogurt']);
         expect(result.totalPerMinute).toBe(90);
+    });
+
+    test('equal daily cost favors one food over two', () => {
+        const result = optimizeManaFood({
+            foods,
+            priceOf: (hrid) => (hrid === '/items/star_yogurt' ? { price: 1400 } : priceOf(hrid)),
+            targetPerMinute: 90,
+            slots: 2,
+        });
+        expect(result.items.map((item) => item.hrid)).toEqual(['/items/star_yogurt']);
     });
 
     test('says so when the target cannot be reached, and gives the most mana it can', () => {

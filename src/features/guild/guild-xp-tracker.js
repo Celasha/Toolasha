@@ -14,12 +14,9 @@ import dataManager from '../../core/data-manager.js';
 import webSocketHook from '../../core/websocket.js';
 import storage from '../../core/storage.js';
 import config from '../../core/config.js';
+import { pushXP, calcXPH, WINDOW_10M, WINDOW_1H, WINDOW_1D, WINDOW_1W } from '../leaderboard/xp-history.js';
 
 const STORE_NAME = 'guildHistory';
-const WINDOW_10M = 10 * 60 * 1000;
-const WINDOW_1H = 60 * 60 * 1000;
-const WINDOW_1D = 24 * 60 * 60 * 1000;
-const WINDOW_1W = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * Guild level experience table (same thresholds as skill levels).
@@ -45,63 +42,6 @@ const LEVEL_EXPERIENCE_TABLE = [
     66280594953, 71979889960, 78159982881, 84860719814, 92125192822, 100000000000,
 ];
 
-// ─── History compaction helpers ──────────────────────────────────────────────
-// Same compaction rules as src/features/skills/xp-tracker.js
-
-/**
- * Append an XP data point to a history array, compacting as needed.
- * @param {Array} arr - Existing history array (mutated in place)
- * @param {{t: number, xp: number}} d - New data point
- */
-function pushXP(arr, d) {
-    if (arr.length === 0 || d.xp >= arr[arr.length - 1].xp) {
-        arr.push(d);
-    } else {
-        return; // XP should never decrease
-    }
-
-    if (arr.length <= 2) return;
-
-    // Rule 1: within the last 10 minutes, keep only first + last
-    let recentLength = 0;
-    for (let i = arr.length - 1; i >= 0; i--) {
-        if (d.t - arr[i].t <= WINDOW_10M) {
-            recentLength++;
-        } else {
-            break;
-        }
-    }
-    if (recentLength > 2) {
-        arr.splice(arr.length - recentLength + 1, recentLength - 2);
-    }
-
-    // Rule 2: collapse consecutive same-XP entries within 1 hour
-    let sameLength = 0;
-    for (let i = arr.length - 1; i >= 0; i--) {
-        if (arr[i].xp === d.xp && d.t - arr[i].t <= WINDOW_1H) {
-            sameLength++;
-        } else {
-            break;
-        }
-    }
-    if (sameLength > 1) {
-        arr.splice(arr.length - sameLength, sameLength - 1);
-    }
-
-    // Rule 3: drop entries older than 1 week
-    let oldLength = 0;
-    for (let i = 0; i < arr.length; i++) {
-        if (d.t - arr[i].t > WINDOW_1W) {
-            oldLength++;
-        } else {
-            break;
-        }
-    }
-    if (oldLength > 0) {
-        arr.splice(0, oldLength);
-    }
-}
-
 // Histories are compacted from the tail. XP rates only need the endpoints of
 // the same contiguous suffix, not a copy of every sample in the window.
 function intervalStart(arr, interval) {
@@ -115,20 +55,6 @@ function intervalRate(arr, interval) {
     const first = intervalStart(arr, interval);
     return first < arr.length - 1 ? calcXPH(arr[first], arr[arr.length - 1]) : 0;
 }
-
-/**
- * Calculate XP/hr between two data points.
- * @param {{t: number, xp: number}} prev
- * @param {{t: number, xp: number}} cur
- * @returns {number} XP per hour
- */
-function calcXPH(prev, cur) {
-    const tDeltaMs = cur.t - prev.t;
-    if (tDeltaMs <= 0) return 0;
-    return ((cur.xp - prev.xp) / tDeltaMs) * 3600000;
-}
-
-// ─── Stats calculation ──────────────────────────────────────────────────────
 
 /**
  * Compute XP/hr stats for a history array.
@@ -178,9 +104,8 @@ function calcTimeToLevel(currentXP, xpPerHour) {
     if (nextLvlIndex < 0) return null;
 
     const xpTillLevel = LEVEL_EXPERIENCE_TABLE[nextLvlIndex] - currentXP;
-    if (xpTillLevel <= 0) return null;
 
-    return (xpTillLevel / xpPerHour) * 3600000;
+    return (xpTillLevel / xpPerHour) * WINDOW_1H;
 }
 
 // ─── Next level-earned member slot (+1) ──────────────────────────────────────
@@ -270,11 +195,19 @@ function calcNextMemberSlotETA(guildLevel, currentXP, xpHistory, levelExperience
         return { targetLevel, xpRemaining, status: 'zero-rate', rateBasis: rateResult.basis };
     }
 
-    const etaMs = (xpRemaining / rateResult.rate) * 3600000;
+    const etaMs = (xpRemaining / rateResult.rate) * WINDOW_1H;
     return { targetLevel, xpRemaining, status: 'ok', etaMs, rateBasis: rateResult.basis, rateValue: rateResult.rate };
 }
 
-// ─── Tracker class ──────────────────────────────────────────────────────────
+function appendXP(history, key, point) {
+    if (!history[key]) history[key] = [];
+    pushXP(history[key], point);
+}
+
+function guildIdFromMembers(members, fallback = null) {
+    const [first] = Object.keys(members);
+    return first === undefined ? fallback : members[first].guildID;
+}
 
 class GuildXPTracker {
     constructor() {
@@ -296,17 +229,14 @@ class GuildXPTracker {
         if (this.initialized) return;
         if (!config.getSetting('guildXPTracker', true)) return;
 
-        // Bind handlers
         this._boundOnCharacterInit = (data) => this._onCharacterInit(data);
         this._boundOnGuildUpdated = (data) => this._onGuildUpdated(data);
         this._boundOnMembersUpdated = (data) => this._onMembersUpdated(data);
         this._boundOnLeaderboardUpdated = (data) => this._onLeaderboardUpdated(data);
 
-        // Register dataManager listener for init data
         dataManager.on('character_initialized', this._boundOnCharacterInit);
         this.unregisterHandlers.push(() => dataManager.off('character_initialized', this._boundOnCharacterInit));
 
-        // Register WebSocket listeners
         webSocketHook.on('guild_updated', this._boundOnGuildUpdated);
         webSocketHook.on('guild_characters_updated', this._boundOnMembersUpdated);
         webSocketHook.on('leaderboard_updated', this._boundOnLeaderboardUpdated);
@@ -319,12 +249,37 @@ class GuildXPTracker {
             webSocketHook.off('guild_trial_signup_updated', this._boundOnTrialSignupUpdated);
         });
 
-        // If character data already loaded, initialize immediately
         if (dataManager.characterData) {
             await this._onCharacterInit(dataManager.characterData);
         }
 
         this.initialized = true;
+    }
+
+    _updateMemberMeta(guildCharacterMap, sharableMap) {
+        for (const [charId, sharableData] of Object.entries(sharableMap)) {
+            const guildChar = guildCharacterMap[charId];
+            const inviterId = guildChar?.inviterCharacterID;
+            this.memberMeta[charId] = {
+                name: sharableData.name,
+                gameMode: sharableData.gameMode,
+                joinTime: guildChar?.joinTime || null,
+                invitedBy: sharableMap[inviterId]?.name || null,
+                inactiveTime: sharableData.inactiveTime || null,
+                isOnline: sharableData.isOnline || false,
+                actionType: sharableData.actionType || '',
+                hideOnlineStatus: sharableData.hideOnlineStatus || false,
+                signedUpSkillingTrialHrid: guildChar?.signedUpSkillingTrialHrid || '',
+                signedUpCombatTrialHrid: guildChar?.signedUpCombatTrialHrid || '',
+                signupWeekStartAt: guildChar?.signupWeekStartAt || null,
+            };
+        }
+    }
+
+    _recordMemberXP(guildCharacterMap, t) {
+        for (const [charId, guildChar] of Object.entries(guildCharacterMap)) {
+            appendXP(this.memberXPHistory, charId, { t, xp: guildChar.guildExperience });
+        }
     }
 
     /**
@@ -347,32 +302,11 @@ class GuildXPTracker {
         const guildCharacterMap = data.guildCharacterMap || {};
         const sharableMap = data.guildSharableCharacterMap || {};
 
-        const charIds = Object.keys(guildCharacterMap);
-        if (charIds.length > 0) {
-            this.ownGuildID = guildCharacterMap[charIds[0]].guildID;
-        }
+        this.ownGuildID = guildIdFromMembers(guildCharacterMap, this.ownGuildID);
 
-        // Build member metadata
         this.memberMeta = {};
-        for (const [charId, sharableData] of Object.entries(sharableMap)) {
-            const guildChar = guildCharacterMap[charId];
-            const inviterId = guildChar?.inviterCharacterID;
-            this.memberMeta[charId] = {
-                name: sharableData.name,
-                gameMode: sharableData.gameMode,
-                joinTime: guildChar?.joinTime || null,
-                invitedBy: sharableMap[inviterId]?.name || null,
-                inactiveTime: sharableData.inactiveTime || null,
-                isOnline: sharableData.isOnline || false,
-                actionType: sharableData.actionType || '',
-                hideOnlineStatus: sharableData.hideOnlineStatus || false,
-                signedUpSkillingTrialHrid: guildChar?.signedUpSkillingTrialHrid || '',
-                signedUpCombatTrialHrid: guildChar?.signedUpCombatTrialHrid || '',
-                signupWeekStartAt: guildChar?.signupWeekStartAt || null,
-            };
-        }
+        this._updateMemberMeta(guildCharacterMap, sharableMap);
 
-        // Load persisted histories
         this.guildXPHistory = await storage.get(`guildXP_${guildName}`, STORE_NAME, {});
         if (this.ownGuildID) {
             this.memberXPHistory = await storage.get(`memberXP_${this.ownGuildID}`, STORE_NAME, {});
@@ -380,21 +314,10 @@ class GuildXPTracker {
 
         const t = data.currentTimestamp ? +new Date(data.currentTimestamp) : Date.now();
 
-        // Record guild XP snapshot
-        if (!this.guildXPHistory[guildName]) {
-            this.guildXPHistory[guildName] = [];
-        }
-        pushXP(this.guildXPHistory[guildName], { t, xp: guildXP });
+        appendXP(this.guildXPHistory, guildName, { t, xp: guildXP });
 
-        // Record member XP snapshots
-        for (const [charId, guildChar] of Object.entries(guildCharacterMap)) {
-            if (!this.memberXPHistory[charId]) {
-                this.memberXPHistory[charId] = [];
-            }
-            pushXP(this.memberXPHistory[charId], { t, xp: guildChar.guildExperience });
-        }
+        this._recordMemberXP(guildCharacterMap, t);
 
-        // Persist
         await storage.set(`guildXP_${guildName}`, this.guildXPHistory, STORE_NAME, true);
         if (this.ownGuildID) {
             await storage.set(`memberXP_${this.ownGuildID}`, this.memberXPHistory, STORE_NAME, true);
@@ -416,12 +339,7 @@ class GuildXPTracker {
         this.guildType = guild.guildType || this.guildType;
         this.currentWeekStartAt = guild.currentWeekStartAt || this.currentWeekStartAt;
 
-        if (!this.guildXPHistory[name]) {
-            this.guildXPHistory[name] = [];
-        }
-
-        const t = Date.now();
-        pushXP(this.guildXPHistory[name], { t, xp: guild.experience });
+        appendXP(this.guildXPHistory, name, { t: Date.now(), xp: guild.experience });
         storage.set(`guildXP_${name}`, this.guildXPHistory, STORE_NAME);
     }
 
@@ -436,8 +354,7 @@ class GuildXPTracker {
         this.lastMembersUpdateTime = Date.now();
 
         // Detect guild change (same character, different guild)
-        const charIds = Object.keys(guildCharacterMap);
-        const newGuildID = charIds.length > 0 ? guildCharacterMap[charIds[0]].guildID : null;
+        const newGuildID = guildIdFromMembers(guildCharacterMap);
 
         if (newGuildID && this.ownGuildID && newGuildID !== this.ownGuildID) {
             // Guild switched — clear stale member data and load fresh from storage
@@ -449,33 +366,11 @@ class GuildXPTracker {
             this.ownGuildID = newGuildID;
         }
 
-        // Update member metadata
-        for (const [charId, sharableData] of Object.entries(sharableMap)) {
-            const guildChar = guildCharacterMap[charId];
-            const inviterId = guildChar?.inviterCharacterID;
-            this.memberMeta[charId] = {
-                name: sharableData.name,
-                gameMode: sharableData.gameMode,
-                joinTime: guildChar?.joinTime || null,
-                invitedBy: sharableMap[inviterId]?.name || null,
-                inactiveTime: sharableData.inactiveTime || null,
-                isOnline: sharableData.isOnline || false,
-                actionType: sharableData.actionType || '',
-                hideOnlineStatus: sharableData.hideOnlineStatus || false,
-                signedUpSkillingTrialHrid: guildChar?.signedUpSkillingTrialHrid || '',
-                signedUpCombatTrialHrid: guildChar?.signedUpCombatTrialHrid || '',
-                signupWeekStartAt: guildChar?.signupWeekStartAt || null,
-            };
-        }
+        this._updateMemberMeta(guildCharacterMap, sharableMap);
 
         const t = Date.now();
 
-        for (const [charId, guildChar] of Object.entries(guildCharacterMap)) {
-            if (!this.memberXPHistory[charId]) {
-                this.memberXPHistory[charId] = [];
-            }
-            pushXP(this.memberXPHistory[charId], { t, xp: guildChar.guildExperience });
-        }
+        this._recordMemberXP(guildCharacterMap, t);
 
         if (this.ownGuildID) {
             storage.set(`memberXP_${this.ownGuildID}`, this.memberXPHistory, STORE_NAME);
@@ -512,10 +407,7 @@ class GuildXPTracker {
             const xp = row.value2;
             if (!name || xp === undefined) continue;
 
-            if (!this.guildXPHistory[name]) {
-                this.guildXPHistory[name] = [];
-            }
-            pushXP(this.guildXPHistory[name], { t, xp });
+            appendXP(this.guildXPHistory, name, { t, xp });
         }
 
         if (this.ownGuildName) {
@@ -619,9 +511,7 @@ class GuildXPTracker {
      * @returns {number|null}
      */
     getCurrentGuildXP(guildName) {
-        const history = this.guildXPHistory[guildName];
-        if (!history || history.length === 0) return null;
-        return history[history.length - 1].xp;
+        return this.guildXPHistory[guildName]?.at(-1)?.xp ?? null;
     }
 
     /**
@@ -630,21 +520,20 @@ class GuildXPTracker {
      * @returns {number|null}
      */
     getMemberXP(characterID) {
-        const history = this.memberXPHistory[characterID];
-        if (!history || history.length === 0) return null;
-        return history[history.length - 1].xp;
+        return this.memberXPHistory[characterID]?.at(-1)?.xp ?? null;
     }
 
     /**
      * Calculate time to next guild level.
      * @param {string} guildName
+     * @param {Object} [overviewStats] - Rates already computed by the overview
      * @returns {number|null} Milliseconds, or null
      */
-    getTimeToLevel(guildName) {
+    getTimeToLevel(guildName, overviewStats) {
         const currentXP = this.getCurrentGuildXP(guildName);
         if (currentXP === null) return null;
 
-        const stats = this.getGuildStats(guildName, false);
+        const stats = overviewStats ?? this.getGuildStats(guildName, false);
         const rate = stats.lastDayXPH > 0 ? stats.lastDayXPH : stats.lastXPH;
         return calcTimeToLevel(currentXP, rate);
     }

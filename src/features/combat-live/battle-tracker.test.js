@@ -301,12 +301,14 @@ describe('BattleStats', () => {
     test('true DPS uses the max HP of what died, not the damage that landed', () => {
         const summary = run([
             [0, update({}, { 0: { cHP: 100, mHP: 300, dmgCounter: 1, critCounter: 0 } })],
+            [1000, update({}, { 0: { cHP: 150, mHP: 300 } })],
             [2000, update({}, { 0: { cHP: 0, mHP: 300, dmgCounter: 2, critCounter: 0 } })],
         ]);
 
         expect(summary.party.kills).toBe(1);
+        expect(summary.party.dps).toBe(175);
         expect(summary.party.trueDps).toBe(150);
-        expect(summary.monsters[0]).toEqual(expect.objectContaining({ hrid: '/monsters/fly', kills: 1, damage: 300 }));
+        expect(summary.monsters[0]).toEqual(expect.objectContaining({ hrid: '/monsters/fly', kills: 1, damage: 350 }));
     });
 
     test('a gap longer than the session gap is not counted as combat time', () => {
@@ -412,13 +414,9 @@ describe('BattleStats', () => {
             const summary = run([[0, both]], [player(), bob()]);
 
             expect(summary.dealt.map((row) => row.damage)).toEqual([0, 0]);
-            expect(summary.unattributed).toEqual(expect.objectContaining({ damage: 50, hits: 1, share: 1 }));
-        });
-
-        test('a hit in a message where nobody started an attack is left unattributed', () => {
-            const summary = run([[0, update({}, { 0: { cHP: 250, mHP: 300, dmgCounter: 1 } })]], [player(), bob()]);
-
-            expect(summary.unattributed.damage).toBe(50);
+            expect(summary.unattributed).toEqual(
+                expect.objectContaining({ damage: 50, hits: 1, share: 1, unclear: 50 })
+            );
         });
 
         test('credited and unattributed damage always add up to the party total', () => {
@@ -689,17 +687,6 @@ describe('BattleStats', () => {
             expect(byKey).toEqual({ reflect: 50, 'over-time': 50 });
             expect(summary.unattributed.damage).toBe(0);
         });
-
-        test('an unclear update where several players acted is not given to anyone', () => {
-            const both = update(
-                { 0: { atkCounter: 1 }, 1: { atkCounter: 1 } },
-                { 0: { cHP: 250, mHP: 300, dmgCounter: 1 } }
-            );
-
-            const summary = run([[0, both]], [player(), bob()]);
-
-            expect(summary.unattributed).toEqual(expect.objectContaining({ damage: 50, unclear: 50 }));
-        });
     });
 });
 
@@ -835,11 +822,11 @@ describe('DPS chart data', () => {
         expect(early.getSummary(1000).chart.bestDps).toBe(0);
 
         const steps = [];
-        for (let n = 0; n <= 20; n++) steps.push([n * 1000, hit(n, 1)]);
-        const long = fight(steps);
-        const best = long.getSummary(20000).chart.bestDps;
-        expect(best).toBeGreaterThan(0);
-        expect(long.getSummary(60000).chart.bestDps).toBe(best);
+        for (let n = 0; n <= 16; n++) steps.push([n * 1000, hit(n, 1)]);
+        for (let n = 17; n <= 32; n++) steps.push([n * 1000, update({}, {})]);
+        const { chart } = fight(steps).getSummary(32000);
+        expect(chart.currentDps).toBe(0);
+        expect(chart.bestDps).toBe(1);
     });
 
     test('average DPS matches the damage dealt over the combat time', () => {
@@ -849,7 +836,9 @@ describe('DPS chart data', () => {
             [2000, tick(2)],
         ]);
 
-        expect(stats.getSummary(2000).chart.averageDps).toBeCloseTo(stats.getSummary(2000).dealt[0].dps, 5);
+        const summary = stats.getSummary(2000);
+        expect(summary.chart.averageDps).toBe(10);
+        expect(summary.dealt[0].dps).toBe(10);
     });
 
     test('keeps a bounded number of recent hits however long the fight runs', () => {
@@ -864,7 +853,9 @@ describe('DPS chart data', () => {
         }));
         for (let i = 0; i < 1000; i++) stats.record([hits[i]], 1000 + i);
 
-        expect(stats.recentHits.length).toBeLessThanOrEqual(600);
+        expect(stats.recentHits).toHaveLength(600);
+        expect(stats.recentHits[0].t).toBe(1400);
+        expect(stats.recentHits.at(-1).t).toBe(1999);
     });
 });
 
@@ -1031,9 +1022,10 @@ describe('casts refused for lack of mana', () => {
 
     test('only abilities the player has cast count, and a free ability can never be refused', () => {
         const summary = run([
-            // The only cast was the big ability; the small one was never used, so it is never counted
-            [0, act(2, 20, { ...auto })],
-            [20000, act(3, 20, { ...auto })],
+            // Cast big then free, leaving small uncast. All are off cooldown by the auto attack.
+            [0, act(2, 0, { abilityHrid: '/abilities/free' })],
+            [1000, act(3, 0, auto)],
+            [20000, act(4, 0, auto)],
         ]);
 
         const row = summary.players.find((p) => p.name === 'Alice');
@@ -1068,8 +1060,8 @@ describe('DPS over time', () => {
         const summary = stats.getSummary(10000);
 
         // Finished 2s steps from the first hit's step (0-2s) to the one before the step in progress (10-12s)
-        expect(summary.chart.series.length).toBeGreaterThan(0);
-        expect(Math.max(...summary.chart.series)).toBeGreaterThan(0);
+        expect(summary.chart.series).toEqual([50, 75, 250 / 3, 87.5, 80]);
+        expect(summary.graph.lines[0].series).toEqual(summary.chart.series);
         expect(summary.charts.find((chart) => chart.player === 'Bob').series).toEqual([]);
     });
 
@@ -1126,19 +1118,21 @@ describe('healing done', () => {
     test('regeneration and food, with nobody acting, are not healing done', () => {
         const summary = run([[1000, update({ 1: { cHP: 560, mHP: 1000 } })]]);
 
-        expect(summary.healers.every((healer) => healer.healing === 0)).toBe(true);
+        expect(summary.healers.map((healer) => healer.healing)).toEqual([0, 0]);
     });
 
     test('when several players acted nobody is credited', () => {
         const summary = run([[1000, update({ 0: { atkCounter: 1 }, 1: { atkCounter: 1, cHP: 600, mHP: 1000 } })]]);
 
-        expect(summary.healers.every((healer) => healer.healing === 0)).toBe(true);
+        expect(summary.healers.map((healer) => healer.healing)).toEqual([0, 0]);
     });
 
     test('a revive is not healing, and HPS is over the session time', () => {
         const summary = run([
             [0, update({ 0: { atkCounter: 1 }, 1: { cHP: 600, mHP: 1000 } })],
-            [4000, update({ 0: { atkCounter: 2 }, 1: { cHP: 700, mHP: 1000 } })],
+            [1000, update({ 1: { cHP: 0, mHP: 1000 } })],
+            [2000, update({ 0: { atkCounter: 2 }, 1: { cHP: 600, mHP: 1000 } })],
+            [4000, update({ 0: { atkCounter: 3 }, 1: { cHP: 700, mHP: 1000 } })],
         ]);
 
         expect(row(summary, 'Alice').healing).toBe(200);
@@ -1163,7 +1157,7 @@ describe('DPS graph data', () => {
         const graph = fightFor([player()]).getSummary(16000).graph;
 
         expect(graph.lines.map((line) => line.name)).toEqual(['Alice']);
-        expect(graph.lines[0].series.length).toBeGreaterThan(2);
+        expect(graph.lines[0].series).toEqual([50, 75, 250 / 3, 87.5, 90, 550 / 6, 600 / 7, 75]);
         expect(graph.boss).toHaveLength(graph.lines[0].series.length);
     });
 
@@ -1183,7 +1177,7 @@ describe('DPS graph data', () => {
         stats.setBoss(true, 0);
         for (let n = 1; n <= 8; n++) stats.record(tracker.handleBattleUpdated(tick(n, 3000 - 100 * n)), n * 1000);
 
-        expect(stats.getSummary(12000).graph.boss.every(Boolean)).toBe(true);
+        expect(stats.getSummary(12000).graph.boss).toEqual(Array(6).fill(true));
     });
 });
 

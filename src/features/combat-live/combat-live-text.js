@@ -7,7 +7,7 @@ import { formatLargeNumber, timeReadable } from '../../utils/formatters.js';
 
 const NAME_WIDTH = 14;
 
-const pad = (text, width) => (String(text).length > width ? String(text).slice(0, width) : String(text).padEnd(width));
+const pad = (text, width) => String(text).slice(0, width).padEnd(width);
 const number = (value) => formatLargeNumber(Math.round(value));
 const rate = (value) => formatLargeNumber(value, 1);
 
@@ -24,7 +24,7 @@ export function summaryToText(summary, { label = '', date = Date.now() } = {}) {
     const party = summary.party || {};
     lines.push(`Party: ${rate(party.dps || 0)} dps | ${number(party.damage || 0)} damage | ${party.kills || 0} kills`);
 
-    const dealt = [...(summary.dealt || [])].filter((row) => row.damage > 0).sort((a, b) => b.damage - a.damage);
+    const dealt = (summary.dealt || []).filter((row) => row.damage > 0).sort((a, b) => b.damage - a.damage);
     dealt.forEach((row, index) => {
         const share = party.damage > 0 ? Math.round((row.damage / party.damage) * 100) : 0;
         lines.push(
@@ -36,7 +36,7 @@ export function summaryToText(summary, { label = '', date = Date.now() } = {}) {
         lines.push(`Not assigned to a player: ${Math.round((summary.unattributed.share || 0) * 100)}%`);
     }
 
-    const healers = [...(summary.healers || [])].filter((row) => row.healing > 0).sort((a, b) => b.healing - a.healing);
+    const healers = (summary.healers || []).filter((row) => row.healing > 0).sort((a, b) => b.healing - a.healing);
     if (healers.length) {
         lines.push('Healing:');
         for (const row of healers) {
@@ -46,7 +46,7 @@ export function summaryToText(summary, { label = '', date = Date.now() } = {}) {
         }
     }
 
-    const taken = [...(summary.players || [])].filter((row) => row.damage > 0).sort((a, b) => b.damage - a.damage);
+    const taken = (summary.players || []).filter((row) => row.damage > 0).sort((a, b) => b.damage - a.damage);
     if (taken.length) {
         lines.push('Damage taken:');
         for (const row of taken) {
