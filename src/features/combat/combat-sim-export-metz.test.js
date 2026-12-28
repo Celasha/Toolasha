@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     partySkills: [],
     partySharableCharacter: undefined,
     partyWearableItemMap: {},
+    partyProfileExtra: {},
     loadouts: [],
     sharedLoadouts: [],
 }));
@@ -43,6 +44,7 @@ vi.mock('./combat-sim-export.js', () => ({
                 characterSkills: mocks.partySkills,
                 sharableCharacter: mocks.partySharableCharacter,
                 wearableItemMap: mocks.partyWearableItemMap,
+                ...mocks.partyProfileExtra,
             },
         },
     ]),
@@ -125,6 +127,7 @@ describe('Metz export - skilling/owned blocks', () => {
         mocks.partySkills = [];
         mocks.partySharableCharacter = undefined;
         mocks.partyWearableItemMap = {};
+        mocks.partyProfileExtra = {};
         mocks.loadouts = [];
         mocks.sharedLoadouts = [];
     });
@@ -447,6 +450,115 @@ describe('Metz export - skilling/owned blocks', () => {
         const character = await constructMetzCharacterExport();
 
         expect(character.skillExperience).toEqual({ attack: 123456, defense: 54321 });
+    });
+
+    test("totalLevel is the game's own total level row, else the sum of a whole skill list", async () => {
+        mocks.characterData = baseCharacter({
+            characterSkills: [
+                { skillHrid: '/skills/total_level', level: 1612 },
+                { skillHrid: '/skills/attack', level: 120 },
+            ],
+        });
+        expect((await constructMetzCharacterExport()).totalLevel).toBe(1612);
+
+        const skills = Array.from({ length: 16 }, (_unused, index) => ({ skillHrid: `/skills/s${index}`, level: 100 }));
+        mocks.characterData = baseCharacter({ characterSkills: skills });
+        expect((await constructMetzCharacterExport()).totalLevel).toBe(1600);
+
+        mocks.characterData = baseCharacter({ characterSkills: skills.slice(0, 3) });
+        expect('totalLevel' in (await constructMetzCharacterExport())).toBe(false);
+    });
+
+    test('self export carries every talisman, the enhancing setup and the wider enhancing gear list', async () => {
+        const talismans = [
+            { id: 1, slotIndex: 1, modifiers: [{ hrid: '/talisman_modifiers/smite', grade: 6 }] },
+            { id: 2, slotIndex: 0, modifiers: [{ hrid: '/talisman_modifiers/armor', grade: 2 }] },
+        ];
+        mocks.characterData = baseCharacter({
+            characterSkills: [{ skillHrid: '/skills/enhancing', level: 130 }],
+            characterTalismans: talismans,
+            characterGuildBuffMap: {
+                '/guild_buffs/tempo_skilling': { guildBuffHrid: '/guild_buffs/tempo_skilling', level: 12 },
+                '/guild_buffs/tempo_combat': { guildBuffHrid: '/guild_buffs/tempo_combat', level: 20 },
+            },
+            communityBuffs: [
+                { hrid: '/community_buff_types/enhancing_speed', level: 18 },
+                { hrid: '/community_buff_types/experience', level: 20, expireTime: '2000-01-01T00:00:00Z' },
+            ],
+            actionTypeDrinkSlotsMap: {
+                '/action_types/enhancing': [{ itemHrid: '/items/ultra_enhancing_tea' }, null, { itemHrid: '' }],
+            },
+        });
+        mocks.inventory = [
+            {
+                itemHrid: '/items/master_enhancing_charm',
+                enhancementLevel: 3,
+                itemLocationHrid: '/item_locations/inventory',
+            },
+            { itemHrid: '/items/guzzling_pouch', enhancementLevel: 7, itemLocationHrid: '/item_locations/pouch' },
+            {
+                itemHrid: '/items/necklace_of_efficiency',
+                enhancementLevel: 5,
+                itemLocationHrid: '/item_locations/inventory',
+            },
+        ];
+        mocks.itemDetailMap = {
+            '/items/master_enhancing_charm': {
+                equipmentDetail: { type: '/equipment_types/charm', noncombatStats: { enhancingExperience: 0.05 } },
+            },
+            '/items/guzzling_pouch': {
+                equipmentDetail: { type: '/equipment_types/pouch', noncombatStats: { drinkConcentration: 0.1 } },
+            },
+            '/items/necklace_of_efficiency': {
+                equipmentDetail: { type: '/equipment_types/neck', noncombatStats: { skillingEfficiency: 0.02 } },
+            },
+        };
+
+        const character = await constructMetzCharacterExport();
+
+        expect(character.testServer).toEqual({ loginTalismans: { characterTalismans: talismans } });
+        expect(character.skilling.enhancing).toEqual({
+            shrines: { tempo: 12, scholar: 0 },
+            communityBuffs: { enhancingSpeed: 18, experience: 0 },
+            drinks: ['/items/ultra_enhancing_tea'],
+        });
+        expect(character.skilling.speedGear).toEqual([
+            { itemHrid: '/items/master_enhancing_charm', enhancementLevel: 3 },
+            { itemHrid: '/items/guzzling_pouch', enhancementLevel: 7 },
+        ]);
+    });
+
+    test('a character with no talismans and no enhancing data carries neither block', async () => {
+        mocks.characterData = baseCharacter({ characterTalismans: [] });
+
+        const character = await constructMetzCharacterExport();
+
+        expect('testServer' in character).toBe(false);
+        expect('skilling' in character).toBe(false);
+    });
+
+    test('party member talismans and skilling shrines are read from the shared profile', async () => {
+        const slottedTalismans = [{ id: 9, slotIndex: 2, modifiers: [{ hrid: '/talisman_modifiers/echo', grade: 3 }] }];
+        mocks.characterData = baseCharacter({
+            partyInfo: { partySlotMap: { a: { characterID: 'party-1' } } },
+            communityBuffs: [{ hrid: '/community_buff_types/experience', level: 20 }],
+            actionTypeDrinkSlotsMap: { '/action_types/enhancing': [{ itemHrid: '/items/ultra_enhancing_tea' }] },
+        });
+        mocks.partySkills = [{ skillHrid: '/skills/total_level', level: 1500 }];
+        mocks.partyProfileExtra = {
+            slottedTalismans,
+            guildBuffLevelMap: { '/guild_buffs/scholar_skilling': 9 },
+        };
+
+        const team = await constructMetzTeamExport();
+        const teammate = team.find((p) => p.name === 'Teammate');
+
+        expect(teammate.testServer).toEqual({ profileTalismans: { slottedTalismans } });
+        expect(teammate.totalLevel).toBe(1500);
+        expect(teammate.skilling.enhancing).toEqual({
+            shrines: { tempo: 0, scholar: 9 },
+            communityBuffs: { enhancingSpeed: 0, experience: 20 },
+        });
     });
 
     test('skillExperience is omitted entirely when no combat skill carries an experience value', async () => {
