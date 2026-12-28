@@ -14,6 +14,7 @@ import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
 const toolashaConfig = config;
 import dataManager from '../../core/data-manager.js';
+import { findProductionRecipe } from '../../utils/action-output-index.js';
 import {
     formatLargeNumber,
     numberFormatter,
@@ -42,11 +43,30 @@ const _costCache = new Map();
 const _chainTimeCache = new Map();
 const _craftCostCache = new Map();
 
-marketAPI.on(() => {
+let cachedActionMap;
+let cachedCharacterId;
+
+function clearCostCaches() {
     _costCache.clear();
     _chainTimeCache.clear();
     _craftCostCache.clear();
-});
+    cachedActionMap = null;
+}
+
+marketAPI.on(clearCostCaches);
+
+// A patch or character switch can invalidate previously computed costs and
+// chain times before the next price event. Keep lookups local to this bundle.
+function getCurrentRecipeData() {
+    const gameData = dataManager.getInitClientData();
+    const characterId = dataManager.getCurrentCharacterId?.();
+    if (gameData?.actionDetailMap !== cachedActionMap || characterId !== cachedCharacterId) {
+        clearCostCaches();
+        cachedActionMap = gameData?.actionDetailMap;
+        cachedCharacterId = characterId;
+    }
+    return gameData;
+}
 
 /**
  * Calculate optimal enhancement path for an item
@@ -781,40 +801,25 @@ function resolveRealisticBasePrice(itemHrid, marketPrice) {
  * @private
  */
 export function getProductionCost(itemHrid, mode = 'ask') {
+    const gameData = getCurrentRecipeData();
     const cacheKey = `${itemHrid}|${mode}|${getCapeBaseValueMode()}`;
     if (_costCache.has(cacheKey)) return _costCache.get(cacheKey);
-    const result = _computeProductionCost(itemHrid, mode);
+    const result = _computeProductionCost(itemHrid, mode, gameData);
     _costCache.set(cacheKey, result);
     return result;
 }
 
-function _computeProductionCost(itemHrid, mode = 'ask') {
-    const gameData = dataManager.getInitClientData();
-    const itemDetails = gameData.itemDetailMap[itemHrid];
+function _computeProductionCost(itemHrid, mode, gameData) {
+    const itemDetails = gameData?.itemDetailMap?.[itemHrid];
 
     if (!itemDetails || !itemDetails.name) {
         return 0;
     }
 
-    // Find the action that produces this item
-    let actionHrid = null;
-    let outputCount = 1;
-    for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-        if (action.outputItems && action.outputItems.length > 0) {
-            const output = action.outputItems[0];
-            if (output.itemHrid === itemHrid) {
-                actionHrid = hrid;
-                outputCount = output.count || 1;
-                break;
-            }
-        }
-    }
-
-    if (!actionHrid) {
-        return 0;
-    }
-
-    const action = gameData.actionDetailMap[actionHrid];
+    const recipe = findProductionRecipe(gameData.actionDetailMap, itemHrid, true);
+    if (!recipe) return 0;
+    const { action, output } = recipe;
+    const outputCount = output.count || 1;
     let totalPrice = 0;
 
     // Compute artisan tea reduction dynamically (same approach as material-calculator.js)
@@ -874,6 +879,7 @@ function _computeProductionCost(itemHrid, mode = 'ask') {
  * @private
  */
 function getTooltipCraftCostCached(itemHrid, mode = 'ask') {
+    getCurrentRecipeData();
     const cacheKey = `${itemHrid}|${mode}|${isCraftCostIncludingSubMaterials()}`;
     if (_craftCostCache.has(cacheKey)) return _craftCostCache.get(cacheKey);
 
@@ -895,24 +901,17 @@ function getTooltipCraftCostCached(itemHrid, mode = 'ask') {
  * @returns {number} Total chain time in seconds (base times, no speed bonuses applied)
  */
 export function getProductionChainTime(itemHrid) {
+    const gameData = getCurrentRecipeData();
     if (_chainTimeCache.has(itemHrid)) return _chainTimeCache.get(itemHrid);
-    const result = _computeProductionChainTime(itemHrid);
+    const result = _computeProductionChainTime(itemHrid, gameData);
     _chainTimeCache.set(itemHrid, result);
     return result;
 }
 
-function _computeProductionChainTime(itemHrid) {
-    const gameData = dataManager.getInitClientData();
+function _computeProductionChainTime(itemHrid, gameData) {
     if (!gameData?.actionDetailMap) return 0;
 
-    let action = null;
-    for (const act of Object.values(gameData.actionDetailMap)) {
-        if (act.outputItems?.[0]?.itemHrid === itemHrid) {
-            action = act;
-            break;
-        }
-    }
-
+    const action = findProductionRecipe(gameData.actionDetailMap, itemHrid, true)?.action;
     if (!action || !action.baseTimeCost) return 0;
 
     let totalTime = action.baseTimeCost / 1e9;

@@ -40,6 +40,7 @@ const { PANEL_ID, LAUNCHER_ID } = vi.hoisted(() => ({
 }));
 
 import config from '../../core/config.js';
+import dataManager from '../../core/data-manager.js';
 import riskOfRuinUI from './risk-of-ruin-ui.js';
 import { suggestProtectionSubstituteProxyPrice } from '../../utils/protection-substitute-lookup.js';
 import { setCustomPriceOverride } from '../settings/custom-price-overrides.js';
@@ -70,6 +71,46 @@ describe('RiskOfRuinUI feature toggle', () => {
 
         expect(document.getElementById(PANEL_ID)).toBeNull();
         expect(document.getElementById(LAUNCHER_ID)).toBeNull();
+    });
+
+    test('builds each list only on first use, preserves first matches and releases lookups on disable', () => {
+        const transmute = { transmuteDropTable: [{}] };
+        const itemDetailMap = {
+            '/items/a': { name: 'Shared', alchemyDetail: transmute },
+            '/items/b': { name: 'Shared', alchemyDetail: transmute, enhancementCosts: [{}] },
+            '/items/c': { name: 'Tool', enhancementCosts: [{}] },
+        };
+        const ownKeys = vi.fn(Reflect.ownKeys);
+        dataManager.getInitClientData.mockReturnValue({ itemDetailMap: new Proxy(itemDetailMap, { ownKeys }) });
+        try {
+            riskOfRuinUI.initialize();
+            const panel = riskOfRuinUI.panel;
+            const selectMode = (mode) => {
+                const select = panel.querySelector('#mwi-ror-mode');
+                select.value = mode;
+                select.dispatchEvent(new Event('change'));
+                return panel.querySelector('#mwi-ror-item').list;
+            };
+            expect(panel.querySelector('datalist')).toBeNull();
+            expect(ownKeys).not.toHaveBeenCalled();
+
+            const transmuteList = selectMode('alchemy');
+            expect(panel.querySelectorAll('datalist')).toHaveLength(1);
+            expect(transmuteList.options).toHaveLength(2);
+            expect(riskOfRuinUI._resolveItemHrid('Shared', transmuteList.id)).toBe('/items/a');
+            const enhanceList = selectMode('enhancement');
+            expect(enhanceList.options).toHaveLength(2);
+            expect(riskOfRuinUI._resolveItemHrid('Shared', enhanceList.id)).toBe('/items/b');
+            expect(riskOfRuinUI._resolveItemHrid('/items/c', enhanceList.id)).toBe('/items/c');
+            expect(selectMode('alchemy')).toBe(transmuteList);
+            expect(ownKeys).toHaveBeenCalledTimes(2);
+
+            riskOfRuinUI.disable();
+            riskOfRuinUI.initialize();
+            expect(riskOfRuinUI._resolveItemHrid('Shared', transmuteList.id)).toBeNull();
+        } finally {
+            dataManager.getInitClientData.mockReturnValue({ itemDetailMap: {} });
+        }
     });
 
     test('toggling the riskOfRuin setting off removes the panel and launcher with no refresh', () => {

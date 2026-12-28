@@ -10,13 +10,33 @@ vi.mock('../../core/config.js', () => ({
 }));
 vi.mock('../../core/data-manager.js', () => ({ default: { getInitClientData: vi.fn(() => ({})) } }));
 vi.mock('../../api/marketplace.js', () => ({ default: { on: vi.fn(), getPrice: vi.fn() } }));
-vi.mock('./combat-stats-data-collector.js', () => ({ default: {} }));
+vi.mock('./combat-stats-data-collector.js', () => ({ default: { getLatestData: vi.fn() } }));
 vi.mock('../market/expected-value-calculator.js', () => ({ default: { resolveSellSideValue: vi.fn(() => null) } }));
 
-import { formatRunway, formatRunwayExact, formatQuantity, getRunwayColor } from './combat-stats-ui.js';
+import combatStatsDataCollector from './combat-stats-data-collector.js';
+import combatStatsUI, { formatRunway, formatRunwayExact, formatQuantity, getRunwayColor } from './combat-stats-ui.js';
 
 beforeEach(() => {
     mocks.threshold = 12;
+});
+
+test('the live popup skips hidden ticks and reads the current data once visible again', () => {
+    vi.stubGlobal('document', { hidden: true });
+    combatStatsUI.popup = {};
+    combatStatsUI.cardsContainer = { querySelector: vi.fn() };
+    try {
+        combatStatsUI.refreshPopup();
+        expect(combatStatsDataCollector.getLatestData).not.toHaveBeenCalled();
+        expect(combatStatsUI.cardsContainer.querySelector).not.toHaveBeenCalled();
+
+        document.hidden = false;
+        combatStatsUI.refreshPopup();
+        expect(combatStatsDataCollector.getLatestData).toHaveBeenCalledTimes(1);
+    } finally {
+        combatStatsUI.popup = null;
+        combatStatsUI.cardsContainer = null;
+        vi.unstubAllGlobals();
+    }
 });
 
 describe('formatRunway', () => {

@@ -6,6 +6,7 @@
 
 import dataManager from '../core/data-manager.js';
 import { t } from '../core/i18n.js';
+import { createMarketplaceMutationFilter, MARKETPLACE_PANEL_SELECTOR } from './marketplace-mutations.js';
 import { formatWithSeparator } from './formatters.js';
 import { translateGameName, getItemName } from './game-i18n.js';
 
@@ -50,7 +51,7 @@ export function isElementActuallyVisible(element) {
 function getMarketplaceTabContainerCandidates() {
     const candidates = new Set();
 
-    for (const panel of document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]')) {
+    for (const panel of document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)) {
         if (!isElementActuallyVisible(panel)) continue;
 
         for (const tabsContainer of panel.querySelectorAll('.MuiTabs-flexContainer[role="tablist"]')) {
@@ -78,7 +79,7 @@ function getMarketplaceTabContainerCandidates() {
  */
 export function findMarketplaceTabContainer() {
     const containers = [];
-    for (const panel of document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]')) {
+    for (const panel of document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)) {
         for (const tabsContainer of panel.querySelectorAll('.MuiTabs-flexContainer[role="tablist"]')) {
             const hasNativeTab = Array.from(tabsContainer.children).some((tab) => {
                 const text = tab.textContent || '';
@@ -315,7 +316,6 @@ export function updateTabBadge(tab, material) {
     }
 }
 
-const MARKETPLACE_PANEL_SELECTOR = '[class*="MarketplacePanel_marketplacePanel"]';
 const MARKETPLACE_TAB_STRUCTURE_SELECTOR = '.MuiTabs-flexContainer[role="tablist"], [role="tab"], [role="tabpanel"]';
 
 function truncateText(text, max) {
@@ -714,7 +714,12 @@ export function setupMarketplaceCleanupObserver(onCleanupOrOpts, tabsArray) {
     const markersAtArm = summarizeNativeTabMarkers();
 
     if (document.body && typeof MutationObserver === 'function') {
-        mutationObserver = new MutationObserver(poll);
+        // Legacy callers may track tabs outside the panel. Owner-based workflows
+        // only need to validate when a panel or one of its ancestors changes.
+        const affectsMarketplace = owner ? createMarketplaceMutationFilter() : null;
+        mutationObserver = new MutationObserver((mutations) => {
+            if (!affectsMarketplace || affectsMarketplace(mutations)) poll(mutations);
+        });
         mutationObserver.observe(document.body, {
             childList: true,
             subtree: true,

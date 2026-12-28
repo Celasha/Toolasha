@@ -67,8 +67,11 @@ describe('calculateShrineScore - F-12: Guild Token opportunity value uses MAXIMU
     test('excludes Guild Token itself when building the credit value table (regression against circularity)', () => {
         buildCheapestPerCredit.mockClear();
         mocks.itemDetailMap = { [GUILD_TOKEN]: { guildCreditConversions: [] } };
-        mocks.guildBuffDetailMap = {};
-        calculateShrineScore({ profile: { guildBuffLevelMap: {} } });
+        mocks.guildBuffDetailMap = {
+            '/guild_buffs/force_combat': { isCombat: true, levelCosts: { 1: { guildTokenCost: 1 } } },
+        };
+        buildCheapestPerCredit.mockReturnValue({ sell: {} });
+        calculateShrineScore({ profile: { guildBuffLevelMap: { '/guild_buffs/force_combat': 1 } } });
 
         expect(buildCheapestPerCredit).toHaveBeenCalledWith(mocks.itemDetailMap, [GUILD_TOKEN]);
     });
@@ -128,10 +131,11 @@ describe('calculateShrineScore - level cost summing and completeness', () => {
         mocks.guildBuffDetailMap = {
             '/guild_buffs/force_combat': { isCombat: true, levelCosts: { 1: { guildTokenCost: 0, creditCosts: [] } } },
         };
-        buildCheapestPerCredit.mockReturnValue({ sell: {} });
-
-        const result = calculateShrineScore({ profile: { guildBuffLevelMap: {} } });
+        buildCheapestPerCredit.mockClear();
+        const result = calculateShrineScore({ profile: { guildBuffLevelMap: { '/guild_buffs/force_combat': 0 } } });
         expect(result.combat.breakdown).toEqual([]);
+        expect(result.skiller.breakdown).toEqual([]);
+        expect(buildCheapestPerCredit).not.toHaveBeenCalled();
     });
 
     test('an unresolvable credit value marks the buff (and category) partial, not zero-filled (PB-46)', () => {

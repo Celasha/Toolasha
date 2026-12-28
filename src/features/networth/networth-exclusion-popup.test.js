@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     getItemPriceOutlierInfo: vi.fn(),
     snapshots: [],
+    readSnapshots: vi.fn(),
 }));
 
 vi.mock('../../core/config.js', () => ({ default: { getSetting: vi.fn(() => true) } }));
@@ -13,7 +15,12 @@ vi.mock('../../utils/market-data.js', () => ({
     getItemPriceOutlierInfo: (...args) => mocks.getItemPriceOutlierInfo(...args),
 }));
 vi.mock('../../core/loadout-state.js', () => ({
-    default: { getAllSnapshots: () => mocks.snapshots },
+    default: {
+        getAllSnapshots: () => {
+            mocks.readSnapshots();
+            return mocks.snapshots;
+        },
+    },
 }));
 vi.mock('./networth-exclusions.js', () => ({
     getExclusions: vi.fn(() => []),
@@ -104,4 +111,31 @@ describe('NetworthExclusionPopup - outlier guard propagation', () => {
 
         expect(items).toEqual([{ name: 'sword', value: 500, isOutlier: true }]);
     });
+});
+
+test('a results render resolves loadouts once, limits matches to 40 and releases popup timers', () => {
+    vi.useFakeTimers();
+    try {
+        mocks.snapshots = Array.from({ length: 42 }, (_, i) => ({
+            name: 'Test ' + i,
+            equipment: [{ itemHrid: '/items/hat' }],
+        }));
+        mocks.getItemPriceOutlierInfo.mockReturnValue({ value: 10, isOutlier: false });
+        networthExclusionPopup.open({}, vi.fn());
+        const input = networthExclusionPopup.container.querySelector('input[type="search"]');
+        mocks.readSnapshots.mockClear();
+        input.value = 'test';
+        input.dispatchEvent(new Event('input'));
+        vi.advanceTimersByTime(150);
+        expect(mocks.readSnapshots).toHaveBeenCalledOnce();
+        expect(networthExclusionPopup.container.querySelector('#mwi-nex-results').children).toHaveLength(40);
+        input.dispatchEvent(new Event('input'));
+        networthExclusionPopup.close();
+        vi.advanceTimersByTime(150);
+        expect(mocks.readSnapshots).toHaveBeenCalledOnce();
+        expect(networthExclusionPopup.networthData).toBeNull();
+    } finally {
+        networthExclusionPopup.close();
+        vi.useRealTimers();
+    }
 });

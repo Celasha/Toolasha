@@ -242,11 +242,12 @@ class NetworthHeaderDisplay {
         // Insert after total level
         totalLevelElem.insertAdjacentElement('afterend', this.container);
 
-        // Initial render with loading state
-        this.renderGoldDisplay(t('taskProfitDisplay.loadingEllipsis'));
+        // The coordinator already calculates on startup. A remounted header can show
+        // the last snapshot immediately while a fresh calculation runs.
+        if (this.networthFeature?.currentData) this.update(this.networthFeature.currentData);
+        else this.renderGoldDisplay(t('taskProfitDisplay.loadingEllipsis'));
 
-        // Trigger recalculation immediately to update from "Loading..." to actual value
-        if (this.networthFeature && typeof this.networthFeature.recalculate === 'function') {
+        if (this.networthFeature?.isActive) {
             this.networthFeature.recalculate().catch((error) => {
                 console.error('[NetworthHeaderDisplay] Immediate recalculation failed:', error);
             });
@@ -258,6 +259,13 @@ class NetworthHeaderDisplay {
      * @param {string} value - Formatted value text
      */
     renderGoldDisplay(value) {
+        const label = t('networthDisplay.goldLabel');
+        const previous = this.goldDisplay;
+        if (previous && this.container.contains(previous.valueSpan) && previous.accent === config.COLOR_ACCENT) {
+            if (previous.labelSpan.textContent !== label) previous.labelSpan.textContent = label;
+            if (previous.valueSpan.textContent !== value) previous.valueSpan.textContent = value;
+            if (previous.hasSprite || !this.getItemsSpriteUrl()) return;
+        }
         this.container.innerHTML = '';
 
         // Create wrapper for icon + text
@@ -301,7 +309,7 @@ class NetworthHeaderDisplay {
         // Create label + value spans
         const labelSpan = document.createElement('span');
         labelSpan.style.cssText = 'color: #888; font-weight: 500;';
-        labelSpan.textContent = t('networthDisplay.goldLabel');
+        labelSpan.textContent = label;
 
         const valueSpan = document.createElement('span');
         valueSpan.style.cssText = `color: ${config.COLOR_ACCENT}; font-weight: 600;`;
@@ -311,6 +319,7 @@ class NetworthHeaderDisplay {
         wrapper.appendChild(labelSpan);
         wrapper.appendChild(valueSpan);
         this.container.appendChild(wrapper);
+        this.goldDisplay = { labelSpan, valueSpan, accent: config.COLOR_ACCENT, hasSprite: !!itemsSpriteUrl };
     }
 
     /**
@@ -340,6 +349,7 @@ class NetworthHeaderDisplay {
      * Disable and cleanup
      */
     disable() {
+        this.goldDisplay = null;
         if (this.container) {
             this.container.remove();
             this.container = null;
@@ -360,6 +370,8 @@ class NetworthInventoryDisplay {
         this.container = null;
         this.unregisterHandlers = [];
         this.currentData = null;
+        this.panelShell = null;
+        this.detailsDirty = false;
         this.isInitialized = false;
         this.networthFeature = null;
     }
@@ -445,19 +457,57 @@ class NetworthInventoryDisplay {
             return;
         }
 
-        // Preserve <details> open state across re-render (generic: any details with an id)
-        const prevOpenIds = new Set(
-            Array.from(this.container.querySelectorAll('details[id]'))
-                .filter((d) => d.open)
-                .map((d) => d.id)
-        );
-        // First render starts collapsed; afterwards preserve the user's toggle state.
-        const prevRoot = this.container.querySelector('#mwi-networth-details');
-        const rootWasOpen = prevRoot ? prevRoot.style.display !== 'none' : false;
-
         const totalNetworth = networthFormatter(Math.round(networthData.totalNetworth));
-        const share = getSharePercent(networthData);
         const showChartBtn = config.getSetting('networth_historyChart');
+        // Keep the icon row (including the Openable Analytics button) and its listeners
+        // mounted until a translated label, chart setting or panel mount changes.
+        const shell = `
+            <div class="mwi-nw-root">
+                <div class="mwi-networth-icon-row mwi-nw-iconrow">
+                    <div class="mwi-nw-headtoggle" id="mwi-networth-toggle">
+                        <span class="mwi-nw-headname"><span class="mwi-nw-chev" id="mwi-networth-chev">▸</span>${t('networthDisplay.netWorthName')}</span>
+                        <span class="mwi-nw-big"></span>
+                    </div>
+                    ${
+                        showChartBtn
+                            ? `<span id="mwi-networth-chart-btn" class="mwi-nw-iconbtn" title="${t('networthDisplay.netWorthHistoryChartTooltip')}">📈</span>`
+                            : ''
+                    }
+                    <span id="mwi-networth-exclusions-btn" class="mwi-nw-iconbtn" title="${t('networthDisplay.configureExclusionsTooltip')}">🔧</span>
+                </div>
+                <div id="mwi-networth-details" style="display: none; margin-left: 20px;"></div>
+            </div>
+        `;
+
+        let details = this.container.querySelector('#mwi-networth-details');
+        const rebuild = !details || this.panelShell !== shell;
+        const rootWasOpen = details && details.style.display !== 'none';
+        if (rebuild) {
+            this.panelShell = shell;
+            this.container.innerHTML = shell;
+            const nextDetails = this.container.querySelector('#mwi-networth-details');
+            if (details) nextDetails.replaceWith(details);
+            else details = nextDetails;
+            this.setupActionListeners();
+            if (rootWasOpen) this.container.querySelector('#mwi-networth-chev').classList.add('mwi-nw-chev-open');
+        }
+        const total = this.container.querySelector('.mwi-nw-big');
+        if (total.textContent !== totalNetworth) total.textContent = totalNetworth;
+
+        // Keep the initial breakdown ready. While collapsed, coalesce further changes
+        // into one render of the latest snapshot when the user opens the panel.
+        if (!rebuild && !rootWasOpen) {
+            this.detailsDirty = true;
+            return;
+        }
+        if (rootWasOpen) details.style.display = '';
+        this._renderDetails(details, networthData);
+    }
+
+    _renderDetails(details, networthData) {
+        this.detailsDirty = false;
+        const prevOpenIds = new Set(Array.from(details.querySelectorAll('details[id][open]'), (node) => node.id));
+        const share = getSharePercent(networthData);
         const ca = networthData.currentAssets;
         const fa = networthData.fixedAssets;
         const excl = networthData.excluded ?? { total: 0, items: [] };
@@ -595,36 +645,13 @@ class NetworthInventoryDisplay {
             );
         }
 
-        this.container.innerHTML = `
-            <div class="mwi-nw-root">
-                <div class="mwi-networth-icon-row mwi-nw-iconrow">
-                    <div class="mwi-nw-headtoggle" id="mwi-networth-toggle">
-                        <span class="mwi-nw-headname"><span class="mwi-nw-chev" id="mwi-networth-chev">▸</span>${t('networthDisplay.netWorthName')}</span>
-                        <span class="mwi-nw-big">${totalNetworth}</span>
-                    </div>
-                    ${
-                        showChartBtn
-                            ? `<span id="mwi-networth-chart-btn" class="mwi-nw-iconbtn" title="${t('networthDisplay.netWorthHistoryChartTooltip')}">📈</span>`
-                            : ''
-                    }
-                    <span id="mwi-networth-exclusions-btn" class="mwi-nw-iconbtn" title="${t('networthDisplay.configureExclusionsTooltip')}">🔧</span>
-                </div>
-                <div id="mwi-networth-details" style="${rootWasOpen ? '' : 'display: none;'} margin-left: 20px;">
-                    ${renderShareBar(share)}
-                    ${sections.join('')}
-                </div>
-            </div>
-        `;
-
-        // Restore details open state
-        prevOpenIds.forEach((id) => {
-            const el = this.container.querySelector(`details[id="${id}"]`);
-            if (el) {
-                el.open = true;
+        details.innerHTML = renderShareBar(share) + sections.join('');
+        if (prevOpenIds.size) {
+            for (const node of details.querySelectorAll('details[id]')) {
+                if (prevOpenIds.has(node.id)) node.open = true;
             }
-        });
-
-        this.setupActionListeners(networthData);
+        }
+        this._bindRemoveButtons(details);
     }
 
     /**
@@ -802,17 +829,16 @@ class NetworthInventoryDisplay {
     }
 
     /**
-     * Bind chart / exclusions / excluded-row remove listeners.
-     * Expand/collapse itself is native <details> behavior — no toggle handlers needed.
-     * @param {Object} networthData - Networth data
+     * Bind the persistent summary controls.
      */
-    setupActionListeners(networthData) {
+    setupActionListeners() {
         // Root collapse toggle
         const rootToggle = this.container.querySelector('#mwi-networth-toggle');
         const rootDetails = this.container.querySelector('#mwi-networth-details');
         if (rootToggle && rootDetails) {
             rootToggle.addEventListener('click', () => {
                 const isCollapsed = rootDetails.style.display === 'none';
+                if (isCollapsed && this.detailsDirty) this._renderDetails(rootDetails, this.currentData);
                 rootDetails.style.display = isCollapsed ? 'block' : 'none';
                 this.container.querySelector('#mwi-networth-chev')?.classList.toggle('mwi-nw-chev-open', isCollapsed);
             });
@@ -834,16 +860,17 @@ class NetworthInventoryDisplay {
         if (exclusionsBtn) {
             exclusionsBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                networthExclusionPopup.open(networthData, () => {
+                networthExclusionPopup.open(this.currentData, () => {
                     if (this.networthFeature) this.networthFeature.recalculate();
                 });
             });
             exclusionsBtn.addEventListener('mouseenter', () => (exclusionsBtn.style.opacity = '1'));
             exclusionsBtn.addEventListener('mouseleave', () => (exclusionsBtn.style.opacity = '0.6'));
         }
+    }
 
-        // ✕ remove buttons on excluded rows
-        this.container.querySelectorAll('.mwi-excluded-remove').forEach((btn) => {
+    _bindRemoveButtons(details) {
+        details.querySelectorAll('.mwi-excluded-remove').forEach((btn) => {
             btn.addEventListener('mouseenter', () => (btn.style.color = 'rgba(255,100,100,1)'));
             btn.addEventListener('mouseleave', () => (btn.style.color = 'rgba(255,100,100,0.7)'));
             btn.addEventListener('click', async () => {
@@ -942,6 +969,8 @@ class NetworthInventoryDisplay {
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
         this.currentData = null;
+        this.panelShell = null;
+        this.detailsDirty = false;
         this.isInitialized = false;
     }
 }

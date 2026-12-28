@@ -192,8 +192,10 @@ class InventoryBadgePrices {
      * @param {boolean} isOutlier - Whether the market-data outlier guard substituted this price
      */
     updatePriceBadgeText(badge, price, isOutlier) {
-        badge.textContent = formatKMB(Math.round(price), 0) + (isOutlier ? ' ⚠' : '');
-        badge.title = isOutlier ? t('marketData.outlierPriceWarningTooltip') : '';
+        const text = formatKMB(Math.round(price), 0) + (isOutlier ? ' ⚠' : '');
+        const title = isOutlier ? t('marketData.outlierPriceWarningTooltip') : '';
+        if (badge.textContent !== text) badge.textContent = text;
+        if (badge.title !== title) badge.title = title;
     }
 
     /**

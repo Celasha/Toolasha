@@ -113,8 +113,10 @@ class CombatLevelProgress {
         }
 
         const decimalText = rawCombatLevel.toFixed(1).split('.')[1];
-        span.textContent = localizeDecimal(`.${decimalText}`);
-        span.title = t('combatLevelProgress.decimalTooltip', { nativeLevel: Math.floor(rawCombatLevel) });
+        const text = localizeDecimal(`.${decimalText}`);
+        const title = t('combatLevelProgress.decimalTooltip', { nativeLevel: Math.floor(rawCombatLevel) });
+        if (span.textContent !== text) span.textContent = text;
+        if (span.title !== title) span.title = title;
     }
 
     /**

@@ -125,3 +125,153 @@ describe('GatheringStats saved-loadout hot-path refresh wiring', () => {
         expect(mocks.dataHandlers.has('buffs_updated')).toBe(false);
     });
 });
+
+describe('GatheringStats layout', () => {
+    afterEach(() => {
+        gatheringStats.actionElements.clear();
+        document.body.replaceChildren();
+        vi.restoreAllMocks();
+    });
+
+    test('avoids rewriting and refitting unchanged tiles, including the best-action markers', () => {
+        const fit = vi.spyOn(gatheringStats, 'fitLineFontSizes').mockImplementation(() => {});
+        const render = () => {
+            for (const [panel, data] of gatheringStats.actionElements) gatheringStats.renderIndicators(panel, data);
+            gatheringStats.addBestActionIndicators();
+        };
+        for (let i = 0; i < 20; i++) {
+            const panel = document.createElement('div');
+            const displayElement = document.createElement('div');
+            panel.append(displayElement);
+            document.body.append(panel);
+            gatheringStats.actionElements.set(panel, { displayElement, profitPerHour: 50 + i, expPerHour: 10 + i });
+        }
+        render();
+        const [first, second] = [...gatheringStats.actionElements.values()];
+        const firstLine = first.displayElement.firstElementChild;
+        expect(firstLine).toBeTruthy();
+        const records = new MutationObserver(() => {});
+        records.observe(document.body, { subtree: true, childList: true, attributes: true });
+        fit.mockClear();
+        render();
+        const writes = records.takeRecords();
+        records.disconnect();
+        expect(writes).toHaveLength(0);
+        expect(fit).not.toHaveBeenCalled();
+        expect(first.displayElement.firstElementChild).toBe(firstLine);
+        second.profitPerHour = 1000;
+        render();
+        expect(second.displayElement.textContent).toContain('💰');
+        expect(document.body.textContent.match(/💰/gu)).toHaveLength(1);
+        expect(first.displayElement.firstElementChild).toBe(firstLine);
+        first.displayElement.replaceChildren();
+        render();
+        expect(first.displayElement.firstElementChild).toBeTruthy();
+    });
+
+    test('coalesces fits before paint and refits after a change in width', () => {
+        const frames = [];
+        const feature = new gatheringStats.constructor();
+        const panel = document.createElement('div');
+        const display = document.createElement('div');
+        panel.append(display);
+        document.body.append(panel);
+        const width = vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width: 120 });
+        vi.spyOn(feature, 'syncStatsLayout').mockImplementation(() => {});
+        vi.spyOn(feature, 'scheduleStatsLayoutSync').mockImplementation(() => {});
+        let resize;
+        vi.stubGlobal('requestAnimationFrame', (callback) => frames.push(callback));
+        vi.stubGlobal(
+            'ResizeObserver',
+            class {
+                constructor(callback) {
+                    resize = (width) => callback([{ target: display, contentRect: { width } }]);
+                }
+            }
+        );
+        try {
+            feature.getResizeObserver();
+            width.mockReturnValueOnce({ width: 0 });
+            feature.fitLineFontSizes(panel, display, 0);
+            frames.shift()();
+            expect(frames).toHaveLength(0);
+            width.mockClear();
+            resize(120);
+            expect(frames).toHaveLength(1);
+            feature.fitLineFontSizes(panel, display);
+            feature.fitLineFontSizes(panel, display);
+            expect(frames).toHaveLength(1);
+            frames.shift()();
+            expect(width).toHaveBeenCalledTimes(1);
+            resize(120);
+            expect(frames).toHaveLength(0);
+            resize(90);
+            expect(frames).toHaveLength(1);
+            display.remove();
+            frames.shift()();
+            expect(width).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    test('updates a changed setting, a lost comparison and an intact tax warning on a retained panel', () => {
+        const feature = new gatheringStats.constructor();
+        vi.spyOn(feature, 'fitLineFontSizes').mockImplementation(() => {});
+        const addPanel = (profitPerHour, expPerHour) => {
+            const panel = document.createElement('div');
+            const displayElement = document.createElement('div');
+            panel.append(displayElement);
+            document.body.append(panel);
+            const data = { displayElement, profitPerHour, expPerHour, excludeSellTax: true };
+            feature.actionElements.set(panel, data);
+            feature.renderIndicators(panel, data);
+            return panel;
+        };
+        const positive = addPanel(10, 5000);
+        const negative = addPanel(-10, 1000);
+        feature.addBestActionIndicators();
+        const warning = positive.querySelector('[data-stat="profit"] span');
+        expect(warning?.textContent).toBe('⚠');
+        expect(positive.textContent).toContain('💰');
+        expect(negative.querySelector('[data-stat="overall"]').title).toBeTruthy();
+        positive.remove();
+        feature.addBestActionIndicators();
+        expect(negative.querySelector('[data-stat="overall"]').title).toBe('');
+        expect(feature.actionElements.get(negative).effectiveXpPerHour).toBeNull();
+        config.getSetting.mockReturnValueOnce(false).mockReturnValueOnce(true);
+        feature.renderIndicators(negative, feature.actionElements.get(negative));
+        expect(negative.querySelector('[data-stat="profit"]')).toBeNull();
+        expect(negative.querySelector('[data-stat="exp"]')).toBeTruthy();
+    });
+});
+
+test('reveals an unchanged tile that was detached during its first fit', async () => {
+    const feature = new gatheringStats.constructor();
+    const panel = document.createElement('div');
+    const displayElement = document.createElement('div');
+    panel.append(displayElement);
+    document.body.append(panel);
+    const data = { displayElement, actionHrid: '/actions/test', profitPerHour: 10, expPerHour: 20 };
+    feature.actionElements.set(panel, data);
+    const frames = [];
+    vi.stubGlobal('requestAnimationFrame', (callback) => frames.push(callback));
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width: 120 });
+    vi.spyOn(feature, 'syncStatsLayout').mockImplementation(() => {});
+    vi.spyOn(feature, 'scheduleStatsLayoutSync').mockImplementation(() => {});
+
+    try {
+        feature.renderIndicators(panel, data);
+        panel.remove();
+        frames.shift()();
+        expect(displayElement.style.visibility).toBe('hidden');
+        document.body.append(panel);
+        feature.renderIndicators(panel, data);
+        frames.shift()();
+        expect(displayElement.style.visibility).toBe('');
+    } finally {
+        panel.remove();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    }
+});

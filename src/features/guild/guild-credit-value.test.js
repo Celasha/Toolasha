@@ -120,6 +120,8 @@ describe('buildCreditRows', () => {
 
         expect(rows.some((r) => r.isToken)).toBe(false);
         expect(rows).toHaveLength(1);
+        // Only the displayed item's ask and bid, no token opportunity cost sweep.
+        expect(mockGetItemPriceOutlierInfo).toHaveBeenCalledTimes(2);
     });
 });
 

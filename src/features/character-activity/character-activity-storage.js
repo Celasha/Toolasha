@@ -66,7 +66,10 @@ export async function loadAccountPreferences() {
  * @returns {Promise<boolean>}
  */
 export async function saveAccountPreferences(prefs, immediate = false) {
-    const current = await loadAccountPreferences();
+    // The collector and settings sync supply the entire mirror. Only partial updates need
+    // an IndexedDB read before writing, especially when several debounced saves finish together.
+    const complete = Object.keys(DEFAULT_ACCOUNT_PREFS).every((key) => Object.hasOwn(prefs, key));
+    const current = complete ? null : await loadAccountPreferences();
     return storage.setJSON(ACCOUNT_PREFS_KEY, { ...current, ...prefs }, STORE_NAME, immediate);
 }
 

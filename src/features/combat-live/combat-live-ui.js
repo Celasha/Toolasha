@@ -756,7 +756,13 @@ class CombatLiveUI {
         if (!active || document.hidden) return;
 
         this.elements.copyButton.style.display = this.deps.isRecording() ? '' : 'none';
-        const live = this.deps.getSummary();
+        // The header still needs the followed player's sparkline on every tab.
+        const includeChartDetails =
+            this.tab === 'damage' &&
+            !this.collapsed &&
+            !this.viewing &&
+            config.getSetting('combatLive_showChart') !== false;
+        const live = this.deps.getSummary({ includeChartDetails });
         this.updateSummary(live);
         this.updateChart(this.viewing ? {} : live);
         if (this.collapsed) return;
@@ -770,10 +776,12 @@ class CombatLiveUI {
             model,
             this.viewing?.id ?? null,
             this.historyOpen,
-            this.historyOpen ? this.deps.history?.list() : (this.deps.history?.list().length ?? 0),
-            this.tab === 'mana' ? this.computeOptimizer() : null,
+            this.tab === 'mana' ? this.computeOptimizer(live) : null,
         ]);
         if (signature === this.lastSignature) return;
+        // History changes, selection changes and opening the list explicitly invalidate the
+        // signature. Live rate changes alone do not require rebuilding every saved session.
+        if (!this.lastSignature) this.elements.footer = null;
         this.lastSignature = signature;
         this.renderModel(model);
     }
@@ -1075,11 +1083,12 @@ class CombatLiveUI {
 
     /**
      * Work out the cheapest mana food for what the viewer asked, if the optimizer is open.
+     * @param {Object} live - Current summary, even when looking at a past fight
      * @returns {?Object} The answer plus what it was worked out from
      */
-    computeOptimizer() {
+    computeOptimizer(live) {
         if (this.isFolded(OPTIMIZER_SECTION)) return null;
-        const context = this.deps.getManaFoodContext?.();
+        const context = this.deps.getManaFoodContext?.(live);
         this.optimizer.context = context;
         if (!context) {
             this.optimizer.result = null;
@@ -1356,7 +1365,10 @@ class CombatLiveUI {
                 this.buildSection(OPTIMIZER_SECTION, t('combatLive.sectionOptimizer'), () => this.buildOptimizer())
             );
         }
-        if (this.deps.history) sections.push(this.buildFooter());
+        if (this.deps.history) {
+            this.elements.footer ??= this.buildFooter();
+            sections.push(this.elements.footer);
+        }
         if (this.viewing) sections.unshift(this.buildViewingBanner());
         this.elements.body.replaceChildren(...sections);
     }

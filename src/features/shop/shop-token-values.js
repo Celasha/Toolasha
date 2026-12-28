@@ -85,15 +85,23 @@ class ShopTokenValues {
     }
 
     refreshAll() {
+        // The initial catch-up also fires outside shops. Price only mounted shop types,
+        // but include every entry for each of their currencies when picking the best one.
+        const dungeonTiles = document.querySelectorAll(DUNGEON_TILE_SELECTOR);
+        const labyrinthTiles = document.querySelectorAll(LABYRINTH_TILE_SELECTOR);
+        const taskTiles = document.querySelectorAll(TASK_TILE_SELECTOR);
+        if (!dungeonTiles.length && !labyrinthTiles.length && !taskTiles.length) return;
+
         const entries = getAllSpecialCurrencyShopEntries();
         if (entries.length === 0) {
             return;
         }
-        const bestByCurrency = getBestEntryByCurrency(
-            new Set([...DUNGEON_TOKEN_HRIDS, LABYRINTH_TOKEN_HRID, TASK_TOKEN_HRID])
-        );
+        const currencies = new Set(dungeonTiles.length ? DUNGEON_TOKEN_HRIDS : []);
+        if (labyrinthTiles.length) currencies.add(LABYRINTH_TOKEN_HRID);
+        if (taskTiles.length) currencies.add(TASK_TOKEN_HRID);
+        const bestByCurrency = getBestEntryByCurrency(currencies, entries);
 
-        document.querySelectorAll(DUNGEON_TILE_SELECTOR).forEach((tile) => {
+        dungeonTiles.forEach((tile) => {
             const itemHrid = this.extractItemHrid(tile);
             const cost = this.extractCost(tile);
             // The cost must match a token entry, so coin-priced tiles (General tab) are ignored
@@ -103,14 +111,14 @@ class ShopTokenValues {
             this.renderTile(tile, entry, bestByCurrency);
         });
 
-        document.querySelectorAll(LABYRINTH_TILE_SELECTOR).forEach((tile) => {
+        labyrinthTiles.forEach((tile) => {
             const itemHrid = this.extractItemHrid(tile);
             const entry = entries.find((e) => e.itemHrid === itemHrid && e.currencyHrid === LABYRINTH_TOKEN_HRID);
             this.renderTile(tile, entry, bestByCurrency);
         });
 
         // Upgrade tiles share the grid but have no shop entry, so they match nothing and stay bare
-        document.querySelectorAll(TASK_TILE_SELECTOR).forEach((tile) => {
+        taskTiles.forEach((tile) => {
             const itemHrid = this.extractItemHrid(tile);
             const entry = entries.find((e) => e.itemHrid === itemHrid && e.currencyHrid === TASK_TOKEN_HRID);
             this.renderTile(tile, entry, bestByCurrency);

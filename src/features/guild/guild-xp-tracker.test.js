@@ -22,6 +22,7 @@ vi.mock('../../core/config.js', () => ({
 }));
 
 import {
+    guildXPTracker,
     calcTimeToLevel,
     calcNextMemberSlotLevel,
     calcXPRemainingForLevel,
@@ -219,5 +220,48 @@ describe('calcNextMemberSlotETA', () => {
 
     test('returns null when guildLevel is not a number', () => {
         expect(calcNextMemberSlotETA(null, 10, [], table)).toBeNull();
+    });
+});
+
+describe('Guild row rates and overview chart', () => {
+    test('skips older samples for rows and preserves the weekly boundary and short first chart segment', () => {
+        const now = 100 * DAY;
+        const minute = 60_000;
+        const at = (age, xp) => ({ t: now - age, xp });
+        const readOld = vi.fn(() => 1);
+        const history = [
+            at(8 * DAY, 0),
+            {
+                t: now - 7 * DAY,
+                get xp() {
+                    return readOld();
+                },
+            },
+            at(7 * DAY - minute, 2),
+            at(DAY, 80),
+            at(HOUR, 220),
+            at(10 * minute, 280),
+            at(5 * minute, 300),
+            at(0, 320),
+        ];
+        vi.spyOn(Date, 'now').mockReturnValue(now);
+        guildXPTracker.guildXPHistory = { Example: history };
+        guildXPTracker.memberXPHistory = { member: history };
+        try {
+            const rates = { lastXPH: 240, lastHourXPH: 100, lastDayXPH: 10, chart: [] };
+            expect(guildXPTracker.getMemberStats('member', false)).toEqual(rates);
+            expect(guildXPTracker.getGuildStats('Example', false)).toEqual(rates);
+            expect(guildXPTracker.getTimeToLevel('Example')).not.toBeNull();
+            expect(readOld).not.toHaveBeenCalled();
+
+            const { chart } = guildXPTracker.getGuildStats('Example');
+            expect(chart.map((point) => point.t)).toEqual([2, 3, 4, 5, 7].map((index) => history[index].t));
+            expect(chart[0]).toMatchObject({ tD: minute, xpH: 60 });
+            expect(chart.at(-1)).toMatchObject({ tD: 10 * minute, xpH: 240 });
+            expect(guildXPTracker.getMemberStats('member').chart).toEqual(chart);
+        } finally {
+            guildXPTracker.disable();
+            vi.restoreAllMocks();
+        }
     });
 });

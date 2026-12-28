@@ -36,6 +36,8 @@ import { setCustomPriceOverride } from '../settings/custom-price-overrides.js';
 const PANEL_ID = 'mwi-risk-of-ruin-panel';
 const LAUNCHER_ID = 'mwi-risk-of-ruin-launcher';
 const MAX_STEPS = 20000;
+const TRANSMUTE_LIST = 'mwi-ror-transmute-items';
+const ENHANCE_LIST = 'mwi-ror-enhance-items';
 
 const CHEST_HRIDS = [
     '/items/chimerical_chest',
@@ -73,6 +75,7 @@ class RiskOfRuinUI {
         this.isInitialized = false;
         this.timerRegistry = createTimerRegistry();
         this.panel = null;
+        this.itemHridsByList = new Map();
         this.isDragging = false;
         this.dragOffset = { x: 0, y: 0 };
         // Last computed cost-per-action + per-item output quantities, for market-depth-cap.js's
@@ -202,7 +205,6 @@ class RiskOfRuinUI {
         this.panel.querySelector('#mwi-ror-run').addEventListener('click', () => this._run());
         this.panel.addEventListener('click', (e) => this._handleApplySubstitutePriceClick(e));
 
-        this._populateItemLists();
         this._renderModeInputs();
     }
 
@@ -276,9 +278,11 @@ class RiskOfRuinUI {
                 <input id="mwi-ror-target" type="number" min="1" step="1" value="100" style="${inputStyle}">
             `;
         } else if (mode === 'alchemy') {
+            this._ensureItemList(TRANSMUTE_LIST);
             container.innerHTML = `
                 <label style="${labelStyle}">${t('riskOfRuinUi.itemToTransmuteLabel')}</label>
-                <input id="mwi-ror-item" list="mwi-ror-transmute-items" style="${inputStyle}" placeholder="${t('riskOfRuinUi.itemNamePlaceholder')}">
+                <input id="mwi-ror-item" list="${TRANSMUTE_LIST}" style="${inputStyle}"
+                    placeholder="${t('riskOfRuinUi.itemNamePlaceholder')}">
                 <label style="${labelStyle}">${t('riskOfRuinUi.catalystLabel')}</label>
                 <select id="mwi-ror-catalyst" style="${inputStyle}">
                     <option value="best">${t('riskOfRuinUi.catalystBestOption')}</option>
@@ -290,9 +294,11 @@ class RiskOfRuinUI {
                 <input id="mwi-ror-target" type="number" min="1" step="1" value="100" style="${inputStyle}">
             `;
         } else {
+            this._ensureItemList(ENHANCE_LIST);
             container.innerHTML = `
                 <label style="${labelStyle}">${t('riskOfRuinUi.itemToEnhanceLabel')}</label>
-                <input id="mwi-ror-item" list="mwi-ror-enhance-items" style="${inputStyle}" placeholder="${t('riskOfRuinUi.itemNamePlaceholder')}">
+                <input id="mwi-ror-item" list="${ENHANCE_LIST}" style="${inputStyle}"
+                    placeholder="${t('riskOfRuinUi.itemNamePlaceholder')}">
                 <label style="${labelStyle}">${t('riskOfRuinUi.targetLevelLabel')}</label>
                 <input id="mwi-ror-target" type="number" min="1" max="20" step="1" value="10" style="${inputStyle}">
                 <label style="${labelStyle}">${t('riskOfRuinUi.startLevelLabel')}</label>
@@ -303,32 +309,31 @@ class RiskOfRuinUI {
         }
     }
 
-    _populateItemLists() {
+    // The hidden panel and chest mode need neither item catalog. Build only the selected
+    // mode's options, keeping the first HRID for duplicate translated names as before.
+    _ensureItemList(datalistId) {
+        if (this.itemHridsByList.has(datalistId)) return;
         const gameData = dataManager.getInitClientData();
         if (!gameData?.itemDetailMap) return;
 
-        const transmuteList = document.createElement('datalist');
-        transmuteList.id = 'mwi-ror-transmute-items';
-        const enhanceList = document.createElement('datalist');
-        enhanceList.id = 'mwi-ror-enhance-items';
-
+        const list = document.createElement('datalist');
+        list.id = datalistId;
+        const hrids = new Map();
         for (const [hrid, details] of Object.entries(gameData.itemDetailMap)) {
-            if (details.alchemyDetail?.transmuteDropTable?.length) {
-                const option = document.createElement('option');
-                option.value = getItemName(hrid, details.name);
-                option.dataset.hrid = hrid;
-                transmuteList.appendChild(option);
-            }
-            if (details.enhancementCosts?.length) {
-                const option = document.createElement('option');
-                option.value = getItemName(hrid, details.name);
-                option.dataset.hrid = hrid;
-                enhanceList.appendChild(option);
-            }
-        }
+            const eligible =
+                datalistId === TRANSMUTE_LIST
+                    ? details.alchemyDetail?.transmuteDropTable?.length
+                    : details.enhancementCosts?.length;
+            if (!eligible) continue;
 
-        this.panel.appendChild(transmuteList);
-        this.panel.appendChild(enhanceList);
+            const option = document.createElement('option');
+            option.value = getItemName(hrid, details.name);
+            option.dataset.hrid = hrid;
+            list.appendChild(option);
+            if (!hrids.has(option.value)) hrids.set(option.value, hrid);
+        }
+        this.panel.appendChild(list);
+        this.itemHridsByList.set(datalistId, hrids);
     }
 
     _resolveItemHrid(name, datalistId) {
@@ -336,9 +341,7 @@ class RiskOfRuinUI {
         if (!gameData?.itemDetailMap) return null;
         if (gameData.itemDetailMap[name]) return name;
 
-        const datalist = this.panel.querySelector(`#${datalistId}`);
-        const option = Array.from(datalist?.options || []).find((o) => o.value === name);
-        return option?.dataset.hrid || null;
+        return this.itemHridsByList.get(datalistId)?.get(name) || null;
     }
 
     _refillBankroll() {
@@ -459,7 +462,7 @@ class RiskOfRuinUI {
             });
         } else if (mode === 'alchemy') {
             const name = this.panel.querySelector('#mwi-ror-item').value;
-            const hrid = this._resolveItemHrid(name, 'mwi-ror-transmute-items');
+            const hrid = this._resolveItemHrid(name, TRANSMUTE_LIST);
             const targetActionCount = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
             const catalystSelection = this.panel.querySelector('#mwi-ror-catalyst').value;
             const catalystChoice = catalystSelection === 'best' ? null : catalystSelection;
@@ -492,7 +495,7 @@ class RiskOfRuinUI {
             });
         } else {
             const name = this.panel.querySelector('#mwi-ror-item').value;
-            const hrid = this._resolveItemHrid(name, 'mwi-ror-enhance-items');
+            const hrid = this._resolveItemHrid(name, ENHANCE_LIST);
             const targetLevel = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
             const startLevel = parseInt(this.panel.querySelector('#mwi-ror-start-level').value) || 0;
             const protectFrom = parseInt(this.panel.querySelector('#mwi-ror-protect-from').value) || 0;
@@ -1052,6 +1055,7 @@ class RiskOfRuinUI {
 
     disable() {
         this.timerRegistry.clearAll();
+        this.itemHridsByList.clear();
         if (this.panel) {
             unregisterFloatingPanel(this.panel);
             this.panel.remove();

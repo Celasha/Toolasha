@@ -93,9 +93,10 @@ onmessage = async function (event) {
                 const taskId = ++taskIdCounter;
 
                 let simResult = null;
+                let worker;
                 try {
                     simResult = await new Promise((resolve, reject) => {
-                        const worker = new Worker(workerURL);
+                        worker = new Worker(workerURL);
 
                         worker.onmessage = (e) => {
                             const msg = e.data;
@@ -105,16 +106,13 @@ onmessage = async function (event) {
                                 zoneProgress[task.index] = msg.progress;
                                 reportProgress();
                             } else if (msg.type === 'result') {
-                                worker.terminate();
                                 resolve(msg.simResult);
                             } else if (msg.type === 'error') {
-                                worker.terminate();
                                 reject(new Error(msg.error));
                             }
                         };
 
                         worker.onerror = (error) => {
-                            worker.terminate();
                             reject(new Error(error.message || 'Worker error'));
                         };
 
@@ -132,6 +130,8 @@ onmessage = async function (event) {
                     });
                 } catch (error) {
                     console.error(`[MultiWorker] Zone ${task.zoneHrid} T${task.difficultyTier} failed:`, error);
+                } finally {
+                    worker?.terminate();
                 }
 
                 results[task.index] = simResult;

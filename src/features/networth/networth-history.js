@@ -18,6 +18,7 @@ export const GAP_THRESHOLD_MS = 2 * 60 * 60 * 1000;
 
 class NetworthHistory {
     constructor() {
+        this.generation = 0;
         this.history = [];
         this.detailHistory = [];
         this.characterId = null;
@@ -30,6 +31,8 @@ class NetworthHistory {
      * @param {Object} networthFeature - Reference to NetworthFeature instance (for currentData)
      */
     async initialize(networthFeature) {
+        this.disable();
+        const generation = this.generation;
         this.networthFeature = networthFeature;
         this.characterId = dataManager.getCurrentCharacterId();
 
@@ -40,14 +43,18 @@ class NetworthHistory {
 
         // Load existing history from storage
         const storageKey = `networth_${this.characterId}`;
-        this.history = await storage.get(storageKey, STORE_NAME, []);
-
-        // Load existing detail history from storage
         const detailKey = `networthDetail_${this.characterId}`;
-        this.detailHistory = await storage.get(detailKey, STORE_NAME, []);
+        const [history, details] = await Promise.all([
+            storage.get(storageKey, STORE_NAME, []),
+            storage.get(detailKey, STORE_NAME, []),
+        ]);
+        if (generation !== this.generation) return;
+        this.history = history;
+        this.detailHistory = details;
 
         // Take an immediate first snapshot
         await this.takeSnapshot();
+        if (generation !== this.generation) return;
 
         // Start hourly interval
         const intervalId = setInterval(() => this.takeSnapshot(), SNAPSHOT_INTERVAL);
@@ -83,7 +90,9 @@ class NetworthHistory {
 
         // Persist to storage
         const storageKey = `networth_${this.characterId}`;
+        const generation = this.generation;
         await storage.set(storageKey, this.history, STORE_NAME, true);
+        if (generation !== this.generation) return;
 
         const detailKey = `networthDetail_${this.characterId}`;
         await storage.set(detailKey, this.detailHistory, STORE_NAME, true);
@@ -223,6 +232,7 @@ class NetworthHistory {
      * Cleanup when disabled
      */
     disable() {
+        this.generation++;
         this.timerRegistry.clearAll();
         this.history = [];
         this.detailHistory = [];

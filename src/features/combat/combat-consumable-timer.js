@@ -21,11 +21,14 @@ import combatStatsDataCollector from '../combat-stats/combat-stats-data-collecto
 import { formatRunway, getRunwayColor } from '../combat-stats/combat-stats-ui.js';
 
 const SECONDS_PER_HOUR = 3600;
+const PANEL_CLASS = 'BattlePanel_combatConsumables';
+const PANEL_SELECTOR = `[class*="${PANEL_CLASS}"]`;
 
 class CombatConsumableTimer {
     constructor() {
         this.initialized = false;
         this.observers = [];
+        this.panels = new Set();
     }
 
     /**
@@ -45,10 +48,16 @@ class CombatConsumableTimer {
         if (this.initialized) return;
         if (!config.getSetting('combatConsumableTimer')) return;
 
-        const unregister = domObserver.onClass('CombatConsumableTimer', 'BattlePanel_combatConsumables', (el) =>
-            this._updatePanel(el)
-        );
-        this.observers.push(unregister);
+        const trackPanel = (panel) => {
+            if (!panel.isConnected) return;
+            for (const previous of this.panels) {
+                if (!previous.isConnected) this.panels.delete(previous);
+            }
+            this.panels.add(panel);
+            this._updatePanel(panel);
+        };
+        this.observers.push(domObserver.onClass('CombatConsumableTimer', PANEL_CLASS, trackPanel));
+        document.querySelectorAll(PANEL_SELECTOR).forEach(trackPanel);
 
         // Refresh on every new_battle tick (each kill), the same signal Combat Stats' own
         // collector uses to recompute timeToZeroSeconds, since the grid itself doesn't remount
@@ -60,48 +69,62 @@ class CombatConsumableTimer {
         // Combat Stats only loads its persisted last-session data lazily when its own popup
         // opens. Backfill it here so the panel can show a runway estimate immediately, even
         // before this session's first kill.
-        combatStatsDataCollector.loadLatestData().then(() => this._updateAllPanels());
-
-        this._updateAllPanels();
         this.initialized = true;
+        this._backfill(this.newBattleHandler);
+    }
+
+    async _backfill(handler) {
+        try {
+            await combatStatsDataCollector.loadLatestData();
+            if (this.initialized && this.newBattleHandler === handler) this._updateAllPanels();
+        } catch (error) {
+            console.error('[Combat Consumable Timer] Failed to load previous combat data:', error);
+        }
     }
 
     _updateAllPanels() {
-        document.querySelectorAll('[class*="BattlePanel_combatConsumables"]').forEach((el) => {
-            this._updatePanel(el);
-        });
+        for (const panel of this.panels) {
+            if (!panel.isConnected) {
+                this.panels.delete(panel);
+                continue;
+            }
+            // The observer sees new elements only. A mounted panel can regain its class without remounting.
+            if (panel.matches(PANEL_SELECTOR)) this._updatePanel(panel);
+        }
     }
 
     _updatePanel(consumablesContainer) {
-        consumablesContainer.querySelectorAll('.mwi-combat-consumable-timer').forEach((el) => el.remove());
-
+        const stale = new Set(consumablesContainer.querySelectorAll('.mwi-combat-consumable-timer'));
         const itemEls = consumablesContainer.querySelectorAll('[class*="CombatConsumable_combatConsumable"]');
-        if (!itemEls.length) return;
-
         const selfConsumables = this._getSelfConsumables();
-        if (!selfConsumables) return;
-
         const thresholdSeconds = config.getSettingValue('combatStats_runwayWarningThreshold', 12) * SECONDS_PER_HOUR;
 
         itemEls.forEach((itemEl) => {
             const itemHrid = this._getItemHrid(itemEl);
             if (!itemHrid) return;
 
-            const consumable = selfConsumables.find((c) => c.itemHrid === itemHrid);
+            const consumable = selfConsumables?.find((c) => c.itemHrid === itemHrid);
             if (!consumable) return;
 
             const { timeToZeroSeconds } = consumable;
             const color = getRunwayColor(timeToZeroSeconds);
             const prefix = Number.isFinite(timeToZeroSeconds) && timeToZeroSeconds < thresholdSeconds ? '⚠ ' : '';
 
-            const label = document.createElement('div');
-            label.className = 'mwi-combat-consumable-timer';
-            label.style.cssText = `color:${color}; font-size: 10px; text-align: center; line-height: 1.3;`;
-            label.textContent = `${prefix}${formatRunway(timeToZeroSeconds)}`;
-            if (prefix) label.title = t('warningHover.lowConsumableSupply');
-
-            itemEl.insertAdjacentElement('afterend', label);
+            // The same item can occupy more than one slot. Reuse labels by position, not item id.
+            let label = itemEl.nextElementSibling;
+            if (!stale.delete(label)) {
+                label = document.createElement('div');
+                label.className = 'mwi-combat-consumable-timer';
+                label.style.cssText = 'font-size: 10px; text-align: center; line-height: 1.3;';
+                itemEl.insertAdjacentElement('afterend', label);
+            }
+            const text = `${prefix}${formatRunway(timeToZeroSeconds)}`;
+            const title = prefix ? t('warningHover.lowConsumableSupply') : '';
+            if (label.textContent !== text) label.textContent = text;
+            if (label.title !== title) label.title = title;
+            label.style.color = color;
         });
+        for (const label of stale) label.remove();
     }
 
     /**
@@ -130,6 +153,7 @@ class CombatConsumableTimer {
     cleanup() {
         this.observers.forEach((fn) => fn());
         this.observers = [];
+        this.panels.clear();
         document.querySelectorAll('.mwi-combat-consumable-timer').forEach((el) => el.remove());
         this.initialized = false;
     }

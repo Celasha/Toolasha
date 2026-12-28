@@ -19,7 +19,13 @@ vi.mock('../../core/config.js', () => ({
 }));
 
 vi.mock('../../core/dom-observer.js', () => ({
-    default: { onClass: vi.fn(() => vi.fn()) },
+    default: {
+        onClass: vi.fn(() => vi.fn()),
+        onReady: vi.fn((_name, callback) => {
+            callback();
+            return vi.fn();
+        }),
+    },
 }));
 
 vi.mock('../../core/data-manager.js', () => ({
@@ -181,4 +187,102 @@ describe('Alchemy inline XP/hour calculation', () => {
             })
         ).toBe(0);
     });
+});
+
+test('inventory updates skip absent Alchemy panels, refresh mounted ones and stop on cleanup', async () => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    document.body.replaceChildren();
+    const display = new AlchemyProfitDisplay();
+    const { default: domObserver } = await import('../../core/dom-observer.js');
+    display.initialize();
+    const scan = vi.spyOn(document, 'querySelector');
+    const check = vi.spyOn(display, 'checkAndUpdateDisplay');
+    try {
+        const inventory = dataManager.on.mock.calls.find(([name]) => name === 'items_updated')[1];
+        inventory();
+        vi.advanceTimersByTime(100);
+        expect(scan).not.toHaveBeenCalled();
+        expect(check).not.toHaveBeenCalled();
+
+        const component = document.createElement('div');
+        component.className = 'SkillActionDetail_alchemyComponent';
+        component.innerHTML = '<div class="SkillActionDetail_instructions"></div>';
+        document.body.append(component);
+        const mount = domObserver.onClass.mock.calls[0][2];
+        mount(component);
+        inventory();
+        vi.advanceTimersByTime(100);
+        expect(check).toHaveBeenCalledTimes(2);
+        component.remove();
+        inventory();
+        vi.advanceTimersByTime(100);
+        expect(check).toHaveBeenCalledTimes(2);
+        expect(display.contentObserver).toBeNull();
+
+        document.body.append(component);
+        mount(component);
+        const row = document.createElement('div');
+        row.className = 'SkillActionDetail_itemRequirements';
+        component.append(row);
+        await Promise.resolve();
+        expect(display.contentChangeTimeout).toBeTruthy();
+        display.disable();
+        vi.advanceTimersByTime(300);
+        expect(check).toHaveBeenCalledTimes(3);
+        expect(display.contentChangeTimeout).toBeNull();
+    } finally {
+        display.disable();
+        document.body.replaceChildren();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+    }
+});
+
+test('a repeated mount keeps the pending render for an updated fingerprint', async () => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    document.body.innerHTML =
+        '<div class="SkillActionDetail_alchemyComponent"><div class="SkillActionDetail_info"><div></div></div></div>';
+    const component = document.body.firstElementChild;
+    const display = new AlchemyProfitDisplay();
+    const { default: domObserver } = await import('../../core/dom-observer.js');
+    const update = vi.spyOn(display, 'updateDisplay').mockResolvedValue(undefined);
+    display.displayElement = component.firstElementChild.firstElementChild;
+    display.lastFingerprint = 'old';
+    mockGetStateFingerprint.mockReturnValue('next');
+    try {
+        display.initialize();
+        const mount = domObserver.onClass.mock.calls[0][2];
+        vi.advanceTimersByTime(60);
+        mount(component);
+        vi.advanceTimersByTime(40);
+        expect(update).toHaveBeenCalledExactlyOnceWith(component.firstElementChild);
+    } finally {
+        display.disable();
+        document.body.replaceChildren();
+        vi.useRealTimers();
+    }
+});
+
+test('only the current time row responds to the retained repeat input', () => {
+    const display = new AlchemyProfitDisplay();
+    const input = document.createElement('input');
+    input.value = '1';
+    const metrics = { actionTime: 20, efficiency: 0, efficiencyBreakdown: {} };
+    vi.spyOn(display, 'createTrackedCollapsible').mockImplementation((_icon, _title, _summary, content) => content);
+    const first = display.createActionSpeedTimeSection(metrics, input).lastElementChild;
+    const initial = first.textContent;
+    display.removeDisplay();
+    const second = display.createActionSpeedTimeSection(metrics, input).lastElementChild;
+    input.value = '2';
+    input.dispatchEvent(new Event('input'));
+    expect(first.textContent).toBe(initial);
+    expect(second.textContent).not.toBe(initial);
+    const updated = second.textContent;
+    display.disable();
+    input.value = '3';
+    input.dispatchEvent(new Event('change'));
+    expect(first.textContent).toBe(initial);
+    expect(second.textContent).toBe(updated);
 });

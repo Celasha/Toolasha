@@ -86,6 +86,40 @@ describe('MentionTracker - existing detection/badge behavior', () => {
         expect(log[0]).toMatchObject({ sName: 'Someone', m: 'hey @You check this out' });
     });
 
+    test('reuses the escaped character pattern through a burst and rebuilds it after switching', async () => {
+        const dataManager = (await import('../../core/data-manager.js')).default;
+        const escape = vi.spyOn(feature, 'escapeRegex');
+        const testPattern = vi.spyOn(feature.mentionPattern, 'test');
+        for (let i = 0; i < 20; i++) feature.onChatMessage(chatMessage({ m: 'hello' }));
+        expect(testPattern).not.toHaveBeenCalled();
+        expect(feature.isMentioned('hey @YOU!')).toBe(true);
+        expect(feature.isMentioned('@Younger')).toBe(false);
+        expect(escape).not.toHaveBeenCalled();
+        feature.disable();
+        expect(feature.isMentioned('@You')).toBe(false);
+        dataManager.getCurrentCharacterName.mockReturnValue('A.B');
+        await feature.initialize();
+        expect(escape).toHaveBeenCalledOnce();
+        expect(feature.isMentioned('@You')).toBe(false);
+        expect(feature.isMentioned('@AxB')).toBe(false);
+        expect(feature.isMentioned('@A.B')).toBe(true);
+    });
+
+    test('a repeated badge setup binds a single click handler and disable removes it', () => {
+        const tabs = document.createElement('div');
+        tabs.innerHTML = '<button class="MuiButtonBase-root">Guild</button>';
+        document.body.appendChild(tabs);
+        const clear = vi.spyOn(feature, 'clearMentions');
+        feature.setupTabBadges(tabs);
+        feature.setupTabBadges(tabs);
+        tabs.firstElementChild.click();
+        expect(clear).toHaveBeenCalledOnce();
+        feature.disable();
+        tabs.firstElementChild.click();
+        expect(clear).toHaveBeenCalledOnce();
+        tabs.remove();
+    });
+
     test('a message not mentioning the character is not recorded', () => {
         feature.onChatMessage(chatMessage({ m: 'no mention here' }));
 

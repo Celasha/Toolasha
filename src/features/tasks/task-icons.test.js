@@ -35,3 +35,24 @@ describe('taskIcons.getTaskNameText', () => {
         expect(taskIcons.getTaskNameText(name)).toBe('Defeat - Magnetic Golem');
     });
 });
+
+it('runs one icon pass before paint and drops pending work across cleanup', async () => {
+    const { default: observer } = await import('../../core/dom-observer.js');
+    const render = vi.spyOn(taskIcons, 'processAllTaskCards').mockImplementation(() => {});
+    vi.spyOn(taskIcons, 'fetchAndInjectMonsterSprite').mockResolvedValue();
+    try {
+        taskIcons.watchTaskCards();
+        await Promise.resolve();
+        render.mockClear();
+        const added = observer.onClass.mock.calls.find(([name]) => name === 'TaskIcons-Task')[2];
+        for (let i = 0; i < 30; i++) added();
+        await Promise.resolve();
+        expect(render).toHaveBeenCalledTimes(1);
+        added();
+        taskIcons.cleanup();
+        await Promise.resolve();
+        expect(render).toHaveBeenCalledTimes(1);
+    } finally {
+        vi.restoreAllMocks();
+    }
+});

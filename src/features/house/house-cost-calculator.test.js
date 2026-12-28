@@ -61,9 +61,7 @@ describe('HouseCostCalculator market pricing', () => {
     test('uses ask prices for every purchased construction material', async () => {
         const result = await houseCostCalculator.calculateCumulativeCost(ROOM, 1, 3);
 
-        expect(mockGetItemPrice).toHaveBeenCalledTimes(2);
-        expect(mockGetItemPrice).toHaveBeenNthCalledWith(1, SUGAR, { mode: 'ask' });
-        expect(mockGetItemPrice).toHaveBeenNthCalledWith(2, SUGAR, { mode: 'ask' });
+        expect(mockGetItemPrice).toHaveBeenCalledExactlyOnceWith(SUGAR, { mode: 'ask' });
         expect(result).toMatchObject({
             coins: 7_000_000,
             materials: [
@@ -76,6 +74,10 @@ describe('HouseCostCalculator market pricing', () => {
             ],
             totalValue: 7_364_000,
         });
+
+        mockGetItemPrice.mockReturnValue(20);
+        expect((await houseCostCalculator.calculateCumulativeCost(ROOM, 1, 3)).totalValue).toBe(7_560_000);
+        expect(mockGetItemPrice).toHaveBeenCalledTimes(2);
     });
 
     test('flags totalIsOutlier and the material entry when the material price was substituted', async () => {

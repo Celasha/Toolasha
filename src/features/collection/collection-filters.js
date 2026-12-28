@@ -349,6 +349,14 @@ function buildFlags(includeFilters = true, includeFavorites = true) {
  */
 function buildCheckboxHtml(f) {
     const hidden = f.showIf && !f.showIf() ? 'display: none;' : '';
+    return (
+        `<div class="AchievementsPanel_checkboxControl__3e6CJ ${f.className} toolasha-cf" style="${hidden}">` +
+        buildCheckboxLabel(f) +
+        '</div>'
+    );
+}
+
+function buildCheckboxLabel(f) {
     const checkedClass = f.checked ? 'Mui-checked' : '';
     const checkedSvg = f.checked
         ? `<svg class="MuiSvgIcon-root MuiSvgIcon-fontSizeSmall css-1k33q06" focusable="false" aria-hidden="true" viewBox="0 0 24 24" data-testid="CheckBoxIcon"><path d="M19 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.11 0 2-.9 2-2V5c0-1.1-.89-2-2-2zm-9 14l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"></path></svg>`
@@ -357,7 +365,6 @@ function buildCheckboxHtml(f) {
         ? `<svg class="MuiSvgIcon-root MuiSvgIcon-fontSizeSmall css-1k33q06" focusable="false" aria-hidden="true" viewBox="0 0 24 24" data-testid="CheckBoxOutlineBlankIcon"><path d="M19 5v14H5V5h14m0-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"></path></svg>`
         : '';
     return (
-        `<div class="AchievementsPanel_checkboxControl__3e6CJ ${f.className} toolasha-cf" style="${hidden}">` +
         `<label class="MuiFormControlLabel-root MuiFormControlLabel-labelPlacementEnd Checkbox_checkbox__dP0DH css-1jaw3da">` +
         `<span class="MuiButtonBase-root MuiCheckbox-root MuiCheckbox-colorPrimary MuiCheckbox-sizeSmall ` +
         `PrivateSwitchBase-root MuiCheckbox-root MuiCheckbox-colorPrimary MuiCheckbox-sizeSmall ${checkedClass} ` +
@@ -366,7 +373,7 @@ function buildCheckboxHtml(f) {
         uncheckedSvg +
         `</span>` +
         `<span class="MuiTypography-root MuiTypography-body1 MuiFormControlLabel-label css-9l3uo3">${f.label}</span>` +
-        `</label></div>`
+        `</label>`
     );
 }
 
@@ -477,6 +484,8 @@ class CollectionFilters {
     constructor() {
         this.unregisterHandlers = [];
         this.isInitialized = false;
+        this.controlsController = null;
+        this.wiredControls = new WeakSet();
         this.flags = buildFlags();
         this.collections = {};
         this.collectionsLastUpdated = null;
@@ -521,6 +530,8 @@ class CollectionFilters {
         if (!filtersOn && !favoritesOn) return;
 
         this.isInitialized = true;
+        this.controlsController = new AbortController();
+        const { signal } = this.controlsController;
         this._filtersEnabled = filtersOn;
         this._favoritesEnabled = favoritesOn;
 
@@ -532,6 +543,7 @@ class CollectionFilters {
 
         // Load persisted state
         await this._load();
+        if (signal.aborted) return;
 
         // Watch for Collections panel controls bar being added to the DOM
         const unregPanel = domObserver.onClass(
@@ -562,6 +574,7 @@ class CollectionFilters {
         // Reload data on character switch
         this.characterInitializedHandler = async () => {
             await this._load();
+            if (signal.aborted) return;
             // Re-apply flags to any currently visible Collections panel
             const panelEl = document.querySelector(
                 '.TabPanel_tabPanel__tXMJF:not(.TabPanel_hidden__26UM3)' +
@@ -589,7 +602,25 @@ class CollectionFilters {
             this.catsObserver.disconnect();
             this.catsObserver = null;
         }
-        // Remove injected UI elements
+        this.controlsController?.abort();
+        this.controlsController = null;
+        this.wiredControls = new WeakSet();
+
+        // The category grid is game-owned. Restore the tiles and strip our marker before
+        // removing the injected controls, stars and badges.
+        for (const grid of document.querySelectorAll('.AchievementsPanel_categories__34hno.toolasha-cf')) {
+            this._restoreFavoriteTiles(grid);
+            grid.classList.remove('toolasha-cf', ...this.flags.map((f) => 'show-' + f.className));
+            const classes = this.flags.filter((f) => f.fn).map((f) => f.className);
+            for (const tile of grid.querySelectorAll('.Collection_collectionContainer__3ZlUO')) {
+                tile.classList.remove('cf-favorite', ...classes);
+                tile.style.removeProperty('order');
+                if (tile.querySelector('.toolasha-cf.time-to-tier')) {
+                    tile.style.removeProperty('margin-bottom');
+                    tile.style.removeProperty('overflow');
+                }
+            }
+        }
         document.querySelectorAll('.toolasha-cf').forEach((el) => el.remove());
     }
 
@@ -680,22 +711,7 @@ class CollectionFilters {
         const catsEl = panelEl.parentElement?.querySelector('.AchievementsPanel_categories__34hno');
         if (!catsEl) return;
 
-        // Move tiles back from favorites section before scanning
-        const existingSection = catsEl.parentElement?.querySelector('.toolasha-cf-favorites-section');
-        if (existingSection) {
-            const movedTiles = Array.from(existingSection.querySelectorAll('.Collection_collectionContainer__3ZlUO'));
-            for (let i = movedTiles.length - 1; i >= 0; i--) {
-                const tile = movedTiles[i];
-                if (tile._favOrigParent && tile._favOrigParent.contains(tile._favOrigNext)) {
-                    tile._favOrigParent.insertBefore(tile, tile._favOrigNext);
-                } else if (tile._favOrigParent) {
-                    tile._favOrigParent.appendChild(tile);
-                } else {
-                    catsEl.appendChild(tile);
-                }
-            }
-            existingSection.remove();
-        }
+        this._restoreFavoriteTiles(catsEl);
 
         // --- Scan all collection tiles ---
         let tileCount = 0;
@@ -801,6 +817,9 @@ class CollectionFilters {
             this._applySorting(catsEl);
         });
 
+        // Counts and tile identity can change in place after a delayed server refresh.
+        // Invalidate once, then defer the rescan until the next filter interaction.
+        let gridChanged = false;
         // Wire click handlers on each injected checkbox
         this.flags.forEach((f) => {
             const checkEl = panelEl.querySelector('.' + f.className + '.toolasha-cf');
@@ -809,7 +828,14 @@ class CollectionFilters {
                 event.stopPropagation();
                 f.checked = !f.checked;
                 this._saveFlags();
-                this._rerenderPanel(panelEl);
+                // Tile membership and sorting are independent of the visibility flags.
+                // Fall back to a scan if React replaced the grid under these controls.
+                if (!catsEl.isConnected || gridChanged || this.catsObserver?.takeRecords().length) {
+                    this._rerenderPanel(panelEl);
+                    return;
+                }
+                catsEl.classList.toggle('show-' + f.className, f.checked);
+                checkEl.innerHTML = buildCheckboxLabel(f);
             });
         });
 
@@ -831,26 +857,35 @@ class CollectionFilters {
             }
         }
 
-        // --- Wire native checkbox change ---
-        if (nativeCheckbox && !nativeCheckbox._toolashaWired) {
-            nativeCheckbox._toolashaWired = true;
-            nativeCheckbox.addEventListener('click', () => {
-                requestAnimationFrame(() => {
-                    const isChecked =
-                        nativeCheckbox.querySelector('label > span')?.classList.contains('Mui-checked') ?? false;
-                    this._saveShowUncollected(isChecked);
-                    this._rerenderPanel(panelEl);
-                });
-            });
+        const { signal } = this.controlsController;
+        if (nativeCheckbox && !this.wiredControls.has(nativeCheckbox)) {
+            this.wiredControls.add(nativeCheckbox);
+            nativeCheckbox.addEventListener(
+                'click',
+                () => {
+                    requestAnimationFrame(() => {
+                        if (signal.aborted || !panelEl.isConnected) return;
+                        const checked = nativeCheckbox.querySelector('label > span')?.classList.contains('Mui-checked');
+                        this._saveShowUncollected(checked ?? false);
+                        this._rerenderPanel(panelEl);
+                    });
+                },
+                { signal }
+            );
         }
 
-        // --- Wire Refresh button ---
         const refreshBtn = panelEl.querySelector('.AchievementsPanel_refreshButton__3RYCh');
-        if (refreshBtn && !refreshBtn._toolashaWired) {
-            refreshBtn._toolashaWired = true;
-            refreshBtn.addEventListener('click', () => {
-                setTimeout(() => this._rerenderPanel(panelEl), 500);
-            });
+        if (refreshBtn && !this.wiredControls.has(refreshBtn)) {
+            this.wiredControls.add(refreshBtn);
+            refreshBtn.addEventListener(
+                'click',
+                () => {
+                    setTimeout(() => {
+                        if (!signal.aborted && panelEl.isConnected) this._rerenderPanel(panelEl);
+                    }, 500);
+                },
+                { signal }
+            );
         }
 
         // --- Apply sorting ---
@@ -864,9 +899,6 @@ class CollectionFilters {
             this.catsObserver.disconnect();
             this.catsObserver = null;
         }
-        // Only register when catsEl is empty — once tiles are present there is no need to watch
-        // for further mutations, and doing so causes spurious re-renders (e.g. when the game
-        // adds/removes tiles in response to the Show Uncollected toggle).
         // Observe panelEl.parentElement (not just catsEl) so we detect tiles even when the game
         // replaces the catsEl element entirely on first data load (React reconciliation).
         const hasTiles = catsEl.querySelectorAll('.Collection_collectionContainer__3ZlUO').length > 0;
@@ -888,6 +920,22 @@ class CollectionFilters {
                 }
             });
             this.catsObserver.observe(observeTarget, { childList: true, subtree: true });
+        } else {
+            const observer = new MutationObserver(() => {
+                gridChanged = true;
+                observer.disconnect();
+            });
+            this.catsObserver = observer;
+            const options = {
+                subtree: true,
+                childList: true,
+                characterData: true,
+                attributes: true,
+                attributeFilter: ['href', 'xlink:href'],
+            };
+            observer.observe(catsEl, options);
+            const favorites = catsEl.parentElement.querySelector('.toolasha-cf-favorites-section');
+            if (favorites) observer.observe(favorites, options);
         }
     }
 
@@ -895,7 +943,7 @@ class CollectionFilters {
     // Favorites section
     // -------------------------------------------------------------------------
 
-    _renderFavoritesSection(catsEl) {
+    _restoreFavoriteTiles(catsEl) {
         const parent = catsEl.parentElement;
         if (!parent) return;
 
@@ -913,10 +961,17 @@ class CollectionFilters {
                 } else {
                     catsEl.appendChild(tile);
                 }
+                delete tile._favOrigParent;
+                delete tile._favOrigNext;
             }
             existingSection.remove();
         }
+    }
 
+    _renderFavoritesSection(catsEl) {
+        const parent = catsEl.parentElement;
+        if (!parent) return;
+        this._restoreFavoriteTiles(catsEl);
         if (!config.getSetting('collectionFavoritesSection')) return;
         if (!this._favoritesEnabled || Object.keys(this.favorites).length === 0) return;
 
@@ -931,14 +986,10 @@ class CollectionFilters {
         header.textContent = t('collectionFilters.favoritesLabel');
         section.appendChild(header);
 
-        // Record positions: use the next non-favorite sibling as reference
+        // Restore in reverse so an adjacent favorite is already back when its predecessor moves.
         for (const tile of favTiles) {
             tile._favOrigParent = tile.parentElement;
-            let next = tile.nextSibling;
-            while (next && next.classList?.contains('cf-favorite')) {
-                next = next.nextSibling;
-            }
-            tile._favOrigNext = next;
+            tile._favOrigNext = tile.nextSibling;
             section.appendChild(tile);
         }
 

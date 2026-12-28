@@ -73,12 +73,13 @@ export function getShopRowValue(entry) {
  * Item HRID of the best-value entry (highest real per-token value) for every currency in the
  * given set. Computed over every entry of the currency, not just the tiles on screen.
  * @param {Set<string>|null} currencyHrids - Currencies to evaluate, or null for all
+ * @param {Array} [entries] - All shop entries for this refresh
  * @returns {Map<string, string>} currencyHrid -> itemHrid of its best entry
  */
-export function getBestEntryByCurrency(currencyHrids = null) {
+export function getBestEntryByCurrency(currencyHrids = null, entries = getAllSpecialCurrencyShopEntries()) {
     const best = new Map();
     const bestValue = new Map();
-    for (const entry of getAllSpecialCurrencyShopEntries()) {
+    for (const entry of entries) {
         if (currencyHrids && !currencyHrids.has(entry.currencyHrid)) {
             continue;
         }

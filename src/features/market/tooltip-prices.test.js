@@ -30,8 +30,12 @@ vi.mock('../../core/i18n.js', () => ({
     }),
 }));
 
-vi.mock('../../core/data-manager.js', () => ({ default: { getItemDetails: vi.fn(() => ({ isOpenable: true })) } }));
+vi.mock('../../core/data-manager.js', () => ({
+    default: { getItemDetails: vi.fn(() => ({ isOpenable: true })), getInitClientData: vi.fn() },
+}));
 vi.mock('../../core/dom-observer.js', () => ({ default: { onClass: vi.fn(() => () => {}) } }));
+vi.mock('../actions/gathering-profit.js', () => ({ calculateGatheringProfit: vi.fn() }));
+vi.mock('../../utils/enhancement-config.js', () => ({ getEnhancingParams: vi.fn(), getAutoDetectedParams: vi.fn() }));
 vi.mock('./profit-calculator.js', () => ({ default: {} }));
 vi.mock('./alchemy-profit-calculator.js', () => ({ default: {} }));
 vi.mock('./expected-value-calculator.js', () => ({
@@ -52,6 +56,9 @@ vi.mock('../../utils/dungeon-key-cost.js', () => ({ getKeyPrice: vi.fn(() => 0) 
 vi.mock('../../utils/material-calculator.js', () => ({ calculateArtisanBonus: vi.fn(() => 0) }));
 vi.mock('../../utils/action-context.js', () => ({ resolveActionContext: vi.fn() }));
 
+import dataManager from '../../core/data-manager.js';
+import { calculateGatheringProfit } from '../actions/gathering-profit.js';
+import { getEnhancingParams, getAutoDetectedParams } from '../../utils/enhancement-config.js';
 import tooltipPrices from './tooltip-prices.js';
 import alchemyProfitCalculator from './alchemy-profit-calculator.js';
 import profitCalculator from './profit-calculator.js';
@@ -196,4 +203,41 @@ describe('TooltipPrices.buildDetailedProfitDisplay best plan row', () => {
         expect(html).not.toContain('tooltipPrices.bestPlanLabel');
         isCraftCostIncludingSubMaterials.mockReturnValue(true);
     });
+});
+
+test('a repeated gathering tooltip computes new rates without modifying cached sources', async () => {
+    const itemHrid = '/items/test';
+    const actionDetailMap = {
+        solo: { name: 'Solo', type: '/action_types/foraging', dropTable: [{ itemHrid, dropRate: 1 }] },
+        rare: { name: 'Rare', type: '/action_types/milking', rareDropTable: [{ itemHrid, dropRate: 0.001 }] },
+    };
+    dataManager.getInitClientData.mockReturnValue({ actionDetailMap });
+    calculateGatheringProfit.mockResolvedValue({ baseOutputs: [{ itemHrid, itemsPerHour: 5 }], profitPerHour: 42 });
+    const first = await tooltipPrices.findGatheringSources(itemHrid);
+    expect(first.soloActions[0]).toMatchObject({ actionHrid: 'solo', itemsPerHour: 5, profitPerHour: 42 });
+    expect(first.zoneActions[0]).toMatchObject({ actionHrid: 'rare', itemsPerDay: 120, isRareDrop: true });
+    calculateGatheringProfit.mockResolvedValue({ baseOutputs: [{ itemHrid, itemsPerHour: 9 }] });
+    const second = await tooltipPrices.findGatheringSources(itemHrid);
+    expect(second.soloActions[0].itemsPerHour).toBe(9);
+    expect(second.zoneActions[0].itemsPerDay).toBe(216);
+    expect(first.zoneActions[0].itemsPerDay).toBe(120);
+    expect(await tooltipPrices.findGatheringSources('/items/unknown')).toBeNull();
+});
+
+test('skips enhancement gear lookups for items without enhancement costs', async () => {
+    mockSettings.itemTooltip_prices = true;
+    mockSettings.itemTooltip_enhancementMilestones = true;
+    mockSettings.itemTooltip_enhancementPath = true;
+    vi.spyOn(tooltipPrices, 'extractItemHridFromName').mockReturnValue('/items/test');
+    for (const itemName of ['Test', 'Test +1']) {
+        const tip = buildTooltipElement();
+        const label = document.createElement('div');
+        label.className = 'ItemTooltipText_name__2JAHA';
+        label.textContent = itemName;
+        tip.append(label);
+        dataManager.getItemDetails.mockReturnValueOnce({ name: itemName, enhancementCosts: [] });
+        await tooltipPrices.handleTooltip(tip);
+    }
+    expect(getEnhancingParams).not.toHaveBeenCalled();
+    expect(getAutoDetectedParams).not.toHaveBeenCalled();
 });

@@ -378,6 +378,27 @@ describe('_renderOptimizerResults - Equipment Progression sort control', () => {
         expect(slotLabelOrder(container)).toEqual(['Charlie', 'Alpha', 'Bravo']);
     });
 
+    test('sort changes move intact tier groups and keep the house room last without rebuilding results', () => {
+        const ui = new SkillingSimulatorUI();
+        const container = document.createElement('div');
+        const result = buildResult();
+        const tiers = result.slots['/item_locations/a'].progression;
+        tiers.push({ ...tiers[0], itemHrid: '/items/upgrade', itemName: 'Upgrade', enhancementLevel: 10 });
+        result.houseRoomCandidate = { ...tiers[0], roomName: 'Shed', currentLevel: 1, targetLevel: 2 };
+        ui._renderOptimizerResults(container, result, null, null);
+
+        const select = container.querySelector('select');
+        const [charlie, alpha, upgrade, bravo, house] = container.querySelectorAll('tbody tr');
+        select.value = 'cost';
+        select.dispatchEvent(new Event('change'));
+        expect(container.querySelector('select')).toBe(select);
+        const rows = container.querySelectorAll('tbody tr');
+        [charlie, bravo, alpha, upgrade, house].forEach((row, i) => expect(rows[i]).toBe(row));
+        select.value = 'slot';
+        select.dispatchEvent(new Event('change'));
+        expect(slotLabelOrder(container)).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    });
+
     test('switching to "Cost (cheapest)" re-renders in ascending cost order without re-Optimizing', () => {
         const ui = new SkillingSimulatorUI();
         const container = document.createElement('div');
@@ -511,6 +532,55 @@ describe("_groupTiers - tier cost follows the tier's first breakpoint", () => {
 
         expect(tiers.map((tier) => tier.cost)).toEqual([1e6, 4e6]);
     });
+});
+
+test('item search reuses rows, keeps locked choices separate and cancels delayed listeners on close', () => {
+    vi.useFakeTimers();
+    const ui = new SkillingSimulatorUI();
+    const makeRow = vi.spyOn(ui, '_makePickerRow');
+    const onSelect = vi.fn();
+    const anchor = document.createElement('button');
+    try {
+        ui._openItemPicker(
+            anchor,
+            [
+                { hrid: '/items/b', name: 'Beta', available: false },
+                { hrid: '/items/a', name: 'Alpha' },
+            ],
+            null,
+            onSelect
+        );
+        const input = ui._picker.querySelector('input');
+        const list = ui._picker.lastElementChild;
+        const [empty, alpha, separator, beta] = list.children;
+        expect(alpha.textContent).toBe('Alpha');
+        expect(beta.textContent).toBe('Beta');
+        input.value = 'ALP';
+        input.dispatchEvent(new Event('input'));
+        expect(beta.style.display).toBe('none');
+        expect(separator.style.display).toBe('none');
+        expect(empty.style.display).not.toBe('none');
+        input.value = '';
+        input.dispatchEvent(new Event('input'));
+        expect(separator.style.display).not.toBe('none');
+        expect(beta.style.display).toBe('flex');
+        expect(makeRow).toHaveBeenCalledTimes(2);
+        beta.click();
+        expect(onSelect).not.toHaveBeenCalled();
+        alpha.click();
+        expect(onSelect).toHaveBeenCalledWith('/items/a');
+        expect(ui._picker).toBeNull();
+        const addListener = vi.spyOn(document, 'addEventListener');
+        try {
+            vi.advanceTimersByTime(100);
+            expect(addListener).not.toHaveBeenCalledWith('click', expect.any(Function), true);
+        } finally {
+            addListener.mockRestore();
+        }
+    } finally {
+        ui.cleanup();
+        vi.useRealTimers();
+    }
 });
 
 describe('tab injection watcher', () => {

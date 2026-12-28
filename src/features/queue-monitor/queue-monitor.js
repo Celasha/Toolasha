@@ -14,13 +14,10 @@ export default {
     name: 'Queue Monitor',
 
     initialize: async () => {
-        // Always init snapshot listener (must survive setting toggles)
+        if (settingChangeHandler) return;
+
+        // Install the toggle before awaiting UI storage so disable can always remove it.
         queueSnapshot.initialize();
-
-        if (config.getSetting('queueMonitor')) {
-            await queueMonitorUI.initialize();
-        }
-
         settingChangeHandler = (enabled) => {
             if (enabled) {
                 void queueMonitorUI.initialize();
@@ -29,6 +26,10 @@ export default {
             }
         };
         config.onSettingChange('queueMonitor', settingChangeHandler);
+
+        if (config.getSetting('queueMonitor')) {
+            await queueMonitorUI.initialize();
+        }
     },
 
     disable: () => {

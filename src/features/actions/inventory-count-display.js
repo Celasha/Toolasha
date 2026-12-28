@@ -86,6 +86,7 @@ class InventoryCountDisplay {
         this.DEBOUNCE_DELAY = 300;
         this.debounceTimer = null;
         this.settingChangeHandler = null;
+        this.batchCounts = null;
     }
 
     initialize() {
@@ -114,6 +115,8 @@ class InventoryCountDisplay {
         this._setupDetailObserver();
 
         this.itemsUpdatedHandler = () => {
+            this.batchCounts = null;
+            if (!this.tileElements.size && !this.detailPanels.size) return;
             clearTimeout(this.debounceTimer);
             this.debounceTimer = setTimeout(() => this._refreshAll(), this.DEBOUNCE_DELAY);
         };
@@ -137,11 +140,24 @@ class InventoryCountDisplay {
         document.querySelectorAll('.mwi-inv-count-tile').forEach((el) => el.remove());
         document.querySelectorAll('.mwi-inv-count-detail').forEach((el) => el.remove());
 
+        this.batchCounts = null;
         this.tileElements.clear();
         this.detailPanels.clear();
     }
 
     // ─── Tile observer ────────────────────────────────────────────────────────
+
+    // The shared observer injects all tiles from a new panel synchronously.
+    // Limit reuse to that turn, as inventory data can change between deliveries.
+    _getBatchCounts() {
+        if (!this.batchCounts) {
+            this.batchCounts = buildCountMap();
+            queueMicrotask(() => {
+                this.batchCounts = null;
+            });
+        }
+        return this.batchCounts;
+    }
 
     _setupTileObserver() {
         const unregister = domObserver.onClass('InventoryCountDisplay-Tile', 'SkillAction_skillAction', (actionPanel) =>
@@ -215,12 +231,13 @@ class InventoryCountDisplay {
         }
 
         this.tileElements.set(actionPanel, { outputHrid, span });
-        this._updateTileSpan(span, outputHrid, buildCountMap());
+        this._updateTileSpan(span, outputHrid, this._getBatchCounts());
     }
 
     _updateTileSpan(span, outputHrid, countMap) {
         const count = countMap.get(outputHrid) || 0;
-        span.textContent = count > 0 ? formatCount(count) : '';
+        const text = count > 0 ? formatCount(count) : '';
+        if (span.textContent !== text) span.textContent = text;
         span.style.color = config.COLOR_INV_COUNT;
     }
 
@@ -265,7 +282,7 @@ class InventoryCountDisplay {
         const scopeEl = infoContainer.parentElement ?? infoContainer;
         scopeEl.querySelector('.mwi-inv-count-detail')?.remove();
 
-        const count = buildCountMap().get(outputHrid) || 0;
+        const count = this._getBatchCounts().get(outputHrid) || 0;
 
         const span = document.createElement('span');
         span.className = 'mwi-inv-count-detail';
@@ -314,8 +331,8 @@ class InventoryCountDisplay {
             if (!span || !span.dataset.outputHrid) continue;
             const count = countMap.get(span.dataset.outputHrid) || 0;
             span.style.color = config.COLOR_INV_COUNT;
-            span.textContent =
-                count > 0 ? t('inventoryCountDisplay.inInventorySuffix', { count: formatCount(count) }) : '';
+            const text = count > 0 ? t('inventoryCountDisplay.inInventorySuffix', { count: formatCount(count) }) : '';
+            if (span.textContent !== text) span.textContent = text;
         }
     }
 

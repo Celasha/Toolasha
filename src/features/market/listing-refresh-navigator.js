@@ -24,6 +24,7 @@ class ListingRefreshNavigator {
         this.isInitialized = false;
         this.watcher = null;
         this.refreshBtn = null;
+        this.sessionListeners = new Set();
         this.session = null; // { items: [{itemHrid, enhancementLevel, listingId}], currentIndex }
     }
 
@@ -109,6 +110,7 @@ class ListingRefreshNavigator {
 
         this.session = { items, currentIndex: startIndex };
         this._navigateToCurrent();
+        for (const listener of this.sessionListeners) listener(true);
     }
 
     _navigateToCurrent() {
@@ -143,8 +145,20 @@ class ListingRefreshNavigator {
         return true;
     }
 
+    /**
+     * Notify a subscriber when cycling starts or ends.
+     * @param {(active: boolean) => void} listener
+     * @returns {Function} Unregister function
+     */
+    onSessionChange(listener) {
+        this.sessionListeners.add(listener);
+        return () => this.sessionListeners.delete(listener);
+    }
+
     endSession() {
+        if (!this.session) return;
         this.session = null;
+        for (const listener of this.sessionListeners) listener(false);
     }
 
     cleanup() {
@@ -156,7 +170,7 @@ class ListingRefreshNavigator {
             this.refreshBtn.remove();
             this.refreshBtn = null;
         }
-        this.session = null;
+        this.endSession();
         this.isInitialized = false;
     }
 }

@@ -69,7 +69,7 @@ class AlchemyActionProtection {
             for (const [type, categories] of Object.entries(DEFAULT_PROTECTION)) {
                 this.protectedMap.set(type, new Set(categories));
             }
-            await this._saveProtection();
+            await this._saveProtection(true);
         }
 
         const enhancedOnly = await storage.getJSON(getEnhancedOnlyStorageKey(), 'settings', null);
@@ -664,12 +664,12 @@ class AlchemyActionProtection {
         };
     }
 
-    async _saveProtection() {
+    async _saveProtection(immediate = false) {
         const obj = {};
         for (const [type, set] of this.protectedMap) {
             obj[type] = [...set];
         }
-        await storage.setJSON(getStorageKey(), obj, 'settings');
+        await storage.setJSON(getStorageKey(), obj, 'settings', immediate);
     }
 
     async _saveEnhancedOnly() {

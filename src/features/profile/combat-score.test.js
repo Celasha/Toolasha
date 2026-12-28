@@ -28,13 +28,12 @@ vi.mock('../../utils/formatters.js', () => ({
     numberFormatter: (v) => String(v),
     localizeDecimal: (text) => String(text),
 }));
-vi.mock('../combat/combat-sim-export.js', () => ({ constructExportObject: vi.fn() }));
+vi.mock('../combat/combat-sim-export.js', () => ({ constructExportObject: vi.fn(), getProfileList: vi.fn() }));
 vi.mock('../combat/milkonomy-export.js', () => ({ constructMilkonomyExport: vi.fn() }));
 vi.mock('./character-card-button.js', () => ({
     handleViewCardClick: vi.fn(),
     handleViewCardFromSnapshot: vi.fn(),
 }));
-vi.mock('../../utils/dom-observer-helpers.js', () => ({ createMutationWatcher: vi.fn(() => vi.fn()) }));
 vi.mock('../../utils/timer-registry.js', () => ({
     createTimerRegistry: vi.fn(() => ({ clearAll: vi.fn(), setTimeout: vi.fn(), setInterval: vi.fn() })),
 }));
@@ -218,13 +217,71 @@ describe('showScorePanel lifecycle (PROF-LAYOUT-09/10/11)', () => {
     });
 
     test('PROF-LAYOUT-10: modal cleanup wiring remains intact', async () => {
-        const { createMutationWatcher } = await import('../../utils/dom-observer-helpers.js');
+        const modal = document.createElement('div');
+        modal.innerHTML = '<div class="SharableProfile_overviewTab__W4dCV"></div>';
+        document.body.appendChild(modal);
+        const panel = combatScore.showScorePanel({ profile: {} }, makeScoreData(), modal);
+
+        const lookup = vi.spyOn(modal, 'querySelector');
+        modal.appendChild(document.createElement('span')).remove();
+        await Promise.resolve();
+        expect(lookup).not.toHaveBeenCalled();
+        lookup.mockRestore();
+
+        modal.firstElementChild.replaceWith(modal.firstElementChild.cloneNode());
+        await Promise.resolve();
+        expect(panel.isConnected).toBe(true);
+        modal.firstElementChild.remove();
+        await Promise.resolve();
+        expect(panel.isConnected).toBe(false);
+        expect(combatScore.currentPanel).toBeNull();
+    });
+
+    test('old modal teardown cannot clear a replacement panel', async () => {
+        const first = document.createElement('div');
+        const second = document.createElement('div');
+        document.body.append(first, second);
+        combatScore.showScorePanel({ profile: {} }, makeScoreData(), first);
+        first.remove();
+        const current = combatScore.showScorePanel({ profile: {} }, makeScoreData(), second);
+        await Promise.resolve();
+        expect(combatScore.currentPanel).toBe(current);
+        second.remove();
+        await Promise.resolve();
+        expect(combatScore.currentPanel).toBeNull();
+    });
+
+    test('closing the modal during an abilities drag releases the document handlers', async () => {
+        const modal = document.createElement('div');
+        modal.innerHTML =
+            '<div class="SharableProfile_overviewTab__W4dCV"><svg><use href="abilities_sprite.svg#a"></use></svg></div>';
+        document.body.append(modal);
+        combatScore.showAbilitiesTriggersPanel(
+            { profile: { equippedAbilities: [{ abilityHrid: '/abilities/a' }] } },
+            modal
+        );
+        const panel = combatScore.currentAbilitiesPanel;
+        panel.querySelector('#mwi-abilities-header').dispatchEvent(new MouseEvent('mousedown'));
+        document.dispatchEvent(new MouseEvent('mousemove', { clientX: 45 }));
+        expect(panel.style.left).toBe('45px');
+        modal.remove();
+        await Promise.resolve();
+        expect(panel.isConnected).toBe(false);
+        document.dispatchEvent(new MouseEvent('mousemove', { clientX: 60 }));
+        expect(panel.style.left).toBe('45px');
+    });
+
+    test('a pending party preview cannot reopen after the score closes', async () => {
+        const { getProfileList } = await import('../combat/combat-sim-export.js');
+        getProfileList.mockResolvedValueOnce([]);
         const modal = document.createElement('div');
         document.body.appendChild(modal);
-
-        combatScore.showScorePanel({ profile: {} }, makeScoreData(), modal);
-
-        expect(createMutationWatcher).toHaveBeenCalled();
+        const panel = combatScore.showScorePanel({ profile: {} }, null, modal);
+        const pending = combatScore.showPartyExportPreview('Example', panel.querySelector('#mwi-metz-sim-loadout-btn'));
+        panel.querySelector('#mwi-score-close-btn').click();
+        await pending;
+        expect(combatScore.currentPartyExportPanel).toBeNull();
+        expect(combatScore.closePartyListener).toBeNull();
     });
 
     test('PROF-LAYOUT-11 / LB-08: no "(Equipment hidden)" top-line phrase; expanded Equipment renders N/A + tooltip', () => {
@@ -660,6 +717,8 @@ describe('handleProfileOpen - async shell lifecycle (TLA-041C PSP-01/02/16/17)',
             genA
         );
 
+        // A must actually start its calculation before B supersedes it.
+        await vi.waitFor(() => expect(resolveA).toBeTypeOf('function'));
         const modalB = document.createElement('div');
         document.body.appendChild(modalB);
         const genB = ++combatScore.profileGeneration;
@@ -687,11 +746,11 @@ describe('handleProfileOpen - async shell lifecycle (TLA-041C PSP-01/02/16/17)',
         const openPromise = combatScore.handleProfileOpen({ profile: {} }, modal, generation);
 
         // User closes the panel while Score is still pending.
-        combatScore.currentPanel.remove();
-        combatScore.currentPanel = null;
+        combatScore.currentPanel.querySelector('#mwi-score-close-btn').click();
 
         await openPromise;
 
+        expect(calculateCombatScore).not.toHaveBeenCalled();
         expect(document.getElementById('mwi-combat-score-panel')).toBeNull();
     });
 });
@@ -780,7 +839,7 @@ describe('rev2 stable geometry - width invariance across every panel state (PSP-
         const panel = combatScore.showScorePanel({ profile: {} }, null, modal);
         expect(panel.style.width).toBe('280px');
 
-        combatScore.updateScorePanel(panel, { profile: {} }, makeFullScoreData(), modal);
+        combatScore.updateScorePanel(panel, makeFullScoreData());
         expect(panel.style.width).toBe('280px');
     });
 
@@ -793,12 +852,26 @@ describe('rev2 stable geometry - width invariance across every panel state (PSP-
         document.body.appendChild(modal);
         const profileData = { profile: { sharableCharacter: { id: '__not_own__', name: 'Me' } } };
 
-        combatScore.showScorePanel(profileData, makeFullScoreData(), modal);
-        const panel = document.getElementById('mwi-combat-score-panel');
+        loadoutState.getAllSnapshots.mockClear();
+        const panel = combatScore.showScorePanel(profileData, null, modal);
+        const menu = panel.querySelector('#mwi-loadout-dropdown');
+        const button = panel.querySelector('#mwi-character-card-loadout-btn');
+        button.click();
+        combatScore.updateScorePanel(panel, makeFullScoreData());
+        expect(loadoutState.getAllSnapshots).toHaveBeenCalledTimes(1);
+        expect(panel.querySelector('#mwi-loadout-dropdown')).toBe(menu);
+        expect(menu.style.display).toBe('block');
+        panel.querySelector('#mwi-score-toggle').click();
+        expect(menu.style.display).toBe('none');
+        expect(panel.querySelector('#mwi-score-details').style.display).toBe('block');
         expect(panel.style.width).toBe('280px');
 
         const loadoutBtn = panel.querySelector('#mwi-character-card-loadout-btn');
         expect(loadoutBtn.style.display).toBe(''); // revealed for own character
+        expect(combatScore.dropdownListeners).toHaveLength(2);
+        panel.querySelector('#mwi-score-close-btn').click();
+        expect(combatScore.dropdownListeners).toHaveLength(0);
+        expect(combatScore.stopScoreWatch).toBeNull();
         expect(panel.style.width).toBe('280px'); // unchanged after reveal
 
         loadoutState.getAllSnapshots.mockReturnValue([]);

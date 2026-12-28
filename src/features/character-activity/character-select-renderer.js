@@ -356,12 +356,18 @@ class CharacterSelectRenderer {
         }
 
         this.trackedSlots.clear();
+        if (resolved.length === 0) {
+            this.stopRefreshTimer();
+            return;
+        }
         for (const { slotElement, character } of resolved) {
             this.trackedSlots.set(character.id, { slotElement, character });
         }
 
-        await this.renderAllTrackedSlots(generation);
+        // Install before awaiting sprites so a slow asset load can't strand detached slots
+        // or restart the interval after stopWatching().
         this.startRefreshTimer();
+        await this.renderAllTrackedSlots(generation);
     }
 
     async renderAllTrackedSlots(generation = this.renderGeneration) {
@@ -386,6 +392,7 @@ class CharacterSelectRenderer {
             if (!slotElement.isConnected) continue;
             const record = await loadCharacterActivity(character.id);
             if (generation !== this.renderGeneration) return;
+            if (!slotElement.isConnected) continue;
             const state = computeSlotDisplayState(record, character, prefs);
             this.renderSlotBlock(slotElement, state, null);
             rendered.push({ slotElement, state });
@@ -428,7 +435,10 @@ class CharacterSelectRenderer {
     startRefreshTimer() {
         if (this.refreshTimer) return;
         this.refreshTimer = setInterval(() => {
-            if (this.trackedSlots.size === 0 || !this.anySlotStillConnected()) {
+            for (const [id, { slotElement }] of this.trackedSlots) {
+                if (!slotElement.isConnected) this.trackedSlots.delete(id);
+            }
+            if (!this.trackedSlots.size) {
                 this.stopRefreshTimer();
                 return;
             }

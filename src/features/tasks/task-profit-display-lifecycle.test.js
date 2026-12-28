@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import config from '../../core/config.js';
+import dataManager from '../../core/data-manager.js';
+import { timeReadable } from '../../utils/formatters.js';
+import * as calculator from './task-profit-calculator.js';
 import { TaskProfitDisplay } from './task-profit-display.js';
 
+vi.mock('../market/expected-value-calculator.js', () => ({ default: { isInitialized: true } }));
+
 afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     document.body.innerHTML = '';
 });
@@ -68,4 +75,134 @@ describe('TaskProfitDisplay timeout lifecycle', () => {
         vi.advanceTimersByTime(100);
         expect(update).toHaveBeenCalledTimes(1);
     });
+});
+
+test('a reroll reads game progress once, ignoring a shorter materials badge from the old task', () => {
+    document.body.innerHTML = `<div class="TasksPanel_taskList_x"><div class="RandomTask_randomTask_x">
+        <div class="RandomTask_taskInfo__1uasf">
+            <div class="RandomTask_name__x">Crafting - New task</div>
+            <div>Progress: 20 / 100</div><div class="RandomTask_rewards__YZk7D"></div>
+            <div class="RandomTask_action__3eC6o"><div class="mwi-task-profit" data-task-key="Old">
+                <div class="mwi-task-materials">📦 3/80 ▸</div>
+            </div></div>
+        </div>
+    </div></div>`;
+    const feature = new TaskProfitDisplay();
+    const parse = vi.spyOn(feature, 'parseTaskData');
+    const add = vi.spyOn(feature, 'addProfitToTask').mockResolvedValue();
+    feature.updateTaskProfits();
+    expect(parse).toHaveBeenCalledTimes(1);
+    expect(add.mock.calls[0][1]).toMatchObject({ currentProgress: 20, quantity: 100 });
+});
+
+test('new cards get a shared queued-indicator pass after the last card settles', async () => {
+    vi.useFakeTimers();
+    const domObserver = (await import('../../core/dom-observer.js')).default;
+    const feature = new TaskProfitDisplay();
+    const update = vi.spyOn(feature, 'updateQueuedIndicators').mockImplementation(() => {});
+    vi.spyOn(feature, 'updateTaskProfits').mockImplementation(() => {});
+    feature.registerDOMObservers();
+    const added = domObserver.handlers.find((h) => h.name === 'TaskProfitDisplay-Task').callback;
+    for (let i = 0; i < 30; i++) added(document.createElement('div'));
+    vi.advanceTimersByTime(145);
+    added(document.createElement('div'));
+    vi.advanceTimersByTime(5);
+    expect(update).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(145);
+    expect(update).toHaveBeenCalledTimes(1);
+    added(document.createElement('div'));
+    feature.disable();
+    vi.runAllTimers();
+    expect(update).toHaveBeenCalledTimes(1);
+});
+
+test('production progress refreshes remaining materials and time without reprocessing unchanged cards', async () => {
+    document.body.innerHTML = `<div class="TasksPanel_taskList_x"><div class="RandomTask_randomTask_x">
+        <div class="RandomTask_taskInfo__1uasf">
+            <div class="RandomTask_name__x">Crafting - Plank</div>
+            <div id="progress"></div><div class="RandomTask_rewards__YZk7D"></div>
+            <div class="RandomTask_action__3eC6o"></div>
+        </div>
+    </div></div>`;
+    vi.spyOn(config, 'getSetting').mockImplementation((key) => key === 'taskMaterialsIndicator');
+    vi.spyOn(dataManager, 'getInitClientData').mockReturnValue({});
+    vi.spyOn(dataManager, 'getTaskSpeedBonus').mockReturnValue(0);
+    vi.spyOn(dataManager, 'getInventory').mockReturnValue([
+        { itemLocationHrid: '/item_locations/inventory', itemHrid: '/items/log', count: 3 },
+    ]);
+    const calculate = vi.spyOn(calculator, 'calculateTaskProfit').mockImplementation(async (taskInfo) => ({
+        type: 'production',
+        taskInfo,
+        action: {
+            details: {
+                actionsPerHour: 900,
+                efficiencyMultiplier: 2.05,
+                materialCosts: [{ itemHrid: '/items/log', amount: 1 }],
+            },
+        },
+    }));
+    const feature = new TaskProfitDisplay();
+    const add = vi.spyOn(feature, 'addProfitToTask');
+    const refresh = async (progress, seconds) => {
+        document.querySelector('#progress').textContent = `Progress: ${progress} / 100`;
+        feature.updateTaskProfits();
+        await add.mock.results.at(-1).value;
+        const profit = document.querySelector('.mwi-task-profit');
+        expect(Number(profit.dataset.completionSeconds)).toBeCloseTo(seconds);
+        expect(profit.textContent).toContain(timeReadable(seconds));
+        return profit.querySelector('.mwi-task-materials');
+    };
+
+    const badge = await refresh(20, 160);
+    expect(badge.textContent).toContain('3/80');
+    expect(await refresh(20, 160)).toBe(badge);
+    expect(calculate).toHaveBeenCalledTimes(1);
+    expect((await refresh(21, 156)).textContent).toContain('3/79');
+    expect(await refresh(100, 0)).toBeNull();
+});
+
+test('progress leaves the combat marker and estimate intact for the cached result refresh', () => {
+    document.body.innerHTML = `<div class="TasksPanel_taskList_x"><div class="RandomTask_randomTask_x">
+        <div class="RandomTask_taskInfo__1uasf">
+            <div class="RandomTask_name__x">Defeat - Fly</div>
+            <div>Progress: 21 / 100</div><div class="RandomTask_rewards__YZk7D"></div>
+            <div class="RandomTask_action__3eC6o">
+                <div class="mwi-task-profit" data-task-key="Defeat - Fly|100" style="display:none"></div>
+                <div class="mwi-task-profit mwi-combat-est-result" data-last-progress="20"></div>
+            </div>
+        </div>
+    </div></div>`;
+    const result = document.querySelector('.mwi-combat-est-result');
+    const feature = new TaskProfitDisplay();
+    const add = vi.spyOn(feature, 'addProfitToTask').mockResolvedValue();
+    feature.updateTaskProfits();
+    expect(add).not.toHaveBeenCalled();
+    expect(result.isConnected).toBe(true);
+});
+
+test('queued indicators require a Go button even when Claim Reward resolves to the same quest', () => {
+    document.body.innerHTML = `<div id="root"><div class="TasksPanel_taskList_x">
+        <div class="RandomTask_randomTask_x"><div class="RandomTask_content_x">
+            <button class="Button_success__6d6kU">Go</button>
+        </div></div>
+    </div></div>`;
+    const button = document.querySelector('button');
+    const characterQuest = { actionHrid: '/actions/crafting/plank' };
+    document.querySelector('#root')._reactRootContainer = {
+        current: { stateNode: button, return: { memoizedProps: { characterQuest, rerollRandomTaskHandler: vi.fn() } } },
+    };
+    vi.spyOn(config, 'getSetting').mockImplementation((key) => key === 'taskQueuedIndicator');
+    const queue = vi.spyOn(dataManager, 'getCurrentActions').mockReturnValue([characterQuest]);
+    const feature = new TaskProfitDisplay();
+    feature.updateQueuedIndicators();
+    expect(document.querySelector('.mwi-task-queued-badge').textContent).toContain('▶');
+
+    queue.mockReturnValue([{ actionHrid: '/actions/milking/cow' }, characterQuest]);
+    feature.updateQueuedIndicators();
+    expect(document.querySelector('.mwi-task-queued-badge').textContent).toContain('⏸');
+
+    button.className = 'Button_button__1Fe9z Button_buy__3s24l';
+    button.textContent = 'Claim Reward';
+    feature.updateQueuedIndicators();
+    expect(document.querySelector('.mwi-task-queued-indicator')).toBeNull();
 });

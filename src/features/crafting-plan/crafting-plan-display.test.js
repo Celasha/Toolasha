@@ -94,6 +94,21 @@ beforeEach(() => {
 });
 
 describe('calculateCraftingPlanMetrics', () => {
+    test('calculates rates once per repeated action while retaining each branch quantity', () => {
+        mockCalculateActionStats.mockReturnValue({ actionTime: 6, totalEfficiency: 1 });
+        mockCalculateEfficiencyMultiplier.mockReturnValue(2);
+        mockCalculateExpPerHour.mockReturnValue({ expPerHour: 1000, actionsPerHour: 100 });
+        const metrics = calculateCraftingPlanMetrics([
+            { actionHrid: ACTION_HRID, actionsNeeded: 2 },
+            { actionHrid: ACTION_HRID, actionsNeeded: 3 },
+        ]);
+        expect(mockCalculateActionStats).toHaveBeenCalledTimes(1);
+        expect(mockCalculateExpPerHour).toHaveBeenCalledTimes(1);
+        expect(metrics.steps.map((step) => step.totalSeconds)).toEqual([6, 9]);
+        expect(metrics.totalCraftSeconds).toBe(15);
+        expect(metrics.totalXP).toBe(50);
+    });
+
     test('sums every step into the same total used by the expanded plan', () => {
         const secondActionHrid = '/actions/tailoring/umbral_chaps';
         mockDataManager.getInitClientData.mockReturnValue({

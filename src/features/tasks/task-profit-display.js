@@ -398,6 +398,8 @@ class TaskProfitDisplay {
         this.eventListeners = new WeakMap(); // Store listeners for cleanup
         this.isInitialized = false;
         this.pendingTimeouts = new Set();
+        this.queuePassTimer = null;
+        this.materialsPassPending = false;
         this.profitPassPending = false; // One update pass covers every task card that appeared in the same burst
         this.marketDataInitPromise = null; // Guard against duplicate market data inits
         this._simQueue = Promise.resolve();
@@ -427,6 +429,8 @@ class TaskProfitDisplay {
             clearTimeout(timeoutId);
         }
         this.pendingTimeouts.clear();
+        this.queuePassTimer = null;
+        this.materialsPassPending = false;
         this.profitPassPending = false;
     }
 
@@ -589,7 +593,12 @@ class TaskProfitDisplay {
 
         // Refresh materials badges when inventory changes
         const materialsHandler = () => {
-            this._scheduleTimeout(() => refreshMaterialsBadges(), 250);
+            if (this.materialsPassPending) return;
+            this.materialsPassPending = true;
+            this._scheduleTimeout(() => {
+                this.materialsPassPending = false;
+                refreshMaterialsBadges();
+            }, 250);
         };
 
         dataManager.on('items_updated', materialsHandler);
@@ -634,7 +643,15 @@ class TaskProfitDisplay {
         // Watch for individual tasks appearing
         const unregisterTask = domObserver.onClass('TaskProfitDisplay-Task', 'RandomTask_randomTask', (taskNode) => {
             this._setupTaskNode(taskNode);
-            this._scheduleTimeout(() => this.updateQueuedIndicators(), 150);
+            // Allow the last card's native Go button to settle before the board-wide scan.
+            if (this.queuePassTimer !== null) {
+                clearTimeout(this.queuePassTimer);
+                this.pendingTimeouts.delete(this.queuePassTimer);
+            }
+            this.queuePassTimer = this._scheduleTimeout(() => {
+                this.queuePassTimer = null;
+                this.updateQueuedIndicators();
+            }, 150);
         });
         this.unregisterHandlers.push(unregisterTask);
 
@@ -734,9 +751,10 @@ class TaskProfitDisplay {
         if (!taskListNode) return;
 
         const taskNodes = taskListNode.querySelectorAll(GAME.TASK_INFO);
+        const pass = new Map();
         for (const taskNode of taskNodes) {
             // Get current task description to detect changes
-            const taskData = this.parseTaskData(taskNode);
+            const taskData = this.parseTaskData(taskNode, pass);
             if (!taskData) continue;
 
             const currentTaskKey = `${taskData.description}|${taskData.quantity}`;
@@ -744,13 +762,15 @@ class TaskProfitDisplay {
             // Check if already processed
             const existingProfit = taskNode.querySelector(TOOLASHA.TASK_PROFIT);
             if (existingProfit) {
-                // Check if task has changed (rerolled)
-                const savedTaskKey = existingProfit.dataset.taskKey;
-                if (!forceRefresh && savedTaskKey === currentTaskKey) {
-                    continue; // Same task, skip
+                // Only skilling cards track progress here. Combat markers keep their estimates
+                // mounted so _refreshOpenCombatEstimateResults can reuse the simulation.
+                const { taskKey, lastProgress } = existingProfit.dataset;
+                const progressChanged = lastProgress !== undefined && Number(lastProgress) !== taskData.currentProgress;
+                if (!forceRefresh && taskKey === currentTaskKey && !progressChanged) {
+                    continue;
                 }
 
-                // Task changed - clean up event listeners before removing
+                // Clean up event listeners before replacing the display
                 const listeners = this.eventListeners.get(existingProfit);
                 if (listeners) {
                     listeners.forEach((listener, element) => {
@@ -763,7 +783,7 @@ class TaskProfitDisplay {
                 taskNode.querySelectorAll(TOOLASHA.TASK_PROFIT).forEach((el) => el.remove());
             }
 
-            this.addProfitToTask(taskNode);
+            this.addProfitToTask(taskNode, taskData);
         }
     }
 
@@ -823,8 +843,9 @@ class TaskProfitDisplay {
     /**
      * Add profit display to a task card
      * @param {Element} taskNode - Task card DOM element
+     * @param {Object} [parsed] Card data parsed earlier in this same pass.
      */
-    async addProfitToTask(taskNode) {
+    async addProfitToTask(taskNode, parsed) {
         try {
             // Check if game data is ready
             if (!dataManager.getInitClientData()) {
@@ -839,8 +860,7 @@ class TaskProfitDisplay {
                 return;
             }
 
-            // Parse task data from DOM
-            const taskData = this.parseTaskData(taskNode);
+            const taskData = parsed ?? this.parseTaskData(taskNode);
             if (!taskData) {
                 return;
             }
@@ -925,9 +945,10 @@ class TaskProfitDisplay {
     /**
      * Parse task data from DOM
      * @param {Element} taskNode - Task card DOM element
+     * @param {Map} [pass] Fiber lookup shared across this synchronous card pass.
      * @returns {Object|null} {description, coinReward, taskTokenReward, quantity}
      */
-    parseTaskData(taskNode) {
+    parseTaskData(taskNode, pass) {
         // Get task description
         const nameNode = taskNode.querySelector(GAME.TASK_NAME_DIV);
         if (!nameNode) return null;
@@ -953,6 +974,8 @@ class TaskProfitDisplay {
             const text = div.textContent.trim();
             if (!text.includes('/') && !text.includes('／')) continue;
             const match = text.match(REGEX_TASK_PROGRESS);
+            // Exclude the previous materials badge (e.g. 3/80) and its wrapper during a reroll.
+            if (match && (div.closest(TOOLASHA.TASK_PROFIT) || div.querySelector(TOOLASHA.TASK_PROFIT))) continue;
             if (match && text.length < progressMatchLength) {
                 progressMatch = match;
                 progressMatchLength = text.length;
@@ -995,7 +1018,7 @@ class TaskProfitDisplay {
         // React fiber. parseTaskData may receive either the card itself or a descendant
         // task-info node, so normalize to the card element first.
         const cardEl = taskNode.closest(GAME.TASK_CARD) || taskNode;
-        const quest = getQuestFromTaskCard(cardEl);
+        const quest = getQuestFromTaskCard(cardEl, pass);
         const questInfo = quest
             ? { actionHrid: quest.actionHrid || null, monsterHrid: quest.monsterHrid || null }
             : null;
@@ -1592,6 +1615,7 @@ class TaskProfitDisplay {
         if (profitData.taskInfo) {
             const taskKey = `${profitData.taskInfo.description}|${profitData.taskInfo.quantity}`;
             profitContainer.dataset.taskKey = taskKey;
+            profitContainer.dataset.lastProgress = profitData.taskInfo.currentProgress ?? 0;
         }
 
         // Check for error state
@@ -2535,28 +2559,28 @@ class TaskProfitDisplay {
         const queuedActionHrids = new Set(currentActions.map((a) => a.actionHrid));
         const activeActionHrid = currentActions.length > 0 ? currentActions[0].actionHrid : null;
 
-        // Get React fiber root for quest extraction
-        const rootEl = document.getElementById('root');
-        const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-
+        const pass = new Map();
         const taskCards = taskListNode.querySelectorAll(GAME.TASK_CARD);
         for (const taskCard of taskCards) {
-            this._updateQueuedIndicatorForCard(taskCard, rootFiber, queuedActionHrids, activeActionHrid);
+            this._updateQueuedIndicatorForCard(taskCard, pass, queuedActionHrids, activeActionHrid);
         }
     }
 
     /**
      * Update queued indicator for a single task card
      * @param {HTMLElement} taskCard - Task card DOM element
-     * @param {Object|null} rootFiber - React fiber root
+     * @param {Map} pass - Host lookup for this board
      * @param {Set<string>} queuedActionHrids - Set of action HRIDs in the queue
      * @param {string|null} activeActionHrid - The first (active) action HRID
      */
-    _updateQueuedIndicatorForCard(taskCard, rootFiber, queuedActionHrids, activeActionHrid) {
+    _updateQueuedIndicatorForCard(taskCard, pass, queuedActionHrids, activeActionHrid) {
         const existingIndicator = taskCard.querySelector('.mwi-task-queued-indicator');
 
         // Extract quest data from React fiber tree
-        const quest = this._getQuestFromFiber(taskCard, rootFiber);
+        const quest =
+            queuedActionHrids.size && taskCard.querySelector('button.Button_success__6d6kU')
+                ? getQuestFromTaskCard(taskCard, pass)
+                : null;
         if (!quest) {
             if (existingIndicator) existingIndicator.remove();
             return;
@@ -2625,37 +2649,6 @@ class TaskProfitDisplay {
                 taskContent.insertBefore(wrapper, taskContent.firstChild);
             }
         }
-    }
-
-    /**
-     * Extract quest data from a task card's React fiber tree
-     * @param {HTMLElement} taskCard - Task card DOM element
-     * @param {Object|null} rootFiber - React fiber root
-     * @returns {Object|null} Quest object or null
-     */
-    _getQuestFromFiber(taskCard, rootFiber) {
-        if (!rootFiber) return null;
-
-        const goBtn = taskCard.querySelector('button.Button_success__6d6kU');
-        if (!goBtn) return null;
-
-        function walk(fiber, target) {
-            if (!fiber) return null;
-            if (fiber.stateNode === target) return fiber;
-            return walk(fiber.child, target) || walk(fiber.sibling, target);
-        }
-
-        const btnFiber = walk(rootFiber, goBtn);
-        if (!btnFiber) return null;
-
-        let f = btnFiber.return;
-        while (f) {
-            if (f.memoizedProps?.characterQuest && f.memoizedProps?.rerollRandomTaskHandler) {
-                return f.memoizedProps.characterQuest;
-            }
-            f = f.return;
-        }
-        return null;
     }
 
     /**

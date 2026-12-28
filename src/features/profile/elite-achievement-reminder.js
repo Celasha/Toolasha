@@ -8,7 +8,7 @@ import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import webSocketHook from '../../core/websocket.js';
 import { t } from '../../core/i18n.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
+import { watchProfileOverview } from './profile-overview.js';
 
 const ICON_ID = 'mwi-elite-achievement-reminder-icon';
 const ELITE_TIER_HRID = '/achievement_tiers/elite';
@@ -45,6 +45,8 @@ class EliteAchievementReminder {
         this.isInitialized = false;
         this.profileSharedHandler = null;
         this.currentIcon = null;
+        this.stopIconWatch = null;
+        this.profileGeneration = 0;
     }
 
     /**
@@ -83,6 +85,8 @@ class EliteAchievementReminder {
      * @param {Object} profileData - Profile data from WebSocket
      */
     async handleProfileShared(profileData) {
+        const generation = ++this.profileGeneration;
+        this.removeIcon();
         if (!config.getSetting('eliteAchievementReminder')) return;
 
         const clientData = dataManager.getInitClientData();
@@ -92,8 +96,8 @@ class EliteAchievementReminder {
         const playerName = profileData?.profile?.sharableCharacter?.name;
         if (!playerName) return;
 
-        const profilePanel = await this.waitForProfilePanel();
-        if (!profilePanel) return;
+        const profilePanel = await this.waitForProfilePanel(generation);
+        if (!profilePanel?.isConnected || generation !== this.profileGeneration) return;
 
         const modalContainer =
             profilePanel.closest('.SharableProfile_modal__2OmCQ') || profilePanel.closest('[class*="Modal"]');
@@ -110,8 +114,8 @@ class EliteAchievementReminder {
      * Wait for the profile panel to appear in the DOM
      * @returns {Promise<Element|null>} Profile panel element or null if timeout
      */
-    async waitForProfilePanel() {
-        for (let i = 0; i < 20; i++) {
+    async waitForProfilePanel(generation = this.profileGeneration) {
+        for (let i = 0; i < 20 && generation === this.profileGeneration; i++) {
             const panel = document.querySelector('div.SharableProfile_overviewTab__W4dCV');
             if (panel) return panel;
             await new Promise((resolve) => setTimeout(resolve, 100));
@@ -126,11 +130,6 @@ class EliteAchievementReminder {
      * @param {string} playerName - Name of the viewed player
      */
     showIcon(nameContainer, modalContainer, playerName) {
-        if (this.currentIcon) {
-            this.currentIcon.remove();
-            this.currentIcon = null;
-        }
-
         const icon = document.createElement('span');
         icon.id = ICON_ID;
         icon.textContent = '✉️';
@@ -148,7 +147,7 @@ class EliteAchievementReminder {
         nameContainer.appendChild(icon);
         this.currentIcon = icon;
 
-        this.setupCleanupObserver(icon, modalContainer);
+        this.stopIconWatch = watchProfileOverview(modalContainer, () => this.removeIcon());
     }
 
     /**
@@ -167,42 +166,23 @@ class EliteAchievementReminder {
         chatInput.focus();
     }
 
-    /**
-     * Remove the icon once the profile modal closes
-     * @param {Element} icon - Injected icon element
-     * @param {Element} modal - Profile modal container element
-     */
-    setupCleanupObserver(icon, modal) {
-        if (!document.body) return;
-
-        const cleanupObserver = createMutationWatcher(
-            document.body,
-            () => {
-                if (
-                    !document.body.contains(modal) ||
-                    !document.querySelector('div.SharableProfile_overviewTab__W4dCV')
-                ) {
-                    icon.remove();
-                    if (this.currentIcon === icon) this.currentIcon = null;
-                    cleanupObserver();
-                }
-            },
-            { childList: true, subtree: true }
-        );
+    /** Release the modal watcher even if the feature is disabled while the modal is open. */
+    removeIcon() {
+        this.stopIconWatch?.();
+        this.stopIconWatch = null;
+        this.currentIcon?.remove();
+        this.currentIcon = null;
     }
 
     /**
      * Disable the feature
      */
     disable() {
+        this.profileGeneration++;
+        this.removeIcon();
         if (this.profileSharedHandler) {
             webSocketHook.off('profile_shared', this.profileSharedHandler);
             this.profileSharedHandler = null;
-        }
-
-        if (this.currentIcon) {
-            this.currentIcon.remove();
-            this.currentIcon = null;
         }
 
         this.isActive = false;

@@ -51,8 +51,7 @@ function classifyStopCause(limitType) {
 }
 
 /** Enriched name matching native getActionDisplayName() - item name, enhancement level, combat tier/party. */
-function buildDisplayName(actionObj, actionDetails) {
-    const baseName = getActionName(actionObj.actionHrid, actionDetails?.name || actionObj.actionHrid);
+function buildDisplayName(actionObj, actionDetails, baseName) {
     if (!actionDetails) return baseName;
 
     if (actionDetails.type === '/action_types/alchemy' && actionObj.primaryItemHash) {
@@ -162,6 +161,12 @@ function adjustProjectedItem(lookup, itemHrid, delta) {
  * action, matching Action Time Display's own resource-limiter semantics.
  */
 export function projectOrdinaryDeterministicInventory(actionDetails, timing, inventoryLookup, actionContext) {
+    return projectInventory(actionDetails, timing, inventoryLookup, actionContext, false);
+}
+
+// Only computeLiveProjection can pass its own private working copy. Public callers (including
+// Item Consumption) must always receive an independent lookup for a supported projection.
+function projectInventory(actionDetails, timing, inventoryLookup, actionContext, ownsLookup) {
     if (!Number.isFinite(timing?.count) || timing.count < 0) {
         return { supported: false, inventoryLookup };
     }
@@ -169,7 +174,7 @@ export function projectOrdinaryDeterministicInventory(actionDetails, timing, inv
         return { supported: false, inventoryLookup };
     }
 
-    const next = cloneInventoryLookup(inventoryLookup);
+    const next = ownsLookup ? inventoryLookup : cloneInventoryLookup(inventoryLookup);
     const context = actionContext ?? resolveActionContext(actionDetails.type);
     const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
     const drinkConcentration = getDrinkConcentration(context.equipment, itemDetailMap);
@@ -400,10 +405,11 @@ function buildSegment({
     certainty,
     stopCause,
 }) {
+    const actionName = getActionName(actionObj.actionHrid, actionDetails?.name || actionObj.actionHrid);
     return {
         actionHrid: actionObj.actionHrid,
-        actionName: getActionName(actionObj.actionHrid, actionDetails?.name || actionObj.actionHrid),
-        displayName: buildDisplayName(actionObj, actionDetails),
+        actionName,
+        displayName: buildDisplayName(actionObj, actionDetails, actionName),
         actionTypeHrid: actionDetails?.type || null,
         startAt,
         endAt,
@@ -430,7 +436,8 @@ export function computeLiveProjection(now = Date.now()) {
         return { segments: [], terminalCause: 'idle', terminalAt: now, certainty: 'trustworthy' };
     }
 
-    let inventoryLookup = actionTimeDisplay.buildInventoryLookup(dataManager.getInventory());
+    let inventoryLookup;
+    let ownsLookup = false;
     const drinkCutoffCache = new Map();
     const unknownBalanceHrids = new Set();
     const possibleExtraHrids = new Set();
@@ -519,6 +526,8 @@ export function computeLiveProjection(now = Date.now()) {
             pushUncertain(actionObj, actionDetails, i, remainingQueuedCount, currentTime, 'loadout-unavailable');
             break;
         }
+        // Combat and unsupported actions never consult balances. Build the index only if timed.
+        inventoryLookup ??= actionTimeDisplay.buildInventoryLookup(dataManager.getInventory());
         const actionContext = resolvedContext.context;
         const timing = actionTimeDisplay.calculateSingleQueueActionTime(
             actionObj,
@@ -601,8 +610,20 @@ export function computeLiveProjection(now = Date.now()) {
             })
         );
 
-        const projected = projectOrdinaryDeterministicInventory(actionDetails, timing, inventoryLookup, actionContext);
+        // No later segment will consume the final balances.
+        if (i === actions.length - 1) {
+            terminalAt = naturalEndAt;
+            terminalCause = RESOURCE_STOP_CAUSES.has(stopCause)
+                ? stopCause
+                : segments.length === 1
+                  ? 'action'
+                  : 'queue';
+            break;
+        }
+
+        const projected = projectInventory(actionDetails, timing, inventoryLookup, actionContext, ownsLookup);
         if (projected.supported) {
+            ownsLookup = true;
             inventoryLookup = projected.inventoryLookup;
             for (const hrid of footprint.stochasticProduced) possibleExtraHrids.add(hrid);
         } else {
@@ -614,15 +635,6 @@ export function computeLiveProjection(now = Date.now()) {
         }
 
         currentTime = naturalEndAt;
-
-        if (i === actions.length - 1) {
-            terminalAt = naturalEndAt;
-            terminalCause = RESOURCE_STOP_CAUSES.has(stopCause)
-                ? stopCause
-                : segments.length === 1
-                  ? 'action'
-                  : 'queue';
-        }
     }
 
     return { segments, terminalCause, terminalAt, certainty, attention };

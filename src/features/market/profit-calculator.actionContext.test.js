@@ -159,3 +159,38 @@ describe('calculateProfit outlier flag propagation', () => {
         expect(result.hasOutlierPrices).toBe(false);
     });
 });
+
+test('production and fallback prices share one source scan per client action map', () => {
+    const calculator = new profitCalculator.constructor();
+    const entries = Array.from({ length: 100 }, (_, index) => [
+        '/actions/test/' + index,
+        {
+            outputItems: [{ itemHrid: '/items/test/' + index, count: 2 }],
+            inputItems: [{ itemHrid: '/items/test_input', count: 3 }],
+            upgradeItemHrid: '/items/test_upgrade',
+        },
+    ]);
+    const ownKeys = vi.fn(Reflect.ownKeys);
+    const source = { actionDetailMap: new Proxy(Object.fromEntries(entries), { ownKeys }) };
+    const price = vi.fn();
+    dataManagerMock.getInitClientData.withImplementation(
+        () => source,
+        () => {
+            for (let i = 0; i < entries.length; i++) {
+                const itemHrid = '/items/test/' + i;
+                expect(calculator.findProductionAction(itemHrid)).toEqual({
+                    actionHrid: '/actions/test/' + i,
+                    itemHrid,
+                    count: 2,
+                });
+                price.mockReturnValue(i + 1);
+                expect(calculator.calculateCraftingCostFallback(itemHrid, price)).toBe(2 * (i + 1));
+            }
+            expect(price).toHaveBeenCalledTimes(200);
+            expect(ownKeys).toHaveBeenCalledTimes(1);
+            source.actionDetailMap = { '/actions/new': { outputItems: [{ itemHrid: '/items/test/0', count: 1 }] } };
+            expect(calculator.findProductionAction('/items/test/0')?.actionHrid).toBe('/actions/new');
+            expect(calculator.findProductionAction('/items/test/1')).toBeNull();
+        }
+    );
+});

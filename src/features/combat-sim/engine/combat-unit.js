@@ -1,3 +1,6 @@
+const NO_BUFFS = [];
+const NO_BOOST = { ratioBoost: 0, flatBoost: 0 };
+
 class CombatUnit {
     isPlayer;
     isStunned = false;
@@ -164,6 +167,27 @@ class CombatUnit {
     constructor() {}
 
     updateCombatDetails() {
+        // A buff, expiry or new wave can change this set. Group it once per recalculation,
+        // preserving source order for stats that apply flat and ratio boosts separately.
+        const byType = new Map();
+        for (const buff of Object.values(this.combatBuffs)) {
+            const group = byType.get(buff.typeHrid);
+            if (group) group.push(buff);
+            else byType.set(buff.typeHrid, [buff]);
+        }
+        const getBuffBoosts = (type) => byType.get(type) ?? NO_BUFFS;
+        const getBuffBoost = (type) => {
+            const buffs = byType.get(type);
+            if (!buffs) return NO_BOOST;
+            let ratioBoost = 0;
+            let flatBoost = 0;
+            for (const buff of buffs) {
+                ratioBoost += buff.ratioBoost ?? 0;
+                flatBoost += buff.flatBoost ?? 0;
+            }
+            return { ratioBoost, flatBoost };
+        };
+
         if (this.isPlayer) {
             if (this.combatDetails.combatStats.hpRegenPer10 === 0) {
                 this.combatDetails.combatStats.hpRegenPer10 = 0.01;
@@ -179,15 +203,15 @@ class CombatUnit {
 
         ['stamina', 'intelligence', 'attack', 'melee', 'defense', 'ranged', 'magic'].forEach((stat) => {
             this.combatDetails[stat + 'Level'] = this[stat + 'Level'];
-            const boosts = this.getBuffBoosts('/buff_types/' + stat + '_level');
+            const boosts = getBuffBoosts('/buff_types/' + stat + '_level');
             boosts.forEach((buff) => {
                 this.combatDetails[stat + 'Level'] += this[stat + 'Level'] * buff.ratioBoost;
                 this.combatDetails[stat + 'Level'] += buff.flatBoost;
             });
         });
 
-        const maxHitpointsBoost = this.getBuffBoost('/buff_types/max_hitpoints');
-        const maxManapointsBoost = this.getBuffBoost('/buff_types/max_manapoints');
+        const maxHitpointsBoost = getBuffBoost('/buff_types/max_hitpoints');
+        const maxManapointsBoost = getBuffBoost('/buff_types/max_manapoints');
         this.combatDetails.maxHitpoints = Math.floor(
             (10 * (10 + this.combatDetails.staminaLevel) +
                 this.combatDetails.combatStats.maxHitpoints +
@@ -201,11 +225,11 @@ class CombatUnit {
                 (1 + this.combatDetails.combatStats.maxManapointsRatio + maxManapointsBoost.ratioBoost)
         );
 
-        const accuracyRatioBoostFromFury = this.getBuffBoost('/buff_types/fury_accuracy').ratioBoost;
-        const damageRatioBoostFromFury = this.getBuffBoost('/buff_types/fury_damage').ratioBoost;
+        const accuracyRatioBoostFromFury = getBuffBoost('/buff_types/fury_accuracy').ratioBoost;
+        const damageRatioBoostFromFury = getBuffBoost('/buff_types/fury_damage').ratioBoost;
 
-        const accuracyRatioBoost = this.getBuffBoost('/buff_types/accuracy').ratioBoost;
-        const damageRatioBoost = this.getBuffBoost('/buff_types/damage').ratioBoost;
+        const accuracyRatioBoost = getBuffBoost('/buff_types/accuracy').ratioBoost;
+        const damageRatioBoost = getBuffBoost('/buff_types/damage').ratioBoost;
 
         ['stab', 'slash', 'smash'].forEach((style) => {
             this.combatDetails[style + 'AccuracyRating'] =
@@ -221,7 +245,7 @@ class CombatUnit {
             const baseEvasion =
                 (10 + this.combatDetails.defenseLevel) * (1 + this.combatDetails.combatStats[style + 'Evasion']);
             this.combatDetails[style + 'EvasionRating'] = baseEvasion;
-            const evasionBoosts = this.getBuffBoosts('/buff_types/evasion');
+            const evasionBoosts = getBuffBoosts('/buff_types/evasion');
             for (const boost of evasionBoosts) {
                 this.combatDetails[style + 'EvasionRating'] += boost.flatBoost;
                 this.combatDetails[style + 'EvasionRating'] += baseEvasion * boost.ratioBoost;
@@ -253,13 +277,13 @@ class CombatUnit {
         const baseRangedEvasion =
             (10 + this.combatDetails.defenseLevel) * (1 + this.combatDetails.combatStats.rangedEvasion);
         this.combatDetails.rangedEvasionRating = baseRangedEvasion;
-        const evasionBoosts = this.getBuffBoosts('/buff_types/evasion');
+        const evasionBoosts = getBuffBoosts('/buff_types/evasion');
         for (const boost of evasionBoosts) {
             this.combatDetails.rangedEvasionRating += boost.flatBoost;
             this.combatDetails.rangedEvasionRating += baseRangedEvasion * boost.ratioBoost;
         }
 
-        this.combatDetails.combatStats.damageTaken = this.getBuffBoost('/buff_types/damage_taken').flatBoost;
+        this.combatDetails.combatStats.damageTaken = getBuffBoost('/buff_types/damage_taken').flatBoost;
 
         this.combatDetails.magicAccuracyRating =
             (10 + this.combatDetails.attackLevel) *
@@ -280,17 +304,17 @@ class CombatUnit {
             this.combatDetails.magicEvasionRating += baseMagicEvasion * boost.ratioBoost;
         }
 
-        this.combatDetails.combatStats.physicalAmplify += this.getBuffBoost('/buff_types/physical_amplify').flatBoost;
-        this.combatDetails.combatStats.waterAmplify += this.getBuffBoost('/buff_types/water_amplify').flatBoost;
-        this.combatDetails.combatStats.natureAmplify += this.getBuffBoost('/buff_types/nature_amplify').flatBoost;
-        this.combatDetails.combatStats.fireAmplify += this.getBuffBoost('/buff_types/fire_amplify').flatBoost;
-        this.combatDetails.combatStats.healingAmplify += this.getBuffBoost('/buff_types/healing_amplify').flatBoost;
+        this.combatDetails.combatStats.physicalAmplify += getBuffBoost('/buff_types/physical_amplify').flatBoost;
+        this.combatDetails.combatStats.waterAmplify += getBuffBoost('/buff_types/water_amplify').flatBoost;
+        this.combatDetails.combatStats.natureAmplify += getBuffBoost('/buff_types/nature_amplify').flatBoost;
+        this.combatDetails.combatStats.fireAmplify += getBuffBoost('/buff_types/fire_amplify').flatBoost;
+        this.combatDetails.combatStats.healingAmplify += getBuffBoost('/buff_types/healing_amplify').flatBoost;
 
         this.combatDetails.combatStats.attackInterval /= 1 + this.combatDetails.attackLevel / 2000;
 
         const baseAttackSpeed = this.combatDetails.combatStats.attackSpeed;
         this.combatDetails.combatStats.attackInterval /= 1 + baseAttackSpeed;
-        const attackIntervalBoosts = this.getBuffBoosts('/buff_types/attack_speed');
+        const attackIntervalBoosts = getBuffBoosts('/buff_types/attack_speed');
         const attackIntervalRatioBoost = attackIntervalBoosts
             .map((boost) => boost.ratioBoost)
             .reduce((prev, cur) => prev + cur, 0);
@@ -298,7 +322,7 @@ class CombatUnit {
 
         const baseArmor = 0.2 * this.combatDetails.defenseLevel + this.combatDetails.combatStats.armor;
         this.combatDetails.totalArmor = baseArmor;
-        const armorBoosts = this.getBuffBoosts('/buff_types/armor');
+        const armorBoosts = getBuffBoosts('/buff_types/armor');
         for (const boost of armorBoosts) {
             this.combatDetails.totalArmor += boost.flatBoost;
             this.combatDetails.totalArmor += baseArmor * boost.ratioBoost;
@@ -307,7 +331,7 @@ class CombatUnit {
         const baseWaterResistance =
             0.2 * this.combatDetails.defenseLevel + this.combatDetails.combatStats.waterResistance;
         this.combatDetails.totalWaterResistance = baseWaterResistance;
-        const waterResistanceBoosts = this.getBuffBoosts('/buff_types/water_resistance');
+        const waterResistanceBoosts = getBuffBoosts('/buff_types/water_resistance');
         for (const boost of waterResistanceBoosts) {
             this.combatDetails.totalWaterResistance += boost.flatBoost;
             this.combatDetails.totalWaterResistance += baseWaterResistance * boost.ratioBoost;
@@ -316,7 +340,7 @@ class CombatUnit {
         const baseNatureResistance =
             0.2 * this.combatDetails.defenseLevel + this.combatDetails.combatStats.natureResistance;
         this.combatDetails.totalNatureResistance = baseNatureResistance;
-        const natureResistanceBoosts = this.getBuffBoosts('/buff_types/nature_resistance');
+        const natureResistanceBoosts = getBuffBoosts('/buff_types/nature_resistance');
         for (const boost of natureResistanceBoosts) {
             this.combatDetails.totalNatureResistance += boost.flatBoost;
             this.combatDetails.totalNatureResistance += baseNatureResistance * boost.ratioBoost;
@@ -325,53 +349,53 @@ class CombatUnit {
         const baseFireResistance =
             0.2 * this.combatDetails.defenseLevel + this.combatDetails.combatStats.fireResistance;
         this.combatDetails.totalFireResistance = baseFireResistance;
-        const fireResistanceBoosts = this.getBuffBoosts('/buff_types/fire_resistance');
+        const fireResistanceBoosts = getBuffBoosts('/buff_types/fire_resistance');
         for (const boost of fireResistanceBoosts) {
             this.combatDetails.totalFireResistance += boost.flatBoost;
             this.combatDetails.totalFireResistance += baseFireResistance * boost.ratioBoost;
         }
 
-        const hpRegenBoosts = this.getBuffBoost('/buff_types/hp_regen');
+        const hpRegenBoosts = getBuffBoost('/buff_types/hp_regen');
         this.combatDetails.combatStats.hpRegenPer10 +=
             this.combatDetails.combatStats.hpRegenPer10 * hpRegenBoosts.ratioBoost;
         this.combatDetails.combatStats.hpRegenPer10 += hpRegenBoosts.flatBoost;
 
-        const mpRegenBoosts = this.getBuffBoost('/buff_types/mp_regen');
+        const mpRegenBoosts = getBuffBoost('/buff_types/mp_regen');
         this.combatDetails.combatStats.mpRegenPer10 +=
             this.combatDetails.combatStats.mpRegenPer10 * mpRegenBoosts.ratioBoost;
         this.combatDetails.combatStats.mpRegenPer10 += mpRegenBoosts.flatBoost;
 
-        this.combatDetails.combatStats.lifeSteal += this.getBuffBoost('/buff_types/life_steal').flatBoost;
-        this.combatDetails.combatStats.physicalThorns += this.getBuffBoost('/buff_types/physical_thorns').flatBoost;
-        this.combatDetails.combatStats.elementalThorns += this.getBuffBoost('/buff_types/elemental_thorns').flatBoost;
-        this.combatDetails.combatStats.combatExperience += this.getBuffBoost('/buff_types/wisdom').flatBoost;
-        this.combatDetails.combatStats.criticalRate += this.getBuffBoost('/buff_types/critical_rate').flatBoost;
-        this.combatDetails.combatStats.criticalDamage += this.getBuffBoost('/buff_types/critical_damage').flatBoost;
+        this.combatDetails.combatStats.lifeSteal += getBuffBoost('/buff_types/life_steal').flatBoost;
+        this.combatDetails.combatStats.physicalThorns += getBuffBoost('/buff_types/physical_thorns').flatBoost;
+        this.combatDetails.combatStats.elementalThorns += getBuffBoost('/buff_types/elemental_thorns').flatBoost;
+        this.combatDetails.combatStats.combatExperience += getBuffBoost('/buff_types/wisdom').flatBoost;
+        this.combatDetails.combatStats.criticalRate += getBuffBoost('/buff_types/critical_rate').flatBoost;
+        this.combatDetails.combatStats.criticalDamage += getBuffBoost('/buff_types/critical_damage').flatBoost;
 
-        this.combatDetails.combatStats.castSpeed += this.getBuffBoost('/buff_types/cast_speed').flatBoost;
+        this.combatDetails.combatStats.castSpeed += getBuffBoost('/buff_types/cast_speed').flatBoost;
         this.combatDetails.combatStats.castSpeed += this.combatDetails['attackLevel'] / 2000;
 
-        const combatDropRateBoosts = this.getBuffBoost('/buff_types/combat_drop_rate');
+        const combatDropRateBoosts = getBuffBoost('/buff_types/combat_drop_rate');
         this.combatDetails.combatStats.combatDropRate +=
             (1 + this.combatDetails.combatStats.combatDropRate) * combatDropRateBoosts.ratioBoost;
         this.combatDetails.combatStats.combatDropRate += combatDropRateBoosts.flatBoost;
-        const combatRareFindBoosts = this.getBuffBoost('/buff_types/rare_find');
+        const combatRareFindBoosts = getBuffBoost('/buff_types/rare_find');
         this.combatDetails.combatStats.combatRareFind +=
             (1 + this.combatDetails.combatStats.combatRareFind) * combatRareFindBoosts.ratioBoost;
         this.combatDetails.combatStats.combatRareFind += combatRareFindBoosts.flatBoost;
-        const combatDropQuantityBoosts = this.getBuffBoost('/buff_types/combat_drop_quantity');
+        const combatDropQuantityBoosts = getBuffBoost('/buff_types/combat_drop_quantity');
         this.combatDetails.combatStats.combatDropQuantity +=
             (1 + this.combatDetails.combatStats.combatDropQuantity) * combatDropQuantityBoosts.ratioBoost;
         this.combatDetails.combatStats.combatDropQuantity += combatDropQuantityBoosts.flatBoost;
 
         const baseThreat = 100 + this.combatDetails.combatStats.threat;
-        const threatBoosts = this.getBuffBoost('/buff_types/threat');
+        const threatBoosts = getBuffBoost('/buff_types/threat');
         const effectiveThreat = baseThreat * (1 + threatBoosts.ratioBoost) + threatBoosts.flatBoost;
         this.combatDetails.totalThreat = effectiveThreat;
         this.combatDetails.combatStats.threat = effectiveThreat;
 
-        this.combatDetails.combatStats.retaliation += this.getBuffBoost('/buff_types/retaliation').flatBoost;
-        this.combatDetails.combatStats.tenacity += this.getBuffBoost('/buff_types/tenacity').flatBoost;
+        this.combatDetails.combatStats.retaliation += getBuffBoost('/buff_types/retaliation').flatBoost;
+        this.combatDetails.combatStats.tenacity += getBuffBoost('/buff_types/tenacity').flatBoost;
     }
 
     addBuff(buff, currentTime) {
@@ -543,33 +567,6 @@ class CombatUnit {
         this.combatDetails.combatStats.damageTaken = 0;
     }
 
-    getBuffBoosts(type) {
-        const boosts = [];
-        Object.values(this.combatBuffs)
-            .filter((buff) => buff.typeHrid === type)
-            .forEach((buff) => {
-                boosts.push({ ratioBoost: buff.ratioBoost, flatBoost: buff.flatBoost });
-            });
-
-        return boosts;
-    }
-
-    getBuffBoost(type) {
-        const boosts = this.getBuffBoosts(type);
-
-        const boost = {
-            ratioBoost: 0,
-            flatBoost: 0,
-        };
-
-        for (let i = 0; i < boosts.length; i++) {
-            boost.ratioBoost += boosts[i]?.ratioBoost ?? 0;
-            boost.flatBoost += boosts[i]?.flatBoost ?? 0;
-        }
-
-        return boost;
-    }
-
     reset(currentTime = 0) {
         this.clearCCs();
 
@@ -582,7 +579,8 @@ class CombatUnit {
             this.removeExpiredBuffs(currentTime);
         }
 
-        this.updateCombatDetails();
+        // Both clearBuffs() and removeExpiredBuffs() already recomputed the stats.
+        // resetCooldowns() only updates timestamps and uses that same calculated haste.
         this.combatDetails.currentHitpoints = this.combatDetails.maxHitpoints;
         this.combatDetails.currentManapoints = this.combatDetails.maxManapoints;
     }

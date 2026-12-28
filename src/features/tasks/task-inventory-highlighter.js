@@ -140,8 +140,9 @@ class TaskInventoryHighlighter {
         // Get all task info nodes
         const taskNodes = taskListNode.querySelectorAll(GAME.TASK_INFO);
 
+        const pass = new Map();
         for (const taskNode of taskNodes) {
-            const taskData = this.parseTaskCard(taskNode);
+            const taskData = this.parseTaskCard(taskNode, pass);
 
             if (!taskData || taskData.isCombat) {
                 continue; // Skip combat tasks
@@ -275,7 +276,7 @@ class TaskInventoryHighlighter {
      * @param {HTMLElement} taskNode - Task info node element
      * @returns {Object|null} Task data or null
      */
-    parseTaskCard(taskNode) {
+    parseTaskCard(taskNode, pass) {
         // Get task description
         const nameNode = taskNode.querySelector(GAME.TASK_NAME_DIV);
         if (!nameNode) {
@@ -287,7 +288,7 @@ class TaskInventoryHighlighter {
         // Resolve locale-independent quest info from the task card's React fiber.
         // taskNode is a descendant task-info node, so normalize to the card element first.
         const cardEl = taskNode.closest(GAME.TASK_CARD) || taskNode;
-        const quest = getQuestFromTaskCard(cardEl);
+        const quest = getQuestFromTaskCard(cardEl, pass);
         const questInfo = quest
             ? { actionHrid: quest.actionHrid || null, monsterHrid: quest.monsterHrid || null }
             : null;

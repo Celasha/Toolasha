@@ -11,9 +11,9 @@ import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import storage from '../../core/storage.js';
-import webSocketHook from '../../core/websocket.js';
 import { t } from '../../core/i18n.js';
-import { repaintTaskCard } from './task-card-visual-state.js';
+import { getRerollQuest, watchTaskCards } from './task-card-pass.js';
+import { repaintTaskCard, setAutoRerollRule } from './task-card-visual-state.js';
 import {
     TASK_SKILL_TYPES,
     getActionSkillType,
@@ -55,16 +55,7 @@ class TaskAutoReroll {
         const savedSkills = await storage.getJSON(getSkillStorageKey(), 'settings', []);
         this.autoRerollSkillTypes = new Set(savedSkills);
 
-        const unregister = domObserver.onClass('TaskAutoReroll', 'RandomTask_randomTask', (taskNode) => {
-            setTimeout(() => this._processTaskCard(taskNode), 150);
-        });
-        this.unregisterHandlers.push(unregister);
-
-        const questHandler = () => {
-            setTimeout(() => this._processAllCards(), 300);
-        };
-        webSocketHook.on('quests_updated', questHandler);
-        this.unregisterHandlers.push(() => webSocketHook.off('quests_updated', questHandler));
+        this.unregisterHandlers.push(watchTaskCards('TaskAutoReroll', this));
 
         const unregisterPanel = domObserver.onClass('TaskAutoReroll-Panel', 'TasksPanel_taskSlotCount', (panel) => {
             this._injectConfigButton(panel);
@@ -74,8 +65,9 @@ class TaskAutoReroll {
 
     _processAllCards() {
         const cards = document.querySelectorAll('[class*="RandomTask_randomTask"]');
+        const pass = new Map();
         for (const card of cards) {
-            this._processTaskCard(card);
+            this._processTaskCard(card, pass);
         }
     }
 
@@ -116,56 +108,20 @@ class TaskAutoReroll {
         return skillType !== null && this.autoRerollSkillTypes.has(skillType);
     }
 
-    _processTaskCard(taskCard) {
-        const quest = this._getQuestFromCard(taskCard);
+    _processTaskCard(taskCard, pass) {
+        const quest = this._getQuestFromCard(taskCard, pass);
         const shouldReroll = this._isQuestFlagged(quest);
 
         // Write this feature's own signal; repaintTaskCard resolves the final border/badge
         // considering Task Reroll Protection and Task Token Threshold too — a manual reroll-list
         // match always wins the red border/badge, even over manual protection's green border.
+        if (shouldReroll) setAutoRerollRule(taskCard, this);
         taskCard.dataset.mwiAutoReroll = shouldReroll ? '1' : '';
         repaintTaskCard(taskCard);
     }
 
-    _getQuestFromCard(taskCard) {
-        const rootEl = document.getElementById('root');
-        const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-        if (!rootFiber) return null;
-
-        function walk(fiber, target) {
-            if (!fiber) return null;
-            if (fiber.stateNode === target) return fiber;
-            return walk(fiber.child, target) || walk(fiber.sibling, target);
-        }
-
-        function findQuestInFiber(startFiber) {
-            let f = startFiber?.return;
-            while (f) {
-                if (f.memoizedProps?.characterQuest) {
-                    return f.memoizedProps.characterQuest;
-                }
-                f = f.return;
-            }
-            return null;
-        }
-
-        const anchors = [
-            taskCard.querySelector('button.Button_success__6d6kU'),
-            taskCard.querySelector('button'),
-            taskCard.querySelector('[class*="RandomTask_name"]'),
-            taskCard,
-        ];
-
-        for (const anchor of anchors) {
-            if (!anchor) continue;
-            const fiber = walk(rootFiber, anchor);
-            if (fiber) {
-                const quest = findQuestInFiber(fiber);
-                if (quest) return quest;
-            }
-        }
-
-        return null;
+    _getQuestFromCard(taskCard, pass) {
+        return getRerollQuest(taskCard, pass);
     }
 
     async toggleHrid(hrid) {

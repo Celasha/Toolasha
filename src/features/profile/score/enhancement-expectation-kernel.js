@@ -117,6 +117,16 @@ export function calculateScoreEnhancementExpectationTables(params) {
 
         const strategies = [];
         for (const protectFrom of protectFromValues) {
+            // No transient state reaches the target. Protection starting there is
+            // identical to no protection, so copy that result without a second solve.
+            if (protectFrom === targetLevel) {
+                strategies.push({
+                    protectFrom,
+                    attemptsByStart: strategies[0].attemptsByStart.slice(),
+                    protectionsByStart: strategies[0].protectionsByStart.slice(),
+                });
+                continue;
+            }
             const matrix = Array.from({ length: targetLevel }, () => new Float64Array(targetLevel));
             const protectionReward = new Float64Array(targetLevel);
             const attemptReward = new Float64Array(targetLevel);

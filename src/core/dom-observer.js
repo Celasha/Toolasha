@@ -7,10 +7,15 @@
 
 import performanceMonitor from '../utils/performance-monitor.js';
 
+// CSS modules reuse a small set of class strings. Bound the cache for pages with dynamic classes.
+const CLASS_CACHE_LIMIT = 1024;
+
 class DOMObserver {
     constructor() {
         this.observer = null;
         this.handlers = [];
+        this.classTargets = null;
+        this.classCache = new Map();
         this.readyHandlers = []; // Callbacks fired when the shared observer is actually attached to document.body
         this.isObserving = false;
         this.debounceTimers = new Map(); // Track debounce timers per handler
@@ -27,7 +32,7 @@ class DOMObserver {
      * @returns {boolean}
      */
     touchesSelector(node, selector) {
-        return Boolean(node.closest?.(selector) || node.querySelector?.(selector));
+        return Boolean(node.closest?.(selector) || (node.childElementCount !== 0 && node.querySelector?.(selector)));
     }
 
     /**
@@ -45,13 +50,18 @@ class DOMObserver {
             }
 
             this.observer = new MutationObserver((mutations) => {
+                const profiling = performanceMonitor.enabled || performanceMonitor.handlerTotalsEnabled;
                 for (const mutation of mutations) {
                     for (const node of mutation.addedNodes) {
                         if (node.nodeType !== Node.ELEMENT_NODE) continue;
 
                         // Share one lazy descendant snapshot across immediate handlers for this added node.
-                        const classSnapshot = {};
+                        const classSnapshot = { noMatches: false, descendants: null };
                         this.handlers.forEach((handler) => {
+                            // Nothing to dispatch to plain class handlers until user code can edit the node.
+                            // Filters, timers and per-handler profiling must still see every addition.
+                            if (classSnapshot.noMatches && handler.plainClass && !profiling) return;
+                            classSnapshot.noMatches = false;
                             try {
                                 // Before the debounce, so a relevant node is never replaced by a later irrelevant one
                                 if (handler.filter && !handler.filter(node)) return;
@@ -179,34 +189,62 @@ class DOMObserver {
         }
     }
 
+    /** Cache substring matches by class string, never by DOM node. @private */
+    matchingTargets(classes) {
+        const cached = this.classCache.get(classes);
+        if (cached) return cached;
+        this.classTargets ??= new Set(this.handlers.flatMap((handler) => handler.classNames || []));
+        const matches = new Set();
+        for (const target of this.classTargets) {
+            if (classes.includes(target)) matches.add(target);
+        }
+        if (this.classCache.size >= CLASS_CACHE_LIMIT) this.classCache.clear();
+        this.classCache.set(classes, matches);
+        return matches;
+    }
+
+    /** Index the live collection before the first descendant callback can change it. @private */
+    indexDescendants(node) {
+        const byTarget = new Map();
+        for (const element of node.getElementsByTagName('*')) {
+            const classes = typeof element.className === 'string' ? element.className : element.getAttribute('class');
+            if (!classes) continue;
+            for (const target of this.matchingTargets(classes)) {
+                let elements = byTarget.get(target);
+                if (!elements) {
+                    elements = [];
+                    byTarget.set(target, elements);
+                }
+                elements.push(element);
+            }
+        }
+        return byTarget;
+    }
+
     /** @private */
     matchClasses({ callback, classNames }, node, classSnapshot = {}) {
-        const className = typeof node.className === 'string' ? node.className : '';
+        if (!classNames.length) return;
+        // Read the root live: an earlier callback can change its classes.
+        const root = this.matchingTargets(typeof node.className === 'string' ? node.className : '');
         for (const targetClass of classNames) {
-            if (className.includes(targetClass)) {
+            if (root.has(targetClass)) {
                 callback(node);
                 return;
             }
         }
 
-        if (!classNames.length) return;
-        if (!classSnapshot.descendants) {
-            if (!node.childElementCount) return;
-            const descendants = [];
-            // The collection is live. Read it before any callbacks can move or add children.
-            for (const element of node.getElementsByTagName('*')) {
-                const classes =
-                    typeof element.className === 'string' ? element.className : element.getAttribute('class');
-                if (classes) descendants.push([element, classes]);
-            }
-            classSnapshot.descendants = descendants;
+        if (!classSnapshot.descendants && node.childElementCount) {
+            classSnapshot.descendants = this.indexDescendants(node);
+        }
+        if (!classSnapshot.descendants?.size) {
+            classSnapshot.noMatches = !root.size;
+            return;
         }
 
         // Preserve target order, including one callback per target for descendants matching multiple targets.
         for (const targetClass of classNames) {
-            for (const [element, classes] of classSnapshot.descendants) {
-                if (classes.includes(targetClass)) callback(element);
-            }
+            const matches = classSnapshot.descendants.get(targetClass);
+            if (matches) for (const element of matches) callback(element);
         }
     }
 
@@ -248,17 +286,26 @@ class DOMObserver {
             name,
             callback,
             classNames,
+            plainClass: Boolean(classNames && !options.filter && !options.debounce),
             filter: options.filter,
             debounce: options.debounce || false,
             debounceDelay: options.debounceDelay,
         };
         this.handlers.push(handler);
+        if (classNames) {
+            this.classTargets = null;
+            this.classCache.clear();
+        }
 
         // Return unregister function
         return () => {
             const index = this.handlers.indexOf(handler);
             if (index > -1) {
                 this.handlers.splice(index, 1);
+                if (classNames) {
+                    this.classTargets = null;
+                    this.classCache.clear();
+                }
 
                 // Clean up any pending debounced callbacks
                 if (this.debounceTimers.has(handler)) {

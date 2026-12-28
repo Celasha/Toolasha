@@ -14,10 +14,10 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
 import storage from '../../core/storage.js';
-import webSocketHook from '../../core/websocket.js';
 import assetManifest from '../../utils/asset-manifest.js';
 import taskProfitDisplay from './task-profit-display.js';
-import { repaintTaskCard } from './task-card-visual-state.js';
+import { watchTaskCards } from './task-card-pass.js';
+import { repaintTaskCard, setTokenRule } from './task-card-visual-state.js';
 
 const THRESHOLD_STORAGE_KEY_PREFIX = 'taskTokenThreshold_value';
 const DIRECTION_STORAGE_KEY_PREFIX = 'taskTokenThreshold_direction';
@@ -70,16 +70,7 @@ class TaskTokenThreshold {
         );
         this.direction = savedDirection === 'above' ? 'above' : 'below';
 
-        const unregister = domObserver.onClass('TaskTokenThreshold', 'RandomTask_randomTask', (taskNode) => {
-            setTimeout(() => this._processTaskCard(taskNode), 150);
-        });
-        this.unregisterHandlers.push(unregister);
-
-        const questHandler = () => {
-            setTimeout(() => this._processAllCards(), 300);
-        };
-        webSocketHook.on('quests_updated', questHandler);
-        this.unregisterHandlers.push(() => webSocketHook.off('quests_updated', questHandler));
+        this.unregisterHandlers.push(watchTaskCards('TaskTokenThreshold', this));
 
         const unregisterPanel = domObserver.onClass('TaskTokenThreshold-Panel', 'TasksPanel_taskSlotCount', (panel) => {
             this._injectConfigButton(panel);
@@ -95,8 +86,9 @@ class TaskTokenThreshold {
      */
     _processAllCards() {
         const cards = document.querySelectorAll('[class*="RandomTask_randomTask"]');
+        const pass = new Map();
         for (const card of cards) {
-            this._processTaskCard(card);
+            this._processTaskCard(card, pass);
         }
     }
 
@@ -142,27 +134,37 @@ class TaskTokenThreshold {
         parent.appendChild(btn);
     }
 
+    qualifiesNow(card) {
+        if (this.threshold === null) return false;
+        const data = taskProfitDisplay.parseTaskData(card);
+        return Boolean(data && this._matchesThreshold(data.taskTokenReward));
+    }
+
+    _matchesThreshold(reward) {
+        return this.direction === 'above' ? reward > this.threshold : reward < this.threshold;
+    }
+
     /**
      * Process a single task card — classify it against the configured token threshold.
      * @param {HTMLElement} taskCard
      * @private
      */
-    _processTaskCard(taskCard) {
+    _processTaskCard(taskCard, pass) {
         if (this.threshold === null) {
             taskCard.dataset.mwiTokenFlag = '';
             repaintTaskCard(taskCard);
             return;
         }
 
-        const data = taskProfitDisplay.parseTaskData(taskCard);
+        const data = taskProfitDisplay.parseTaskData(taskCard, pass);
         if (!data) return;
 
-        const qualifies =
-            this.direction === 'above' ? data.taskTokenReward > this.threshold : data.taskTokenReward < this.threshold;
+        const qualifies = this._matchesThreshold(data.taskTokenReward);
 
         // Write this feature's own signal; repaintTaskCard resolves the final border/badge
         // considering Task Reroll Protection and Task Auto-Reroll Reminder too — qualifying here
         // always wins the red border/badge, even over manual protection's green border.
+        if (qualifies) setTokenRule(taskCard, this);
         taskCard.dataset.mwiTokenFlag = qualifies ? '1' : '';
         taskCard.dataset.mwiTokenFlagText =
             this.direction === 'above' ? t('taskTokenThreshold.highTokensFlag') : t('taskTokenThreshold.lowTokensFlag');

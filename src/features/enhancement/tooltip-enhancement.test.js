@@ -34,10 +34,17 @@ vi.mock('../../core/config.js', () => ({
 }));
 
 const itemDetailMap = {};
-const actionDetailMap = {};
+let actionDetailMap = {};
+let characterId = 1;
+beforeEach(() => {
+    // A new client payload replaces the static action map in DataManager.
+    actionDetailMap = {};
+    characterId = 1;
+});
 vi.mock('../../core/data-manager.js', () => ({
     default: {
         getInitClientData: () => ({ itemDetailMap, actionDetailMap, shopItemDetailMap: {} }),
+        getCurrentCharacterId: () => characterId,
         getItemDetails: (itemHrid) => itemDetailMap[itemHrid] || null,
         getEquipment: () => new Map(),
         getActionDrinkSlots: () => [],
@@ -80,6 +87,8 @@ const {
     calculateDirectEnhancementCost,
     calculateEnhancementPath,
     getRealisticBaseItemPrice,
+    getProductionCost,
+    getProductionChainTime,
     getCheapestProtectionPrice,
 } = await import('./tooltip-enhancement.js');
 
@@ -774,7 +783,6 @@ describe('buildEnhancementMilestonesHTML - Craft Cost / Enhance Cost columns (it
 
     beforeEach(() => {
         for (const key of Object.keys(itemDetailMap)) delete itemDetailMap[key];
-        for (const key of Object.keys(actionDetailMap)) delete actionDetailMap[key];
         for (const key of Object.keys(marketPrices)) delete marketPrices[key];
         for (const key of Object.keys(settingsMap)) delete settingsMap[key];
 
@@ -860,7 +868,6 @@ describe('buildEnhancementMilestonesHTML - Craft Cost / Enhance Cost columns (it
 describe('getCheapestProtectionPrice - crafting cost for a copy of the item itself', () => {
     beforeEach(() => {
         for (const key of Object.keys(itemDetailMap)) delete itemDetailMap[key];
-        for (const key of Object.keys(actionDetailMap)) delete actionDetailMap[key];
         for (const key of Object.keys(marketPrices)) delete marketPrices[key];
         for (const key of Object.keys(settingsMap)) delete settingsMap[key];
 
@@ -912,4 +919,27 @@ describe('getCheapestProtectionPrice - crafting cost for a copy of the item itse
 
         expect(result).toMatchObject({ price: 500, itemHrid: '/items/mirror_of_protection', isCrafted: false });
     });
+});
+
+test('cached production cost and chain time follow a new client map and character', () => {
+    const itemHrid = '/items/changing_recipe';
+    itemDetailMap[itemHrid] = { name: 'Changing recipe' };
+    const recipe = (units) => ({
+        first: { outputItems: [{ itemHrid: 'different' }, { itemHrid }], baseTimeCost: 123e9 },
+        second: {
+            outputItems: [{ itemHrid }],
+            inputItems: [{ itemHrid: '/items/test_material', count: units }],
+            baseTimeCost: units * 1e9,
+        },
+    });
+    actionDetailMap = recipe(2);
+    getItemPrice.mockReturnValue(10);
+    expect(getProductionCost(itemHrid)).toBe(20);
+    expect(getProductionChainTime(itemHrid)).toBe(2);
+    actionDetailMap = recipe(3);
+    expect(getProductionCost(itemHrid)).toBe(30);
+    expect(getProductionChainTime(itemHrid)).toBe(3);
+    characterId = 2;
+    getItemPrice.mockReturnValue(5);
+    expect(getProductionCost(itemHrid)).toBe(15);
 });

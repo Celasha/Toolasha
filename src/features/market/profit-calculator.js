@@ -5,6 +5,7 @@
 
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
+import { findProductionRecipe } from '../../utils/action-output-index.js';
 import { calculateHouseEfficiency } from '../../utils/house-efficiency.js';
 import { getActionEfficiencyContext } from '../../utils/efficiency.js';
 import { calculateBonusRevenue } from '../../utils/bonus-revenue-calculator.js';
@@ -26,47 +27,28 @@ import { getItemName } from '../../utils/game-i18n.js';
  * ProfitCalculator class handles profit calculations for production actions
  */
 class ProfitCalculator {
-    constructor() {
-        // Cached static game data (never changes during session)
-        this._itemDetailMap = null;
-        this._actionDetailMap = null;
-        this._communityBuffMap = null;
-    }
-
     /**
-     * Get item detail map (lazy-loaded and cached)
+     * Get item detail map
      * @returns {Object} Item details map from init_client_data
      */
     getItemDetailMap() {
-        if (!this._itemDetailMap) {
-            const initData = dataManager.getInitClientData();
-            this._itemDetailMap = initData?.itemDetailMap || {};
-        }
-        return this._itemDetailMap;
+        return dataManager.getInitClientData()?.itemDetailMap || {};
     }
 
     /**
-     * Get action detail map (lazy-loaded and cached)
+     * Get action detail map
      * @returns {Object} Action details map from init_client_data
      */
     getActionDetailMap() {
-        if (!this._actionDetailMap) {
-            const initData = dataManager.getInitClientData();
-            this._actionDetailMap = initData?.actionDetailMap || {};
-        }
-        return this._actionDetailMap;
+        return dataManager.getInitClientData()?.actionDetailMap || {};
     }
 
     /**
-     * Get community buff map (lazy-loaded and cached)
+     * Get community buff map
      * @returns {Object} Community buff details map from init_client_data
      */
     getCommunityBuffMap() {
-        if (!this._communityBuffMap) {
-            const initData = dataManager.getInitClientData();
-            this._communityBuffMap = initData?.communityBuffTypeDetailMap || {};
-        }
-        return this._communityBuffMap;
+        return dataManager.getInitClientData()?.communityBuffTypeDetailMap || {};
     }
 
     /**
@@ -332,23 +314,18 @@ class ProfitCalculator {
      * @returns {number} Estimated price (0 if no crafting action found)
      */
     calculateCraftingCostFallback(itemHrid, getCachedPrice) {
-        const actionDetailMap = this.getActionDetailMap();
-        for (const action of Object.values(actionDetailMap)) {
-            if (!action.outputItems) continue;
-            const output = action.outputItems.find((o) => o.itemHrid === itemHrid);
-            if (!output) continue;
-            let totalCost = 0;
-            if (action.upgradeItemHrid) {
-                const price = getCachedPrice(action.upgradeItemHrid, { context: 'profit', side: 'buy' }) ?? 0;
-                totalCost += price;
-            }
-            for (const input of action.inputItems || []) {
-                const price = getCachedPrice(input.itemHrid, { context: 'profit', side: 'buy' }) ?? 0;
-                totalCost += price * (input.count || 1);
-            }
-            return totalCost / (output.count || 1);
+        const recipe = findProductionRecipe(this.getActionDetailMap(), itemHrid);
+        if (!recipe) return 0;
+        const { action, output } = recipe;
+        let totalCost = 0;
+        if (action.upgradeItemHrid) {
+            totalCost += getCachedPrice(action.upgradeItemHrid, { context: 'profit', side: 'buy' }) ?? 0;
         }
-        return 0;
+        for (const input of action.inputItems || []) {
+            const price = getCachedPrice(input.itemHrid, { context: 'profit', side: 'buy' }) ?? 0;
+            totalCost += price * (input.count || 1);
+        }
+        return totalCost / (output.count || 1);
     }
 
     /**
@@ -357,23 +334,8 @@ class ProfitCalculator {
      * @returns {Object|null} Action output data or null
      */
     findProductionAction(itemHrid) {
-        const actionDetailMap = this.getActionDetailMap();
-
-        // Search through all actions for one that produces this item
-        for (const [actionHrid, action] of Object.entries(actionDetailMap)) {
-            if (action.outputItems) {
-                for (const output of action.outputItems) {
-                    if (output.itemHrid === itemHrid) {
-                        return {
-                            actionHrid,
-                            ...output,
-                        };
-                    }
-                }
-            }
-        }
-
-        return null;
+        const recipe = findProductionRecipe(this.getActionDetailMap(), itemHrid);
+        return recipe ? { actionHrid: recipe.actionHrid, ...recipe.output } : null;
     }
 
     /**

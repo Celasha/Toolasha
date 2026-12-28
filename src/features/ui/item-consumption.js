@@ -98,6 +98,17 @@ export function getQueueUse(itemHrid, level = 0) {
     const actions = dataManager.getCurrentActions();
     if (!actions || actions.length === 0) return null;
 
+    // Most hovered items aren't ingredients. Artisan changes quantities only, so a zero-bonus
+    // recipe check can rule them out before building inventory or simulating the queue. Leave
+    // alchemy's item hashes to the ordered walk, where unreachable actions are never parsed.
+    const mayUseItem = actions.some((action) => {
+        const details = dataManager.getActionDetails(action.actionHrid);
+        return (
+            details && (details.type === '/action_types/alchemy' || getPerRunUse(details, action, 0, itemHrid, level))
+        );
+    });
+    if (!mayUseItem) return null;
+
     let lookup = actionTimeDisplay.buildInventoryLookup(dataManager.getInventory());
     const held = countHeld(lookup, itemHrid, level);
     if (held <= 0) return null;
@@ -201,11 +212,12 @@ export function getDrinkUse(itemHrid) {
     }
     if (actionTypes.size === 0) return [];
 
-    const stock = actionTimeDisplay.buildInventoryLookup(dataManager.getInventory()).byHrid[itemHrid] || 0;
+    let stock;
     const results = [];
     for (const actionTypeHrid of actionTypes) {
         const drink = calculateDrinkRemainingSeconds(actionTypeHrid).find((entry) => entry.itemHrid === itemHrid);
         if (drink && drink.totalSeconds > 0) {
+            stock ??= actionTimeDisplay.buildInventoryLookup(dataManager.getInventory()).byHrid[itemHrid] || 0;
             results.push({ actionTypeHrid, seconds: drink.totalSeconds, stock });
         }
     }

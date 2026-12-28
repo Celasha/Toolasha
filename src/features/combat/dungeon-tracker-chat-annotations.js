@@ -9,7 +9,7 @@ import dungeonTracker from './dungeon-tracker.js';
 import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
+import domObserver from '../../core/dom-observer.js';
 import { translateGameName } from '../../utils/game-i18n.js';
 import { parseChatTimestamp } from '../../utils/chat-timestamp.js';
 
@@ -265,44 +265,25 @@ class DungeonTrackerChatAnnotations {
             this.observer();
         }
 
-        // Create mutation observer to watch for new messages
-        this.observer = createMutationWatcher(
-            document.body,
-            (mutations) => {
-                let hasNewMessage = false;
-                for (const mutation of mutations) {
-                    for (const node of mutation.addedNodes) {
-                        if (!(node instanceof HTMLElement)) continue;
-
-                        const msg = node.matches?.('[class^="ChatMessage_chatMessage"]')
-                            ? node
-                            : node.querySelector?.('[class^="ChatMessage_chatMessage"]');
-
-                        if (msg) {
-                            hasNewMessage = true;
-                            break;
-                        }
-                    }
-                    if (hasNewMessage) break;
-                }
-
-                if (!hasNewMessage) return;
-
-                // Debounce: clear any pending call and schedule a single new one
-                if (this._pendingAnnotateTimeout) {
-                    clearTimeout(this._pendingAnnotateTimeout);
-                }
+        // Share the game's DOM scan with other features. A chat remount can contain hundreds of
+        // messages, so defer scheduling until the entire mutation batch has been delivered.
+        let queued = false;
+        const unregister = domObserver.onClass('DungeonTrackerChatAnnotations', 'ChatMessage_chatMessage', () => {
+            if (queued) return;
+            queued = true;
+            queueMicrotask(() => {
+                queued = false;
+                if (this.observer !== unregister) return;
+                // cleanup() already owns this one pending timer. Keeping every elapsed timer ID
+                // in timerRegistry would grow its list for the entire session.
+                clearTimeout(this._pendingAnnotateTimeout);
                 this._pendingAnnotateTimeout = setTimeout(() => {
                     this._pendingAnnotateTimeout = null;
                     this.annotateAllMessages();
                 }, 100);
-                this.timerRegistry.registerTimeout(this._pendingAnnotateTimeout);
-            },
-            {
-                childList: true,
-                subtree: true,
-            }
-        );
+            });
+        });
+        this.observer = unregister;
     }
 
     /**
@@ -416,8 +397,6 @@ class DungeonTrackerChatAnnotations {
         }
 
         // Continue with visual annotations
-        const runDurations = [];
-
         for (let i = 0; i < events.length; i++) {
             const e = events[i];
             if (e.type !== 'key') continue;
@@ -473,13 +452,6 @@ class DungeonTrackerChatAnnotations {
                 } else {
                     color = '#90ee90'; // No history yet — neutral
                 }
-
-                // Track run durations for average calculation
-                runDurations.push({
-                    msg: e.msg,
-                    diff,
-                    dungeonName,
-                });
             } else if (next?.type === 'fail') {
                 label = t('dungeonTrackerChatAnnotations.failedLabel');
                 color = '#ff4c4c'; // Red
@@ -850,12 +822,10 @@ class DungeonTrackerChatAnnotations {
      */
     getDungeonNameWithFallback(events, currentIndex) {
         // 1st priority: Visible "Battle started:" message in chat
-        const battleStart = events
-            .slice(0, currentIndex)
-            .reverse()
-            .find((ev) => ev.type === 'battle_start');
-        if (battleStart?.dungeonName) {
-            return battleStart.dungeonName;
+        for (let i = currentIndex - 1; i >= 0; i--) {
+            if (events[i].type !== 'battle_start') continue;
+            if (events[i].dungeonName) return events[i].dungeonName;
+            break;
         }
 
         // 2nd priority: Currently active dungeon run

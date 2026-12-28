@@ -7,10 +7,16 @@ import { t } from '../../core/i18n.js';
 import dungeonTrackerStorage from './dungeon-tracker-storage.js';
 import { formatDateTime } from '../../utils/formatters.js';
 
+// Limit paint invalidation to small blocks without deferring layout to scroll.
+const RUN_BATCH_SIZE = 25;
+// Above this size even parsing the hidden rows can cause a long task on expansion.
+const EAGER_ROW_LIMIT = 500;
+
 class DungeonTrackerUIHistory {
     constructor(state, formatTimeFunc) {
         this.state = state;
         this.formatTime = formatTimeFunc;
+        this.observers = new Set();
     }
 
     /**
@@ -123,6 +129,7 @@ class DungeonTrackerUIHistory {
      * @param {Array} allRuns - Saved history
      */
     update(container, allRuns) {
+        this.cleanup();
         const runList = container.querySelector('#mwi-dt-run-list');
         if (!runList) return;
 
@@ -256,23 +263,23 @@ class DungeonTrackerUIHistory {
                         border-top: 1px solid #444;
                         padding-top: 6px;
                         margin-top: 4px;
-                    ">
-                        ${this.renderRunList(group.runs)}
-                    </div>
+                    "></div>
                 </div>
             `;
         }
 
         runList.innerHTML = html;
 
-        // Attach toggle handlers
-        runList.querySelectorAll('.mwi-dt-group-header').forEach((header) => {
-            header.addEventListener('click', () => {
-                const groupLabel = header.dataset.groupLabel;
-                const runsDiv = header.nextElementSibling;
-                const toggle = header.querySelector('.mwi-dt-group-toggle');
+        runList.querySelectorAll('.mwi-dt-group-header').forEach((header, index) => {
+            const groupLabel = header.dataset.groupLabel;
+            const runsDiv = header.nextElementSibling;
+            const runs = groups[index].runs;
+            if (runsDiv.style.display !== 'none') this.mountGroup(runList, runsDiv, runs);
 
+            header.addEventListener('click', () => {
+                const toggle = header.querySelector('.mwi-dt-group-toggle');
                 if (runsDiv.style.display === 'none') {
+                    if (!runsDiv.childElementCount) this.mountGroup(runList, runsDiv, runs);
                     runsDiv.style.display = 'block';
                     toggle.textContent = '▲';
                     this.state.expandedGroups.add(groupLabel);
@@ -282,68 +289,93 @@ class DungeonTrackerUIHistory {
                     this.state.expandedGroups.delete(groupLabel);
                 }
             });
-        });
 
-        // Attach delete handlers
-        runList.querySelectorAll('.mwi-dt-delete-run').forEach((btn) => {
-            btn.addEventListener('click', async (e) => {
-                const runTimestamp = e.target.closest('[data-run-timestamp]').dataset.runTimestamp;
-
-                await dungeonTrackerStorage.deleteRunByTimestamp(runTimestamp);
-
-                // Trigger refresh via callback
-                if (this.onDeleteCallback) {
-                    this.onDeleteCallback();
-                }
+            // One listener covers all rows, including a group opened after the last refresh.
+            runsDiv.addEventListener('click', async (event) => {
+                const button = event.target.closest('.mwi-dt-delete-run');
+                if (!button) return;
+                await dungeonTrackerStorage.deleteRunByTimestamp(
+                    button.closest('[data-run-timestamp]').dataset.runTimestamp
+                );
+                this.onDeleteCallback?.();
             });
         });
     }
 
     /**
+     * Keep the full scrollbar range from the first render. Reserve a block for
+     * each batch so jumping to the oldest run never depends on scrolling past
+     * earlier rows. Small histories keep native find-in-page across the group.
+     */
+    mountGroup(runList, container, runs) {
+        const lazy = runs.length > EAGER_ROW_LIMIT && typeof IntersectionObserver === 'function';
+        // Insert one subtree. The shared page observer sees one addition even
+        // when a user opens hundreds of rows at once.
+        let html = '<div>';
+        for (let start = 0; start < runs.length; start += RUN_BATCH_SIZE) {
+            const end = Math.min(start + RUN_BATCH_SIZE, runs.length);
+            if (lazy && start > 0) {
+                // 17px line, 4px padding above and below, 1px divider.
+                const height = (end - start) * 26;
+                html += `<div class="mwi-dt-block" data-start="${start}" style="height: ${height}px"></div>`;
+            } else {
+                html += `<div class="mwi-dt-block">${this.renderRunList(runs, start, end)}</div>`;
+            }
+        }
+        container.innerHTML = html + '</div>';
+        if (!lazy) return;
+
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (!this.observers.has(observer)) return;
+                for (const { target, isIntersecting } of entries) {
+                    if (!isIntersecting || !target.hasAttribute('data-start')) continue;
+                    observer.unobserve(target);
+                    const start = Number(target.dataset.start);
+                    target.removeAttribute('data-start');
+                    target.style.height = '';
+                    target.innerHTML = this.renderRunList(runs, start, Math.min(start + RUN_BATCH_SIZE, runs.length));
+                }
+            },
+            { root: runList, rootMargin: '200px 0px' }
+        );
+        this.observers.add(observer);
+        for (const block of container.querySelectorAll('[data-start]')) observer.observe(block);
+    }
+
+    cleanup() {
+        for (const observer of this.observers) observer.disconnect();
+        this.observers.clear();
+    }
+
+    /**
      * Render individual run list
      * @param {Array} runs - Array of runs
+     * @param {number} start - First index
+     * @param {number} end - Exclusive end
      * @returns {string} HTML for run list
      */
-    renderRunList(runs) {
+    renderRunList(runs, start = 0, end = runs.length) {
+        const deleteTitle = t('dungeonTrackerUi.deleteRunButtonTitle');
+        const button = `<button class="mwi-dt-delete-run" title="${deleteTitle}">✕</button>`;
         let html = '';
-        runs.forEach((run, index) => {
-            const runNumber = runs.length - index;
-            const timeStr = this.formatTime(run.duration);
-            const dateObj = new Date(run.timestamp);
-            const dateTime = formatDateTime(dateObj);
+        for (let index = start; index < end; index++) {
+            const run = runs[index];
+            const dateTime = formatDateTime(new Date(run.timestamp));
             const dungeonLabel = run.dungeonName || t('dungeonTrackerUi.unknownDungeonFallback');
-            const isFailed = run.result === 'fail' || run.result === 'cancel';
-            const resultBadge = isFailed
-                ? `<span style="color: ${run.result === 'fail' ? '#ff6b6b' : '#ffd700'}; font-size: 9px; font-weight: bold; margin-right: 4px;">${run.result === 'fail' ? t('dungeonTrackerUi.resultFailedBadge') : t('dungeonTrackerUi.resultCanceledBadge')}</span>`
-                : '';
-
-            html += `
-                <div style="
-                    display: flex;
-                    justify-content: space-between;
-                    align-items: center;
-                    padding: 4px 0;
-                    border-bottom: 1px solid #333;
-                    font-size: 10px;
-                " data-run-timestamp="${run.timestamp}">
-                    <span style="color: #aaa; min-width: 25px;">#${runNumber}</span>
-                    <span style="color: ${isFailed ? '#888' : '#fff'}; flex: 1; text-align: center;">
-                        ${resultBadge}${timeStr} <span style="color: #888; font-size: 9px;">(${dateTime})</span>
-                    </span>
-                    <span style="color: #888; margin-right: 6px; font-size: 9px;">${dungeonLabel}</span>
-                    <button class="mwi-dt-delete-run" style="
-                        background: none;
-                        border: 1px solid #ff6b6b;
-                        color: #ff6b6b;
-                        cursor: pointer;
-                        font-size: 9px;
-                        padding: 1px 4px;
-                        border-radius: 2px;
-                        font-weight: bold;
-                    " title="${t('dungeonTrackerUi.deleteRunButtonTitle')}">✕</button>
-                </div>
-            `;
-        });
+            let badge = '';
+            if (run.result === 'fail') {
+                badge = `<b class="mwi-dt-fail">${t('dungeonTrackerUi.resultFailedBadge')}</b> `;
+            } else if (run.result === 'cancel') {
+                badge = `<b class="mwi-dt-cancel">${t('dungeonTrackerUi.resultCanceledBadge')}</b> `;
+            }
+            const duration = this.formatTime(run.duration);
+            const time = badge ? badge + duration : `<span class="mwi-dt-duration">${duration}</span>`;
+            // Native tab stops separate the fields without a flex layout per row.
+            html +=
+                `<div class="mwi-dt-row" data-run-timestamp="${run.timestamp}">#${runs.length - index}\t` +
+                `${time} (${dateTime})\t${dungeonLabel}${button}</div>`;
+        }
         return html;
     }
 

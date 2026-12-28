@@ -17,7 +17,8 @@ class MentionTracker {
     constructor() {
         this.initialized = false;
         this.mentionLog = new Map(); // channel -> Array<{ sName, m, t }>
-        this.characterName = null;
+        this.mentionPattern = null;
+        this.onTabClick = (event) => this.clearMentions(event.currentTarget.dataset.mentionChannel);
         this.handlers = {};
         this.unregisterObserver = null;
     }
@@ -32,13 +33,10 @@ class MentionTracker {
             return;
         }
 
+        const name = dataManager.getCurrentCharacterName();
+        if (!name) return;
+        this.mentionPattern = new RegExp(`@${this.escapeRegex(name)}\\b`, 'i');
         this.initialized = true;
-
-        // Get character name
-        this.characterName = dataManager.getCurrentCharacterName();
-        if (!this.characterName) {
-            return;
-        }
 
         // Listen for chat messages
         this.handlers.chatMessage = (data) => this.onChatMessage(data);
@@ -96,12 +94,8 @@ class MentionTracker {
      * @returns {boolean} True if mentioned
      */
     isMentioned(text) {
-        if (!text || !this.characterName) return false;
-
-        // Check for @CharacterName (case insensitive)
-        const escapedName = this.escapeRegex(this.characterName);
-        const mentionPattern = new RegExp(`@${escapedName}\\b`, 'i');
-        return mentionPattern.test(text);
+        if (!this.mentionPattern || typeof text !== 'string' || !text.includes('@')) return false;
+        return this.mentionPattern.test(text);
     }
 
     /**
@@ -163,12 +157,7 @@ class MentionTracker {
             }
 
             // Clicking the tab itself clears the mention badge for that channel
-            if (!button.dataset.mentionClickBound) {
-                button.dataset.mentionClickBound = '1';
-                button.addEventListener('click', () => {
-                    this.clearMentions(channel);
-                });
-            }
+            button.addEventListener('click', this.onTabClick);
 
             // Update badge for this channel
             this.updateBadgeForButton(button, channel);
@@ -275,7 +264,8 @@ class MentionTracker {
         }
 
         // Update count display
-        badge.textContent = count > 99 ? '99+' : count.toString();
+        const label = count > 99 ? '99+' : count.toString();
+        if (badge.textContent !== label) badge.textContent = label;
     }
 
     /**
@@ -283,8 +273,7 @@ class MentionTracker {
      * @param {string} channel - Channel HRID
      */
     clearMentions(channel) {
-        if (this.mentionLog.has(channel)) {
-            this.mentionLog.set(channel, []);
+        if (this.mentionLog.delete(channel)) {
             this.updateBadge(channel);
         }
     }
@@ -309,7 +298,10 @@ class MentionTracker {
         // Remove all badges
         document.querySelectorAll('.mwi-mention-badge').forEach((el) => el.remove());
 
-        // Clear log
+        document.querySelectorAll('[data-mention-channel]').forEach((button) => {
+            button.removeEventListener('click', this.onTabClick);
+        });
+        this.mentionPattern = null;
         this.mentionLog.clear();
 
         this.initialized = false;

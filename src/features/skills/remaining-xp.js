@@ -8,192 +8,60 @@ import domObserver from '../../core/dom-observer.js';
 import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
 import { formatLargeNumber } from '../../utils/formatters.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
-import { getSkillHridFromIconHref } from '../../utils/game-lookups.js';
+import { getBarSkillHrid, removeXPLabel, updateXPLabel } from './xp-label.js';
 
 class RemainingXP {
     constructor() {
         this.initialized = false;
-        this.updateInterval = null;
         this.unregisterObservers = [];
-        this.timerRegistry = createTimerRegistry();
-        this.progressBarObservers = new Map(); // Track MutationObservers for each progress bar
+        this.progressObserver = null;
     }
 
-    /**
-     * Initialize the remaining XP display
-     */
+    /** Watch current and newly mounted bars, refreshing existing levels on character init. */
     initialize() {
         if (this.initialized) return;
-
-        // Watch for skill buttons appearing
-        this.watchSkillButtons();
-
-        // Setup observers for any existing progress bars
-        const existingProgressBars = document.querySelectorAll('[class*="currentExperience"]');
-        existingProgressBars.forEach((progressBar) => {
-            this.setupProgressBarObserver(progressBar);
-        });
-
         this.initialized = true;
-    }
 
-    /**
-     * Watch for skill buttons in the navigation panel and other skill displays
-     */
-    watchSkillButtons() {
-        // Watch for left navigation bar skills (non-combat skills)
-        const unregisterNav = domObserver.onClass(
-            'RemainingXP-NavSkillBar',
-            'NavigationBar_currentExperience',
-            (progressBar) => {
-                this.setupProgressBarObserver(progressBar);
+        // A MutationObserver holds its observed targets weakly. Keeping a Map of bars and
+        // callbacks here would retain each removed navigation subtree until feature disable.
+        this.progressObserver = new MutationObserver((records) => {
+            const bars = new Set(records.map((record) => record.target));
+            for (const bar of bars) {
+                if (bar.isConnected) this.updateSingleSkillBar(bar);
             }
-        );
-        this.unregisterObservers.push(unregisterNav);
-
-        // Wait for character data to be loaded before setting up observers
-        const initHandler = () => {
-            // Setup observers for all progress bars once character data is ready
-            // No delay needed - character data is available, update immediately
-            const progressBars = document.querySelectorAll('[class*="currentExperience"]');
-            progressBars.forEach((progressBar) => {
-                this.setupProgressBarObserver(progressBar);
-                // Force immediate update since bars are already rendered
-                this.updateSingleSkillBar(progressBar);
-            });
-        };
-
-        dataManager.on('character_initialized', initHandler);
-
-        // Check if character data already loaded (in case we missed the event)
-        if (dataManager.characterData) {
-            initHandler();
-        }
-
-        this.unregisterObservers.push(() => {
-            dataManager.off('character_initialized', initHandler);
         });
-    }
-
-    /**
-     * Setup MutationObserver for a progress bar to watch for style changes
-     * @param {HTMLElement} progressBar - The progress bar element
-     */
-    setupProgressBarObserver(progressBar) {
-        // Skip if we're already observing this progress bar
-        if (this.progressBarObservers.has(progressBar)) {
-            return;
-        }
-
-        // Initial update
-        this.addRemainingXP(progressBar);
-
-        // Watch for style attribute changes (width percentage updates)
-        const unwatch = createMutationWatcher(
-            progressBar,
-            () => {
-                this.updateSingleSkillBar(progressBar);
-            },
-            {
-                attributes: true,
-                attributeFilter: ['style'],
-            }
+        this.unregisterObservers.push(
+            domObserver.onClass('RemainingXP-NavSkillBar', 'NavigationBar_currentExperience', (bar) => {
+                this.setupProgressBarObserver(bar);
+            })
         );
-
-        // Store the observer so we can clean it up later
-        this.progressBarObservers.set(progressBar, unwatch);
+        const owner = this.progressObserver;
+        const refresh = () => {
+            if (this.progressObserver !== owner) return;
+            for (const bar of document.querySelectorAll('[class*="currentExperience"]')) {
+                this.setupProgressBarObserver(bar);
+            }
+        };
+        dataManager.on('character_initialized', refresh);
+        this.unregisterObservers.push(() => dataManager.off('character_initialized', refresh));
+        refresh();
     }
 
-    /**
-     * Update a single skill bar with remaining XP
-     * @param {HTMLElement} progressBar - The progress bar element
-     */
+    /** Observe style changes once per bar, even across repeated character initialization. */
+    setupProgressBarObserver(progressBar) {
+        this.progressObserver.observe(progressBar, { attributes: true, attributeFilter: ['style'] });
+        this.updateSingleSkillBar(progressBar);
+    }
+
+    /** Refresh remaining XP without disturbing an adjacent XP/hour label. */
     updateSingleSkillBar(progressBar) {
-        // Remove existing XP display for this progress bar
-        const progressContainer = progressBar.parentNode;
-        if (progressContainer) {
-            const existingDisplay = progressContainer.querySelector('.mwi-remaining-xp');
-            if (existingDisplay) {
-                existingDisplay.remove();
-            }
-        }
-
-        // Add updated XP display
-        this.addRemainingXP(progressBar);
-    }
-
-    /**
-     * Add remaining XP display to a skill bar
-     * @param {HTMLElement} progressBar - The progress bar element
-     */
-    addRemainingXP(progressBar) {
         try {
-            // Try to find the skill's icon sprite href - handle both navigation bar and combat
-            // skill displays. The sprite fragment (last hrid segment) is locale-independent,
-            // unlike the adjacent NavigationBar_label text.
-            let skillHref = null;
-
-            // Check if we're in a sub-skills container (combat skills)
-            const subSkillsContainer = progressBar.closest('[class*="NavigationBar_subSkills"]');
-
-            if (subSkillsContainer) {
-                // We're in combat sub-skills - look for the icon in immediate parent structure
-                // The icon should be in a sibling or nearby element, not in the parent navigationLink
-                const navContainer = progressBar.closest('[class*="NavigationBar_nav"]');
-                if (navContainer) {
-                    skillHref = navContainer.querySelector('svg use')?.getAttribute('href') || null;
-                }
-            } else {
-                // Regular skill (not a sub-skill) - use standard navigation link approach
-                const navLink = progressBar.closest('[class*="NavigationBar_navigationLink"]');
-                if (navLink) {
-                    skillHref = navLink.querySelector('svg use')?.getAttribute('href') || null;
-                }
-            }
-
-            const skillHrid = getSkillHridFromIconHref(skillHref);
-            if (!skillHrid) return;
-
-            // Calculate remaining XP for this skill using progress bar width (like XP percentage does)
-            const remainingXP = this.calculateRemainingXPFromProgressBar(progressBar, skillHrid);
-            if (remainingXP === null) return;
-
-            // Find the progress bar container (parent of the progress bar)
-            const progressContainer = progressBar.parentNode;
-            if (!progressContainer) return;
-
-            // Check if we already added XP display here (prevent duplicates)
-            if (progressContainer.querySelector('.mwi-remaining-xp')) return;
-
-            // Create the remaining XP display
-            const xpDisplay = document.createElement('span');
-            xpDisplay.className = 'mwi-remaining-xp';
-            xpDisplay.textContent = t('remainingXp.xpLeftLabel', { value: formatLargeNumber(remainingXP) });
-
-            // Build style with optional text shadow
-            const useBlackBorder = config.getSetting('skillRemainingXP_blackBorder', true);
-            const textShadow = useBlackBorder
-                ? 'text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 3px #000;'
-                : '';
-
-            xpDisplay.style.cssText = `
-                font-size: 11px;
-                color: ${config.COLOR_REMAINING_XP};
-                display: block;
-                margin-top: -8px;
-                text-align: center;
-                width: 100%;
-                font-weight: 600;
-                pointer-events: none;
-                ${textShadow}
-            `;
-
-            // Insert after the progress bar
-            progressContainer.insertBefore(xpDisplay, progressBar.nextSibling);
+            const skillHrid = getBarSkillHrid(progressBar);
+            const xp = skillHrid ? this.calculateRemainingXPFromProgressBar(progressBar, skillHrid) : null;
+            const text = xp === null ? '' : t('remainingXp.xpLeftLabel', { value: formatLargeNumber(xp) });
+            updateXPLabel(progressBar, 'mwi-xp-left', text, config.COLOR_REMAINING_XP);
         } catch {
-            // Silent fail - don't spam console with errors
+            // Ignore transient incomplete game markup.
         }
     }
 
@@ -251,25 +119,11 @@ class RemainingXP {
      * Disable the remaining XP display
      */
     disable() {
-        if (this.updateInterval) {
-            clearInterval(this.updateInterval);
-            this.updateInterval = null;
-        }
-
-        this.timerRegistry.clearAll();
-
-        // Disconnect all progress bar observers
-        this.progressBarObservers.forEach((unwatch) => {
-            unwatch();
-        });
-        this.progressBarObservers.clear();
-
-        // Unregister observers
+        this.progressObserver?.disconnect();
+        this.progressObserver = null;
         this.unregisterObservers.forEach((unregister) => unregister());
         this.unregisterObservers = [];
-
-        // Remove all XP displays
-        document.querySelectorAll('.mwi-remaining-xp').forEach((el) => el.remove());
+        document.querySelectorAll('.mwi-xp-left').forEach(removeXPLabel);
 
         this.initialized = false;
     }

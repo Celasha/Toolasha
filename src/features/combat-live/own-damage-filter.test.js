@@ -80,6 +80,21 @@ describe('OwnDamageFilter', () => {
         expect(mine.style.visibility).toBe('');
     });
 
+    test('drops detached monster cards and restores their slots even if the area went away', () => {
+        for (let i = 0; i < 20; i++) {
+            buildMonsters();
+            const theirs = show(0, 0, SPLAT.damage, '100');
+            filter.noteHits([hit('Them', 100)]);
+            expect(filter.hidden.size).toBe(1);
+            expect(theirs.style.visibility).toBe('hidden');
+        }
+        const last = slot(0, 0);
+        document.body.replaceChildren();
+        filter.reconcile();
+        expect(filter.hidden.size).toBe(0);
+        expect(last.style.visibility).toBe('');
+    });
+
     test('works when the game draws the number before the owner is known', () => {
         const el = show(0, 0, SPLAT.damage, '100');
         filter.reconcile();

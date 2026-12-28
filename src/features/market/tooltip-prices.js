@@ -6,6 +6,7 @@
 import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
 import dataManager from '../../core/data-manager.js';
+import { getGatheringSources } from '../../utils/action-output-index.js';
 import domObserver from '../../core/dom-observer.js';
 import marketAPI from '../../api/marketplace.js';
 import profitCalculator from './profit-calculator.js';
@@ -330,7 +331,11 @@ class TooltipPrices {
         }
 
         // Show enhancement milestones for unenhanced equipment items
-        if (enhancementLevel === 0 && config.getSetting('itemTooltip_enhancementMilestones')) {
+        if (
+            enhancementLevel === 0 &&
+            itemDetails.enhancementCosts?.length &&
+            config.getSetting('itemTooltip_enhancementMilestones')
+        ) {
             const isTradeable = itemDetails.isTradable !== false;
             const enhancementConfig = isTradeable ? getEnhancingParams() : getAutoDetectedParams();
             if (enhancementConfig) {
@@ -351,7 +356,11 @@ class TooltipPrices {
         }
 
         // Show enhancement path for enhanced items (1-20)
-        if (enhancementLevel > 0 && config.getSetting('itemTooltip_enhancementPath')) {
+        if (
+            enhancementLevel > 0 &&
+            itemDetails.enhancementCosts?.length &&
+            config.getSetting('itemTooltip_enhancementPath')
+        ) {
             // Use auto-detected stats for untradeable items (you're the one enhancing)
             const isTradeable = itemDetails.isTradable !== false;
             const enhancementConfig = isTradeable ? getEnhancingParams() : getAutoDetectedParams();
@@ -922,62 +931,16 @@ class TooltipPrices {
             return null;
         }
 
-        const GATHERING_TYPES = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-
         const soloActions = [];
         const zoneActions = [];
-
-        // Search through all actions
-        for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-            // Skip non-gathering actions
-            if (!GATHERING_TYPES.includes(action.type)) {
-                continue;
-            }
-
-            // Check if this action produces our item
-            let foundInDrop = false;
-            let dropRate = 0;
-            let isSolo = false;
-
-            // Check drop table (both solo and zone actions)
-            if (action.dropTable) {
-                for (const drop of action.dropTable) {
-                    if (drop.itemHrid === itemHrid) {
-                        foundInDrop = true;
-                        dropRate = drop.dropRate;
-                        // Solo gathering has 100% drop rate (dropRate === 1)
-                        // Zone gathering has < 100% drop rate
-                        isSolo = dropRate === 1;
-                        break;
-                    }
-                }
-            }
-
-            // Check rare drop table (rare finds - always zone actions)
-            if (!foundInDrop && action.rareDropTable) {
-                for (const drop of action.rareDropTable) {
-                    if (drop.itemHrid === itemHrid) {
-                        foundInDrop = true;
-                        dropRate = drop.dropRate;
-                        isSolo = false; // Rare drops are never solo
-                        break;
-                    }
-                }
-            }
-
-            if (foundInDrop || isSolo) {
-                const actionData = {
-                    actionHrid,
-                    actionName: getActionName(actionHrid, action.name),
-                    dropRate,
-                };
-
-                if (isSolo) {
-                    soloActions.push(actionData);
-                } else {
-                    zoneActions.push(actionData);
-                }
-            }
+        for (const { actionHrid, action, drop, isSolo } of getGatheringSources(gameData.actionDetailMap, itemHrid)) {
+            // Tooltip results acquire live rates and prices below. Keep them separate from the shared index.
+            const destination = isSolo ? soloActions : zoneActions;
+            destination.push({
+                actionHrid,
+                actionName: getActionName(actionHrid, action.name),
+                dropRate: drop.dropRate,
+            });
         }
 
         // Only return if we found something

@@ -1092,6 +1092,35 @@ describe('idempotent Character Select injection and lifecycle', () => {
         await expect(characterSelectRenderer.refreshNow()).resolves.toBeUndefined();
     });
 
+    test('loading does no storage or timer work and the next refresh releases detached slots', async () => {
+        vi.useFakeTimers();
+        try {
+            const { loadAccountPreferences } = await import('./character-activity-storage.js');
+            loadAccountPreferences.mockClear();
+            mocks.resolvedSlots = [];
+            characterSelectRenderer.startWatching();
+            const root = buildRoot();
+            const callback = mocks.onClassRegistrations[0].callback;
+            await callback(root);
+            expect(loadAccountPreferences).not.toHaveBeenCalled();
+            expect(characterSelectRenderer.refreshTimer).toBeNull();
+
+            const slot = buildSlot(root);
+            mocks.resolvedSlots = [{ slotElement: slot, character: character() }];
+            await callback(root);
+            expect(loadAccountPreferences).toHaveBeenCalledOnce();
+            expect(characterSelectRenderer.refreshTimer).not.toBeNull();
+            root.remove();
+            vi.advanceTimersByTime(60000);
+            expect(characterSelectRenderer.trackedSlots.size).toBe(0);
+            expect(characterSelectRenderer.refreshTimer).toBeNull();
+            expect(loadAccountPreferences).toHaveBeenCalledOnce();
+        } finally {
+            characterSelectRenderer.stopWatching();
+            vi.useRealTimers();
+        }
+    });
+
     test('stopWatching removes injected blocks and unregisters the observer', async () => {
         const root = buildRoot();
         const slot = buildSlot(root);

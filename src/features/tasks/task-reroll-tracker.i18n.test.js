@@ -168,3 +168,27 @@ describe('TaskRerollTracker locale-aware task matching (#29)', () => {
         expect(taskRerollTracker.getTaskIdFromElement(cardB, claimed)).toBe(104);
     });
 });
+
+test('coalesces card scans and cancels stale work on teardown', async () => {
+    vi.useFakeTimers();
+    const { default: observer } = await import('../../core/dom-observer.js');
+    const update = vi.spyOn(taskRerollTracker, 'updateAllTaskDisplays').mockImplementation(() => {});
+    try {
+        taskRerollTracker.registerDOMObservers();
+        const added = observer.onClass.mock.calls.find(([name]) => name === 'TaskRerollTracker-Task')[2];
+        for (let i = 0; i < 30; i++) added();
+        vi.advanceTimersByTime(95);
+        added();
+        vi.advanceTimersByTime(5);
+        expect(update).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(95);
+        expect(update).toHaveBeenCalledTimes(1);
+        added();
+        taskRerollTracker.cleanup();
+        vi.runAllTimers();
+        expect(update).toHaveBeenCalledTimes(1);
+    } finally {
+        update.mockRestore();
+        vi.useRealTimers();
+    }
+});

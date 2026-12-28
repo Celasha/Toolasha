@@ -12,6 +12,7 @@ import {
     calculateSkillPerformance,
     getSkillActionsForDisplay,
     getItemsForSlot,
+    getRelevantEquipmentLocations,
     getAlchemyItemOptions,
     getSkillDrinkItems,
     getPlayerSkillLevel,
@@ -699,7 +700,7 @@ class SkillingSimulatorUI {
             background: #2a2a2a; border: 1px solid rgba(255,255,255,0.2); border-radius: 4px;
             cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         `;
-        const items = getAlchemyItemOptions();
+        let items;
         const currentItemLabel = () => {
             if (!this.alchemyItemOverride?.itemHrid) return t('skillingOptimizer.alchemyAutoOption');
             return this._getItemName(this.alchemyItemOverride.itemHrid) || this.alchemyItemOverride.itemHrid;
@@ -712,6 +713,7 @@ class SkillingSimulatorUI {
                 this._closePicker();
                 return;
             }
+            items ??= getAlchemyItemOptions();
             this._openItemPicker(
                 itemBtn,
                 items,
@@ -862,11 +864,13 @@ class SkillingSimulatorUI {
 
             const getActionLabel = () => {
                 const all = getSkillActionsForDisplay(this.currentSkill, this.currentLevel);
-                const avail = all.filter((a) => a.available);
-                if (!this.selectedActionHrids) return t('skillingOptimizer.allActionsCount', { count: avail.length });
+                if (!this.selectedActionHrids) {
+                    return t('skillingOptimizer.allActionsCount', { count: all.filter((a) => a.available).length });
+                }
                 // Counts against the full action list (not just avail) so an explicitly selected
                 // locked action - pending a tea unlock - is still reflected in the count.
-                const n = [...this.selectedActionHrids].filter((h) => all.some((a) => a.hrid === h)).length;
+                const known = new Set(all.map((a) => a.hrid));
+                const n = [...this.selectedActionHrids].filter((hrid) => known.has(hrid)).length;
                 return `${n} / ${all.length}`;
             };
             actionBtn.textContent = getActionLabel();
@@ -1074,8 +1078,9 @@ class SkillingSimulatorUI {
         const relevantTool = SKILL_TOOL_LOCATION[this.currentSkill];
         const locations = SKILLING_LOCATIONS.filter((loc) => !loc.endsWith('_tool') || loc === relevantTool);
 
+        const visibleSlots = getRelevantEquipmentLocations(this.currentSkill);
         for (const locationHrid of locations) {
-            if (getItemsForSlot(locationHrid, this.currentSkill).length === 0) continue;
+            if (!visibleSlots.has(locationHrid)) continue;
             section.appendChild(this._buildSlotRow(locationHrid));
         }
 
@@ -1300,41 +1305,49 @@ class SkillingSimulatorUI {
         list.style.cssText = 'overflow-y: auto; flex: 1;';
         popup.appendChild(list);
 
-        const render = (filter) => {
-            list.innerHTML = '';
+        const emptyRow = document.createElement('div');
+        emptyRow.textContent = emptyLabel;
+        emptyRow.style.cssText =
+            'padding: 6px 10px; cursor: pointer; font-size: 12px; color: rgba(255,255,255,0.35); ' +
+            'font-style: italic; border-bottom: 1px solid rgba(255,255,255,0.08);';
+        emptyRow.addEventListener('mouseenter', () => (emptyRow.style.background = 'rgba(255,255,255,0.05)'));
+        emptyRow.addEventListener('mouseleave', () => (emptyRow.style.background = ''));
+        emptyRow.addEventListener('click', () => {
+            onSelect(null);
+            this._closePicker();
+        });
+        list.appendChild(emptyRow);
 
-            // Empty option
-            const emptyRow = document.createElement('div');
-            emptyRow.textContent = emptyLabel;
-            emptyRow.style.cssText =
-                'padding: 6px 10px; cursor: pointer; font-size: 12px; color: rgba(255,255,255,0.35); font-style: italic; border-bottom: 1px solid rgba(255,255,255,0.08);';
-            emptyRow.addEventListener('mouseenter', () => (emptyRow.style.background = 'rgba(255,255,255,0.05)'));
-            emptyRow.addEventListener('mouseleave', () => (emptyRow.style.background = ''));
-            emptyRow.addEventListener('click', () => {
-                onSelect(null);
-                this._closePicker();
-            });
-            list.appendChild(emptyRow);
+        // Alchemy can list hundreds of items. Create each row and its listeners once per
+        // picker, then touch only rows whose visibility changes as the user types.
+        const rows = [];
+        const locked = [];
+        for (const item of items) {
+            const row = this._makePickerRow(item, currentHrid, onSelect);
+            rows.push({ row, name: item.name.toLowerCase(), isLocked: item.available === false });
+            if (item.available === false) locked.push(row);
+            else list.appendChild(row);
+        }
+        const separator = document.createElement('div');
+        if (locked.length) {
+            separator.textContent = t('skillingOptimizer.levelLockedSeparator');
+            separator.style.cssText =
+                'padding: 4px 10px; font-size: 10px; color: rgba(255,255,255,0.3); ' +
+                'border-top: 1px solid rgba(255,255,255,0.08);';
+            list.append(separator, ...locked);
+        }
 
-            const lc = filter.toLowerCase();
-            const filtered = filter ? items.filter((i) => i.name.toLowerCase().includes(lc)) : items;
-            const avail = filtered.filter((i) => i.available !== false);
-            const locked = filtered.filter((i) => i.available === false);
-
-            for (const item of avail) list.appendChild(this._makePickerRow(item, currentHrid, onSelect));
-
-            if (locked.length) {
-                const sep = document.createElement('div');
-                sep.textContent = t('skillingOptimizer.levelLockedSeparator');
-                sep.style.cssText =
-                    'padding: 4px 10px; font-size: 10px; color: rgba(255,255,255,0.3); border-top: 1px solid rgba(255,255,255,0.08);';
-                list.appendChild(sep);
-                for (const item of locked) list.appendChild(this._makePickerRow(item, currentHrid, onSelect));
+        search.addEventListener('input', () => {
+            const query = search.value.toLowerCase();
+            let hasLocked = false;
+            for (const { row, name, isLocked } of rows) {
+                const visible = name.includes(query);
+                if (visible && isLocked) hasLocked = true;
+                const display = visible ? 'flex' : 'none';
+                if (row.style.display !== display) row.style.display = display;
             }
-        };
-
-        render('');
-        search.addEventListener('input', () => render(search.value));
+            if (locked.length) separator.style.display = hasLocked ? '' : 'none';
+        });
 
         document.body.appendChild(popup);
         this._picker = popup;
@@ -1345,8 +1358,11 @@ class SkillingSimulatorUI {
                 document.removeEventListener('click', closeHandler, true);
             }
         };
-        setTimeout(() => document.addEventListener('click', closeHandler, true), 100);
-        this._pickerCleanup = () => document.removeEventListener('click', closeHandler, true);
+        const timer = setTimeout(() => document.addEventListener('click', closeHandler, true), 100);
+        this._pickerCleanup = () => {
+            clearTimeout(timer);
+            document.removeEventListener('click', closeHandler, true);
+        };
 
         search.focus();
     }
@@ -1480,11 +1496,12 @@ class SkillingSimulatorUI {
         searchInput.addEventListener('input', () => {
             const query = searchInput.value.trim().toLowerCase();
             for (const { row, name } of itemRows) {
-                const visible = !query || name.toLowerCase().includes(query);
+                const display = name.includes(query) ? 'flex' : 'none';
+                if (row.style.display === display) continue;
                 // Plain `row.style.display = ...` silently drops the `!important` priority set in
                 // makeRow's cssText, letting the native page's competing rule win back the moment
                 // you type. setProperty(...,'important') is the only JS API that preserves it.
-                row.style.setProperty('display', visible ? 'flex' : 'none', 'important');
+                row.style.setProperty('display', display, 'important');
             }
         });
         searchWrapper.appendChild(searchInput);
@@ -1525,7 +1542,7 @@ class SkillingSimulatorUI {
                 }
                 anchorBtn.textContent = getBtnLabel();
             });
-            itemRows.push({ cb, hrid: action.hrid, row, name: `${action.name} ${localizedActionName}` });
+            itemRows.push({ cb, row, name: `${action.name} ${localizedActionName}`.toLowerCase() });
             popup.appendChild(row);
         }
 
@@ -1540,8 +1557,11 @@ class SkillingSimulatorUI {
                 document.removeEventListener('click', closeHandler, true);
             }
         };
-        setTimeout(() => document.addEventListener('click', closeHandler, true), 100);
-        this._pickerCleanup = () => document.removeEventListener('click', closeHandler, true);
+        const timer = setTimeout(() => document.addEventListener('click', closeHandler, true), 100);
+        this._pickerCleanup = () => {
+            clearTimeout(timer);
+            document.removeEventListener('click', closeHandler, true);
+        };
     }
 
     // -------------------------------------------------------------------------
@@ -1593,11 +1613,9 @@ class SkillingSimulatorUI {
 
         // Multi-action Results are an equal-weight arithmetic average across the fixed selected
         // cohort - label it as such so it is never mistaken for one real action's exact rate.
-        const allActionsAvailable = getSkillActionsForDisplay(this.currentSkill, this.currentLevel).filter(
-            (a) => a.available
-        );
         const selectedCount =
-            this.selectedActionHrids === null ? allActionsAvailable.length : this.selectedActionHrids.size;
+            this.selectedActionHrids?.size ??
+            getSkillActionsForDisplay(this.currentSkill, this.currentLevel).filter((a) => a.available).length;
         const isMultiAction = selectedCount > 1;
 
         stats.appendChild(
@@ -1717,29 +1735,36 @@ class SkillingSimulatorUI {
             if (mode.value === this.optimizerSortMode) opt.selected = true;
             sortSelect.appendChild(opt);
         }
-        sortSelect.addEventListener('change', () => {
-            this.optimizerSortMode = sortSelect.value;
-            container.innerHTML = '';
-            this._renderOptimizerResults(container, result, achievableStats, loadoutItemMap);
-        });
         sortRow.appendChild(sortLabel);
         sortRow.appendChild(sortSelect);
         container.appendChild(sortRow);
 
-        const orderedEntries =
+        // Always start from the original slot order so stable sort also handles tied
+        // or unranked values. A tbody groups all tiers of a slot for subsequent moves.
+        const orderedEntries = () =>
             this.optimizerSortMode === 'slot'
                 ? slotEntries
-                : [...slotEntries].sort((a, b) => {
-                      const diff =
-                          this._sortValueFor(metricsByLocation.get(a[0]), goal, this.optimizerSortMode) -
-                          this._sortValueFor(metricsByLocation.get(b[0]), goal, this.optimizerSortMode);
-                      return diff !== 0 ? diff : slotEntries.indexOf(a) - slotEntries.indexOf(b);
-                  });
+                : [...slotEntries].sort(
+                      ([a], [b]) =>
+                          this._sortValueFor(metricsByLocation.get(a), goal, this.optimizerSortMode) -
+                          this._sortValueFor(metricsByLocation.get(b), goal, this.optimizerSortMode)
+                  );
 
         container.appendChild(this._makeSectionHeader(t('skillingOptimizer.equipmentProgressionHeader')));
-        container.appendChild(
-            this._renderProgressionTable(orderedEntries, loadoutItemMap, xpBaseline, goldBaseline, houseRoomCandidate)
+        const table = this._renderProgressionTable(
+            orderedEntries(),
+            loadoutItemMap,
+            xpBaseline,
+            goldBaseline,
+            houseRoomCandidate
         );
+        container.appendChild(table);
+        const groups = new Map([...table.tBodies].map((body) => [body.dataset.location, body]));
+        const houseRow = houseRoomCandidate ? table.lastElementChild : null;
+        sortSelect.addEventListener('change', () => {
+            this.optimizerSortMode = sortSelect.value;
+            for (const [location] of orderedEntries()) table.insertBefore(groups.get(location), houseRow);
+        });
 
         const xpResult = achievableStats?.xpResult;
         const goldResult = achievableStats?.goldResult;
@@ -1943,19 +1968,22 @@ class SkillingSimulatorUI {
         </tr>`;
         table.appendChild(thead);
 
-        const tbody = document.createElement('tbody');
         for (const [locationHrid, slotData] of orderedEntries) {
+            const tbody = document.createElement('tbody');
+            tbody.dataset.location = locationHrid;
             const loadoutEntry = loadoutItemMap?.get(locationHrid) ?? null;
             // xpBaseline/goldBaseline already reflect the full Compare loadout + its drinks (or
             // the empty-slot baseline when no Compare is selected) - optimizeSkill() computed it
             // once against the same scenario every candidate in slotData.progression was scored
             // against, so it's reused as-is rather than re-scored per slot.
             this._appendSlotTableRows(tbody, slotData, loadoutEntry, xpBaseline, goldBaseline, spriteUrl);
+            table.appendChild(tbody);
         }
         if (houseRoomCandidate) {
+            const tbody = document.createElement('tbody');
             this._appendHouseRoomRow(tbody, houseRoomCandidate, xpBaseline, goldBaseline, spriteUrl);
+            table.appendChild(tbody);
         }
-        table.appendChild(tbody);
 
         return table;
     }

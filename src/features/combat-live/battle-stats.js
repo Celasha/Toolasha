@@ -589,9 +589,11 @@ export class BattleStats {
 
     /**
      * @param {number} [now] - Time the summary is for, in ms (the trailing windows end here)
+     * @param {Object} [options]
+     * @param {boolean} [options.includeChartDetails] - Include the damage tab's party tapes and graph
      * @returns {Object} Plain summary for the panels
      */
-    getSummary(now = Date.now()) {
+    getSummary(now = Date.now(), { includeChartDetails = true } = {}) {
         const seconds = this.getActiveSeconds(now);
         const rate = (value) => (seconds > 0 ? value / seconds : 0);
         const kills = [...this.kills.values()].reduce((sum, count) => sum + count, 0);
@@ -616,7 +618,7 @@ export class BattleStats {
             chart: this.getChartData(now, rate, this.chartSubject(), true),
             // In a party, a chart for every member, the followed player first
             charts:
-                this.playerNames.length > 1
+                includeChartDetails && this.playerNames.length > 1
                     ? [...this.playerNames]
                           .sort((a, b) => Number(b === this.chartSubject()) - Number(a === this.chartSubject()))
                           .map((name) => this.getChartData(now, rate, name))
@@ -641,7 +643,7 @@ export class BattleStats {
                         .sort((a, b) => b.damage - a.damage),
                 };
             }),
-            graph: this.getGraphData(now),
+            graph: includeChartDetails ? this.getGraphData(now) : null,
             healers: this.playerNames.map((name) => {
                 const row = this.healing.get(name) || { healing: 0, abilities: new Map() };
                 return {

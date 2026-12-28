@@ -532,7 +532,7 @@ class CombatStatsUI {
      * expanded or a chest tooltip open, so a redraw never collapses what they are reading.
      */
     refreshPopup() {
-        if (!this.popup || !this.cardsContainer) return;
+        if (!this.popup || !this.cardsContainer || document.hidden) return;
         if (this.chestTooltip) return;
         if (this.cardsContainer.querySelector('.toolasha-combat-stats-breakdown')) return;
 

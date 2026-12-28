@@ -41,6 +41,8 @@ class CollectionNavigation {
         this.itemNameToHridCache = null;
         this.itemNameToHridCacheSource = null;
         this.panelObserver = null;
+        this.observedPanel = null;
+        this.pruneScheduled = false;
         this.tileClickHandlers = new Map();
     }
 
@@ -94,6 +96,7 @@ class CollectionNavigation {
         if (this.panelObserver) {
             this.panelObserver();
             this.panelObserver = null;
+            this.observedPanel = null;
         }
         for (const [tile, { handler, originalCursor }] of this.tileClickHandlers) {
             tile.removeEventListener('click', handler);
@@ -110,9 +113,9 @@ class CollectionNavigation {
      * @param {Element} panel
      */
     attachPanelObserver(panel) {
-        if (this.panelObserver) {
-            return; // Already attached
-        }
+        if (this.observedPanel === panel || this.observedPanel?.isConnected) return;
+        this.panelObserver?.();
+        this.observedPanel = panel;
         this.panelObserver = createMutationWatcher(
             panel,
             () => {
@@ -127,17 +130,33 @@ class CollectionNavigation {
      * @param {Element} panel
      */
     rescanGrayTiles(panel) {
+        this.scheduleTilePrune();
         const tiles = panel.querySelectorAll('[class*="Collection_tierGray"]');
         tiles.forEach((tile) => this.handleCollectionTile(tile));
+    }
+
+    /**
+     * Tile callbacks and panel rescans can report the same grid in one batch. Sweep the map once
+     * after the batch, including when a filter removed every gray tile.
+     */
+    scheduleTilePrune() {
+        if (this.pruneScheduled) return;
+        this.pruneScheduled = true;
+        queueMicrotask(() => {
+            this.pruneScheduled = false;
+            this.pruneDetachedTileHandlers();
+        });
     }
 
     /**
      * Drop strong references to collection tiles that were unmounted.
      */
     pruneDetachedTileHandlers() {
-        for (const [tile, { handler }] of this.tileClickHandlers) {
+        for (const [tile, { handler, originalCursor }] of this.tileClickHandlers) {
             if (tile.isConnected) continue;
             tile.removeEventListener('click', handler);
+            delete tile.dataset.mwiCollectionNav;
+            tile.style.cursor = originalCursor;
             this.tileClickHandlers.delete(tile);
         }
     }
@@ -156,13 +175,12 @@ class CollectionNavigation {
             }
         }
 
-        this.pruneDetachedTileHandlers();
-
         // Avoid duplicate listeners
         if (this.tileClickHandlers.has(targetTile)) {
             return;
         }
 
+        this.scheduleTilePrune();
         const originalCursor = targetTile.style.cursor;
         const handler = (event) => {
             event.stopPropagation();

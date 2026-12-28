@@ -26,6 +26,7 @@ export class QueueMonitorUI {
     constructor() {
         this.panel = null;
         this.bodyEl = null;
+        this._lastHtml = null;
         this.timers = createTimerRegistry();
         this.collapsed = false;
         this.isDragging = false;
@@ -117,6 +118,7 @@ export class QueueMonitorUI {
             this.panel = null;
         }
         this.bodyEl = null;
+        this._lastHtml = null;
     }
 
     /**
@@ -197,6 +199,7 @@ export class QueueMonitorUI {
             e.stopPropagation();
             this.collapsed = !this.collapsed;
             this.bodyEl.style.display = this.collapsed ? 'none' : 'block';
+            if (!this.collapsed) this._updateDisplay();
             e.target.textContent = this.collapsed ? '+' : '−';
             storage.set('queueMonitor_collapsed', this.collapsed, 'settings');
         });
@@ -213,8 +216,11 @@ export class QueueMonitorUI {
         this._dragMouseDownHandler = (e) => {
             if (e.target.tagName === 'BUTTON') return;
             this.isDragging = true;
-            this.dragOffset.x = e.clientX - this.panel.getBoundingClientRect().left;
-            this.dragOffset.y = e.clientY - this.panel.getBoundingClientRect().top;
+            const rect = this.panel.getBoundingClientRect();
+            this.dragOffset.x = e.clientX - rect.left;
+            this.dragOffset.y = e.clientY - rect.top;
+            document.addEventListener('mousemove', this._dragMouseMoveHandler);
+            document.addEventListener('mouseup', this._dragMouseUpHandler);
             header.style.cursor = 'grabbing';
             e.preventDefault();
         };
@@ -232,6 +238,8 @@ export class QueueMonitorUI {
         this._dragMouseUpHandler = () => {
             if (this.isDragging) {
                 this.isDragging = false;
+                document.removeEventListener('mousemove', this._dragMouseMoveHandler);
+                document.removeEventListener('mouseup', this._dragMouseUpHandler);
                 header.style.cursor = 'grab';
 
                 const rect = this.panel.getBoundingClientRect();
@@ -240,8 +248,6 @@ export class QueueMonitorUI {
         };
 
         header.addEventListener('mousedown', this._dragMouseDownHandler);
-        document.addEventListener('mousemove', this._dragMouseMoveHandler);
-        document.addEventListener('mouseup', this._dragMouseUpHandler);
     }
 
     _removeDragHandlers() {
@@ -293,25 +299,25 @@ export class QueueMonitorUI {
      * Update the display with current snapshot data
      */
     _updateDisplay() {
-        if (!this.bodyEl) return;
+        if (!this.bodyEl || this.collapsed) return;
 
         const snapshots = queueSnapshot.getOtherCharacterSnapshots();
 
+        let html = '';
         if (snapshots.length === 0) {
-            this.bodyEl.innerHTML = `<div style="color:#666; font-size:11px; text-align:center; padding:4px 0;">
+            html = `<div style="color:#666; font-size:11px; text-align:center; padding:4px 0;">
                 ${t('queueMonitorUi.noOtherCharacterDataMessage')}
             </div>`;
-            return;
         }
 
         // Sort by character name
         snapshots.sort((a, b) => a.characterName.localeCompare(b.characterName));
 
-        let html = '';
+        const now = Date.now();
         for (const snap of snapshots) {
-            const elapsed = (Date.now() - snap.timestamp) / 1000;
+            const elapsed = (now - snap.timestamp) / 1000;
             const remaining = Math.max(0, snap.totalQueueSeconds - elapsed);
-            const isStale = Date.now() - snap.timestamp > STALE_THRESHOLD;
+            const isStale = now - snap.timestamp > STALE_THRESHOLD;
             const isExpanded = this._expandedChars.has(String(snap.characterId));
 
             // Color coding
@@ -350,7 +356,7 @@ export class QueueMonitorUI {
             html += `</div>`;
 
             if (isStale) {
-                html += `<div style="color:#f39c12; font-size:10px; margin-left:14px; margin-top:2px;">${t('queueMonitorUi.staleLabel', { hours: Math.round((Date.now() - snap.timestamp) / 3600000) })}</div>`;
+                html += `<div style="color:#f39c12; font-size:10px; margin-left:14px; margin-top:2px;">${t('queueMonitorUi.staleLabel', { hours: Math.round((now - snap.timestamp) / 3600000) })}</div>`;
             }
 
             // Expanded action details
@@ -382,7 +388,9 @@ export class QueueMonitorUI {
             html += `</div>`;
         }
 
+        if (html === this._lastHtml) return;
         this.bodyEl.innerHTML = html;
+        this._lastHtml = html;
 
         // Attach click handlers for expand/collapse
         const charRows = this.bodyEl.querySelectorAll('[data-char-id]');

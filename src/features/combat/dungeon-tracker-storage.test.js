@@ -195,9 +195,10 @@ describe('character-scoped storage', () => {
 
     test('legacy unscoped history is migrated to the current character on first read', async () => {
         mocks.store['unifiedRuns::allRuns'] = [successRun({ dungeonName: 'Legacy Run' })];
-
+        const initial = dungeonTrackerStorage.historyRevision;
         const runs = await dungeonTrackerStorage.getAllRuns();
 
+        expect(dungeonTrackerStorage.historyRevision).toBe(initial + 1);
         expect(runs).toHaveLength(1);
         expect(runs[0].dungeonName).toBe('Legacy Run');
         expect(mocks.store['unifiedRuns::allRuns_test-character']).toHaveLength(1);
@@ -283,4 +284,13 @@ describe('hibernation-flagged unvalidated runs are excluded from time stats', ()
         expect(teamStats.hibernationFlaggedCount).toBe(1);
         expect(teamStats.totalAttempts).toBe(2);
     });
+});
+
+test('history revision tracks writes, including deletes, and skips duplicates', async () => {
+    const initial = dungeonTrackerStorage.historyRevision;
+    await dungeonTrackerStorage.saveTeamRun('Alice', successRun());
+    await dungeonTrackerStorage.saveTeamRun('Alice', successRun());
+    expect(dungeonTrackerStorage.historyRevision).toBe(initial + 1);
+    await dungeonTrackerStorage.deleteRunByTimestamp(successRun().timestamp);
+    expect(dungeonTrackerStorage.historyRevision).toBe(initial + 2);
 });

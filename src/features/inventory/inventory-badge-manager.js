@@ -9,6 +9,7 @@ import config from '../../core/config.js';
 import marketAPI from '../../api/marketplace.js';
 import { applyOutlierGuardToPriceCache } from '../../utils/price-cache-outlier-guard.js';
 import dataManager from '../../core/data-manager.js';
+import { findProductionRecipe } from '../../utils/action-output-index.js';
 import { calculateEnhancementPath } from '../enhancement/tooltip-enhancement.js';
 import { getEnhancingParams } from '../../utils/enhancement-config.js';
 import networthCache from '../networth/networth-cache.js';
@@ -26,6 +27,20 @@ import {
     LABYRINTH_VALUED_HRIDS,
 } from '../../utils/token-valuation.js';
 import { GUILD_CREDIT_HRIDS, getGuildCreditValue } from '../../utils/guild-credit-conversion.js';
+
+// Reassigning a dataset property, even to the same value, generates an attribute mutation.
+// Most items in a refresh retain both their prices and their counts.
+function setItemPrices(itemElem, ask, bid, count, outlier) {
+    const data = itemElem.dataset;
+    if (data.askPrice !== String(ask)) data.askPrice = ask;
+    if (data.bidPrice !== String(bid)) data.bidPrice = bid;
+    if (data.askValue !== String(ask * count)) data.askValue = ask * count;
+    if (data.bidValue !== String(bid * count)) data.bidValue = bid * count;
+    if (outlier !== undefined) {
+        const flag = outlier ? '1' : '0';
+        if (data.priceOutlier !== flag) data.priceOutlier = flag;
+    }
+}
 
 /**
  * InventoryBadgeManager class manages all inventory item badges from multiple features
@@ -143,6 +158,11 @@ class InventoryBadgeManager {
      */
     async renderAllBadges() {
         if (!this.currentInventoryElem) return;
+        // A hidden inventory can still be mounted after the other copy closes.
+        if (!this.currentInventoryElem.isConnected) {
+            this.currentInventoryElem = document.querySelector('[class*="Inventory_items"]');
+            if (!this.currentInventoryElem) return;
+        }
 
         // Cooldown check for renderAllBadges
         const now = Date.now();
@@ -157,23 +177,36 @@ class InventoryBadgeManager {
             return;
         }
         this.isRendering = true;
+        const inventoryElem = this.currentInventoryElem;
+        try {
+            const itemElems = inventoryElem.querySelectorAll('[class*="Item_itemContainer"]');
+            if (!itemElems.length) return;
+            await this.calculatePricesForAllItems(itemElems);
+            if (this.currentInventoryElem === inventoryElem && inventoryElem.isConnected) {
+                this.renderItemBadges(itemElems);
+            }
+        } finally {
+            this.isRendering = false;
+        }
 
-        // Calculate prices for all items
-        await this.calculatePricesForAllItems();
+        // A React remount during the await above can miss both cooldown windows.
+        // Price the replacement itself instead of rendering its predecessor's snapshot.
+        if (this.currentInventoryElem !== inventoryElem && this.currentInventoryElem?.isConnected) {
+            this.lastCalculationTime = 0;
+            this.lastRenderTime = 0;
+            await this.renderAllBadges();
+        }
+    }
 
-        const itemElems = this.currentInventoryElem.querySelectorAll('[class*="Item_itemContainer"]');
-
+    /** @private */
+    renderItemBadges(itemElems) {
         // Sort providers by priority
         const sortedProviders = Array.from(this.providers.entries()).sort((a, b) => a[1].priority - b[1].priority);
 
         for (const itemElem of itemElems) {
             // Check if already processed AND badges still exist
             // React can destroy inner content while keeping container reference
-            const wasProcessed = this.processedItems.has(itemElem);
-            const hasBadges = this.itemHasBadges(itemElem);
-
-            // Skip only if processed AND badges still exist
-            if (wasProcessed && hasBadges) {
+            if (this.processedItems.has(itemElem) && this.itemHasBadges(itemElem)) {
                 continue;
             }
 
@@ -189,15 +222,13 @@ class InventoryBadgeManager {
             // Mark as processed
             this.processedItems.add(itemElem);
         }
-
-        // Clear rendering guard
-        this.isRendering = false;
     }
 
     /**
-     * Calculate prices for all items in inventory
+     * Calculate prices once across all wrappers, including duplicated tiles in other tabs.
+     * @param {NodeList} [itemElems] - Snapshot shared with the badge render pass
      */
-    async calculatePricesForAllItems() {
+    async calculatePricesForAllItems(itemElems) {
         if (!this.currentInventoryElem) return;
 
         // Prevent recursive calls
@@ -215,41 +246,33 @@ class InventoryBadgeManager {
 
         this.isCalculating = true;
 
-        const inventoryElem = this.currentInventoryElem;
+        try {
+            const tiles = itemElems ?? this.currentInventoryElem.querySelectorAll('[class*="Item_itemContainer"]');
+            const { inventory, lookup } = this.getInventoryLookup(now);
+            if (inventory) await this.calculateItemPrices(tiles, inventory, lookup);
+        } finally {
+            this.isCalculating = false;
+        }
+    }
 
-        // Build inventory cache once if expired or missing (500ms TTL)
-        let inventory = null;
-        let inventoryLookup = null;
+    /** @private */
+    getInventoryLookup(now) {
+        if (this.inventoryLookupCache && now - this.inventoryLookupCacheTime < this.INVENTORY_CACHE_TTL) {
+            return this.inventoryLookupCache;
+        }
+        const inventory = dataManager.getInventory();
+        if (!inventory) return {};
 
-        const cacheAge = now - this.inventoryLookupCacheTime;
-        if (this.inventoryLookupCache && cacheAge < this.INVENTORY_CACHE_TTL) {
-            // Use cached data
-            inventory = this.inventoryLookupCache.inventory;
-            inventoryLookup = this.inventoryLookupCache.lookup;
-        } else {
-            // Rebuild cache
-            inventory = dataManager.getInventory();
-            if (inventory) {
-                inventoryLookup = new Map();
-                for (const item of inventory) {
-                    if (item.itemLocationHrid === '/item_locations/inventory') {
-                        const key = `${item.itemHrid}|${item.count}|${item.enhancementLevel || 0}`;
-                        inventoryLookup.set(key, item);
-                    }
-                }
-                // Store in cache
-                this.inventoryLookupCache = { inventory, lookup: inventoryLookup };
-                this.inventoryLookupCacheTime = now;
+        const lookup = new Map();
+        for (const item of inventory) {
+            if (item.itemLocationHrid === '/item_locations/inventory') {
+                const key = `${item.itemHrid}|${item.count}|${item.enhancementLevel || 0}`;
+                lookup.set(key, item);
             }
         }
-
-        // Process each category
-        for (const categoryDiv of inventoryElem.children) {
-            const itemElems = categoryDiv.querySelectorAll('[class*="Item_itemContainer"]');
-            await this.calculateItemPrices(itemElems, inventory, inventoryLookup);
-        }
-
-        this.isCalculating = false;
+        this.inventoryLookupCache = { inventory, lookup };
+        this.inventoryLookupCacheTime = now;
+        return this.inventoryLookupCache;
     }
 
     /**
@@ -326,10 +349,7 @@ class InventoryBadgeManager {
 
             // Skip actual currency items
             if (currencyHrids.has(itemHrid)) {
-                itemElem.dataset.askPrice = 0;
-                itemElem.dataset.bidPrice = 0;
-                itemElem.dataset.askValue = 0;
-                itemElem.dataset.bidValue = 0;
+                setItemPrices(itemElem, 0, 0, 0);
                 continue;
             }
 
@@ -346,11 +366,7 @@ class InventoryBadgeManager {
             if (DUNGEON_TOKEN_HRIDS.has(itemHrid)) {
                 const tokenValue = calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null);
                 const perToken = tokenValue?.value > 0 ? tokenValue.value : 0;
-                itemElem.dataset.askPrice = perToken;
-                itemElem.dataset.bidPrice = perToken;
-                itemElem.dataset.askValue = perToken * itemCount;
-                itemElem.dataset.bidValue = perToken * itemCount;
-                itemElem.dataset.priceOutlier = perToken > 0 && tokenValue.isOutlier ? '1' : '0';
+                setItemPrices(itemElem, perToken, perToken, itemCount, Boolean(perToken > 0 && tokenValue.isOutlier));
                 continue;
             }
 
@@ -362,11 +378,13 @@ class InventoryBadgeManager {
                 const bidCredit = getGuildCreditValue(itemHrid, gameData.itemDetailMap, 'buy');
                 const askPerCredit = askCredit?.value || 0;
                 const bidPerCredit = bidCredit?.value || 0;
-                itemElem.dataset.askPrice = askPerCredit;
-                itemElem.dataset.bidPrice = bidPerCredit;
-                itemElem.dataset.askValue = askPerCredit * itemCount;
-                itemElem.dataset.bidValue = bidPerCredit * itemCount;
-                itemElem.dataset.priceOutlier = askCredit?.isOutlier || bidCredit?.isOutlier ? '1' : '0';
+                setItemPrices(
+                    itemElem,
+                    askPerCredit,
+                    bidPerCredit,
+                    itemCount,
+                    Boolean(askCredit?.isOutlier || bidCredit?.isOutlier)
+                );
                 continue;
             }
 
@@ -378,11 +396,7 @@ class InventoryBadgeManager {
             ) {
                 const labyrinthValue = calculateLabyrinthItemValue(itemHrid);
                 const perItem = labyrinthValue?.value > 0 ? labyrinthValue.value : 0;
-                itemElem.dataset.askPrice = perItem;
-                itemElem.dataset.bidPrice = perItem;
-                itemElem.dataset.askValue = perItem * itemCount;
-                itemElem.dataset.bidValue = perItem * itemCount;
-                itemElem.dataset.priceOutlier = perItem > 0 && labyrinthValue.isOutlier ? '1' : '0';
+                setItemPrices(itemElem, perItem, perItem, itemCount, Boolean(perItem > 0 && labyrinthValue.isOutlier));
                 continue;
             }
 
@@ -396,19 +410,8 @@ class InventoryBadgeManager {
                 const isCharm = equipmentType === '/equipment_types/charm';
                 const sellPrice = itemDetails?.sellPrice;
 
-                if (isCharm && sellPrice) {
-                    // Use sell price for trainee charms
-                    itemElem.dataset.askPrice = sellPrice;
-                    itemElem.dataset.bidPrice = sellPrice;
-                    itemElem.dataset.askValue = sellPrice * itemCount;
-                    itemElem.dataset.bidValue = sellPrice * itemCount;
-                } else {
-                    // Other trainee items (weapons/armor) remain at 0
-                    itemElem.dataset.askPrice = 0;
-                    itemElem.dataset.bidPrice = 0;
-                    itemElem.dataset.askValue = 0;
-                    itemElem.dataset.bidValue = 0;
-                }
+                const price = isCharm && sellPrice ? sellPrice : 0;
+                setItemPrices(itemElem, price, price, itemCount);
                 continue;
             }
 
@@ -426,11 +429,7 @@ class InventoryBadgeManager {
                         isOutlier = isOutlier || keyPriceInfo.isOutlier;
                     }
 
-                    itemElem.dataset.askPrice = netValue;
-                    itemElem.dataset.bidPrice = netValue;
-                    itemElem.dataset.askValue = netValue * itemCount;
-                    itemElem.dataset.bidValue = netValue * itemCount;
-                    itemElem.dataset.priceOutlier = isOutlier ? '1' : '0';
+                    setItemPrices(itemElem, netValue, netValue, itemCount, isOutlier);
                     continue;
                 }
             }
@@ -550,14 +549,7 @@ class InventoryBadgeManager {
                 bidPrice *= 1 - taxRate;
             }
 
-            // Store per-item prices (for badge display)
-            itemElem.dataset.askPrice = askPrice;
-            itemElem.dataset.bidPrice = bidPrice;
-            itemElem.dataset.priceOutlier = outlierKeys.has(`${itemHrid}:${enhancementLevel}`) ? '1' : '0';
-
-            // Store stack totals (for sorting and stack value badges)
-            itemElem.dataset.askValue = askPrice * itemCount;
-            itemElem.dataset.bidValue = bidPrice * itemCount;
+            setItemPrices(itemElem, askPrice, bidPrice, itemCount, outlierKeys.has(`${itemHrid}:${enhancementLevel}`));
         }
     }
 
@@ -567,45 +559,17 @@ class InventoryBadgeManager {
      * @returns {number} Total material cost or 0 if not craftable
      */
     calculateCraftingCost(itemHrid) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData) return 0;
-
-        // Find the action that produces this item
-        for (const action of Object.values(gameData.actionDetailMap || {})) {
-            if (action.outputItems) {
-                for (const output of action.outputItems) {
-                    if (output.itemHrid === itemHrid) {
-                        // Found the crafting action, calculate material costs
-                        let inputCost = 0;
-
-                        // Add input items
-                        if (action.inputItems && action.inputItems.length > 0) {
-                            for (const input of action.inputItems) {
-                                const inputPrice = getItemPrice(input.itemHrid, { mode: 'ask' }) || 0;
-                                inputCost += inputPrice * input.count;
-                            }
-                        }
-
-                        // Apply Artisan Tea reduction (0.9x) to input materials
-                        inputCost *= 0.9;
-
-                        // Add upgrade item cost (not affected by Artisan Tea)
-                        let upgradeCost = 0;
-                        if (action.upgradeItemHrid) {
-                            const upgradePrice = getItemPrice(action.upgradeItemHrid, { mode: 'ask' }) || 0;
-                            upgradeCost = upgradePrice;
-                        }
-
-                        const totalCost = inputCost + upgradeCost;
-
-                        // Divide by output count to get per-item cost
-                        return totalCost / (output.count || 1);
-                    }
-                }
-            }
+        const recipe = findProductionRecipe(dataManager.getInitClientData()?.actionDetailMap, itemHrid);
+        if (!recipe) return 0;
+        const { action, output } = recipe;
+        let inputCost = 0;
+        for (const input of action.inputItems || []) {
+            const inputPrice = getItemPrice(input.itemHrid, { mode: 'ask' }) || 0;
+            inputCost += inputPrice * input.count;
         }
-
-        return 0;
+        // Artisan Tea applies only to materials, never to the upgrade item.
+        const upgradeCost = action.upgradeItemHrid ? getItemPrice(action.upgradeItemHrid, { mode: 'ask' }) || 0 : 0;
+        return (inputCost * 0.9 + upgradeCost) / (output.count || 1);
     }
 
     /**
@@ -629,11 +593,7 @@ class InventoryBadgeManager {
      * @returns {boolean} True if item has any badge elements
      */
     itemHasBadges(itemElem) {
-        return !!(
-            itemElem.querySelector('.mwi-badge-price-bid') ||
-            itemElem.querySelector('.mwi-badge-price-ask') ||
-            itemElem.querySelector('.mwi-stack-price')
-        );
+        return !!itemElem.querySelector('.mwi-badge-price-bid, .mwi-badge-price-ask, .mwi-stack-price');
     }
 
     /**
@@ -643,7 +603,7 @@ class InventoryBadgeManager {
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
         this.providers.clear();
-        this.processedItems = new WeakSet();
+        this.invalidateCache();
         this.currentInventoryElem = null;
         this.isInitialized = false;
     }

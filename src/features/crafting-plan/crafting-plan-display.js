@@ -10,7 +10,7 @@ import domObserver from '../../core/dom-observer.js';
 import dataManager from '../../core/data-manager.js';
 import { marketplaceSession, MARKETPLACE_OWNER } from '../../core/marketplace-session.js';
 import { computeBestCraftingPlan } from './crafting-plan-calculator.js';
-import { computeInventoryAwareMissingMaterials } from './inventory-aware-fulfillment.js';
+import { buildInventoryLedger, computeInventoryAwareMissingMaterials } from './inventory-aware-fulfillment.js';
 import {
     collectCraftSteps,
     calculateCraftingPlanMetrics,
@@ -544,9 +544,10 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
         return compactActionPanelSection(section);
     }
 
-    const computeFulfillment = (numActions, craftQuantities) =>
+    const computeFulfillment = (numActions, craftQuantities, owned) =>
         computeInventoryAwareMissingMaterials({
             craftQuantities,
+            owned,
             rootActionHrid: actionHrid,
             rootItemHrid: output.itemHrid,
             rootOutputCount: output.count || 1,
@@ -561,7 +562,8 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     // === Shopping List + Crafting Steps (shared renderer, also used by Combat Stats) ===
     const breakdown = renderCraftingPlanBreakdown(plan, {
         craftMetrics,
-        getInventoryProgress: () => buildInventoryProgress((craft) => computeFulfillment(requestedActions, craft)),
+        getInventoryProgress: () =>
+            buildInventoryProgress((craft, owned) => computeFulfillment(requestedActions, craft, owned)),
         onShoppingListRendered: (shoppingListContainer) => {
             const divider = document.createElement('div');
             divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
@@ -616,9 +618,11 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
                     }
                     if (!marketplaceSession.isActive(capturedSessionId)) return;
 
+                    const materials = missingMaterials.map((material) => ({ ...material }));
                     activeWorkflowModel = {
                         sessionId: capturedSessionId,
-                        materials: missingMaterials.map((material) => ({ ...material })),
+                        materials,
+                        byHrid: new Map(materials.map((material) => [material.itemHrid, material])),
                         returnContext: { actionHrid, numActions },
                     };
                     autofillManager.startSession({ sessionId: capturedSessionId });
@@ -646,9 +650,7 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
                         quantityProvider: () => {
                             const model = activeWorkflowModel;
                             if (model?.sessionId !== capturedSessionId) return 0;
-                            return (
-                                model.materials.find((entry) => entry.itemHrid === firstMaterial.itemHrid)?.missing ?? 0
-                            );
+                            return model.byHrid.get(firstMaterial.itemHrid)?.missing ?? 0;
                         },
                     });
                     if (!armed) {
@@ -675,16 +677,9 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
                             return;
                         }
 
-                        const currentInventory = dataManager.getInventory() || [];
+                        const owned = buildInventoryLedger();
                         for (const material of model.materials) {
-                            const have = currentInventory
-                                .filter(
-                                    (inventoryItem) =>
-                                        inventoryItem.itemHrid === material.itemHrid &&
-                                        inventoryItem.itemLocationHrid === '/item_locations/inventory' &&
-                                        !inventoryItem.enhancementLevel
-                                )
-                                .reduce((sum, item) => sum + (item.count || 0), 0);
+                            const have = owned.get(material.itemHrid) || 0;
                             material.missing = Math.max(0, material.required - have);
                         }
 
@@ -692,9 +687,7 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
                             `[data-mwi-custom-tab][data-mwi-tab-owner="${MARKETPLACE_OWNER.CRAFTING_PLAN}"][data-item-hrid]`
                         );
                         for (const tab of connectedTabs) {
-                            const material = model.materials.find(
-                                (entry) => entry.itemHrid === tab.getAttribute('data-item-hrid')
-                            );
+                            const material = model.byHrid.get(tab.getAttribute('data-item-hrid'));
                             if (material) updateTabBadge(tab, material);
                         }
                     };
@@ -746,19 +739,17 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
 /**
  * Read the player's progress through the plan: unenhanced inventory counts, what the
  * inventory-aware calculation says still has to be bought, and what still has to be crafted.
- * @param {(craftQuantities: Map<string, number>) => Array<{itemHrid: string, missing: number}>} computeFulfillment
+ * @param {(craftQuantities: Map, owned: Map) => Array<{itemHrid: string, missing: number}>} computeFulfillment
  * @returns {{getStatus: Function, getCraftRemaining: Function}|null} Null when the calculation
  *   fails, so the lists keep their plain quantities.
  */
 function buildInventoryProgress(computeFulfillment) {
     try {
         const craft = new Map();
-        const missing = new Map(computeFulfillment(craft).map((material) => [material.itemHrid, material.missing]));
-        const owned = new Map();
-        for (const item of dataManager.getInventory() || []) {
-            if (item.itemLocationHrid !== '/item_locations/inventory' || item.enhancementLevel) continue;
-            owned.set(item.itemHrid, (owned.get(item.itemHrid) || 0) + (item.count || 0));
-        }
+        const owned = buildInventoryLedger();
+        const missing = new Map(
+            computeFulfillment(craft, owned).map((material) => [material.itemHrid, material.missing])
+        );
         return {
             getStatus: (itemHrid) => ({ have: owned.get(itemHrid) || 0, missing: missing.get(itemHrid) || 0 }),
             getCraftRemaining: (itemHrid) => craft.get(itemHrid) || 0,
@@ -929,7 +920,7 @@ function createCraftingPlanTabs(missingMaterials, tabsContainer = null, sessionI
                 quantityProvider: () => {
                     const model = activeWorkflowModel;
                     if (model?.sessionId !== sessionId) return 0;
-                    return model.materials.find((entry) => entry.itemHrid === material.itemHrid)?.missing ?? 0;
+                    return model.byHrid.get(material.itemHrid)?.missing ?? 0;
                 },
             });
             if (!armed || !navigateToMarketplace(material.itemHrid, 0)) marketplaceSession.end(sessionId);
@@ -982,12 +973,20 @@ function setupCraftingPlanCleanupObserver(sessionId) {
     });
 }
 
+function affectsPlanPosition(nodes) {
+    for (const node of nodes) {
+        if (node.id === UI_ID || node.getAttribute?.('data-mwi-profit-display')) return true;
+    }
+    return false;
+}
+
 class CraftingPlanDisplay {
     constructor() {
         this.isInitialized = false;
         this.unregisterHandlers = [];
         this.processedPanels = new WeakSet();
-        this.panelObservers = new Map();
+        this.panelObserver = null;
+        this.positionByTarget = new WeakMap();
     }
 
     initialize() {
@@ -997,6 +996,20 @@ class CraftingPlanDisplay {
         this.isInitialized = true;
         autofillManager.initialize();
 
+        // One observer can watch multiple targets. Keep callbacks keyed weakly so removing
+        // an action panel also releases its controls, plan tree and event closures.
+        this.panelObserver = new MutationObserver((mutations) => {
+            const positions = new Set();
+            for (const mutation of mutations) {
+                if (!affectsPlanPosition(mutation.addedNodes) && !affectsPlanPosition(mutation.removedNodes)) continue;
+                for (let node = mutation.target; node; node = node.parentElement) {
+                    const position = this.positionByTarget.get(node);
+                    if (position) positions.add(position);
+                }
+            }
+            for (const position of positions) position();
+        });
+
         const unregister = domObserver.onClass('CraftingPlan', 'SkillActionDetail_skillActionDetail', () =>
             this._processActionPanels()
         );
@@ -1004,6 +1017,7 @@ class CraftingPlanDisplay {
 
         // Redraw owned and remaining quantities in place as the inventory changes
         const refreshProgress = () => {
+            if (!document.getElementById(UI_ID)) return;
             document.querySelectorAll(`#${UI_ID}`).forEach((section) => section.refreshInventoryProgress?.());
         };
         dataManager.on('items_updated', refreshProgress);
@@ -1069,16 +1083,8 @@ class CraftingPlanDisplay {
 
         // Watch for profit section or crafting plan being added/removed
         const observeTarget = ui.parentNode || panel;
-        const obs = new MutationObserver((mutations) => {
-            const relevant = mutations.some((m) =>
-                [...m.addedNodes, ...m.removedNodes].some(
-                    (n) => n.id === UI_ID || (n.getAttribute && n.getAttribute('data-mwi-profit-display'))
-                )
-            );
-            if (relevant) position();
-        });
-        obs.observe(observeTarget, { childList: true, subtree: true });
-        this.panelObservers.set(panel, obs);
+        this.positionByTarget.set(observeTarget, position);
+        this.panelObserver.observe(observeTarget, { childList: true, subtree: true });
     }
 
     disable() {
@@ -1091,9 +1097,9 @@ class CraftingPlanDisplay {
 
         document.querySelectorAll(`#${UI_ID}`).forEach((el) => el.remove());
 
-        // Disconnect panel observers
-        this.panelObservers.forEach((obs) => obs.disconnect());
-        this.panelObservers = new Map();
+        this.panelObserver?.disconnect();
+        this.panelObserver = null;
+        this.positionByTarget = new WeakMap();
         this.processedPanels = new WeakSet();
         this.isInitialized = false;
     }

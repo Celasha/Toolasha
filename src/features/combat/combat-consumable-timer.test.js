@@ -55,6 +55,7 @@ vi.mock('../combat-stats/combat-stats-ui.js', () => ({
 }));
 
 import config from '../../core/config.js';
+import domObserver from '../../core/dom-observer.js';
 import combatConsumableTimerFeature from './combat-consumable-timer.js';
 
 function makeConsumablesContainer(itemSlugs) {
@@ -227,5 +228,66 @@ describe('CombatConsumableTimer runway injection', () => {
         mocks.newBattleHandlers.forEach((handler) => handler());
 
         expect(document.querySelector('.mwi-combat-consumable-timer').textContent).toBe('⚠ ~1h');
+    });
+
+    test('new battles skip page scans and leave unchanged labels alone, including duplicate slots', () => {
+        const item = { itemHrid: '/items/attack_coffee', timeToZeroSeconds: 1800 };
+        mocks.latestData = { players: [{ isCurrentPlayer: true, consumables: [item] }] };
+        const { itemEls, container } = makeConsumablesContainer(['attack_coffee', 'attack_coffee']);
+        combatConsumableTimerFeature.initialize();
+        const refresh = mocks.newBattleHandlers[0];
+        const label = itemEls[0].nextElementSibling;
+        const observer = new MutationObserver(() => {});
+        observer.observe(container, { childList: true, attributes: true, subtree: true });
+        const scan = vi.spyOn(document, 'querySelectorAll');
+        try {
+            refresh();
+            expect(scan).not.toHaveBeenCalled();
+            expect(observer.takeRecords()).toHaveLength(0);
+        } finally {
+            scan.mockRestore();
+            observer.disconnect();
+        }
+        item.timeToZeroSeconds = 36 * 3600;
+        itemEls[1].remove();
+        refresh();
+        expect(itemEls[0].nextElementSibling).toBe(label);
+        expect(container.querySelectorAll('.mwi-combat-consumable-timer')).toHaveLength(1);
+        expect(label.title).toBe('');
+        expect(label.textContent).toBe('~36h');
+        mocks.latestData = null;
+        refresh();
+        expect(label.isConnected).toBe(false);
+    });
+
+    test('a mounted grid resumes updates when its class returns without a new element', () => {
+        const item = { itemHrid: '/items/attack_coffee', timeToZeroSeconds: 1800 };
+        mocks.latestData = { players: [{ isCurrentPlayer: true, consumables: [item] }] };
+        const { container, itemEls } = makeConsumablesContainer(['attack_coffee']);
+        const panelClass = container.className;
+        combatConsumableTimerFeature.initialize();
+        const refresh = mocks.newBattleHandlers[0];
+        container.className = 'inactive';
+        item.timeToZeroSeconds = 36 * 3600;
+        refresh();
+        expect(itemEls[0].nextElementSibling.textContent).toBe('⚠ ~1h');
+        container.className = panelClass;
+        refresh();
+        expect(itemEls[0].nextElementSibling.textContent).toBe('~36h');
+    });
+
+    test('a replacement combat grid receives updates after the old grid unmounts', () => {
+        const item = { itemHrid: '/items/attack_coffee', timeToZeroSeconds: 1800 };
+        mocks.latestData = { players: [{ isCurrentPlayer: true, consumables: [item] }] };
+        const old = makeConsumablesContainer(['attack_coffee']);
+        combatConsumableTimerFeature.initialize();
+        const trackPanel = domObserver.onClass.mock.lastCall[2];
+        old.container.remove();
+        const replacement = makeConsumablesContainer(['attack_coffee']);
+        trackPanel(replacement.container);
+        item.timeToZeroSeconds = 36 * 3600;
+        mocks.newBattleHandlers[0]();
+        expect(old.itemEls[0].nextElementSibling.textContent).toBe('⚠ ~1h');
+        expect(replacement.itemEls[0].nextElementSibling.textContent).toBe('~36h');
     });
 });

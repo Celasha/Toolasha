@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import taskSorter from './task-sorter.js';
+import config from '../../core/config.js';
+import protection from './task-reroll-protection.js';
 
 function makeCard(name) {
     const card = document.createElement('div');
@@ -19,6 +21,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('TaskSorter new card pinning', () => {
     afterEach(() => {
+        vi.restoreAllMocks();
         taskSorter.cleanup();
         document.body.innerHTML = '';
     });
@@ -35,6 +38,29 @@ describe('TaskSorter new card pinning', () => {
         taskSorter.watchForNewCards(list, cards);
         return { list, cards };
     }
+
+    it.each(['protection', 'time', 'skill'])(
+        'reads sort keys once per card for %s and leaves a second sort mounted',
+        (mode) => {
+            const { list, cards } = setup();
+            vi.spyOn(config, 'getSettingValue').mockReturnValue(mode);
+            vi.spyOn(config, 'isFeatureEnabled').mockReturnValue(false);
+            const isProtected = vi.spyOn(protection, 'isTaskProtected').mockImplementation((card) => card === cards[0]);
+            const read = vi.spyOn(taskSorter, 'getTaskOrder');
+            for (const card of cards)
+                card.innerHTML = '<div class="RandomTask_name__abc">Milking - ' + card.dataset.name + '</div>';
+            taskSorter.sortTasks();
+            expect(read).toHaveBeenCalledTimes(3);
+            if (mode === 'protection') {
+                expect(isProtected).toHaveBeenCalledTimes(3);
+                expect(new Set(isProtected.mock.calls.map((call) => call[1])).size).toBe(1);
+                expect(cardNames(list)).toEqual(['gift', 'b', 'c', 'a']);
+            } else expect(isProtected).not.toHaveBeenCalled();
+            const move = vi.spyOn(list, 'insertBefore');
+            taskSorter.sortTasks();
+            expect(move).not.toHaveBeenCalled();
+        }
+    );
 
     it('moves a card added after the sort to the top of the cards', async () => {
         const { list, cards } = setup();

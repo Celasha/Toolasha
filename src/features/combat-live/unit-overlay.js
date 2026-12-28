@@ -56,9 +56,10 @@ export function findAbilitySprite() {
  * over whatever is on screen in its place.
  * @param {Element} el
  * @param {DOMRect} rect - The element's own box
+ * @param {Map} [ancestors] - Shared ancestor measurements for this update only
  * @returns {boolean} True when the box is not fully inside the page and every scroll or clipping ancestor
  */
-export function isOutOfView(el, rect) {
+export function isOutOfView(el, rect, ancestors = new Map()) {
     const TOLERANCE = 1;
     if (
         rect.left < -TOLERANCE ||
@@ -69,16 +70,26 @@ export function isOutOfView(el, rect) {
         return true;
     }
     for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) {
-        const style = window.getComputedStyle(node);
-        const clipsX = style.overflowX !== 'visible';
-        const clipsY = style.overflowY !== 'visible';
-        if (clipsX || clipsY) {
-            const box = node.getBoundingClientRect();
+        let bounds = ancestors.get(node);
+        if (!bounds) {
+            const style = window.getComputedStyle(node);
+            const clipsX = style.overflowX !== 'visible';
+            const clipsY = style.overflowY !== 'visible';
+            bounds = {
+                clipsX,
+                clipsY,
+                box: clipsX || clipsY ? node.getBoundingClientRect() : null,
+                fixed: style.position === 'fixed',
+            };
+            ancestors.set(node, bounds);
+        }
+        const { clipsX, clipsY, box } = bounds;
+        if (box) {
             if (clipsX && (rect.left < box.left - TOLERANCE || rect.right > box.right + TOLERANCE)) return true;
             if (clipsY && (rect.top < box.top - TOLERANCE || rect.bottom > box.bottom + TOLERANCE)) return true;
         }
         // A pinned element (another script can pin the players area) is not clipped by the boxes it sits in
-        if (style.position === 'fixed') break;
+        if (bounds.fixed) break;
     }
     return false;
 }
@@ -140,31 +151,49 @@ class UnitOverlay {
     update(now = Date.now()) {
         if (!this.layer || !this.deps) return;
         const show = this.deps.isActive() && !document.hidden;
-        this.layer.style.display = show ? 'block' : 'none';
-        if (!show) return;
+        if (!show) {
+            if (this.layer.style.display !== 'none') this.layer.style.display = 'none';
+            return;
+        }
 
-        const seen = new Set();
-        const sprite = findAbilitySprite();
+        // Read all game geometry before any overlay writes. Otherwise measuring the next unit can
+        // force another layout after the previous unit's label changed.
+        const positions = new Map();
+        const ancestors = new Map();
         for (const { side, area } of SIDES) {
             const units = [...document.querySelectorAll(`${area} ${UNIT_SELECTOR}`)];
             if (units.length !== this.deps.rosterSize(side)) continue;
             units.forEach((unit, index) => {
-                const key = `${side}:${index}`;
-                seen.add(key);
-                this.updateRow(key, side, index, unit, sprite, now);
+                const anchor = unit.querySelector(STATUS_SELECTOR) || unit;
+                const rect = anchor.getBoundingClientRect();
+                const visible =
+                    rect.width > 0 &&
+                    rect.height > 0 &&
+                    !isOutOfView(anchor, rect, ancestors) &&
+                    !isCovered(unit, rect);
+                positions.set(`${side}:${index}`, { side, index, rect: visible ? rect : null });
             });
         }
+
+        // The sprite is only needed when creating an icon.
+        let sprite;
+        const getSprite = () => {
+            if (sprite === undefined) sprite = findAbilitySprite();
+            return sprite;
+        };
+        if (this.layer.style.display !== 'block') this.layer.style.display = 'block';
+        for (const [key, { side, index, rect }] of positions) {
+            this.updateRow(key, side, index, rect, getSprite, now);
+        }
         for (const [key, entry] of this.rows) {
-            if (!seen.has(key)) {
+            if (!positions.has(key)) {
                 entry.row.remove();
                 this.rows.delete(key);
             }
         }
     }
 
-    updateRow(key, side, index, unit, sprite, now) {
-        const anchor = unit.querySelector(STATUS_SELECTOR) || unit;
-        const rect = anchor.getBoundingClientRect();
+    updateRow(key, side, index, rect, getSprite, now) {
         let entry = this.rows.get(key);
         if (!entry) {
             const row = document.createElement('div');
@@ -180,7 +209,7 @@ class UnitOverlay {
             this.rows.set(key, entry);
         }
 
-        if (!(rect.width > 0 && rect.height > 0) || isOutOfView(anchor, rect) || isCovered(unit, rect)) {
+        if (!rect) {
             entry.row.style.display = 'none';
             return;
         }
@@ -197,9 +226,13 @@ class UnitOverlay {
         entry.badge.style.display = badge || keepSlot ? 'block' : 'none';
         entry.badge.style.visibility = keepSlot ? 'hidden' : 'visible';
         if (badge) {
-            entry.badge.textContent = badge.healText ? `${badge.text} · ${badge.healText}` : badge.text;
-            entry.badge.style.background = badge.color;
-        } else if (keepSlot) {
+            const text = badge.healText ? `${badge.text} · ${badge.healText}` : badge.text;
+            if (entry.badge.textContent !== text) entry.badge.textContent = text;
+            if (entry.badgeColor !== badge.color) {
+                entry.badge.style.background = badge.color;
+                entry.badgeColor = badge.color;
+            }
+        } else if (keepSlot && entry.badge.textContent !== '\u00a0') {
             entry.badge.textContent = '\u00a0';
         }
 
@@ -210,16 +243,16 @@ class UnitOverlay {
         const buffs = config.getSetting('combatLive_buffIcons')
             ? filterEffects(this.deps.getBuffs(side, index, now), mode)
             : [];
-        this.syncIcons(entry, buffs, sprite);
+        this.syncIcons(entry, buffs, getSprite);
     }
 
     /**
      * Bring a unit's icons in line with what is on it, keeping the icons that are still there.
      * @param {Object} entry
      * @param {Object[]} buffs
-     * @param {?string} sprite
+     * @param {function(): ?string} getSprite
      */
-    syncIcons(entry, buffs, sprite) {
+    syncIcons(entry, buffs, getSprite) {
         const size = ICON_SIZES[config.getSettingValue('combatLive_iconSize', 'small')] || ICON_SIZES.small;
         // A new size means new icons
         if (entry.iconSize !== size) {
@@ -234,14 +267,16 @@ class UnitOverlay {
                 entry.icons.delete(id);
             }
         }
+        let next = entry.iconBox.firstElementChild;
         for (const buff of buffs) {
             let icon = entry.icons.get(buff.id);
             if (!icon) {
-                icon = this.buildIcon(buff, sprite, size);
+                icon = this.buildIcon(buff, getSprite(), size);
                 entry.icons.set(buff.id, icon);
             }
             // Curse and weaken are judged by their stacks, which matter more than a timer that every hit resets
-            icon.label.textContent = buff.stacks ? String(buff.stacks) : countdownText(buff.remainingMs);
+            const text = buff.stacks ? String(buff.stacks) : countdownText(buff.remainingMs);
+            if (icon.label.textContent !== text) icon.label.textContent = text;
             if (buff.stacks) {
                 const title = t(`combatLive.${buff.id}Tooltip`, {
                     stacks: buff.stacks,
@@ -249,8 +284,9 @@ class UnitOverlay {
                 });
                 if (icon.wrap.title !== title) icon.wrap.title = title;
             }
-            // Appending an element that is already there moves it, which keeps the DOM in the sorted order
-            entry.iconBox.appendChild(icon.wrap);
+            // Moving even an unchanged icon wakes every page-wide observer. Only move out-of-order icons.
+            if (icon.wrap === next) next = next.nextElementSibling;
+            else entry.iconBox.insertBefore(icon.wrap, next);
         }
     }
 

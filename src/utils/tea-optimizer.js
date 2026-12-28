@@ -393,7 +393,7 @@ function calculateGatheringGoldPerHour(actionDetails, buffs, playerLevel, otherE
 
         // Check for processing conversion
         if (processingChance > 0) {
-            const processedData = findProcessingConversion(drop.itemHrid, gameData);
+            const processedData = getActionIndex(gameData.actionDetailMap).processingByInput.get(drop.itemHrid);
             if (processedData) {
                 const processedPriceInfo = getItemPriceOutlierInfo(processedData.outputItemHrid, {
                     context: 'profit',
@@ -790,38 +790,36 @@ function calculateAlchemyXpPerHour(alchemyContext, buffs, playerLevel, otherEffi
     return actionsPerHour * xpPerAction;
 }
 
-/**
- * Find processing conversion for an item
- * @param {string} itemHrid - Item HRID
- * @param {Object} gameData - Game data
- * @returns {Object|null} Conversion data or null
- */
-function findProcessingConversion(itemHrid, gameData) {
-    const validProcessingTypes = ['/action_types/cheesesmithing', '/action_types/crafting', '/action_types/tailoring'];
+// Equipment trials and processing tea combinations all use the same static action definitions.
+// A fresh init_client_data replaces the map. Prices, level gates and buffs stay live per trial.
+const actionIndexes = new WeakMap();
+const PROCESSING_TYPES = new Set(['/action_types/cheesesmithing', '/action_types/crafting', '/action_types/tailoring']);
 
-    for (const [_actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-        if (!validProcessingTypes.includes(action.type)) continue;
+function getActionIndex(actionDetailMap) {
+    const cached = actionIndexes.get(actionDetailMap);
+    if (cached) return cached;
 
-        const inputItem = action.inputItems?.[0];
-        const outputItem = action.outputItems?.[0];
+    const byType = new Map();
+    const processingByInput = new Map();
+    for (const entry of Object.entries(actionDetailMap)) {
+        const action = entry[1];
+        if (!byType.has(action.type)) byType.set(action.type, []);
+        byType.get(action.type).push(entry);
 
-        if (inputItem?.itemHrid === itemHrid && outputItem) {
-            return {
-                outputItemHrid: outputItem.itemHrid,
-                conversionRatio: inputItem.count,
-            };
+        if (!PROCESSING_TYPES.has(action.type)) continue;
+        const input = action.inputItems?.[0];
+        const output = action.outputItems?.[0];
+        // As in the original search, the first applicable recipe wins in server order.
+        if (input && output && !processingByInput.has(input.itemHrid)) {
+            processingByInput.set(input.itemHrid, { outputItemHrid: output.itemHrid, conversionRatio: input.count });
         }
     }
 
-    return null;
+    const index = { byType, processingByInput };
+    actionIndexes.set(actionDetailMap, index);
+    return index;
 }
 
-/**
- * Get all actions for a skill that the player can do
- * @param {string} skillName - Skill name
- * @param {number} playerLevel - Player's skill level
- * @returns {Array<Object>} Array of action details
- */
 /**
  * Get all actions for a skill, separating available from excluded
  * @param {string} skillName - Skill name
@@ -838,8 +836,7 @@ function getActionsForSkill(skillName, playerLevel, selectedActionHrids = null) 
     const available = [];
     const excluded = [];
 
-    for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-        if (action.type !== actionType) continue;
+    for (const [hrid, action] of getActionIndex(gameData.actionDetailMap).byType.get(actionType) || []) {
         if (selectedActionHrids && !selectedActionHrids.has(hrid)) continue;
 
         const requiredLevel = action.levelRequirement?.level || 1;
@@ -894,8 +891,7 @@ export function getSkillActionsForDisplay(skillName, playerLevel) {
     if (!actionType) return [];
 
     const result = [];
-    for (const [hrid, action] of Object.entries(gameData.actionDetailMap)) {
-        if (action.type !== actionType) continue;
+    for (const [hrid, action] of getActionIndex(gameData.actionDetailMap).byType.get(actionType) || []) {
         const requiredLevel = action.levelRequirement?.level || 1;
         result.push({
             hrid,
