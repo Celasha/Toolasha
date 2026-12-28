@@ -39,6 +39,7 @@ class ExpectedValueCalculator {
             '/items/sinister_token',
             '/items/enchanted_token',
             '/items/pirate_token',
+            '/items/constellation_token',
         ];
 
         // Flag to track if initialized

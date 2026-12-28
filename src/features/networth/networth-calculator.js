@@ -330,6 +330,9 @@ function calculateCurrencyValue(itemHrid, getCreditTable) {
     if (itemHrid === '/items/pirate_token') {
         return calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null)?.value || 0;
     }
+    if (itemHrid === '/items/constellation_token') {
+        return calculateDungeonTokenValue(itemHrid, 'profitCalc_pricingMode', null)?.value || 0;
+    }
 
     return null; // Not a currency
 }
