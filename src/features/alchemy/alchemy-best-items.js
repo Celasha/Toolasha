@@ -20,6 +20,7 @@ import assetManifest from '../../utils/asset-manifest.js';
 import { resolveActionContext } from '../../utils/action-context.js';
 import { navigateToMarketplace } from '../../utils/marketplace-tabs.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
+import { getAlchemyBaseXP } from './alchemy-xp.js';
 
 /**
  * Append the ⚠ that marks a price substituted by the outlier guard, with its explanation on hover
@@ -90,23 +91,6 @@ function getCatalystLabel(catalystHrid) {
             return t('alchemyBestItems.catalystPrimeLabel');
         default:
             return null;
-    }
-}
-
-/**
- * Get base XP for an alchemy action type and item level
- * (mirrors alchemy-profit-display.js getAlchemyBaseXP)
- */
-function getAlchemyBaseXP(actionType, itemLevel) {
-    switch (actionType) {
-        case 'coinify':
-            return itemLevel + 10;
-        case 'decompose':
-            return itemLevel * 1.4 + 14;
-        case 'transmute':
-            return itemLevel * 1.6 + 16;
-        default:
-            return 0;
     }
 }
 

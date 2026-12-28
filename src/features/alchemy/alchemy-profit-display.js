@@ -31,6 +31,7 @@ import {
 } from './alchemy-catalyst-whatif.js';
 import { removeInlineXpRate, renderInlineXpRate } from '../actions/inline-xp-rate.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
+import { getAlchemyBaseXP } from './alchemy-xp.js';
 
 const TYPE_CATALYST_HRIDS = {
     coinify: '/items/catalyst_of_coinification',
@@ -1393,16 +1394,7 @@ export class AlchemyProfitDisplay {
      * @returns {number} Base XP before wisdom multiplier
      */
     getAlchemyBaseXP(actionType, itemLevel) {
-        switch (actionType) {
-            case 'coinify':
-                return itemLevel + 10;
-            case 'decompose':
-                return itemLevel * 1.4 + 14;
-            case 'transmute':
-                return itemLevel * 1.6 + 16;
-            default:
-                return 0;
-        }
+        return getAlchemyBaseXP(actionType, itemLevel);
     }
 
     /**

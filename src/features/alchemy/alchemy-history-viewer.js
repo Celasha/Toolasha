@@ -15,6 +15,7 @@ import { decomposeHistoryTracker } from './decompose-history-tracker.js';
 import { formatKMB, formatDateTime, formatFixed } from '../../utils/formatters.js';
 import { getItemName as getLocalizedItemName, getActionName } from '../../utils/game-i18n.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
+import { findItemsSpriteUrl } from '../../utils/dom.js';
 
 const CATALYST_OF_COINIFICATION_HRID = '/items/catalyst_of_coinification';
 const CATALYST_OF_DECOMPOSITION_HRID = '/items/catalyst_of_decomposition';
@@ -1583,13 +1584,7 @@ class AlchemyHistoryViewer {
      * @returns {string|null}
      */
     getItemsSpriteUrl() {
-        if (!this.itemsSpriteUrl) {
-            const el = document.querySelector('use[href*="items_sprite"]');
-            if (el) {
-                const href = el.getAttribute('href');
-                this.itemsSpriteUrl = href ? href.split('#')[0] : null;
-            }
-        }
+        this.itemsSpriteUrl ||= findItemsSpriteUrl();
         return this.itemsSpriteUrl;
     }
 

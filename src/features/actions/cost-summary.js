@@ -18,7 +18,7 @@ import {
 import { calculateMaterialRequirements } from '../../utils/material-calculator.js';
 import { getItemPriceOutlierInfo, formatPrice } from '../../utils/market-data.js';
 import { computeBestCraftingPlan } from '../../features/crafting-plan/crafting-plan-calculator.js';
-import { getActionHridFromName, getActionHridFromFiber } from '../../utils/game-lookups.js';
+import { getActionHridFromPanel } from '../../utils/action-panel-identity.js';
 import { getOrCreateProductionToolsBlock, normalizeProductionToolsBlock } from './production-tools-layout.js';
 
 const UI_ID = 'mwi-cost-summary';
@@ -75,22 +75,6 @@ function processActionPanels() {
         attachInputListeners(panel, inputField, (value) => updatePanel(panel, value));
         performInitialUpdate(inputField, (value) => updatePanel(panel, value));
     });
-}
-
-function getActionHridFromPanel(panel) {
-    // The detail modal renders no hrid-keyed icon of its own, unlike the tile list - resolve
-    // via the component's own React props first, falling back to the translated name text.
-    const hridFromFiber = getActionHridFromFiber(panel);
-    if (hridFromFiber) return hridFromFiber;
-
-    const nameEl = panel.querySelector('[class*="SkillActionDetail_name"]');
-    if (!nameEl) return null;
-    const actionName = Array.from(nameEl.childNodes)
-        .filter((n) => n.nodeType === Node.TEXT_NODE)
-        .map((n) => n.textContent)
-        .join('')
-        .trim();
-    return getActionHridFromName(actionName);
 }
 
 function updatePanel(panel, value) {

@@ -14,6 +14,7 @@ import { getExclusions, isExcluded, addExclusion, removeExclusion, clearExclusio
 import { buildGuildBuffDisplayName } from './networth-calculator.js';
 import loadoutState from '../../core/loadout-state.js';
 import { getItemName, getAbilityName, getHouseRoomName, getItemCategoryName } from '../../utils/game-i18n.js';
+import { movePopup } from '../../utils/panel-drag.js';
 
 class NetworthExclusionPopup {
     constructor() {
@@ -756,13 +757,7 @@ class NetworthExclusionPopup {
 
         this.dragMoveHandler = (e) => {
             if (!this.isDragging) return;
-            let x = e.clientX - this.dragOffset.x;
-            let y = e.clientY - this.dragOffset.y;
-            const minVisible = 80;
-            y = Math.max(0, Math.min(y, window.innerHeight - minVisible));
-            x = Math.max(-this.container.offsetWidth + minVisible, Math.min(x, window.innerWidth - minVisible));
-            this.container.style.top = `${y}px`;
-            this.container.style.left = `${x}px`;
+            movePopup(this.container, e, this.dragOffset);
         };
 
         this.dragUpHandler = () => {

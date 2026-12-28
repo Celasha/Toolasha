@@ -18,7 +18,7 @@ import { getKeyPriceInfo } from '../../utils/dungeon-key-cost.js';
 import networthExclusionPopup from './networth-exclusion-popup.js';
 import { removeExclusion } from './networth-exclusions.js';
 import { getItemName } from '../../utils/game-i18n.js';
-import { addStyles } from '../../utils/dom.js';
+import { addStyles, findItemsSpriteUrl } from '../../utils/dom.js';
 
 // Chart series blue — matches networth-history-chart category colors.
 const FIXED_ASSET_COLOR = '#3b82f6';
@@ -162,12 +162,7 @@ class NetworthHeaderDisplay {
      * @returns {string|null} Items sprite URL or null if not found
      */
     getItemsSpriteUrl() {
-        const itemIcon = document.querySelector('use[href*="items_sprite"]');
-        if (!itemIcon) {
-            return null;
-        }
-        const href = itemIcon.getAttribute('href');
-        return href ? href.split('#')[0] : null;
+        return findItemsSpriteUrl();
     }
 
     /**

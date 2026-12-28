@@ -16,25 +16,7 @@ import { createMedianHint, formatPercentileSuffix } from './task-zone-estimate-p
 import { timeReadable, formatKMB, formatDateTime } from '../../utils/formatters.js';
 import { getActionName, getMonsterName } from '../../utils/game-i18n.js';
 import { TOOLASHA } from '../../utils/selectors.js';
-
-/**
- * Find the game's root React component instance that exposes handleGoToAction, by walking
- * the fiber tree. Same pattern used by crafting-plan-display.js / pinned-actions-page.js.
- */
-function getGameObject() {
-    const root = document.getElementById('root');
-    const rootFiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-    if (!rootFiber) return null;
-
-    const stack = [rootFiber];
-    while (stack.length > 0) {
-        const fiber = stack.pop();
-        if (typeof fiber?.stateNode?.handleGoToAction === 'function') return fiber.stateNode;
-        if (fiber?.sibling) stack.push(fiber.sibling);
-        if (fiber?.child) stack.push(fiber.child);
-    }
-    return null;
-}
+import { findActionNavigator } from '../../utils/item-navigation.js';
 
 class TaskStatistics {
     constructor() {
@@ -877,7 +859,7 @@ class TaskStatistics {
             row.style.cursor = 'pointer';
             row.onclick = () => {
                 this.closePopup();
-                const game = getGameObject();
+                const game = findActionNavigator();
                 if (!game) return;
                 // The combat page only opens the zone-select window for monster-based jumps;
                 // handleGoToAction merely switches to the combat tab without opening anything.

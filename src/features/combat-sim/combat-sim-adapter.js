@@ -22,6 +22,7 @@ import {
     DUNGEON_ENTRY_KEYS,
     DUNGEON_CHEST_KEYS,
 } from '../../utils/combat-constants.js';
+import { sortCombatAbilities } from '../../utils/combat-abilities.js';
 
 // Re-exported so the sim's own files keep importing these from the adapter
 export { COMBAT_SHRINE_HRIDS, getCombatGuildBuffHridForShrine, DUNGEON_ENTRY_KEYS, DUNGEON_CHEST_KEYS };
@@ -333,12 +334,7 @@ export function buildPlayerDTO() {
             slotNumberByHrid[ability.abilityHrid] = ability.slotNumber;
         }
     }
-    const equippedAbilities = [...(characterData.combatUnit?.combatAbilities || [])].sort((a, b) => {
-        const slotA = slotNumberByHrid[a?.abilityHrid];
-        const slotB = slotNumberByHrid[b?.abilityHrid];
-        if (slotA == null || slotB == null) return 0;
-        return slotA - slotB;
-    });
+    const equippedAbilities = sortCombatAbilities(characterData.combatUnit?.combatAbilities || [], slotNumberByHrid);
     // Slot 0 = special ability, slots 1-4 = normal abilities
     for (let i = 0; i < 5; i++) {
         dto.abilities.push(null);

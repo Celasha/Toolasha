@@ -14,7 +14,7 @@ import { calculateMaterialRequirements } from '../../utils/material-calculator.j
 import { formatKMB, formatWithSeparator } from '../../utils/formatters.js';
 import { setReactInputValue } from '../../utils/react-input.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
-import { getActionHridFromName, getActionHridFromFiber } from '../../utils/game-lookups.js';
+import { getActionHridFromPanel } from '../../utils/action-panel-identity.js';
 import { getOrCreateProductionToolsBlock, normalizeProductionToolsBlock } from './production-tools-layout.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
@@ -41,27 +41,6 @@ function parseKMB(str) {
     if (!match) return NaN;
     const multipliers = { k: 1e3, m: 1e6, b: 1e9 };
     return parseFloat(match[1]) * (multipliers[match[2]] || 1);
-}
-
-/**
- * Get action HRID from panel element.
- * @param {HTMLElement} panel
- * @returns {string|null}
- */
-function getActionHridFromPanel(panel) {
-    // The detail modal renders no hrid-keyed icon of its own, unlike the tile list - resolve
-    // via the component's own React props first, falling back to the translated name text.
-    const hridFromFiber = getActionHridFromFiber(panel);
-    if (hridFromFiber) return hridFromFiber;
-
-    const nameEl = panel.querySelector('[class*="SkillActionDetail_name"]');
-    if (!nameEl) return null;
-    const actionName = Array.from(nameEl.childNodes)
-        .filter((n) => n.nodeType === Node.TEXT_NODE)
-        .map((n) => n.textContent)
-        .join('')
-        .trim();
-    return getActionHridFromName(actionName);
 }
 
 /**

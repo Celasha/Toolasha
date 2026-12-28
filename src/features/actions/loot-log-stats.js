@@ -28,6 +28,7 @@ import {
     getSkillName,
     translateGameName,
 } from '../../utils/game-i18n.js';
+import { findItemsSpriteUrl } from '../../utils/dom.js';
 
 class LootLogStats {
     constructor() {
@@ -602,13 +603,7 @@ class LootLogStats {
      * @returns {string|null} Sprite URL or null
      */
     getItemsSpriteUrl() {
-        if (!this.itemsSpriteUrl) {
-            const el = document.querySelector('use[href*="items_sprite"]');
-            if (el) {
-                const href = el.getAttribute('href');
-                this.itemsSpriteUrl = href ? href.split('#')[0] : null;
-            }
-        }
+        this.itemsSpriteUrl ||= findItemsSpriteUrl();
         return this.itemsSpriteUrl;
     }
 

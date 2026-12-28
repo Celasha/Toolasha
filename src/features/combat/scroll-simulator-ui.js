@@ -13,6 +13,7 @@ import { registerFloatingPanel, unregisterFloatingPanel, bringPanelToFront } fro
 import scrollSimulator from './scroll-simulator.js';
 import loadoutState from '../../core/loadout-state.js';
 import { SCROLL_BUFF_ITEMS, getScrollBuffLabel } from '../../utils/scroll-buff-values.js';
+import { movePopup } from '../../utils/panel-drag.js';
 
 const BUTTON_ID = 'toolasha-scroll-sim-btn';
 const POPUP_ID = 'toolasha-scroll-sim-popup';
@@ -268,13 +269,7 @@ class ScrollSimPopup {
 
         this.dragMoveHandler = (e) => {
             if (!this.isDragging) return;
-            let x = e.clientX - this.dragOffset.x;
-            let y = e.clientY - this.dragOffset.y;
-            const minVisible = 80;
-            y = Math.max(0, Math.min(y, window.innerHeight - minVisible));
-            x = Math.max(-this.container.offsetWidth + minVisible, Math.min(x, window.innerWidth - minVisible));
-            this.container.style.top = `${y}px`;
-            this.container.style.left = `${x}px`;
+            movePopup(this.container, e, this.dragOffset);
         };
 
         this.dragUpHandler = () => {

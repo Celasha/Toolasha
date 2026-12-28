@@ -44,6 +44,7 @@ import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { getActionHridFromName, getActionHridFromFiber } from '../../utils/game-lookups.js';
 import { getOrCreateProductionToolsBlock, normalizeProductionToolsBlock } from './production-tools-layout.js';
 import { getActionName, getItemName, translateGameName } from '../../utils/game-i18n.js';
+import { attachMaterialButtonHover } from '../../utils/ui-components.js';
 
 /**
  * Module-level state
@@ -829,19 +830,7 @@ function createEnhancementMissingMaterialsButton(
 `;
 
     if (!disabled) {
-        button.addEventListener('mouseenter', () => {
-            button.style.background =
-                'linear-gradient(180deg, rgba(91, 141, 239, 0.35) 0%, rgba(91, 141, 239, 0.25) 100%)';
-            button.style.borderColor = 'rgba(91, 141, 239, 0.6)';
-            button.style.boxShadow = '0 3px 6px rgba(0, 0, 0, 0.3)';
-        });
-
-        button.addEventListener('mouseleave', () => {
-            button.style.background =
-                'linear-gradient(180deg, rgba(91, 141, 239, 0.2) 0%, rgba(91, 141, 239, 0.1) 100%)';
-            button.style.borderColor = 'rgba(91, 141, 239, 0.4)';
-            button.style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.2)';
-        });
+        attachMaterialButtonHover(button);
 
         let activationStarted = false;
         const activate = async () => {
@@ -1239,19 +1228,7 @@ function createMissingMaterialsButton(missingMaterials, actionHrid, numActions, 
 
     if (!disabled) {
         // Hover effect
-        button.addEventListener('mouseenter', () => {
-            button.style.background =
-                'linear-gradient(180deg, rgba(91, 141, 239, 0.35) 0%, rgba(91, 141, 239, 0.25) 100%)';
-            button.style.borderColor = 'rgba(91, 141, 239, 0.6)';
-            button.style.boxShadow = '0 3px 6px rgba(0, 0, 0, 0.3)';
-        });
-
-        button.addEventListener('mouseleave', () => {
-            button.style.background =
-                'linear-gradient(180deg, rgba(91, 141, 239, 0.2) 0%, rgba(91, 141, 239, 0.1) 100%)';
-            button.style.borderColor = 'rgba(91, 141, 239, 0.4)';
-            button.style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.2)';
-        });
+        attachMaterialButtonHover(button);
 
         // Click handler
         button.addEventListener('click', async () => {

@@ -17,27 +17,7 @@ vi.mock('../core/dom-observer.js', () => ({
 
 import { marketplaceSession, MARKETPLACE_OWNER } from '../core/marketplace-session.js';
 import { createAutofillManager, readMarketplaceRuntimeStateFromElement } from './marketplace-autofill.js';
-
-function makeMarketplaceComponent(overrides = {}) {
-    return {
-        state: {
-            marketTabKey: 'MarketListings',
-            marketListingsView: 'OrderBook',
-            itemHrid: '/items/cheese',
-            enhancementLevel: 0,
-            enhancementLevelInput: 0,
-            isSell: false,
-            showPostListing: true,
-            isPostNewListing: false,
-            isInstantOrder: true,
-            quantityInput: 1,
-            priceInput: 10,
-            ...overrides,
-        },
-        setState: vi.fn(),
-        handleQuantityInputChanged: vi.fn(),
-    };
-}
+import { makeMarketplaceComponent } from '../test-support/marketplace-component.js';
 
 function attachReactComponent(element, component) {
     Object.defineProperty(element, '__reactFiber$test', {

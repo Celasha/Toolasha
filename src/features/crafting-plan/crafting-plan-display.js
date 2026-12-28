@@ -21,7 +21,7 @@ import {
 import { ARTISAN_MATERIAL_MODE, getArtisanMaterialMode } from '../../utils/material-calculator.js';
 import { createCollapsibleSection } from '../../utils/ui-components.js';
 import { formatKMB, formatPercentage, formatWithSeparator } from '../../utils/formatters.js';
-import { getActionHridFromName, getActionHridFromFiber } from '../../utils/game-lookups.js';
+import { getActionHridFromPanel } from '../../utils/action-panel-identity.js';
 import { getPricingMode as resolveMarketPricingMode } from '../../utils/market-data.js';
 import { findActionInput, attachInputListeners } from '../../utils/action-panel-helper.js';
 import {
@@ -40,6 +40,7 @@ import { createAutofillManager } from '../../utils/marketplace-autofill.js';
 import { getActionName, getItemName, translateGameName } from '../../utils/game-i18n.js';
 import { compactActionPanelSection } from '../actions/production-tools-layout.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
+import { findActionNavigator } from '../../utils/item-navigation.js';
 
 export { calculateCraftingPlanMetrics, formatCraftingPlanSummary };
 
@@ -85,27 +86,6 @@ const PRODUCTION_TYPES = [
     '/action_types/crafting',
     '/action_types/tailoring',
 ];
-
-/**
- * Get action HRID from panel element.
- * @param {HTMLElement} panel
- * @returns {string|null}
- */
-function getActionHridFromPanel(panel) {
-    // The detail modal renders no hrid-keyed icon of its own, unlike the tile list - resolve
-    // via the component's own React props first, falling back to the translated name text.
-    const hridFromFiber = getActionHridFromFiber(panel);
-    if (hridFromFiber) return hridFromFiber;
-
-    const nameEl = panel.querySelector('[class*="SkillActionDetail_name"]');
-    if (!nameEl) return null;
-    const actionName = Array.from(nameEl.childNodes)
-        .filter((n) => n.nodeType === Node.TEXT_NODE)
-        .map((n) => n.textContent)
-        .join('')
-        .trim();
-    return getActionHridFromName(actionName);
-}
 
 /**
  * Get the primary output item for an action.
@@ -809,21 +789,6 @@ function teardownCraftingPlanMarketplaceSession() {
     activeWorkflowModel = null;
 }
 
-function getGameObject() {
-    const root = document.getElementById('root');
-    const rootFiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-    if (!rootFiber) return null;
-
-    const stack = [rootFiber];
-    while (stack.length > 0) {
-        const fiber = stack.pop();
-        if (typeof fiber?.stateNode?.handleGoToAction === 'function') return fiber.stateNode;
-        if (fiber?.sibling) stack.push(fiber.sibling);
-        if (fiber?.child) stack.push(fiber.child);
-    }
-    return null;
-}
-
 function createCraftingPlanReturnTab(referenceTab, returnContext, sessionId) {
     const actionDetail = dataManager.getActionDetails(returnContext.actionHrid);
     const actionName = getActionName(
@@ -861,7 +826,7 @@ function createCraftingPlanReturnTab(referenceTab, returnContext, sessionId) {
         event.preventDefault();
         event.stopPropagation();
         if (!marketplaceSession.isActive(sessionId)) return;
-        const game = getGameObject();
+        const game = findActionNavigator();
         if (!game) {
             marketplaceSession.end(sessionId);
             return;

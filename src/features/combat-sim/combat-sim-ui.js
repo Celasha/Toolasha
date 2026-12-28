@@ -32,6 +32,7 @@ import { createDungeonTab } from './dungeon-run-tab.js';
 import { communityDropQuantity } from './dungeon-run-planner.js';
 import { simEngineNote } from './kernel/sim-engine-note.js';
 import { getItemName, getActionName } from '../../utils/game-i18n.js';
+import { trackPanelDrag } from '../../utils/panel-drag.js';
 
 const PANEL_ID = 'mwi-combat-sim-panel';
 const ACCENT = '#4a9eff';
@@ -2985,20 +2986,7 @@ class CombatSimUI {
             this.dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
             bringPanelToFront(this.panel);
 
-            const onMove = (ev) => {
-                if (!this.isDragging) return;
-                this.panel.style.left = `${ev.clientX - this.dragOffset.x}px`;
-                this.panel.style.top = `${ev.clientY - this.dragOffset.y}px`;
-                this.panel.style.right = 'auto';
-            };
-            const onUp = () => {
-                this.isDragging = false;
-                header.style.cursor = 'grab';
-                document.removeEventListener('mousemove', onMove);
-                document.removeEventListener('mouseup', onUp);
-            };
-            document.addEventListener('mousemove', onMove);
-            document.addEventListener('mouseup', onUp);
+            trackPanelDrag(this, header);
         });
     }
 

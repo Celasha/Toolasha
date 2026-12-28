@@ -10,6 +10,7 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import {
     settingsGroups,
+    getSettingDefinition,
     resolveSettingDefault,
     resolveTemplateItems,
     resolveTemplateVariableLabel,
@@ -2922,12 +2923,7 @@ class SettingsUI {
      * @returns {Object|null} Setting definition
      */
     findSettingDef(settingId) {
-        for (const group of Object.values(settingsGroups)) {
-            if (group.settings[settingId]) {
-                return group.settings[settingId];
-            }
-        }
-        return null;
+        return getSettingDefinition(settingId);
     }
 
     /**

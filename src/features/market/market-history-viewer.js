@@ -19,6 +19,7 @@ import estimatedListingAge from './estimated-listing-age.js';
 import { t } from '../../core/i18n.js';
 import { getItemName as getLocalizedItemName, translateGameName } from '../../utils/game-i18n.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
+import { findItemsSpriteUrl } from '../../utils/dom.js';
 
 /**
  * Check whether trimmed rendered game UI text equals an English label or its translation.
@@ -72,12 +73,7 @@ class MarketHistoryViewer {
      * @returns {string|null} Items sprite URL or null if not found
      */
     getItemsSpriteUrl() {
-        const itemIcon = document.querySelector('use[href*="items_sprite"]');
-        if (!itemIcon) {
-            return null;
-        }
-        const href = itemIcon.getAttribute('href');
-        return href ? href.split('#')[0] : null;
+        return findItemsSpriteUrl();
     }
 
     /**

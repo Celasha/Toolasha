@@ -8,6 +8,7 @@
 import dataManager from '../../core/data-manager.js';
 import storage from '../../core/storage.js';
 import { COMBAT_SHRINE_HRIDS, getCombatGuildBuffHridForShrine } from '../../utils/combat-constants.js';
+import { sortCombatAbilities } from '../../utils/combat-abilities.js';
 
 /**
  * Build the Shykai/Szerra "guildCombatBuffLevels" object ({force, tempo, spirit, rarity,
@@ -257,12 +258,7 @@ export function constructSelfPlayer(characterObj, clientObj) {
     for (const ability of characterObj.characterAbilities || []) {
         if (ability?.abilityHrid) slotNumberByHrid[ability.abilityHrid] = ability.slotNumber;
     }
-    const orderedCombatAbilities = [...combatAbilities].sort((a, b) => {
-        const slotA = slotNumberByHrid[a?.abilityHrid];
-        const slotB = slotNumberByHrid[b?.abilityHrid];
-        if (slotA == null || slotB == null) return 0;
-        return slotA - slotB;
-    });
+    const orderedCombatAbilities = sortCombatAbilities(combatAbilities, slotNumberByHrid);
     let normalAbilityIndex = 1;
 
     for (let i = 0; i < orderedCombatAbilities.length; i++) {

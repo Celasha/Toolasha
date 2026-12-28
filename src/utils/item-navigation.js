@@ -118,3 +118,23 @@ export function setupAltClickNavigation(element, itemHrid) {
     element.style.cursor = 'pointer';
     element.setAttribute('title', element.getAttribute('title') + ' (Alt+click to navigate)');
 }
+
+/**
+ * The return tabs and task rows need a component with action navigation.
+ * Marketplace navigation can be exposed by a different node.
+ * @returns {Object|null}
+ */
+export function findActionNavigator() {
+    const root = document.getElementById('root');
+    const rootFiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
+    if (!rootFiber) return null;
+
+    const stack = [rootFiber];
+    while (stack.length > 0) {
+        const fiber = stack.pop();
+        if (typeof fiber?.stateNode?.handleGoToAction === 'function') return fiber.stateNode;
+        if (fiber?.sibling) stack.push(fiber.sibling);
+        if (fiber?.child) stack.push(fiber.child);
+    }
+    return null;
+}

@@ -32,6 +32,7 @@ import { getItemName } from '../../utils/game-i18n.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
 import { suggestProtectionSubstituteProxyPrice } from '../../utils/protection-substitute-lookup.js';
 import { setCustomPriceOverride } from '../settings/custom-price-overrides.js';
+import { trackPanelDrag } from '../../utils/panel-drag.js';
 
 const PANEL_ID = 'mwi-risk-of-ruin-panel';
 const LAUNCHER_ID = 'mwi-risk-of-ruin-launcher';
@@ -369,20 +370,7 @@ class RiskOfRuinUI {
             this.dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
             bringPanelToFront(this.panel);
 
-            const onMove = (ev) => {
-                if (!this.isDragging) return;
-                this.panel.style.left = `${ev.clientX - this.dragOffset.x}px`;
-                this.panel.style.top = `${ev.clientY - this.dragOffset.y}px`;
-                this.panel.style.right = 'auto';
-            };
-            const onUp = () => {
-                this.isDragging = false;
-                header.style.cursor = 'grab';
-                document.removeEventListener('mousemove', onMove);
-                document.removeEventListener('mouseup', onUp);
-            };
-            document.addEventListener('mousemove', onMove);
-            document.addEventListener('mouseup', onUp);
+            trackPanelDrag(this, header);
         });
     }
 

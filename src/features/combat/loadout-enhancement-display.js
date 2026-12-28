@@ -15,6 +15,7 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
 import loadoutState from '../../core/loadout-state.js';
+import { buildOwnedEnhancementLevelMap } from '../../utils/owned-enhancement-map.js';
 
 const OVERLAY_CLASS = 'script_loadoutEnhLevel';
 // Statuses where the loadout cannot give the level it saved (a higher copy in highest mode is not one)
@@ -78,20 +79,6 @@ function getSavedLevelTitle(entry) {
 }
 
 /**
- * Build a map of itemHrid → highest enhancementLevel across all character items.
- * This feature intentionally displays highest-owned (not the selected loadout's exact level),
- * but it shares Core ownership semantics so equipped/no-count handling cannot drift.
- * @returns {Map<string, number>}
- */
-function buildEnhancementLevelMap() {
-    const result = new Map();
-    for (const [itemHrid, owned] of loadoutState.getOwnedEnhancementIndex(dataManager.getInventory())) {
-        result.set(itemHrid, owned.highestEnhancementLevel);
-    }
-    return result;
-}
-
-/**
  * Inject enhancement level overlays on all equipment icons in the loadout panel.
  */
 function annotateLoadout() {
@@ -119,7 +106,7 @@ function annotateLoadout() {
         el.remove();
     }
 
-    const enhancementMap = buildEnhancementLevelMap();
+    const enhancementMap = buildOwnedEnhancementLevelMap();
 
     // Saved levels: the level each row of THIS loadout was saved at. The game shows no levels on this page, and
     // a loadout keeps the level an item had when it was saved, so enhancing the item afterwards leaves it stale.

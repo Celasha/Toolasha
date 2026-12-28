@@ -111,3 +111,21 @@ export function createCollapsibleSection(icon, title, summary, content, defaultO
 export default {
     createCollapsibleSection,
 };
+
+/**
+ * Attach hover feedback to an enabled Buy Missing Materials button.
+ * @param {HTMLButtonElement} button
+ */
+export function attachMaterialButtonHover(button) {
+    button.addEventListener('mouseenter', () => {
+        button.style.background = 'linear-gradient(180deg, rgba(91, 141, 239, 0.35) 0%, rgba(91, 141, 239, 0.25) 100%)';
+        button.style.borderColor = 'rgba(91, 141, 239, 0.6)';
+        button.style.boxShadow = '0 3px 6px rgba(0, 0, 0, 0.3)';
+    });
+
+    button.addEventListener('mouseleave', () => {
+        button.style.background = 'linear-gradient(180deg, rgba(91, 141, 239, 0.2) 0%, rgba(91, 141, 239, 0.1) 100%)';
+        button.style.borderColor = 'rgba(91, 141, 239, 0.4)';
+        button.style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.2)';
+    });
+}

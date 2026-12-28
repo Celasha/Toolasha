@@ -17,6 +17,7 @@ import openableAnalyticsModalInjector, { formatLuckPercent, luckColor } from './
 import { detectImportSource, parseEdibleExport, parseCombatSuiteExport } from './openable-analytics-import-parsers.js';
 import { calculateOpeningCost, calculateEntryKeyCost } from './openable-analytics-cost.js';
 import { calculateCharacterLuck } from './openable-analytics-character.js';
+import { findItemsSpriteUrl } from '../../../utils/dom.js';
 
 const INVENTORY_FILTER_CONTAINER_CLASS = 'Inventory_itemFilterContainer';
 const INVENTORY_BUTTON_CLASS = 'toolasha-openable-analytics-inventory-button';
@@ -769,13 +770,7 @@ class OpenableAnalyticsUI {
      * @returns {string|null} Sprite URL or null
      */
     getItemsSpriteUrl() {
-        if (!this.itemsSpriteUrl) {
-            const el = document.querySelector('use[href*="items_sprite"]');
-            if (el) {
-                const href = el.getAttribute('href');
-                this.itemsSpriteUrl = href ? href.split('#')[0] : null;
-            }
-        }
+        this.itemsSpriteUrl ||= findItemsSpriteUrl();
         return this.itemsSpriteUrl;
     }
 

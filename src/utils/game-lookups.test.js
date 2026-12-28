@@ -115,6 +115,20 @@ describe('getSkillHridFromIconHref', () => {
     });
 });
 
+test('action panels prefer a stable ID and ignore injected inventory text in the localized fallback', async () => {
+    const { getActionHridFromPanel } = await import('./action-panel-identity.js');
+    const panel = document.createElement('div');
+    panel.innerHTML = '<div class="SkillActionDetail_name__test">挤奶 <span>(20)</span></div>';
+    gameData.actionDetailMap = { '/actions/milking/cow': { name: 'Cow' } };
+    gameI18nTranslations['action./actions/milking/cow'] = '挤奶';
+    const owner = { memoizedProps: { actionDetail: { hrid: '/actions/milking/sheep' } } };
+    attachReactRoot(panel, owner);
+
+    expect(getActionHridFromPanel(panel)).toBe('/actions/milking/sheep');
+    owner.memoizedProps = {};
+    expect(getActionHridFromPanel(panel)).toBe('/actions/milking/cow');
+});
+
 describe('getActionHridFromFiber', () => {
     test('finds the hrid from actionDetail props on an ancestor fiber, regardless of locale', () => {
         const element = document.createElement('div');

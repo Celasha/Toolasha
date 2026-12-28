@@ -38,6 +38,7 @@ import {
     getSkillName,
     translateGameName,
 } from '../../utils/game-i18n.js';
+import { trackPanelDrag } from '../../utils/panel-drag.js';
 
 const TAB_CLASS = 'toolasha-skilling-opt-tab';
 // What the tab injection needs: the Loadouts panel or a tab list (the fallback finds the tab by its label)
@@ -308,20 +309,7 @@ class SkillingSimulatorUI {
             this.dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
             bringPanelToFront(this.panel);
 
-            const onMove = (ev) => {
-                if (!this.isDragging) return;
-                this.panel.style.left = `${ev.clientX - this.dragOffset.x}px`;
-                this.panel.style.top = `${ev.clientY - this.dragOffset.y}px`;
-                this.panel.style.right = 'auto';
-            };
-            const onUp = () => {
-                this.isDragging = false;
-                header.style.cursor = 'grab';
-                document.removeEventListener('mousemove', onMove);
-                document.removeEventListener('mouseup', onUp);
-            };
-            document.addEventListener('mousemove', onMove);
-            document.addEventListener('mouseup', onUp);
+            trackPanelDrag(this, header);
         });
     }
 

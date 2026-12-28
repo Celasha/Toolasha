@@ -454,3 +454,9 @@ export default {
     setupScrollTooltipDismissal,
     fixTooltipOverflow,
 };
+
+/** Read the current item sprite sheet URL after the game has mounted an item icon. */
+export function findItemsSpriteUrl() {
+    const href = document.querySelector('use[href*="items_sprite"]')?.getAttribute('href');
+    return href ? href.split('#')[0] : null;
+}

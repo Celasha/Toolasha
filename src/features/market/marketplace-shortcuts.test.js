@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import dataManager from '../../core/data-manager.js';
 import { marketplaceSession, MARKETPLACE_OWNER } from '../../core/marketplace-session.js';
 import { MarketplaceShortcuts } from './marketplace-shortcuts.js';
+import { makeMarketplaceComponent } from '../../test-support/marketplace-component.js';
 
 // Localized (non-English) display names, e.g. translations['/items/cheese'] = '奶酪'.
 const translations = vi.hoisted(() => ({}));
@@ -17,27 +18,6 @@ function createActionMenu() {
     const menu = document.createElement('div');
     menu.innerHTML = '<button type="button">Existing action</button>';
     return menu;
-}
-
-function makeMarketplaceComponent(overrides = {}) {
-    return {
-        state: {
-            marketTabKey: 'MarketListings',
-            marketListingsView: 'OrderBook',
-            itemHrid: '/items/cheese',
-            enhancementLevel: 0,
-            enhancementLevelInput: 0,
-            isSell: false,
-            showPostListing: true,
-            isPostNewListing: false,
-            isInstantOrder: true,
-            quantityInput: 1,
-            priceInput: 10,
-            ...overrides,
-        },
-        setState: vi.fn(),
-        handleQuantityInputChanged: vi.fn(),
-    };
 }
 
 function makeModal(component, title = 'Buy Now') {

@@ -8,27 +8,9 @@
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
-import { navigateToItem } from '../../utils/item-navigation.js';
+import { navigateToItem, getGameObject } from '../../utils/item-navigation.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { getItemName } from '../../utils/game-i18n.js';
-
-/**
- * Get game object via React fiber tree traversal
- * @returns {Object|null} Game component instance
- */
-function getGameObject() {
-    const rootEl = document.getElementById('root');
-    const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-    if (!rootFiber) return null;
-
-    function find(fiber) {
-        if (!fiber) return null;
-        if (fiber.stateNode?.handleGoToMarketplace) return fiber.stateNode;
-        return find(fiber.child) || find(fiber.sibling);
-    }
-
-    return find(rootFiber);
-}
 
 class CollectionNavigation {
     constructor() {

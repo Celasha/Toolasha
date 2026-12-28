@@ -30,6 +30,7 @@ import loadoutState from '../../core/loadout-state.js';
 import combatSimUI from '../combat-sim/combat-sim-ui.js';
 import { buildPlayerDTOFromProfile, mapLoadoutAbilitiesToNativeSlots } from '../combat-sim/combat-sim-adapter.js';
 import { buildOutlierPriceWarningIcon } from '../../utils/warning-icon.js';
+import { findItemsSpriteUrl } from '../../utils/dom.js';
 
 // TLA-041C: stable desktop Score-panel geometry. The panel is a fixed border-box width in every
 // state (loading shell, final Score, own-profile loadout buttons visible/hidden, hidden equipment,
@@ -1847,12 +1848,7 @@ class CombatScore {
      * @returns {string|null} Items sprite URL or null if not found
      */
     getItemsSpriteUrl() {
-        const itemIcon = document.querySelector('use[href*="items_sprite"]');
-        if (!itemIcon) {
-            return null;
-        }
-        const href = itemIcon.getAttribute('href');
-        return href ? href.split('#')[0] : null;
+        return findItemsSpriteUrl();
     }
 
     /**
