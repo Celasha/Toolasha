@@ -609,9 +609,8 @@ export function formatMarketplacePrice(num) {
 // Reuse the formatter across a synchronous list render. Release it afterwards so a
 // system timezone change is visible on the next refresh, even in long-running tabs.
 let clockFormat;
-function formatLocalClock(date, use24h, includeSeconds) {
+function getLocalClock(use24h, includeSeconds) {
     const locale = i18n.getLocale();
-    if (!Number.isFinite(date.getTime())) return date.toLocaleString(locale);
     if (
         !clockFormat ||
         clockFormat.locale !== locale ||
@@ -624,9 +623,32 @@ function formatLocalClock(date, use24h, includeSeconds) {
             queueMicrotask(() => {
                 clockFormat = null;
             });
-        clockFormat = { locale, use24h, seconds: includeSeconds, formatter: new Intl.DateTimeFormat(locale, options) };
+        const formatter = new Intl.DateTimeFormat(locale, options);
+        clockFormat = {
+            locale,
+            use24h,
+            seconds: includeSeconds,
+            format: (date) =>
+                Number.isFinite(date.getTime()) ? formatter.format(date).trim() : date.toLocaleString(locale),
+        };
     }
-    return clockFormat.formatter.format(date).trim();
+    return clockFormat.format;
+}
+
+function shortDate(date, dateFormat) {
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return dateFormat === 'DD-MM' ? `${day}-${month}` : `${month}-${day}`;
+}
+
+/**
+ * Snapshot the default date and clock preferences once for a synchronous list render.
+ * @returns {(date: Date) => string} Equivalent to formatDateTime(date) with default options.
+ */
+export function createDateTimeFormatter() {
+    const dateFormat = config.getSettingValue('market_listingDateFormat', 'MM-DD');
+    const clock = getLocalClock(config.getSettingValue('market_listingTimeFormat', '24hour') === '24hour', true);
+    return (date) => `${shortDate(date, dateFormat)} ${clock(date)}`;
 }
 
 /**
@@ -646,14 +668,12 @@ export function formatDateTime(date, options = {}) {
     const parts = [];
 
     if (includeDate) {
-        const month = String(date.getMonth() + 1).padStart(2, '0');
-        const day = String(date.getDate()).padStart(2, '0');
-        let datePart = dateFormat === 'DD-MM' ? `${day}-${month}` : `${month}-${day}`;
+        let datePart = shortDate(date, dateFormat);
         if (includeYear) datePart += `-${String(date.getFullYear()).slice(-2)}`;
         parts.push(datePart);
     }
 
-    if (includeTime) parts.push(formatLocalClock(date, use24h, includeSeconds));
+    if (includeTime) parts.push(getLocalClock(use24h, includeSeconds)(date));
 
     return parts.join(' ');
 }
@@ -690,15 +710,13 @@ export function formatActivityStatusTime(timestamp, prefs = {}, now = Date.now()
     const date = new Date(timestamp);
     const use24h = timeFormat === '24hour';
 
-    const timePart = formatLocalClock(date, use24h, false);
+    const timePart = getLocalClock(use24h, false)(date);
 
     if (isSameLocalDay(timestamp, now)) {
         return timePart;
     }
 
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    const datePart = dateFormat === 'DD-MM' ? `${day}-${month}` : `${month}-${day}`;
+    const datePart = shortDate(date, dateFormat);
 
     return `${datePart} ${timePart}`;
 }

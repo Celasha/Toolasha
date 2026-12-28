@@ -5,7 +5,7 @@
 
 import { t } from '../../core/i18n.js';
 import dungeonTrackerStorage from './dungeon-tracker-storage.js';
-import { formatDateTime } from '../../utils/formatters.js';
+import { createDateTimeFormatter } from '../../utils/formatters.js';
 
 // Limit paint invalidation to small blocks without deferring layout to scroll.
 const RUN_BATCH_SIZE = 25;
@@ -311,6 +311,7 @@ class DungeonTrackerUIHistory {
         const lazy = runs.length > EAGER_ROW_LIMIT && typeof IntersectionObserver === 'function';
         // Insert one subtree. The shared page observer sees one addition even
         // when a user opens hundreds of rows at once.
+        const formatDate = createDateTimeFormatter();
         let html = '<div>';
         for (let start = 0; start < runs.length; start += RUN_BATCH_SIZE) {
             const end = Math.min(start + RUN_BATCH_SIZE, runs.length);
@@ -319,7 +320,7 @@ class DungeonTrackerUIHistory {
                 const height = (end - start) * 26;
                 html += `<div class="mwi-dt-block" data-start="${start}" style="height: ${height}px"></div>`;
             } else {
-                html += `<div class="mwi-dt-block">${this.renderRunList(runs, start, end)}</div>`;
+                html += `<div class="mwi-dt-block">${this.renderRunList(runs, start, end, formatDate)}</div>`;
             }
         }
         container.innerHTML = html + '</div>';
@@ -353,15 +354,18 @@ class DungeonTrackerUIHistory {
      * @param {Array} runs - Array of runs
      * @param {number} start - First index
      * @param {number} end - Exclusive end
+     * @param {Function} [formatDate] Shared formatter for blocks mounted together
      * @returns {string} HTML for run list
      */
-    renderRunList(runs, start = 0, end = runs.length) {
+    renderRunList(runs, start, end, formatDate = createDateTimeFormatter()) {
         const deleteTitle = t('dungeonTrackerUi.deleteRunButtonTitle');
-        const button = `<button class="mwi-dt-delete-run" title="${deleteTitle}">✕</button>`;
+        // The fixed-size button floats before the text so even wrapped names can
+        // flow around it, without a separate formatting context for every row.
+        const button = `<button type="button" class="mwi-dt-delete-run" title="${deleteTitle}" aria-label="${deleteTitle}"></button>`;
         let html = '';
         for (let index = start; index < end; index++) {
             const run = runs[index];
-            const dateTime = formatDateTime(new Date(run.timestamp));
+            const dateTime = formatDate(new Date(run.timestamp));
             const dungeonLabel = run.dungeonName || t('dungeonTrackerUi.unknownDungeonFallback');
             let badge = '';
             if (run.result === 'fail') {
@@ -373,8 +377,8 @@ class DungeonTrackerUIHistory {
             const time = badge ? badge + duration : `<span class="mwi-dt-duration">${duration}</span>`;
             // Native tab stops separate the fields without a flex layout per row.
             html +=
-                `<div class="mwi-dt-row" data-run-timestamp="${run.timestamp}">#${runs.length - index}\t` +
-                `${time} (${dateTime})\t${dungeonLabel}${button}</div>`;
+                `<div class="mwi-dt-row" data-run-timestamp="${run.timestamp}">${button}#${runs.length - index}\t` +
+                `${time} (${dateTime})\t${dungeonLabel}</div>`;
         }
         return html;
     }

@@ -392,5 +392,8 @@ test('run results, timestamps, names and real delete controls survive compact re
     expect(failed.textContent).toMatch(/#2\s+.*FAILED.*02:00.*Tower/);
     expect(canceled.textContent).toMatch(/#1\s+.*CANCELED.*01:00.*Cave/);
     expect(failed.dataset.runTimestamp).toBe(towerRun.timestamp);
-    expect(canceled.querySelector('button').title).toBeTruthy();
+    const button = canceled.querySelector('button');
+    expect(button.title).toBeTruthy();
+    expect(button.getAttribute('aria-label')).toBe(button.title);
+    expect(button.type).toBe('button');
 });

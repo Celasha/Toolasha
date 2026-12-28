@@ -22,9 +22,11 @@ import {
     formatLargeNumber,
     isSameLocalDay,
     formatActivityStatusTime,
+    createDateTimeFormatter,
     formatDateTime,
     formatFixed,
 } from './formatters.js';
+import config from '../core/config.js';
 import { setNumberLocale } from './number-parser.js';
 
 // Mock config module for formatLargeNumber tests
@@ -558,6 +560,19 @@ describe('reused Intl formatters', () => {
             expect(formatPercentage(0.25, 2)).toBe(fixed.format(25) + '%');
             expect(numberFormatter(12345)).toBe(standard.format(12345));
         }
+    });
+
+    test('a list reads date and time settings once, then picks up changes on the next render', () => {
+        const dates = [new Date(2026, 0, 2, 0, 0, 0), new Date(2026, 11, 24, 15, 4, 3), new Date(NaN)];
+        const expected = dates.map((date) => formatDateTime(date));
+        config.getSettingValue.mockClear();
+        const first = createDateTimeFormatter();
+        expect(dates.map(first)).toEqual(expected);
+        expect(config.getSettingValue).toHaveBeenCalledTimes(2);
+        config.getSettingValue.mockReturnValueOnce('DD-MM').mockReturnValueOnce('12hour');
+        const next = createDateTimeFormatter();
+        expect(next(dates[1])).toBe('24-12 3:04:03 PM');
+        expect(first(dates[1])).toBe(expected[1]);
     });
 
     test('a single render can alternate seconds and 12-hour and 24-hour clocks', () => {

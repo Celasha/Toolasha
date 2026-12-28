@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
+import * as actionCalculator from '../../utils/action-calculator.js';
 import { timeReadable } from '../../utils/formatters.js';
 import * as calculator from './task-profit-calculator.js';
 import { TaskProfitDisplay } from './task-profit-display.js';
@@ -116,49 +117,166 @@ test('new cards get a shared queued-indicator pass after the last card settles',
     expect(update).toHaveBeenCalledTimes(1);
 });
 
-test('production progress refreshes remaining materials and time without reprocessing unchanged cards', async () => {
-    document.body.innerHTML = `<div class="TasksPanel_taskList_x"><div class="RandomTask_randomTask_x">
+function setupProductionTask(...settings) {
+    document.body.innerHTML = `<div id="root" class="TasksPanel_taskList_x"><div class="RandomTask_randomTask_x">
         <div class="RandomTask_taskInfo__1uasf">
             <div class="RandomTask_name__x">Crafting - Plank</div>
             <div id="progress"></div><div class="RandomTask_rewards__YZk7D"></div>
             <div class="RandomTask_action__3eC6o"></div>
         </div>
+        <button class="Button_success__6d6kU">Go</button>
     </div></div>`;
-    vi.spyOn(config, 'getSetting').mockImplementation((key) => key === 'taskMaterialsIndicator');
-    vi.spyOn(dataManager, 'getInitClientData').mockReturnValue({});
+    const actionHrid = '/actions/crafting/plank';
+    const characterQuest = { id: 1, actionHrid };
+    document.querySelector('#root')._reactRootContainer = {
+        current: {
+            stateNode: document.querySelector('button'),
+            return: { memoizedProps: { characterQuest, rerollRandomTaskHandler: vi.fn() } },
+        },
+    };
+    vi.spyOn(config, 'getSetting').mockImplementation((key) => settings.includes(key));
+    vi.spyOn(dataManager, 'getInitClientData').mockReturnValue({
+        actionDetailMap: { [actionHrid]: { type: '/action_types/crafting', baseTimeCost: 4e9 } },
+    });
+    vi.spyOn(dataManager, 'getEquipment').mockReturnValue(new Map());
     vi.spyOn(dataManager, 'getTaskSpeedBonus').mockReturnValue(0);
     vi.spyOn(dataManager, 'getInventory').mockReturnValue([
         { itemLocationHrid: '/item_locations/inventory', itemHrid: '/items/log', count: 3 },
     ]);
+    vi.spyOn(actionCalculator, 'calculateActionStats').mockReturnValue({
+        actionTime: 4,
+        totalEfficiency: 105,
+        efficiencyBreakdown: {},
+    });
     const calculate = vi.spyOn(calculator, 'calculateTaskProfit').mockImplementation(async (taskInfo) => ({
         type: 'production',
-        taskInfo,
+        taskInfo: { ...taskInfo, actionHrid },
+        totalProfit: 300,
+        rewards: {
+            coins: 100,
+            taskTokens: 0,
+            purpleGift: 0,
+            breakdown: { tokensReceived: 0, tokenValue: 0, giftPerTask: 0 },
+        },
         action: {
+            totalProfit: 200,
+            breakdown: { quantity: taskInfo.quantity, perAction: 2, materialCost: 100 },
             details: {
+                itemName: 'Plank',
+                priceEach: 3,
                 actionsPerHour: 900,
                 efficiencyMultiplier: 2.05,
-                materialCosts: [{ itemHrid: '/items/log', amount: 1 }],
+                materialCosts: [{ itemHrid: '/items/log', itemName: 'Log', amount: 1, totalCost: 1, askPrice: 1 }],
             },
         },
     }));
     const feature = new TaskProfitDisplay();
     const add = vi.spyOn(feature, 'addProfitToTask');
-    const refresh = async (progress, seconds) => {
+    const refresh = async (progress) => {
         document.querySelector('#progress').textContent = `Progress: ${progress} / 100`;
         feature.updateTaskProfits();
         await add.mock.results.at(-1).value;
-        const profit = document.querySelector('.mwi-task-profit');
+        return document.querySelector('.mwi-task-profit');
+    };
+    return { refresh, calculate, characterQuest, feature };
+}
+
+test('production progress refreshes remaining materials and time without reprocessing unchanged cards', async () => {
+    const { refresh, calculate } = setupProductionTask('taskMaterialsIndicator');
+    const checkTime = async (progress, seconds) => {
+        const profit = await refresh(progress);
         expect(Number(profit.dataset.completionSeconds)).toBeCloseTo(seconds);
         expect(profit.textContent).toContain(timeReadable(seconds));
         return profit.querySelector('.mwi-task-materials');
     };
 
-    const badge = await refresh(20, 160);
+    const badge = await checkTime(20, 160);
     expect(badge.textContent).toContain('3/80');
-    expect(await refresh(20, 160)).toBe(badge);
+    expect(await checkTime(20, 160)).toBe(badge);
     expect(calculate).toHaveBeenCalledTimes(1);
-    expect((await refresh(21, 156)).textContent).toContain('3/79');
-    expect(await refresh(100, 0)).toBeNull();
+    expect((await checkTime(21, 156)).textContent).toContain('3/79');
+    expect(await checkTime(100, 0)).toBeNull();
+});
+
+test('progress preserves independent profit, production, speed and materials toggles with fresh figures', async () => {
+    const { refresh } = setupProductionTask('taskProfitCalculator', 'taskSpeedBreakdown', 'taskMaterialsIndicator');
+    const original = await refresh(20);
+    original.firstElementChild.click();
+    original.querySelector('.mwi-expandable-header[data-section="production"]').click();
+    original.querySelector('[data-materials-summary]').click();
+
+    const pending = refresh(21);
+    expect(original.isConnected).toBe(true);
+    original.querySelector('.mwi-expandable-header[data-section="speedtime"]').click();
+    const updated = await pending;
+    expect(updated.firstElementChild.textContent).toContain(`${timeReadable(156)} ▾`);
+    expect(updated.querySelector('.mwi-task-profit-breakdown').style.display).toBe('block');
+    expect(updated.querySelector('.mwi-expandable-section[data-section="production"]').style.display).toBe('block');
+    const speed = updated.querySelector('.mwi-expandable-section[data-section="speedtime"]');
+    expect(speed.style.display).toBe('block');
+    expect(speed.textContent).toContain(timeReadable(156));
+    expect(updated.querySelector('[data-materials-summary]').textContent).toContain('3/79 ▾');
+    expect(updated.querySelector('[data-materials-detail]').style.display).toBe('block');
+    expect(updated.querySelector('[data-materials-detail]').textContent).toContain('3 / 79');
+
+    updated.querySelector('.mwi-expandable-header[data-section="production"]').click();
+    updated.firstElementChild.click();
+    updated.querySelector('[data-materials-summary]').click();
+    const closed = await refresh(23);
+    expect(closed.querySelector('.mwi-task-profit-breakdown').style.display).toBe('none');
+    expect(closed.querySelector('[data-materials-detail]').style.display).toBe('none');
+    closed.firstElementChild.click();
+    expect(closed.querySelector('.mwi-expandable-section[data-section="production"]').style.display).toBe('none');
+    expect(closed.querySelector('.mwi-expandable-section[data-section="speedtime"]').style.display).toBe('block');
+    expect(closed.querySelector('.mwi-expandable-header[data-section="speedtime"]').textContent).toMatch(/▾$/);
+});
+
+test('speed-only progress keeps the latest time and toggle, including overlapping updates and disable', async () => {
+    const { refresh, feature, calculate } = setupProductionTask('taskSpeedBreakdown');
+    const original = await refresh(20);
+    original.firstElementChild.click();
+    let finishEarlier;
+    const calculateNormally = calculate.getMockImplementation();
+    calculate.mockImplementationOnce(async (taskInfo) => {
+        await new Promise((resolve) => {
+            finishEarlier = resolve;
+        });
+        return calculateNormally(taskInfo);
+    });
+    const earlier = refresh(21);
+    await Promise.all([refresh(23), refresh(23)]);
+    finishEarlier();
+    await earlier;
+    expect(calculate).toHaveBeenCalledTimes(3);
+    const updated = document.querySelector('.mwi-task-profit');
+    expect(document.querySelectorAll('.mwi-task-profit')).toHaveLength(1);
+    expect(updated.dataset.lastProgress).toBe('23');
+    expect(updated.firstElementChild.textContent).toContain(`${timeReadable(152)} ▾`);
+    expect(updated.lastElementChild.style.display).toBe('block');
+    expect(updated.lastElementChild.textContent).toContain(timeReadable(152));
+    updated.firstElementChild.click();
+    expect(updated.lastElementChild.style.display).toBe('none');
+
+    const pending = refresh(25);
+    feature.disable();
+    await pending;
+    expect(document.querySelector('.mwi-task-profit')).toBeNull();
+});
+
+test('a reroll during a progress update resets sections even for an identical action and quantity', async () => {
+    const { refresh, characterQuest } = setupProductionTask('taskProfitCalculator', 'taskMaterialsIndicator');
+    const original = await refresh(20);
+    original.firstElementChild.click();
+    original.querySelector('[data-materials-summary]').click();
+    const pending = refresh(21);
+    characterQuest.coinRerollCount = 1;
+    const rerolled = await refresh(0);
+    await pending;
+    expect(rerolled.dataset.lastProgress).toBe('0');
+    expect(rerolled.querySelector('.mwi-task-profit-breakdown').style.display).toBe('none');
+    expect(rerolled.querySelector('[data-materials-detail]').style.display).toBe('none');
+    original.querySelector('[data-materials-summary]').click();
+    expect(original.querySelector('[data-materials-detail]').style.display).toBe('block');
 });
 
 test('progress leaves the combat marker and estimate intact for the cached result refresh', () => {

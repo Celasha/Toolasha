@@ -344,7 +344,6 @@ class DungeonTrackerUI {
                     <style>
                         #mwi-dt-run-list .mwi-dt-block { contain: paint; }
                         #mwi-dt-run-list .mwi-dt-row {
-                            display: flow-root;
                             padding: 4px 0;
                             border-bottom: 1px solid #333;
                             font-size: 10px;
@@ -360,15 +359,19 @@ class DungeonTrackerUI {
                         #mwi-dt-run-list .mwi-dt-delete-run {
                             float: right;
                             margin-left: 6px;
-                            line-height: 13px;
-                            background: none;
+                            appearance: none;
+                            box-sizing: border-box;
+                            width: 18px;
+                            height: 17px;
+                            padding: 0;
+                            background: center no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10'%3E%3Cpath d='M2 2L8 8M8 2L2 8' stroke='%23ff6b6b' stroke-width='1.5'/%3E%3C/svg%3E");
                             border: 1px solid #ff6b6b;
-                            color: #ff6b6b;
                             cursor: pointer;
-                            font-size: 9px;
-                            padding: 1px 4px;
                             border-radius: 2px;
-                            font-weight: bold;
+                        }
+                        @media (forced-colors: active) {
+                            #mwi-dt-run-list .mwi-dt-delete-run { background: none; }
+                            #mwi-dt-run-list .mwi-dt-delete-run::after { content: '✕'; }
                         }
                     </style>
                     <div id="mwi-dt-run-list" style="
