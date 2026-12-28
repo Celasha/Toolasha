@@ -17,6 +17,7 @@ import {
 } from '../combat/combat-sim-export-metz.js';
 import {
     buildOverrideFromSharedLoadout,
+    describeMetzImport,
     findSharedLoadoutProfile,
     isOwnSharedLoadout,
     saveSharedLoadoutForMetz,
@@ -138,7 +139,14 @@ class CombatScore {
             container = document.querySelector('div[class*="SharableProfile_loadoutContainer"]');
             if (!container) await new Promise((resolve) => setTimeout(resolve, 100));
         }
-        if (!container || container.parentElement?.querySelector('#mwi-loadout-metz-export-btn')) return;
+        if (!container) return;
+        const existingStatus = container.parentElement?.querySelector('#mwi-loadout-metz-party-status');
+        if (existingStatus) {
+            // The same window showing another loadout: the button is there already, the list is not current
+            await this.fillPartyStatus(existingStatus, null);
+            return;
+        }
+        if (container.parentElement?.querySelector('#mwi-loadout-metz-export-btn')) return;
 
         const button = document.createElement('button');
         button.id = 'mwi-loadout-metz-export-btn';
@@ -147,6 +155,14 @@ class CombatScore {
         button.style.cssText = `display: block; margin: 8px auto 0; padding: 8px 12px; background: ${config.COLOR_ACCENT}; color: black; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; font-size: 0.85rem;`;
         button.addEventListener('click', () => this.handleLoadoutMetzExport(button, loadout));
         container.insertAdjacentElement('afterend', button);
+
+        // What is held of each party member, this loadout included: the confirmation that it was taken
+        const status = document.createElement('div');
+        status.id = 'mwi-loadout-metz-party-status';
+        status.style.cssText =
+            'display: none; margin: 8px auto 0; max-width: 280px; font-size: 0.75rem; line-height: 1.4; text-align: left;';
+        button.insertAdjacentElement('afterend', status);
+        await this.fillPartyStatus(status, null);
     }
 
     /**
@@ -1533,20 +1549,38 @@ class CombatScore {
      * @param {Object} profileData - Profile data from WebSocket
      */
     async renderPartyProfileStatus(panel, profileData) {
-        const container = panel.querySelector('#mwi-metz-party-status');
+        const viewedId =
+            profileData?.profile?.sharableCharacter?.id ||
+            profileData?.profile?.characterSkills?.[0]?.characterID ||
+            profileData?.profile?.character?.id;
+        await this.fillPartyStatus(
+            panel.querySelector('#mwi-metz-party-status'),
+            viewedId ? { characterID: viewedId, characterName: profileData.profile.sharableCharacter?.name } : null
+        );
+    }
+
+    /**
+     * Fill a party status list: per party member, the profile and the group loadout held for the Metz
+     * party import. Also drawn in the View Loadout window, where a loadout is taken.
+     * @param {Element|null} container - Hidden element to fill and show
+     * @param {Object|null} viewed - The profile on screen ({ characterID, characterName }), if any
+     */
+    async fillPartyStatus(container, viewed) {
         if (!container) return;
 
         try {
-            const viewedId =
-                profileData?.profile?.sharableCharacter?.id ||
-                profileData?.profile?.characterSkills?.[0]?.characterID ||
-                profileData?.profile?.character?.id;
+            const details = await describeMetzImport();
+            const groupLoadouts = {};
+            for (const member of details?.members || []) {
+                const group = member.loadouts.find((loadout) => loadout.isGroup);
+                if (group) groupLoadouts[member.characterID] = { viewedAt: group.viewedAt, changed: group.changed };
+            }
             const rows = buildPartyProfileRows({
                 characterData: dataManager.characterData,
                 profileList: await getProfileList(),
-                viewed: viewedId
-                    ? { characterID: viewedId, characterName: profileData.profile.sharableCharacter?.name }
-                    : null,
+                viewed,
+                groupLoadouts,
+                ownGroupLoadoutName: details?.self?.groupLoadoutName || null,
             });
             if (!container.isConnected || rows.length === 0) return;
 
@@ -1580,6 +1614,31 @@ class CombatScore {
                 status.style.cssText = 'flex-shrink: 0;';
                 line.append(name, status);
                 container.appendChild(line);
+
+                const loadoutLine = document.createElement('div');
+                const own = row.state === 'you';
+                const { state, ageMs } = row.loadout;
+                loadoutLine.textContent =
+                    state === 'held' && own
+                        ? t('sharedLoadoutsMetz.ownGroupLoadout', { name: row.loadout.name })
+                        : state === 'held'
+                          ? `${t('sharedLoadoutsMetz.groupTag')}: ${
+                                ageMs < 60000
+                                    ? t('combatScore.partyProfileJustNowLabel')
+                                    : t('sharedLoadoutsMetz.viewedAgo', { age: formatRelativeTime(ageMs) })
+                            }`
+                          : state === 'changed'
+                            ? t('sharedLoadoutsMetz.changedSince')
+                            : state === 'none'
+                              ? t('sharedLoadoutsMetz.noLoadoutSelected')
+                              : t(
+                                    own
+                                        ? 'sharedLoadoutsMetz.ownGroupLoadoutUnknown'
+                                        : 'sharedLoadoutsMetz.noSharedLoadouts'
+                                );
+                const loadoutColor = state === 'changed' ? '#e0a030' : state === 'missing' ? config.COLOR_LOSS : '#ddd';
+                loadoutLine.style.cssText = `margin-left: 10px; opacity: ${state === 'held' || state === 'none' ? 0.7 : 1}; color: ${loadoutColor};`;
+                container.appendChild(loadoutLine);
             }
             container.style.display = 'block';
         } catch (error) {

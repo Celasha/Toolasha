@@ -590,6 +590,7 @@ export default {
         equippedProfile: (p) => `当前装备，资料页于 ${p.age} 前查看`,
         noProfile: '已跳过：请先打开其资料页',
         noSharedLoadouts: '尚无组队配装：请打开其“查看配装”',
+        noLoadoutSelected: '未选择配装：使用当前装备',
         changedSince: '对方此后已更换组队配装：请重新打开其“查看配装”',
         groupTag: '组队配装',
         ownGroupLoadout: (p) => `组队配装：${p.name}`,

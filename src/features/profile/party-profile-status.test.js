@@ -14,7 +14,7 @@ describe('buildPartyProfileRows', () => {
         );
         const profileList = [{ characterID: 2, characterName: 'Kim', timestamp: 4000 }];
 
-        expect(buildPartyProfileRows({ characterData, profileList, now: 10000 })).toEqual([
+        expect(buildPartyProfileRows({ characterData, profileList, now: 10000 })).toMatchObject([
             { name: 'Self', state: 'you', ageMs: null },
             { name: 'Kim', state: 'held', ageMs: 6000 },
             { name: 'Star', state: 'missing', ageMs: null },
@@ -31,7 +31,7 @@ describe('buildPartyProfileRows', () => {
             viewed: { characterID: 2, characterName: 'Kim' },
             now: 10000,
         });
-        expect(rows[1]).toEqual({ name: 'Kim', state: 'held', ageMs: 0 });
+        expect(rows[1]).toMatchObject({ name: 'Kim', state: 'held', ageMs: 0 });
 
         const again = buildPartyProfileRows({
             characterData,
@@ -39,7 +39,42 @@ describe('buildPartyProfileRows', () => {
             viewed: { characterID: 3, characterName: 'Star' },
             now: 10000,
         });
-        expect(again[2]).toEqual({ name: 'Star', state: 'held', ageMs: 0 });
+        expect(again[2]).toMatchObject({ name: 'Star', state: 'held', ageMs: 0 });
+    });
+
+    test('says of each group loadout whether it is held, changed since, not viewed yet, or not selected at all', () => {
+        const characterData = party({
+            1: { characterID: 1, characterLoadoutID: 50 },
+            2: { characterID: 2, characterLoadoutID: 60 },
+            3: { characterID: 3, characterLoadoutID: 70 },
+            4: { characterID: 4, characterLoadoutID: 80 },
+            5: { characterID: 5, characterLoadoutID: 0 },
+        });
+        const groupLoadouts = { 2: { viewedAt: 7000, changed: false }, 3: { viewedAt: 1000, changed: true } };
+
+        const rows = buildPartyProfileRows({
+            characterData,
+            profileList: [],
+            groupLoadouts,
+            ownGroupLoadoutName: 'Dungeon',
+            now: 10000,
+        });
+
+        expect(rows.map((row) => row.loadout)).toEqual([
+            { state: 'held', ageMs: null, name: 'Dungeon' },
+            { state: 'held', ageMs: 3000, name: null },
+            { state: 'changed', ageMs: 9000, name: null },
+            { state: 'missing', ageMs: null, name: null },
+            { state: 'none', ageMs: null, name: null },
+        ]);
+    });
+
+    test('your own group loadout is missing when your slot names one that is not known, and none without one', () => {
+        const named = party({ 1: { characterID: 1, characterLoadoutID: 50 }, 2: { characterID: 2 } });
+        expect(buildPartyProfileRows({ characterData: named, profileList: [] })[0].loadout.state).toBe('missing');
+
+        const unnamed = party({ 1: { characterID: 1 }, 2: { characterID: 2 } });
+        expect(buildPartyProfileRows({ characterData: unnamed, profileList: [] })[0].loadout.state).toBe('none');
     });
 
     test('is empty outside a party, alone in one, and for someone who is not in yours', () => {

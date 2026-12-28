@@ -2477,6 +2477,7 @@ export default {
         equippedProfile: (p) => `Equipped gear, profile viewed ${p.age} ago`,
         noProfile: 'Skipped: open their Profile first',
         noSharedLoadouts: 'No group loadout yet: open their View Loadout',
+        noLoadoutSelected: 'No loadout selected: equipped gear is used',
         changedSince: 'They have changed their group loadout since: open their View Loadout again',
         groupTag: 'Group loadout',
         ownGroupLoadout: (p) => `Group loadout: ${p.name}`,
