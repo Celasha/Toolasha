@@ -1516,6 +1516,8 @@ export default {
         partyExportYouLabel: 'You',
         partyExportAgeAgoLabel: (p) => `${p.age} ago`,
         partyExportMissingLabel: 'Missing (open profile)',
+        partyProfilesTitle: 'Party profiles held for Metz',
+        partyProfileJustNowLabel: 'Saved just now',
         partyExportUnknownMemberLabel: 'Unknown',
         noDataStatus: '✗ No Data',
         openProfileFirstStatus: '✗ Open their Profile first',

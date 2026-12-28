@@ -24,6 +24,7 @@ import {
 import { getClientData, getProfileList } from '../combat/combat-sim-export.js';
 import { constructMilkonomyExport } from '../combat/milkonomy-export.js';
 import { handleViewCardClick, handleViewCardFromSnapshot } from './character-card-button.js';
+import { buildPartyProfileRows } from './party-profile-status.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import loadoutState from '../../core/loadout-state.js';
@@ -534,6 +535,7 @@ class CombatScore {
                         overflow-y: auto;
                     "></div>
                 </div>
+                <div id="mwi-metz-party-status" style="display: none; font-size: 0.75rem; line-height: 1.4;"></div>
                 <button id="mwi-sim-character-btn" style="
                     padding: 8px 12px;
                     background: linear-gradient(135deg, #3a7bd5, #5f3dc4);
@@ -671,6 +673,8 @@ class CombatScore {
      * @param {Object} profileData - Profile data from WebSocket
      */
     setupPanelEvents(panel, modal, scoreData, profileData) {
+        this.renderPartyProfileStatus(panel, profileData);
+
         // Close button
         const closeBtn = panel.querySelector('#mwi-score-close-btn');
         if (closeBtn) {
@@ -1518,6 +1522,68 @@ class CombatScore {
                 button.style.background = originalBg;
             }, 3000);
             this.timerRegistry.registerTimeout(resetTimeout);
+        }
+    }
+
+    /**
+     * Fill the line list under the Metz Sim Export button: which party members' profiles are held
+     * for the Metz party import, the one on screen included. Shown only in a party with someone else,
+     * so opening a teammate's profile confirms in the game that it was taken and names who is left.
+     * @param {Element} panel - Score panel element
+     * @param {Object} profileData - Profile data from WebSocket
+     */
+    async renderPartyProfileStatus(panel, profileData) {
+        const container = panel.querySelector('#mwi-metz-party-status');
+        if (!container) return;
+
+        try {
+            const viewedId =
+                profileData?.profile?.sharableCharacter?.id ||
+                profileData?.profile?.characterSkills?.[0]?.characterID ||
+                profileData?.profile?.character?.id;
+            const rows = buildPartyProfileRows({
+                characterData: dataManager.characterData,
+                profileList: await getProfileList(),
+                viewed: viewedId
+                    ? { characterID: viewedId, characterName: profileData.profile.sharableCharacter?.name }
+                    : null,
+            });
+            if (!container.isConnected || rows.length === 0) return;
+
+            container.replaceChildren();
+            const title = document.createElement('div');
+            title.textContent = t('combatScore.partyProfilesTitle');
+            title.style.cssText = `font-weight: bold; color: ${config.COLOR_ACCENT};`;
+            container.appendChild(title);
+
+            for (const row of rows) {
+                const line = document.createElement('div');
+                line.style.cssText = `display: flex; justify-content: space-between; gap: 8px; color: ${row.state === 'missing' ? config.COLOR_LOSS : '#ddd'};`;
+                const name = document.createElement('span');
+                name.textContent =
+                    row.name ||
+                    t(
+                        row.state === 'you'
+                            ? 'combatScore.playerFallbackName'
+                            : 'combatScore.partyExportUnknownMemberLabel'
+                    );
+                name.style.cssText = 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap;';
+                const status = document.createElement('span');
+                status.textContent =
+                    row.state === 'you'
+                        ? t('combatScore.partyExportYouLabel')
+                        : row.state === 'missing'
+                          ? t('combatScore.partyExportMissingLabel')
+                          : row.ageMs < 60000
+                            ? t('combatScore.partyProfileJustNowLabel')
+                            : t('combatScore.partyExportAgeAgoLabel', { age: formatRelativeTime(row.ageMs) });
+                status.style.cssText = 'flex-shrink: 0;';
+                line.append(name, status);
+                container.appendChild(line);
+            }
+            container.style.display = 'block';
+        } catch (error) {
+            console.error('[CombatScore] Failed to show party profile status:', error);
         }
     }
 

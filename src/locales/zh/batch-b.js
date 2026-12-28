@@ -540,6 +540,8 @@ export default {
         partyExportYouLabel: '你',
         partyExportAgeAgoLabel: (p) => `${p.age}前`,
         partyExportMissingLabel: '缺失（请打开资料页）',
+        partyProfilesTitle: '已为 Metz 保存的队伍资料',
+        partyProfileJustNowLabel: '刚刚保存',
         partyExportUnknownMemberLabel: '未知',
         noDataStatus: '✗ 无数据',
         openProfileFirstStatus: '✗ 请先打开其资料页',
