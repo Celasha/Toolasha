@@ -1,15 +1,6 @@
-/**
- * Regression tests for tea-recommendation.js skillKey threading (#750 review follow-up).
- *
- * Guards the fix that normalizes the game-localized skill display name (zh "伐木")
- * into the lowercase English key ("woodcutting") BEFORE it reaches the optimizer.
- * A refactor that reintroduces skillName.toLowerCase() would pass the localized
- * name straight into findOptimalTeas and crash the zh popup — these tests fail first.
- */
-
 /* @vitest-environment jsdom */
 
-import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const gameI18n = vi.hoisted(() => ({ translations: {} }));
 
@@ -20,7 +11,8 @@ vi.mock('../../utils/game-i18n.js', () => ({
 }));
 
 vi.mock('../../core/i18n.js', () => ({
-    t: (key) => key,
+    t: (key, params) =>
+        key === 'teaRecommendation.goldActionsSummary' ? `${params.profitableCount}/${params.totalCount}` : key,
 }));
 
 vi.mock('../../core/config.js', () => ({
@@ -38,7 +30,7 @@ vi.mock('../../core/config.js', () => ({
 
 vi.mock('../../core/data-manager.js', () => ({
     default: {
-        getInitClientData: vi.fn(() => ({})),
+        getInitClientData: () => ({ itemDetailMap: { '/items/woodcutting_tea': { name: 'Woodcutting Tea' } } }),
         getItemDetails: vi.fn(() => null),
     },
 }));
@@ -61,10 +53,10 @@ vi.mock('../alchemy/alchemy-profit.js', () => ({
     },
 }));
 
-// Real optimizer, but with findOptimalTeas wrapped so tests can assert call args.
+// Keep the real localized skill lookup and tea lists.
 vi.mock('../../utils/tea-optimizer.js', async (importOriginal) => {
     const actual = await importOriginal();
-    return { ...actual, findOptimalTeas: vi.fn(actual.findOptimalTeas) };
+    return { ...actual, findOptimalTeas: vi.fn() };
 });
 
 const OPTIMAL_RESULT = {
@@ -78,60 +70,110 @@ const OPTIMAL_RESULT = {
     teaCostPerHour: { total: 0 },
 };
 
-describe('TeaRecommendation - skillKey threading (#750 review follow-up)', () => {
+describe('TeaRecommendation', () => {
     let feature;
     let actionFilter;
     let teaOptimizer;
+    let button;
 
     beforeEach(async () => {
+        vi.useFakeTimers();
         vi.resetModules();
         vi.clearAllMocks();
         gameI18n.translations = {};
-        document.body.innerHTML = '';
+        button = document.createElement('button');
+        document.body.append(button);
 
         actionFilter = (await import('./action-filter.js')).default;
         teaOptimizer = await import('../../utils/tea-optimizer.js');
         teaOptimizer.findOptimalTeas.mockReturnValue(OPTIMAL_RESULT);
 
         ({ default: feature } = await import('./tea-recommendation.js'));
+        gameI18n.translations['skillNames./skills/woodcutting'] = '伐木';
+        actionFilter.getCurrentSkillName.mockReturnValue('伐木');
         await feature.initialize();
     });
 
-    test('xp popup: zh skill display name reaches findOptimalTeas as the normalized English key', async () => {
-        gameI18n.translations['skillNames./skills/woodcutting'] = '伐木';
-        actionFilter.getCurrentSkillName.mockReturnValue('伐木');
-
-        const button = document.createElement('button');
-        await feature.showRecommendation('xp', button);
-
-        expect(teaOptimizer.findOptimalTeas).toHaveBeenCalled();
-        expect(teaOptimizer.findOptimalTeas.mock.calls[0][0]).toBe('woodcutting');
-        for (const call of teaOptimizer.findOptimalTeas.mock.calls) {
-            expect(call[0]).not.toBe('伐木');
-        }
+    afterEach(() => {
+        feature.disable();
+        button.remove();
+        vi.useRealTimers();
     });
 
-    test('both popup: every optimizer call receives the normalized key', async () => {
-        gameI18n.translations['skillNames./skills/woodcutting'] = '伐木';
-        actionFilter.getCurrentSkillName.mockReturnValue('伐木');
+    test.each([
+        ['xp', ['xp']],
+        ['both', ['xp', 'gold']],
+    ])('%s normalizes the localized skill for each optimization', async (mode, goals) => {
+        await feature.showRecommendation(mode, button);
+        expect(teaOptimizer.findOptimalTeas.mock.calls.map(([key, goal]) => [key, goal])).toEqual(
+            goals.map((goal) => ['woodcutting', goal])
+        );
+    });
 
-        const button = document.createElement('button');
+    test.each(['xp', 'both'])('replacing the %s popup releases its outside click handler', async (mode) => {
+        await feature.showRecommendation(mode, button);
+        await feature.showRecommendation(mode, button);
+        const replacement = feature.currentPopup;
+        vi.advanceTimersByTime(100);
+        replacement.click();
+        expect(replacement.isConnected).toBe(true);
+        document.body.click();
+        expect(replacement.isConnected).toBe(false);
+    });
+
+    test('disabling before the opening click settles cancels listener registration', async () => {
         await feature.showRecommendation('both', button);
-
-        expect(teaOptimizer.findOptimalTeas).toHaveBeenCalledTimes(2);
-        for (const call of teaOptimizer.findOptimalTeas.mock.calls) {
-            expect(call[0]).toBe('woodcutting');
-        }
+        feature.disable();
+        expect(vi.getTimerCount()).toBe(0);
     });
 
-    test('unresolvable skill name: friendly error popup, optimizer never called', async () => {
-        actionFilter.getCurrentSkillName.mockReturnValue('未知专业');
-
-        const button = document.createElement('button');
+    test('a skill error never starts the optimizer and its timeout cannot dismiss the next result', async () => {
+        actionFilter.getCurrentSkillName.mockReturnValueOnce('未知专业');
         await feature.showRecommendation('xp', button);
-
         expect(teaOptimizer.findOptimalTeas).not.toHaveBeenCalled();
-        const popup = document.querySelector('.mwi-tea-recommendation-popup');
-        expect(popup?.textContent).toContain('teaRecommendation.errorSkillNotDetected');
+        expect(feature.currentPopup.textContent).toContain('teaRecommendation.errorSkillNotDetected');
+
+        await feature.showRecommendation('xp', button);
+        const replacement = feature.currentPopup;
+        vi.advanceTimersByTime(3000);
+        expect(replacement.isConnected).toBe(true);
+    });
+
+    test('zero profitable actions and a tea pin survive a round trip through an action', async () => {
+        teaOptimizer.findOptimalTeas.mockReturnValue({
+            ...OPTIMAL_RESULT,
+            actionsEvaluated: 1,
+            optimal: { ...OPTIMAL_RESULT.optimal, actionScores: [{ action: 'Oak', score: -10 }] },
+        });
+        await feature.showRecommendation('gold', button);
+        vi.advanceTimersByTime(100);
+        const popup = feature.currentPopup;
+        expect(popup.textContent).toContain('0/1');
+        const tea = '/items/woodcutting_tea';
+        popup.querySelector('[title="teaRecommendation.banTooltip"]').click();
+        popup.querySelector('[title="teaRecommendation.pinTooltip"]').click();
+        const constraints = { pinned: new Set([tea]), banned: new Set() };
+        const clickLabel = (label) =>
+            [...popup.querySelectorAll('span')].find((el) => el.textContent === label).click();
+        popup.querySelector('[title="teaRecommendation.clickToExpandTooltip"]').click();
+        clickLabel('Oak');
+        expect(teaOptimizer.findOptimalTeas).toHaveBeenLastCalledWith(
+            'woodcutting',
+            'gold',
+            null,
+            'Oak',
+            constraints,
+            null
+        );
+        clickLabel('teaRecommendation.backToAllActionsLabel');
+        expect(teaOptimizer.findOptimalTeas).toHaveBeenLastCalledWith(
+            'woodcutting',
+            'gold',
+            null,
+            null,
+            constraints,
+            null
+        );
+        expect(popup.isConnected).toBe(true);
     });
 });
