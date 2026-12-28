@@ -71,15 +71,17 @@ export function calculateShrineScore(profileData) {
     const itemDetailMap = gameData?.itemDetailMap || {};
     const guildBuffLevelMap = profileData.profile?.guildBuffLevelMap || {};
 
+    const combat = emptyCategory();
+    const skiller = emptyCategory();
+    // Pricing credits walks the entire item map. Only purchased shrines need those prices.
+    if (!Object.values(guildBuffLevelMap).some((level) => level > 0)) return { combat, skiller };
+
     const { sell: creditValueTable, sellOutlier: creditOutlierTable } = buildCheapestPerCredit(itemDetailMap, [
         GUILD_TOKEN_HRID,
     ]);
     const bestTokenRow = buildGuildTokenValueByCredit(itemDetailMap, creditValueTable, creditOutlierTable)[0];
     const tokenValue = bestTokenRow?.goldPerToken || 0;
     const tokenIsOutlier = bestTokenRow?.isOutlier || false;
-
-    const combat = emptyCategory();
-    const skiller = emptyCategory();
 
     for (const [buffHrid, buff] of Object.entries(guildBuffDetailMap)) {
         const level = guildBuffLevelMap[buffHrid] || 0;

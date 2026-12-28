@@ -22,6 +22,7 @@ class NetworthExclusionPopup {
         this.onChangeFn = null;
         this.searchList = [];
         this.searchTimeout = null;
+        this.focusTimeout = null;
         this.expandedEntries = new Set();
 
         // Dragging state
@@ -56,6 +57,9 @@ class NetworthExclusionPopup {
      */
     close() {
         this._teardown();
+        this.searchList = [];
+        this.networthData = null;
+        this.onChangeFn = null;
     }
 
     /**
@@ -214,7 +218,12 @@ class NetworthExclusionPopup {
     _filterEntries(query) {
         if (!query) return this.searchList.slice(0, 40);
         const lower = query.toLowerCase();
-        return this.searchList.filter((e) => e.name.toLowerCase().includes(lower)).slice(0, 40);
+        const matches = [];
+        for (const entry of this.searchList) {
+            if (entry.name.toLowerCase().includes(lower)) matches.push(entry);
+            if (matches.length === 40) break;
+        }
+        return matches;
     }
 
     /**
@@ -294,6 +303,8 @@ class NetworthExclusionPopup {
     _refreshContent() {
         const body = this.container?.querySelector('#mwi-nex-body');
         if (!body) return;
+        clearTimeout(this.searchTimeout);
+        clearTimeout(this.focusTimeout);
         const prevQuery = body.querySelector('input[type="search"]')?.value ?? '';
         body.innerHTML = '';
         this._renderBody(body, prevQuery);
@@ -406,15 +417,16 @@ class NetworthExclusionPopup {
         });
 
         // Focus the search input (preventScroll avoids snapping body to top on refresh)
-        setTimeout(() => searchInput.focus({ preventScroll: true }), 50);
+        this.focusTimeout = setTimeout(() => searchInput.focus({ preventScroll: true }), 50);
     }
 
     /**
      * Get breakdown items for a multi-item exclusion entry.
      * @param {Object} entry - Search list entry {type, value, name, amount}
+     * @param {Array} [loadouts] - Resolved snapshots shared within this results render
      * @returns {Array<{name, value}>|null} Array of sub-items, or null if not expandable
      */
-    _getBreakdownItems(entry) {
+    _getBreakdownItems(entry, loadouts) {
         const data = this.networthData;
         if (!data) return null;
 
@@ -468,7 +480,7 @@ class NetworthExclusionPopup {
         }
 
         if (entry.type === 'loadout') {
-            const snapshot = loadoutState.getAllSnapshots().find((s) => s.name === entry.value);
+            const snapshot = (loadouts ?? loadoutState.getAllSnapshots()).find((s) => s.name === entry.value);
             if (snapshot) {
                 const loadoutItems = [...(snapshot.equipment || []), ...(snapshot.unavailableEquipment || [])];
                 return loadoutItems.map((eq) => {
@@ -500,9 +512,11 @@ class NetworthExclusionPopup {
             return;
         }
 
+        let loadouts;
         for (const entry of filtered) {
             const alreadyExcluded = isExcluded(entry.type, entry.value);
-            const breakdownItems = this._getBreakdownItems(entry);
+            if (entry.type === 'loadout') loadouts ??= loadoutState.getAllSnapshots();
+            const breakdownItems = this._getBreakdownItems(entry, loadouts);
             const entryKey = `${entry.type}:${entry.value}`;
             const isExpanded = this.expandedEntries.has(entryKey);
 
@@ -772,6 +786,7 @@ class NetworthExclusionPopup {
 
     _teardown() {
         clearTimeout(this.searchTimeout);
+        clearTimeout(this.focusTimeout);
         if (this.dragMoveHandler) {
             document.removeEventListener('mousemove', this.dragMoveHandler);
             this.dragMoveHandler = null;

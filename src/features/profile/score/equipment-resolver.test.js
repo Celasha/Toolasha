@@ -148,11 +148,22 @@ describe('resolveEquipmentItemCost - F-06: no complete path -> partial, never ze
     test('no exact ask, no lower ask, and no complete base reconstruction -> incomplete', async () => {
         // acquisition resolver has nothing for this item -> base is incomplete.
         const result = await resolveEquipmentItemCost(ITEM, 20, itemDetails, ENHANCING_PARAMS, CONTEXT);
+        expect(getScoreEnhancementExpectationTable).not.toHaveBeenCalled();
         expect(result).toEqual({
             cost: null,
             complete: false,
             reason: t('equipmentResolver.noCompleteRouteReason'),
         });
+    });
+
+    test('unpriced attempt materials skip the worker even with both a base and lower Ask', async () => {
+        mocks.askPrices[`${ITEM}|20`] = 400_000_000;
+        mocks.askPrices[`${ITEM}|17`] = 150_000_000;
+        mocks.acquisitionCosts[ITEM] = { cost: 50_000_000, complete: true };
+        mocks.perAttemptCost = { cost: null, complete: false };
+        const result = await resolveEquipmentItemCost(ITEM, 20, itemDetails, ENHANCING_PARAMS, CONTEXT);
+        expect(result).toEqual({ cost: 400_000_000, complete: true, isOutlier: false });
+        expect(getScoreEnhancementExpectationTable).not.toHaveBeenCalled();
     });
 
     test('a live lower-K Ask with an unpriceable direct enhancement is excluded, not zero-substituted', async () => {

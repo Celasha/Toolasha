@@ -41,6 +41,8 @@ class DataManager {
         this.characterData = null;
         this.characterSkills = null;
         this.characterItems = null;
+        this.indexedItems = null;
+        this.itemIndexByHash = null;
         this.characterActions = [];
         this.characterQuests = []; // Active quests including tasks
         this.characterEquipment = new Map();
@@ -49,6 +51,7 @@ class DataManager {
         this.characterGuildBuffMap = {}; // Guild buff HRID -> {guildBuffHrid, level}
         this.guildBuildingLevelMap = {}; // Building/shrine HRID -> level
         this.monsterSortIndexMap = new Map(); // Monster HRID -> combat zone sortIndex
+        this.monsterZoneMap = new Map(); // Monster HRID -> first matching zone, including dungeons
         this.bossMonsterHrids = new Set(); // Monster HRIDs that appear in bossSpawns
         this.battleData = null; // Current battle data (for Combat Sim export on Steam)
 
@@ -369,6 +372,8 @@ class DataManager {
             this.characterData = { ...data, characterItems, characterActions: this.characterActions };
             this.characterSkills = data.characterSkills;
             this.characterItems = characterItems;
+            this.indexedItems = null;
+            this.itemIndexByHash = null;
             this.characterQuests = data.characterQuests || [];
 
             // Restore/establish the current-unit timing boundary for whatever action is now
@@ -1010,6 +1015,25 @@ class DataManager {
     }
 
     /**
+     * Index a new inventory once, on its first hash update. An ambiguous legacy snapshot
+     * with duplicate hashes keeps the original first-match scan for that inventory.
+     * @private
+     */
+    _indexItemHashes() {
+        this.indexedItems = this.characterItems;
+        this.itemIndexByHash = new Map();
+        for (let index = 0; index < this.characterItems.length; index++) {
+            const hash = this.characterItems[index]?.hash;
+            if (!hash) continue;
+            if (this.itemIndexByHash.has(hash)) {
+                this.itemIndexByHash = null;
+                return;
+            }
+            this.itemIndexByHash.set(hash, index);
+        }
+    }
+
+    /**
      * Find the existing record targeted by an incremental character-item update. Current MWI
      * payloads expose `hash` (character + location + item + enhancement), which is authoritative.
      * Older/fallback payloads may only expose `id`, so matching deliberately supports transitions
@@ -1021,9 +1045,20 @@ class DataManager {
     findCharacterItemIndex(item) {
         if (!item || typeof item !== 'object' || !Array.isArray(this.characterItems)) return -1;
 
-        if (item.hash) {
-            const hashIndex = this.characterItems.findIndex((existing) => existing?.hash === item.hash);
-            if (hashIndex !== -1) return hashIndex;
+        const hash = item.hash;
+        if (hash) {
+            if (this.indexedItems !== this.characterItems) this._indexItemHashes();
+            // Splicing out a stack shifts later positions. Repair a shifted entry on
+            // its next access instead of reindexing the entire tail after every sale.
+            const hint = this.itemIndexByHash?.get(hash);
+            if (hint !== undefined && this.characterItems[hint]?.hash === hash) return hint;
+            if (hint !== undefined || !this.itemIndexByHash) {
+                const index = this.characterItems.findIndex((existing) => existing?.hash === hash);
+                if (index !== -1) {
+                    this.itemIndexByHash?.set(hash, index);
+                    return index;
+                }
+            }
 
             // A current hash-aware update may replace a legacy cached record that never had a hash.
             if (item.id !== null && item.id !== undefined) {
@@ -1088,6 +1123,7 @@ class DataManager {
 
             if (item.count === 0) {
                 if (index !== -1) this.characterItems.splice(index, 1);
+                if (previous?.hash) this.itemIndexByHash?.delete(previous.hash);
 
                 if (!inventoryOnly) {
                     const removedLocation = item.itemLocationHrid || previousLocation;
@@ -1110,6 +1146,10 @@ class DataManager {
             // cannot inherit stale state from an older object. Legacy id-only payloads still
             // merge because they may be partial compatibility updates.
             const storedItem = item.hash ? item : previous ? { ...previous, ...item } : item;
+            if (previous?.hash && !storedItem.hash) this.itemIndexByHash?.delete(previous.hash);
+            if (storedItem.hash && !previous?.hash) {
+                this.itemIndexByHash?.set(storedItem.hash, index === -1 ? this.characterItems.length : index);
+            }
             if (index !== -1) this.characterItems[index] = storedItem;
             else this.characterItems.push(storedItem);
 
@@ -1727,19 +1767,15 @@ class DataManager {
      * @private
      */
     buildMonsterSortIndexMap() {
+        this.monsterSortIndexMap.clear();
+        this.monsterZoneMap.clear();
+        this.bossMonsterHrids.clear();
         if (!this.initClientData || !this.initClientData.actionDetailMap) {
             return;
         }
 
-        this.monsterSortIndexMap.clear();
-        this.bossMonsterHrids.clear();
-
-        // Extract combat zones (non-dungeon only)
-        for (const [_zoneHrid, action] of Object.entries(this.initClientData.actionDetailMap)) {
-            // Skip non-combat actions and dungeons
-            if (action.type !== '/action_types/combat' || action.combatZoneInfo?.isDungeon) {
-                continue;
-            }
+        for (const [zoneHrid, action] of Object.entries(this.initClientData.actionDetailMap)) {
+            if (action.type !== '/action_types/combat') continue;
 
             const sortIndex = action.sortIndex;
 
@@ -1749,20 +1785,14 @@ class DataManager {
             // Get boss monsters (every 10 battles)
             const bossMonsters = action.combatZoneInfo?.fightInfo?.bossSpawns || [];
 
-            // Track boss monster HRIDs
-            for (const boss of bossMonsters) {
-                if (boss.combatMonsterHrid) {
-                    this.bossMonsterHrids.add(boss.combatMonsterHrid);
-                }
-            }
-
-            // Combine all monsters from this zone
-            const allMonsters = [...regularMonsters, ...bossMonsters];
-
-            // Map each monster to this zone's sortIndex
-            for (const spawn of allMonsters) {
+            for (const spawn of [...regularMonsters, ...bossMonsters]) {
                 const monsterHrid = spawn.combatMonsterHrid;
                 if (!monsterHrid) continue;
+
+                // Zone lookup uses the first match in server order, including dungeons.
+                // Task sorting and boss detection consider only non-dungeon zones.
+                if (!this.monsterZoneMap.has(monsterHrid)) this.monsterZoneMap.set(monsterHrid, zoneHrid);
+                if (action.combatZoneInfo?.isDungeon) continue;
 
                 // If monster appears in multiple zones, use earliest zone (lowest sortIndex)
                 if (
@@ -1770,6 +1800,12 @@ class DataManager {
                     sortIndex < this.monsterSortIndexMap.get(monsterHrid)
                 ) {
                     this.monsterSortIndexMap.set(monsterHrid, sortIndex);
+                }
+            }
+
+            if (!action.combatZoneInfo?.isDungeon) {
+                for (const boss of bossMonsters) {
+                    if (boss.combatMonsterHrid) this.bossMonsterHrids.add(boss.combatMonsterHrid);
                 }
             }
         }
@@ -1781,21 +1817,7 @@ class DataManager {
      * @returns {string|null} Zone actionHrid or null
      */
     getCombatZoneForMonster(monsterHrid) {
-        if (!this.initClientData?.actionDetailMap) return null;
-
-        for (const [zoneHrid, action] of Object.entries(this.initClientData.actionDetailMap)) {
-            if (action.type !== '/action_types/combat') continue;
-
-            const spawns = action.combatZoneInfo?.fightInfo?.randomSpawnInfo?.spawns || [];
-            const bosses = action.combatZoneInfo?.fightInfo?.bossSpawns || [];
-
-            for (const spawn of [...spawns, ...bosses]) {
-                if (spawn.combatMonsterHrid === monsterHrid) {
-                    return zoneHrid;
-                }
-            }
-        }
-        return null;
+        return this.monsterZoneMap.get(monsterHrid) ?? null;
     }
 
     /**
@@ -1843,12 +1865,10 @@ class DataManager {
      * @param {Function} callback - Handler function
      */
     on(event, callback) {
-        if (!this.eventListeners.has(event)) {
-            this.eventListeners.set(event, []);
-        }
-        const listeners = this.eventListeners.get(event);
+        // Copy only on subscription changes so emit can reuse the array as a snapshot.
+        const listeners = this.eventListeners.get(event) || [];
         if (!listeners.includes(callback)) {
-            listeners.push(callback);
+            this.eventListeners.set(event, [...listeners, callback]);
         }
     }
 
@@ -1859,11 +1879,11 @@ class DataManager {
      */
     off(event, callback) {
         const listeners = this.eventListeners.get(event);
-        if (listeners) {
-            const index = listeners.indexOf(callback);
-            if (index > -1) {
-                listeners.splice(index, 1);
-            }
+        if (listeners?.includes(callback)) {
+            this.eventListeners.set(
+                event,
+                listeners.filter((listener) => listener !== callback)
+            );
         }
     }
 
@@ -1881,7 +1901,8 @@ class DataManager {
         // during character_switching; iterating the live array would shift entries and
         // deterministically skip the next cleanup handler. Deferred events must also not
         // be delivered to listeners that subscribed after the event was emitted.
-        const listeners = [...(this.eventListeners.get(event) || [])];
+        const listeners = this.eventListeners.get(event);
+        if (!listeners?.length) return;
 
         // character_switching (cleanup) and loot_opened (accepted character-scoped event) must
         // run immediately. character_switched can be deferred - it just schedules re-init anyway.

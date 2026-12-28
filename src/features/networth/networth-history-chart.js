@@ -40,6 +40,8 @@ function getCategoryLabel(key) {
 class NetworthHistoryChart {
     constructor() {
         this.chartInstance = null;
+        this._generation = 0;
+        this._breakdownOutsideHandler = null;
         this.escHandler = null;
         this.networthFeature = null;
         this.activeRange = '7d'; // Track current active range
@@ -68,8 +70,9 @@ class NetworthHistoryChart {
     /**
      * Load persisted chart toggle preferences
      */
-    async _loadChartPrefs() {
+    async _loadChartPrefs(generation) {
         const prefs = await storage.get('networthChartPrefs', 'networthHistory', {});
+        if (generation !== this._generation) return;
         if (prefs.connectGaps !== undefined) this.connectGaps = prefs.connectGaps;
         if (prefs.showBars !== undefined) this.showBars = prefs.showBars;
         if (prefs.movingAvgWindow !== undefined) this.movingAvgWindow = prefs.movingAvgWindow;
@@ -132,14 +135,10 @@ class NetworthHistoryChart {
      * Open the chart modal
      */
     async openModal() {
-        // Ensure preferences are loaded before building UI
-        await this._loadChartPrefs();
-
-        // Remove existing modal if any
-        const existing = document.getElementById('mwi-nw-chart-modal');
-        if (existing) {
-            existing.remove();
-        }
+        this.closeModal();
+        const generation = this._generation;
+        await this._loadChartPrefs(generation);
+        if (generation !== this._generation) return;
 
         // Create modal container
         const modal = document.createElement('div');
@@ -1100,7 +1099,7 @@ class NetworthHistoryChart {
         // Close if already open
         const existing = document.getElementById('mwi-nw-24h-breakdown');
         if (existing) {
-            existing.remove();
+            this._dismissBreakdown();
             return;
         }
 
@@ -1133,19 +1132,19 @@ class NetworthHistoryChart {
         this.render24hBreakdown(container);
         document.body.appendChild(container);
 
-        // Close popout when clicking outside
-        const closeHandler = (e) => {
-            if (!container.contains(e.target) && e.target !== toggle && !toggle.contains(e.target)) {
-                container.remove();
-                document.removeEventListener('mousedown', closeHandler);
-            }
+        // The toggle opens on click, after the opening mousedown has already fired.
+        this._breakdownOutsideHandler = (e) => {
+            if (!container.contains(e.target) && !toggle.contains(e.target)) this._dismissBreakdown();
         };
-        // Delay so the current click doesn't immediately close it.
-        // Guard against race: if the popout is removed before the timer fires, skip attaching.
-        setTimeout(() => {
-            if (!document.body.contains(container)) return;
-            document.addEventListener('mousedown', closeHandler);
-        }, 0);
+        document.addEventListener('mousedown', this._breakdownOutsideHandler);
+    }
+
+    _dismissBreakdown() {
+        document.getElementById('mwi-nw-24h-breakdown')?.remove();
+        if (this._breakdownOutsideHandler) {
+            document.removeEventListener('mousedown', this._breakdownOutsideHandler);
+            this._breakdownOutsideHandler = null;
+        }
     }
 
     /**
@@ -1714,6 +1713,7 @@ class NetworthHistoryChart {
     }
 
     closeModal() {
+        this._generation++;
         this._dismissDeletePopup();
 
         if (this.chartInstance) {
@@ -1721,11 +1721,7 @@ class NetworthHistoryChart {
             this.chartInstance = null;
         }
 
-        // Remove 24h breakdown popout if open
-        const breakdown = document.getElementById('mwi-nw-24h-breakdown');
-        if (breakdown) {
-            breakdown.remove();
-        }
+        this._dismissBreakdown();
 
         const modal = document.getElementById('mwi-nw-chart-modal');
         if (modal) {

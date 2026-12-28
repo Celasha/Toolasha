@@ -161,10 +161,16 @@ export function buildOwnedEnhancementIndex(characterItems) {
     return index;
 }
 
+function isBaseInventoryItem(item) {
+    return item.itemLocationHrid === INVENTORY_LOCATION && getOwnedEnhancementLevel(item) === 0;
+}
+
 function buildInventoryResolutionIndex(characterItems) {
     const itemsByHrid = new Map();
-    const inventoryPresence = new Set();
+    const inventoryPresence = new Map();
+    let position = -1;
     for (const item of characterItems || []) {
+        position++;
         const itemHrid = item?.itemHrid;
         if (!itemHrid || item.count === 0) continue;
 
@@ -172,9 +178,7 @@ function buildInventoryResolutionIndex(characterItems) {
         if (ownedItems) ownedItems.push(item);
         else itemsByHrid.set(itemHrid, [item]);
 
-        if (item.itemLocationHrid === INVENTORY_LOCATION && getOwnedEnhancementLevel(item) === 0) {
-            inventoryPresence.add(itemHrid);
-        }
+        if (isBaseInventoryItem(item)) inventoryPresence.set(itemHrid, position);
     }
     return { itemsByHrid, inventoryPresence };
 }
@@ -329,6 +333,7 @@ class LoadoutState {
         this.persistenceReady = false;
         this.updateListeners = new Set();
         this.inventoryResolutionSignatures = new Map();
+        this.consumablePositions = new Map();
         // Effective snapshots are expensive to resolve: each equipment slot validates against
         // current ownership and consumables validate against inventory presence. Action-card
         // calculations can read the same saved loadout hundreds of times while mounting a
@@ -385,7 +390,9 @@ class LoadoutState {
 
         const generation = this.generation;
         if (this.authority === 'server') {
-            await this._persistCurrent(characterId, generation);
+            // Startup awaits this cache write when login beat IndexedDB. Do not hold every
+            // feature behind the save debounce used for subsequent loadout edits.
+            await this._persistCurrent(characterId, generation, true);
             return;
         }
 
@@ -504,8 +511,9 @@ class LoadoutState {
         const inventoryIndex = snapshots.length ? buildInventoryResolutionIndex(dataManager.getInventory?.()) : null;
         const nextSignatures = new Map();
         const nextResolved = new Map();
+        this.consumablePositions.clear();
         for (const [snapshotId, rawSnapshot] of snapshots) {
-            const resolved = this._resolveRawSnapshot(rawSnapshot, inventoryIndex);
+            const resolved = this._resolveAndTrackSnapshot(rawSnapshot, inventoryIndex);
             nextResolved.set(snapshotId, resolved);
             nextSignatures.set(snapshotId, this._buildResolutionSignature(resolved));
         }
@@ -531,6 +539,7 @@ class LoadoutState {
         this.authority = 'none';
         this.rawSnapshots = {};
         this.inventoryResolutionSignatures = new Map();
+        this.consumablePositions.clear();
         this.resolvedSnapshotCache = new Map();
         this.actionTypeSelectionIdCache = new Map();
 
@@ -586,6 +595,9 @@ class LoadoutState {
             this.authority = 'none';
             this._refreshResolvedState();
             this._emitUpdate();
+        } else {
+            // A resync can replace inventory without replacing the saved loadouts.
+            this.consumablePositions.clear();
         }
 
         if (this.persistenceReady && this.authority !== 'server') {
@@ -593,9 +605,41 @@ class LoadoutState {
         }
     }
 
+    _resolveAndTrackSnapshot(snapshot, inventoryIndex) {
+        const resolved = this._resolveRawSnapshot(snapshot, inventoryIndex);
+        // A position belongs to this saved slot's last resolution. Keep only referenced
+        // slots and never retain mutable inventory records or write to the raw snapshot.
+        for (const entry of [...snapshot.food, ...snapshot.drinks]) {
+            if (!entry?.itemHrid) continue;
+            this.consumablePositions.set(entry, inventoryIndex.inventoryPresence.get(entry.itemHrid));
+        }
+        return resolved;
+    }
+
     _onItemsUpdated(data) {
-        const changedHrids = new Set((data?.endCharacterItems || []).map((item) => item?.itemHrid).filter(Boolean));
+        const changedHrids = new Set();
+        for (const item of data?.endCharacterItems || []) {
+            // A legacy id-only update may have changed another slot in the same snapshot.
+            if (!item?.itemHrid) this.consumablePositions.clear();
+            else changedHrids.add(item.itemHrid);
+        }
         if (changedHrids.size === 0) return;
+
+        // Food and drinks depend only on the presence of one +0 inventory copy. Recheck
+        // the position against DataManager's live array: updates can be partial or stale,
+        // and a splice, move or in-place edit can invalidate the hint. A miss proves nothing.
+        const stillAvailable = new Set();
+        const needsConsumableResolution = (entry) => {
+            const { itemHrid } = entry;
+            if (!changedHrids.has(itemHrid)) return false;
+            const position = this.consumablePositions.get(entry);
+            if (position === undefined) return true;
+            if (stillAvailable.has(itemHrid)) return false;
+            const item = dataManager.characterItems?.[position];
+            if (item?.itemHrid !== itemHrid || item.count === 0 || !isBaseInventoryItem(item)) return true;
+            stillAvailable.add(itemHrid);
+            return false;
+        };
 
         // Effective highest-owned state changes with inventory/equipment, while raw saved
         // snapshots intentionally do not. Only notify consumers when a changed item is
@@ -604,14 +648,14 @@ class LoadoutState {
         let effectiveStateChanged = false;
 
         for (const [snapshotId, snapshot] of Object.entries(this.rawSnapshots)) {
-            const referencesChangedItem =
+            const needsResolution =
                 (snapshot.equipment || []).some((item) => changedHrids.has(item.itemHrid)) ||
-                (snapshot.food || []).some((item) => changedHrids.has(item.itemHrid)) ||
-                (snapshot.drinks || []).some((item) => changedHrids.has(item.itemHrid));
-            if (!referencesChangedItem) continue;
+                snapshot.food.some(needsConsumableResolution) ||
+                snapshot.drinks.some(needsConsumableResolution);
+            if (!needsResolution) continue;
 
             inventoryIndex ??= buildInventoryResolutionIndex(dataManager.getInventory?.());
-            const nextResolved = this._resolveRawSnapshot(snapshot, inventoryIndex);
+            const nextResolved = this._resolveAndTrackSnapshot(snapshot, inventoryIndex);
             const nextSignature = this._buildResolutionSignature(nextResolved);
             const previousSignature = this.inventoryResolutionSignatures.get(snapshotId);
             if (nextSignature !== previousSignature) {
@@ -702,13 +746,13 @@ class LoadoutState {
         void this._persistCurrent(characterId, generation);
     }
 
-    async _persistCurrent(characterId, generation) {
+    async _persistCurrent(characterId, generation, immediate = false) {
         if (!this.persistenceReady || !characterId) return false;
         if (generation !== this.generation || this.activeCharacterId !== characterId) return false;
 
         const snapshots = this._cloneRawSnapshots();
         try {
-            return await storage.setJSON(getStorageKey(characterId), snapshots, 'settings');
+            return await storage.setJSON(getStorageKey(characterId), snapshots, 'settings', immediate);
         } catch (error) {
             console.error('[LoadoutState] Failed to persist loadout cache:', error);
             return false;
@@ -843,7 +887,7 @@ class LoadoutState {
         let resolved = this.resolvedSnapshotCache.get(snapshotId);
         if (!resolved) {
             const inventoryIndex = buildInventoryResolutionIndex(dataManager.getInventory?.());
-            resolved = this._resolveRawSnapshot(this.rawSnapshots[snapshotId], inventoryIndex);
+            resolved = this._resolveAndTrackSnapshot(this.rawSnapshots[snapshotId], inventoryIndex);
             this.resolvedSnapshotCache.set(snapshotId, resolved);
             this.inventoryResolutionSignatures.set(snapshotId, this._buildResolutionSignature(resolved));
         }

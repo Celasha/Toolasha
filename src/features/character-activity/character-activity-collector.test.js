@@ -47,6 +47,7 @@ vi.mock('./character-activity-storage.js', () => ({
     }),
 }));
 
+const { saveAccountPreferences } = await import('./character-activity-storage.js');
 const { default: characterActivityCollector } = await import('./character-activity-collector.js');
 
 beforeEach(() => {
@@ -80,6 +81,7 @@ describe('lifecycle registration', () => {
         await characterActivityCollector.initialize();
 
         expect(mocks.savedRecords.get('char-a').immediate).toBe(true);
+        expect(saveAccountPreferences).toHaveBeenLastCalledWith(mocks.savedPrefs, true);
     });
 
     test('persisted record captures the current offline cap and MooPass expiry', async () => {

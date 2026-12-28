@@ -102,43 +102,18 @@ function pushXP(arr, d) {
     }
 }
 
-/**
- * Filter history to entries within a time interval from now.
- * @param {Array} arr - History array
- * @param {number} interval - Window in ms
- * @returns {Array}
- */
-function inLastInterval(arr, interval) {
+// Histories are compacted from the tail. XP rates only need the endpoints of
+// the same contiguous suffix, not a copy of every sample in the window.
+function intervalStart(arr, interval) {
     const now = Date.now();
-    const result = [];
-    for (let i = arr.length - 1; i >= 0; i--) {
-        if (now - arr[i].t <= interval) {
-            result.unshift(arr[i]);
-        } else {
-            break;
-        }
-    }
-    return result;
+    let start = arr.length;
+    while (start > 0 && now - arr[start - 1].t <= interval) start--;
+    return start;
 }
 
-/**
- * Keep at most one entry per interval (for chart resolution).
- * @param {Array} arr - History array
- * @param {number} interval - Minimum gap between kept entries
- * @returns {Array}
- */
-function keepOneInInterval(arr, interval) {
-    const filtered = [];
-    for (let i = arr.length - 1; i >= 0; i--) {
-        if (filtered.length === 0) {
-            filtered.unshift(arr[i]);
-        } else if (filtered[0].t - arr[i].t >= interval) {
-            filtered.unshift(arr[i]);
-        } else if (i === 0) {
-            filtered.unshift(arr[i]);
-        }
-    }
-    return filtered;
+function intervalRate(arr, interval) {
+    const first = intervalStart(arr, interval);
+    return first < arr.length - 1 ? calcXPH(arr[first], arr[arr.length - 1]) : 0;
 }
 
 /**
@@ -158,35 +133,31 @@ function calcXPH(prev, cur) {
 /**
  * Compute XP/hr stats for a history array.
  * @param {Array} arr - [{t, xp}, ...]
+ * @param {boolean} includeChart - Only the overview needs chart points.
  * @returns {{lastXPH: number, lastHourXPH: number, lastDayXPH: number, chart: Array}}
  */
-function calcStats(arr) {
+function calcStats(arr, includeChart) {
     const empty = { lastXPH: 0, lastHourXPH: 0, lastDayXPH: 0, chart: [] };
     if (!arr || arr.length < 2) return empty;
 
     // Last XP/h (between last two entries)
     const lastXPH = calcXPH(arr[arr.length - 2], arr[arr.length - 1]);
 
-    // Last hour XP/h
-    const last1h = inLastInterval(arr, WINDOW_1H);
-    const lastHourXPH = last1h.length >= 2 ? calcXPH(last1h[0], last1h[last1h.length - 1]) : 0;
-
-    // Last day XP/h
-    const last1d = inLastInterval(arr, WINDOW_1D);
-    const lastDayXPH = last1d.length >= 2 ? calcXPH(last1d[0], last1d[last1d.length - 1]) : 0;
-
-    // Chart: weekly data at 10m resolution
-    const last1w = inLastInterval(arr, WINDOW_1W);
-    const chartData = keepOneInInterval(last1w, WINDOW_10M);
+    const lastHourXPH = intervalRate(arr, WINDOW_1H);
+    const lastDayXPH = intervalRate(arr, WINDOW_1D);
     const chart = [];
-    for (let i = 1; i < chartData.length; i++) {
-        const prev = chartData[i - 1];
-        const cur = chartData[i];
-        chart.push({
-            t: cur.t,
-            tD: cur.t - prev.t,
-            xpH: calcXPH(prev, cur),
-        });
+    if (includeChart) {
+        // Sample backwards from the latest point. Always retain the oldest
+        // point in the week, even when the first bar spans less than 10 min.
+        const first = intervalStart(arr, WINDOW_1W);
+        let cur = arr[arr.length - 1];
+        for (let i = arr.length - 2; i >= first; i--) {
+            const prev = arr[i];
+            if (i !== first && cur.t - prev.t < WINDOW_10M) continue;
+            chart.push({ t: cur.t, tD: cur.t - prev.t, xpH: calcXPH(prev, cur) });
+            cur = prev;
+        }
+        chart.reverse();
     }
 
     return { lastXPH, lastHourXPH, lastDayXPH, chart };
@@ -252,13 +223,13 @@ function calcXPRemainingForLevel(currentXP, targetLevel, levelExperienceTable) {
  * @returns {number|null}
  */
 function calcStableRate(arr, windowMs) {
-    const inWindow = inLastInterval(arr, windowMs);
-    if (inWindow.length < 2) return null;
+    const first = intervalStart(arr, windowMs);
+    if (first >= arr.length - 1) return null;
 
-    const span = inWindow[inWindow.length - 1].t - inWindow[0].t;
-    if (span < windowMs * MIN_STABLE_SAMPLE_FRACTION) return null;
+    const latest = arr[arr.length - 1];
+    if (latest.t - arr[first].t < windowMs * MIN_STABLE_SAMPLE_FRACTION) return null;
 
-    return calcXPH(inWindow[0], inWindow[inWindow.length - 1]);
+    return calcXPH(arr[first], latest);
 }
 
 /**
@@ -557,19 +528,21 @@ class GuildXPTracker {
     /**
      * Get XP/hr stats for a guild.
      * @param {string} guildName
+     * @param {boolean} [includeChart=true] - Include weekly chart points.
      * @returns {{lastXPH: number, lastHourXPH: number, lastDayXPH: number, chart: Array}}
      */
-    getGuildStats(guildName) {
-        return calcStats(this.guildXPHistory[guildName]);
+    getGuildStats(guildName, includeChart = true) {
+        return calcStats(this.guildXPHistory[guildName], includeChart);
     }
 
     /**
      * Get XP/hr stats for a guild member.
      * @param {string} characterID
+     * @param {boolean} [includeChart=true] - Include weekly chart points.
      * @returns {{lastXPH: number, lastHourXPH: number, lastDayXPH: number, chart: Array}}
      */
-    getMemberStats(characterID) {
-        return calcStats(this.memberXPHistory[characterID]);
+    getMemberStats(characterID, includeChart = true) {
+        return calcStats(this.memberXPHistory[characterID], includeChart);
     }
 
     /**
@@ -671,7 +644,7 @@ class GuildXPTracker {
         const currentXP = this.getCurrentGuildXP(guildName);
         if (currentXP === null) return null;
 
-        const stats = this.getGuildStats(guildName);
+        const stats = this.getGuildStats(guildName, false);
         const rate = stats.lastDayXPH > 0 ? stats.lastDayXPH : stats.lastXPH;
         return calcTimeToLevel(currentXP, rate);
     }

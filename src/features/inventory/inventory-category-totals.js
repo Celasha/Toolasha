@@ -163,7 +163,8 @@ class InventoryCategoryTotals {
             labelEl.appendChild(span);
         }
 
-        span.textContent = formatKMB(total);
+        const text = formatKMB(total);
+        if (span.textContent !== text) span.textContent = text;
     }
 }
 

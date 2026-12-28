@@ -10,7 +10,7 @@ import webSocketHook from '../../core/websocket.js';
 import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
 import { formatKMB } from '../../utils/formatters.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
+import { getBarSkillHrid, removeXPLabel, updateXPLabel } from './xp-label.js';
 import { getSkillHridFromIconHref } from '../../utils/game-lookups.js';
 
 const STORE_NAME = 'xpHistory';
@@ -103,52 +103,18 @@ function pushXP(arr, d) {
     }
 }
 
-/**
- * Filter history to only entries within the given interval from now.
- * @param {Array} arr
- * @param {number} interval - ms
- * @returns {Array}
- */
-function inLastInterval(arr, interval) {
-    const now = Date.now();
-    const result = [];
-    for (let i = arr.length - 1; i >= 0; i--) {
-        if (now - arr[i].t <= interval) {
-            result.unshift(arr[i]);
-        } else {
-            break;
-        }
+/** Only the endpoints of the ten-minute window are used by the sidebar and tooltip. */
+function recentRate(history) {
+    if (history.length < 2) return 0;
+    const cutoff = Date.now() - WINDOW_10M;
+    const last = history[history.length - 1];
+    if (last.t < cutoff) return 0;
+    let first = last;
+    for (let i = history.length - 2; i >= 0 && history[i].t >= cutoff; i--) {
+        first = history[i];
     }
-    return result;
-}
-
-/**
- * Calculate XP/hr between two data points.
- * @param {{t: number, xp: number}} prev
- * @param {{t: number, xp: number}} cur
- * @returns {number} XP per hour
- */
-function calcXPH(prev, cur) {
-    const xpDelta = cur.xp - prev.xp;
-    const tDeltaMs = cur.t - prev.t;
-    return (xpDelta / tDeltaMs) * 3600000;
-}
-
-/**
- * Compute lastXPH (10-min window) and lastHourXPH (1-hr window) for a skill.
- * @param {Array} arr - History array for one skill
- * @returns {{lastXPH: number, lastHourXPH: number}}
- */
-function calcStats(arr) {
-    if (arr.length < 2) return { lastXPH: 0, lastHourXPH: 0 };
-
-    const last10m = inLastInterval(arr, WINDOW_10M);
-    const lastXPH = last10m.length >= 2 ? calcXPH(last10m[0], last10m[last10m.length - 1]) : 0;
-
-    const last1h = inLastInterval(arr, WINDOW_1H);
-    const lastHourXPH = last1h.length >= 2 ? calcXPH(last1h[0], last1h[last1h.length - 1]) : 0;
-
-    return { lastXPH, lastHourXPH };
+    const elapsed = last.t - first.t;
+    return elapsed > 0 ? ((last.xp - first.xp) / elapsed) * WINDOW_1H : 0;
 }
 
 /**
@@ -184,21 +150,25 @@ class XPTracker {
         this.characterId = null;
         this.xpHistory = {}; // skillId → [{t, xp}]
         this.combatSession = {}; // skillId → { startExp, startTime, lastExp }
-        this.timerRegistry = createTimerRegistry();
         this.unregisterObservers = [];
-        this.tooltipObserver = null;
+        this.lifecycle = 0;
+        this.historyRequest = 0;
+        this.loadingHistory = false;
     }
 
     async initialize() {
         if (this.initialized) return;
         if (!config.getSetting('xpTracker', true) && !config.getSetting('xpTracker_timeTillLevel', true)) return;
 
+        const lifecycle = ++this.lifecycle;
+        this.initialized = true;
+
         const characterInitHandler = async (data) => {
-            await this._onCharacterInit(data);
+            if (lifecycle === this.lifecycle) await this._onCharacterInit(data);
         };
 
         const actionCompletedHandler = (data) => {
-            this._onActionCompleted(data);
+            if (lifecycle === this.lifecycle) this._onActionCompleted(data);
         };
 
         dataManager.on('character_initialized', characterInitHandler);
@@ -232,9 +202,7 @@ class XPTracker {
         }
 
         // Watch for skill tooltip appearing
-        this._watchSkillTooltip();
-
-        this.initialized = true;
+        if (lifecycle === this.lifecycle) this._watchSkillTooltip();
     }
 
     /**
@@ -244,16 +212,25 @@ class XPTracker {
         const charId = data?.character?.id;
         if (!charId) return;
 
+        const request = ++this.historyRequest;
         this.characterId = charId;
         this.combatSession = {};
 
-        // Load persisted history for this character
-        const stored = await storage.get(`xpHistory_${charId}`, STORE_NAME, {});
-        this.xpHistory = stored;
-
+        // Keep actions arriving during the read isolated from the previous character.
+        const pending = {};
+        this.xpHistory = pending;
+        this.loadingHistory = true;
         const t = data.currentTimestamp ? +new Date(data.currentTimestamp) : Date.now();
+        // DataManager mutates its skill objects as actions finish during the read.
+        const characterSkills = (data.characterSkills || []).map(({ skillHrid, experience }) => ({
+            skillHrid,
+            experience,
+        }));
+        const stored = await storage.get(`xpHistory_${charId}`, STORE_NAME, {});
+        if (request !== this.historyRequest) return;
+        this.xpHistory = stored;
+        this.loadingHistory = false;
 
-        const characterSkills = data.characterSkills || [];
         characterSkills.forEach((skillEntry) => {
             const skillId = SKILL_HRID_TO_ID[skillEntry.skillHrid];
             if (!skillId) return;
@@ -264,6 +241,11 @@ class XPTracker {
 
             pushXP(this.xpHistory[skillId], { t, xp: skillEntry.experience });
         });
+
+        for (const [skillId, points] of Object.entries(pending)) {
+            const history = (this.xpHistory[skillId] ??= []);
+            for (const point of points) pushXP(history, point);
+        }
 
         // Don't await — write is fire-and-forget, no need to block initialization
         storage.set(`xpHistory_${charId}`, this.xpHistory, STORE_NAME);
@@ -305,6 +287,7 @@ class XPTracker {
             }
         });
 
+        if (this.loadingHistory) return;
         storage.set(`xpHistory_${this.characterId}`, this.xpHistory, STORE_NAME);
 
         this._updateNavBars();
@@ -336,79 +319,21 @@ class XPTracker {
     _updateNavBars() {
         if (!config.getSetting('xpTracker', true)) return;
 
-        const navEls = document.querySelectorAll('[class*="NavigationBar_nav"]');
-        navEls.forEach((navEl) => {
-            // Only process nav entries that have an XP bar
-            if (!navEl.querySelector('[class*="NavigationBar_currentExperience"]')) return;
-
-            // Resolve via the nav icon's sprite href, not the translated label text - the
-            // label is locale-dependent, the sprite fragment (last hrid segment) is not.
-            const useEl = navEl.querySelector('svg use');
-            const skillHrid = getSkillHridFromIconHref(useEl?.getAttribute('href'));
-            const skillId = skillHrid ? SKILL_HRID_TO_ID[skillHrid] : null;
-            if (!skillId) return;
-
+        const bars = document.querySelectorAll('[class*="NavigationBar_currentExperience"]');
+        for (const bar of bars) {
+            const skillId = SKILL_HRID_TO_ID[getBarSkillHrid(bar)];
             const history = this.xpHistory[skillId];
-            if (!history) return;
-
-            const stats = calcStats(history);
-            const rate = COMBAT_SKILL_IDS.has(skillId) ? this._calcSessionRate(skillId) : stats.lastXPH;
-
-            // Remove existing rate span (may be inline or standalone)
-            navEl.querySelector('.mwi-xp-rate')?.remove();
-
-            if (rate <= 0) return;
-
-            const rateText = `${formatKMB(rate)} xp/h`;
-            // Honor the shared border setting here too; otherwise the rate only gets the shadow by
-            // inheriting it from the Remaining XP element, which doesn't exist when that feature is off.
-            const textShadow = config.getSetting('skillRemainingXP_blackBorder', true)
-                ? 'text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 3px #000;'
-                : '';
-            const rateSpan = document.createElement('span');
-            rateSpan.className = 'mwi-xp-rate';
-            rateSpan.textContent = rateText;
-            rateSpan.style.cssText = `
-                font-size: 11px;
-                color: ${config.COLOR_XP_RATE};
-                font-weight: 600;
-                pointer-events: none;
-                white-space: nowrap;
-                ${textShadow}
-            `;
-
-            // Always place inline in a flex row — create the container if XP Left feature is off
-            let remainingXPEl = navEl.querySelector('.mwi-remaining-xp');
-            if (!remainingXPEl) {
-                const progressContainer = navEl.querySelector('[class*="NavigationBar_currentExperience"]')?.parentNode;
-                if (!progressContainer) return;
-                remainingXPEl = document.createElement('span');
-                remainingXPEl.className = 'mwi-remaining-xp';
-                remainingXPEl.dataset.xpTrackerOwned = '1';
-                remainingXPEl.style.cssText = `
-                    font-size: 11px;
-                    display: block;
-                    margin-top: -8px;
-                    text-align: center;
-                    width: 100%;
-                    pointer-events: none;
-                `;
-                progressContainer.insertBefore(
-                    remainingXPEl,
-                    progressContainer.querySelector('[class*="NavigationBar_currentExperience"]')?.nextSibling ?? null
-                );
-            }
-            remainingXPEl.style.display = 'flex';
-            remainingXPEl.style.justifyContent = 'center';
-            remainingXPEl.style.gap = '6px';
-            remainingXPEl.appendChild(rateSpan);
-        });
+            if (!history) continue;
+            const rate = COMBAT_SKILL_IDS.has(skillId) ? this._calcSessionRate(skillId) : recentRate(history);
+            updateXPLabel(bar, 'mwi-xp-rate', rate > 0 ? `${formatKMB(rate)} xp/h` : '', config.COLOR_XP_RATE);
+        }
     }
 
     /**
      * Watch for skill tooltip popup and inject time-to-level.
      */
     _watchSkillTooltip() {
+        const lifecycle = this.lifecycle;
         const unregister = domObserver.onClass(
             'XPTracker-SkillTooltip',
             'NavigationBar_navigationSkillTooltip',
@@ -417,7 +342,7 @@ class XPTracker {
                 // Retry after a frame in case children weren't rendered yet
                 if (tooltipEl.childElementCount < 4) {
                     requestAnimationFrame(() => {
-                        this._addTimeTillLevelUp(tooltipEl);
+                        if (lifecycle === this.lifecycle && tooltipEl.isConnected) this._addTimeTillLevelUp(tooltipEl);
                     });
                 }
             }
@@ -459,8 +384,7 @@ class XPTracker {
             return;
         }
 
-        const stats = calcStats(history);
-        const rate = COMBAT_SKILL_IDS.has(skillId) ? this._calcSessionRate(skillId) : stats.lastXPH;
+        const rate = COMBAT_SKILL_IDS.has(skillId) ? this._calcSessionRate(skillId) : recentRate(history);
         if (rate <= 0) {
             return;
         }
@@ -493,14 +417,18 @@ class XPTracker {
     }
 
     disable() {
-        this.timerRegistry.clearAll();
+        this.lifecycle++;
+        this.historyRequest++;
+        this.loadingHistory = false;
+        this.characterId = null;
+        this.xpHistory = {};
+        this.combatSession = {};
 
         this.unregisterObservers.forEach((fn) => fn());
         this.unregisterObservers = [];
 
-        document.querySelectorAll('.mwi-xp-rate').forEach((el) => el.remove());
+        document.querySelectorAll('.mwi-xp-rate').forEach(removeXPLabel);
         document.querySelectorAll('.mwi-xp-time-left').forEach((el) => el.remove());
-        document.querySelectorAll('.mwi-remaining-xp[data-xp-tracker-owned]').forEach((el) => el.remove());
 
         this.initialized = false;
     }

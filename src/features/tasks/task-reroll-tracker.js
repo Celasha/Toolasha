@@ -19,6 +19,7 @@ class TaskRerollTracker {
     constructor() {
         this.taskRerollData = new Map(); // key: taskId, value: { coinRerollCount, cowbellRerollCount }
         this.unregisterHandlers = [];
+        this.cardPassTimer = null;
         this.isInitialized = false;
         this.storeName = 'rerollSpending';
         this.timerRegistry = createTimerRegistry();
@@ -126,6 +127,8 @@ class TaskRerollTracker {
     cleanup() {
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
+        clearTimeout(this.cardPassTimer);
+        this.cardPassTimer = null;
         this.timerRegistry.clearAll();
         document.getElementById('mwi-task-action-min-height')?.remove();
         this.taskRerollData.clear();
@@ -290,9 +293,12 @@ class TaskRerollTracker {
 
         // Watch for individual tasks appearing
         const unregisterTask = domObserver.onClass('TaskRerollTracker-Task', 'RandomTask_randomTask', () => {
-            // Small delay to let task data settle
-            const taskTimeout = setTimeout(() => this.updateAllTaskDisplays(), 100);
-            this.timerRegistry.registerTimeout(taskTimeout);
+            // All cards in this burst share one pass, including the claimed-id set.
+            clearTimeout(this.cardPassTimer);
+            this.cardPassTimer = setTimeout(() => {
+                this.cardPassTimer = null;
+                this.updateAllTaskDisplays();
+            }, 100);
         });
         this.unregisterHandlers.push(unregisterTask);
     }

@@ -20,6 +20,18 @@ const STORAGE_KEY_PREFIX = 'networth_exclusions';
 
 /** @type {Array<{type: string, value: string}>|null} In-memory cache */
 let cache = null;
+let cacheKey = null;
+const byType = new Map();
+
+// Preserve the ordered storage format, but do not scan it twice per inventory item.
+function replaceCache(list) {
+    cache = list;
+    byType.clear();
+    for (const { type, value } of list || []) {
+        if (!byType.has(type)) byType.set(type, new Set());
+        byType.get(type).add(value);
+    }
+}
 
 /**
  * Get the character-scoped storage key.
@@ -32,11 +44,18 @@ function getStorageKey() {
 
 /**
  * Load exclusions from storage into memory.
- * @returns {Promise<Array<{type: string, value: string}>>}
+ * @returns {Promise<Array<{type: string, value: string}>|null>} Null when a different character took over
  */
 async function loadExclusions() {
+    const key = getStorageKey();
+    if (cacheKey !== key) {
+        cacheKey = key;
+        replaceCache(null);
+    }
     if (cache === null) {
-        cache = (await storage.getJSON(getStorageKey(), 'settings', [])) || [];
+        const list = await storage.getJSON(key, 'settings', []);
+        if (cacheKey !== key) return null;
+        if (cache === null) replaceCache(list || []);
     }
     return cache;
 }
@@ -64,8 +83,7 @@ export function getExclusions() {
  * @returns {boolean}
  */
 export function isExcluded(type, value) {
-    const list = cache ?? [];
-    return list.some((e) => e.type === type && e.value === value);
+    return byType.get(type)?.has(value) ?? false;
 }
 
 /**
@@ -76,11 +94,12 @@ export function isExcluded(type, value) {
  */
 export async function addExclusion(type, value) {
     const list = await loadExclusions();
-    if (!list.some((e) => e.type === type && e.value === value)) {
+    if (!list || list !== cache || cacheKey !== getStorageKey()) return;
+    if (!isExcluded(type, value)) {
         list.push({ type, value });
-        cache = list;
+        replaceCache(list);
         // Fire-and-forget: persist in background so the UI updates instantly
-        storage.setJSON(getStorageKey(), list, 'settings');
+        storage.setJSON(cacheKey, list, 'settings');
     }
 }
 
@@ -92,12 +111,13 @@ export async function addExclusion(type, value) {
  */
 export async function removeExclusion(type, value) {
     const list = await loadExclusions();
+    if (!list || list !== cache || cacheKey !== getStorageKey()) return;
     const idx = list.findIndex((e) => e.type === type && e.value === value);
     if (idx !== -1) {
         list.splice(idx, 1);
-        cache = list;
+        replaceCache(list);
         // Fire-and-forget: persist in background so the UI updates instantly
-        storage.setJSON(getStorageKey(), list, 'settings');
+        storage.setJSON(cacheKey, list, 'settings');
     }
 }
 
@@ -106,6 +126,7 @@ export async function removeExclusion(type, value) {
  * @returns {Promise<void>}
  */
 export async function clearExclusions() {
-    cache = [];
-    storage.setJSON(getStorageKey(), [], 'settings');
+    cacheKey = getStorageKey();
+    replaceCache([]);
+    storage.setJSON(cacheKey, [], 'settings');
 }

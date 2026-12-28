@@ -18,7 +18,6 @@ import {
 } from '../../utils/formatters.js';
 import { getItemName, getActionName } from '../../utils/game-i18n.js';
 import { createCollapsibleSection } from '../../utils/ui-components.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { calculateExperienceMultiplier } from '../../utils/experience-parser.js';
 import { calculateActionsPerHour } from '../../utils/profit-helpers.js';
 import { calculateMultiLevelProgress } from '../../utils/experience-calculator.js';
@@ -50,10 +49,13 @@ export class AlchemyProfitDisplay {
         this.updateTimeout = null;
         this.lastFingerprint = null;
         this.isInitialized = false;
-        this.timerRegistry = createTimerRegistry();
+        this.observedComponent = null;
+        this.contentChangeTimeout = null;
+        this.unregisterReady = null;
         this.equipmentChangeHandler = null;
         this.sectionExpanded = new Map(); // Persistent expand/collapse state across rebuilds
         this.cachedInputField = null; // Cache input field since it gets removed when action starts
+        this.unsubscribeRepeatInput = null;
         this._alchemyTargetLevel = null;
         this.inlineXpPerHour = 0;
         this.catalystWhatIfUnsubscribe = null;
@@ -84,6 +86,11 @@ export class AlchemyProfitDisplay {
 
         // Listen for equipment changes (alchemy allows equipment changes while panel is open)
         this.equipmentChangeHandler = () => {
+            // This event also fires for every inventory change outside Alchemy.
+            if (!this.observedComponent?.isConnected) {
+                if (this.observedComponent) this.disconnectPanel();
+                return;
+            }
             // Debounce to avoid excessive updates
             clearTimeout(this.equipmentChangeTimeout);
             this.equipmentChangeTimeout = setTimeout(() => {
@@ -129,23 +136,34 @@ export class AlchemyProfitDisplay {
      * Setup DOM observer to watch for alchemy panel
      */
     setupObserver() {
-        // Observer for alchemy component appearing
+        const mount = (component) => {
+            if (!component?.isConnected) return;
+            this.setupContentObserver(component);
+            this.checkAndUpdateDisplay();
+        };
         this.unregisterObserver = domObserver.onClass(
             'AlchemyProfitDisplay',
             'SkillActionDetail_alchemyComponent',
-            (alchemyComponent) => {
-                this.checkAndUpdateDisplay();
-                // Setup content observer when alchemy component appears
-                this.setupContentObserver(alchemyComponent);
-            }
+            mount
         );
+        this.unregisterReady = domObserver.onReady('AlchemyProfitDisplay', () => {
+            mount(document.querySelector('[class*="SkillActionDetail_alchemyComponent"]'));
+        });
+    }
 
-        // Initial check for existing panel
-        const existingComponent = document.querySelector('[class*="SkillActionDetail_alchemyComponent"]');
-        if (existingComponent) {
-            this.checkAndUpdateDisplay();
-            this.setupContentObserver(existingComponent);
-        }
+    /** @private */
+    disconnectPanel() {
+        clearTimeout(this.contentChangeTimeout);
+        clearTimeout(this.updateTimeout);
+        this.contentChangeTimeout = null;
+        this.updateTimeout = null;
+        this.contentObserver?.disconnect();
+        this.tabObserver?.disconnect();
+        this.contentObserver = null;
+        this.tabObserver = null;
+        this.observedComponent = null;
+        this.cachedInputField = null;
+        if (this.displayElement && !this.displayElement.isConnected) this.removeDisplay();
     }
 
     /**
@@ -154,23 +172,18 @@ export class AlchemyProfitDisplay {
      * @param {HTMLElement} alchemyComponent - The alchemy component container
      */
     setupContentObserver(alchemyComponent) {
-        // Don't create duplicate observers
-        if (this.contentObserver) {
-            this.contentObserver.disconnect();
-        }
-        if (this.tabObserver) {
-            this.tabObserver.disconnect();
-        }
-
-        // Debounce timer for update calls
-        let debounceTimer = null;
+        // The shared ready and mount callbacks may both report a single panel.
+        // Keep the pending render that already recorded its fingerprint.
+        if (this.observedComponent === alchemyComponent) return;
+        this.disconnectPanel();
+        this.observedComponent = alchemyComponent;
 
         const triggerUpdate = () => {
-            if (debounceTimer) {
-                clearTimeout(debounceTimer);
-            }
-            debounceTimer = setTimeout(() => {
-                this.checkAndUpdateDisplay();
+            clearTimeout(this.contentChangeTimeout);
+            this.contentChangeTimeout = setTimeout(() => {
+                this.contentChangeTimeout = null;
+                if (alchemyComponent.isConnected) this.checkAndUpdateDisplay();
+                else this.disconnectPanel();
             }, 50);
         };
 
@@ -259,6 +272,10 @@ export class AlchemyProfitDisplay {
     checkAndUpdateDisplay() {
         // Query current DOM state
         const alchemyComponent = document.querySelector('[class*="SkillActionDetail_alchemyComponent"]');
+        if (!alchemyComponent) {
+            if (this.displayElement) this.removeDisplay();
+            return;
+        }
         const instructionsEl = document.querySelector('[class*="SkillActionDetail_instructions"]');
         const infoContainer = document.querySelector('[class*="SkillActionDetail_info"]');
 
@@ -311,9 +328,9 @@ export class AlchemyProfitDisplay {
         }
 
         this.updateTimeout = setTimeout(() => {
-            this.updateDisplay(infoContainer);
+            this.updateTimeout = null;
+            if (infoContainer.isConnected) this.updateDisplay(infoContainer);
         }, 100);
-        this.timerRegistry.registerTimeout(this.updateTimeout);
     }
 
     /**
@@ -1615,10 +1632,13 @@ export class AlchemyProfitDisplay {
             updateTotalTime();
 
             // Watch for input changes
-            const updateOnInput = () => updateTotalTime();
-            const updateOnChange = () => updateTotalTime();
-            inputField.addEventListener('input', updateOnInput);
-            inputField.addEventListener('change', updateOnChange);
+            this.unsubscribeRepeatInput?.();
+            inputField.addEventListener('input', updateTotalTime);
+            inputField.addEventListener('change', updateTotalTime);
+            this.unsubscribeRepeatInput = () => {
+                inputField.removeEventListener('input', updateTotalTime);
+                inputField.removeEventListener('change', updateTotalTime);
+            };
 
             // Create summary for collapsed view (dynamic based on input)
             const getSummary = () => {
@@ -1966,6 +1986,8 @@ export class AlchemyProfitDisplay {
      * depending on which rendered (Profitability alone is legitimately absent).
      */
     removeDisplay() {
+        this.unsubscribeRepeatInput?.();
+        this.unsubscribeRepeatInput = null;
         removeInlineXpRate(document, 'alchemy');
         this.inlineXpPerHour = 0;
 
@@ -2032,17 +2054,9 @@ export class AlchemyProfitDisplay {
             this.buffsChangeHandler = null;
         }
 
-        if (this.contentObserver) {
-            this.contentObserver.disconnect();
-            this.contentObserver = null;
-        }
-
-        if (this.tabObserver) {
-            this.tabObserver.disconnect();
-            this.tabObserver = null;
-        }
-
-        this.timerRegistry.clearAll();
+        this.disconnectPanel();
+        this.unregisterReady?.();
+        this.unregisterReady = null;
 
         if (this.unregisterObserver) {
             this.unregisterObserver();

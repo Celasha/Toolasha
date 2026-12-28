@@ -48,6 +48,19 @@ describe('calculateEquipmentScore - value-once-fan-out (TLA-041 / PB-19, PB-20)'
         expect(result.skiller.score).toBeCloseTo(10); // same computed cost fans into both (PB-19)
     });
 
+    test('wearables outside both score domains never need acquisition or enhancement pricing', async () => {
+        mocks.itemDetailMap['/items/outfit'] = { name: 'Outfit' };
+        classifyEquipmentItem.mockReturnValue({ combat: false, skiller: false });
+        const result = await calculateEquipmentScore(
+            { profile: { wearableItemMap: { outfit: { itemHrid: '/items/outfit' } } } },
+            {}
+        );
+        expect(resolveEquipmentItemCost).not.toHaveBeenCalled();
+        expect(result.hasEquipmentData).toBe(true);
+        expect(result.combat.breakdown).toEqual([]);
+        expect(result.skiller.breakdown).toEqual([]);
+    });
+
     test('combat-only and skiller-only items each contribute to only their own domain', async () => {
         mocks.itemDetailMap['/items/sword'] = { name: 'Sword', equipmentDetail: {} };
         mocks.itemDetailMap['/items/hoe'] = { name: 'Hoe', equipmentDetail: {} };

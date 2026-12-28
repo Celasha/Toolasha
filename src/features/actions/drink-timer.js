@@ -13,11 +13,22 @@ import { calculateDrinkRemainingSeconds, calculateQueueTimeSeconds } from '../..
 import { getItemName } from '../../utils/game-i18n.js';
 
 const SECONDS_PER_HOUR = 3600;
+const SLOT_CLASS = 'ActionTypeConsumableSlots_actionTypeConsumableSlots';
+const SLOT_SELECTOR = `[class*="${SLOT_CLASS}"]`;
+const PANEL_CLASSES = [
+    'GatheringProductionSkillPanel_consumablesContainer',
+    'AlchemyPanel_consumablesContainer',
+    'EnhancingPanel_consumablesContainer',
+];
+const PANEL_SELECTOR = PANEL_CLASSES.map((name) => `[class*="${name}"]`).join(', ');
 
 class DrinkTimer {
     constructor() {
         this.initialized = false;
         this.observers = [];
+        this.panels = new Set();
+        this.pendingSlots = new Set();
+        this.renderedTimers = new WeakMap();
     }
 
     /**
@@ -37,24 +48,33 @@ class DrinkTimer {
         if (this.initialized) return;
         if (!config.getSetting('drinkTimer')) return;
 
-        const unregister = domObserver.onClass(
-            'DrinkTimer',
-            'GatheringProductionSkillPanel_consumablesContainer',
-            (el) => this._updatePanel(el)
+        // The slots may arrive after the wrapper, or before React assigns the wrapper's
+        // class. Keep unresolved slots as local anchors for the next inventory update.
+        const trackPanel = (element) => {
+            if (!element.isConnected) return;
+            this._pruneDetached();
+            if (element.matches(SLOT_SELECTOR)) {
+                const panel = element.closest(PANEL_SELECTOR);
+                if (!panel) {
+                    this.pendingSlots.add(element);
+                    return;
+                }
+                this.panels.add(panel);
+                this._updatePanel(panel);
+            } else {
+                this.panels.add(element);
+                this._updatePanel(element);
+            }
+        };
+        this.observers.push(domObserver.onClass('DrinkTimer', [...PANEL_CLASSES, SLOT_CLASS], trackPanel));
+        this.observers.push(
+            domObserver.onReady('DrinkTimer', () => {
+                document.querySelectorAll(PANEL_SELECTOR).forEach(trackPanel);
+                document.querySelectorAll(SLOT_SELECTOR).forEach((slot) => {
+                    if (!slot.closest(PANEL_SELECTOR)) this.pendingSlots.add(slot);
+                });
+            })
         );
-        this.observers.push(unregister);
-
-        const unregisterAlchemy = domObserver.onClass('DrinkTimer-Alchemy', 'AlchemyPanel_consumablesContainer', (el) =>
-            this._updatePanel(el)
-        );
-        this.observers.push(unregisterAlchemy);
-
-        const unregisterEnhancing = domObserver.onClass(
-            'DrinkTimer-Enhancing',
-            'EnhancingPanel_consumablesContainer',
-            (el) => this._updatePanel(el)
-        );
-        this.observers.push(unregisterEnhancing);
 
         const onUpdate = () => this._updateAllPanels();
         dataManager.on('consumables_updated', onUpdate);
@@ -64,42 +84,43 @@ class DrinkTimer {
             dataManager.off('items_updated', onUpdate);
         });
 
-        this._updateAllPanels();
         this.initialized = true;
     }
 
+    _pruneDetached() {
+        for (const panel of this.panels) if (!panel.isConnected) this.panels.delete(panel);
+        for (const slot of this.pendingSlots) if (!slot.isConnected) this.pendingSlots.delete(slot);
+    }
+
     _updateAllPanels() {
-        document.querySelectorAll('[class*="GatheringProductionSkillPanel_consumablesContainer"]').forEach((el) => {
-            this._updatePanel(el);
-        });
-        document.querySelectorAll('[class*="AlchemyPanel_consumablesContainer"]').forEach((el) => {
-            this._updatePanel(el);
-        });
-        document.querySelectorAll('[class*="EnhancingPanel_consumablesContainer"]').forEach((el) => {
-            this._updatePanel(el);
-        });
+        this._pruneDetached();
+        for (const slot of this.pendingSlots) {
+            const panel = slot.closest(PANEL_SELECTOR);
+            if (panel) {
+                this.panels.add(panel);
+                this.pendingSlots.delete(slot);
+            }
+        }
+        for (const panel of this.panels) {
+            if (panel.matches(PANEL_SELECTOR)) this._updatePanel(panel);
+        }
     }
 
     _updatePanel(consumablesContainer) {
-        consumablesContainer.querySelector('.mwi-drink-timer')?.remove();
-
-        const slotsEl = consumablesContainer.querySelector(
-            '[class*="ActionTypeConsumableSlots_actionTypeConsumableSlots"]'
-        );
-        if (!slotsEl) return;
-
-        const actionTypeHrid = this._getActionTypeHrid(slotsEl);
-        if (!actionTypeHrid || actionTypeHrid === '/action_types/combat') return;
-
-        const drinks = calculateDrinkRemainingSeconds(actionTypeHrid);
-        if (!drinks.length) return;
+        const previous = consumablesContainer.querySelector('.mwi-drink-timer');
+        const slotsEl = consumablesContainer.querySelector(SLOT_SELECTOR);
+        const actionTypeHrid = slotsEl && this._getActionTypeHrid(slotsEl);
+        const drinks =
+            actionTypeHrid && actionTypeHrid !== '/action_types/combat'
+                ? calculateDrinkRemainingSeconds(actionTypeHrid)
+                : [];
+        if (!drinks.length) {
+            previous?.remove();
+            return;
+        }
 
         const thresholdSeconds = config.getSettingValue('drinkTimer_warningThreshold', 24) * SECONDS_PER_HOUR;
         const queueSeconds = calculateQueueTimeSeconds(actionTypeHrid);
-
-        const wrapper = document.createElement('div');
-        wrapper.className = 'mwi-drink-timer';
-        wrapper.style.cssText = 'padding: 3px 8px 4px; font-size: 11px; line-height: 1.5;';
 
         // Per-drink time row
         const drinkParts = drinks.map(({ itemHrid, name, totalSeconds }) => {
@@ -110,9 +131,8 @@ class DrinkTimer {
             const titleAttr = low ? ` title="${t('warningHover.lowDrinkSupply')}"` : '';
             return `<span style="color:${color};"${titleAttr}>${prefix}${getItemName(itemHrid, name)}: ${this._formatTime(totalSeconds)}</span>`;
         });
-        const drinkRow = document.createElement('div');
-        drinkRow.innerHTML = drinkParts.join('<span style="color:#4b5563;"> · </span>');
-        wrapper.appendChild(drinkRow);
+        const drinkHtml = drinkParts.join('<span style="color:#4b5563;"> · </span>');
+        let warning = '';
 
         // Queue warning row
         if (queueSeconds > 0) {
@@ -120,17 +140,32 @@ class DrinkTimer {
             const shortfall = queueSeconds - minDrinkSeconds;
             if (shortfall > 0) {
                 const shortDrink = drinks.find((d) => d.totalSeconds === minDrinkSeconds);
-                const queueRow = document.createElement('div');
-                queueRow.style.color = '#f0a830';
-                queueRow.textContent = t('drinkTimer.queueOutlastsWarning', {
+                warning = t('drinkTimer.queueOutlastsWarning', {
                     queueTime: this._formatTime(queueSeconds),
                     drinkName: getItemName(shortDrink.itemHrid, shortDrink.name),
                     shortfallTime: this._formatTime(shortfall),
                 });
-                wrapper.appendChild(queueRow);
             }
         }
 
+        // Counts change much more often than the displayed minutes or days.
+        const last = this.renderedTimers.get(previous);
+        if (previous === slotsEl.nextElementSibling && last?.drinkHtml === drinkHtml && last.warning === warning)
+            return;
+        previous?.remove();
+        const wrapper = document.createElement('div');
+        wrapper.className = 'mwi-drink-timer';
+        wrapper.style.cssText = 'padding: 3px 8px 4px; font-size: 11px; line-height: 1.5;';
+        const drinkRow = document.createElement('div');
+        drinkRow.innerHTML = drinkHtml;
+        wrapper.appendChild(drinkRow);
+        if (warning) {
+            const queueRow = document.createElement('div');
+            queueRow.style.color = '#f0a830';
+            queueRow.textContent = warning;
+            wrapper.appendChild(queueRow);
+        }
+        this.renderedTimers.set(wrapper, { drinkHtml, warning });
         slotsEl.insertAdjacentElement('afterend', wrapper);
     }
 
@@ -165,6 +200,8 @@ class DrinkTimer {
     cleanup() {
         this.observers.forEach((fn) => fn());
         this.observers = [];
+        this.panels.clear();
+        this.pendingSlots.clear();
         document.querySelectorAll('.mwi-drink-timer').forEach((el) => el.remove());
         this.initialized = false;
     }

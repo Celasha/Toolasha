@@ -404,8 +404,9 @@ class MarketAPI {
                 );
                 // Clear old patches (they may have corrupted data)
                 this.pricePatchs = {};
-                await storage.set(this.CACHE_KEY_PATCHES, {}, 'settings');
-                await storage.set(this.CACHE_KEY_MIGRATION, this.CURRENT_MIGRATION_VERSION, 'settings');
+                // Startup awaits both migration writes in order. Skip the normal three-second debounce.
+                await storage.set(this.CACHE_KEY_PATCHES, {}, 'settings', true);
+                await storage.set(this.CACHE_KEY_MIGRATION, this.CURRENT_MIGRATION_VERSION, 'settings', true);
                 console.log('[MarketAPI] Price patches cleared due to migration');
                 return;
             }

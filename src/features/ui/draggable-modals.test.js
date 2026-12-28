@@ -74,6 +74,72 @@ describe('DraggableModals off-screen clamping', () => {
         callback(content);
     }
 
+    test('an idle modal needs no body observer or document mouse handlers', async () => {
+        const feature = makeFeature();
+        const { contentEl } = makeModalContent();
+        const listen = vi.spyOn(document, 'addEventListener');
+        const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+        try {
+            await initAndEmit(feature, contentEl);
+            expect(observe).not.toHaveBeenCalled();
+            expect(listen.mock.calls.some(([event]) => ['mousemove', 'mouseup'].includes(event))).toBe(false);
+        } finally {
+            listen.mockRestore();
+            observe.mockRestore();
+        }
+    });
+
+    test('saves on release and cancels an active drag on disable or detachment', async () => {
+        vi.stubGlobal(
+            'DOMMatrix',
+            class {
+                constructor(value) {
+                    const match = value.match(/translate\((-?\d+)px, (-?\d+)px\)/);
+                    this.m41 = Number(match?.[1] || 0);
+                    this.m42 = Number(match?.[2] || 0);
+                }
+            }
+        );
+        const feature = makeFeature();
+        const { modalBox, contentEl } = makeModalContent();
+        modalBox.getBoundingClientRect = () => ({ left: 100, top: 100, width: 300 });
+        await initAndEmit(feature, contentEl);
+        const startDrag = () => contentEl.querySelector('.mwi-drag-bar').dispatchEvent(new MouseEvent('mousedown'));
+        const move = () => document.dispatchEvent(new MouseEvent('mousemove', { clientX: 20, clientY: 10 }));
+        const endDrag = () => document.dispatchEvent(new MouseEvent('mouseup'));
+        startDrag();
+        move();
+        expect(modalBox.style.transform).toBe('translate(20px, 10px)');
+        endDrag();
+        expect(storageSet).toHaveBeenCalledWith('modalPositions3', { 'Sell Listing': { dx: 20, dy: 10 } }, 'settings');
+        startDrag();
+        feature.disable();
+        expect(contentEl.querySelector('.mwi-drag-bar')).toBeNull();
+        expect(modalBox.dataset.mwiDraggable).toBeUndefined();
+        move();
+        endDrag();
+        await initAndEmit(feature, contentEl);
+        startDrag();
+        modalBox.remove();
+        endDrag();
+        expect(storageSet).toHaveBeenCalledTimes(1);
+    });
+
+    test('a stale saved-position frame cannot move a removed dialog or save a bad offset', async () => {
+        let frame;
+        vi.stubGlobal('requestAnimationFrame', (callback) => {
+            frame = callback;
+        });
+        storageGet.mockResolvedValue({ 'Sell Listing': { dx: 5, dy: -9000 } });
+        const feature = makeFeature();
+        const { modalBox, contentEl } = makeModalContent();
+        await initAndEmit(feature, contentEl);
+        modalBox.remove();
+        frame();
+        expect(storageSet).not.toHaveBeenCalled();
+        expect(modalBox.style.transform).toBe('');
+    });
+
     test('_clampOffset keeps the top edge from going above the viewport', () => {
         const feature = makeFeature();
         const naturalRect = { left: 100, top: 100, width: 300 };

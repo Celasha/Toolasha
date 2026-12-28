@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { getEnhancingParams } from '../../utils/enhancement-config.js';
+import { getItemPrices } from '../../utils/market-data.js';
 
 const {
     mockGetInitClientData,
@@ -404,6 +406,44 @@ describe('calculateNetworth - exclusions (TLA-037)', () => {
         });
         setExclusions([]);
         mockGetAllSnapshots.mockReturnValue([]);
+    });
+
+    test('indexes recipes once per action map and keeps primary prefetch separate from byproduct pricing', async () => {
+        const data = gameData([item('/items/result', { count: 2 }), item('/items/other'), item('/items/sword')]);
+        const readRecipe = vi.fn(() => ({
+            outputItems: [item('/items/first'), item('/items/result', { count: 2 })],
+            inputItems: [item('/items/input', { count: 5 })],
+            upgradeItemHrid: '/items/coin',
+        }));
+        data.actionDetailMap = {
+            get byproduct() {
+                return readRecipe();
+            },
+            primary: {
+                outputItems: [item('/items/result')],
+                inputItems: [item('/items/dust')],
+                upgradeItemHrid: '/items/base',
+            },
+            base: { outputItems: [item('/items/base')], inputItems: [item('/items/ore')] },
+            duplicate: { outputItems: [item('/items/result')], inputItems: [item('/items/ignored')] },
+        };
+        mockGetInitClientData.mockReturnValue(data);
+        mockGetCombinedData.mockReturnValue(data);
+        getItemPrices.mockReturnValueOnce({ ask: 10 }).mockReturnValueOnce({ ask: 20 });
+
+        expect((await calculateNetworth()).totalNetworth).toBe(1046);
+        expect((await calculateNetworth()).totalNetworth).toBe(1091);
+        expect(readRecipe).toHaveBeenCalledTimes(1);
+        expect(getEnhancingParams).not.toHaveBeenCalled();
+        const fetched = mockGetPricesBatch.mock.calls[0][0].map((entry) => entry.itemHrid);
+        expect(fetched).toEqual(expect.arrayContaining(['/items/base', '/items/dust', '/items/ore']));
+        expect(fetched).not.toContain('/items/input');
+        expect(fetched).not.toContain('/items/ignored');
+
+        data.actionDetailMap = {
+            replacement: { outputItems: [item('/items/result')], upgradeItemHrid: '/items/coin' },
+        };
+        expect((await calculateNetworth()).totalNetworth).toBe(1002);
     });
 
     test('NWX-01: currency not excluded -> coin included normally', async () => {
@@ -883,6 +923,17 @@ describe('calculateNetworth - market listings', () => {
             total: 778,
             items: [{ type: 'assetType', value: 'listings', amount: 778 }],
         });
+    });
+
+    test('a listing worker that outlives its character cannot repopulate the pricing cache', async () => {
+        let current = true;
+        mockCalculateEnhancementStatsBatch.mockImplementationOnce(async () => {
+            current = false;
+            return [swordStats, shieldStats];
+        });
+        await calculateNetworth(() => current);
+        expect(mockCalculateEnhancementStatsBatch).toHaveBeenCalledOnce();
+        expect(mockCalculateEnhancementPath).not.toHaveBeenCalled();
     });
 
     test('falls back to the same sequential valuation if the worker is unavailable', async () => {

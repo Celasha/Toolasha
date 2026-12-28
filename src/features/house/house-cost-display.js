@@ -59,6 +59,21 @@ function getGameObject() {
     return null;
 }
 
+// Match the native row's first-stack count and the marketplace's summed stacks
+// from one inventory snapshot. Only unenhanced, unequipped stock is usable.
+function getConstructionStock(costData) {
+    const stock = new Map(costData.materials.map(({ itemHrid }) => [itemHrid, { total: 0 }]));
+    if (costData.coins > 0) stock.set('/items/coin', { total: 0 });
+    for (const item of dataManager.getInventory() || []) {
+        if (item.itemLocationHrid !== '/item_locations/inventory' || item.enhancementLevel) continue;
+        const entry = stock.get(item.itemHrid);
+        if (!entry) continue;
+        entry.first ??= item.count || 0;
+        entry.total += item.count || 0;
+    }
+    return stock;
+}
+
 class HouseCostDisplay {
     constructor() {
         this.isActive = false;
@@ -75,35 +90,37 @@ class HouseCostDisplay {
         this._houseSessionId = null;
         this._nativeTabExitCleanup = null;
         this._houseReturnGeneration = 0;
+        this._columnGeneration = 0;
         this._cumulativeRenderGeneration = 0;
         this._cumulativeRenderGenerations = new WeakMap();
         this.activeWorkflowModel = null;
     }
 
     /**
-     * Setup settings listeners for feature toggle and color changes
+     * Listen for feature toggle and color changes for the panel owner's lifetime.
+     * @returns {Function} Remove both listeners.
      */
     setupSettingListener() {
-        config.onSettingChange('houseUpgradeCosts', (value) => {
-            if (value) {
-                this.initialize();
-            } else {
-                this.disable();
-            }
-        });
-
-        config.onSettingChange('color_accent', () => {
-            if (this.isInitialized) {
-                this.refresh();
-            }
-        });
+        const toggle = (value) => {
+            if (value) this.initialize();
+            else this.disable();
+        };
+        const refresh = () => {
+            if (this.isInitialized) this.refresh();
+        };
+        config.onSettingChange('houseUpgradeCosts', toggle);
+        config.onSettingChange('color_accent', refresh);
+        return () => {
+            config.offSettingChange('houseUpgradeCosts', toggle);
+            config.offSettingChange('color_accent', refresh);
+        };
     }
 
     /**
      * Initialize the display system
      */
     initialize() {
-        if (!config.getSetting('houseUpgradeCosts')) {
+        if (this.isInitialized || !config.getSetting('houseUpgradeCosts')) {
             return;
         }
 
@@ -140,6 +157,7 @@ class HouseCostDisplay {
      * @param {Element} modalContent - The modal content element
      */
     async addCostColumn(costsSection, houseRoomHrid, modalContent) {
+        this._columnGeneration++;
         this.removeExistingColumn(modalContent);
         if (!config.getSetting('houseUpgradeCosts')) return;
         this.currentModalContent = modalContent;
@@ -308,6 +326,7 @@ class HouseCostDisplay {
      * @param {number} currentLevel - Current level
      */
     async addCompactToLevel(costsSection, houseRoomHrid, currentLevel) {
+        const generation = this._columnGeneration;
         const section = document.createElement('div');
         section.className = 'mwi-house-to-level';
         section.style.cssText = `
@@ -373,6 +392,7 @@ class HouseCostDisplay {
 
         await this.updateCompactCumulativeDisplay(costContainer, houseRoomHrid, currentLevel, parseInt(dropdown.value));
 
+        if (generation !== this._columnGeneration || !costsSection.isConnected) return;
         this._cumulativeState = { costContainer, houseRoomHrid, currentLevel, dropdown };
         this._costContext = { houseRoomHrid, currentLevel, targetLevel: parseInt(dropdown.value) };
 
@@ -407,6 +427,7 @@ class HouseCostDisplay {
             return;
         }
 
+        const stock = getConstructionStock(costData);
         const materialsList = document.createElement('div');
         materialsList.style.cssText = `
         display: flex;
@@ -415,15 +436,15 @@ class HouseCostDisplay {
     `;
 
         if (costData.coins > 0) {
-            this.appendMaterialRow(materialsList, {
-                itemHrid: '/items/coin',
-                count: costData.coins,
-                totalValue: costData.coins,
-            });
+            this.appendMaterialRow(
+                materialsList,
+                { itemHrid: '/items/coin', count: costData.coins, totalValue: costData.coins },
+                stock.get('/items/coin').first ?? 0
+            );
         }
 
         for (const material of costData.materials) {
-            this.appendMaterialRow(materialsList, material);
+            this.appendMaterialRow(materialsList, material, stock.get(material.itemHrid).first ?? 0);
         }
 
         const renderNodes = [materialsList];
@@ -447,7 +468,7 @@ class HouseCostDisplay {
         }
         renderNodes.push(totalDiv);
 
-        const missingMaterials = this.getMissingMaterials(costData);
+        const missingMaterials = this.getMissingMaterials(costData, stock);
         if (missingMaterials.length > 0) {
             renderNodes.push(this.createMissingMaterialsButton(missingMaterials));
         }
@@ -463,10 +484,10 @@ class HouseCostDisplay {
      * Append material row as single-line compact format
      * @param {Element} container - The container element
      * @param {Object} material - Material data
+     * @param {number} [inventoryCount] - First matching stack from the current snapshot
      */
-    appendMaterialRow(container, material) {
+    appendMaterialRow(container, material, inventoryCount = houseCostCalculator.getInventoryCount(material.itemHrid)) {
         const itemName = houseCostCalculator.getItemName(material.itemHrid);
-        const inventoryCount = houseCostCalculator.getInventoryCount(material.itemHrid);
         const hasEnough = inventoryCount >= material.count;
         const amountNeeded = Math.max(0, material.count - inventoryCount);
         const isCoin = material.itemHrid === '/items/coin';
@@ -531,22 +552,15 @@ class HouseCostDisplay {
     /**
      * Get missing materials from cost data
      * @param {Object} costData - Cost data from calculator
+     * @param {Map} [stock] - Counts from the current render
      * @returns {Array} Array of missing materials in marketplace format
      */
-    getMissingMaterials(costData) {
+    getMissingMaterials(costData, stock = getConstructionStock(costData)) {
         const gameData = dataManager.getInitClientData();
-        const inventory = dataManager.getInventory();
         const missing = [];
 
         for (const material of costData.materials) {
-            const have = inventory
-                .filter(
-                    (item) =>
-                        item.itemHrid === material.itemHrid &&
-                        item.itemLocationHrid === '/item_locations/inventory' &&
-                        (!item.enhancementLevel || item.enhancementLevel === 0)
-                )
-                .reduce((total, item) => total + (item.count || 0), 0);
+            const have = stock.get(material.itemHrid).total;
             const missingAmount = Math.max(0, material.count - have);
 
             if (missingAmount > 0) {
@@ -1513,6 +1527,7 @@ class HouseCostDisplay {
 
         this._cumulativeState = null;
         this._costContext = null;
+        this._columnGeneration++;
         this._cumulativeRenderGeneration++;
         this._cumulativeRenderGenerations = new WeakMap();
 
@@ -1526,6 +1541,5 @@ class HouseCostDisplay {
 }
 
 const houseCostDisplay = new HouseCostDisplay();
-houseCostDisplay.setupSettingListener();
 
 export default houseCostDisplay;

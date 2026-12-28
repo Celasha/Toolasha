@@ -125,6 +125,52 @@ describe('tea-optimizer scenario math (TLA-024)', () => {
         mocks.alchemyProfit = { coinify: null, decompose: null, transmute: null, unrefine: null };
     });
 
+    test('scores repeated processing trials with one action scan, fresh prices and the first valid recipe', () => {
+        const originalActions = mocks.actionDetailMap;
+        const originalItems = mocks.itemDetailMap;
+        const tea = '/items/processing_tea';
+        const recipe = {
+            type: '/action_types/crafting',
+            inputItems: [{ itemHrid: GOOD_DROP, count: 2 }],
+            outputItems: [{ itemHrid: '/items/processed' }],
+        };
+        const fallback = { ...recipe, outputItems: [{ itemHrid: '/items/fallback' }] };
+        const ownKeys = vi.fn(Reflect.ownKeys);
+        try {
+            mocks.actionDetailMap = new Proxy(
+                {
+                    ...originalActions,
+                    unrelated: { ...fallback, type: '/action_types/cooking' },
+                    incomplete: { ...fallback, outputItems: [] },
+                    recipe,
+                    fallback,
+                },
+                { ownKeys }
+            );
+            mocks.itemDetailMap = {
+                ...originalItems,
+                [tea]: { consumableDetail: { buffs: [{ typeHrid: '/buff_types/processing', flatBoost: 1 }] } },
+            };
+            mocks.prices[tea] = 0;
+            mocks.prices['/items/processed'] = 200;
+            mocks.prices['/items/fallback'] = 1000;
+            const selected = new Set(['/actions/foraging/good']);
+            const score = (teas) => calculateSkillPerformance('Foraging', new Map(), teas, 5, selected).goldPerHour;
+            const raw = score([]);
+            for (let i = 0; i < 20; i++) expect(score([tea])).toBeCloseTo(raw);
+            mocks.prices['/items/processed'] = 600;
+            expect(score([tea])).toBeCloseTo(raw * 3);
+            expect(getSkillActionsForDisplay('foraging', 5)).toHaveLength(3);
+            expect(ownKeys).toHaveBeenCalledTimes(1);
+
+            mocks.actionDetailMap = { ...originalActions, fallback };
+            expect(score([tea])).toBeCloseTo(raw * 5);
+        } finally {
+            mocks.actionDetailMap = originalActions;
+            mocks.itemDetailMap = originalItems;
+        }
+    });
+
     test('OPT-5/6: Force (guild efficiency) + Tempo (guild speed) + Personal Gathering flow into the local efficiency context', () => {
         const without = calculateSkillPerformance('Foraging', new Map(), [], 5, new Set(['/actions/foraging/good']));
 

@@ -141,6 +141,31 @@ describe('CP-MM01: exact live Umbral fixture', () => {
     });
 });
 
+test('one fulfillment shares the recipe scan and pricing across probes, then refreshes on the next run', () => {
+    setUmbralFixture();
+    const data = mockDataManager.getInitClientData();
+    const ownKeys = vi.fn(Reflect.ownKeys);
+    data.actionDetailMap = new Proxy(data.actionDetailMap, { ownKeys });
+    const owned = new Map([
+        [LEATHER, 136],
+        [HIDE, 1],
+    ]);
+    const params = umbralParams({ owned });
+    const materials = computeInventoryAwareMissingMaterials(params);
+    expect(materials.map((m) => [m.itemHrid, m.missing])).toEqual([
+        [HIDE, 15],
+        [BEAST_TUNIC, 1],
+    ]);
+    expect(owned.get(LEATHER)).toBe(136);
+    expect(owned.get(HIDE)).toBe(1);
+    expect(ownKeys).toHaveBeenCalledTimes(1);
+    expect(getItemPriceOutlierInfo).toHaveBeenCalledTimes(2);
+
+    owned.set(LEATHER, 144);
+    expect(computeInventoryAwareMissingMaterials(params).map((m) => m.itemHrid)).toEqual([BEAST_TUNIC]);
+    expect(ownKeys).toHaveBeenCalledTimes(2);
+});
+
 describe('CP-MM02: full intermediate stock stops the subtree entirely', () => {
     test('144 Leather owned -> no Hide is ever considered', () => {
         setUmbralFixture();

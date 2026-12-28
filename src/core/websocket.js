@@ -35,7 +35,8 @@ class WebSocketHook {
         // Some character event types must bypass the lossy first-100-char dedup because two
         // genuine messages can share the same prefix. Keep a tiny socket-scoped exact-message
         // guard for duplicate interception of the same physical payload instead.
-        this.recentExactMessages = new Map(); // socket + type + full message -> timestamp
+        this.recentExactMessages = new WeakMap(); // socket -> raw message -> timestamp
+        this.noSocketScope = {};
         this.messageCleanupInterval = null;
         this.isSocketWrapped = false;
         this.originalWebSocket = null;
@@ -326,19 +327,25 @@ class WebSocketHook {
             // a short 50ms TTL window, scoped per socket and message type so a reconnect can
             // replay identical state without being suppressed by the old socket's guard.
             const now = Date.now();
-            const socketKey = this.getSocketDedupKey(socket);
-            const exactKey = `${socketKey}:${messageType}:${message}`;
-            const previous = this.recentExactMessages.get(exactKey);
+            // The raw payload already contains its type. Index it directly under its socket
+            // instead of building another full string for every combat tick.
+            const scope =
+                socket && (typeof socket === 'object' || typeof socket === 'function') ? socket : this.noSocketScope;
+            let recent = this.recentExactMessages.get(scope);
+            if (!recent) {
+                recent = new Map();
+                this.recentExactMessages.set(scope, recent);
+            }
+            const previous = recent.get(message);
             if (previous !== undefined && now - previous <= 50) {
                 return; // Duplicate from second listener — skip
             }
-            this.recentExactMessages.set(exactKey, now);
-            // Prune entries older than 50ms to keep memory bounded
-            for (const [key, ts] of this.recentExactMessages) {
-                if (now - ts > 50) {
-                    this.recentExactMessages.delete(key);
-                }
+            // Insertions are time ordered. Remove the expired prefix before appending.
+            for (const [key, ts] of recent) {
+                if (now - ts <= 50) break;
+                recent.delete(key);
             }
+            recent.set(message, now);
         }
 
         this.dispatchMessage(message, socket);
@@ -364,10 +371,17 @@ class WebSocketHook {
             }
 
             // Save critical data to GM storage for Combat Sim export
-            this.saveCombatSimData(parsedMessageType, message);
+            if (
+                parsedMessageType === 'init_character_data' ||
+                parsedMessageType === 'init_client_data' ||
+                parsedMessageType === 'new_battle' ||
+                parsedMessageType === 'profile_shared'
+            ) {
+                this.saveCombatSimData(parsedMessageType, message);
+            }
 
             // Call registered handlers for this message type
-            const handlers = [...(this.messageHandlers.get(parsedMessageType) || [])];
+            const handlers = this.messageHandlers.get(parsedMessageType) || [];
 
             for (const handler of handlers) {
                 const handlerStarted = timed ? performance.now() : 0;
@@ -390,7 +404,7 @@ class WebSocketHook {
             }
 
             // Call wildcard handlers (receive all messages)
-            const wildcardHandlers = [...(this.messageHandlers.get('*') || [])];
+            const wildcardHandlers = this.messageHandlers.get('*') || [];
             for (const handler of wildcardHandlers) {
                 const handlerStarted = timed ? performance.now() : 0;
                 try {
@@ -587,7 +601,7 @@ class WebSocketHook {
     cleanup() {
         this.clearClientDataRetry();
         this.processedMessages.clear();
-        this.recentExactMessages.clear();
+        this.recentExactMessages = new WeakMap();
     }
 
     /**
@@ -596,12 +610,11 @@ class WebSocketHook {
      * @param {Function} handler - Function to call when message received
      */
     on(messageType, handler) {
-        if (!this.messageHandlers.has(messageType)) {
-            this.messageHandlers.set(messageType, []);
-        }
-        const handlers = this.messageHandlers.get(messageType);
+        // Replace the array on subscription changes so dispatch can iterate its snapshot
+        // without allocating a fresh copy per message.
+        const handlers = this.messageHandlers.get(messageType) || [];
         if (!handlers.includes(handler)) {
-            handlers.push(handler);
+            this.messageHandlers.set(messageType, [...handlers, handler]);
             perfProbe.labelHandler(handler);
         }
     }
@@ -625,11 +638,11 @@ class WebSocketHook {
      */
     off(messageType, handler) {
         const handlers = this.messageHandlers.get(messageType);
-        if (handlers) {
-            const index = handlers.indexOf(handler);
-            if (index > -1) {
-                handlers.splice(index, 1);
-            }
+        if (handlers?.includes(handler)) {
+            this.messageHandlers.set(
+                messageType,
+                handlers.filter((entry) => entry !== handler)
+            );
         }
     }
 

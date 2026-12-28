@@ -17,11 +17,10 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import storage from '../../core/storage.js';
 import webSocketHook from '../../core/websocket.js';
-import { t } from '../../core/i18n.js';
+import i18n, { t } from '../../core/i18n.js';
 import { addStyles, removeStyles } from '../../utils/dom.js';
 import { translateGameName } from '../../utils/game-i18n.js';
 import { formatDateTime } from '../../utils/formatters.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
 import { GAME } from '../../utils/selectors.js';
 import {
     formatNotificationMessage,
@@ -221,6 +220,7 @@ function formatEntryText(entry) {
 class NotificationLog {
     constructor() {
         this.isInitialized = false;
+        this.pendingMentions = null;
         this.entries = [];
         this.activeFilters = new Set(getAllLogCategories());
         this.wsHandler = null;
@@ -230,8 +230,10 @@ class NotificationLog {
         this.listEl = null;
         this.tabActive = false;
         this.pinnedToBottom = true;
-        this.timerRegistry = createTimerRegistry();
         this._ageRefreshInterval = null;
+        this._ageDay = null;
+        this._rowFormat = null;
+        this._gameTabListeners = null;
     }
 
     async initialize() {
@@ -239,11 +241,23 @@ class NotificationLog {
         if (!config.getSetting('notificationLog')) return;
         this.isInitialized = true;
 
+        // A switch can disable and restart this singleton during either read. The pending
+        // array doubles as the ownership token and keeps early mentions out of the old log.
+        const pending = [];
         const entriesKey = getCharacterScopedKey(ENTRIES_KEY_PREFIX);
-        this.entries = await storage.getJSON(entriesKey, 'settings', []);
-
-        const filtersKey = getCharacterScopedKey(FILTERS_KEY_PREFIX);
-        const savedFilters = await storage.getJSON(filtersKey, 'settings', null);
+        const maxEntries = this._getMaxEntries();
+        this.pendingMentions = pending;
+        const [entries, savedFilters] = await Promise.all([
+            storage.getJSON(entriesKey, 'settings', []),
+            storage.getJSON(getCharacterScopedKey(FILTERS_KEY_PREFIX), 'settings', null),
+        ]);
+        // A switch revokes UI ownership, but already captured mentions still belong
+        // in the original character's log. Never resolve their key after the await.
+        const merged = pending.length ? pending.concat(entries).slice(0, maxEntries) : entries;
+        if (pending.length) this._persistEntries(entriesKey, merged);
+        if (this.pendingMentions !== pending) return;
+        this.pendingMentions = null;
+        this.entries = merged;
         this.activeFilters = new Set(Array.isArray(savedFilters) ? savedFilters : getAllLogCategories());
 
         addStyles(CSS, STYLE_ID);
@@ -271,7 +285,11 @@ class NotificationLog {
         this._removeTab();
         removeStyles(STYLE_ID);
         this._stopAgeRefresh();
-        this.timerRegistry.clearAll();
+        this._gameTabListeners?.abort();
+        this._gameTabListeners = null;
+        this.pendingMentions = null;
+        this.entries = [];
+        this.pinnedToBottom = true;
         this.isInitialized = false;
     }
 
@@ -309,7 +327,14 @@ class NotificationLog {
     logMention({ channel, channelName, sName, text, timestamp }) {
         if (!this.isInitialized) return;
 
-        this._addEntry({ timestamp, type: 'mention', channel, channelName, sName, text });
+        const entry = { timestamp, type: 'mention', channel, channelName, sName, text };
+        if (this.pendingMentions) {
+            this.pendingMentions.unshift(entry);
+            const maxEntries = this._getMaxEntries();
+            if (this.pendingMentions.length > maxEntries) this.pendingMentions.length = maxEntries;
+            return;
+        }
+        this._addEntry(entry);
     }
 
     /**
@@ -321,11 +346,8 @@ class NotificationLog {
         this.entries.unshift(entry);
 
         const maxEntries = this._getMaxEntries();
-        if (this.entries.length > maxEntries) {
-            this.entries.length = maxEntries;
-        }
-
-        this._renderList();
+        const evicted = this.entries.length > maxEntries ? this.entries.splice(maxEntries) : [];
+        this._renderList(entry, evicted);
 
         // storage.setJSON's returned promise only resolves once the debounced write actually
         // flushes (3s by default) - awaiting it here would delay the render above by that long,
@@ -467,17 +489,18 @@ class NotificationLog {
         this._renderList();
     }
 
-    _persistEntries() {
-        storage.setJSON(getCharacterScopedKey(ENTRIES_KEY_PREFIX), this.entries, 'settings').catch((error) => {
+    _persistEntries(key = getCharacterScopedKey(ENTRIES_KEY_PREFIX), entries = this.entries) {
+        storage.setJSON(key, entries, 'settings').catch((error) => {
             console.error('[NotificationLog] Failed to persist entries:', error);
         });
     }
 
     _bindGameTabs(flexContainer) {
+        this._gameTabListeners?.abort();
+        this._gameTabListeners = new AbortController();
+        const { signal } = this._gameTabListeners;
         flexContainer.querySelectorAll('button[role="tab"]').forEach((button) => {
-            if (button.id === TAB_ID || button.dataset.mwiNotifLogBound) return;
-            button.dataset.mwiNotifLogBound = '1';
-            button.addEventListener('click', () => this._deactivateTab());
+            if (button.id !== TAB_ID) button.addEventListener('click', () => this._deactivateTab(), { signal });
         });
     }
 
@@ -497,6 +520,7 @@ class NotificationLog {
             this.listEl.scrollTop = this.listEl.scrollHeight;
         }
 
+        this._refreshTimestampColors();
         this._startAgeRefresh();
     }
 
@@ -507,7 +531,6 @@ class NotificationLog {
     _startAgeRefresh() {
         if (this._ageRefreshInterval) return;
         this._ageRefreshInterval = setInterval(() => this._refreshTimestampColors(), 60000);
-        this.timerRegistry.registerInterval(this._ageRefreshInterval);
     }
 
     _stopAgeRefresh() {
@@ -519,6 +542,9 @@ class NotificationLog {
     _refreshTimestampColors() {
         if (!this.listEl) return;
         const now = Date.now();
+        const day = new Date(now).toDateString();
+        if (day === this._ageDay) return;
+        this._ageDay = day;
         this.listEl.querySelectorAll('.mwi-notiflog-time').forEach((span) => {
             span.style.color = ageColor(Number(span.dataset.ts), now);
         });
@@ -548,69 +574,95 @@ class NotificationLog {
 
     /* ------------------------------------------------------------------ rendering */
 
-    _renderList() {
+    _renderList(added = null, evicted = []) {
         if (!this.listEl) return;
 
-        // Chat-log convention: oldest at top, newest at bottom. Keep the view pinned to the
-        // bottom across re-renders if the user was already there, so new entries stay visible
-        // without yanking them away from history they scrolled up to read.
-        // Only measure while the panel is actually visible - while hidden (the tab isn't
-        // active), scrollHeight/scrollTop/clientHeight all read 0 per the CSS box model, which
-        // would misreport "at bottom" and stomp the real pinned state.
+        // Keep the DOM current even while hidden, without rebuilding every historical row for
+        // each incoming notification. Explicit filter/delete requests and format changes rebuild.
+        let language;
+        try {
+            // Toolasha normalizes both Chinese variants, but the game translates names separately.
+            language = window.localStorage.getItem('i18nextLng') || i18n.getLocale();
+        } catch {
+            language = i18n.getLocale();
+        }
+        const format = [
+            language,
+            config.getSettingValue('market_listingDateFormat', 'MM-DD'),
+            config.getSettingValue('market_listingTimeFormat', '24hour'),
+        ].join('|');
+        const incremental = added && format === this._rowFormat;
+        const category = added && getEntryCategory(added);
+        const showAdded = added && this.activeFilters.has(category);
+        const removeCount = evicted.filter((entry) => this.activeFilters.has(getEntryCategory(entry))).length;
+        if (incremental && !showAdded && !removeCount) return;
+
+        // Hidden panels report zero dimensions. Preserve the last real scroll state until activation.
         if (this.tabActive) {
             this.pinnedToBottom = this.listEl.scrollHeight - this.listEl.scrollTop - this.listEl.clientHeight < 4;
         }
-        this.listEl.textContent = '';
 
-        // this.entries is stored newest-first (see _addEntry); reverse only for display.
-        const visible = this.entries
-            .map((entry) => ({ entry, category: getEntryCategory(entry) }))
-            .filter(({ category }) => this.activeFilters.has(category))
-            .reverse();
+        if (incremental) {
+            this._refreshTimestampColors();
+            // Stored newest-first, rendered oldest-first. Evicted visible rows are always a prefix.
+            for (let i = 0; i < removeCount; i++) this.listEl.firstElementChild?.remove();
+            if (showAdded) {
+                const first = this.listEl.firstElementChild;
+                if (first?.classList.contains('mwi-notiflog-empty')) first.remove();
+                this.listEl.appendChild(this._createRow(added, category));
+            }
+        } else {
+            const fragment = document.createDocumentFragment();
+            for (let i = this.entries.length - 1; i >= 0; i--) {
+                const entry = this.entries[i];
+                const entryCategory = getEntryCategory(entry);
+                if (this.activeFilters.has(entryCategory)) fragment.appendChild(this._createRow(entry, entryCategory));
+            }
+            this.listEl.replaceChildren(fragment);
+            this._rowFormat = format;
+            this._ageDay = new Date().toDateString();
+        }
 
-        if (visible.length === 0) {
+        if (!this.listEl.firstElementChild) {
             const empty = document.createElement('div');
             empty.className = 'mwi-notiflog-empty';
             empty.textContent = t('notificationLog.noEntriesMatchFilters');
             this.listEl.appendChild(empty);
-            return;
         }
 
-        for (const { entry, category } of visible) {
-            const row = document.createElement('div');
-            row.className = 'mwi-notiflog-row';
+        if (this.tabActive && this.pinnedToBottom) this.listEl.scrollTop = this.listEl.scrollHeight;
+    }
 
-            const time = document.createElement('span');
-            time.className = 'mwi-notiflog-time';
-            time.textContent = formatTimestamp(entry.timestamp);
-            time.dataset.ts = String(entry.timestamp);
-            time.style.color = ageColor(entry.timestamp);
+    _createRow(entry, category) {
+        const row = document.createElement('div');
+        row.className = 'mwi-notiflog-row';
 
-            const badge = document.createElement('span');
-            badge.className = 'mwi-notiflog-badge';
-            badge.textContent = getCategoryLabel(category);
-            badge.style.color = badgeColor(category);
+        const time = document.createElement('span');
+        time.className = 'mwi-notiflog-time';
+        time.textContent = formatTimestamp(entry.timestamp);
+        time.dataset.ts = String(entry.timestamp);
+        time.style.color = ageColor(entry.timestamp);
 
-            const text = document.createElement('span');
-            text.className = 'mwi-notiflog-row-text';
-            text.textContent = formatEntryText(entry);
+        const badge = document.createElement('span');
+        badge.className = 'mwi-notiflog-badge';
+        badge.textContent = getCategoryLabel(category);
+        badge.style.color = badgeColor(category);
 
-            const deleteBtn = document.createElement('button');
-            deleteBtn.className = 'mwi-notiflog-delete';
-            deleteBtn.textContent = '✕';
-            deleteBtn.title = t('notificationLog.deleteEntryTooltip');
-            deleteBtn.addEventListener('click', () => this._removeEntry(entry));
+        const text = document.createElement('span');
+        text.className = 'mwi-notiflog-row-text';
+        text.textContent = formatEntryText(entry);
 
-            row.appendChild(time);
-            row.appendChild(badge);
-            row.appendChild(text);
-            row.appendChild(deleteBtn);
-            this.listEl.appendChild(row);
-        }
+        const deleteBtn = document.createElement('button');
+        deleteBtn.className = 'mwi-notiflog-delete';
+        deleteBtn.textContent = '✕';
+        deleteBtn.title = t('notificationLog.deleteEntryTooltip');
+        deleteBtn.addEventListener('click', () => this._removeEntry(entry));
 
-        if (this.pinnedToBottom) {
-            this.listEl.scrollTop = this.listEl.scrollHeight;
-        }
+        row.appendChild(time);
+        row.appendChild(badge);
+        row.appendChild(text);
+        row.appendChild(deleteBtn);
+        return row;
     }
 }
 

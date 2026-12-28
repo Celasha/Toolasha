@@ -48,6 +48,13 @@ describe('Alchemy action protection: enhanced items only', () => {
         vi.restoreAllMocks();
     });
 
+    it('saves first-run defaults immediately before enabling protection', async () => {
+        stored = {};
+        const save = vi.spyOn(storage, 'setJSON').mockResolvedValue(true);
+        await protection.initialize();
+        expect(save).toHaveBeenCalledWith('alchemyProtectedCategories_1', expect.any(Object), 'settings', true);
+    });
+
     it('protects unenhanced items when the option is off', async () => {
         await protection.initialize();
         expect(isBlocked(renderPanel(''))).toBe(true);

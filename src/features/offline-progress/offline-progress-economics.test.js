@@ -217,6 +217,32 @@ describe('offline-progress-economics', () => {
         expect(document.querySelector('#mwi-offline-economics')).toBeNull();
     });
 
+    test('replacing a modal disconnects its watcher and a stale callback cannot remove the new block', () => {
+        offlineProgressEconomics.initialize();
+        triggerCharacterInitialized();
+        const onModal = mockOnClass.mock.calls[0][2];
+        const first = buildModalNode();
+        onModal(first);
+        const staleCallback = capturedCleanupCallback;
+        const firstCleanup = offlineProgressEconomics.cleanupObserver;
+        const second = buildModalNode();
+        onModal(second);
+        expect(firstCleanup).toHaveBeenCalledOnce();
+        const secondCleanup = offlineProgressEconomics.cleanupObserver;
+        first.remove();
+        staleCallback();
+        expect(second.querySelector('#mwi-offline-economics')).not.toBeNull();
+        expect(secondCleanup).not.toHaveBeenCalled();
+        fakeDataManager.emit('character_switching', {});
+        expect(secondCleanup).toHaveBeenCalledOnce();
+
+        triggerCharacterInitialized();
+        onModal(buildModalNode());
+        const lastCleanup = offlineProgressEconomics.cleanupObserver;
+        offlineProgressEconomics.disable();
+        expect(lastCleanup).toHaveBeenCalledOnce();
+    });
+
     test('the injected block is removed once the native modal closes', () => {
         offlineProgressEconomics.initialize();
         triggerCharacterInitialized();

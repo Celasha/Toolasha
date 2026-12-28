@@ -7,6 +7,7 @@
 import config from '../../core/config.js';
 import { t } from '../../core/i18n.js';
 import dataManager from '../../core/data-manager.js';
+import domObserver from '../../core/dom-observer.js';
 import {
     settingsGroups,
     resolveSettingDefault,
@@ -19,6 +20,7 @@ import storage from '../../core/storage.js';
 import settingsCSS from './settings-styles.css?raw';
 import marketAPI from '../../api/marketplace.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
+import { GAME } from '../../utils/selectors.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 import scrollSimulatorUI from '../combat/scroll-simulator-ui.js';
 import ironCowMode, { IRON_COW_SETTINGS } from './iron-cow-mode.js';
@@ -76,11 +78,13 @@ export function clampToInputRange(value, min, max) {
 class SettingsUI {
     constructor() {
         this.config = config;
+        this.settingsTabsContainer = null;
+        this.settingsButton = null;
         this.settingsPanel = null;
-        this.settingsObserver = null;
+        this.tabListeners = null;
         this.settingsObserverCleanup = null;
         this.currentSettings = {};
-        this.isInjecting = false; // Guard against concurrent injection
+        this.injection = null; // Ownership token for the pending settings read
         this.characterSwitchHandler = null; // Store listener reference to prevent duplicates
         this.settingsPanelCallbacks = []; // Callbacks to run when settings panel appears
         this.timerRegistry = createTimerRegistry();
@@ -149,33 +153,15 @@ class SettingsUI {
     cleanupDOM() {
         this.timerRegistry.clearAll();
 
-        // Stop observer
-        if (this.settingsObserver) {
-            this.settingsObserver.disconnect();
-            this.settingsObserver = null;
-        }
-
         if (this.settingsObserverCleanup) {
             this.settingsObserverCleanup();
             this.settingsObserverCleanup = null;
         }
 
-        // Remove settings tab
-        const tab = document.querySelector('#toolasha-settings-tab');
-        if (tab) {
-            tab.remove();
-        }
-
-        // Remove settings panel
-        const panel = document.querySelector('#toolasha-settings');
-        if (panel) {
-            panel.remove();
-        }
-
-        // Clear state
-        this.settingsPanel = null;
+        this.removeSettingsTab();
+        this.settingsTabsContainer = null;
         this.currentSettings = {};
-        this.isInjecting = false;
+        this.injection = null;
 
         // Intentionally does NOT call config.clearSettingsCache() here. This method runs from
         // the character_initialized listener (see initialize() below), independently of and
@@ -193,6 +179,18 @@ class SettingsUI {
     }
 
     /**
+     * Remove only the tab and listeners owned by the previous mount.
+     */
+    removeSettingsTab() {
+        this.tabListeners?.abort();
+        this.tabListeners = null;
+        this.settingsButton?.remove();
+        this.settingsPanel?.remove();
+        this.settingsButton = null;
+        this.settingsPanel = null;
+    }
+
+    /**
      * Inject CSS styles into page
      */
     injectStyles() {
@@ -203,77 +201,48 @@ class SettingsUI {
     }
 
     /**
-     * Observe for game's settings panel
-     * Uses MutationObserver to detect when settings panel appears
+     * Discover settings through the shared observer. Only changes within the mounted
+     * settings panel can complete a late tab bar or remove an injected button.
      */
     observeSettingsPanel() {
-        // Wait for DOM to be ready before observing
-        const startObserver = () => {
-            if (!document.body) {
-                const observerDelay = setTimeout(startObserver, 10);
-                this.timerRegistry.registerTimeout(observerDelay);
-                return;
+        this.settingsObserverCleanup?.();
+        let stopWatching;
+        const watch = (tabs) => {
+            if (!tabs.isConnected || !tabs.matches(GAME.SETTINGS_TABS_CONTAINER)) return;
+            stopWatching?.();
+            if (tabs !== this.settingsTabsContainer) {
+                this.removeSettingsTab();
+                this.settingsTabsContainer = tabs;
             }
-
-            const onMutation = (_mutations) => {
-                // Look for the settings tabs container
-                const tabsContainer = document.querySelector('div[class*="SettingsPanel_tabsComponentContainer"]');
-
-                if (tabsContainer) {
-                    // Check if our tab already exists before injecting
-                    if (!tabsContainer.querySelector('#toolasha-settings-tab')) {
-                        this.injectSettingsTab();
-                    }
-
-                    // Call registered callbacks for other features
-                    this.settingsPanelCallbacks.forEach((callback) => {
-                        try {
-                            callback();
-                        } catch (error) {
-                            console.error('[Toolasha Settings] Callback error:', error);
-                        }
-                    });
-
-                    // Keep observer running - panel might be removed/re-added if user navigates away and back
+            const ensure = () => {
+                if (!tabs.isConnected) return;
+                if (this.settingsPanel && !tabs.contains(this.settingsPanel)) this.removeSettingsTab();
+                if (!tabs.contains(this.settingsButton) && !tabs.querySelector('#toolasha-settings-tab')) {
+                    this.injectSettingsTab();
                 }
-            };
-
-            // Observe the main game panel for changes
-            const gamePanel = document.querySelector('div[class*="GamePage_gamePanel"]');
-            if (gamePanel) {
-                this.settingsObserverCleanup = createMutationWatcher(gamePanel, onMutation, {
-                    childList: true,
-                    subtree: true,
-                });
-            } else {
-                // Fallback: observe entire body if game panel not found (Firefox timing issue)
-                console.warn('[Toolasha Settings] Could not find game panel, observing body instead');
-                this.settingsObserverCleanup = createMutationWatcher(document.body, onMutation, {
-                    childList: true,
-                    subtree: true,
-                });
-            }
-
-            // Store observer reference (for compatibility with existing cleanup path)
-            this.settingsObserver = null;
-
-            // Also check immediately in case settings is already open
-            const existingTabsContainer = document.querySelector('div[class*="SettingsPanel_tabsComponentContainer"]');
-            if (existingTabsContainer && !existingTabsContainer.querySelector('#toolasha-settings-tab')) {
-                this.injectSettingsTab();
-
-                // Call registered callbacks for other features
-                this.settingsPanelCallbacks.forEach((callback) => {
+                for (const callback of this.settingsPanelCallbacks) {
                     try {
                         callback();
                     } catch (error) {
                         console.error('[Toolasha Settings] Callback error:', error);
                     }
-                });
-            }
+                }
+            };
+            const panel = tabs.parentElement?.closest('[class*="SettingsPanel_"]') || tabs;
+            stopWatching = createMutationWatcher(panel, ensure);
+            ensure();
         };
-
-        startObserver();
+        const unregister = domObserver.onClass('SettingsUI', 'SettingsPanel_tabsComponentContainer', watch);
+        const unregisterReady = domObserver.onReady('SettingsUI', () => {
+            const existing = document.querySelectorAll(GAME.SETTINGS_TABS_CONTAINER);
+            if (existing.length) watch(existing[existing.length - 1]);
+        });
+        this.settingsObserverCleanup = () => {
+            unregister();
+            unregisterReady();
+            stopWatching?.();
+            this.injection = null;
+        };
     }
 
     /**
@@ -281,53 +250,32 @@ class SettingsUI {
      */
     async injectSettingsTab() {
         // Guard against concurrent injection
-        if (this.isInjecting) {
-            return;
-        }
-        this.isInjecting = true;
+        if (this.injection) return;
+        const request = {};
+        this.injection = request;
 
         try {
-            // Find tabs container (MWIt-E approach)
-            const tabsComponentContainer = document.querySelector('div[class*="SettingsPanel_tabsComponentContainer"]');
+            // A button-only remount keeps the panel, its selection and any edits in progress.
+            // Otherwise share the pending read across remounts and use the latest watched root.
+            const settings = this.settingsPanel ? this.currentSettings : await settingsStorage.loadSettings();
+            if (this.injection !== request || !this.settingsTabsContainer?.isConnected) return;
 
-            if (!tabsComponentContainer) {
-                console.warn('[Toolasha Settings] Could not find tabsComponentContainer');
-                return;
-            }
+            const tabsContainer = this.settingsTabsContainer.querySelector(GAME.TABS_FLEX_CONTAINER);
+            const tabPanelsContainer = this.settingsTabsContainer.querySelector(GAME.TAB_PANELS_CONTAINER);
+            if (!tabsContainer || !tabPanelsContainer || tabsContainer.querySelector('#toolasha-settings-tab')) return;
+            this.currentSettings = settings;
 
-            // Find the MUI tabs flexContainer
-            const tabsContainer = tabsComponentContainer.querySelector('[class*="MuiTabs-flexContainer"]');
-            const tabPanelsContainer = tabsComponentContainer.querySelector(
-                '[class*="TabsComponent_tabPanelsContainer"]'
-            );
-
-            if (!tabsContainer || !tabPanelsContainer) {
-                console.warn('[Toolasha Settings] Could not find tabs or panels container');
-                return;
-            }
-
-            // Check if already injected
-            if (tabsContainer.querySelector('#toolasha-settings-tab')) {
-                return;
-            }
-
-            // Reload current settings from storage to ensure latest values
-            this.currentSettings = await settingsStorage.loadSettings();
-
-            // Get existing tabs for reference
             const existingTabs = Array.from(tabsContainer.querySelectorAll('button[role="tab"]'));
-
-            // Create new tab button
-            const tabButton = this.createTabButton();
-
-            // Create tab panel
-            const tabPanel = this.createTabPanel();
-
-            // Setup tab switching
+            const tabButton = this.settingsButton ?? this.createTabButton();
+            const tabPanel = this.settingsPanel ?? this.createTabPanel();
             this.setupTabSwitching(tabButton, tabPanel, existingTabs, tabPanelsContainer);
-
-            // Append to DOM
             tabsContainer.appendChild(tabButton);
+            if (this.settingsPanel) return;
+
+            // An orphan already present before observation has no live button to restore.
+            tabPanelsContainer.querySelector('#toolasha-settings')?.remove();
+            this.settingsButton = tabButton;
+            this.settingsPanel = tabPanel;
             tabPanelsContainer.appendChild(tabPanel);
 
             // Apply disabled state now that elements are in the document
@@ -337,14 +285,10 @@ class SettingsUI {
             if (config.getSettingValue('enhanceSim_autoDetect', false)) {
                 this.populateEnhanceSimFromDetection();
             }
-
-            // Store reference
-            this.settingsPanel = tabPanel;
         } catch (error) {
             console.error('[Toolasha Settings] Error during tab injection:', error);
         } finally {
-            // Always reset the guard flag
-            this.isInjecting = false;
+            if (this.injection === request) this.injection = null;
         }
     }
 
@@ -1144,19 +1088,19 @@ class SettingsUI {
             }
         };
 
-        // Click handler for Toolasha tab
-        tabButton.addEventListener('click', () => {
-            switchToTab(tabButton, tabPanel);
-        });
-
-        // Click handlers for existing tabs
+        // React may replace the tab bar while keeping some or all native buttons.
+        this.tabListeners?.abort();
+        this.tabListeners = new AbortController();
+        const { signal } = this.tabListeners;
+        tabButton.addEventListener('click', () => switchToTab(tabButton, tabPanel), { signal });
         existingTabs.forEach((existingTab, index) => {
-            existingTab.addEventListener('click', () => {
+            const selectTab = () => {
                 const correspondingPanel = tabPanelsContainer.children[index];
                 if (correspondingPanel) {
                     switchToTab(existingTab, correspondingPanel);
                 }
-            });
+            };
+            existingTab.addEventListener('click', selectTab, { signal });
         });
     }
 

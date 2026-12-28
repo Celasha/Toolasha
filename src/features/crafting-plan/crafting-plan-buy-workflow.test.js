@@ -219,6 +219,29 @@ describe('Crafting Plan — Buy Missing Materials end-to-end (TLA-042 CP-MM01/20
         expect(marketplaceSession.getActive()?.owner).toBe(MARKETPLACE_OWNER.CRAFTING_PLAN);
     });
 
+    test('one inventory pass updates multiple material badges and excludes enhanced or equipped copies', async () => {
+        setInventory({ [LEATHER]: 136 });
+        renderAndClickBuyButton();
+        await vi.advanceTimersByTimeAsync(250);
+
+        const inventory = [
+            { itemHrid: HIDE, itemLocationHrid: '/item_locations/inventory', count: 3 },
+            { itemHrid: HIDE, itemLocationHrid: '/item_locations/inventory', count: 4 },
+            { itemHrid: BEAST_TUNIC, itemLocationHrid: '/item_locations/body', count: 1 },
+            { itemHrid: BEAST_TUNIC, itemLocationHrid: '/item_locations/inventory', enhancementLevel: 1, count: 1 },
+        ];
+        const read = vi.fn(() => inventory[Symbol.iterator]());
+        mockDataManager.getInventory.mockReturnValue({ [Symbol.iterator]: read });
+        const refresh = mockDataManager.on.mock.calls.filter(([event]) => event === 'items_updated').at(-1)[1];
+        mockUpdateTabBadge.mockClear();
+        refresh();
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(mockUpdateTabBadge.mock.calls.map(([, material]) => [material.itemHrid, material.missing])).toEqual([
+            [HIDE, 9],
+            [BEAST_TUNIC, 1],
+        ]);
+    });
+
     test('CP-MM21: buying some Hide converges the badge toward zero using the corrected required total', async () => {
         renderAndClickBuyButton();
         await vi.advanceTimersByTimeAsync(250);
@@ -267,6 +290,15 @@ describe('Crafting Plan — crafting step progress', () => {
         capturedPanelCallback();
 
         expect(panel.textContent).toContain('▶ 1. Umbral Leather44 left');
+
+        const mutations = vi.fn();
+        const observer = new MutationObserver(mutations);
+        observer.observe(panel, { childList: true, subtree: true });
+        mockDataManager.getInventory.mockClear();
+        refresh();
+        expect(mockDataManager.getInventory).toHaveBeenCalledTimes(1);
+        expect(observer.takeRecords()).toHaveLength(0);
+        observer.disconnect();
 
         setInventory({ [LEATHER]: 144, [BEAST_TUNIC]: 1 });
         refresh();

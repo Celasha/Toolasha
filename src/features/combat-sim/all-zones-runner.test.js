@@ -22,7 +22,7 @@ describe('all-zones runs per channel', () => {
         }
         vi.stubGlobal('Worker', FakeWorker);
         vi.stubGlobal('Blob', class {});
-        vi.stubGlobal('URL', { ...URL, createObjectURL: () => 'blob:fake', revokeObjectURL: () => {} });
+        vi.stubGlobal('URL', { ...URL, createObjectURL: () => 'blob:fake', revokeObjectURL: vi.fn() });
     });
 
     afterEach(() => {
@@ -63,10 +63,40 @@ describe('all-zones runs per channel', () => {
         const second = settled(runAllZonesSimulation(params));
 
         expect(await first).toBe('Cancelled');
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
         expect(workers.map((worker) => worker.terminated)).toEqual([true, false]);
 
         cancelAllZonesSimulation();
         expect(await second).toBe('Cancelled');
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+    });
+
+    test('releases the coordinator URL on construction failure', async () => {
+        vi.stubGlobal(
+            'Worker',
+            class {
+                constructor() {
+                    throw new Error('Worker creation failed');
+                }
+            }
+        );
+        await expect(runAllZonesSimulation(params)).rejects.toThrow('Worker creation failed');
+        cancelAllZonesSimulation();
+        expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:fake');
+    });
+
+    test('releases a coordinator after a failed post and can still run the next simulation', async () => {
+        vi.spyOn(Worker.prototype, 'postMessage').mockImplementationOnce(() => {
+            throw new Error('Message rejected');
+        });
+        await expect(runAllZonesSimulation(params)).rejects.toThrow('Message rejected');
+        expect(workers[0].terminated).toBe(true);
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+        const next = runAllZonesSimulation(params);
+        workers[1].onmessage({ data: { type: 'all_zones_result', results: [{}] } });
+        await expect(next).resolves.toEqual([{}]);
+        expect(workers[1].terminated).toBe(true);
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
     });
 
     test('cancelling with nothing running does nothing', () => {

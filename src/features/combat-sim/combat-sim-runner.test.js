@@ -161,6 +161,17 @@ describe('worker channels - independent features never cancel each other', () =>
             (error) => error.message
         );
 
+    test('terminates and unregisters a worker if posting the initial message fails', async () => {
+        vi.spyOn(Worker.prototype, 'postMessage').mockImplementationOnce(() => {
+            throw new Error('Message rejected');
+        });
+        const terminate = vi.spyOn(Worker.prototype, 'terminate');
+        await expect(runWorkerChunk({ taskId: 1 })).rejects.toThrow('Message rejected');
+        expect(workers[0].terminated).toBe(true);
+        cancelSimulation();
+        expect(terminate).toHaveBeenCalledTimes(1);
+    });
+
     test('cancelling the default channel leaves a run on another channel alone', async () => {
         const task = runWorkerChunk({ taskId: 1 }, undefined, CHANNEL_TASKS);
         const sim = runWorkerChunk({ taskId: 2 }, undefined, CHANNEL_DEFAULT);

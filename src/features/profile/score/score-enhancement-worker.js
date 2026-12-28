@@ -6,7 +6,7 @@
  * enhancement-tooltip worker) - that worker's inline implementation has fixed matrix sizing and no
  * `startLevel` support, so it is not a safe drop-in for the Score's per-start-level statistics.
  *
- * Caching lives on the main-thread side (`expectationCache`), keyed only by the parameters that
+ * Caching lives on the main-thread side (`expectationCache`), keyed by the table size and parameters that
  * affect Markov transition probabilities (`buildExpectationCacheKey`) - `speedBonus`, market
  * prices, item HRID, and time/XP fields never touch this cache, so they can't fragment it. The
  * cache stores the in-flight Promise itself (set synchronously before any await), so concurrent
@@ -21,7 +21,7 @@ let workerPool = null;
 const expectationCache = new Map(); // cacheKey -> Promise<{targets}>
 
 /**
- * Build the cache key from only the parameters that affect enhancement success/failure
+ * Build the cache key from the requested table size and enhancement success/failure
  * probabilities. See module doc - `speedBonus`/prices/HRID/time/XP are excluded on purpose.
  * @param {Object} params
  * @returns {string}
@@ -32,8 +32,11 @@ export function buildExpectationCacheKey({
     itemLevel,
     blessedTea = false,
     guzzlingBonus = 1,
+    maxTarget = 20,
 }) {
-    return `${enhancingLevel}|${toolBonus}|${itemLevel}|${blessedTea}|${guzzlingBonus}`;
+    const key = `${enhancingLevel}|${toolBonus}|${itemLevel}|${blessedTea}|${blessedTea ? guzzlingBonus : 1}`;
+    // A partial table cannot satisfy a later request for all levels.
+    return maxTarget === 20 ? key : `${key}|${maxTarget}`;
 }
 
 // Inline copy of `calculateScoreEnhancementExpectationTables` (+ its `solveTwoRightHandSides`
@@ -41,7 +44,7 @@ export function buildExpectationCacheKey({
 // project's ES modules - the same duplication tradeoff `ev-worker-manager.js`/
 // `enhancement-worker-manager.js`/`risk-of-ruin-worker-manager.js` already accept. Keep this
 // manually in sync with the exported kernel; `enhancement-expectation-kernel.test.js` exercises the
-// real exported version (verified against canonical Markov semantics), not this string.
+// exported version against canonical semantics and the worker test checks this string against it.
 const WORKER_SCRIPT = `
 const BASE_SUCCESS_RATES = [50,45,45,40,40,40,35,35,35,35,30,30,30,30,30,30,30,30,30,30];
 
@@ -118,6 +121,16 @@ function calculateScoreEnhancementExpectationTables(params) {
 
         const strategies = [];
         for (const protectFrom of protectFromValues) {
+            // No transient state reaches the target. Protection starting there is
+            // identical to no protection, so copy that result without a second solve.
+            if (protectFrom === targetLevel) {
+                strategies.push({
+                    protectFrom,
+                    attemptsByStart: strategies[0].attemptsByStart.slice(),
+                    protectionsByStart: strategies[0].protectionsByStart.slice(),
+                });
+                continue;
+            }
             const matrix = Array.from({ length: targetLevel }, () => new Float64Array(targetLevel));
             const protectionReward = new Float64Array(targetLevel);
             const attemptReward = new Float64Array(targetLevel);
@@ -197,7 +210,7 @@ export function getScoreEnhancementExpectationTable(params) {
     })();
 
     promise.catch(() => {
-        expectationCache.delete(cacheKey);
+        if (expectationCache.get(cacheKey) === promise) expectationCache.delete(cacheKey);
     });
 
     expectationCache.set(cacheKey, promise);

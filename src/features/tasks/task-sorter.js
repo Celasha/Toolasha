@@ -237,19 +237,10 @@ class TaskSorter {
      * followed by completed tasks at the very bottom.
      * Combat tasks among themselves are sorted by zone (same as skill sort).
      */
-    compareTaskCardsByTime(cardA, cardB) {
-        const orderA = this.getTaskOrder(cardA);
-        const orderB = this.getTaskOrder(cardB);
-
-        // Completed tasks always first
-        if (orderA.isCompleted !== orderB.isCompleted) {
-            return orderA.isCompleted ? -1 : 1;
-        }
-        const profitA = cardA.querySelector(TOOLASHA.TASK_PROFIT);
-        const profitB = cardB.querySelector(TOOLASHA.TASK_PROFIT);
-        const secondsA = profitA?.dataset.completionSeconds ? parseFloat(profitA.dataset.completionSeconds) : null;
-        const secondsB = profitB?.dataset.completionSeconds ? parseFloat(profitB.dataset.completionSeconds) : null;
-
+    compareTaskCardsByTime(orderA, orderB) {
+        if (orderA.isCompleted !== orderB.isCompleted) return orderA.isCompleted ? -1 : 1;
+        const secondsA = orderA.seconds;
+        const secondsB = orderB.seconds;
         const noTimeA = secondsA === null || orderA.isCombat;
         const noTimeB = secondsB === null || orderB.isCombat;
 
@@ -260,7 +251,7 @@ class TaskSorter {
 
         // Both have no time — fall back to skill/zone sort among themselves
         if (noTimeA && noTimeB) {
-            return this.compareTaskCards(cardA, cardB);
+            return this.compareTaskCards(orderA, orderB);
         }
 
         // Both have time — sort ascending
@@ -270,10 +261,7 @@ class TaskSorter {
     /**
      * Compare two task cards for sorting
      */
-    compareTaskCards(cardA, cardB) {
-        const orderA = this.getTaskOrder(cardA);
-        const orderB = this.getTaskOrder(cardB);
-
+    compareTaskCards(orderA, orderB) {
         // First: Sort by completion status (completed tasks first, incomplete tasks last)
         if (orderA.isCompleted !== orderB.isCompleted) {
             return orderA.isCompleted ? -1 : 1;
@@ -296,20 +284,6 @@ class TaskSorter {
     }
 
     /**
-     * Compare two task cards by protection status (unprotected first), then Skill/Zone.
-     */
-    compareTaskCardsByProtection(cardA, cardB) {
-        const protectedA = taskRerollProtection.isTaskProtected(cardA);
-        const protectedB = taskRerollProtection.isTaskProtected(cardB);
-
-        if (protectedA !== protectedB) {
-            return protectedA ? 1 : -1;
-        }
-
-        return this.compareTaskCards(cardA, cardB);
-    }
-
-    /**
      * Sort all tasks in the task board
      */
     sortTasks() {
@@ -324,18 +298,32 @@ class TaskSorter {
             return;
         }
 
-        // Sort the cards
-        const sortMode = config.getSettingValue('taskSorter_sortMode', 'skill');
-        if (sortMode === 'time') {
-            taskCards.sort((a, b) => this.compareTaskCardsByTime(a, b));
-        } else if (sortMode === 'protection') {
-            taskCards.sort((a, b) => this.compareTaskCardsByProtection(a, b));
-        } else {
-            taskCards.sort((a, b) => this.compareTaskCards(a, b));
-        }
+        // Read DOM and React once per card. Comparisons only use this sort's snapshots.
+        const mode = config.getSettingValue('taskSorter_sortMode', 'skill');
+        const pass = new Map();
+        const ordered = taskCards.map((card) => {
+            const order = this.getTaskOrder(card);
+            if (mode === 'time') {
+                const seconds = card.querySelector(TOOLASHA.TASK_PROFIT)?.dataset.completionSeconds;
+                order.seconds = seconds ? parseFloat(seconds) : null;
+            } else if (mode === 'protection') {
+                order.protected = taskRerollProtection.isTaskProtected(card, pass);
+            }
+            return { card, order };
+        });
+        ordered.sort(({ order: a }, { order: b }) => {
+            if (mode === 'time') return this.compareTaskCardsByTime(a, b);
+            if (mode === 'protection' && a.protected !== b.protected) return a.protected ? 1 : -1;
+            return this.compareTaskCards(a, b);
+        });
 
-        // Re-append in sorted order
-        taskCards.forEach((card) => taskList.appendChild(card));
+        // Leave already sorted trailing cards mounted, including any React state.
+        let next = null;
+        for (let i = ordered.length - 1; i >= 0; i--) {
+            const card = ordered[i].card;
+            if (card.nextElementSibling !== next || card.parentElement !== taskList) taskList.insertBefore(card, next);
+            next = card;
+        }
 
         this.watchForNewCards(taskList, taskCards);
 

@@ -40,9 +40,10 @@ class HouseCostCalculator {
      * Calculate cost for a single level upgrade
      * @param {string} houseRoomHrid - House room HRID
      * @param {number} targetLevel - Target level (1-8)
+     * @param {Map} [prices] - Quotes shared only within one cumulative cost calculation
      * @returns {Promise<Object>} Cost breakdown
      */
-    async calculateLevelCost(houseRoomHrid, targetLevel) {
+    async calculateLevelCost(houseRoomHrid, targetLevel, prices = new Map()) {
         const initData = dataManager.getInitClientData();
         if (!initData || !initData.houseRoomDetailMap) {
             throw new Error('Game data not loaded');
@@ -66,7 +67,10 @@ class HouseCostCalculator {
             if (item.itemHrid === '/items/coin') {
                 totalCoins = item.count;
             } else {
-                const { price: marketPrice, isOutlier } = await this.getItemMarketPrice(item.itemHrid);
+                if (!prices.has(item.itemHrid)) {
+                    prices.set(item.itemHrid, await this.getItemMarketPrice(item.itemHrid));
+                }
+                const { price: marketPrice, isOutlier } = prices.get(item.itemHrid);
                 materials.push({
                     itemHrid: item.itemHrid,
                     count: item.count,
@@ -108,9 +112,10 @@ class HouseCostCalculator {
         let totalCoins = 0;
         const materialMap = new Map(); // itemHrid -> {itemHrid, count, marketPrice, totalValue}
 
-        // Aggregate costs across all levels
+        // Reuse a material's quote across levels, never across refreshes.
+        const prices = new Map();
         for (let level = currentLevel + 1; level <= targetLevel; level++) {
-            const levelCost = await this.calculateLevelCost(houseRoomHrid, level);
+            const levelCost = await this.calculateLevelCost(houseRoomHrid, level, prices);
 
             totalCoins += levelCost.coins;
 

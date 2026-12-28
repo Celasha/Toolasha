@@ -53,10 +53,11 @@ export async function calculateEquipmentScore(profileData, enhancingParams) {
         const itemDetails = itemDetailMap[itemData.itemHrid];
         if (!itemDetails) continue;
 
+        const classification = classifyEquipmentItem(itemDetails.equipmentDetail);
+        if (!classification.combat && !classification.skiller) continue;
+
         const itemName = getItemName(itemData.itemHrid, itemDetails.name || itemData.itemHrid.replace('/items/', ''));
         const displayName = enhancementLevel > 0 ? `${itemName} +${enhancementLevel}` : itemName;
-        const classification = classifyEquipmentItem(itemDetails.equipmentDetail);
-
         uniqueItems.set(key, {
             itemHrid: itemData.itemHrid,
             enhancementLevel,

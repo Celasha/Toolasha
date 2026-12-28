@@ -12,8 +12,8 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
 import storage from '../../core/storage.js';
-import webSocketHook from '../../core/websocket.js';
-import { repaintTaskCard } from './task-card-visual-state.js';
+import { getRerollQuest, watchTaskCards } from './task-card-pass.js';
+import { isRerollRecommended, repaintTaskCard } from './task-card-visual-state.js';
 import {
     TASK_SKILL_TYPES,
     getActionSkillType,
@@ -77,19 +77,22 @@ class TaskRerollProtection {
      * it under the scoped key so this only runs once per character.
      * @private
      */
-    async _loadCapProtection() {
+    async _loadCapProtection(owner = this.owner) {
+        const characterId = dataManager.getCurrentCharacterId();
+        const current = () => this.owner === owner && characterId === dataManager.getCurrentCharacterId();
         const scopedEnabled = await storage.get(getCharacterScopedKey(CAP_ENABLED_KEY), 'settings', NO_SCOPED_VALUE);
-
-        if (scopedEnabled === NO_SCOPED_VALUE) {
-            this.capProtectionEnabled = await storage.get(CAP_ENABLED_KEY, 'settings', false);
-            this.coinThreshold = await storage.get(CAP_COIN_KEY, 'settings', 320000);
-            this.cowbellThreshold = await storage.get(CAP_COWBELL_KEY, 'settings', 32);
-            await this._saveCapProtection();
-        } else {
-            this.capProtectionEnabled = scopedEnabled;
-            this.coinThreshold = await storage.get(getCharacterScopedKey(CAP_COIN_KEY), 'settings', 320000);
-            this.cowbellThreshold = await storage.get(getCharacterScopedKey(CAP_COWBELL_KEY), 'settings', 32);
-        }
+        if (!current()) return;
+        const migrate = scopedEnabled === NO_SCOPED_VALUE;
+        const [enabled, coin, cowbell] = await Promise.all([
+            migrate ? storage.get(CAP_ENABLED_KEY, 'settings', false) : scopedEnabled,
+            storage.get(migrate ? CAP_COIN_KEY : getCharacterScopedKey(CAP_COIN_KEY), 'settings', 320000),
+            storage.get(migrate ? CAP_COWBELL_KEY : getCharacterScopedKey(CAP_COWBELL_KEY), 'settings', 32),
+        ]);
+        if (!current()) return;
+        this.capProtectionEnabled = enabled;
+        this.coinThreshold = coin;
+        this.cowbellThreshold = cowbell;
+        if (migrate) await this._saveCapProtection(true);
     }
 
     async initialize() {
@@ -97,30 +100,20 @@ class TaskRerollProtection {
         if (!config.getSetting('taskRerollProtection')) return;
 
         this.isInitialized = true;
-
-        // Load protected list from storage
-        const saved = await storage.getJSON(getStorageKey(), 'settings', []);
+        const owner = { characterId: dataManager.getCurrentCharacterId() };
+        this.owner = owner;
+        const [saved, savedSkills] = await Promise.all([
+            storage.getJSON(getStorageKey(), 'settings', []),
+            storage.getJSON(getSkillStorageKey(), 'settings', []),
+            this._loadCapProtection(owner),
+        ]);
+        if (this.owner !== owner || owner.characterId !== dataManager.getCurrentCharacterId()) return;
         this.protectedHrids = new Set(saved);
-
-        const savedSkills = await storage.getJSON(getSkillStorageKey(), 'settings', []);
         this.protectedSkillTypes = new Set(savedSkills);
 
-        await this._loadCapProtection();
-
         // Watch for task cards appearing
-        const unregister = domObserver.onClass('TaskRerollProtection', 'RandomTask_randomTask', (taskNode) => {
-            setTimeout(() => this._processTaskCard(taskNode), 150);
-        });
-        this.unregisterHandlers.push(unregister);
+        this.unregisterHandlers.push(watchTaskCards('TaskRerollProtection', this));
 
-        // Re-process on quest updates (task content may change after reroll)
-        const questHandler = () => {
-            setTimeout(() => this._processAllCards(), 300);
-        };
-        webSocketHook.on('quests_updated', questHandler);
-        this.unregisterHandlers.push(() => webSocketHook.off('quests_updated', questHandler));
-
-        // Inject shield config button into task panel
         const unregisterPanel = domObserver.onClass(
             'TaskRerollProtection-Panel',
             'TasksPanel_taskSlotCount',
@@ -140,8 +133,9 @@ class TaskRerollProtection {
      */
     _processAllCards() {
         const cards = document.querySelectorAll('[class*="RandomTask_randomTask"]');
+        const pass = new Map();
         for (const card of cards) {
-            this._processTaskCard(card);
+            this._processTaskCard(card, pass);
         }
     }
 
@@ -192,13 +186,13 @@ class TaskRerollProtection {
      * @param {HTMLElement} taskCard
      * @private
      */
-    _processTaskCard(taskCard) {
+    _processTaskCard(taskCard, pass) {
         // Get quest data via fiber traversal
-        const quest = this._getQuestFromCard(taskCard);
+        const quest = this._getQuestFromCard(taskCard, pass);
         const isProtected = this._isQuestProtected(quest);
 
         // Check if this card is currently at the reroll cap
-        const isAtCap = this.capProtectionEnabled && this._cardIsAtCap(taskCard);
+        const isAtCap = this.capProtectionEnabled && this._questIsAtCap(quest);
 
         // Write this feature's own signal; repaintTaskCard resolves the final border/badge
         // considering Task Auto-Reroll and Task Token Threshold too, so a reroll-worthy signal
@@ -217,15 +211,14 @@ class TaskRerollProtection {
     }
 
     /**
-     * Returns true if the task card's reroll cost meets or exceeds the configured threshold.
+     * Returns true if the quest's reroll cost meets or exceeds the configured threshold.
      * Coin progression: 10K → 20K → 40K → 80K → 160K → 320K (hard cap)
      * Cowbell progression: 1 → 2 → 4 → 8 → 16 → 32 (hard cap)
-     * @param {HTMLElement} taskCard
+     * @param {Object|null} quest
      * @returns {boolean}
      * @private
      */
-    _cardIsAtCap(taskCard) {
-        const quest = this._getQuestFromCard(taskCard);
+    _questIsAtCap(quest) {
         if (!quest) return false;
         const coinCost = Math.min(10000 * Math.pow(2, quest.coinRerollCount), 320000);
         const cowbellCost = Math.min(Math.pow(2, quest.cowbellRerollCount), 32);
@@ -239,46 +232,8 @@ class TaskRerollProtection {
      * @returns {Object|null} Quest object with actionHrid/monsterHrid
      * @private
      */
-    _getQuestFromCard(taskCard) {
-        const rootEl = document.getElementById('root');
-        const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-        if (!rootFiber) return null;
-
-        function walk(fiber, target) {
-            if (!fiber) return null;
-            if (fiber.stateNode === target) return fiber;
-            return walk(fiber.child, target) || walk(fiber.sibling, target);
-        }
-
-        function findQuestInFiber(startFiber) {
-            let f = startFiber?.return;
-            while (f) {
-                if (f.memoizedProps?.characterQuest) {
-                    return f.memoizedProps.characterQuest;
-                }
-                f = f.return;
-            }
-            return null;
-        }
-
-        // Try multiple anchor elements: Go button, any button, the card itself
-        const anchors = [
-            taskCard.querySelector('button.Button_success__6d6kU'),
-            taskCard.querySelector('button'),
-            taskCard.querySelector('[class*="RandomTask_name"]'),
-            taskCard,
-        ];
-
-        for (const anchor of anchors) {
-            if (!anchor) continue;
-            const fiber = walk(rootFiber, anchor);
-            if (fiber) {
-                const quest = findQuestInFiber(fiber);
-                if (quest) return quest;
-            }
-        }
-
-        return null;
+    _getQuestFromCard(taskCard, pass) {
+        return getRerollQuest(taskCard, pass);
     }
 
     /**
@@ -325,7 +280,7 @@ class TaskRerollProtection {
                     // otherwise a task shown in red would still block the very reroll it's
                     // recommending. The cost-based cap lockdown below is unaffected.
                     const quest = this._getQuestFromCard(card);
-                    const isRerollWorthy = card.dataset.mwiAutoReroll === '1' || card.dataset.mwiTokenFlag === '1';
+                    const isRerollWorthy = isRerollRecommended(card, quest);
                     const isPerTaskProtected = this._isQuestProtected(quest) && !isRerollWorthy;
 
                     // Check cap protection (320K gold / 32 cowbells)
@@ -493,8 +448,8 @@ class TaskRerollProtection {
      * @param {HTMLElement} taskCard
      * @returns {boolean}
      */
-    isTaskProtected(taskCard) {
-        const quest = this._getQuestFromCard(taskCard);
+    isTaskProtected(taskCard, pass) {
+        const quest = this._getQuestFromCard(taskCard, pass);
         return this._isQuestProtected(quest);
     }
 
@@ -534,10 +489,13 @@ class TaskRerollProtection {
      * Persist cap protection toggle and thresholds.
      * @private
      */
-    async _saveCapProtection() {
-        await storage.set(getCharacterScopedKey(CAP_ENABLED_KEY), this.capProtectionEnabled, 'settings');
-        await storage.set(getCharacterScopedKey(CAP_COIN_KEY), this.coinThreshold, 'settings');
-        await storage.set(getCharacterScopedKey(CAP_COWBELL_KEY), this.cowbellThreshold, 'settings');
+    async _saveCapProtection(immediate = false) {
+        // Capture all three keys and values for the same character before awaiting storage.
+        await Promise.all([
+            storage.set(getCharacterScopedKey(CAP_ENABLED_KEY), this.capProtectionEnabled, 'settings', immediate),
+            storage.set(getCharacterScopedKey(CAP_COIN_KEY), this.coinThreshold, 'settings', immediate),
+            storage.set(getCharacterScopedKey(CAP_COWBELL_KEY), this.cowbellThreshold, 'settings', immediate),
+        ]);
     }
 
     /**
@@ -880,6 +838,7 @@ class TaskRerollProtection {
     }
 
     disable() {
+        this.owner = null;
         for (const unregister of this.unregisterHandlers) {
             unregister();
         }
@@ -914,6 +873,6 @@ export default {
     openConfigPopup: () => {
         taskRerollProtection.openConfigPopup();
     },
-    isTaskProtected: (taskCard) => taskRerollProtection.isTaskProtected(taskCard),
+    isTaskProtected: (taskCard, pass) => taskRerollProtection.isTaskProtected(taskCard, pass),
 };
 export { TaskRerollProtection };

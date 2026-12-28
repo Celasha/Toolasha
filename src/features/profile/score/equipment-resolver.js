@@ -53,8 +53,6 @@ export async function resolveEquipmentItemCost(itemHrid, N, itemDetails, enhanci
         return resolveItemAcquisitionCost(itemHrid, context);
     }
 
-    const isTokenItem = findShopPurchaseInfo(itemHrid) !== null;
-
     // Phase 1 (cheap, synchronous, no enhancement math): exact Ask, live lower-K Asks, base
     // acquisition price.
     const exactAskInfo = getItemPriceOutlierInfo(itemHrid, { enhancementLevel: N, mode: 'ask' });
@@ -73,12 +71,15 @@ export async function resolveEquipmentItemCost(itemHrid, N, itemDetails, enhanci
     const best = exactAsk > 0 ? exactAsk : Infinity;
 
     // Phase 2: exact pruning.
-    const needsReconstruction = !(base.complete && base.cost >= best);
+    const needsReconstruction = base.complete && base.cost < best;
     const survivingLowerAsks = lowerAsks.filter(({ ask }) => ask < best);
 
-    if (needsReconstruction || survivingLowerAsks.length > 0) {
-        // Phase 3: only request the shared expectation table if something enhancement-dependent
-        // survived pruning.
+    // Every enhancement route needs a priced starting item and complete materials.
+    // Check both before requesting a full worker table for this item level.
+    const materials =
+        needsReconstruction || survivingLowerAsks.length ? resolvePerAttemptMaterialCost(itemDetails, context) : null;
+    if (materials?.complete) {
+        const { cost: perAttemptMaterialCost, isOutlier: materialIsOutlier } = materials;
         let table = null;
         try {
             table = await getScoreEnhancementExpectationTable({
@@ -94,20 +95,14 @@ export async function resolveEquipmentItemCost(itemHrid, N, itemDetails, enhanci
             console.error('[EquipmentResolver] Enhancement expectation table request failed:', error);
         }
 
-        const {
-            cost: perAttemptMaterialCost,
-            complete: materialCostKnown,
-            isOutlier: materialIsOutlier,
-        } = resolvePerAttemptMaterialCost(itemDetails, context);
-
-        if (table && materialCostKnown) {
+        if (table) {
             // getCheapestProtectionPrice() blends ask/bid/production heuristically and has no
             // outlier visibility of its own (a pre-existing gap in that legacy helper) - a
             // protection leg's cost can never be flagged, only the material/base/mirror legs can.
             const { price: protectionUnitPrice } = getCheapestProtectionPrice(itemHrid);
 
-            if (needsReconstruction && base.complete) {
-                if (isTokenItem) {
+            if (needsReconstruction) {
+                if (findShopPurchaseInfo(itemHrid) !== null) {
                     // Token items skip Mirror entirely - their real value is in the token
                     // opportunity base, not a mirror-tier consumption chain (matches the existing
                     // direct-only token behavior, F-09).

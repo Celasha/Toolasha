@@ -27,7 +27,7 @@ import { calculateTotalRequired, getArtisanMaterialMode } from '../../utils/mate
  * Build the initial projected inventory ledger from the player's current unenhanced inventory.
  * @returns {Map<string, number>}
  */
-function buildInventoryLedger() {
+export function buildInventoryLedger() {
     const ledger = new Map();
     const inventory = dataManager.getInventory() || [];
     for (const invItem of inventory) {
@@ -74,6 +74,7 @@ function resolveRecipe(actionDetailMap, actionHrid, itemHrid) {
  * @param {boolean} params.forceRootCraft - Task mode; applies only to the root, never recursive deficits
  * @param {number} params.timeCostPerHour - Gold value per hour of player time (0 = disabled)
  * @param {boolean} params.skipProcessing - "No processing" setting
+ * @param {Map<string, number>} [params.owned] - Unenhanced inventory counts shared with the progress display
  * @param {Map<string, number>} [params.craftQuantities] - Filled with how many of each item still
  *   have to be crafted, after what is already owned
  * @returns {{itemHrid: string, itemName: string, required: number, missing: number, isTradeable: boolean}[]}
@@ -88,16 +89,19 @@ export function computeInventoryAwareMissingMaterials({
     forceRootCraft,
     timeCostPerHour,
     skipProcessing,
+    owned,
     craftQuantities,
 }) {
     const gameData = dataManager.getInitClientData();
     const actionDetailMap = gameData?.actionDetailMap || {};
     const artisanMode = getArtisanMaterialMode();
 
-    const ledger = buildInventoryLedger();
+    // The progress display needs the original counts even after consumption and batch credits.
+    const ledger = owned ? new Map(owned) : buildInventoryLedger();
     const buyRequirements = new Map(); // itemHrid -> total missing
     const consumedByItem = new Map(); // itemHrid -> total consumed from the ledger
     const strategyMemo = new Map(); // shared across every computeBestCraftingPlan probe call
+    const strategyRun = { strategyOnly: true };
 
     function consume(itemHrid, quantity) {
         const have = ledger.get(itemHrid) || 0;
@@ -149,7 +153,8 @@ export function computeInventoryAwareMissingMaterials({
                 buyRawOnly,
                 forceRootCraft,
                 timeCostPerHour,
-                skipProcessing
+                skipProcessing,
+                strategyRun
             );
             actionHrid = probe.strategy === 'craft' ? probe.actionHrid : null;
         }

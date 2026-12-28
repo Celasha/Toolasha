@@ -435,19 +435,17 @@ class InventorySort {
         // Prevent recursive calls (guard against DOM observer triggering during calculation)
         if (this.isCalculating) return;
         this.isCalculating = true;
+        try {
+            await inventoryBadgeManager.renderAllBadges();
 
-        // Trigger badge manager to calculate prices and render badges
-        await inventoryBadgeManager.renderAllBadges();
-
-        // Every inventory in the page, not just the last one seen: the visible copy is not always
-        // the one that was found last.
-        const inventoryElems = [...document.querySelectorAll('[class*="Inventory_items"]')];
-        for (const inventoryElem of inventoryElems) {
-            this.sortInventoryElem(inventoryElem);
+            // Narrow screens can have both a visible and a hidden inventory. Drop
+            // detached references so an absent panel costs no further page scans.
+            const inventoryElems = document.querySelectorAll('[class*="Inventory_items"]');
+            if (!this.currentInventoryElem?.isConnected) this.currentInventoryElem = inventoryElems[0] ?? null;
+            for (const inventoryElem of inventoryElems) this.sortInventoryElem(inventoryElem);
+        } finally {
+            this.isCalculating = false;
         }
-
-        // Clear guard flag
-        this.isCalculating = false;
     }
 
     /**
@@ -492,7 +490,7 @@ class InventorySort {
             } else {
                 // Reset to default order
                 itemElems.forEach((itemElem) => {
-                    itemElem.style.order = 0;
+                    if (itemElem.style.order !== '0') itemElem.style.order = '0';
                 });
             }
         }
@@ -515,7 +513,7 @@ class InventorySort {
 
         // Assign sequential order values (0, 1, 2, 3...)
         items.forEach((item, index) => {
-            item.elem.style.order = index;
+            if (item.elem.style.order !== String(index)) item.elem.style.order = index;
         });
     }
 
@@ -557,8 +555,9 @@ class InventorySort {
                     // Preserves this update path's existing precision (0), distinct from the
                     // newly-created badge's precision (2) below - a pre-existing inconsistency,
                     // not something to unify here.
-                    existingBadge.textContent = formatKMB(stackValue, 0) + outlierSuffix;
-                    existingBadge.title = outlierTitle;
+                    const text = formatKMB(stackValue, 0) + outlierSuffix;
+                    if (existingBadge.textContent !== text) existingBadge.textContent = text;
+                    if (existingBadge.title !== outlierTitle) existingBadge.title = outlierTitle;
                 } else {
                     this.renderPriceBadge(itemElem, stackValue, outlierSuffix, outlierTitle);
                 }

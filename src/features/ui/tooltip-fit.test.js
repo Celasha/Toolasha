@@ -95,6 +95,15 @@ describe('tooltipFit', () => {
         expect(tooltipFit.observers.size).toBe(0);
     });
 
+    test('reclaims a popup removed before its first resize notification', () => {
+        const { popper } = makePopper();
+        mocks.callback(popper);
+        popper.remove();
+        mocks.callback(makePopper().popper);
+        expect(observers[0].disconnect).toHaveBeenCalledOnce();
+        expect(tooltipFit.observers.size).toBe(1);
+    });
+
     test('a popup without a tooltip body is fitted once without an observer', () => {
         const popper = document.createElement('div');
         popper.className = 'MuiTooltip-popper';

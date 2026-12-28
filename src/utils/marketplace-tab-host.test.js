@@ -129,6 +129,40 @@ describe('installMarketplaceTab', () => {
         expect(document.querySelector('[data-mwi-test-tab]')).not.toBeNull();
     });
 
+    test('unrelated page activity schedules no delayed scan, even when no market is mounted', async () => {
+        const other = document.createElement('div');
+        document.body.appendChild(other);
+        const host = install();
+        const recheck = vi.spyOn(host, 'scheduleRecheck');
+        other.className = 'battle';
+        other.innerHTML = '<div><span>42</span></div>';
+        await Promise.resolve();
+        expect(recheck).not.toHaveBeenCalled();
+
+        mountMarketplace();
+        await sleep(250);
+        recheck.mockClear();
+        other.style.width = '10px';
+        other.firstElementChild.remove();
+        await Promise.resolve();
+        expect(recheck).not.toHaveBeenCalled();
+    });
+
+    test('installs after a class-only mount and repairs removal within that panel', async () => {
+        const tabs = mountMarketplace();
+        const shell = tabs.parentElement;
+        shell.className = 'pending';
+        const host = install();
+        expect(host.tab).toBeNull();
+        shell.className = 'MarketplacePanel_marketplacePanel__late';
+        await sleep(250);
+        expect(host.tab?.isConnected).toBe(true);
+
+        host.tab.remove();
+        await sleep(250);
+        expect(host.tab?.isConnected).toBe(true);
+    });
+
     test('the class observer installs it straight away on a remount', () => {
         mountMarketplace();
         install();

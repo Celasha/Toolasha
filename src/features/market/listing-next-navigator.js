@@ -10,9 +10,9 @@
  */
 
 import config from '../../core/config.js';
+import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
 import { navigateToMyListings } from '../../utils/marketplace-tabs.js';
-import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { translateGameName } from '../../utils/game-i18n.js';
 import listingRefreshNavigator from './listing-refresh-navigator.js';
 
@@ -25,6 +25,8 @@ class ListingNextNavigator {
     constructor() {
         this.isInitialized = false;
         this.watcher = null;
+        this.unsubscribeSession = null;
+        this.unsubscribeMount = null;
         this.nextBtn = null;
         this.nativeRefreshBtn = null;
     }
@@ -33,20 +35,44 @@ class ListingNextNavigator {
         if (this.isInitialized) return;
         if (!config.getSetting('market_listingRefreshNavigator')) return;
         this.isInitialized = true;
-        this._watch();
+        // Only an active Refresh session can own the Next button. Outside the
+        // session there is no reason to observe each mutation in the game.
+        this.unsubscribeSession = listingRefreshNavigator.onSessionChange((active) => {
+            if (active) this._watch();
+            else this._stopWatching();
+        });
+        if (listingRefreshNavigator.getSessionProgress()) this._watch();
     }
 
     _watch() {
-        const update = () => this._update();
-
-        if (!this.watcher) {
-            this.watcher = createMutationWatcher(document.body, update, {
-                childList: true,
-                subtree: true,
+        const mount = (container) => {
+            if (!container?.isConnected) return;
+            this.watcher?.();
+            const panel = container.closest('[class*="MarketplacePanel_marketplacePanel"]') || container;
+            const observer = new MutationObserver((records) => {
+                if (!container.isConnected) {
+                    // Navigation may leave the session unfinished. Keep only the
+                    // shared mount callback until an order book opens again.
+                    this._detachPanel();
+                } else if (records.some((record) => panel.contains(record.target))) {
+                    this._update();
+                }
             });
-        }
+            observer.observe(panel, { childList: true, subtree: true });
+            // A removed subtree receives no mutation for its own removal.
+            for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
+                observer.observe(parent, { childList: true });
+            }
+            this.watcher = () => observer.disconnect();
+            this._update();
+        };
 
-        update();
+        this.unsubscribeMount ??= domObserver.onClass(
+            'ListingNextNavigator',
+            'MarketplacePanel_marketNavButtonContainer',
+            mount
+        );
+        mount(document.querySelector(CONTAINER_SEL));
     }
 
     /**
@@ -72,7 +98,7 @@ class ListingNextNavigator {
             this.nativeRefreshBtn.style.display = '';
             this.nativeRefreshBtn = null;
         }
-        if (this.nextBtn && document.body.contains(this.nextBtn)) {
+        if (this.nextBtn) {
             this.nextBtn.remove();
         }
         this.nextBtn = null;
@@ -134,8 +160,7 @@ class ListingNextNavigator {
             this.nextBtn = btn;
         }
 
-        // textContent write is itself an observed childList mutation (document.body,
-        // childList/subtree) — writing unconditionally re-triggers _update() indefinitely.
+        // textContent write is itself an observed childList mutation — writing unconditionally re-triggers _update() indefinitely.
         if (this.nextBtn.textContent !== label) {
             this.nextBtn.textContent = label;
         }
@@ -154,12 +179,24 @@ class ListingNextNavigator {
         }
     }
 
-    cleanup() {
+    _stopWatching() {
+        this.unsubscribeMount?.();
+        this.unsubscribeMount = null;
+        this._detachPanel();
+    }
+
+    _detachPanel() {
         if (this.watcher) {
             this.watcher();
             this.watcher = null;
         }
         this._restore();
+    }
+
+    cleanup() {
+        this.unsubscribeSession?.();
+        this.unsubscribeSession = null;
+        this._stopWatching();
         this.isInitialized = false;
     }
 }

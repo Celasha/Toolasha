@@ -9,11 +9,19 @@ import dataManager from '../../core/data-manager.js';
 import domObserver from '../../core/dom-observer.js';
 import config from '../../core/config.js';
 
+const MARKET_ROOT_CLASS = 'MarketplacePanel_marketplacePanel';
+const MARKET_CONTAINER_CLASS = 'MarketplacePanel_marketItems';
+const MARKET_ROOT = `[class*="${MARKET_ROOT_CLASS}"]`;
+const MARKET_CONTAINER = `[class*="${MARKET_CONTAINER_CLASS}"]`;
+
 class ItemCountDisplay {
     constructor() {
-        this.unregisterObserver = null;
+        this.unregisterObservers = [];
         this.isInitialized = false;
         this.itemsUpdatedHandler = null;
+        this.roots = new Set();
+        this.containers = new Set();
+        this.debounceTimer = null;
     }
 
     /**
@@ -37,34 +45,59 @@ class ItemCountDisplay {
      * Setup DOM observer to watch for market panels
      */
     setupObserver() {
-        // Watch for market items container
-        this.unregisterObserver = domObserver.onClass(
-            'ItemCountDisplay',
-            'MarketplacePanel_marketItems',
-            (marketContainer) => {
-                this.updateItemCounts(marketContainer);
-            }
+        const trackContainer = (container) => {
+            if (!container.isConnected) return;
+            this.pruneContainers();
+            this.containers.add(container);
+            this.updateItemCounts(container);
+        };
+        const trackRoot = (root) => {
+            if (!root.isConnected) return;
+            this.pruneContainers();
+            this.roots.add(root);
+        };
+        this.unregisterObservers.push(
+            domObserver.onClass('ItemCountDisplay', MARKET_CONTAINER_CLASS, trackContainer),
+            domObserver.onClass('ItemCountDisplay-Root', MARKET_ROOT_CLASS, trackRoot),
+            domObserver.onReady('ItemCountDisplay', () => {
+                document.querySelectorAll(MARKET_ROOT).forEach(trackRoot);
+                document.querySelectorAll(MARKET_CONTAINER).forEach(trackContainer);
+            })
         );
+    }
 
-        // Check for existing market container
-        const existingContainer = document.querySelector('[class*="MarketplacePanel_marketItems"]');
-        if (existingContainer) {
-            this.updateItemCounts(existingContainer);
-        }
+    /** @private */
+    pruneContainers() {
+        for (const root of this.roots) if (!root.isConnected) this.roots.delete(root);
+        for (const container of this.containers) if (!container.isConnected) this.containers.delete(container);
     }
 
     /**
      * Listen for inventory changes and refresh counts
      */
     setupInventoryListener() {
-        let debounceTimer = null;
         this.itemsUpdatedHandler = () => {
-            if (debounceTimer) clearTimeout(debounceTimer);
-            debounceTimer = setTimeout(() => {
-                const container = document.querySelector('[class*="MarketplacePanel_marketItems"]');
-                if (container) {
-                    this.updateItemCounts(container);
+            if (this.debounceTimer !== null) {
+                clearTimeout(this.debounceTimer);
+                this.debounceTimer = null;
+            }
+            this.pruneContainers();
+            if (!this.containers.size && !this.roots.size) return;
+            this.debounceTimer = setTimeout(() => {
+                this.debounceTimer = null;
+                this.pruneContainers();
+                // React can reuse a mounted element by changing only its class.
+                // Look for a newly active grid only within an open marketplace.
+                const active = [...this.containers].filter((container) => container.matches(MARKET_CONTAINER));
+                for (const root of this.roots) {
+                    if (!root.matches(MARKET_ROOT) || active.some((grid) => root.contains(grid))) continue;
+                    const grid = root.querySelector(MARKET_CONTAINER);
+                    if (grid) {
+                        this.containers.add(grid);
+                        active.push(grid);
+                    }
                 }
+                for (const container of active) this.updateItemCounts(container);
             }, 250);
         };
         dataManager.on('items_updated', this.itemsUpdatedHandler);
@@ -81,8 +114,9 @@ class ItemCountDisplay {
         // Find all clickable item tiles
         const itemTiles = marketContainer.querySelectorAll('[class*="Item_clickable"]');
 
+        const dimOpacity = String(config.getSettingValue('market_visibleItemCountOpacity', 0.25));
         for (const itemTile of itemTiles) {
-            this.updateSingleItem(itemTile, itemCountMap);
+            this.updateSingleItem(itemTile, itemCountMap, dimOpacity);
         }
     }
 
@@ -124,8 +158,9 @@ class ItemCountDisplay {
      * Update a single item tile with count
      * @param {HTMLElement} itemTile - The item tile element
      * @param {Object} itemCountMap - Map of item HRIDs to counts
+     * @param {string} dimOpacity - Opacity when an item is not owned
      */
-    updateSingleItem(itemTile, itemCountMap) {
+    updateSingleItem(itemTile, itemCountMap, dimOpacity) {
         // Extract item HRID from SVG use element
         const useElement = itemTile.querySelector('use');
         if (!useElement || !useElement.href || !useElement.href.baseVal) {
@@ -159,29 +194,22 @@ class ItemCountDisplay {
             countDiv.style.pointerEvents = 'none';
         }
 
-        // Get opacity setting (use getSettingValue for non-boolean settings)
-        const opacity = config.getSettingValue('market_visibleItemCountOpacity', 0.25);
-
-        // Update display based on count
-        if (itemCount === 0) {
-            // No items: dim the tile, hide the count text
-            itemTile.style.opacity = opacity.toString();
-            countDiv.textContent = '';
-        } else {
-            // Has items: full opacity, show count
-            itemTile.style.opacity = '1.0';
-            countDiv.textContent = itemCount.toString();
-        }
+        const opacity = itemCount === 0 ? dimOpacity : '1';
+        const text = itemCount === 0 ? '' : String(itemCount);
+        if (itemTile.style.opacity !== opacity) itemTile.style.opacity = opacity;
+        if (countDiv.textContent !== text) countDiv.textContent = text;
     }
 
     /**
      * Disable the item count display
      */
     disable() {
-        if (this.unregisterObserver) {
-            this.unregisterObserver();
-            this.unregisterObserver = null;
-        }
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = null;
+        this.containers.clear();
+        this.roots.clear();
+        this.unregisterObservers.forEach((unregister) => unregister());
+        this.unregisterObservers = [];
 
         if (this.itemsUpdatedHandler) {
             dataManager.off('items_updated', this.itemsUpdatedHandler);

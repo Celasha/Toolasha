@@ -128,7 +128,7 @@ vi.mock('../../utils/enhancement-config.js', () => ({
     getEnhancingParams: vi.fn(() => ({ enhancingLevel: 100 })),
 }));
 
-const { optimizeSkill, buildAchievableEquipment, getHouseRoomCandidate } =
+const { optimizeSkill, buildAchievableEquipment, getHouseRoomCandidate, getRelevantEquipmentLocations } =
     await import('./skilling-optimizer-engine.js');
 const { scoreEquipmentSetup, findOptimalTeas, resolveActiveAlchemyItemContext } =
     await import('../../utils/tea-optimizer.js');
@@ -453,6 +453,29 @@ describe('optimizeSkill - equipment recommendation cost (marginal gain per gold 
     });
 });
 
+test('simulator row discovery includes locked two-hand items and checks skill relevance in one pass', () => {
+    const ownKeys = vi.fn(Reflect.ownKeys);
+    const catalog = new Proxy(
+        {
+            axe: {
+                equipmentDetail: {
+                    type: '/equipment_types/two_hand',
+                    noncombatStats: { gatheringQuantity: 0.1 },
+                    levelRequirements: [{ skillHrid: '/skills/woodcutting', level: 150 }],
+                },
+            },
+            helmet: { equipmentDetail: { type: '/equipment_types/head', noncombatStats: { craftingSpeed: 1 } } },
+            ...itemDetailMap,
+        },
+        { ownKeys }
+    );
+    dataManager.getInitClientData.mockReturnValueOnce({ itemDetailMap: catalog });
+    expect(getRelevantEquipmentLocations('Woodcutting')).toEqual(
+        new Set(['/item_locations/main_hand', BACK_LOCATION, POUCH_LOCATION])
+    );
+    expect(ownKeys).toHaveBeenCalledTimes(1);
+});
+
 describe('getRelevantStatsForSkill via getItemsForSlot (TLA-024/OPT-17)', () => {
     test('includes skillingExperience, skill-specific Experience, and drinkConcentration fields', async () => {
         const wisdomCharmHrid = '/items/wisdom_charm_test';
@@ -570,6 +593,64 @@ describe('optimizeSkill - Guzzling Pouch / Drink Concentration joint interaction
     afterEach(() => {
         scoreEquipmentSetup.mockImplementation(originalScoreImpl);
         findOptimalTeas.mockImplementation(originalTeaImpl);
+    });
+
+    test('scans once and reuses joint searches, but scores fixed teas anew and prices only final winners', () => {
+        const ownKeys = vi.fn(Reflect.ownKeys);
+        const catalog = new Proxy(itemDetailMap, { ownKeys });
+        dataManager.getInitClientData.mockReturnValueOnce({ itemDetailMap: catalog });
+        findOptimalTeas.mockClear();
+        scoreEquipmentSetup.mockClear();
+        resolveItemPrice.mockClear();
+        findOptimalTeas.mockImplementation((_skill, _goal, _l, _a, _c, _ctx, equipment) => ({
+            optimal: {
+                teas: [{ hrid: equipment.size === 1 ? GUZZLING_TEA_HRID : '/items/round_tea' }],
+                avgScore: 100,
+                hasMissingPrice: false,
+                hasOutlierPrice: true,
+            },
+        }));
+        scoreEquipmentSetup.mockImplementation((_skill, goal, equipment, _level, _actions, teas) => ({
+            score: goal === 'gold' && teas.includes(GUZZLING_TEA_HRID) ? 200 : equipment.size,
+            hasMissingPrice: false,
+        }));
+
+        const result = optimizeSkill('Crafting', 50);
+        const pouch = result.slots[POUCH_LOCATION].progression;
+        expect(ownKeys).toHaveBeenCalledTimes(1);
+        expect(pouch[0]).toMatchObject({ score: 100, goldScore: 200, isOutlier: true });
+        expect(pouch[0]).not.toHaveProperty('teaHrids');
+        const jointCalls = findOptimalTeas.mock.calls.filter((args) => args[6].size === 1);
+        expect(jointCalls).toHaveLength(pouch.length);
+        const gearSearches = findOptimalTeas.mock.calls.filter((args) => args[6].size === 2);
+        expect(gearSearches.map((args) => args[1])).toEqual(['xp', 'gold']);
+        const fixed = scoreEquipmentSetup.mock.calls.filter(
+            (args) => args[1] === 'xp' && args[2].get(POUCH_LOCATION)?.itemHrid === GUZZLING_POUCH_HRID
+        );
+        expect(fixed.filter((args) => args[5].length === 0)).toHaveLength(pouch.length);
+        expect(fixed.filter((args) => args[5][0] === '/items/round_tea')).toHaveLength(pouch.length);
+        const finalCount = pouch.length + result.slots[BACK_LOCATION].progression.length;
+        expect(resolveItemPrice).toHaveBeenCalledTimes(finalCount);
+        const secondary = scoreEquipmentSetup.mock.calls.filter((args) => args[1] === 'gold' && args[2].size);
+        expect(secondary).toHaveLength(finalCount);
+    });
+
+    test('reruns the primary tea search if the previous teas changed the winning gear', () => {
+        const searches = [];
+        findOptimalTeas.mockImplementation((_skill, goal, _l, _a, _c, _ctx, equipment) => {
+            if (equipment.size !== 2 || goal !== 'xp') return null;
+            const cape = equipment.get(BACK_LOCATION).itemHrid;
+            searches.push(cape);
+            return { optimal: { teas: [{ hrid: GUZZLING_TEA_HRID }], avgScore: 10 } };
+        });
+        scoreEquipmentSetup.mockImplementation((_skill, _goal, equipment, _level, _actions, teas) => {
+            const preferred = teas.length ? NONREFINED_HRID : REFINED_HRID;
+            const score = equipment.get(BACK_LOCATION)?.itemHrid === preferred ? 10 : equipment.size;
+            return { score, hasMissingPrice: false };
+        });
+        const result = optimizeSkill('Crafting', 50);
+        expect(searches).toEqual([REFINED_HRID, NONREFINED_HRID]);
+        expect(result.slots[BACK_LOCATION].progression.at(-1).itemHrid).toBe(NONREFINED_HRID);
     });
 
     test('a Drink Concentration item that loses under a fixed no-tea score still wins once jointly evaluated against its own best tea', () => {

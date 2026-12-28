@@ -16,23 +16,20 @@ import { calculateTotalRequired, getArtisanMaterialMode } from '../../utils/mate
 export const MAX_DEPTH = 15;
 
 /**
- * Find the production action that creates a given item.
- * @param {string} itemHrid
- * @returns {{ actionHrid: string, action: Object, outputCount: number } | null}
+ * Index all outputs once per calculation. Keep the first matching action and count,
+ * including secondary outputs, in the same order as the catalog scan.
  */
-function findProductionAction(itemHrid) {
-    const gameData = dataManager.getInitClientData();
-    if (!gameData?.actionDetailMap) return null;
-
-    for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-        if (!action.outputItems) continue;
-        for (const output of action.outputItems) {
-            if (output.itemHrid === itemHrid) {
-                return { actionHrid, action, outputCount: output.count || 1 };
+function indexProductionActions() {
+    const byItem = new Map();
+    const actions = dataManager.getInitClientData()?.actionDetailMap;
+    for (const [actionHrid, action] of Object.entries(actions || {})) {
+        for (const output of action.outputItems || []) {
+            if (!byItem.has(output.itemHrid)) {
+                byItem.set(output.itemHrid, { actionHrid, action, outputCount: output.count || 1 });
             }
         }
     }
-    return null;
+    return byItem;
 }
 
 /**
@@ -68,7 +65,9 @@ export function getArtisanBonus(actionType) {
  * @param {boolean} [forceRootCraft=false] - When true, forces the root item (depth 0) to be crafted
  * @param {number} [timeCostPerHour=0] - Gold value per hour of player time (0 = disabled)
  * @param {boolean} [skipProcessing=false] - When true, forces buy for processing actions (single input, no upgrade)
- * @returns {CraftingPlanNode}
+ * @param {Object} [run] - Scratch state shared only within a synchronous plan or fulfillment pass
+ * @param {boolean} [run.strategyOnly] - Fulfillment probes may return the cached decision without a display tree
+ * @returns {CraftingPlanNode|{strategy: string, actionHrid: string|null, unitCost: number}}
  */
 export function computeBestCraftingPlan(
     itemHrid,
@@ -81,8 +80,13 @@ export function computeBestCraftingPlan(
     buyRawOnly = false,
     forceRootCraft = false,
     timeCostPerHour = 0,
-    skipProcessing = false
+    skipProcessing = false,
+    run = {}
 ) {
+    // Fulfillment only needs the unit decision. A cutoff can leave part of a memoized
+    // recipe unresolved until a shallower visit, so keep normal expansion in that case.
+    if (run.strategyOnly && !run.hitGuard && memo.has(itemHrid)) return memo.get(itemHrid);
+
     const itemDetails = dataManager.getItemDetails(itemHrid);
     const itemName = itemDetails?.name || itemHrid.split('/').pop();
     const isTradable = itemDetails?.isTradable ?? false;
@@ -122,6 +126,32 @@ export function computeBestCraftingPlan(
         };
     }
 
+    const planChild = (hrid, count) =>
+        computeBestCraftingPlan(
+            hrid,
+            count,
+            mode,
+            visited,
+            memo,
+            depth + 1,
+            maxDepth,
+            buyRawOnly,
+            forceRootCraft,
+            timeCostPerHour,
+            skipProcessing,
+            run
+        );
+
+    const expandChildren = (decision, actions) =>
+        decision.childrenTemplate.map((child) =>
+            planChild(
+                child.itemHrid,
+                child.isUpgrade
+                    ? actions
+                    : calculateTotalRequired(child.basePerAction, decision.artisanBonus, actions, artisanMode)
+            )
+        );
+
     // Check memo for previously computed unit cost
     if (memo.has(itemHrid)) {
         const cachedUnitCost = memo.get(itemHrid);
@@ -139,36 +169,13 @@ export function computeBestCraftingPlan(
             craftCost: cachedUnitCost.craftCost,
             actionHrid: cachedUnitCost.actionHrid,
             actionsNeeded,
-            children:
-                cachedUnitCost.strategy === 'craft'
-                    ? cachedUnitCost.childrenTemplate.map((c) =>
-                          computeBestCraftingPlan(
-                              c.itemHrid,
-                              c.isUpgrade
-                                  ? actionsNeeded
-                                  : calculateTotalRequired(
-                                        c.basePerAction,
-                                        cachedUnitCost.artisanBonus,
-                                        actionsNeeded,
-                                        artisanMode
-                                    ),
-                              mode,
-                              visited,
-                              memo,
-                              depth + 1,
-                              maxDepth,
-                              buyRawOnly,
-                              forceRootCraft,
-                              timeCostPerHour,
-                              skipProcessing
-                          )
-                      )
-                    : [],
+            children: cachedUnitCost.strategy === 'craft' ? expandChildren(cachedUnitCost, actionsNeeded) : [],
         };
     }
 
     // Circular dependency or depth limit — must buy
     if (visited.has(itemHrid) || depth >= maxDepth) {
+        run.hitGuard = true;
         return {
             itemHrid,
             itemName,
@@ -186,7 +193,8 @@ export function computeBestCraftingPlan(
     }
 
     // Find production action
-    const production = findProductionAction(itemHrid);
+    run.productionByItem ??= indexProductionActions();
+    const production = run.productionByItem.get(itemHrid);
     if (!production) {
         // No recipe — must buy
         const unitCost = buyPrice ?? 0;
@@ -253,6 +261,7 @@ export function computeBestCraftingPlan(
     const actionsNeeded = Math.ceil(quantity / outputCount);
 
     let craftCostPerUnit = 0;
+    const childPlans = [];
     const childrenTemplate = []; // { itemHrid, basePerAction, isUpgrade } for memo reconstruction
 
     // Input items (affected by artisan bonus)
@@ -262,20 +271,8 @@ export function computeBestCraftingPlan(
             const qtyPerUnit = inputCountPerAction * (1 - artisanBonus) * actionsForOne;
 
             const inputQty = calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-            const childPlan = computeBestCraftingPlan(
-                input.itemHrid,
-                inputQty,
-                mode,
-                visited,
-                memo,
-                depth + 1,
-                maxDepth,
-                buyRawOnly,
-                forceRootCraft,
-                timeCostPerHour,
-                skipProcessing
-            );
-
+            const childPlan = planChild(input.itemHrid, inputQty);
+            childPlans.push(childPlan);
             craftCostPerUnit += childPlan.unitCost * qtyPerUnit;
             childrenTemplate.push({ itemHrid: input.itemHrid, basePerAction: inputCountPerAction, isUpgrade: false });
         }
@@ -284,20 +281,8 @@ export function computeBestCraftingPlan(
     // Upgrade item (NOT affected by artisan bonus)
     if (action.upgradeItemHrid) {
         const qtyPerUnit = actionsForOne; // 1 upgrade per action
-        const upgradePlan = computeBestCraftingPlan(
-            action.upgradeItemHrid,
-            actionsNeeded,
-            mode,
-            visited,
-            memo,
-            depth + 1,
-            maxDepth,
-            buyRawOnly,
-            forceRootCraft,
-            timeCostPerHour,
-            skipProcessing
-        );
-
+        const upgradePlan = planChild(action.upgradeItemHrid, actionsNeeded);
+        childPlans.push(upgradePlan);
         craftCostPerUnit += upgradePlan.unitCost * qtyPerUnit;
         childrenTemplate.push({ itemHrid: action.upgradeItemHrid, basePerAction: 1, isUpgrade: true });
     }
@@ -329,7 +314,7 @@ export function computeBestCraftingPlan(
     const unitCost = shouldBuy ? buyPrice : craftCostPerUnit;
 
     // Cache the decision
-    memo.set(itemHrid, {
+    const decision = {
         strategy,
         unitCost,
         craftCost: craftCostPerUnit,
@@ -337,51 +322,13 @@ export function computeBestCraftingPlan(
         outputCount,
         artisanBonus,
         childrenTemplate: strategy === 'craft' ? childrenTemplate : [],
-    });
+    };
+    memo.set(itemHrid, decision);
 
-    // Build children for the actual quantities
-    let children = [];
-    if (!shouldBuy) {
-        children = [];
-        if (action.inputItems) {
-            for (const input of action.inputItems) {
-                const inputCountPerAction = input.count || 1;
-                const inputQty = calculateTotalRequired(inputCountPerAction, artisanBonus, actionsNeeded, artisanMode);
-                children.push(
-                    computeBestCraftingPlan(
-                        input.itemHrid,
-                        inputQty,
-                        mode,
-                        visited,
-                        memo,
-                        depth + 1,
-                        maxDepth,
-                        buyRawOnly,
-                        forceRootCraft,
-                        timeCostPerHour,
-                        skipProcessing
-                    )
-                );
-            }
-        }
-        if (action.upgradeItemHrid) {
-            children.push(
-                computeBestCraftingPlan(
-                    action.upgradeItemHrid,
-                    actionsNeeded,
-                    mode,
-                    visited,
-                    memo,
-                    depth + 1,
-                    maxDepth,
-                    buyRawOnly,
-                    forceRootCraft,
-                    timeCostPerHour,
-                    skipProcessing
-                )
-            );
-        }
-    }
+    // Pricing already used the actual quantities for this branch, including upgrades.
+    // Only a guard can leave a node unresolved that a later sibling may have since
+    // filled in. Preserve the original memo reconstruction in that uncommon case.
+    const children = shouldBuy ? [] : run.hitGuard ? expandChildren(decision, actionsNeeded) : childPlans;
 
     return {
         itemHrid,

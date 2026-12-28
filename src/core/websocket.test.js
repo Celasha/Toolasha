@@ -93,6 +93,35 @@ describe('WebSocket hook — dispatch snapshots', () => {
         expect(calls).toEqual(['first', 'second', 'third']);
     });
 
+    test('late typed and wildcard subscriptions wait for the next iteration of their handler list', () => {
+        const calls = [];
+        const late = () => calls.push('late');
+        const lateWildcard = () => calls.push('late wildcard');
+        webSocketHook.on('items_updated', () => {
+            calls.push('typed');
+            webSocketHook.on('items_updated', late);
+        });
+        webSocketHook.on('*', () => {
+            calls.push('wildcard');
+            webSocketHook.on('*', lateWildcard);
+        });
+
+        webSocketHook.processMessage('{"type":"items_updated"}');
+        expect(calls).toEqual(['typed', 'wildcard']);
+        calls.length = 0;
+        webSocketHook.processMessage('{"type":"items_updated"}');
+        expect(calls).toEqual(['typed', 'late', 'wildcard', 'late wildcard']);
+    });
+
+    test('only exportable messages enter the combat sim storage path', () => {
+        const save = vi.spyOn(webSocketHook, 'saveCombatSimData').mockResolvedValue();
+        const exports = ['init_character_data', 'init_client_data', 'new_battle', 'profile_shared'];
+        for (const type of ['battle_updated', 'items_updated', ...exports]) {
+            webSocketHook.processMessage(JSON.stringify({ type }));
+        }
+        expect(save.mock.calls.map(([type]) => type)).toEqual(exports);
+    });
+
     test('all socket lifecycle handlers run when an earlier handler unregisters', () => {
         const calls = [];
         const first = () => {
@@ -284,6 +313,41 @@ describe('WebSocket hook — battle_updated dedup', () => {
         webSocketHook.processMessage(message, socket);
 
         expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    test('each socket keeps its own 50ms window across interleaved ticks and cleanup clears all scopes', () => {
+        const handler = vi.fn();
+        webSocketHook.on('battle_updated', handler);
+        const first = makeFakeWebSocket();
+        const second = makeFakeWebSocket();
+        const a = battleUpdatedMessage(200000);
+        const b = battleUpdatedMessage(150000);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        try {
+            webSocketHook.processMessage(a, first);
+            clock.mockReturnValue(1020);
+            webSocketHook.processMessage(b, first);
+            webSocketHook.processMessage(a, second);
+            webSocketHook.processMessage(a);
+            clock.mockReturnValue(1050);
+            webSocketHook.processMessage(a, first);
+            expect(handler).toHaveBeenCalledTimes(4);
+
+            clock.mockReturnValue(1051);
+            webSocketHook.processMessage(a, first);
+            webSocketHook.processMessage(b, first);
+            webSocketHook.processMessage(a, second);
+            webSocketHook.processMessage(a);
+            expect(handler).toHaveBeenCalledTimes(5);
+
+            webSocketHook.cleanup();
+            webSocketHook.processMessage(a, first);
+            webSocketHook.processMessage(a, second);
+            webSocketHook.processMessage(a);
+            expect(handler).toHaveBeenCalledTimes(8);
+        } finally {
+            clock.mockRestore();
+        }
     });
 });
 

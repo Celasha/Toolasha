@@ -29,10 +29,11 @@ vi.mock('./networth-history-chart.js', () => ({ default: {} }));
 vi.mock('../market/expected-value-calculator.js', () => ({ default: { isInitialized: false } }));
 vi.mock('../combat-stats/combat-stats-calculator.js', () => ({ DUNGEON_CHEST_CHEST_KEYS: {} }));
 vi.mock('../../utils/dungeon-key-cost.js', () => ({ getKeyPriceInfo: vi.fn(() => ({ price: 0, isOutlier: false })) }));
-vi.mock('./networth-exclusion-popup.js', () => ({ default: {} }));
+vi.mock('./networth-exclusion-popup.js', () => ({ default: { open: vi.fn() } }));
 vi.mock('./networth-exclusions.js', () => ({ removeExclusion: vi.fn() }));
 
 import config from '../../core/config.js';
+import networthExclusionPopup from './networth-exclusion-popup.js';
 import { networthHeaderDisplay, networthInventoryDisplay, getSharePercent } from './networth-display.js';
 
 describe('NetworthInventoryDisplay outlier warning icons', () => {
@@ -201,6 +202,44 @@ describe('update() panel structure', () => {
         expect(networthInventoryDisplay.container.querySelector('#mwi-nw-inventory').open).toBe(true);
     });
 
+    test('coalesces hidden breakdowns while keeping the summary controls and current data live', () => {
+        const panel = networthInventoryDisplay;
+        panel.update(makeNetworthData());
+        const iconRow = panel.container.querySelector('.mwi-networth-icon-row');
+        const toggle = iconRow.querySelector('#mwi-networth-toggle');
+        const extraButton = iconRow.appendChild(document.createElement('button'));
+        panel.container.querySelector('#mwi-nw-inventory').open = true;
+        const breakdown = vi.spyOn(panel, 'renderInventoryBreakdown');
+        try {
+            const latest = makeNetworthData();
+            latest.totalNetworth = 9876;
+            latest.currentAssets.inventory.byCategory.Gems.items[0].name = 'Latest Gem';
+            panel.update(makeNetworthData());
+            panel.update(latest);
+            expect(breakdown).not.toHaveBeenCalled();
+            expect(extraButton.isConnected).toBe(true);
+            expect(iconRow.querySelector('.mwi-nw-big').textContent).toBe('N9876');
+            iconRow.querySelector('#mwi-networth-exclusions-btn').click();
+            expect(networthExclusionPopup.open).toHaveBeenCalledExactlyOnceWith(latest, expect.any(Function));
+
+            toggle.click();
+            expect(breakdown).toHaveBeenCalledOnce();
+            expect(panel.container.querySelector('#mwi-nw-inventory').open).toBe(true);
+            expect(panel.container.textContent).toContain('Latest Gem');
+            panel.update(makeNetworthData());
+            expect(panel.container.textContent).toContain('Ruby');
+            expect(breakdown).toHaveBeenCalledTimes(2);
+
+            config.getSetting.mockReturnValueOnce(false);
+            panel.update(latest);
+            expect(panel.container.querySelector('#mwi-networth-chart-btn')).toBeNull();
+            expect(panel.container.querySelector('#mwi-nw-inventory').open).toBe(true);
+            expect(panel.container.querySelector('#mwi-networth-details').style.display).toBe('');
+        } finally {
+            breakdown.mockRestore();
+        }
+    });
+
     test('top-level group nodes render collapsed by default', () => {
         networthInventoryDisplay.update(makeNetworthData());
         const c = networthInventoryDisplay.container;
@@ -264,6 +303,32 @@ describe('gold and net worth values follow the accent color setting', () => {
         expect(css).toMatch(/\.mwi-nw-big \{ color: #123456;/);
         expect(css).toMatch(/\.mwi-nw-val \{ color: #123456;/);
         expect(css).not.toContain('fbbf24');
+    });
+
+    test('avoids duplicate startup calculation, reuses the coin icon and refreshes on remount', () => {
+        const feature = { isActive: false, recalculate: vi.fn(async () => {}) };
+        document.body.innerHTML = '<svg><use href="items_sprite.svg#item"/></svg><div id="level"></div>';
+        const level = document.getElementById('level');
+        networthHeaderDisplay.setNetworthFeature(feature);
+        try {
+            networthHeaderDisplay.renderHeader(level);
+            expect(feature.recalculate).not.toHaveBeenCalled();
+            const icon = networthHeaderDisplay.container.querySelector('use');
+            expect(icon).toBeTruthy();
+            networthHeaderDisplay.update({ coins: 200 });
+            expect(networthHeaderDisplay.container.querySelector('use')).toBe(icon);
+            expect(networthHeaderDisplay.container.textContent).toContain('N200');
+
+            feature.isActive = true;
+            feature.currentData = { coins: 345 };
+            networthHeaderDisplay.container.remove();
+            networthHeaderDisplay.renderHeader(level);
+            expect(networthHeaderDisplay.container.textContent).toContain('N345');
+            expect(feature.recalculate).toHaveBeenCalledOnce();
+        } finally {
+            networthHeaderDisplay.disable();
+            networthHeaderDisplay.setNetworthFeature(null);
+        }
     });
 
     test('header gold line uses COLOR_ACCENT', () => {

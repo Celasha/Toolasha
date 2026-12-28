@@ -73,6 +73,15 @@ describe('account-level preferences', () => {
         expect(prefs).toEqual({ enabled: true, dateFormat: 'MM-DD', timeFormat: '24hour' });
     });
 
+    test('full snapshots skip the merge read and still honor immediate writes', async () => {
+        const { default: storage } = await import('../../core/storage.js');
+        storage.getJSON.mockClear();
+        const prefs = { enabled: false, dateFormat: 'DD-MM', timeFormat: '12hour' };
+        await saveAccountPreferences(prefs, true);
+        expect(storage.getJSON).not.toHaveBeenCalled();
+        expect(mocks.setJSONCalls[0]).toMatchObject({ value: prefs, immediate: true });
+    });
+
     test('save + load round-trips', async () => {
         await saveAccountPreferences({ enabled: true, dateFormat: 'DD-MM', timeFormat: '12hour' });
 

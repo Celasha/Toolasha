@@ -47,6 +47,38 @@ describe('TaskRerollProtection — cap protection storage is character-scoped', 
         Object.keys(storageData).forEach((k) => delete storageData[k]);
     });
 
+    test('initial migration saves all three scoped values without waiting for a debounce', async () => {
+        const { default: storage } = await import('../../core/storage.js');
+        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
+        storage.set.mockClear();
+        await new TaskRerollProtection()._loadCapProtection();
+        expect(storage.set.mock.calls).toEqual([
+            ['taskCapProtection_111111', false, 'settings', true],
+            ['taskCapCoinThreshold_111111', 320000, 'settings', true],
+            ['taskCapCowbellThreshold_111111', 32, 'settings', true],
+        ]);
+    });
+
+    test('switching during the legacy read never migrates the old values into the new character', async () => {
+        const { default: storage } = await import('../../core/storage.js');
+        const { default: dataManager } = await import('../../core/data-manager.js');
+        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
+        const feature = new TaskRerollProtection();
+        storage.set.mockClear();
+        storage.get
+            .mockImplementationOnce(async (_key, _store, missing) => missing)
+            .mockResolvedValueOnce(true)
+            .mockResolvedValueOnce(10000)
+            .mockImplementationOnce(async () => {
+                dataManager.getCurrentCharacterId.mockReturnValue('other');
+                return 1;
+            });
+        await feature._loadCapProtection();
+        expect(feature.capProtectionEnabled).toBe(false);
+        expect(storage.set).not.toHaveBeenCalled();
+        dataManager.getCurrentCharacterId.mockReturnValue('111111');
+    });
+
     test('saves cap protection settings under keys scoped to the current character, not global keys', async () => {
         const dataManager = (await import('../../core/data-manager.js')).default;
         dataManager.getCurrentCharacterId.mockReturnValue('111111');
@@ -246,6 +278,25 @@ describe('TaskRerollProtection — per-card visual state', () => {
 
         expect(clickEvent.defaultPrevented).toBe(false);
         expect(card.dataset.mwiRerollLocked).not.toBe('1');
+    });
+
+    test('stale red flags cannot authorize a reroll after React replaces the quest', async () => {
+        const { TaskRerollProtection } = await import('./task-reroll-protection.js');
+        const { setAutoRerollRule, setTokenRule } = await import('./task-card-visual-state.js');
+        const feature = new TaskRerollProtection();
+        feature.protectedHrids = new Set(['new']);
+        const card = makeCard();
+        card.dataset.mwiAutoReroll = '1';
+        card.dataset.mwiTokenFlag = '1';
+        setAutoRerollRule(card, { _isQuestFlagged: (quest) => quest.actionHrid === 'old' });
+        setTokenRule(card, { qualifiesNow: () => false });
+        vi.spyOn(feature, '_getQuestFromCard').mockReturnValue({ actionHrid: 'new' });
+        feature._processTaskCard(card);
+        const button = card.appendChild(document.createElement('button'));
+        button.textContent = 'Pay 10K';
+        const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+        button.dispatchEvent(click);
+        expect(click.defaultPrevented).toBe(true);
     });
 
     test('a reroll-worthy task still blocks on the cost cap — only the protected-list block is bypassed', async () => {

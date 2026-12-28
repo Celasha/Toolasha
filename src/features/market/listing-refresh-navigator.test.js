@@ -10,6 +10,7 @@ vi.mock('../../utils/marketplace-tabs.js', () => ({
     navigateToMarketplace: vi.fn(() => true),
 }));
 
+const { default: listingNextNavigator } = await import('./listing-next-navigator.js');
 const { default: listingRefreshNavigator } = await import('./listing-refresh-navigator.js');
 const { navigateToMarketplace } = await import('../../utils/marketplace-tabs.js');
 const { default: domObserver } = await import('../../core/dom-observer.js');
@@ -40,6 +41,7 @@ beforeEach(() => {
 
 afterEach(() => {
     listingRefreshNavigator.cleanup();
+    listingNextNavigator.cleanup();
     vi.restoreAllMocks();
 });
 
@@ -177,4 +179,56 @@ describe('listingRefreshNavigator shared-observer watcher', () => {
 
         expect(document.querySelectorAll('.MarketplacePanel_listingCount_abc button')).toHaveLength(2);
     });
+});
+
+test('Next observes only a mounted order book and resumes an unfinished session', async () => {
+    const update = vi.spyOn(listingNextNavigator, '_update');
+    const market = document.createElement('div');
+    market.className = 'MarketplacePanel_marketplacePanel';
+    market.innerHTML = '<div class="MarketplacePanel_marketNavButtonContainer_abc"><button>Refresh</button></div>';
+    const refresh = market.querySelector('button');
+    vi.spyOn(listingNextNavigator, '_getCurrentItem').mockReturnValue({ itemHrid: '/items/a', enhancementLevel: 0 });
+    domObserver.start();
+    try {
+        listingNextNavigator.initialize();
+        expect(listingNextNavigator.watcher).toBeNull();
+        document.body.append(document.createElement('div'));
+        await Promise.resolve();
+        expect(update).not.toHaveBeenCalled();
+
+        listingRefreshNavigator._startSession();
+        expect(listingNextNavigator.watcher).toBeNull();
+        document.body.append(market);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(listingNextNavigator.watcher).toBeTypeOf('function');
+        expect(refresh.style.display).toBe('none');
+        update.mockClear();
+        document.body.append(document.createElement('div'));
+        await Promise.resolve();
+        expect(update).not.toHaveBeenCalled();
+        market.append(document.createElement('div'));
+        await Promise.resolve();
+        expect(update).toHaveBeenCalledTimes(1);
+
+        market.remove();
+        await Promise.resolve();
+        expect(refresh.style.display).toBe('');
+        expect(listingNextNavigator.watcher).toBeNull();
+        expect(listingRefreshNavigator.getSessionProgress().index).toBe(0);
+        document.body.append(market);
+        await Promise.resolve();
+        expect(listingNextNavigator.watcher).toBeTypeOf('function');
+        expect(refresh.style.display).toBe('none');
+        listingRefreshNavigator.endSession();
+        expect(listingNextNavigator.watcher).toBeNull();
+        listingRefreshNavigator._startSession();
+        listingRefreshNavigator.cleanup();
+        expect(listingNextNavigator.watcher).toBeNull();
+        listingNextNavigator.cleanup();
+        listingRefreshNavigator._startSession();
+        expect(listingNextNavigator.watcher).toBeNull();
+    } finally {
+        domObserver.stop();
+    }
 });

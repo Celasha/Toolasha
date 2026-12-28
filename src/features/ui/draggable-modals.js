@@ -32,7 +32,7 @@ class DraggableModals {
         this.offsets = {}; // title → { dx, dy }
         this.unregisterObserver = null;
         this.initialized = false;
-        this.dragListeners = []; // { onMouseMove, onMouseUp } pairs awaiting removal
+        this.cancelDrag = null;
     }
 
     async initialize() {
@@ -112,6 +112,7 @@ class DraggableModals {
         // modal off-screen - fixes a modal type stuck off-screen from a past drag.
         if (this.offsets[title]) {
             requestAnimationFrame(() => {
+                if (!bar.isConnected || !this.offsets[title]) return;
                 const naturalRect = modalBox.getBoundingClientRect();
                 const { dx, dy } = this.offsets[title];
                 const clamped = this._clampOffset(naturalRect, dx, dy);
@@ -123,7 +124,6 @@ class DraggableModals {
             });
         }
 
-        let dragging = false;
         let startMouseX = 0;
         let startMouseY = 0;
         let startDx = 0;
@@ -131,8 +131,8 @@ class DraggableModals {
         let naturalRect = null;
 
         const onMouseDown = (e) => {
-            if (e.button !== 0) return;
-            dragging = true;
+            if (e.button !== 0 || !this.initialized || !bar.isConnected) return;
+            this.cancelDrag?.();
             startMouseX = e.clientX;
             startMouseY = e.clientY;
 
@@ -145,10 +145,25 @@ class DraggableModals {
 
             bar.style.cursor = 'grabbing';
             e.preventDefault();
+
+            // The bar owns its only permanent listener. Nothing on document needs to track
+            // the lifetime of an idle dialog, even when React replaces it entirely.
+            this.cancelDrag = cancelDrag;
+            document.addEventListener('mousemove', onMouseMove);
+            document.addEventListener('mouseup', onMouseUp);
+            window.addEventListener('blur', cancelDrag);
+        };
+
+        const cancelDrag = () => {
+            this.cancelDrag = null;
+            bar.style.cursor = 'grab';
+            document.removeEventListener('mousemove', onMouseMove);
+            document.removeEventListener('mouseup', onMouseUp);
+            window.removeEventListener('blur', cancelDrag);
         };
 
         const onMouseMove = (e) => {
-            if (!dragging) return;
+            if (!bar.isConnected) return cancelDrag();
             const rawDx = startDx + (e.clientX - startMouseX);
             const rawDy = startDy + (e.clientY - startMouseY);
             const { dx, dy } = this._clampOffset(naturalRect, rawDx, rawDy);
@@ -156,9 +171,8 @@ class DraggableModals {
         };
 
         const onMouseUp = () => {
-            if (!dragging) return;
-            dragging = false;
-            bar.style.cursor = 'grab';
+            cancelDrag();
+            if (!bar.isConnected) return;
 
             const t = new DOMMatrix(window.getComputedStyle(modalBox).transform);
             const dx = isNaN(t.m41) ? 0 : t.m41;
@@ -168,24 +182,6 @@ class DraggableModals {
         };
 
         bar.addEventListener('mousedown', onMouseDown);
-        document.addEventListener('mousemove', onMouseMove);
-        document.addEventListener('mouseup', onMouseUp);
-
-        // Track listeners so disable() can remove them if the modal is still open
-        const entry = { onMouseMove, onMouseUp };
-        this.dragListeners.push(entry);
-
-        // Remove document listeners as soon as the modal element is detached
-        const observer = new MutationObserver(() => {
-            if (!document.contains(modalBox)) {
-                document.removeEventListener('mousemove', onMouseMove);
-                document.removeEventListener('mouseup', onMouseUp);
-                const idx = this.dragListeners.indexOf(entry);
-                if (idx !== -1) this.dragListeners.splice(idx, 1);
-                observer.disconnect();
-            }
-        });
-        observer.observe(document.body, { childList: true, subtree: true });
     }
 
     disable() {
@@ -193,11 +189,11 @@ class DraggableModals {
             this.unregisterObserver();
             this.unregisterObserver = null;
         }
-        for (const { onMouseMove, onMouseUp } of this.dragListeners) {
-            document.removeEventListener('mousemove', onMouseMove);
-            document.removeEventListener('mouseup', onMouseUp);
+        this.cancelDrag?.();
+        for (const modalBox of document.querySelectorAll('[data-mwi-draggable]')) {
+            modalBox.querySelector('.mwi-drag-bar')?.remove();
+            delete modalBox.dataset.mwiDraggable;
         }
-        this.dragListeners = [];
         this.offsets = {};
         this.initialized = false;
     }

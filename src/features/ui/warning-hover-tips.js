@@ -47,7 +47,7 @@ export function warningTitleKey(text) {
  */
 function ownText(el) {
     let text = '';
-    for (const node of el.childNodes) {
+    for (let node = el.firstChild; node; node = node.nextSibling) {
         if (node.nodeType === Node.TEXT_NODE) text += node.nodeValue;
     }
     return text;
@@ -60,7 +60,9 @@ function ownText(el) {
 export function explainWarningAt(start) {
     for (let el = start, depth = 0; el && depth <= MAX_ANCESTOR_DEPTH; el = el.parentElement, depth++) {
         const ours = el.hasAttribute(MARK_ATTR);
-        const titleKey = el.textContent?.includes(WARNING) ? warningTitleKey(ownText(el)) : null;
+        if (!ours && el.getAttribute('title')) return;
+        // A hovered item's ancestors can include the entire inventory. Only direct text qualifies.
+        const titleKey = warningTitleKey(ownText(el));
 
         if (ours) {
             // Re-check: the text may have been re-rendered since the title was set
@@ -73,8 +75,6 @@ export function explainWarningAt(start) {
             continue;
         }
 
-        // Someone else already explains this element
-        if (el.getAttribute('title')) return;
         if (!titleKey) continue;
         if (el.closest(IGNORED_SELECTOR)) return;
 

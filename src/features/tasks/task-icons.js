@@ -19,6 +19,7 @@ class TaskIcons {
     constructor() {
         this.initialized = false;
         this.observers = [];
+        this.pendingIconPass = null;
         this.characterSwitchingHandler = null;
 
         // Cache for parsed game data
@@ -137,17 +138,20 @@ class TaskIcons {
         // Process existing task cards
         this.processAllTaskCards();
 
-        // Watch for task list appearing
-        const unregisterTaskList = domObserver.onClass('TaskIcons-TaskList', 'TasksPanel_taskList', () => {
-            this.processAllTaskCards();
-        });
-        this.observers.push(unregisterTaskList);
-
-        // Watch for individual task cards appearing
-        const unregisterTask = domObserver.onClass('TaskIcons-Task', 'RandomTask_randomTask', () => {
-            this.processAllTaskCards();
-        });
-        this.observers.push(unregisterTask);
+        // A single render adds the list and every card. Finish this mutation delivery
+        // before scanning them once, still before the next paint.
+        const scheduleIcons = () => {
+            if (this.pendingIconPass) return;
+            const run = () => {
+                if (this.pendingIconPass !== run) return;
+                this.pendingIconPass = null;
+                this.processAllTaskCards();
+            };
+            this.pendingIconPass = run;
+            queueMicrotask(run);
+        };
+        this.observers.push(domObserver.onClass('TaskIcons-TaskList', 'TasksPanel_taskList', scheduleIcons));
+        this.observers.push(domObserver.onClass('TaskIcons-Task', 'RandomTask_randomTask', scheduleIcons));
 
         // Fetch all sprite URLs from manifest, then inject monster sprite and re-process
         assetManifest.fetchManifest().then((urls) => {
@@ -278,6 +282,7 @@ class TaskIcons {
         this.checkAndShowSpriteWarning();
 
         const taskCards = taskList.querySelectorAll(GAME.TASK_CARD);
+        const pass = new Map();
 
         taskCards.forEach((card) => {
             // Get current task name
@@ -297,7 +302,7 @@ class TaskIcons {
                 this.removeIcons(card);
 
                 // Add new icons
-                this.addIconsToTaskCard(card);
+                this.addIconsToTaskCard(card, pass);
 
                 // Mark the card processed only once it has an icon, so a pass that found nothing to draw
                 // (sprites or game data not ready yet) is retried instead of skipped for good
@@ -334,18 +339,19 @@ class TaskIcons {
     /**
      * Add icon overlays to a task card
      */
-    addIconsToTaskCard(taskCard) {
+    addIconsToTaskCard(taskCard, pass) {
         // Parse task description to get task type and name
         const taskInfo = this.parseTaskCard(taskCard);
         if (!taskInfo) {
             return;
         }
 
+        const quest = getQuestFromTaskCard(taskCard, pass);
         // Add appropriate icons based on task type
         if (taskInfo.isCombatTask) {
-            this.addMonsterIcon(taskCard, taskInfo);
+            this.addMonsterIcon(taskCard, taskInfo, quest);
         } else {
-            this.addActionIcon(taskCard, taskInfo);
+            this.addActionIcon(taskCard, taskInfo, quest);
         }
     }
 
@@ -412,20 +418,20 @@ class TaskIcons {
     /**
      * Find action HRID by display name
      */
-    findActionHrid(actionName, taskCard = null) {
+    findActionHrid(actionName, quest) {
         // Resolve via the card's own quest data first - locale-independent, unlike matching
         // the card's translated task text used as a fallback below.
-        const questActionHrid = taskCard ? getQuestFromTaskCard(taskCard)?.actionHrid : null;
+        const questActionHrid = quest?.actionHrid;
         return questActionHrid || getActionHridFromName(actionName);
     }
 
     /**
      * Find monster HRID by display name
      */
-    findMonsterHrid(monsterName, taskCard = null) {
+    findMonsterHrid(monsterName, quest) {
         // Resolve via the card's own quest data first - locale-independent, unlike matching
         // the card's translated task text used as a fallback below.
-        const questMonsterHrid = taskCard ? getQuestFromTaskCard(taskCard)?.monsterHrid : null;
+        const questMonsterHrid = quest?.monsterHrid;
         if (questMonsterHrid) return questMonsterHrid;
 
         // Strip zone tier suffix (e.g., "Grizzly BearZ8" → "Grizzly Bear")
@@ -444,8 +450,8 @@ class TaskIcons {
     /**
      * Add action icon to task card
      */
-    addActionIcon(taskCard, taskInfo) {
-        const actionHrid = this.findActionHrid(taskInfo.taskName, taskCard);
+    addActionIcon(taskCard, taskInfo, quest) {
+        const actionHrid = this.findActionHrid(taskInfo.taskName, quest);
         if (!actionHrid) {
             return;
         }
@@ -493,8 +499,8 @@ class TaskIcons {
     /**
      * Add monster icon to task card
      */
-    async addMonsterIcon(taskCard, taskInfo) {
-        const monsterHrid = this.findMonsterHrid(taskInfo.taskName, taskCard);
+    async addMonsterIcon(taskCard, taskInfo, quest) {
+        const monsterHrid = this.findMonsterHrid(taskInfo.taskName, quest);
         if (!monsterHrid) {
             return;
         }
@@ -845,6 +851,7 @@ class TaskIcons {
     cleanup() {
         this.observers.forEach((unregister) => unregister());
         this.observers = [];
+        this.pendingIconPass = null;
 
         // Remove sprite warning
         this.removeSpriteWarning();

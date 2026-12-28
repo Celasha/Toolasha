@@ -8,9 +8,12 @@ const createMocks = (isConnected) => {
     }));
 
     const getJSON = vi.fn();
+    const set = vi.fn(async () => true);
     vi.doMock('../core/storage.js', () => ({
         default: {
             getJSON,
+            get: vi.fn(async () => 0),
+            set,
             setJSON: vi.fn(),
         },
     }));
@@ -22,7 +25,7 @@ const createMocks = (isConnected) => {
         },
     }));
 
-    return { getJSON };
+    return { getJSON, set };
 };
 
 describe('MarketAPI fetch', () => {
@@ -33,6 +36,16 @@ describe('MarketAPI fetch', () => {
 
     afterEach(() => {
         vi.unstubAllGlobals();
+    });
+
+    test('first startup clears patches immediately before marking the migration complete', async () => {
+        const { set } = createMocks(true);
+        const { default: marketAPI } = await import('./marketplace.js');
+        await marketAPI.loadPatches();
+        expect(set.mock.calls).toEqual([
+            [marketAPI.CACHE_KEY_PATCHES, {}, 'settings', true],
+            [marketAPI.CACHE_KEY_MIGRATION, marketAPI.CURRENT_MIGRATION_VERSION, 'settings', true],
+        ]);
     });
 
     test('returns cached data when disconnected', async () => {

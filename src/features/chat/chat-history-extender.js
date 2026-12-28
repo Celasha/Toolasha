@@ -10,6 +10,18 @@ import domObserver from '../../core/dom-observer.js';
 import { addStyles, removeStyles } from '../../utils/dom.js';
 import { createTimerRegistry } from '../../utils/timer-registry.js';
 
+const EVENTS_OF_INTEREST = [
+    'onClick',
+    'onContextMenu',
+    'onDoubleClick',
+    'onMouseEnter',
+    'onMouseLeave',
+    'onMouseOver',
+    'onMouseOut',
+    'onMouseDown',
+    'onMouseUp',
+];
+
 const STYLE_ID = 'mwi-chat-history-extender-css';
 const CSS = `
     .mwi-history-buffer {
@@ -42,12 +54,13 @@ function getReactProps(domNode) {
 class ChatTabHandler {
     /**
      * @param {Element} containerEl - The ChatHistory_chatHistory element
-     * @param {Map} interactionCache - Shared cache of UID → React handlers
      * @param {() => number} getMaxHistory - Returns current max history setting
      */
-    constructor(containerEl, interactionCache, getMaxHistory) {
+    constructor(containerEl, getMaxHistory) {
         this.container = containerEl;
-        this.interactionCache = interactionCache;
+        // Row-local indices survive cloneNode. Dropping the last live/buffered row releases
+        // its callbacks, including React closures, without walking evicted subtrees.
+        this.interactions = new WeakMap();
         this.getMaxHistory = getMaxHistory;
 
         this.bufferEl = document.createElement('div');
@@ -66,28 +79,22 @@ class ChatTabHandler {
      * @param {Element} messageNode
      */
     hydrateMessage(messageNode) {
-        if (messageNode.dataset.mwiHydrated) return;
+        if (this.interactions.has(messageNode)) return;
 
-        const eventsOfInterest = [
-            'onClick',
-            'onContextMenu',
-            'onDoubleClick',
-            'onMouseEnter',
-            'onMouseLeave',
-            'onMouseOver',
-            'onMouseOut',
-            'onMouseDown',
-            'onMouseUp',
-        ];
-
+        const interactions = [];
+        const rehydrating = messageNode.dataset.mwiHydrated;
         [messageNode, ...messageNode.querySelectorAll('*')].forEach((el) => {
+            if (rehydrating && el.hasAttribute('data-mwi-uid')) {
+                el.removeAttribute('data-mwi-uid');
+                el.classList.remove('mwi-interactive');
+            }
             const props = getReactProps(el);
             if (!props) return;
 
             const handlers = {};
             let hasHandler = false;
 
-            eventsOfInterest.forEach((evtName) => {
+            EVENTS_OF_INTEREST.forEach((evtName) => {
                 if (typeof props[evtName] === 'function') {
                     handlers[evtName] = props[evtName];
                     hasHandler = true;
@@ -100,13 +107,13 @@ class ChatTabHandler {
             }
 
             if (hasHandler) {
-                const uid = Date.now().toString(36) + Math.random().toString(36).substring(2);
-                el.setAttribute('data-mwi-uid', uid);
+                el.dataset.mwiUid = String(interactions.length);
                 el.classList.add('mwi-interactive');
-                this.interactionCache.set(uid, handlers);
+                interactions.push(handlers);
             }
         });
 
+        this.interactions.set(messageNode, interactions);
         messageNode.dataset.mwiHydrated = 'true';
     }
 
@@ -118,8 +125,8 @@ class ChatTabHandler {
         const targetEl = e.target.closest('[data-mwi-uid]');
         if (!targetEl) return;
 
-        const uid = targetEl.getAttribute('data-mwi-uid');
-        const handlers = this.interactionCache.get(uid);
+        const row = targetEl.closest('[data-mwi-hydrated]');
+        const handlers = this.interactions.get(row)?.[targetEl.dataset.mwiUid];
         if (!handlers) return;
 
         const eventMap = {
@@ -175,41 +182,38 @@ class ChatTabHandler {
      */
     _onMutation(mutations) {
         const isAtBottom = this.container.scrollHeight - this.container.scrollTop - this.container.clientHeight < 50;
-        const maxHistory = this.getMaxHistory();
-
-        mutations.forEach((mut) => {
-            mut.addedNodes.forEach((node) => {
-                if (node.nodeType === 1 && node.className?.includes('ChatMessage_chatMessage')) {
+        const removed = [];
+        for (const mutation of mutations) {
+            for (const node of mutation.addedNodes) {
+                if (typeof node.className === 'string' && node.className.includes('ChatMessage_chatMessage')) {
                     this.hydrateMessage(node);
                 }
-            });
-
-            mut.removedNodes.forEach((node) => {
-                if (
-                    node.nodeType === 1 &&
-                    node.className?.includes('ChatMessage_chatMessage') &&
-                    node !== this.bufferEl
-                ) {
-                    const clone = node.cloneNode(true);
-                    this.bufferEl.appendChild(clone);
-
-                    while (this.bufferEl.childElementCount > maxHistory) {
-                        const oldNode = this.bufferEl.firstChild;
-                        oldNode.querySelectorAll('[data-mwi-uid]').forEach((u) => {
-                            this.interactionCache.delete(u.getAttribute('data-mwi-uid'));
-                        });
-                        if (oldNode.hasAttribute('data-mwi-uid')) {
-                            this.interactionCache.delete(oldNode.getAttribute('data-mwi-uid'));
-                        }
-                        oldNode.remove();
-                    }
-                }
-            });
-
-            if (this.container.firstChild !== this.bufferEl) {
-                this.container.prepend(this.bufferEl);
             }
-        });
+            for (const node of mutation.removedNodes) {
+                if (typeof node.className === 'string' && node.className.includes('ChatMessage_chatMessage')) {
+                    removed.push(node);
+                }
+            }
+        }
+
+        if (removed.length) {
+            // A tab reset can evict the entire live window in one delivery. Only clone rows
+            // that can survive the cap and publish them together.
+            const maxHistory = this.getMaxHistory();
+            const keep = Math.max(0, maxHistory - removed.length);
+            while (this.bufferEl.childElementCount > keep) this.bufferEl.firstElementChild.remove();
+            const fragment = document.createDocumentFragment();
+            for (let i = Math.max(0, removed.length - maxHistory); i < removed.length; i++) {
+                const node = removed[i];
+                const clone = node.cloneNode(true);
+                const interactions = this.interactions.get(node);
+                if (interactions) this.interactions.set(clone, interactions);
+                fragment.appendChild(clone);
+            }
+            this.bufferEl.appendChild(fragment);
+        }
+
+        if (this.container.firstChild !== this.bufferEl) this.container.prepend(this.bufferEl);
 
         if (isAtBottom) {
             this.container.scrollTop = this.container.scrollHeight;
@@ -221,9 +225,6 @@ class ChatTabHandler {
      */
     destroy() {
         this.observer.disconnect();
-        this.bufferEl.querySelectorAll('[data-mwi-uid]').forEach((el) => {
-            this.interactionCache.delete(el.getAttribute('data-mwi-uid'));
-        });
         this.bufferEl.remove();
     }
 }
@@ -233,9 +234,7 @@ class ChatHistoryExtender {
         this.isInitialized = false;
         this.unregisterHandlers = [];
         this.timerRegistry = createTimerRegistry();
-        this.interactionCache = new Map();
-        this.tabHandlers = new WeakMap();
-        this.activeHandlers = new Set();
+        this.tabHandlers = new Map();
     }
 
     initialize() {
@@ -250,11 +249,18 @@ class ChatHistoryExtender {
             return isFinite(raw) && raw > 0 ? raw : 150;
         };
 
+        const pruneDetachedTabs = () => {
+            for (const [container, handler] of this.tabHandlers) {
+                if (container.isConnected) continue;
+                handler.destroy();
+                this.tabHandlers.delete(container);
+            }
+        };
         const attachHandler = (containerEl) => {
-            if (this.tabHandlers.has(containerEl)) return;
-            const handler = new ChatTabHandler(containerEl, this.interactionCache, getMaxHistory);
+            if (!containerEl.isConnected || this.tabHandlers.has(containerEl)) return;
+            pruneDetachedTabs();
+            const handler = new ChatTabHandler(containerEl, getMaxHistory);
             this.tabHandlers.set(containerEl, handler);
-            this.activeHandlers.add(handler);
             containerEl.querySelectorAll('[class*="ChatMessage_chatMessage"]').forEach((msg) => {
                 handler.hydrateMessage(msg);
             });
@@ -267,25 +273,18 @@ class ChatHistoryExtender {
         // Attach to any already-open containers
         document.querySelectorAll('[class*="ChatHistory_chatHistory"]').forEach(attachHandler);
 
-        // Periodic cache cleanup to prevent unbounded memory growth
-        const cleanupInterval = setInterval(() => {
-            if (this.interactionCache.size > 8000) {
-                this.interactionCache.clear();
-            }
-        }, 600000);
-        this.timerRegistry.registerInterval(cleanupInterval);
+        // Also release tabs closed without a replacement. No document-wide removal observer.
+        this.timerRegistry.registerInterval(setInterval(pruneDetachedTabs, 60000));
     }
 
     disable() {
-        for (const handler of this.activeHandlers) {
+        for (const handler of this.tabHandlers.values()) {
             handler.destroy();
         }
-        this.activeHandlers.clear();
-        this.tabHandlers = new WeakMap();
+        this.tabHandlers.clear();
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
         this.timerRegistry.clearAll();
-        this.interactionCache.clear();
         removeStyles(STYLE_ID);
         this.isInitialized = false;
     }

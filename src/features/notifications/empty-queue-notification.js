@@ -6,7 +6,6 @@
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import webSocketHook from '../../core/websocket.js';
-import { createTimerRegistry } from '../../utils/timer-registry.js';
 
 class EmptyQueueNotification {
     constructor() {
@@ -14,51 +13,42 @@ class EmptyQueueNotification {
         this.unregisterHandlers = [];
         this.permissionGranted = false;
         this.characterSwitchingHandler = null;
-        this.timerRegistry = createTimerRegistry();
+        this.pendingNotifications = new Map();
     }
 
     /**
      * Initialize empty queue notification
      */
     async initialize() {
-        if (!config.getSetting('notifiEmptyAction')) {
-            return;
-        }
+        if (this.characterSwitchingHandler || !config.getSetting('notifiEmptyAction')) return;
 
-        // Request notification permission
-        await this.requestPermission();
-
-        // Listen for action updates
-        this.registerWebSocketListeners();
-
-        this.characterSwitchingHandler = () => {
-            this.disable();
-        };
-
-        dataManager.on('character_switching', this.characterSwitchingHandler);
+        // Permission prompts can outlive a feature toggle or character switch.
+        const onSwitch = () => this.disable();
+        this.characterSwitchingHandler = onSwitch;
+        dataManager.on('character_switching', onSwitch);
+        const granted = await this.requestPermission();
+        if (this.characterSwitchingHandler !== onSwitch) return;
+        this.permissionGranted = granted;
+        if (granted) this.registerWebSocketListeners();
     }
 
     /**
      * Request browser notification permission
+     * @returns {Promise<boolean>} Whether the browser granted permission
      */
     async requestPermission() {
         if (!('Notification' in window)) {
             console.warn('[Empty Queue Notification] Browser notifications not supported');
-            return;
+            return false;
         }
 
-        if (Notification.permission === 'granted') {
-            this.permissionGranted = true;
-            return;
-        }
-
-        if (Notification.permission !== 'denied') {
-            try {
-                const permission = await Notification.requestPermission();
-                this.permissionGranted = permission === 'granted';
-            } catch (error) {
-                console.warn('[Empty Queue Notification] Permission request failed:', error);
-            }
+        if (Notification.permission === 'granted') return true;
+        if (Notification.permission === 'denied') return false;
+        try {
+            return (await Notification.requestPermission()) === 'granted';
+        } catch (error) {
+            console.warn('[Empty Queue Notification] Permission request failed:', error);
+            return false;
         }
     }
 
@@ -135,8 +125,15 @@ class EmptyQueueNotification {
             };
 
             // Auto-close after 5 seconds
-            const closeTimeout = setTimeout(() => notification.close(), 5000);
-            this.timerRegistry.registerTimeout(closeTimeout);
+            const closeTimeout = setTimeout(() => {
+                this.pendingNotifications.delete(notification);
+                notification.close();
+            }, 5000);
+            this.pendingNotifications.set(notification, closeTimeout);
+            notification.onclose = () => {
+                clearTimeout(closeTimeout);
+                this.pendingNotifications.delete(notification);
+            };
         } catch (error) {
             console.error('[Empty Queue Notification] Failed to send notification:', error);
         }
@@ -154,7 +151,12 @@ class EmptyQueueNotification {
         this.unregisterHandlers.forEach((unregister) => unregister());
         this.unregisterHandlers = [];
         this.wasEmpty = false;
-        this.timerRegistry.clearAll();
+        this.permissionGranted = false;
+        for (const [notification, timer] of this.pendingNotifications) {
+            clearTimeout(timer);
+            notification.close();
+        }
+        this.pendingNotifications.clear();
     }
 }
 

@@ -299,3 +299,34 @@ describe('MaxProduceable.updateCount - unchanged render', () => {
         expect(display.style.display).toBe('block');
     });
 });
+
+test('reveals an unchanged tile that was detached during its first fit', async () => {
+    const feature = new maxProduceable.constructor();
+    const panel = document.createElement('div');
+    const displayElement = document.createElement('div');
+    panel.append(displayElement);
+    document.body.append(panel);
+    const data = { displayElement, actionHrid: '/actions/test', profitPerHour: 10, expPerHour: 20 };
+    feature.actionElements.set(panel, data);
+    const frames = [];
+    vi.stubGlobal('requestAnimationFrame', (callback) => frames.push(callback));
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width: 120 });
+    vi.spyOn(feature, 'syncStatsLayout').mockImplementation(() => {});
+    vi.spyOn(feature, 'scheduleStatsLayoutSync').mockImplementation(() => {});
+    vi.spyOn(feature, 'calculateMaxProduceable').mockReturnValue(5);
+    dataManager.getActionDetails.mockReturnValue(null);
+    try {
+        await feature.updateCount(panel, new Map());
+        panel.remove();
+        frames.shift()();
+        expect(displayElement.style.visibility).toBe('hidden');
+        document.body.append(panel);
+        await feature.updateCount(panel, new Map());
+        frames.shift()();
+        expect(displayElement.style.visibility).toBe('');
+    } finally {
+        panel.remove();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    }
+});

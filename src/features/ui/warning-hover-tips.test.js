@@ -45,6 +45,15 @@ describe('warning hover tips', () => {
         warningHoverTips.disable();
     });
 
+    test('checks direct text without reading a whole ancestor subtree on every mouseover', () => {
+        document.body.innerHTML = '<div id="grid"><span id="tile"></span><div><b>Price 1 ⚠</b></div></div>';
+        const grid = document.getElementById('grid');
+        const text = vi.spyOn(grid, 'textContent', 'get');
+        hover(document.getElementById('tile'));
+        expect(text).not.toHaveBeenCalled();
+        expect(grid.title).toBe('');
+    });
+
     test('explains a missing price on hover', () => {
         document.body.innerHTML = '<div id="a">Revenue: -- ⚠</div>';
         const el = document.getElementById('a');

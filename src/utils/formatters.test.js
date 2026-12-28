@@ -22,8 +22,11 @@ import {
     formatLargeNumber,
     isSameLocalDay,
     formatActivityStatusTime,
+    createDateTimeFormatter,
+    formatDateTime,
     formatFixed,
 } from './formatters.js';
+import config from '../core/config.js';
 import { setNumberLocale } from './number-parser.js';
 
 // Mock config module for formatLargeNumber tests
@@ -542,5 +545,45 @@ describe('browser number format', () => {
         setNumberLocale('en-US');
         expect(formatFixed(1.25, 2)).toBe('1.25');
         expect(formatWithSeparator(1234567.5)).toBe('1,234,567.5');
+    });
+});
+
+describe('reused Intl formatters', () => {
+    afterEach(() => setNumberLocale());
+    test('default precision, fixed digits and percentages track the number locale', () => {
+        for (const locale of ['en-US', 'de-DE', 'en-US']) {
+            setNumberLocale(locale);
+            const standard = new Intl.NumberFormat(locale);
+            const fixed = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            expect(formatWithSeparator(12345.6)).toBe(standard.format(12345.6));
+            expect(formatWithSeparator(12345.6, 2)).toBe(fixed.format(12345.6));
+            expect(formatPercentage(0.25, 2)).toBe(fixed.format(25) + '%');
+            expect(numberFormatter(12345)).toBe(standard.format(12345));
+        }
+    });
+
+    test('a list reads date and time settings once, then picks up changes on the next render', () => {
+        const dates = [new Date(2026, 0, 2, 0, 0, 0), new Date(2026, 11, 24, 15, 4, 3), new Date(NaN)];
+        const expected = dates.map((date) => formatDateTime(date));
+        config.getSettingValue.mockClear();
+        const first = createDateTimeFormatter();
+        expect(dates.map(first)).toEqual(expected);
+        expect(config.getSettingValue).toHaveBeenCalledTimes(2);
+        config.getSettingValue.mockReturnValueOnce('DD-MM').mockReturnValueOnce('12hour');
+        const next = createDateTimeFormatter();
+        expect(next(dates[1])).toBe('24-12 3:04:03 PM');
+        expect(first(dates[1])).toBe(expected[1]);
+    });
+
+    test('a single render can alternate seconds and 12-hour and 24-hour clocks', () => {
+        const date = new Date(2026, 0, 2, 16, 8, 3);
+        for (const includeSeconds of [true, false, true]) {
+            const options = { hour: 'numeric', minute: '2-digit', hour12: false };
+            if (includeSeconds) options.second = '2-digit';
+            expect(formatDateTime(date, { includeDate: false, includeSeconds })).toBe(
+                date.toLocaleString('en', options)
+            );
+            expect(formatActivityStatusTime(+date, { timeFormat: '12hour' }, +date)).toBe('4:08 PM');
+        }
     });
 });

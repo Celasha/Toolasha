@@ -21,6 +21,8 @@ class NetworthFeature {
     constructor() {
         this.isActive = false;
         this.currentData = null;
+        this.generation = 0;
+        this.initialization = null;
         this.timerRegistry = createTimerRegistry();
         this.pauseRegistry = null;
         this.priceUpdateHandler = null;
@@ -37,13 +39,24 @@ class NetworthFeature {
      */
     async initialize() {
         if (this.isActive) return;
+        if (this.initialization) return this.initialization;
+        const generation = this.generation;
+        this.initialization = this._initialize(generation);
+        try {
+            await this.initialization;
+        } finally {
+            if (this.generation === generation) this.initialization = null;
+        }
+    }
 
+    async _initialize(generation) {
         // Set reference in display components so they can trigger recalculation
         networthHeaderDisplay.setNetworthFeature(this);
         networthInventoryDisplay.setNetworthFeature(this);
 
         // Initialize exclusions from storage
         await initExclusions();
+        if (this.generation !== generation) return;
 
         // Initialize header display (always enabled with networth feature)
         if (config.isFeatureEnabled('networth')) {
@@ -70,12 +83,14 @@ class NetworthFeature {
         // Initial calculation
         if (connectionState.isConnected()) {
             await this.recalculate();
+            if (this.generation !== generation) return;
         }
 
         // Initialize networth history tracker (hourly snapshots for chart)
         if (config.getSetting('networth_historyChart')) {
             networthHistoryChart.setNetworthFeature(this);
             await networthHistory.initialize(this);
+            if (this.generation !== generation) return;
         }
 
         this.isActive = true;
@@ -174,21 +189,25 @@ class NetworthFeature {
     }
 
     async runRecalculations() {
+        const generation = this.generation;
         try {
             // Refresh once more if state changed while a worker was still running.
             do {
                 this.recalculationQueued = false;
                 await this.updateNetworth();
+                if (generation !== this.generation) return;
             } while (this.recalculationQueued && connectionState.isConnected());
         } finally {
-            this.recalculation = null;
+            if (generation === this.generation) this.recalculation = null;
         }
     }
 
     async updateNetworth() {
         try {
             // Calculate networth
-            const networthData = await calculateNetworth();
+            const generation = this.generation;
+            const networthData = await calculateNetworth(() => generation === this.generation);
+            if (generation !== this.generation) return;
             this.currentData = networthData;
 
             // Update displays
@@ -211,6 +230,11 @@ class NetworthFeature {
      * Disable the feature
      */
     disable() {
+        // Invalidate pending initialization and calculations without blocking a new character.
+        this.generation++;
+        this.initialization = null;
+        this.recalculation = null;
+
         // Clear debounce timers
         clearTimeout(this.priceUpdateDebounceTimer);
         clearTimeout(this.itemsUpdateDebounceTimer);

@@ -684,6 +684,37 @@ describe('past runs and copy results', () => {
         document.body.innerHTML = '';
     });
 
+    test('rate changes reuse history rows until the history data changes', async () => {
+        const panel = await openWithHistory();
+        buttonWith(panel, 'combatLive.pastRuns').click();
+        const title = [...panel.querySelectorAll('span')].find((node) => node.textContent.startsWith('Boss night'));
+        history.list.mockClear();
+        const previous = summary();
+        combatLiveUI.deps.getSummary = () => summary({ party: { ...previous.party, dps: 99 } });
+        combatLiveUI.refresh();
+        expect(panel.textContent).toContain('99.0');
+        expect(title.isConnected).toBe(true);
+        expect(history.list).not.toHaveBeenCalled();
+
+        entries[1].label = 'Renamed';
+        history.onChange.mock.calls[0][0]();
+        expect(panel.textContent).toContain('Renamed');
+        expect(panel.textContent).not.toContain('Boss night');
+    });
+
+    test('collapsed and non-damage views skip the party graphs and restore them on expansion', async () => {
+        await openWithHistory();
+        const getSummary = vi.spyOn(combatLiveUI.deps, 'getSummary');
+        combatLiveUI.toggleCollapsed();
+        expect(getSummary).toHaveBeenLastCalledWith({ includeChartDetails: false });
+        combatLiveUI.toggleCollapsed();
+        expect(getSummary).toHaveBeenLastCalledWith({ includeChartDetails: true });
+        combatLiveUI.selectTab('taken');
+        expect(getSummary).toHaveBeenLastCalledWith({ includeChartDetails: false });
+        combatLiveUI.selectTab('damage');
+        expect(getSummary).toHaveBeenLastCalledWith({ includeChartDetails: true });
+    });
+
     test('the footer offers copy results and a count of past runs, with the list folded', async () => {
         const panel = await openWithHistory();
 
