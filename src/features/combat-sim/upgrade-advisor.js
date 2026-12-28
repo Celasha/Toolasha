@@ -15,6 +15,12 @@ import Player from './engine/player.js';
 import labyrinthClearRate from '../combat/labyrinth-clear-rate.js';
 import { resolveItemPrice } from '../../utils/profit-helpers.js';
 import { getItemPrices } from '../../utils/market-data.js';
+import {
+    BREAKPOINTS_BACK,
+    BREAKPOINTS_DEFAULT,
+    BREAKPOINTS_JEWELRY,
+    BREAKPOINTS_REFINED,
+} from '../../utils/enhancement-breakpoints.js';
 import { calculateEnhancement } from '../../utils/enhancement-calculator.js';
 import { getEnhancingParams, getAutoDetectedParams } from '../../utils/enhancement-config.js';
 import { getCheapestProtectionPrice, getProductionCost } from '../enhancement/tooltip-enhancement.js';
@@ -22,12 +28,6 @@ import { calculateAbilityLevelUpCost } from '../../utils/ability-cost-calculator
 import { buildOverridesForSkill } from './skilling-sim-helpers.js';
 import { getItemName, getAbilityName, getHouseRoomName } from '../../utils/game-i18n.js';
 import { formatFixed } from '../../utils/formatters.js';
-
-/** Enhancement breakpoints by slot type */
-const BREAKPOINTS_DEFAULT = [7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-const BREAKPOINTS_JEWELRY = [5, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-const BREAKPOINTS_BACK = [3, 5, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-const BREAKPOINTS_REFINED = [10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 
 /** Maximum house room level */
 const HOUSE_ROOM_MAX_LEVEL = 8;

@@ -5,6 +5,12 @@
  * upgrade advisor.
  */
 
+import {
+    BREAKPOINTS_BACK,
+    BREAKPOINTS_DEFAULT,
+    BREAKPOINTS_JEWELRY,
+    BREAKPOINTS_REFINED,
+} from '../../utils/enhancement-breakpoints.js';
 import dataManager from '../../core/data-manager.js';
 import { calculateDirectEnhancementCost } from '../enhancement/tooltip-enhancement.js';
 import {
@@ -59,12 +65,6 @@ const EQUIPMENT_TYPE_TO_LOCATION = {
         toolSlots.map(([name, location]) => [`/equipment_types/${name.toLowerCase()}_tool`, location])
     ),
 };
-
-// Enhancement breakpoints — same as combat upgrade advisor
-const BREAKPOINTS_DEFAULT = [7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-const BREAKPOINTS_JEWELRY = [5, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-const BREAKPOINTS_BACK = [3, 5, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-const BREAKPOINTS_REFINED = [10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 
 const JEWELRY_LOCATIONS = new Set(['/item_locations/neck', '/item_locations/ring', '/item_locations/earrings']);
 
