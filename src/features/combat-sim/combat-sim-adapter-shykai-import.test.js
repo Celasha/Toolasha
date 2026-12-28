@@ -10,6 +10,7 @@ const mockItemDetailMap = {};
 
 vi.mock('../../core/data-manager.js', () => ({
     default: {
+        characterData: { characterAchievements: [{ achievementHrid: 'self', isCompleted: true }] },
         getInitClientData: vi.fn(() => ({ itemDetailMap: mockItemDetailMap })),
     },
 }));
@@ -164,7 +165,7 @@ describe('parseShykaiImport - Equipment slot normalization (TLA-045)', () => {
         for (const key of Object.keys(mockItemDetailMap)) delete mockItemDetailMap[key];
     });
 
-    test('TLA045-01: raw two-hand location is canonicalized to the item metadata slot', () => {
+    test('TLA045-01/04/05: raw two-hand location is canonicalized to the item metadata slot', () => {
         mockItemDetailMap['/items/griffin_bulwark_refined'] = {
             equipmentDetail: { type: '/equipment_types/two_hand' },
         };
@@ -185,11 +186,9 @@ describe('parseShykaiImport - Equipment slot normalization (TLA-045)', () => {
 
         const result = parseShykaiImport(json);
 
-        expect(result.players[0].equipment['/equipment_types/two_hand']).toEqual({
-            hrid: '/items/griffin_bulwark_refined',
-            enhancementLevel: 13,
+        expect(result.players[0].equipment).toEqual({
+            '/equipment_types/two_hand': { hrid: '/items/griffin_bulwark_refined', enhancementLevel: 13 },
         });
-        expect(result.players[0].equipment['/item_locations/two_hand']).toBeUndefined();
     });
 
     test('TLA045-02: authoritative metadata beats a disagreeing raw location', () => {
@@ -222,56 +221,6 @@ describe('parseShykaiImport - Equipment slot normalization (TLA-045)', () => {
         });
         expect(result.players[0].equipment['/equipment_types/off_hand']).toBeUndefined();
         expect(result.players[0].equipment['/item_locations/off_hand']).toBeUndefined();
-    });
-
-    test('TLA045-04: enhancement level is preserved through normalization', () => {
-        mockItemDetailMap['/items/griffin_bulwark_refined'] = {
-            equipmentDetail: { type: '/equipment_types/two_hand' },
-        };
-        const json = JSON.stringify(
-            slotPlayer({
-                player: {
-                    ...slotPlayer().player,
-                    equipment: [
-                        {
-                            itemLocationHrid: '/item_locations/two_hand',
-                            itemHrid: '/items/griffin_bulwark_refined',
-                            enhancementLevel: 13,
-                        },
-                    ],
-                },
-            })
-        );
-
-        const result = parseShykaiImport(json);
-
-        expect(result.players[0].equipment['/equipment_types/two_hand'].enhancementLevel).toBe(13);
-    });
-
-    test('TLA045-05: canonicalization does not mutate hrid/enhancement or duplicate the item', () => {
-        mockItemDetailMap['/items/griffin_bulwark_refined'] = {
-            equipmentDetail: { type: '/equipment_types/two_hand' },
-        };
-        const json = JSON.stringify(
-            slotPlayer({
-                player: {
-                    ...slotPlayer().player,
-                    equipment: [
-                        {
-                            itemLocationHrid: '/item_locations/two_hand',
-                            itemHrid: '/items/griffin_bulwark_refined',
-                            enhancementLevel: 13,
-                        },
-                    ],
-                },
-            })
-        );
-
-        const result = parseShykaiImport(json);
-
-        expect(Object.keys(result.players[0].equipment)).toEqual(['/equipment_types/two_hand']);
-        expect(result.players[0].equipment['/equipment_types/two_hand'].hrid).toBe('/items/griffin_bulwark_refined');
-        expect(result.players[0].equipment['/equipment_types/two_hand'].enhancementLevel).toBe(13);
     });
 
     test('TLA045-06: generic current equipment-slot coverage across the full canonical slot set', () => {

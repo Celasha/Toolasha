@@ -57,7 +57,10 @@ function resolvedSnapshot(level) {
 describe('Combat Sim consumes canonical resolved loadout equipment', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.characterData = { characterAbilities: [] };
+        mocks.characterData = {
+            characterAbilities: [],
+            characterItems: [{ itemHrid: '/items/sword', enhancementLevel: 15 }],
+        };
     });
 
     test('uses a resolved highest-owned +10 directly instead of re-reading inventory', () => {
@@ -127,12 +130,12 @@ describe('Combat Sim consumes canonical resolved loadout equipment', () => {
         const dto = {};
 
         expect(applyLoadoutSnapshotToDTO(dto, 'Combat', gameData)).toBe(true);
-        expect(dto.abilities.map((ability) => ability?.hrid || null)).toEqual([
-            '/abilities/aura',
+        expect(dto.abilities).toMatchObject([
+            { hrid: '/abilities/aura', level: 9 },
             null,
-            '/abilities/normal_a',
+            { hrid: '/abilities/normal_a', level: 12 },
             null,
-            '/abilities/normal_b',
+            { hrid: '/abilities/normal_b', level: 15 },
         ]);
     });
 

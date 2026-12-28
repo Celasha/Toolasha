@@ -3,7 +3,7 @@
  *
  * The Metz kernel is one WebAssembly file that imports nothing. It is driven through five exports
  * and its own memory: write a UTF-8 request in, call, read a UTF-8 reply out. This file is all the
- * code that touches it. It runs inside the simulation worker (and in tests under Node).
+ * code that touches it. The main thread probes kernel info before workers simulate jobs.
  *
  * Exports of the module:
  *   memory                        the module's memory

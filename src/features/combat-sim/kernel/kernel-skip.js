@@ -2,7 +2,6 @@
  * Metz kernel: why a run stayed on the built-in simulator
  *
  * Shared by the main thread (which decides) and the simulation worker (which may still fall back).
- * No imports, so it costs nothing in either bundle.
  */
 
 /**

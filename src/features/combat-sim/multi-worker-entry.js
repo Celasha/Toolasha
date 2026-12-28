@@ -17,7 +17,6 @@
 
 import { postStartMessage } from './kernel/kernel-skip.js';
 
-let simWorkerBlobURL = null;
 let taskIdCounter = 0;
 
 // Pending early-exit decisions: zoneHrid → resolve function
@@ -40,11 +39,6 @@ onmessage = async function (event) {
             kernelRuns,
         } = event.data;
 
-        // Create Blob URL for simulation workers from the bundled script string
-        const blob = new Blob([workerScript], { type: 'application/javascript' });
-        simWorkerBlobURL = URL.createObjectURL(blob);
-        const workerURL = simWorkerBlobURL;
-
         const results = new Array(zones.length);
 
         // Per-zone progress tracking
@@ -64,7 +58,7 @@ onmessage = async function (event) {
             for (let i = 0; i < zones.length; i++) {
                 const { zoneHrid, difficultyTier } = zones[i];
                 if (!zoneInfoMap.has(zoneHrid)) {
-                    zoneInfoMap.set(zoneHrid, { tiers: [], nextIdx: 0 });
+                    zoneInfoMap.set(zoneHrid, { tiers: [], nextIdx: 1 });
                 }
                 zoneInfoMap.get(zoneHrid).tiers.push({ tier: difficultyTier, index: i });
             }
@@ -77,10 +71,9 @@ onmessage = async function (event) {
             for (const [zoneHrid, info] of zoneInfoMap) {
                 const first = info.tiers[0];
                 taskQueue.push({ zoneHrid, difficultyTier: first.tier, index: first.index });
-                info.nextIdx = 1;
             }
         } else {
-            taskQueue = [...zones.map((zone, index) => ({ ...zone, index }))];
+            taskQueue = zones.map((zone, index) => ({ ...zone, index }));
         }
 
         const poolSize = Math.min(maxWorkers, taskQueue.length);
@@ -160,7 +153,6 @@ onmessage = async function (event) {
                                 results[zoneInfo.tiers[i].index] = null;
                                 zoneProgress[zoneInfo.tiers[i].index] = 100;
                             }
-                            zoneInfo.nextIdx = zoneInfo.tiers.length;
                             reportProgress();
                         } else {
                             // Enqueue the next tier
@@ -177,6 +169,8 @@ onmessage = async function (event) {
             }
         };
 
+        const blob = new Blob([workerScript], { type: 'application/javascript' });
+        const workerURL = URL.createObjectURL(blob);
         try {
             await Promise.all(
                 Array(poolSize)
@@ -186,11 +180,9 @@ onmessage = async function (event) {
             postMessage({ type: 'all_zones_result', results });
         } catch (error) {
             postMessage({ type: 'error', error: error.message || String(error) });
+        } finally {
+            URL.revokeObjectURL(workerURL);
         }
-
-        // Clean up
-        URL.revokeObjectURL(simWorkerBlobURL);
-        simWorkerBlobURL = null;
     } else if (type === 'zone_tier_decision') {
         // Main thread responded to an early-exit zone_tier_result
         const { zoneHrid, skip } = event.data;

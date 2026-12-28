@@ -1,6 +1,81 @@
 const NO_BUFFS = [];
 const NO_BOOST = { ratioBoost: 0, flatBoost: 0 };
 
+/** Ordered combat stats rebuilt by both players and monsters before applying buffs. */
+export const BASE_COMBAT_STATS = [
+    'stabAccuracy',
+    'slashAccuracy',
+    'smashAccuracy',
+    'rangedAccuracy',
+    'magicAccuracy',
+    'stabDamage',
+    'slashDamage',
+    'smashDamage',
+    'rangedDamage',
+    'magicDamage',
+    'defensiveDamage',
+    'taskDamage',
+    'physicalAmplify',
+    'waterAmplify',
+    'natureAmplify',
+    'fireAmplify',
+    'healingAmplify',
+    'stabEvasion',
+    'slashEvasion',
+    'smashEvasion',
+    'rangedEvasion',
+    'magicEvasion',
+    'armor',
+    'waterResistance',
+    'natureResistance',
+    'fireResistance',
+    'maxHitpoints',
+    'maxManapoints',
+    'lifeSteal',
+    'hpRegenPer10',
+    'mpRegenPer10',
+    'physicalThorns',
+    'elementalThorns',
+    'combatDropRate',
+    'combatRareFind',
+    'combatDropQuantity',
+    'combatExperience',
+    'criticalRate',
+    'criticalDamage',
+    'armorPenetration',
+    'waterPenetration',
+    'naturePenetration',
+    'firePenetration',
+    'abilityHaste',
+    'tenacity',
+    'manaLeech',
+    'castSpeed',
+    'threat',
+    'parry',
+    'mayhem',
+    'pierce',
+    'curse',
+    'fury',
+    'weaken',
+    'ripple',
+    'bloom',
+    'blaze',
+    'attackSpeed',
+    'foodHaste',
+    'drinkConcentration',
+    'autoAttackDamage',
+    'abilityDamage',
+];
+
+function applyStatBoosts(base, boosts) {
+    let value = base;
+    for (const boost of boosts) {
+        value += boost.flatBoost;
+        value += base * boost.ratioBoost;
+    }
+    return value;
+}
+
 class CombatUnit {
     isPlayer;
     isStunned = false;
@@ -156,15 +231,13 @@ class CombatUnit {
     };
     combatBuffs = {};
     permanentBuffs = {};
-    zoneBuffs = {};
-    extraBuffs = {};
+    zoneBuffs = [];
+    extraBuffs = [];
     furyAmount = 0;
     furyExpireTime = 0;
     // Per-source registry for the official party Aura family only (CSIM-AUD-001):
     // { [buffUniqueHrid]: { [casterHrid]: buffClone } }. Ordinary buffs never use this.
     auraSources = {};
-
-    constructor() {}
 
     updateCombatDetails() {
         // A buff, expiry or new wave can change this set. Group it once per recalculation,
@@ -189,16 +262,8 @@ class CombatUnit {
         };
 
         if (this.isPlayer) {
-            if (this.combatDetails.combatStats.hpRegenPer10 === 0) {
-                this.combatDetails.combatStats.hpRegenPer10 = 0.01;
-            } else {
-                this.combatDetails.combatStats.hpRegenPer10 = 0.01 + this.combatDetails.combatStats.hpRegenPer10;
-            }
-            if (this.combatDetails.combatStats.mpRegenPer10 === 0) {
-                this.combatDetails.combatStats.mpRegenPer10 = 0.01;
-            } else {
-                this.combatDetails.combatStats.mpRegenPer10 = 0.01 + this.combatDetails.combatStats.mpRegenPer10;
-            }
+            this.combatDetails.combatStats.hpRegenPer10 = 0.01 + this.combatDetails.combatStats.hpRegenPer10;
+            this.combatDetails.combatStats.mpRegenPer10 = 0.01 + this.combatDetails.combatStats.mpRegenPer10;
         }
 
         ['stamina', 'intelligence', 'attack', 'melee', 'defense', 'ranged', 'magic'].forEach((stat) => {
@@ -231,6 +296,7 @@ class CombatUnit {
         const accuracyRatioBoost = getBuffBoost('/buff_types/accuracy').ratioBoost;
         const damageRatioBoost = getBuffBoost('/buff_types/damage').ratioBoost;
 
+        const evasionBoosts = getBuffBoosts('/buff_types/evasion');
         ['stab', 'slash', 'smash'].forEach((style) => {
             this.combatDetails[style + 'AccuracyRating'] =
                 (10 + this.combatDetails.attackLevel) *
@@ -244,12 +310,7 @@ class CombatUnit {
                 (1 + damageRatioBoostFromFury);
             const baseEvasion =
                 (10 + this.combatDetails.defenseLevel) * (1 + this.combatDetails.combatStats[style + 'Evasion']);
-            this.combatDetails[style + 'EvasionRating'] = baseEvasion;
-            const evasionBoosts = getBuffBoosts('/buff_types/evasion');
-            for (const boost of evasionBoosts) {
-                this.combatDetails[style + 'EvasionRating'] += boost.flatBoost;
-                this.combatDetails[style + 'EvasionRating'] += baseEvasion * boost.ratioBoost;
-            }
+            this.combatDetails[style + 'EvasionRating'] = applyStatBoosts(baseEvasion, evasionBoosts);
         });
 
         this.combatDetails.defensiveMaxDamage =
@@ -276,12 +337,7 @@ class CombatUnit {
 
         const baseRangedEvasion =
             (10 + this.combatDetails.defenseLevel) * (1 + this.combatDetails.combatStats.rangedEvasion);
-        this.combatDetails.rangedEvasionRating = baseRangedEvasion;
-        const evasionBoosts = getBuffBoosts('/buff_types/evasion');
-        for (const boost of evasionBoosts) {
-            this.combatDetails.rangedEvasionRating += boost.flatBoost;
-            this.combatDetails.rangedEvasionRating += baseRangedEvasion * boost.ratioBoost;
-        }
+        this.combatDetails.rangedEvasionRating = applyStatBoosts(baseRangedEvasion, evasionBoosts);
 
         this.combatDetails.combatStats.damageTaken = getBuffBoost('/buff_types/damage_taken').flatBoost;
 
@@ -298,11 +354,7 @@ class CombatUnit {
 
         const baseMagicEvasion =
             (10 + this.combatDetails.defenseLevel) * (1 + this.combatDetails.combatStats.magicEvasion);
-        this.combatDetails.magicEvasionRating = baseMagicEvasion;
-        for (const boost of evasionBoosts) {
-            this.combatDetails.magicEvasionRating += boost.flatBoost;
-            this.combatDetails.magicEvasionRating += baseMagicEvasion * boost.ratioBoost;
-        }
+        this.combatDetails.magicEvasionRating = applyStatBoosts(baseMagicEvasion, evasionBoosts);
 
         this.combatDetails.combatStats.physicalAmplify += getBuffBoost('/buff_types/physical_amplify').flatBoost;
         this.combatDetails.combatStats.waterAmplify += getBuffBoost('/buff_types/water_amplify').flatBoost;
@@ -321,39 +373,28 @@ class CombatUnit {
         this.combatDetails.combatStats.attackInterval /= 1 + attackIntervalRatioBoost;
 
         const baseArmor = 0.2 * this.combatDetails.defenseLevel + this.combatDetails.combatStats.armor;
-        this.combatDetails.totalArmor = baseArmor;
-        const armorBoosts = getBuffBoosts('/buff_types/armor');
-        for (const boost of armorBoosts) {
-            this.combatDetails.totalArmor += boost.flatBoost;
-            this.combatDetails.totalArmor += baseArmor * boost.ratioBoost;
-        }
+        this.combatDetails.totalArmor = applyStatBoosts(baseArmor, getBuffBoosts('/buff_types/armor'));
 
         const baseWaterResistance =
             0.2 * this.combatDetails.defenseLevel + this.combatDetails.combatStats.waterResistance;
-        this.combatDetails.totalWaterResistance = baseWaterResistance;
-        const waterResistanceBoosts = getBuffBoosts('/buff_types/water_resistance');
-        for (const boost of waterResistanceBoosts) {
-            this.combatDetails.totalWaterResistance += boost.flatBoost;
-            this.combatDetails.totalWaterResistance += baseWaterResistance * boost.ratioBoost;
-        }
+        this.combatDetails.totalWaterResistance = applyStatBoosts(
+            baseWaterResistance,
+            getBuffBoosts('/buff_types/water_resistance')
+        );
 
         const baseNatureResistance =
             0.2 * this.combatDetails.defenseLevel + this.combatDetails.combatStats.natureResistance;
-        this.combatDetails.totalNatureResistance = baseNatureResistance;
-        const natureResistanceBoosts = getBuffBoosts('/buff_types/nature_resistance');
-        for (const boost of natureResistanceBoosts) {
-            this.combatDetails.totalNatureResistance += boost.flatBoost;
-            this.combatDetails.totalNatureResistance += baseNatureResistance * boost.ratioBoost;
-        }
+        this.combatDetails.totalNatureResistance = applyStatBoosts(
+            baseNatureResistance,
+            getBuffBoosts('/buff_types/nature_resistance')
+        );
 
         const baseFireResistance =
             0.2 * this.combatDetails.defenseLevel + this.combatDetails.combatStats.fireResistance;
-        this.combatDetails.totalFireResistance = baseFireResistance;
-        const fireResistanceBoosts = getBuffBoosts('/buff_types/fire_resistance');
-        for (const boost of fireResistanceBoosts) {
-            this.combatDetails.totalFireResistance += boost.flatBoost;
-            this.combatDetails.totalFireResistance += baseFireResistance * boost.ratioBoost;
-        }
+        this.combatDetails.totalFireResistance = applyStatBoosts(
+            baseFireResistance,
+            getBuffBoosts('/buff_types/fire_resistance')
+        );
 
         const hpRegenBoosts = getBuffBoost('/buff_types/hp_regen');
         this.combatDetails.combatStats.hpRegenPer10 +=
@@ -465,14 +506,9 @@ class CombatUnit {
                 duration: duration,
             };
             this.combatBuffs['/buff_uniques/fury_damage'] = {
+                ...this.combatBuffs['/buff_uniques/fury_accuracy'],
                 uniqueHrid: '/buff_uniques/fury_damage',
                 typeHrid: '/buff_types/fury_damage',
-                ratioBoost: furyAmount * furyStat,
-                ratioBoostLevelBonus: 0,
-                flatBoost: 0,
-                flatBoostLevelBonus: 0,
-                startTime: currentTime,
-                duration: duration,
             };
         } else {
             delete this.combatBuffs['/buff_uniques/fury_accuracy'];

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     characterData: null,
@@ -105,7 +105,9 @@ function baseCharacterData(overrides = {}) {
 }
 
 describe('buildPlayerDTO - per-player Shrine/MooPass/achievement/personal-buff context (CSIM-AUD-019/021)', () => {
+    afterEach(() => vi.restoreAllMocks());
     beforeEach(() => {
+        vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
         vi.clearAllMocks();
         mocks.characterData = baseCharacterData();
         mocks.characterGuildBuffMap = {};
@@ -208,8 +210,7 @@ describe('buildPlayerDTO - per-player Shrine/MooPass/achievement/personal-buff c
         });
 
         const dto = buildPlayerDTO();
-        expect(dto.personalCombatBuffs.buffs[0].remainingDurationNs).toBeGreaterThan(0);
-        expect(dto.personalCombatBuffs.buffs[0].remainingDurationNs).toBeLessThanOrEqual(60_000 * 1e6);
+        expect(dto.personalCombatBuffs.buffs[0].remainingDurationNs).toBe(60_000 * 1e6);
     });
 
     test('PB-02/PB-07: two independent combat buffs each keep their own expiry - the shorter-lived one never steals/grants the other its expiry', () => {
@@ -231,9 +232,8 @@ describe('buildPlayerDTO - per-player Shrine/MooPass/achievement/personal-buff c
         const wisdom = dto.personalCombatBuffs.buffs.find((e) => e.buff.uniqueHrid === '/buff_uniques/personal_wisdom');
         const damage = dto.personalCombatBuffs.buffs.find((e) => e.buff.uniqueHrid === '/buff_uniques/personal_damage');
 
-        expect(wisdom.remainingDurationNs).toBeLessThanOrEqual(60_000 * 1e6);
-        expect(damage.remainingDurationNs).toBeGreaterThan(60_000 * 1e6);
-        expect(damage.remainingDurationNs).toBeLessThanOrEqual(1_200_000 * 1e6);
+        expect(wisdom.remainingDurationNs).toBe(60_000 * 1e6);
+        expect(damage.remainingDurationNs).toBe(1_200_000 * 1e6);
     });
 
     test('PB-05: a skilling-only personal buff instance (not usable in combat) never grants a combat buff an expiry', () => {
@@ -273,6 +273,11 @@ describe('buildPlayerDTO - per-player Shrine/MooPass/achievement/personal-buff c
 });
 
 describe('buildPlayerDTOFromProfile (teammate) - never inherits self/Player 1 context (CSIM-AUD-019)', () => {
+    afterEach(() => {
+        mocks.characterData = null;
+        mocks.characterGuildBuffMap = {};
+        mocks.mooPassBuffs = [];
+    });
     test('teammate shrineLevels come from their own shared profile.guildBuffLevelMap, keyed by combat guild-buff hrid', () => {
         const profileData = {
             profile: {
@@ -296,8 +301,12 @@ describe('buildPlayerDTOFromProfile (teammate) - never inherits self/Player 1 co
     });
 
     test('a teammate with no guild/MooPass/achievement evidence stays neutral, not fabricated from self', () => {
-        const profileData = { profile: { characterSkills: [] } };
-        const dto = buildPlayerDTOFromProfile(profileData);
+        mocks.characterData = baseCharacterData({
+            characterAchievements: [{ achievementHrid: 'self', isCompleted: true }],
+        });
+        mocks.characterGuildBuffMap = { '/guild_buffs/tempo_combat': 6 };
+        mocks.mooPassBuffs = [{ typeHrid: '/buff_types/wisdom' }];
+        const dto = buildPlayerDTOFromProfile({ profile: { characterSkills: [] } });
 
         expect(dto.shrineLevels).toEqual({});
         expect(dto.hasMooPass).toBe(false);
@@ -308,12 +317,26 @@ describe('buildPlayerDTOFromProfile (teammate) - never inherits self/Player 1 co
         const profileData = {
             profile: {
                 characterSkills: [],
-                guildBuffLevelMap: { '/guild_buffs/unrelated_hrid': 99, '/guild_buffs/force_combat': 10 },
+                guildBuffLevelMap: {
+                    '/guild_buffs/unrelated_hrid': 99,
+                    '/guild_buffs/force_combat': 10,
+                    '/guild_buffs/force_skilling': 99,
+                    '/guild_buffs/tempo_combat': 2,
+                    '/guild_buffs/spirit_combat': 3,
+                    '/guild_buffs/scholar_combat': 4,
+                    '/guild_buffs/rarity_combat': 5,
+                },
             },
         };
         const dto = buildPlayerDTOFromProfile(profileData);
-        expect(dto.shrineLevels).toEqual({ '/guild_shrines/force': 10 });
-        expect(COMBAT_SHRINE_HRIDS).toContain('/guild_shrines/force');
+        expect(dto.shrineLevels).toEqual({
+            '/guild_shrines/force': 10,
+            '/guild_shrines/tempo': 2,
+            '/guild_shrines/spirit': 3,
+            '/guild_shrines/scholar': 4,
+            '/guild_shrines/rarity': 5,
+        });
+        expect(Object.keys(dto.shrineLevels).sort()).toEqual([...COMBAT_SHRINE_HRIDS].sort());
     });
 
     test('a shrine hrid used directly as a guildBuffLevelMap key (the pre-fix bug shape) is never read', () => {

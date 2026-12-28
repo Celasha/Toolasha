@@ -67,6 +67,17 @@ describe('calculateEffectiveAbilityTiming', () => {
     });
 });
 
+function castSpeedBuff(flatBoost) {
+    return {
+        uniqueHrid: 'cast_speed',
+        typeHrid: '/buff_types/cast_speed',
+        flatBoost,
+        flatBoostLevelBonus: 0,
+        ratioBoost: 0,
+        ratioBoostLevelBonus: 0,
+    };
+}
+
 describe('getCurrentAbilityTimingStats', () => {
     beforeEach(() => {
         mocks.characterData = {};
@@ -165,13 +176,15 @@ describe('getCurrentAbilityTimingStats', () => {
         expect(stats.castSpeed).toBeCloseTo(50 / 2000 + 0.03, 9);
     });
 
-    test('counts an achievement cast speed buff once, not again from the live achievement map', () => {
-        mocks.characterData.achievementActionTypeBuffsMap = {
-            '/action_types/combat': [{ typeHrid: '/buff_types/cast_speed', flatBoost: 0.02 }],
+    test('counts an earned achievement once even when present in the live map', () => {
+        mocks.characterData.achievementActionTypeBuffsMap = { '/action_types/combat': [castSpeedBuff(0.02)] };
+        expect(getCurrentAbilityTimingStats().castSpeed).toBeCloseTo(50 / 2000, 9);
+        mocks.playerDTO.characterAchievements = [{ achievementHrid: 'earned', isCompleted: true }];
+        mocks.gameDataPayload.achievementDetailMap = { earned: { tierHrid: 'tier' } };
+        mocks.gameDataPayload.achievementTierDetailMap = {
+            tier: { usableInActionTypeMap: { '/action_types/combat': true }, buff: castSpeedBuff(0.02) },
         };
-
-        const stats = getCurrentAbilityTimingStats();
-        expect(stats.castSpeed).toBeCloseTo(50 / 2000, 9);
+        expect(getCurrentAbilityTimingStats().castSpeed).toBeCloseTo(50 / 2000 + 0.02, 9);
     });
 
     test('ignores buffs for a different action type', () => {
@@ -182,18 +195,20 @@ describe('getCurrentAbilityTimingStats', () => {
         expect(stats.castSpeed).toBeCloseTo(50 / 2000, 9);
     });
 
-    test('does not double count house/equipment cast speed by re-reading their live buff maps', () => {
-        // equipmentActionTypeBuffsMap / houseActionTypeBuffsMap are populated live for other
-        // features (e.g. labyrinth-clear-rate.js), but this aggregator must ignore them since
-        // Player.generatePermanentBuffs() already reconstructs those sources from equipment/houseRooms.
-        mocks.characterData.equipmentActionTypeBuffsMap = {
-            '/action_types/combat': [{ typeHrid: '/buff_types/cast_speed', flatBoost: 0.3 }],
+    test('counts house and gear exactly once even when their live buff maps are present', () => {
+        mocks.characterData.equipmentActionTypeBuffsMap = { '/action_types/combat': [castSpeedBuff(0.3)] };
+        mocks.characterData.houseActionTypeBuffsMap = { '/action_types/combat': [castSpeedBuff(0.1)] };
+        expect(getCurrentAbilityTimingStats().castSpeed).toBeCloseTo(50 / 2000, 9);
+        mocks.playerDTO.houseRooms = { dojo: 1 };
+        mocks.gameDataPayload.houseRoomDetailMap.dojo = {
+            usableInActionTypeMap: { '/action_types/combat': true },
+            actionBuffs: [castSpeedBuff(0.1)],
         };
-        mocks.characterData.houseActionTypeBuffsMap = {
-            '/action_types/combat': [{ typeHrid: '/buff_types/cast_speed', flatBoost: 0.3 }],
+        mocks.playerDTO.equipment['/equipment_types/head'] = { hrid: 'hat', enhancementLevel: 0 };
+        mocks.gameDataPayload.itemDetailMap.hat = {
+            equipmentDetail: { combatStats: { castSpeed: 0.3 }, combatEnhancementBonuses: {} },
         };
-        const stats = getCurrentAbilityTimingStats();
-        expect(stats.castSpeed).toBeCloseTo(50 / 2000, 9);
+        expect(getCurrentAbilityTimingStats().castSpeed).toBeCloseTo(50 / 2000 + 0.1 + 0.3, 9);
     });
 
     test('equipped gear granting Ability Haste is reflected via Player reconstruction', () => {

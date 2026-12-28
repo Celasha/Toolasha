@@ -5,7 +5,7 @@
  * extra buffs, the zone or Labyrinth room) into one job for the Metz kernel, and checks on the way
  * that every piece of game data the fight would use is one the kernel knows with the same numbers.
  *
- * Pure: no DOM, no network, no module state. The kernel's catalog is passed in.
+ * Caches fingerprints by object identity. Unspecified seeds and timestamps use runtime defaults.
  */
 
 import {
@@ -53,9 +53,7 @@ function patchedCatalog(catalog) {
 }
 
 /**
- * Which of the kernel's two games this game data is. The kernel embeds the game before the December
- * 2026 patch and runs a job on the patch's data and rules when the job says so; its catalog lists
- * both. The four tables tell the two apart.
+ * Match the game's data tables to a supported catalog variant before selecting the job rules.
  * @param {Object} catalog - The kernel's catalog
  * @param {Object} gameData
  * @returns {{catalog: Object, development: boolean}|null} null when the tables are neither game's
@@ -390,7 +388,6 @@ export function buildKernelJob(params) {
         throw new KernelSkipError(KERNEL_SKIP.SETUP, 'no duration');
     }
 
-    // The game before the patch, or the game on it: the kernel has both and a job says which
     const rules = kernelRulesFor(catalog, gameData);
     if (!rules) {
         const check = new DataCheck(catalog, gameData);

@@ -78,20 +78,7 @@ class CombatSimulator {
         this.wipeLogs.count = Math.min(this.wipeLogs.count + 1, maxSize);
     }
 
-    logAndResetWipeLogs() {
-        const logs = this.getOrderedWipeLogs();
-
-        logs.forEach((log) => {
-            if (log.error) {
-                console.log(log.error);
-            }
-        });
-
-        this.wipeLogs.index = 0;
-        this.wipeLogs.count = 0;
-    }
-
-    buildCombatLog(source, ability, target, damageDone) {
+    buildCombatLog(source, ability, target, damageDone, isCrit = false) {
         try {
             const sourceHrid = source?.hrid || 'UNKNOWN_SOURCE';
             const targetHrid = target?.hrid || 'UNKNOWN_TARGET';
@@ -115,41 +102,7 @@ class CombatSimulator {
                 beforeHp: beforeHp,
                 afterHp: afterHp,
                 playersHp: playersHp,
-                isCrit: false,
-            };
-        } catch (e) {
-            return {
-                error: `[Log generation error] ${e.message}`,
-            };
-        }
-    }
-
-    generateCombatLog(source, ability, target, attackResult) {
-        try {
-            const sourceHrid = source?.hrid || 'UNKNOWN_SOURCE';
-            const targetHrid = target?.hrid || 'UNKNOWN_TARGET';
-            const damage = attackResult?.damageDone || 0;
-
-            const afterHp = target?.combatDetails?.currentHitpoints || 0;
-            const beforeHp = Math.max(0, afterHp + damage);
-
-            const playersHp = this.players.map((p) => ({
-                hrid: p.hrid || 'UNKNOWN_PLAYER',
-                current: p.combatDetails?.currentHitpoints ?? 0,
-                max: p.combatDetails?.maxHitpoints ?? 0,
-            }));
-
-            return {
-                time: this.simulationTime,
-                wave: this.zone.encountersKilled - 1,
-                source: sourceHrid,
-                ability: ability,
-                target: targetHrid,
-                damage: damage,
-                beforeHp: beforeHp,
-                afterHp: afterHp,
-                playersHp: playersHp,
-                isCrit: attackResult?.isCrit || false,
+                isCrit,
             };
         } catch (e) {
             return {
@@ -301,7 +254,7 @@ class CombatSimulator {
                 this.processPlayerRespawnEvent(event);
                 break;
             case EnemyRespawnEvent.type:
-                this.processEnemyRespawnEvent(event);
+                this.startNewEncounter();
                 break;
             case AutoAttackEvent.type:
                 this.processAutoAttackEvent(event);
@@ -313,10 +266,12 @@ class CombatSimulator {
                 this.processDamageOverTimeTickEvent(event);
                 break;
             case CheckBuffExpirationEvent.type:
-                this.processCheckBuffExpirationEvent(event);
+            case CurseExpirationEvent.type:
+            case WeakenExpirationEvent.type:
+                event.source.removeExpiredBuffs(this.simulationTime);
                 break;
             case RegenTickEvent.type:
-                this.processRegenTickEvent(event);
+                this.processRegenTickEvent();
                 break;
             case StunExpirationEvent.type:
                 this.processStunExpirationEvent(event);
@@ -326,12 +281,6 @@ class CombatSimulator {
                 break;
             case SilenceExpirationEvent.type:
                 this.processSilenceExpirationEvent(event);
-                break;
-            case CurseExpirationEvent.type:
-                this.processCurseExpirationEvent(event);
-                break;
-            case WeakenExpirationEvent.type:
-                this.processWeakenExpirationEvent(event);
                 break;
             case FuryExpirationEvent.type:
                 this.processFuryExpirationEvent(event);
@@ -391,19 +340,12 @@ class CombatSimulator {
         }
     }
 
-    processEnemyRespawnEvent(_event) {
-        this.startNewEncounter();
-    }
-
     startNewEncounter() {
         if (this.allPlayersDead) {
             this.allPlayersDead = false;
-            // Dungeon failure is now counted immediately at the moment of the wipe itself
-            // (checkEncounterEnd), not here at the delayed restart - failWave()'s dungeonsFailed++
-            // would double-count it. Non-dungeon zones still reset their boss-cycle encountersKilled
-            // counter here exactly as before.
+            // Dungeon failures are counted at the wipe. Normal zones only restart the boss cycle.
             if (!this.labyrinth && !this.zone.isDungeon) {
-                this.zone.failWave();
+                this.zone.encountersKilled = 1;
             }
         }
 
@@ -478,6 +420,115 @@ class CombatSimulator {
         return undefined;
     }
 
+    _selectByThreat(targets) {
+        let cumulativeThreat = 0;
+        const cumulativeRanges = [];
+        targets.forEach((player) => {
+            const playerThreat = player.combatDetails.combatStats.threat;
+            cumulativeThreat += playerThreat;
+            cumulativeRanges.push({
+                player: player,
+                rangeStart: cumulativeThreat - playerThreat,
+                rangeEnd: cumulativeThreat,
+            });
+        });
+        const randomValueHit = Math.random() * cumulativeThreat;
+        return cumulativeRanges.find((range) => randomValueHit >= range.rangeStart && randomValueHit < range.rangeEnd)
+            .player;
+    }
+
+    _applyCurse(source, target) {
+        const curseExpireTime = 15000000000;
+        const currentCurseEvent = this.eventQueue.getByTypeAndSource(CurseExpirationEvent.type, target);
+        let currentCurseAmount = 0;
+        if (currentCurseEvent) currentCurseAmount = currentCurseEvent.curseAmount;
+        this.eventQueue.clearByTypeAndSource(CurseExpirationEvent.type, target);
+
+        const curseExpirationEvent = new CurseExpirationEvent(
+            this.simulationTime + curseExpireTime,
+            currentCurseAmount,
+            target
+        );
+        const curseBuff = {
+            uniqueHrid: '/buff_uniques/curse',
+            typeHrid: '/buff_types/damage_taken',
+            ratioBoost: 0,
+            ratioBoostLevelBonus: 0,
+            flatBoost: source.combatDetails.combatStats.curse * curseExpirationEvent.curseAmount,
+            flatBoostLevelBonus: 0,
+            startTime: '0001-01-01T00:00:00Z',
+            duration: curseExpireTime,
+        };
+        target.addBuff(curseBuff, this.simulationTime);
+        this.eventQueue.addEvent(curseExpirationEvent);
+    }
+
+    _applyWeaken(source, target) {
+        const weakenExpireTime = 15000000000;
+        const currentWeakenEvent = this.eventQueue.getByTypeAndSource(WeakenExpirationEvent.type, source);
+        let weakenAmount = 0;
+        if (currentWeakenEvent) weakenAmount = currentWeakenEvent.weakenAmount;
+        this.eventQueue.clearByTypeAndSource(WeakenExpirationEvent.type, source);
+        const weakenExpirationEvent = new WeakenExpirationEvent(
+            this.simulationTime + weakenExpireTime,
+            weakenAmount,
+            source
+        );
+        const weakenBuff = {
+            uniqueHrid: '/buff_uniques/weaken',
+            typeHrid: '/buff_types/damage',
+            ratioBoost: -1 * target.combatDetails.combatStats.weaken * weakenExpirationEvent.weakenAmount,
+            ratioBoostLevelBonus: 0,
+            flatBoost: 0,
+            flatBoostLevelBonus: 0,
+            startTime: '0001-01-01T00:00:00Z',
+            duration: weakenExpireTime,
+        };
+        source.addBuff(weakenBuff, this.simulationTime);
+        this.eventQueue.addEvent(weakenExpirationEvent);
+    }
+
+    _recordReflection(source, target, attackResult) {
+        if (attackResult.thornDamageDone > 0) {
+            this.simResult.addAttack(target, source, attackResult.thornType, attackResult.thornDamageDone);
+        }
+        if (this.zone.isDungeon && attackResult.thornDamageDone > 0 && source.isPlayer) {
+            const log = this.buildCombatLog(target, attackResult.thornType, source, attackResult.thornDamageDone);
+            this.addToWipeLogs(log);
+        }
+
+        if (target.combatDetails.combatStats.retaliation > 0) {
+            this.simResult.addAttack(
+                target,
+                source,
+                'retaliation',
+                attackResult.retaliationDamageDone > 0 ? attackResult.retaliationDamageDone : 'miss'
+            );
+        }
+        if (this.zone.isDungeon && attackResult.retaliationDamageDone > 0 && source.isPlayer) {
+            const log = this.buildCombatLog(target, 'retaliation', source, attackResult.retaliationDamageDone);
+            this.addToWipeLogs(log);
+        }
+    }
+
+    _recordDeath(unit) {
+        this.eventQueue.clearEventsForUnit(unit);
+        this.simResult.addDeath(unit);
+        if (!unit.isPlayer) {
+            this.simResult.updateTimeSpentAlive(unit.hrid, false, this.simulationTime);
+            this.simResult.recordMonsterKill(unit.hrid, this.players);
+        }
+    }
+
+    _restartLabyrinth(won) {
+        this.labyrinth.recordOutcome();
+        this.enemies = null;
+        if (won) this.simResult.addEncounterEnd();
+        this.eventQueue.clear();
+        this.eventQueue.addEvent(new CombatStartEvent(this.simulationTime));
+        return true;
+    }
+
     processAutoAttackEvent(event) {
         const targets = event.source.isPlayer ? this.enemies : this.players;
 
@@ -490,21 +541,7 @@ class CombatSimulator {
         for (let i = 0; i < aliveTargets.length; i++) {
             let target = aliveTargets[i];
             if (!event.source.isPlayer && aliveTargets.length > 1) {
-                let cumulativeThreat = 0;
-                const cumulativeRanges = [];
-                aliveTargets.forEach((player) => {
-                    const playerThreat = player.combatDetails.combatStats.threat;
-                    cumulativeThreat += playerThreat;
-                    cumulativeRanges.push({
-                        player: player,
-                        rangeStart: cumulativeThreat - playerThreat,
-                        rangeEnd: cumulativeThreat,
-                    });
-                });
-                const randomValueHit = Math.random() * cumulativeThreat;
-                target = cumulativeRanges.find(
-                    (range) => randomValueHit >= range.rangeStart && randomValueHit < range.rangeEnd
-                ).player;
+                target = this._selectByThreat(aliveTargets);
             }
             let source = event.source;
 
@@ -516,75 +553,27 @@ class CombatSimulator {
 
             const attackResult = CombatUtilities.processAttack(source, target);
             if (this.zone.isDungeon && target.isPlayer && attackResult.didHit && attackResult.damageDone > 0) {
-                const log = this.generateCombatLog(source, 'autoAttack', target, attackResult);
+                const log = this.buildCombatLog(
+                    source,
+                    'autoAttack',
+                    target,
+                    attackResult.damageDone,
+                    attackResult.isCrit
+                );
                 this.addToWipeLogs(log);
             }
 
             const mayhem = source.combatDetails.combatStats.mayhem > Math.random();
 
-            if (attackResult.didHit && source.combatDetails.combatStats.curse > 0) {
-                const curseExpireTime = 15000000000;
-                const currentCurseEvent = this.eventQueue.getByTypeAndSource(CurseExpirationEvent.type, target);
-                let currentCurseAmount = 0;
-                if (currentCurseEvent) currentCurseAmount = currentCurseEvent.curseAmount;
-                this.eventQueue.clearByTypeAndSource(CurseExpirationEvent.type, target);
-
-                const curseExpirationEvent = new CurseExpirationEvent(
-                    this.simulationTime + curseExpireTime,
-                    currentCurseAmount,
-                    target
-                );
-                const curseBuff = {
-                    uniqueHrid: '/buff_uniques/curse',
-                    typeHrid: '/buff_types/damage_taken',
-                    ratioBoost: 0,
-                    ratioBoostLevelBonus: 0,
-                    flatBoost: source.combatDetails.combatStats.curse * curseExpirationEvent.curseAmount,
-                    flatBoostLevelBonus: 0,
-                    startTime: '0001-01-01T00:00:00Z',
-                    duration: curseExpireTime,
-                };
-                target.addBuff(curseBuff, this.simulationTime);
-                this.eventQueue.addEvent(curseExpirationEvent);
-            }
+            if (attackResult.didHit && source.combatDetails.combatStats.curse > 0) this._applyCurse(source, target);
 
             if (source.combatDetails.combatStats.fury > 0) {
                 this._processFuryUpdate(source, attackResult.didHit);
             }
 
-            if (target.combatDetails.combatStats.weaken > 0) {
-                const weakenExpireTime = 15000000000;
-                const currentWeakenEvent = this.eventQueue.getByTypeAndSource(WeakenExpirationEvent.type, source);
-                let weakenAmount = 0;
-                if (currentWeakenEvent) weakenAmount = currentWeakenEvent.weakenAmount;
-                this.eventQueue.clearByTypeAndSource(WeakenExpirationEvent.type, source);
-                const weakenExpirationEvent = new WeakenExpirationEvent(
-                    this.simulationTime + 15000000000,
-                    weakenAmount,
-                    source
-                );
-                const weakenBuff = {
-                    uniqueHrid: '/buff_uniques/weaken',
-                    typeHrid: '/buff_types/damage',
-                    ratioBoost: -1 * target.combatDetails.combatStats.weaken * weakenExpirationEvent.weakenAmount,
-                    ratioBoostLevelBonus: 0,
-                    flatBoost: 0,
-                    flatBoostLevelBonus: 0,
-                    startTime: '0001-01-01T00:00:00Z',
-                    duration: weakenExpireTime,
-                };
-                source.addBuff(weakenBuff, this.simulationTime);
-                this.eventQueue.addEvent(weakenExpirationEvent);
-            }
+            if (target.combatDetails.combatStats.weaken > 0) this._applyWeaken(source, target);
 
-            if (!mayhem || (mayhem && attackResult.didHit) || (mayhem && i === aliveTargets.length - 1)) {
-                this.simResult.addAttack(
-                    source,
-                    target,
-                    'autoAttack',
-                    attackResult.didHit ? attackResult.damageDone : 'miss'
-                );
-            }
+            if (attackResult.didHit) this.simResult.addAttack(source, target, 'autoAttack', attackResult.damageDone);
 
             if (attackResult.lifeStealHeal > 0) {
                 this.simResult.addHitpointsGained(source, 'lifesteal', attackResult.lifeStealHeal);
@@ -594,34 +583,10 @@ class CombatSimulator {
                 this.simResult.addManapointsGained(source, 'manaLeech', attackResult.manaLeechMana);
             }
 
-            if (attackResult.thornDamageDone > 0) {
-                this.simResult.addAttack(target, source, attackResult.thornType, attackResult.thornDamageDone);
-            }
-            if (this.zone.isDungeon && attackResult.thornDamageDone > 0 && source.isPlayer) {
-                const log = this.buildCombatLog(target, attackResult.thornType, source, attackResult.thornDamageDone);
-                this.addToWipeLogs(log);
-            }
-
-            if (target.combatDetails.combatStats.retaliation > 0) {
-                this.simResult.addAttack(
-                    target,
-                    source,
-                    'retaliation',
-                    attackResult.retaliationDamageDone > 0 ? attackResult.retaliationDamageDone : 'miss'
-                );
-            }
-            if (this.zone.isDungeon && attackResult.retaliationDamageDone > 0 && source.isPlayer) {
-                const log = this.buildCombatLog(target, 'retaliation', source, attackResult.retaliationDamageDone);
-                this.addToWipeLogs(log);
-            }
+            this._recordReflection(source, target, attackResult);
 
             if (target.combatDetails.currentHitpoints === 0) {
-                this.eventQueue.clearEventsForUnit(target);
-                this.simResult.addDeath(target);
-                if (!target.isPlayer) {
-                    this.simResult.updateTimeSpentAlive(target.hrid, false, this.simulationTime);
-                    this.simResult.recordMonsterKill(target.hrid, this.players);
-                }
+                this._recordDeath(target);
             }
 
             // Could die from reflect damage
@@ -629,12 +594,7 @@ class CombatSimulator {
                 source.combatDetails.currentHitpoints === 0 &&
                 (attackResult.thornDamageDone !== 0 || attackResult.retaliationDamageDone !== 0)
             ) {
-                this.eventQueue.clearEventsForUnit(source);
-                this.simResult.addDeath(source);
-                if (!source.isPlayer) {
-                    this.simResult.updateTimeSpentAlive(source.hrid, false, this.simulationTime);
-                    this.simResult.recordMonsterKill(source.hrid, this.players);
-                }
+                this._recordDeath(source);
                 break;
             }
 
@@ -655,27 +615,14 @@ class CombatSimulator {
     checkEncounterEnd() {
         // Labyrinth timeout check
         if (this.labyrinth && this.enemies && this.labyrinth.checkTimeout(this.simulationTime)) {
-            // Timeout = loss. Clear everything and immediately restart.
-            this.labyrinth.recordOutcome();
-            this.enemies = null;
-            this.eventQueue.clear();
-            const combatStartEvent = new CombatStartEvent(this.simulationTime);
-            this.eventQueue.addEvent(combatStartEvent);
-            return true;
+            return this._restartLabyrinth(false);
         }
 
         if (this.enemies) {
-            const deadEnemies = this.enemies.filter(
-                (enemy) => enemy.combatDetails.currentHitpoints <= 0 && enemy.experienceRate === 0
-            );
-            if (deadEnemies.length > 0) {
-                deadEnemies.forEach((enemy) => {
-                    let aliveDuration = this.simulationTime - this.enrageBeginTime;
-                    if (aliveDuration > enemy.enrageTime) {
-                        aliveDuration = enemy.enrageTime;
-                    }
-                    enemy.experienceRate = 1.0 + aliveDuration / enemy.enrageTime;
-                });
+            for (const enemy of this.enemies) {
+                if (!(enemy.combatDetails.currentHitpoints <= 0 && enemy.experienceRate === 0)) continue;
+                const aliveDuration = Math.min(this.simulationTime - this.enrageBeginTime, enemy.enrageTime);
+                enemy.experienceRate = 1.0 + aliveDuration / enemy.enrageTime;
             }
         }
 
@@ -685,14 +632,7 @@ class CombatSimulator {
             this.eventQueue.clearEventsOfType(AutoAttackEvent.type);
 
             if (this.labyrinth) {
-                // Labyrinth win: immediate restart (no respawn delay)
-                this.labyrinth.recordOutcome();
-                this.enemies = null;
-                this.simResult.addEncounterEnd();
-                this.eventQueue.clear();
-                const combatStartEvent = new CombatStartEvent(this.simulationTime);
-                this.eventQueue.addEvent(combatStartEvent);
-                return true;
+                return this._restartLabyrinth(true);
             }
 
             const enemyRespawnEvent = new EnemyRespawnEvent(this.simulationTime + ENEMY_RESPAWN_INTERVAL);
@@ -751,13 +691,7 @@ class CombatSimulator {
 
         if (!this.players.some((player) => player.combatDetails.currentHitpoints > 0)) {
             if (this.labyrinth) {
-                // Labyrinth death = loss. Immediate restart.
-                this.labyrinth.recordOutcome();
-                this.enemies = null;
-                this.eventQueue.clear();
-                const combatStartEvent = new CombatStartEvent(this.simulationTime);
-                this.eventQueue.addEvent(combatStartEvent);
-                return true;
+                return this._restartLabyrinth(false);
             } else if (this.zone.isDungeon) {
                 this.saveWipeLogsToSimResult(this.zone.encountersKilled - 1);
                 this.wipeLogs.index = 0;
@@ -796,7 +730,6 @@ class CombatSimulator {
     }
 
     addNextAttackEvent(source) {
-        // Check both event types via indexed lookups instead of O(n) getMatching
         if (
             this.eventQueue.getByTypeAndSource(AbilityCastEndEvent.type, source) ||
             this.eventQueue.getByTypeAndSource(AutoAttackEvent.type, source)
@@ -817,36 +750,12 @@ class CombatSimulator {
             enemies = this.players;
         }
 
-        let usedAbility = false;
-        let skipNextAbility = false;
-
-        source.abilities
-            .filter((ability) => ability != null)
-            .forEach((ability) => {
-                if (
-                    !usedAbility &&
-                    !skipNextAbility &&
-                    ability.shouldTrigger(this.simulationTime, source, target, friendlies, enemies)
-                ) {
-                    if (!this.canUseAbility(source, ability, true)) {
-                        skipNextAbility = true;
-                    }
-
-                    if (!skipNextAbility) {
-                        let castDuration = ability.castDuration;
-                        castDuration /= 1 + source.combatDetails.combatStats.castSpeed;
-                        const abilityCastEndEvent = new AbilityCastEndEvent(
-                            this.simulationTime + castDuration,
-                            source,
-                            ability
-                        );
-                        this.eventQueue.addEvent(abilityCastEndEvent);
-                        usedAbility = true;
-                    }
-                }
-            });
-
-        if (usedAbility) {
+        for (const ability of source.abilities) {
+            if (!ability?.shouldTrigger(this.simulationTime, source, target, friendlies, enemies)) continue;
+            // The first triggered ability owns this action, even when it is unaffordable.
+            if (!this.canUseAbility(source, ability)) break;
+            const castDuration = ability.castDuration / (1 + source.combatDetails.combatStats.castSpeed);
+            this.eventQueue.addEvent(new AbilityCastEndEvent(this.simulationTime + castDuration, source, ability));
             source.isOutOfMana = false;
             return;
         }
@@ -912,8 +821,9 @@ class CombatSimulator {
         event.target.combatDetails.currentHitpoints -= damage;
         this.simResult.addAttack(event.sourceRef, event.target, 'damageOverTime', damage);
 
-        const log = this.buildCombatLog('', 'damageOverTime', event.target, damage);
-        this.addToWipeLogs(log);
+        if (this.zone.isDungeon) {
+            this.addToWipeLogs(this.buildCombatLog('', 'damageOverTime', event.target, damage));
+        }
 
         if (event.currentTick < event.totalTicks) {
             const damageOverTimeTickEvent = new DamageOverTimeEvent(
@@ -922,29 +832,22 @@ class CombatSimulator {
                 event.target,
                 event.damage,
                 event.totalTicks,
-                event.currentTick + 1,
-                event.combatStyleHrid
+                event.currentTick + 1
             );
             this.eventQueue.addEvent(damageOverTimeTickEvent);
         }
 
         if (event.target.combatDetails.currentHitpoints === 0) {
-            this.eventQueue.clearEventsForUnit(event.target);
-            this.simResult.addDeath(event.target);
-            if (!event.target.isPlayer) {
-                this.simResult.updateTimeSpentAlive(event.target.hrid, false, this.simulationTime);
-                this.simResult.recordMonsterKill(event.target.hrid, this.players);
-            }
+            this._recordDeath(event.target);
         }
 
         this.checkEncounterEnd();
     }
 
-    processRegenTickEvent(_event) {
-        const units = [...this.players];
+    processRegenTickEvent() {
         // Enemy regen is always 0 in game data — skip enemies
 
-        for (const unit of units) {
+        for (const unit of this.players) {
             if (unit.combatDetails.currentHitpoints <= 0) {
                 continue;
             }
@@ -972,10 +875,6 @@ class CombatSimulator {
         this.eventQueue.addEvent(regenTickEvent);
     }
 
-    processCheckBuffExpirationEvent(event) {
-        event.source.removeExpiredBuffs(this.simulationTime);
-    }
-
     processStunExpirationEvent(event) {
         event.source.isStunned = false;
         this.addNextAttackEvent(event.source);
@@ -988,14 +887,6 @@ class CombatSimulator {
 
     processSilenceExpirationEvent(event) {
         event.source.isSilenced = false;
-    }
-
-    processCurseExpirationEvent(event) {
-        event.source.removeExpiredBuffs(this.simulationTime);
-    }
-
-    processWeakenExpirationEvent(event) {
-        event.source.removeExpiredBuffs(this.simulationTime);
     }
 
     processFuryExpirationEvent(event) {
@@ -1017,7 +908,7 @@ class CombatSimulator {
         this.eventQueue.clearByTypeAndSource(FuryExpirationEvent.type, source);
         if (newAmount > 0) {
             source.furyExpireTime = this.simulationTime + FURY_EXPIRE_TIME;
-            this.eventQueue.addEvent(new FuryExpirationEvent(source.furyExpireTime, newAmount, source));
+            this.eventQueue.addEvent(new FuryExpirationEvent(source.furyExpireTime, source));
         }
 
         // Only recalculate combat stats if stacks actually changed
@@ -1107,28 +998,23 @@ class CombatSimulator {
             throw new Error('Checking triggers for a dead unit');
         }
 
-        let triggeredSomething = false;
         const target = CombatUtilities.getTarget(enemies);
+        const ate = this._checkConsumables(unit.food, unit, target, friendlies, enemies);
+        const drank = this._checkConsumables(unit.drinks, unit, target, friendlies, enemies);
+        return ate || drank;
+    }
 
-        for (const food of unit.food) {
-            if (food && food.shouldTrigger(this.simulationTime, unit, target, friendlies, enemies)) {
-                const result = this.tryUseConsumable(unit, food);
-                if (result) {
-                    triggeredSomething = true;
-                }
+    _checkConsumables(items, unit, target, friendlies, enemies) {
+        let triggered = false;
+        for (const item of items) {
+            if (
+                item?.shouldTrigger(this.simulationTime, unit, target, friendlies, enemies) &&
+                this.tryUseConsumable(unit, item)
+            ) {
+                triggered = true;
             }
         }
-
-        for (const drink of unit.drinks) {
-            if (drink && drink.shouldTrigger(this.simulationTime, unit, target, friendlies, enemies)) {
-                const result = this.tryUseConsumable(unit, drink);
-                if (result) {
-                    triggeredSomething = true;
-                }
-            }
-        }
-
-        return triggeredSomething;
+        return triggered;
     }
 
     tryUseConsumable(source, consumable) {
@@ -1193,25 +1079,25 @@ class CombatSimulator {
         return true;
     }
 
-    canUseAbility(source, ability, oomCheck) {
+    canUseAbility(source, ability) {
         if (source.combatDetails.currentHitpoints <= 0) {
             return false;
         }
 
         if (source.combatDetails.currentManapoints < ability.manaCost) {
-            if (source.isPlayer && oomCheck) {
+            if (source.isPlayer) {
                 this.simResult.addRanOutOfManaCount(source, true, this.simulationTime);
             }
             return false;
         }
-        if (source.isPlayer && oomCheck) {
+        if (source.isPlayer) {
             this.simResult.addRanOutOfManaCount(source, false, this.simulationTime);
         }
         return true;
     }
 
     tryUseAbility(source, ability) {
-        if (!this.canUseAbility(source, ability, true)) {
+        if (!this.canUseAbility(source, ability)) {
             return false;
         }
 
@@ -1226,12 +1112,6 @@ class CombatSimulator {
         source.combatDetails.currentManapoints -= ability.manaCost;
 
         ability.lastUsed = this.simulationTime;
-
-        const haste = source.combatDetails.combatStats.abilityHaste;
-        let _cooldownDuration = ability.cooldownDuration;
-        if (haste > 0) {
-            _cooldownDuration = (_cooldownDuration * 100) / (100 + haste);
-        }
 
         const todoAbilities = [ability];
 
@@ -1263,7 +1143,7 @@ class CombatSimulator {
                         break;
                     case '/ability_effect_types/promote':
                         this.eventQueue.clearEventsForUnit(source);
-                        source = this.processAbilityPromoteEffect(source, todoAbility, abilityEffect);
+                        source = this.processAbilityPromoteEffect(source);
                         this.addNextAttackEvent(source);
                         break;
                     default:
@@ -1294,12 +1174,7 @@ class CombatSimulator {
 
         // Could die from reflect damage
         if (source.combatDetails.currentHitpoints === 0) {
-            this.eventQueue.clearEventsForUnit(source);
-            this.simResult.addDeath(source);
-            if (!source.isPlayer) {
-                this.simResult.updateTimeSpentAlive(source.hrid, false, this.simulationTime);
-                this.simResult.recordMonsterKill(source.hrid, this.players);
-            }
+            this._recordDeath(source);
         }
 
         this.checkEncounterEnd();
@@ -1415,12 +1290,7 @@ class CombatSimulator {
                 }
 
                 if (tempTarget.combatDetails.currentHitpoints === 0) {
-                    this.eventQueue.clearEventsForUnit(tempTarget);
-                    this.simResult.addDeath(tempTarget);
-                    if (!tempTarget.isPlayer) {
-                        this.simResult.updateTimeSpentAlive(tempTarget.hrid, false, this.simulationTime);
-                        this.simResult.recordMonsterKill(tempTarget.hrid, this.players);
-                    }
+                    this._recordDeath(tempTarget);
                 }
 
                 // Could die from reflect damage
@@ -1428,33 +1298,14 @@ class CombatSimulator {
                     tempSource.combatDetails.currentHitpoints === 0 &&
                     (attackResult.thornDamageDone !== 0 || attackResult.retaliationDamageDone !== 0)
                 ) {
-                    this.eventQueue.clearEventsForUnit(tempSource);
-                    this.simResult.addDeath(tempSource);
-                    if (!tempSource.isPlayer) {
-                        this.simResult.updateTimeSpentAlive(tempSource.hrid, false, this.simulationTime);
-                        this.simResult.recordMonsterKill(tempSource.hrid, this.players);
-                    }
+                    this._recordDeath(tempSource);
                 }
             } else {
                 targets = targets.filter(
                     (unit) => unit && !avoidTarget.includes(unit.hrid) && unit.combatDetails.currentHitpoints > 0
                 );
                 if (!source.isPlayer && targets.length > 0 && abilityEffect.targetType === 'enemy') {
-                    let cumulativeThreat = 0;
-                    const cumulativeRanges = [];
-                    targets.forEach((player) => {
-                        const playerThreat = player.combatDetails.combatStats.threat;
-                        cumulativeThreat += playerThreat;
-                        cumulativeRanges.push({
-                            player: player,
-                            rangeStart: cumulativeThreat - playerThreat,
-                            rangeEnd: cumulativeThreat,
-                        });
-                    });
-                    const randomValueHit = Math.random() * cumulativeThreat;
-                    target = cumulativeRanges.find(
-                        (range) => randomValueHit >= range.rangeStart && randomValueHit < range.rangeEnd
-                    ).player;
+                    target = this._selectByThreat(targets);
                     avoidTarget.push(target.hrid);
                 }
                 if (targets.length <= 0) {
@@ -1464,7 +1315,13 @@ class CombatSimulator {
                 const attackResult = CombatUtilities.processAttack(source, target, abilityEffect);
 
                 if (this.zone.isDungeon && target.isPlayer && attackResult.didHit && attackResult.damageDone > 0) {
-                    const log = this.generateCombatLog(source, ability.hrid, target, attackResult);
+                    const log = this.buildCombatLog(
+                        source,
+                        ability.hrid,
+                        target,
+                        attackResult.damageDone,
+                        attackResult.isCrit
+                    );
                     this.addToWipeLogs(log);
                 }
 
@@ -1490,8 +1347,7 @@ class CombatSimulator {
                         target,
                         attackResult.damageDone * abilityEffect.damageOverTimeRatio,
                         abilityEffect.damageOverTimeDuration / DOT_TICK_INTERVAL,
-                        1,
-                        abilityEffect.combatStyleHrid
+                        1
                     );
                     this.eventQueue.addEvent(damageOverTimeEvent);
                 }
@@ -1503,7 +1359,6 @@ class CombatSimulator {
                 ) {
                     target.isStunned = true;
                     target.stunExpireTime = this.simulationTime + abilityEffect.stunDuration;
-                    // Clear all 3 event types via indexed lookups instead of O(n) clearMatching
                     this.eventQueue.clearByTypeAndSource(AutoAttackEvent.type, target);
                     this.eventQueue.clearByTypeAndSource(AbilityCastEndEvent.type, target);
                     this.eventQueue.clearByTypeAndSource(StunExpirationEvent.type, target);
@@ -1543,57 +1398,9 @@ class CombatSimulator {
                     this.eventQueue.addEvent(silenceExpirationEvent);
                 }
 
-                if (attackResult.didHit && source.combatDetails.combatStats.curse > 0) {
-                    const curseExpireTime = 15000000000;
-                    const currentCurseEvent = this.eventQueue.getByTypeAndSource(CurseExpirationEvent.type, target);
-                    let currentCurseAmount = 0;
-                    if (currentCurseEvent) currentCurseAmount = currentCurseEvent.curseAmount;
-                    this.eventQueue.clearByTypeAndSource(CurseExpirationEvent.type, target);
+                if (attackResult.didHit && source.combatDetails.combatStats.curse > 0) this._applyCurse(source, target);
 
-                    const curseExpirationEvent = new CurseExpirationEvent(
-                        this.simulationTime + curseExpireTime,
-                        currentCurseAmount,
-                        target
-                    );
-                    const curseBuff = {
-                        uniqueHrid: '/buff_uniques/curse',
-                        typeHrid: '/buff_types/damage_taken',
-                        ratioBoost: 0,
-                        ratioBoostLevelBonus: 0,
-                        flatBoost: source.combatDetails.combatStats.curse * curseExpirationEvent.curseAmount,
-                        flatBoostLevelBonus: 0,
-                        startTime: '0001-01-01T00:00:00Z',
-                        duration: curseExpireTime,
-                    };
-                    target.addBuff(curseBuff, this.simulationTime);
-                    this.eventQueue.addEvent(curseExpirationEvent);
-                }
-
-                if (target.combatDetails.combatStats.weaken > 0) {
-                    const weakenExpireTime = 15000000000;
-                    source.weakenExpireTime = this.simulationTime + weakenExpireTime;
-                    const currentWeakenEvent = this.eventQueue.getByTypeAndSource(WeakenExpirationEvent.type, source);
-                    let weakenAmount = 0;
-                    if (currentWeakenEvent) weakenAmount = currentWeakenEvent.weakenAmount;
-                    this.eventQueue.clearByTypeAndSource(WeakenExpirationEvent.type, source);
-                    const weakenExpirationEvent = new WeakenExpirationEvent(
-                        this.simulationTime + weakenExpireTime,
-                        weakenAmount,
-                        source
-                    );
-                    const weakenBuff = {
-                        uniqueHrid: '/buff_uniques/weaken',
-                        typeHrid: '/buff_types/damage',
-                        ratioBoost: -1 * target.combatDetails.combatStats.weaken * weakenExpirationEvent.weakenAmount,
-                        ratioBoostLevelBonus: 0,
-                        flatBoost: 0,
-                        flatBoostLevelBonus: 0,
-                        startTime: '0001-01-01T00:00:00Z',
-                        duration: weakenExpireTime,
-                    };
-                    source.addBuff(weakenBuff, this.simulationTime);
-                    this.eventQueue.addEvent(weakenExpirationEvent);
-                }
+                if (target.combatDetails.combatStats.weaken > 0) this._applyWeaken(source, target);
 
                 if (source.combatDetails.combatStats.fury > 0) {
                     this._processFuryUpdate(source, attackResult.didHit);
@@ -1606,39 +1413,10 @@ class CombatSimulator {
                     attackResult.didHit ? attackResult.damageDone : 'miss'
                 );
 
-                if (attackResult.thornDamageDone > 0) {
-                    this.simResult.addAttack(target, source, attackResult.thornType, attackResult.thornDamageDone);
-                }
-                if (this.zone.isDungeon && attackResult.thornDamageDone > 0 && source.isPlayer) {
-                    const log = this.buildCombatLog(
-                        target,
-                        attackResult.thornType,
-                        source,
-                        attackResult.thornDamageDone
-                    );
-                    this.addToWipeLogs(log);
-                }
-
-                if (target.combatDetails.combatStats.retaliation > 0) {
-                    this.simResult.addAttack(
-                        target,
-                        source,
-                        'retaliation',
-                        attackResult.retaliationDamageDone > 0 ? attackResult.retaliationDamageDone : 'miss'
-                    );
-                }
-                if (this.zone.isDungeon && attackResult.retaliationDamageDone > 0 && source.isPlayer) {
-                    const log = this.buildCombatLog(target, 'retaliation', source, attackResult.retaliationDamageDone);
-                    this.addToWipeLogs(log);
-                }
+                this._recordReflection(source, target, attackResult);
 
                 if (target.combatDetails.currentHitpoints === 0) {
-                    this.eventQueue.clearEventsForUnit(target);
-                    this.simResult.addDeath(target);
-                    if (!target.isPlayer) {
-                        this.simResult.updateTimeSpentAlive(target.hrid, false, this.simulationTime);
-                        this.simResult.recordMonsterKill(target.hrid, this.players);
-                    }
+                    this._recordDeath(target);
                 }
 
                 if (attackResult.didHit && abilityEffect.pierceChance > Math.random()) {
@@ -1783,7 +1561,7 @@ class CombatSimulator {
         }
     }
 
-    processAbilityPromoteEffect(source, _ability, _abilityEffect) {
+    processAbilityPromoteEffect(source) {
         const promotionHrids = ['/monsters/enchanted_rook', '/monsters/enchanted_knight', '/monsters/enchanted_bishop'];
         const randomPromotionIndex = Math.floor(Math.random() * promotionHrids.length);
         return new Monster(promotionHrids[randomPromotionIndex], source.difficultyTier);

@@ -1,5 +1,5 @@
-import { describe, expect, test } from 'vitest';
-import { buildKernelJob, randomSeed } from './kernel-job.js';
+import { describe, expect, test, vi } from 'vitest';
+import { buildKernelJob } from './kernel-job.js';
 import { KERNEL_SKIP } from './kernel-skip.js';
 import { makeCatalog, makeGameData, makePlayerDTO } from './kernel-test-fixtures.js';
 
@@ -118,13 +118,14 @@ describe('kernel job - zone runs', () => {
                 },
             },
         };
+        const expected = structuredClone(cut.combatZoneInfo);
         params.gameData = { ...params.gameData, actionDetailMap: { [ZONE]: cut } };
 
         const job = buildKernelJob(params);
 
         expect(job.zone).toBe(ZONE);
         expect(job.zoneData.hrid).toBe(ZONE);
-        expect(job.zoneData.combatZoneInfo.fightInfo.randomSpawnInfo.spawns).toHaveLength(1);
+        expect(job.zoneData.combatZoneInfo).toEqual(expected);
         expect(job.zoneData.buffs).toEqual([]);
     });
 });
@@ -209,13 +210,18 @@ describe('kernel job - runs it cannot take', () => {
         expect(skipOf(params).reason).toBe(KERNEL_SKIP.UNAVAILABLE);
     });
 
-    test('a run without a seed draws one the kernel accepts', () => {
-        for (let i = 0; i < 200; i++) {
-            const seed = randomSeed();
-            expect(Number.isInteger(seed)).toBe(true);
-            expect(seed).toBeGreaterThanOrEqual(1);
-            expect(seed).toBeLessThanOrEqual(0xffffffff);
+    test('missing seeds span the nonzero uint32 range and explicit seeds take precedence', () => {
+        const random = vi
+            .spyOn(Math, 'random')
+            .mockReturnValueOnce(0)
+            .mockReturnValueOnce(1 - Number.EPSILON);
+        try {
+            expect(buildKernelJob(setup({ seed: undefined })).seed).toBe(1);
+            expect(buildKernelJob(setup({ seed: undefined })).seed).toBe(0xffffffff);
+            expect(buildKernelJob(setup({ seed: 42 })).seed).toBe(42);
+            expect(random).toHaveBeenCalledTimes(2);
+        } finally {
+            random.mockRestore();
         }
-        expect(buildKernelJob(setup({ seed: undefined })).seed).toBeGreaterThanOrEqual(1);
     });
 });

@@ -1,3 +1,12 @@
+function attackHitChance(accuracy, evasion) {
+    const power = Math.pow(accuracy, 1.4);
+    return power / (power + Math.pow(evasion, 1.4));
+}
+
+function damageTakenRatio(resistance) {
+    return resistance < 0 ? (100 - resistance) / 100 : 100 / (100 + resistance);
+}
+
 class CombatUtilities {
     /**
      * Task Damage is only earned while undertaking the relevant task (CSIM-AUD-023): a player's
@@ -48,9 +57,9 @@ class CombatUtilities {
 
         if (Math.random() < extraTailChance) {
             if (maxTail > minTail) {
-                return Math.floor(maxFloor + 1);
+                return maxFloor + 1;
             } else {
-                return Math.floor(minCeil - 1);
+                return minCeil - 1;
             }
         }
 
@@ -67,9 +76,9 @@ class CombatUtilities {
             : source.combatDetails.combatStats.combatStyleHrid;
         const damageType = abilityEffect ? abilityEffect.damageType : source.combatDetails.combatStats.damageType;
 
-        let sourceAccuracyRating = 1;
-        let sourceAutoAttackMaxDamage = 1;
-        let targetEvasionRating = 1;
+        let sourceAccuracyRating;
+        let sourceAutoAttackMaxDamage;
+        let targetEvasionRating;
 
         switch (combatStyle) {
             case '/combat_styles/stab':
@@ -101,12 +110,12 @@ class CombatUtilities {
                 throw new Error('Unknown combat style: ' + combatStyle);
         }
 
-        let sourceDamageMultiplier = 1;
-        let sourceResistance = 0;
-        let sourcePenetration = 0;
-        let targetResistance = 0;
-        let targetThornPower = 0;
-        let targetPenetration = 0;
+        let sourceDamageMultiplier;
+        let sourceResistance;
+        let sourcePenetration;
+        let targetResistance;
+        let targetThornPower;
+        let targetPenetration;
         let thornType;
 
         switch (damageType) {
@@ -150,7 +159,6 @@ class CombatUtilities {
                 throw new Error('Unknown damage type: ' + damageType);
         }
 
-        let hitChance = 1;
         let critChance = 0;
         let isCrit = false;
         const bonusCritChance = source.combatDetails.combatStats.criticalRate;
@@ -160,13 +168,7 @@ class CombatUtilities {
             sourceAccuracyRating *= 1 + abilityEffect.bonusAccuracyRatio;
         }
 
-        if (source.isWeakened) {
-            sourceAccuracyRating = sourceAccuracyRating - source.weakenPercentage * sourceAccuracyRating;
-        }
-
-        hitChance =
-            Math.pow(sourceAccuracyRating, 1.4) /
-            (Math.pow(sourceAccuracyRating, 1.4) + Math.pow(targetEvasionRating, 1.4));
+        const hitChance = attackHitChance(sourceAccuracyRating, targetEvasionRating);
 
         if (combatStyle === '/combat_styles/ranged') {
             critChance = 0.3 * hitChance;
@@ -213,10 +215,7 @@ class CombatUtilities {
                 penetratedTargetResistance = targetResistance / (1 + sourcePenetration);
             }
 
-            let targetDamageTakenRatio = 100 / (100 + penetratedTargetResistance);
-            if (penetratedTargetResistance < 0) {
-                targetDamageTakenRatio = (100 - penetratedTargetResistance) / 100;
-            }
+            const targetDamageTakenRatio = damageTakenRatio(penetratedTargetResistance);
 
             const mitigatedDamage = Math.ceil(targetDamageTakenRatio * damageRoll);
             damageDone = Math.min(mitigatedDamage, target.combatDetails.currentHitpoints);
@@ -230,10 +229,7 @@ class CombatUtilities {
                 penetratedSourceResistance = sourceResistance / (1 + targetPenetration);
             }
 
-            let sourceDamageTakenRatio = 100.0 / (100 + penetratedSourceResistance);
-            if (penetratedSourceResistance < 0) {
-                sourceDamageTakenRatio = (100 - penetratedSourceResistance) / 100;
-            }
+            const sourceDamageTakenRatio = damageTakenRatio(penetratedSourceResistance);
 
             const targetTaskDamageMultiplier = 1.0 + CombatUtilities.getEffectiveTaskDamage(target, source);
             const sourceDamageTakenMultiplier = 1.0 + source.combatDetails.combatStats.damageTaken;
@@ -255,10 +251,10 @@ class CombatUtilities {
 
         let retaliationDamageDone = 0;
         if (target.combatDetails.combatStats.retaliation > 0) {
-            const retaliationHitChance =
-                Math.pow(target.combatDetails.smashAccuracyRating, 1.4) /
-                (Math.pow(target.combatDetails.smashAccuracyRating, 1.4) +
-                    Math.pow(source.combatDetails.smashEvasionRating, 1.4));
+            const retaliationHitChance = attackHitChance(
+                target.combatDetails.smashAccuracyRating,
+                source.combatDetails.smashEvasionRating
+            );
 
             if (retaliationHitChance > Math.random()) {
                 let sourceEffectiveArmor = source.combatDetails.totalArmor;
@@ -267,10 +263,7 @@ class CombatUtilities {
                         sourceEffectiveArmor / (1.0 + target.combatDetails.combatStats.armorPenetration);
                 }
 
-                let sourceDamageTakenRatio = 100.0 / (100.0 + sourceEffectiveArmor);
-                if (sourceEffectiveArmor < 0) {
-                    sourceDamageTakenRatio = (100.0 - sourceEffectiveArmor) / 100.0;
-                }
+                const sourceDamageTakenRatio = damageTakenRatio(sourceEffectiveArmor);
 
                 const targetTaskDamageMultiplier = 1.0 + CombatUtilities.getEffectiveTaskDamage(target, source);
                 const sourceDamageTakenMultiplier = 1.0 + source.combatDetails.combatStats.damageTaken;
@@ -343,25 +336,9 @@ class CombatUtilities {
     }
 
     static processRevive(source, abilityEffect, target) {
-        if (abilityEffect.combatStyleHrid !== '/combat_styles/magic') {
-            throw new Error('Heal ability effect not supported for combat style: ' + abilityEffect.combatStyleHrid);
-        }
-
-        const healingAmplify = 1 + source.combatDetails.combatStats.healingAmplify;
-        const magicMaxDamage = source.combatDetails.magicMaxDamage;
-
-        const baseHealFlat = abilityEffect.damageFlat;
-        const baseHealRatio = abilityEffect.damageRatio;
-
-        const minHeal = healingAmplify * (1 + baseHealFlat);
-        const maxHeal = healingAmplify * (baseHealRatio * magicMaxDamage + baseHealFlat);
-
-        const heal = this.randomInt(minHeal, maxHeal);
-        const amountHealed = target.addHitpoints(heal);
+        const amountHealed = this.processHeal(source, abilityEffect, target);
         target.combatDetails.currentManapoints = target.combatDetails.maxManapoints;
         target.clearCCs();
-
-        // target.clearBuffs();
 
         return amountHealed;
     }

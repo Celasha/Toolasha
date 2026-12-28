@@ -7,7 +7,9 @@ import {
 
 describe('Lab Sim configured loadout identity', () => {
     test('resolves an existing native Labyrinth assignment to its saved name', () => {
-        expect(resolveConfiguredLoadoutName(42, () => ({ name: 'Woodcutting' }))).toBe('Woodcutting');
+        const lookup = vi.fn(() => ({ name: 'Woodcutting' }));
+        expect(resolveConfiguredLoadoutName(42, lookup)).toBe('Woodcutting');
+        expect(lookup).toHaveBeenCalledExactlyOnceWith(42);
     });
 
     test('preserves a deleted/missing native Labyrinth assignment as unavailable identity', () => {
@@ -64,6 +66,7 @@ describe('Lab Sim skilling loadout resolution', () => {
     test('keeps an intentionally empty-equipment loadout distinct from Current Gear', () => {
         const getUsableSnapshotByName = vi.fn(() => ({ name: 'Naked', equipment: [] }));
         const result = buildSkillEquipmentResolution({ '/skills/woodcutting': 'Naked' }, {}, getUsableSnapshotByName);
+        expect(getUsableSnapshotByName).toHaveBeenCalledExactlyOnceWith('Naked');
 
         expect(result.unavailableSelections).toEqual([]);
         expect(result.equipmentMap).toEqual({ '/skills/woodcutting': {} });
@@ -79,10 +82,19 @@ describe('Lab Sim skilling loadout resolution', () => {
     });
 
     test('fails closed instead of partially applying equipment with missing game metadata', () => {
-        const result = buildSkillEquipmentResolution({ '/skills/woodcutting': 'Broken Metadata' }, {}, () => ({
-            name: 'Broken Metadata',
-            equipment: [{ itemHrid: '/items/axe', enhancementLevel: 12 }],
-        }));
+        const result = buildSkillEquipmentResolution(
+            { '/skills/woodcutting': 'Broken Metadata' },
+            {
+                '/items/hat': { equipmentDetail: { type: '/equipment_types/head' } },
+            },
+            () => ({
+                name: 'Broken Metadata',
+                equipment: [
+                    { itemHrid: '/items/hat', enhancementLevel: 1 },
+                    { itemHrid: '/items/axe', enhancementLevel: 12 },
+                ],
+            })
+        );
 
         expect(result.equipmentMap).toEqual({});
         expect(result.unavailableSelections).toEqual([
@@ -122,6 +134,7 @@ describe('Lab Sim skilling loadout resolution', () => {
             },
             getUsableSnapshotByName
         );
+        expect(getUsableSnapshotByName).toHaveBeenCalledExactlyOnceWith('Woodcutting');
 
         expect(result.unavailableSelections).toEqual([]);
         expect(result.equipmentMap).toEqual({

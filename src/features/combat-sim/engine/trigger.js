@@ -9,9 +9,16 @@ class Trigger {
     }
 
     static createFromDTO(dto) {
-        const trigger = new Trigger(dto.dependencyHrid, dto.conditionHrid, dto.comparatorHrid, dto.value);
+        return new Trigger(dto.dependencyHrid, dto.conditionHrid, dto.comparatorHrid, dto.value);
+    }
 
-        return trigger;
+    static allActive(triggers, source, target, friendlies, enemies, currentTime) {
+        // Evaluate every configured trigger, including those following a failed one.
+        let active = true;
+        for (const trigger of triggers) {
+            if (!trigger.isActive(source, target, friendlies, enemies, currentTime)) active = false;
+        }
+        return active;
     }
 
     isActive(source, target, friendlies, enemies, currentTime) {
@@ -46,15 +53,9 @@ class Trigger {
         let dependency;
         switch (this.dependencyHrid) {
             case '/combat_trigger_dependencies/all_allies':
-                if (!friendlies) {
-                    return false;
-                }
                 dependency = friendlies;
                 break;
             case '/combat_trigger_dependencies/all_enemies':
-                if (!enemies) {
-                    return false;
-                }
                 dependency = enemies;
                 break;
             default:
@@ -148,8 +149,8 @@ class Trigger {
             case '/combat_trigger_conditions/toughness':
             case '/combat_trigger_conditions/enrage': {
                 const buffPrefix = '/buff_uniques' + this.conditionHrid.slice(this.conditionHrid.lastIndexOf('/'));
-                const buffs = Object.keys(source.combatBuffs).filter((buff) => buff.startsWith(buffPrefix));
-                return source.combatBuffs[buffs?.[0]];
+                const key = Object.keys(source.combatBuffs).find((buff) => buff.startsWith(buffPrefix));
+                return key === undefined ? undefined : source.combatBuffs[key];
             }
             case '/combat_trigger_conditions/current_hp':
                 return source.combatDetails.currentHitpoints;

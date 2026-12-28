@@ -1,89 +1,31 @@
 import { describe, expect, test } from 'vitest';
 import { buildHouseBuffsForSkill, buildEquipmentBuffsForSkill } from './skilling-sim-helpers.js';
 
-function makeRoom({ usableInActionTypeMap, actionBuffs, globalBuffs }) {
-    return { usableInActionTypeMap, actionBuffs, globalBuffs };
-}
-
-describe('buildHouseBuffsForSkill - actionBuffs must be gated by the room-level usableInActionTypeMap', () => {
-    test('a room usable for this skill contributes its actionBuffs', () => {
-        const houseRoomDetailMap = {
-            '/house_rooms/laboratory': makeRoom({
-                usableInActionTypeMap: { '/action_types/alchemy': true },
-                actionBuffs: [
-                    {
-                        uniqueHrid: '/buff_uniques/house_efficiency',
-                        typeHrid: '/buff_types/efficiency',
-                        flatBoost: 0,
-                        flatBoostLevelBonus: 0.015,
-                        ratioBoost: 0,
-                        ratioBoostLevelBonus: 0,
-                    },
-                ],
-                globalBuffs: [
-                    {
-                        uniqueHrid: '/buff_uniques/house_rare_find',
-                        typeHrid: '/buff_types/rare_find',
-                        flatBoost: 0,
-                        flatBoostLevelBonus: 0.002,
-                        ratioBoost: 0,
-                        ratioBoostLevelBonus: 0,
-                    },
-                ],
-            }),
-        };
-
-        const buffs = buildHouseBuffsForSkill(
-            { '/house_rooms/laboratory': 4 },
-            '/action_types/alchemy',
-            houseRoomDetailMap
-        );
-
-        expect(buffs.some((b) => b.typeHrid === '/buff_types/efficiency')).toBe(true);
-        expect(buffs.some((b) => b.typeHrid === '/buff_types/rare_find')).toBe(true);
+describe('buildHouseBuffsForSkill - room eligibility and level scaling', () => {
+    const houseRoomDetailMap = {
+        '/house_rooms/laboratory': {
+            usableInActionTypeMap: { '/action_types/alchemy': true },
+            actionBuffs: [
+                { typeHrid: '/buff_types/efficiency', flatBoostLevelBonus: 0.015, ratioBoostLevelBonus: 0.025 },
+            ],
+            globalBuffs: [{ typeHrid: '/buff_types/rare_find', flatBoostLevelBonus: 0.002 }],
+        },
+    };
+    const levels = { '/house_rooms/laboratory': 4 };
+    const globalBuff = { typeHrid: '/buff_types/rare_find', flatBoost: 0.008, ratioBoost: 0 };
+    test('an eligible action receives its level-scaled buffs followed by global buffs', () => {
+        expect(buildHouseBuffsForSkill(levels, '/action_types/alchemy', houseRoomDetailMap)).toEqual([
+            { typeHrid: '/buff_types/efficiency', flatBoost: 0.06, ratioBoost: 0.1 },
+            globalBuff,
+        ]);
     });
-
-    test('a room NOT usable for this skill contributes no actionBuffs, but still contributes globalBuffs', () => {
-        const houseRoomDetailMap = {
-            '/house_rooms/laboratory': makeRoom({
-                usableInActionTypeMap: { '/action_types/alchemy': true },
-                actionBuffs: [
-                    {
-                        uniqueHrid: '/buff_uniques/house_efficiency',
-                        typeHrid: '/buff_types/efficiency',
-                        flatBoost: 0,
-                        flatBoostLevelBonus: 0.015,
-                        ratioBoost: 0,
-                        ratioBoostLevelBonus: 0,
-                    },
-                ],
-                globalBuffs: [
-                    {
-                        uniqueHrid: '/buff_uniques/house_rare_find',
-                        typeHrid: '/buff_types/rare_find',
-                        flatBoost: 0,
-                        flatBoostLevelBonus: 0.002,
-                        ratioBoost: 0,
-                        ratioBoostLevelBonus: 0,
-                    },
-                ],
-            }),
-        };
-
-        // Same Laboratory, but querying buffs for a different skill (crafting, not alchemy).
-        const buffs = buildHouseBuffsForSkill(
-            { '/house_rooms/laboratory': 4 },
-            '/action_types/crafting',
-            houseRoomDetailMap
-        );
-
-        expect(buffs.some((b) => b.typeHrid === '/buff_types/efficiency')).toBe(false);
-        expect(buffs.some((b) => b.typeHrid === '/buff_types/rare_find')).toBe(true);
+    test('other actions get only global buffs', () => {
+        expect(buildHouseBuffsForSkill(levels, '/action_types/crafting', houseRoomDetailMap)).toEqual([globalBuff]);
     });
 
     test('a room with no usableInActionTypeMap at all contributes no actionBuffs for any skill', () => {
         const houseRoomDetailMap = {
-            '/house_rooms/mystery_room': makeRoom({
+            '/house_rooms/mystery_room': {
                 usableInActionTypeMap: undefined,
                 actionBuffs: [
                     {
@@ -96,7 +38,7 @@ describe('buildHouseBuffsForSkill - actionBuffs must be gated by the room-level 
                     },
                 ],
                 globalBuffs: [],
-            }),
+            },
         };
 
         const buffs = buildHouseBuffsForSkill(

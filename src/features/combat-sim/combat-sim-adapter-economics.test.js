@@ -4,10 +4,8 @@ const mocks = vi.hoisted(() => ({
     resolveSellSideValue: vi.fn(),
     resolveBuySideValue: vi.fn(),
     getKeyPriceInfo: vi.fn(() => ({ price: null, isOutlier: false })),
-    marketPrices: {},
+    getPrice: vi.fn(),
     itemDetails: {},
-    combatMonsterDetailMap: {},
-    actionDetailMap: {},
 }));
 
 const gameI18nTranslations = vi.hoisted(() => ({ map: {} }));
@@ -22,7 +20,7 @@ vi.mock('../../utils/game-i18n.js', () => ({
 
 vi.mock('../../api/marketplace.js', () => ({
     default: {
-        getPrice: vi.fn((itemHrid) => mocks.marketPrices[itemHrid] || null),
+        getPrice: mocks.getPrice,
         on: vi.fn(),
     },
 }));
@@ -50,7 +48,7 @@ vi.mock('../market/expected-value-calculator.js', () => ({
     },
 }));
 
-import { calculateSimRevenue } from './combat-sim-adapter.js';
+import { calculateSimRevenue, calculateDungeonKeyCosts, resolveKeyPrice } from './combat-sim-adapter.js';
 
 function simResult(overrides = {}) {
     return {
@@ -71,7 +69,6 @@ describe('calculateSimRevenue - localized entry names (#39)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         for (const key of Object.keys(gameI18nTranslations.map)) delete gameI18nTranslations.map[key];
-        mocks.marketPrices = {};
         mocks.itemDetails = {};
         mocks.itemDetails['/items/foraging_essence'] = { name: 'Foraging Essence' };
         mocks.itemDetails['/items/alchemy_tea'] = { name: 'Alchemy Tea' };
@@ -123,7 +120,6 @@ describe('calculateSimRevenue - localized entry names (#39)', () => {
 describe('calculateSimRevenue - canonical sell-side valuation + tax reuse (CSIM-AUD-012)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.marketPrices = {};
         mocks.itemDetails = {};
     });
 
@@ -197,7 +193,6 @@ describe('calculateSimRevenue - canonical sell-side valuation + tax reuse (CSIM-
 describe('calculateSimRevenue - dungeon key cost included in own return (CSIM-AUD-014)', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.marketPrices = { '/items/chimerical_entry_key': { ask: 50, bid: 40 } };
         mocks.getKeyPriceInfo.mockImplementation((keyHrid) =>
             keyHrid === '/items/chimerical_entry_key' ? { price: 50, isOutlier: false } : { price: 0, isOutlier: false }
         );
@@ -235,7 +230,9 @@ describe('calculateSimRevenue - dungeon key cost included in own return (CSIM-AU
         // Dungeon completion reward math: chestsPerCompletion = (5/numberOfPlayers)*(1+combatDropQuantity) = 5.
         // 10 dungeonsCompleted * 5 chests = 50 chimerical_chest -> 50 entry keys -> 50 * 50 ask = 2500 / 10hr = 250/hr.
         expect(revenue.keyCostPerHour).toBeCloseTo(250);
-        expect(revenue.costPerHour).toBeGreaterThanOrEqual(revenue.keyCostPerHour);
+        expect(revenue.costPerHour).toBeCloseTo(250);
+        expect(revenue.netPerHour).toBeCloseTo(-250);
+        expect(mocks.getPrice).not.toHaveBeenCalled();
     });
 
     test('a non-dungeon result has zero key cost', () => {
@@ -251,7 +248,6 @@ describe('calculateSimRevenue - dungeon key cost included in own return (CSIM-AU
 describe('calculateSimRevenue - outlier guard propagation', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.marketPrices = {};
         mocks.itemDetails = {};
     });
 
@@ -283,7 +279,7 @@ describe('calculateSimRevenue - outlier guard propagation', () => {
         expect(mocks.resolveBuySideValue).toHaveBeenCalledWith('/items/potion');
     });
 
-    test('flags dungeon key cost as outlier when the key price says so', () => {
+    test('charges outlier key costs and flags the individual entries', () => {
         mocks.resolveSellSideValue.mockReturnValue({ value: 0, source: 'market', needsTax: false });
         mocks.getKeyPriceInfo.mockReturnValue({ price: 50, isOutlier: true });
         const gameData = {
@@ -307,14 +303,17 @@ describe('calculateSimRevenue - outlier guard propagation', () => {
         });
 
         const revenue = calculateSimRevenue(result, gameData, 'player1', 1);
-        expect(revenue.keyCostPerHour).toBeGreaterThan(0);
+        const entries = calculateDungeonKeyCosts(new Map([['/items/chimerical_chest', 5]]), resolveKeyPrice);
+        expect(entries).toContainEqual(
+            expect.objectContaining({ itemHrid: '/items/chimerical_entry_key', isOutlier: true, totalCost: 250 })
+        );
+        expect(revenue.keyCostPerHour).toBe(entries.reduce((total, key) => total + key.totalCost, 0));
     });
 });
 
 describe('calculateSimRevenue - dungeon keys follow the key pricing setting', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.marketPrices = {};
         mocks.itemDetails = {};
         mocks.resolveSellSideValue.mockReturnValue({ value: 0, source: 'market', needsTax: false });
         // The plain buy price is high; the key price (say the cheaper craft cost) is low

@@ -3,7 +3,7 @@ import CombatEvent from './combat-event.js';
 class DamageOverTimeEvent extends CombatEvent {
     static type = 'damageOverTime';
 
-    constructor(time, sourceRef, target, damage, totalTicks, currentTick, combatStyleHrid) {
+    constructor(time, sourceRef, target, damage, totalTicks, currentTick) {
         super(DamageOverTimeEvent.type, time);
 
         // Calling it 'source' would wrongly clear Damage Over Time when the source dies
@@ -12,7 +12,6 @@ class DamageOverTimeEvent extends CombatEvent {
         this.damage = damage;
         this.totalTicks = totalTicks;
         this.currentTick = currentTick;
-        this.combatStyleHrid = combatStyleHrid;
     }
 }
 

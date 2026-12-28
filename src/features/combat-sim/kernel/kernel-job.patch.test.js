@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { toSimTalismans } from '../../../utils/talismans.js';
 import { fingerprintValue } from './kernel-fingerprint.js';
 import { buildKernelJob, kernelRulesFor } from './kernel-job.js';
 import { KERNEL_SKIP } from './kernel-skip.js';
@@ -147,8 +148,8 @@ describe('kernel job - which game the data is', () => {
 describe('kernel job - belt and talismans', () => {
     test('the belt goes in with the equipment and holds as many talismans as it has slots, in slot order', () => {
         const params = setup();
-        params.playerDTOs[0].talismans.reverse();
-        params.playerDTOs[0].talismans.sort((a, b) => a.slotIndex - b.slotIndex);
+        const player = params.playerDTOs[0];
+        player.talismans = toSimTalismans([...player.talismans].reverse(), { wornOnly: true });
         const { loadout } = buildKernelJob(params).players[0];
         expect(loadout.equipment).toContainEqual({ itemHrid: '/items/dragon_belt', enhancementLevel: 3 });
         expect(loadout.talismans).toEqual([

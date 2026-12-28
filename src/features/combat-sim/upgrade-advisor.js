@@ -2,7 +2,7 @@
  * Upgrade Advisor for Combat Sim
  *
  * Generates equipment upgrade candidates, calculates their costs,
- * and runs simulations to rank them by "Gold per 0.01% improvement".
+ * and runs simulations to rank them by "Gold per 0.1% improvement".
  */
 
 import dataManager from '../../core/data-manager.js';
@@ -174,23 +174,14 @@ function isAbilityCompatible(abilityStyle, weaponStyle) {
     // Universal abilities work for everyone
     if (abilityStyle === 'universal') return true;
 
-    // Magic abilities only for magic weapons
-    if (abilityStyle === 'magic') return weaponStyle === 'magic';
-
-    // Ranged abilities only for ranged weapons
-    if (abilityStyle === 'ranged') return weaponStyle === 'ranged';
-
     // Physical (non-elemental amplify) works for all melee and ranged
     const meleeStyles = ['stab', 'slash', 'smash'];
     if (abilityStyle === 'physical') {
         return meleeStyles.includes(weaponStyle) || weaponStyle === 'ranged';
     }
 
-    // Melee-specific (e.g., fierce aura with /skills/melee multiplier)
-    if (abilityStyle === 'melee') return meleeStyles.includes(weaponStyle);
-
-    // Specific melee sub-styles (stab/slash/smash abilities) work with any melee weapon
-    if (meleeStyles.includes(abilityStyle)) return meleeStyles.includes(weaponStyle);
+    // All melee sub-styles are compatible with any melee weapon.
+    if (abilityStyle === 'melee' || meleeStyles.includes(abilityStyle)) return meleeStyles.includes(weaponStyle);
 
     return abilityStyle === weaponStyle;
 }
@@ -229,8 +220,7 @@ function calculateEnhancementCost(itemHrid, startLevel, targetLevel, gameData, o
             const marketPrice = getItemPrices(material.itemHrid, 0);
             if (marketPrice) {
                 let ask = marketPrice.ask;
-                let bid = marketPrice.bid;
-                if (ask > 0 && bid < 0) bid = ask;
+                const bid = marketPrice.bid;
                 if (bid > 0 && ask < 0) ask = bid;
                 if (ask > 0) {
                     price = ask;
@@ -248,12 +238,9 @@ function calculateEnhancementCost(itemHrid, startLevel, targetLevel, gameData, o
     // Get cheapest protection price
     const { price: protPrice } = getCheapestProtectionPrice(itemHrid);
 
-    // Calculate full path cost for each level from 1 to targetLevel
-    // Find optimal protectFrom for each level (same approach as tooltip)
-    // Then: incremental cost = fullCost(targetLevel) - fullCost(startLevel)
-    const fullCost = new Array(targetLevel + 1).fill(0);
-
-    for (let level = 1; level <= targetLevel; level++) {
+    // Each solve starts from zero and evaluates one independent target level.
+    function fullCost(level) {
+        if (level === 0) return 0;
         let bestCost = Infinity;
 
         // Try all protection strategies: no protection, protect from 2, 3, ..., level
@@ -287,11 +274,28 @@ function calculateEnhancementCost(itemHrid, startLevel, targetLevel, gameData, o
             }
         }
 
-        fullCost[level] = bestCost === Infinity ? 0 : bestCost;
+        return bestCost === Infinity ? 0 : bestCost;
     }
 
-    // Incremental cost = cost to reach targetLevel - cost to reach startLevel
-    return Math.max(0, Math.round(fullCost[targetLevel] - fullCost[startLevel]));
+    const startCost = fullCost(startLevel);
+    return Math.max(0, Math.round(fullCost(targetLevel) - startCost));
+}
+
+function offensiveRole(combatStats, stat) {
+    const stab = combatStats['stab' + stat] || 0;
+    const slash = combatStats['slash' + stat] || 0;
+    const smash = combatStats['smash' + stat] || 0;
+    const ranged = combatStats['ranged' + stat] || 0;
+    const magic = combatStats['magic' + stat] || 0;
+    const melee = stab + slash + smash;
+    if (melee > 0 || ranged > 0 || magic > 0) {
+        if (ranged >= melee && ranged >= magic) return 'ranged';
+        if (magic >= melee && magic >= ranged) return 'magic';
+        if (stab >= slash && stab >= smash) return 'melee_stab';
+        if (slash >= stab && slash >= smash) return 'melee_slash';
+        return 'melee_smash';
+    }
+    return null;
 }
 
 /**
@@ -314,45 +318,10 @@ function getItemRole(combatStats) {
         return 'magic_water';
     }
 
-    // Check for primary offensive stats (exclude defensiveDamage — it's a tank stat)
-    const stab = combatStats.stabDamage || 0;
-    const slash = combatStats.slashDamage || 0;
-    const smash = combatStats.smashDamage || 0;
-    const ranged = combatStats.rangedDamage || 0;
-    const magic = combatStats.magicDamage || 0;
-    const melee = stab + slash + smash;
-
-    // If item has offensive damage stats, classify by highest.
-    // Melee is subdivided by damage style so stab/slash/smash weapons form separate tier groups.
-    if (melee > 0 || ranged > 0 || magic > 0) {
-        if (ranged >= melee && ranged >= magic) return 'ranged';
-        if (magic >= melee && magic >= ranged) return 'magic';
-        if (stab >= slash && stab >= smash) return 'melee_stab';
-        if (slash >= stab && slash >= smash) return 'melee_slash';
-        return 'melee_smash';
-    }
-
-    // Items with only defensiveDamage and no offensive damage are tanks
+    const damageRole = offensiveRole(combatStats, 'Damage');
+    if (damageRole) return damageRole;
     if (combatStats.defensiveDamage > 0) return 'defensive';
-
-    // Check accuracy as secondary signal
-    const stabAcc = combatStats.stabAccuracy || 0;
-    const slashAcc = combatStats.slashAccuracy || 0;
-    const smashAcc = combatStats.smashAccuracy || 0;
-    const meleeAcc = stabAcc + slashAcc + smashAcc;
-    const rangedAcc = combatStats.rangedAccuracy || 0;
-    const magicAcc = combatStats.magicAccuracy || 0;
-
-    if (meleeAcc > 0 || rangedAcc > 0 || magicAcc > 0) {
-        if (rangedAcc >= meleeAcc && rangedAcc >= magicAcc) return 'ranged';
-        if (magicAcc >= meleeAcc && magicAcc >= rangedAcc) return 'magic';
-        if (stabAcc >= slashAcc && stabAcc >= smashAcc) return 'melee_stab';
-        if (slashAcc >= stabAcc && slashAcc >= smashAcc) return 'melee_slash';
-        return 'melee_smash';
-    }
-
-    // Defensive/utility gear — armor, evasion, HP
-    return 'defensive';
+    return offensiveRole(combatStats, 'Accuracy') || 'defensive';
 }
 
 /**
@@ -365,7 +334,6 @@ export function getEquipmentTierProgression(gameData) {
 
     for (const [itemHrid, item] of Object.entries(gameData.itemDetailMap)) {
         if (!item.equipmentDetail?.type) continue;
-        if (!item.equipmentDetail.combatStats) continue;
         if (!hasCombatStats(item)) continue;
 
         const slot = item.equipmentDetail.type;
@@ -487,7 +455,11 @@ function hasCombatStats(itemDetails) {
  */
 function buildUpgradeMap(gameData) {
     const map = new Map();
-
+    function addInput(inputHrid, outputHrid) {
+        if (!gameData.itemDetailMap[inputHrid]?.equipmentDetail?.type) return;
+        if (!map.has(inputHrid)) map.set(inputHrid, new Set());
+        map.get(inputHrid).add(outputHrid);
+    }
     for (const action of Object.values(gameData.actionDetailMap)) {
         if (!action.outputItems?.length) continue;
         const outputHrid = action.outputItems[0].itemHrid;
@@ -496,25 +468,8 @@ function buildUpgradeMap(gameData) {
         const outputItem = gameData.itemDetailMap[outputHrid];
         if (!outputItem?.equipmentDetail?.type) continue;
 
-        // upgradeItemHrid → output (direct upgrade chain)
-        if (action.upgradeItemHrid) {
-            const upgradeItem = gameData.itemDetailMap[action.upgradeItemHrid];
-            if (upgradeItem?.equipmentDetail?.type) {
-                if (!map.has(action.upgradeItemHrid)) map.set(action.upgradeItemHrid, new Set());
-                map.get(action.upgradeItemHrid).add(outputHrid);
-            }
-        }
-
-        // inputItems → output (combination recipes like Philosopher's)
-        if (action.inputItems) {
-            for (const input of action.inputItems) {
-                const inputItem = gameData.itemDetailMap[input.itemHrid];
-                if (!inputItem?.equipmentDetail?.type) continue;
-
-                if (!map.has(input.itemHrid)) map.set(input.itemHrid, new Set());
-                map.get(input.itemHrid).add(outputHrid);
-            }
-        }
+        if (action.upgradeItemHrid) addInput(action.upgradeItemHrid, outputHrid);
+        for (const input of action.inputItems || []) addInput(input.itemHrid, outputHrid);
     }
 
     return map;
@@ -559,7 +514,7 @@ function findBestOffHand(gameData, damageStyle, maxItemLevel) {
     const isMelee = damageStyle === 'slash' || damageStyle === 'stab' || damageStyle === 'smash';
 
     let styleMatched = null; // highest-itemLevel off-hand with style-matched stats
-    let highest = null; // highest-itemLevel off-hand overall (with magic-exclusion for non-magic)
+    let highest = null; // Highest nonmagic fallback
 
     for (const [itemHrid, item] of Object.entries(gameData.itemDetailMap)) {
         const eq = item.equipmentDetail;
@@ -568,20 +523,10 @@ function findBestOffHand(gameData, damageStyle, maxItemLevel) {
         if ((item.itemLevel || 0) > maxItemLevel) continue;
 
         const level = item.itemLevel || 0;
-        const stats = eq.combatStats || {};
+        const stats = eq.combatStats;
         const hasMagicStats = (stats.magicDamage || 0) > 0 || (stats.magicAccuracy || 0) > 0;
 
-        // Build "highest overall" candidate (mirrors original behavior)
-        if (isMagic) {
-            if (!highest) {
-                highest = { hrid: itemHrid, itemLevel: level, isMagic: hasMagicStats };
-            } else if (hasMagicStats && !highest.isMagic) {
-                highest = { hrid: itemHrid, itemLevel: level, isMagic: true };
-            } else if (hasMagicStats === highest.isMagic && level > highest.itemLevel) {
-                highest = { hrid: itemHrid, itemLevel: level, isMagic: hasMagicStats };
-            }
-        } else if (!hasMagicStats && (!highest || level > highest.itemLevel)) {
-            // For non-magic, exclude off-hands with magic stats from "highest"
+        if (!hasMagicStats && (!highest || level > highest.itemLevel)) {
             highest = { hrid: itemHrid, itemLevel: level };
         }
 
@@ -602,12 +547,9 @@ function findBestOffHand(gameData, damageStyle, maxItemLevel) {
         }
     }
 
-    const out = [];
-    if (styleMatched) out.push({ hrid: styleMatched.hrid, itemLevel: styleMatched.itemLevel });
-    if (highest && (!styleMatched || highest.hrid !== styleMatched.hrid)) {
-        out.push({ hrid: highest.hrid, itemLevel: highest.itemLevel });
-    }
-    return out;
+    if (!styleMatched) return highest ? [highest] : [];
+    if (isMagic || !highest || highest.hrid === styleMatched.hrid) return [styleMatched];
+    return [styleMatched, highest];
 }
 
 /**
@@ -648,13 +590,22 @@ export function generateCandidates(
             if (skipBackSlot && slot === '/equipment_types/back') continue;
             if (!hasCombatStats(itemDetails)) continue;
 
-            // Enhancement upgrade: next breakpoint
+            const itemName = getItemName(currentHrid, itemDetails.name || currentHrid.split('/').pop());
+            const addTier = (upgradeHrid, name) => {
+                const upgradeName = getItemName(upgradeHrid, name || upgradeHrid.split('/').pop());
+                candidates.push({
+                    slot,
+                    currentHrid,
+                    currentLevel,
+                    upgradeHrid,
+                    upgradeLevel: currentLevel,
+                    description: `${itemName} → ${upgradeName} (+${currentLevel})`,
+                    type: 'tier',
+                });
+            };
+
             const nextBP = getNextBreakpoint(currentLevel, slot, currentHrid);
             if (nextBP) {
-                const itemName = getItemName(
-                    currentHrid,
-                    gameData.itemDetailMap[currentHrid]?.name || currentHrid.split('/').pop()
-                );
                 candidates.push({
                     slot,
                     currentHrid,
@@ -680,42 +631,19 @@ export function generateCandidates(
                         const upgradeRole = getItemRole(upgradeItem.equipmentDetail?.combatStats);
                         if (upgradeRole !== 'defensive') continue;
 
-                        const upgradeName = getItemName(upgradeHrid, upgradeItem.name || upgradeHrid.split('/').pop());
-                        const currentName = getItemName(currentHrid, itemDetails?.name || currentHrid.split('/').pop());
-                        candidates.push({
-                            slot,
-                            currentHrid,
-                            currentLevel,
-                            upgradeHrid,
-                            upgradeLevel: currentLevel,
-                            description: `${currentName} → ${upgradeName} (+${currentLevel})`,
-                            type: 'tier',
-                        });
+                        addTier(upgradeHrid, upgradeItem.name);
                     }
                 }
             } else {
                 // Offensive items: keep existing role-based tier progression
                 const slotKey = `${slot}|${role}`;
                 const slotItems = tierProgression[slotKey];
-                const offensiveCurrentName = getItemName(
-                    currentHrid,
-                    itemDetails?.name || currentHrid.split('/').pop()
-                );
                 const offensiveCandidateHrids = new Set();
                 if (slotItems) {
                     const currentIdx = slotItems.findIndex((item) => item.hrid === currentHrid);
                     if (currentIdx >= 0 && currentIdx < slotItems.length - 1) {
                         const nextTier = slotItems[currentIdx + 1];
-                        const nextName = getItemName(nextTier.hrid, nextTier.name || nextTier.hrid.split('/').pop());
-                        candidates.push({
-                            slot,
-                            currentHrid,
-                            currentLevel,
-                            upgradeHrid: nextTier.hrid,
-                            upgradeLevel: currentLevel,
-                            description: `${offensiveCurrentName} → ${nextName} (+${currentLevel})`,
-                            type: 'tier',
-                        });
+                        addTier(nextTier.hrid, nextTier.name);
                         offensiveCandidateHrids.add(nextTier.hrid);
 
                         // Also suggest the highest non-refined item in the same slot|role
@@ -734,23 +662,10 @@ export function generateCandidates(
                             }
                             if (
                                 highestNonRefined &&
-                                highestNonRefined.hrid !== currentHrid &&
                                 highestNonRefined.hrid !== nextTier.hrid &&
                                 highestNonRefined.itemLevel > currentItemLevel
                             ) {
-                                const highestName = getItemName(
-                                    highestNonRefined.hrid,
-                                    highestNonRefined.name || highestNonRefined.hrid.split('/').pop()
-                                );
-                                candidates.push({
-                                    slot,
-                                    currentHrid,
-                                    currentLevel,
-                                    upgradeHrid: highestNonRefined.hrid,
-                                    upgradeLevel: currentLevel,
-                                    description: `${offensiveCurrentName} → ${highestName} (+${currentLevel})`,
-                                    type: 'tier',
-                                });
+                                addTier(highestNonRefined.hrid, highestNonRefined.name);
                                 offensiveCandidateHrids.add(highestNonRefined.hrid);
                             }
                         }
@@ -773,17 +688,7 @@ export function generateCandidates(
                         const upgradeRole = getItemRole(upgradeItem.equipmentDetail?.combatStats);
                         if (upgradeRole !== role) continue;
 
-                        const upgradeName = getItemName(upgradeHrid, upgradeItem.name || upgradeHrid.split('/').pop());
-                        candidates.push({
-                            slot,
-                            currentHrid,
-                            currentLevel,
-                            upgradeHrid,
-                            upgradeLevel: currentLevel,
-                            description: `${offensiveCurrentName} → ${upgradeName} (+${currentLevel})`,
-                            type: 'tier',
-                        });
-                        offensiveCandidateHrids.add(upgradeHrid);
+                        addTier(upgradeHrid, upgradeItem.name);
                     }
                 }
             }
@@ -893,8 +798,9 @@ export function generateCandidates(
             }
         }
     } else if (mode === 'ability_level' || mode === 'ability_swap') {
-        const playerStyle = getPlayerCombatStyle(playerDTO, gameData);
-        const equippedAbilityHrids = new Set(playerDTO.abilities.filter((a) => a).map((a) => a.hrid));
+        const swap = mode === 'ability_swap';
+        const playerStyle = swap ? getPlayerCombatStyle(playerDTO, gameData) : null;
+        const equippedAbilityHrids = swap ? new Set(playerDTO.abilities.filter(Boolean).map((a) => a.hrid)) : null;
 
         for (let slotIdx = 0; slotIdx < playerDTO.abilities.length; slotIdx++) {
             const ability = playerDTO.abilities[slotIdx];
@@ -1026,23 +932,20 @@ export function calculateUpgradeCost(candidate, gameData) {
         return { cost, costIsIncomplete: false, isOutlier };
     }
 
+    const buy = (hrid, enhancementLevel) => resolveItemPrice(hrid, { side: 'buy', enhancementLevel });
+    const sellCurrent = () =>
+        resolveItemPrice(candidate.currentHrid, { side: 'sell', enhancementLevel: candidate.currentLevel });
     if (candidate.type === 'cross_slot') {
         let buyCost = 0;
         let costIsIncomplete = false;
         let isOutlier = false;
-        for (const [, item] of Object.entries(candidate.addedSlots)) {
-            const price = resolveItemPrice(item.hrid, {
-                side: 'buy',
-                enhancementLevel: item.enhancementLevel,
-            });
+        for (const item of Object.values(candidate.addedSlots)) {
+            const price = buy(item.hrid, item.enhancementLevel);
             if (price.missing) costIsIncomplete = true;
             if (price.isOutlier) isOutlier = true;
             buyCost += price.price;
         }
-        const sellResolved = resolveItemPrice(candidate.currentHrid, {
-            side: 'sell',
-            enhancementLevel: candidate.currentLevel,
-        });
+        const sellResolved = sellCurrent();
         if (sellResolved.missing) costIsIncomplete = true;
         if (sellResolved.isOutlier) isOutlier = true;
         return { cost: Math.max(0, buyCost - sellResolved.price), costIsIncomplete, isOutlier };
@@ -1058,14 +961,8 @@ export function calculateUpgradeCost(candidate, gameData) {
             gameData,
             { slot: candidate.slot }
         );
-        const buyResolved = resolveItemPrice(candidate.currentHrid, {
-            side: 'buy',
-            enhancementLevel: candidate.upgradeLevel,
-        });
-        const sellResolved = resolveItemPrice(candidate.currentHrid, {
-            side: 'sell',
-            enhancementLevel: candidate.currentLevel,
-        });
+        const buyResolved = buy(candidate.currentHrid, candidate.upgradeLevel);
+        const sellResolved = sellCurrent();
 
         if (!buyResolved.missing && !sellResolved.missing) {
             const marketCost = Math.max(0, buyResolved.price - sellResolved.price);
@@ -1100,20 +997,18 @@ export function calculateUpgradeCost(candidate, gameData) {
     }
 
     // Tier upgrade: buy new item at same enhancement - sell current item
-    const buyResolved = resolveItemPrice(candidate.upgradeHrid, {
-        side: 'buy',
-        enhancementLevel: candidate.upgradeLevel,
-    });
-    const sellResolved = resolveItemPrice(candidate.currentHrid, {
-        side: 'sell',
-        enhancementLevel: candidate.currentLevel,
-    });
+    const buyResolved = buy(candidate.upgradeHrid, candidate.upgradeLevel);
+    const sellResolved = sellCurrent();
 
     return {
         cost: Math.max(0, buyResolved.price - sellResolved.price),
         costIsIncomplete: buyResolved.missing || sellResolved.missing,
         isOutlier: buyResolved.isOutlier || sellResolved.isOutlier,
     };
+}
+
+function pricedCandidate(candidate, gameData) {
+    return { ...candidate, ...calculateUpgradeCost(candidate, gameData) };
 }
 
 /**
@@ -1196,10 +1091,6 @@ export async function runUpgradeAnalysis(params, onProgress, options = {}) {
         skipBackSlot,
         playerDTOs.length
     );
-    const candidatesWithCost = candidates.map((c) => {
-        const { cost, costIsIncomplete, isOutlier } = calculateUpgradeCost(c, gameData);
-        return { ...c, cost, costIsIncomplete, isOutlier };
-    });
 
     // Skilling-only house rooms (no /action_types/combat actionBuffs) can never move DPS,
     // encounters, or deaths - only their small shared Wisdom/Rare Find bonus affects EXP/Profit,
@@ -1207,9 +1098,8 @@ export async function runUpgradeAnalysis(params, onProgress, options = {}) {
     // longer, more accurate run of the rooms that actually matter. Filtering happens before the
     // sim loop (not just at display time) so skipped candidates cost zero simulation time.
     const skipSkillingRooms = upgradeMode === 'house' && config.getSetting('combatSim_upgradeSkipSkillingRooms');
-    const filteredCandidatesWithCost = skipSkillingRooms
-        ? candidatesWithCost.filter((c) => c.isCombatRelevant !== false)
-        : candidatesWithCost;
+    const included = skipSkillingRooms ? candidates.filter((c) => c.isCombatRelevant !== false) : candidates;
+    const filteredCandidatesWithCost = included.map((c) => pricedCandidate(c, gameData));
 
     const total = filteredCandidatesWithCost.length + 1; // +1 for baseline
     let current = 0;
@@ -1260,12 +1150,8 @@ export async function runUpgradeAnalysis(params, onProgress, options = {}) {
         onProgress?.({ current, total, description: candidate.description });
     }
 
-    // Sort by best value (lowest gold per 0.01% DPS improvement)
-    results.sort((a, b) => {
-        const aVal = a.goldPer.dps === Infinity ? Number.MAX_VALUE : a.goldPer.dps;
-        const bVal = b.goldPer.dps === Infinity ? Number.MAX_VALUE : b.goldPer.dps;
-        return aVal - bVal;
-    });
+    // Sort by best value (lowest gold per 0.1% DPS improvement)
+    results.sort((a, b) => (a.goldPer.dps === b.goldPer.dps ? 0 : a.goldPer.dps - b.goldPer.dps));
 
     return { baseline: baselineMetrics, results };
 }
@@ -1349,18 +1235,12 @@ export function computeGoldPerImprovement(cost, deltas, isCombatRelevant = true)
         return cost / (pctDelta * 10);
     };
 
-    // For deaths, fewer is better — use negative delta (reduction)
-    const goldPerReduction = (pctDelta) => {
-        if (pctDelta >= 0) return Infinity; // Deaths didn't decrease
-        return cost / (Math.abs(pctDelta) * 10);
-    };
-
     return {
         dps: isCombatRelevant ? goldPer(deltas.dps) : Infinity,
         xp: goldPer(deltas.xp),
         profit: goldPer(deltas.profit),
         encounters: isCombatRelevant ? goldPer(deltas.encounters) : Infinity,
-        deaths: isCombatRelevant ? goldPerReduction(deltas.deaths) : Infinity,
+        deaths: isCombatRelevant ? goldPer(-deltas.deaths) : Infinity,
     };
 }
 
@@ -1457,18 +1337,19 @@ const LABYRINTH_BUFF_DEFS = [
     },
 ];
 
-const LABYRINTH_SKILLS = [
-    '/skills/woodcutting',
-    '/skills/foraging',
-    '/skills/milking',
-    '/skills/cooking',
-    '/skills/brewing',
-    '/skills/cheesesmithing',
-    '/skills/crafting',
-    '/skills/tailoring',
-    '/skills/alchemy',
-    '/skills/enhancing',
-];
+function labyrinthBuffStep(def, level) {
+    const currentLevel = Math.max(0, Math.floor(Number(level) || 0));
+    if (currentLevel >= def.maxLevel) return null;
+    return {
+        type: 'labyrinth_buff',
+        category: def.category,
+        buffKey: def.key,
+        currentLevel,
+        step: def.step,
+        tokenCost: def.tokenCost * (currentLevel + 1),
+        description: `${def.name} Lv${currentLevel}\u2192${currentLevel + 1}`,
+    };
+}
 
 /**
  * Generate labyrinth buff upgrade candidates from characterInfo.
@@ -1480,17 +1361,10 @@ export function generateLabyrinthBuffCandidates() {
 
     const candidates = [];
     for (const def of LABYRINTH_BUFF_DEFS) {
-        const currentLevel = Math.max(0, Math.floor(Number(info[def.key]) || 0));
-        if (currentLevel >= def.maxLevel) continue;
-
+        const step = labyrinthBuffStep(def, info[def.key]);
+        if (!step) continue;
         candidates.push({
-            type: 'labyrinth_buff',
-            category: def.category,
-            buffKey: def.key,
-            currentLevel,
-            step: def.step,
-            tokenCost: def.tokenCost * (currentLevel + 1),
-            description: `${def.name} Lv${currentLevel}\u2192${currentLevel + 1}`,
+            ...step,
             uniqueKey: def.uniqueKey,
             typeHrid: def.typeHrid,
             valueKey: def.valueKey,
@@ -1532,9 +1406,9 @@ function buildModifiedCombatBuffs(baseBuffs, candidate) {
 
 /**
  * Run labyrinth upgrade analysis: baseline sim + equipment sims + buff sims.
- * Ranks upgrades by win rate / clear rate delta, grouped by cost type (token vs gold).
+ * Rank combat upgrades by win-rate or experience delta, grouped by cost type.
  * @param {Object} params
- * @param {Array} params.playerDTOs - Player DTOs (only first used — labyrinth is solo)
+ * @param {Array} params.playerDTOs - The player at playerIndex is simulated solo.
  * @param {number} params.playerIndex - Index of the player to analyze
  * @param {string} params.monsterHrid - Labyrinth monster HRID
  * @param {number} params.roomLevel - Room level to test at
@@ -1581,11 +1455,8 @@ export async function runLabyrinthUpgradeAnalysis(params, onProgress, options = 
         abilityLevelType,
         skipBackSlot
     );
-    const candidatesWithCost = candidates.map((c) => {
-        const { cost, costIsIncomplete, isOutlier } = calculateUpgradeCost(c, gameData);
-        return { ...c, cost, costIsIncomplete, isOutlier };
-    });
 
+    const candidatesWithCost = candidates.map((c) => pricedCandidate(c, gameData));
     // Generate buff candidates (skilling buffs handled in skilling tab)
     const buffCandidates = generateLabyrinthBuffCandidates();
     const combatBuffCandidates = buffCandidates.filter((c) => c.category === 'combat');
@@ -1596,17 +1467,19 @@ export async function runLabyrinthUpgradeAnalysis(params, onProgress, options = 
 
     // Run baseline labyrinth sim
     onProgress?.({ current: 0, total, description: t('combatSimUi.statusRunningBaseline') });
-    const baselineResult = await runLabyrinthSimulation({
-        gameData,
-        playerDTOs: [playerDTOs[playerIndex]],
-        zoneHrid,
-        monsterHrid,
-        roomLevel,
-        crates,
-        hours,
-        communityBuffs,
-        labyrinthCombatBuffs,
-    });
+    const run = (player, buffs) =>
+        runLabyrinthSimulation({
+            gameData,
+            playerDTOs: [player],
+            zoneHrid,
+            monsterHrid,
+            roomLevel,
+            crates,
+            hours,
+            communityBuffs,
+            labyrinthCombatBuffs: buffs,
+        });
+    const baselineResult = await run(playerDTO, labyrinthCombatBuffs);
     current++;
 
     if (abortSignal?.()) return { baseline: null, results: [] };
@@ -1633,20 +1506,10 @@ export async function runLabyrinthUpgradeAnalysis(params, onProgress, options = 
             description: t('combatSimUi.statusSimulatingUpgrade', { name: candidate.description }),
         });
 
-        const modifiedDTO = JSON.parse(JSON.stringify(playerDTOs[playerIndex]));
+        const modifiedDTO = JSON.parse(JSON.stringify(playerDTO));
         applyCandidateToDTO(modifiedDTO, candidate);
 
-        const simResult = await runLabyrinthSimulation({
-            gameData,
-            playerDTOs: [modifiedDTO],
-            zoneHrid,
-            monsterHrid,
-            roomLevel,
-            crates,
-            hours,
-            communityBuffs,
-            labyrinthCombatBuffs,
-        });
+        const simResult = await run(modifiedDTO, labyrinthCombatBuffs);
 
         if (abortSignal?.()) break;
 
@@ -1679,17 +1542,7 @@ export async function runLabyrinthUpgradeAnalysis(params, onProgress, options = 
         });
 
         const modifiedBuffs = buildModifiedCombatBuffs(labyrinthCombatBuffs, buffCandidate);
-        const simResult = await runLabyrinthSimulation({
-            gameData,
-            playerDTOs: [playerDTOs[playerIndex]],
-            zoneHrid,
-            monsterHrid,
-            roomLevel,
-            crates,
-            hours,
-            communityBuffs,
-            labyrinthCombatBuffs: modifiedBuffs,
-        });
+        const simResult = await run(playerDTO, modifiedBuffs);
 
         if (abortSignal?.()) break;
 
@@ -1737,8 +1590,8 @@ export async function runLabyrinthUpgradeAnalysis(params, onProgress, options = 
     // Sort: token results first, then gold; within each group by best delta descending
     results.sort((a, b) => {
         if (a.costType !== b.costType) return a.costType === 'token' ? -1 : 1;
-        const aDelta = a.winRateDelta ?? a.clearRateDelta ?? a.xpDeltaPct ?? 0;
-        const bDelta = b.winRateDelta ?? b.clearRateDelta ?? b.xpDeltaPct ?? 0;
+        const aDelta = a.winRateDelta ?? a.xpDeltaPct ?? 0;
+        const bDelta = b.winRateDelta ?? b.xpDeltaPct ?? 0;
         return bDelta - aDelta;
     });
 
@@ -1766,7 +1619,27 @@ const SKILLING_DTO_KEYS = {
     '/skills/alchemy': 'alchemyLevel',
     '/skills/enhancing': 'enhancingLevel',
 };
+const LABYRINTH_SKILLS = Object.keys(SKILLING_DTO_KEYS);
 
+function skillClearResult(skillHrid, roomLevel, editorDTO, crateHrids, gameData, skillEquipmentMap) {
+    const skillId = skillHrid.replace('/skills/', '');
+    const actionTypeHrid = `/action_types/${skillId}`;
+    const dtoKey = SKILLING_DTO_KEYS[skillHrid];
+    const baseLevel = editorDTO[dtoKey] || 1;
+
+    const editorState = {
+        equipment: skillEquipmentMap[skillHrid] || editorDTO.equipment,
+        houseRooms: editorDTO.houseRooms,
+        tokenUpgrades: editorDTO.tokenUpgrades,
+        communityBuffLevels: editorDTO.communityBuffLevels,
+    };
+
+    const overrides = buildOverridesForSkill(editorState, actionTypeHrid, crateHrids, gameData);
+    const metrics = labyrinthClearRate.getSkillingMetricsFromOverrides(skillId, actionTypeHrid, overrides);
+    return skillHrid === '/skills/enhancing'
+        ? labyrinthClearRate.computeEnhancingClearWithParams(metrics, baseLevel, roomLevel)
+        : labyrinthClearRate.computeSkillingClearWithParams(metrics, baseLevel, roomLevel);
+}
 /**
  * Compute per-skill clear results from editor state.
  * @param {number} roomLevel
@@ -1787,26 +1660,7 @@ export function computeSkillingClearRatesFromEditor(
 
     for (const skillHrid of LABYRINTH_SKILLS) {
         const skillId = skillHrid.replace('/skills/', '');
-        const actionTypeHrid = `/action_types/${skillId}`;
-        const dtoKey = SKILLING_DTO_KEYS[skillHrid];
-        const baseLevel = editorDTO[dtoKey] || 1;
-
-        const editorState = {
-            equipment: skillEquipmentMap[skillHrid] || editorDTO.equipment,
-            houseRooms: editorDTO.houseRooms,
-            tokenUpgrades: editorDTO.tokenUpgrades,
-            communityBuffLevels: editorDTO.communityBuffLevels,
-        };
-
-        const overrides = buildOverridesForSkill(editorState, actionTypeHrid, crateHrids, gameData);
-        const metrics = labyrinthClearRate.getSkillingMetricsFromOverrides(skillId, actionTypeHrid, overrides);
-
-        let result;
-        if (skillHrid === '/skills/enhancing') {
-            result = labyrinthClearRate.computeEnhancingClearWithParams(metrics, baseLevel, roomLevel);
-        } else {
-            result = labyrinthClearRate.computeSkillingClearWithParams(metrics, baseLevel, roomLevel);
-        }
+        const result = skillClearResult(skillHrid, roomLevel, editorDTO, crateHrids, gameData, skillEquipmentMap);
         result.skillHrid = skillHrid;
         result.skillId = skillId;
         result.skillName = skillId.charAt(0).toUpperCase() + skillId.slice(1);
@@ -1823,12 +1677,12 @@ export function computeSkillingClearRatesFromEditor(
  * @param {string[]} crateHrids - Selected crate HRIDs
  * @param {Object} gameData - From buildGameDataPayload()
  * @param {Object} [options]
- * @param {Object} [options.metricOverride] - { key, delta } to add to one metric across all skills
+ * @param {string} [options.targetSkill] - Restrict calculations to one skill HRID
  * @param {Object} [options.skillEquipmentMap] - Per-skill equipment overrides
  * @returns {number} Average clear rate (0-1)
  */
 function computeAverageSkillingClearRateFromEditor(roomLevel, editorDTO, crateHrids, gameData, options = {}) {
-    const { metricOverride = null, skillEquipmentMap = {}, targetSkill = null } = options;
+    const { skillEquipmentMap = {}, targetSkill = null } = options;
 
     let total = 0;
     let count = 0;
@@ -1836,33 +1690,7 @@ function computeAverageSkillingClearRateFromEditor(roomLevel, editorDTO, crateHr
     const skillsToEval = targetSkill ? [targetSkill] : LABYRINTH_SKILLS;
 
     for (const skillHrid of skillsToEval) {
-        const skillId = skillHrid.replace('/skills/', '');
-        const actionTypeHrid = `/action_types/${skillId}`;
-        const dtoKey = SKILLING_DTO_KEYS[skillHrid];
-        const baseLevel = editorDTO[dtoKey] || 1;
-
-        const editorState = {
-            equipment: skillEquipmentMap[skillHrid] || editorDTO.equipment,
-            houseRooms: editorDTO.houseRooms,
-            tokenUpgrades: editorDTO.tokenUpgrades,
-            communityBuffLevels: editorDTO.communityBuffLevels,
-        };
-
-        const overrides = buildOverridesForSkill(editorState, actionTypeHrid, crateHrids, gameData);
-        const metrics = labyrinthClearRate.getSkillingMetricsFromOverrides(skillId, actionTypeHrid, overrides);
-
-        if (metricOverride) {
-            metrics[metricOverride.key] = (metrics[metricOverride.key] || 0) + metricOverride.delta;
-        }
-
-        let clearChance;
-        if (skillHrid === '/skills/enhancing') {
-            clearChance = labyrinthClearRate.computeEnhancingClearWithParams(metrics, baseLevel, roomLevel).clearChance;
-        } else {
-            clearChance = labyrinthClearRate.computeSkillingClearWithParams(metrics, baseLevel, roomLevel).clearChance;
-        }
-
-        total += clearChance;
+        total += skillClearResult(skillHrid, roomLevel, editorDTO, crateHrids, gameData, skillEquipmentMap).clearChance;
         count++;
     }
 
@@ -1886,20 +1714,8 @@ function generateLabyrinthBuffCandidatesFromEditor(tokenUpgrades) {
     const candidates = [];
     for (const def of skillingDefs) {
         const editorKey = editorKeyMap[def.key];
-        const currentLevel = Math.max(0, Math.floor(Number(tokenUpgrades?.[editorKey]) || 0));
-        if (currentLevel >= def.maxLevel) continue;
-
-        candidates.push({
-            type: 'labyrinth_buff',
-            category: def.category,
-            buffKey: def.key,
-            editorKey,
-            currentLevel,
-            step: def.step,
-            tokenCost: def.tokenCost * (currentLevel + 1),
-            description: `${def.name} Lv${currentLevel}\u2192${currentLevel + 1}`,
-            metric: def.metric,
-        });
+        const step = labyrinthBuffStep(def, tokenUpgrades?.[editorKey]);
+        if (step) candidates.push({ ...step, editorKey });
     }
     return candidates;
 }
@@ -1950,11 +1766,7 @@ export function generateSkillingEquipmentCandidates(editorDTO, gameData, skillEq
                 description: `${itemName} +${currentLevel} \u2192 +${nextBP}`,
                 type: 'enhancement',
             };
-            const { cost, costIsIncomplete, isOutlier } = calculateUpgradeCost(candidate, gameData);
-            candidate.cost = cost;
-            candidate.costIsIncomplete = costIsIncomplete;
-            candidate.isOutlier = isOutlier;
-            candidates.push(candidate);
+            candidates.push(pricedCandidate(candidate, gameData));
         }
     }
 
@@ -2015,8 +1827,10 @@ export function runSkillingUpgradeAnalysis(params, onProgress, options = {}) {
             description: t('combatSimUi.statusEvaluating', { name: buffCandidate.description }),
         });
 
-        const modifiedDTO = JSON.parse(JSON.stringify(editorDTO));
-        modifiedDTO.tokenUpgrades[buffCandidate.editorKey] = buffCandidate.currentLevel + 1;
+        const modifiedDTO = {
+            ...editorDTO,
+            tokenUpgrades: { ...tokenUpgrades, [buffCandidate.editorKey]: buffCandidate.currentLevel + 1 },
+        };
 
         const modifiedClearRate = computeAverageSkillingClearRateFromEditor(
             roomLevel,
@@ -2093,15 +1907,3 @@ export function runSkillingUpgradeAnalysis(params, onProgress, options = {}) {
         results,
     };
 }
-
-export default {
-    generateCandidates,
-    calculateUpgradeCost,
-    runUpgradeAnalysis,
-    runLabyrinthUpgradeAnalysis,
-    generateLabyrinthBuffCandidates,
-    getEquipmentTierProgression,
-    computeSkillingClearRatesFromEditor,
-    generateSkillingEquipmentCandidates,
-    runSkillingUpgradeAnalysis,
-};

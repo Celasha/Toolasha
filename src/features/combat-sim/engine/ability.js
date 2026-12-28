@@ -2,11 +2,30 @@ import Buff from './buff.js';
 import { getGameData } from './game-data.js';
 import Trigger from './trigger.js';
 
+const syntheticEffectDefaults = {
+    baseDamageFlatLevelBonus: 0,
+    baseDamageRatioLevelBonus: 0,
+    bonusAccuracyRatio: 0,
+    bonusAccuracyRatioLevelBonus: 0,
+    damageOverTimeRatio: 0,
+    damageOverTimeDuration: 0,
+    armorDamageRatio: 0,
+    armorDamageRatioLevelBonus: 0,
+    hpDrainRatio: 0,
+    pierceChance: 0,
+    blindChance: 0,
+    blindDuration: 0,
+    silenceChance: 0,
+    silenceDuration: 0,
+    stunChance: 0,
+    stunDuration: 0,
+    spendHpRatio: 0,
+    buffs: null,
+};
+
 const abilityFromCombatStat = {
     blaze: {
         hrid: '/abilities/blaze',
-        name: 'Blaze',
-        description: '',
         isSpecialAbility: false,
         manaCost: 0,
         cooldownDuration: 0,
@@ -18,25 +37,8 @@ const abilityFromCombatStat = {
                 combatStyleHrid: '/combat_styles/magic',
                 damageType: '/damage_types/fire',
                 baseDamageFlat: 0,
-                baseDamageFlatLevelBonus: 0.0,
+                ...syntheticEffectDefaults,
                 baseDamageRatio: 0.3,
-                baseDamageRatioLevelBonus: 0,
-                bonusAccuracyRatio: 0,
-                bonusAccuracyRatioLevelBonus: 0,
-                damageOverTimeRatio: 0,
-                damageOverTimeDuration: 0,
-                armorDamageRatio: 0,
-                armorDamageRatioLevelBonus: 0,
-                hpDrainRatio: 0,
-                pierceChance: 0,
-                blindChance: 0,
-                blindDuration: 0,
-                silenceChance: 0,
-                silenceDuration: 0,
-                stunChance: 0,
-                stunDuration: 0,
-                spendHpRatio: 0,
-                buffs: null,
             },
         ],
         defaultCombatTriggers: [
@@ -56,8 +58,6 @@ const abilityFromCombatStat = {
     },
     bloom: {
         hrid: '/abilities/bloom',
-        name: 'Bloom',
-        description: '',
         isSpecialAbility: false,
         manaCost: 0,
         cooldownDuration: 0,
@@ -69,25 +69,8 @@ const abilityFromCombatStat = {
                 combatStyleHrid: '/combat_styles/magic',
                 damageType: '',
                 baseDamageFlat: 10,
-                baseDamageFlatLevelBonus: 0,
+                ...syntheticEffectDefaults,
                 baseDamageRatio: 0.15,
-                baseDamageRatioLevelBonus: 0,
-                bonusAccuracyRatio: 0,
-                bonusAccuracyRatioLevelBonus: 0,
-                damageOverTimeRatio: 0,
-                damageOverTimeDuration: 0,
-                armorDamageRatio: 0,
-                armorDamageRatioLevelBonus: 0,
-                hpDrainRatio: 0,
-                pierceChance: 0,
-                blindChance: 0,
-                blindDuration: 0,
-                silenceChance: 0,
-                silenceDuration: 0,
-                stunChance: 0,
-                stunDuration: 0,
-                spendHpRatio: 0,
-                buffs: null,
             },
         ],
         defaultCombatTriggers: [
@@ -154,26 +137,13 @@ class Ability {
             this.abilityEffects.push(abilityEffect);
         }
 
-        if (triggers) {
-            this.triggers = triggers;
-        } else {
-            this.triggers = [];
-            for (const defaultTrigger of gameAbility.defaultCombatTriggers) {
-                const trigger = new Trigger(
-                    defaultTrigger.dependencyHrid,
-                    defaultTrigger.conditionHrid,
-                    defaultTrigger.comparatorHrid,
-                    defaultTrigger.value
-                );
-                this.triggers.push(trigger);
-            }
-        }
+        this.triggers = triggers || gameAbility.defaultCombatTriggers.map(Trigger.createFromDTO);
 
         this.lastUsed = Number.MIN_SAFE_INTEGER;
     }
 
     static createFromDTO(dto) {
-        const triggers = dto.triggers ? dto.triggers.map((trigger) => Trigger.createFromDTO(trigger)) : null;
+        const triggers = dto.triggers ? dto.triggers.map(Trigger.createFromDTO) : null;
         const ability = new Ability(dto.hrid, dto.level, triggers);
 
         return ability;
@@ -198,18 +168,7 @@ class Ability {
             return false;
         }
 
-        if (this.triggers.length === 0) {
-            return true;
-        }
-
-        let shouldTrigger = true;
-        for (const trigger of this.triggers) {
-            if (!trigger.isActive(source, target, friendlies, enemies, currentTime)) {
-                shouldTrigger = false;
-            }
-        }
-
-        return shouldTrigger;
+        return Trigger.allActive(this.triggers, source, target, friendlies, enemies, currentTime);
     }
 }
 

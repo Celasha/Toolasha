@@ -86,11 +86,14 @@ describe('SimEditor manual loadout selection semantics', () => {
 
     test('a successful named selection becomes the new explicit simulation baseline', () => {
         const editor = editorWithState();
-        mocks.applyLoadoutSnapshotToDTO.mockReturnValue(true);
-
+        mocks.applyLoadoutSnapshotToDTO.mockImplementationOnce((dto, name) => {
+            dto.equipment = { named: name };
+            return true;
+        });
         expect(editor._applyEditorLoadoutSelection('Fresh')).toBe(true);
-
         expect(editor.getSelectedLoadoutName()).toBe('Fresh');
+        expect(editor._editedDTOs.player1.equipment).toEqual({ named: 'Fresh' });
+        expect(editor._originalDTOs.player1.equipment).toEqual({ original: true });
         expect(editor._loadoutStatusMessage).toBe('');
     });
 });

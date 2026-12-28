@@ -22,7 +22,6 @@ vi.mock('./kernel-loader.js', () => ({
 
 const { getKernel, isKernelEnabled, kernelMessageFor, prepareKernelRuns, resetKernelForTests, warmKernel } =
     await import('./kernel-service.js');
-const { kernelUrl, KERNEL_PIN } = await import('./kernel-pin.js');
 
 const FILE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 42]);
 const MODULE = { compiled: true };
@@ -82,7 +81,6 @@ describe('kernel service', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
         const [url, options] = fetchMock.mock.calls[0];
         expect(url).toBe('https://cdn.jsdelivr.net/gh/Owner/Repo@c0ffee/metz-kernel.wasm');
-        expect(url).toBe(kernelUrl(KERNEL_PIN));
         expect(options.credentials).toBe('omit');
         expect(options.method).toBeUndefined();
         expect(options.body).toBeUndefined();

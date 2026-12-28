@@ -2,15 +2,11 @@ import { describe, expect, test } from 'vitest';
 import Shrine from './shrine.js';
 import { setGameData } from './game-data.js';
 
-function guildBuffEntry({ shrineHrid, isCombat, buffs }) {
-    return { shrineHrid, isCombat, buffs };
-}
-
 describe('Shrine - buffs constructed generically from guildBuffDetailMap, never hardcoded', () => {
     test('Spirit shrine at level 20 (ratioBoost 0.01 + 19*0.01) yields the exact +20% max HP/MP fixture', () => {
         setGameData({
             guildBuffDetailMap: {
-                '/guild_buffs/spirit_combat': guildBuffEntry({
+                '/guild_buffs/spirit_combat': {
                     shrineHrid: '/guild_shrines/spirit',
                     isCombat: true,
                     buffs: [
@@ -33,8 +29,8 @@ describe('Shrine - buffs constructed generically from guildBuffDetailMap, never 
                             duration: 0,
                         },
                     ],
-                }),
-                '/guild_buffs/spirit_skilling': guildBuffEntry({
+                },
+                '/guild_buffs/spirit_skilling': {
                     shrineHrid: '/guild_shrines/spirit',
                     isCombat: false,
                     buffs: [
@@ -46,7 +42,7 @@ describe('Shrine - buffs constructed generically from guildBuffDetailMap, never 
                             flatBoostLevelBonus: 0,
                         },
                     ],
-                }),
+                },
             },
         });
 
@@ -64,7 +60,7 @@ describe('Shrine - buffs constructed generically from guildBuffDetailMap, never 
     test('a shrine with multiple combat buff entries (e.g. Tempo: attack_speed + cast_speed) includes all of them', () => {
         setGameData({
             guildBuffDetailMap: {
-                '/guild_buffs/tempo_combat': guildBuffEntry({
+                '/guild_buffs/tempo_combat': {
                     shrineHrid: '/guild_shrines/tempo',
                     isCombat: true,
                     buffs: [
@@ -76,6 +72,12 @@ describe('Shrine - buffs constructed generically from guildBuffDetailMap, never 
                             flatBoost: 0,
                             flatBoostLevelBonus: 0,
                         },
+                    ],
+                },
+                '/guild_buffs/tempo_cast': {
+                    shrineHrid: '/guild_shrines/tempo',
+                    isCombat: true,
+                    buffs: [
                         {
                             uniqueHrid: '/buff_uniques/tempo_cast_speed',
                             typeHrid: '/buff_types/cast_speed',
@@ -85,7 +87,7 @@ describe('Shrine - buffs constructed generically from guildBuffDetailMap, never 
                             flatBoostLevelBonus: 0.004,
                         },
                     ],
-                }),
+                },
             },
         });
 
@@ -96,10 +98,10 @@ describe('Shrine - buffs constructed generically from guildBuffDetailMap, never 
         expect(shrine.buffs.some((b) => b.typeHrid === '/buff_types/cast_speed')).toBe(true);
     });
 
-    test('level 0 (no shrine effect) still constructs, buff values reflect the base (level-1=-1 term unused since caller should skip level 0)', () => {
+    test('level 1 uses the base buff without level bonuses', () => {
         setGameData({
             guildBuffDetailMap: {
-                '/guild_buffs/force_combat': guildBuffEntry({
+                '/guild_buffs/force_combat': {
                     shrineHrid: '/guild_shrines/force',
                     isCombat: true,
                     buffs: [
@@ -112,7 +114,7 @@ describe('Shrine - buffs constructed generically from guildBuffDetailMap, never 
                             flatBoostLevelBonus: 0,
                         },
                     ],
-                }),
+                },
             },
         });
 
@@ -123,7 +125,7 @@ describe('Shrine - buffs constructed generically from guildBuffDetailMap, never 
     test('an unrelated shrine hrid contributes no buffs', () => {
         setGameData({
             guildBuffDetailMap: {
-                '/guild_buffs/force_combat': guildBuffEntry({
+                '/guild_buffs/force_combat': {
                     shrineHrid: '/guild_shrines/force',
                     isCombat: true,
                     buffs: [
@@ -135,7 +137,7 @@ describe('Shrine - buffs constructed generically from guildBuffDetailMap, never 
                             flatBoostLevelBonus: 0,
                         },
                     ],
-                }),
+                },
             },
         });
 

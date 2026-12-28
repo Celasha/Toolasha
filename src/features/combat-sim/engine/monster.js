@@ -1,14 +1,12 @@
 import Ability from './ability.js';
-import CombatUnit from './combat-unit.js';
-import Drops from './drops.js';
+import CombatUnit, { BASE_COMBAT_STATS } from './combat-unit.js';
 import { getGameData } from './game-data.js';
 
 const LABYRINTH_BASE_ROOM_LEVEL = 100;
 
-class Monster extends CombatUnit {
-    difficultyTier = 0;
-    roomLevel = 0;
+const MONSTER_COMBAT_STATS = [...BASE_COMBAT_STATS, 'retaliation'];
 
+class Monster extends CombatUnit {
     constructor(hrid, difficultyTier = 0, roomLevel = 0) {
         super();
 
@@ -35,29 +33,6 @@ class Monster extends CombatUnit {
             const baseLevel = gameMonster.abilities[i].level;
             const scaledLevel = this.roomLevel > 0 ? Math.floor(baseLevel * labyrinthScaleFactor) : baseLevel;
             this.abilities[i] = new Ability(gameMonster.abilities[i].abilityHrid, scaledLevel);
-        }
-        if (gameMonster.dropTable) {
-            for (let i = 0; i < gameMonster.dropTable.length; i++) {
-                this.dropTable[i] = new Drops(
-                    gameMonster.dropTable[i].itemHrid,
-                    gameMonster.dropTable[i].dropRate,
-                    gameMonster.dropTable[i].minCount,
-                    gameMonster.dropTable[i].maxCount,
-                    gameMonster.dropTable[i].difficultyTier
-                );
-            }
-        }
-        for (let i = 0; i < gameMonster.rareDropTable.length; i++) {
-            const dropTableItem =
-                gameMonster.dropTable && i < gameMonster.dropTable.length ? gameMonster.dropTable[i] : null;
-            const difficultyTier = dropTableItem?.difficultyTier ?? gameMonster.rareDropTable[i].minDifficultyTier;
-
-            this.rareDropTable[i] = new Drops(
-                gameMonster.rareDropTable[i].itemHrid,
-                gameMonster.rareDropTable[i].dropRate,
-                gameMonster.rareDropTable[i].minCount,
-                difficultyTier
-            );
         }
     }
 
@@ -96,71 +71,7 @@ class Monster extends CombatUnit {
             this.combatDetails.combatStats[key] = value;
         }
 
-        [
-            'stabAccuracy',
-            'slashAccuracy',
-            'smashAccuracy',
-            'rangedAccuracy',
-            'magicAccuracy',
-            'stabDamage',
-            'slashDamage',
-            'smashDamage',
-            'rangedDamage',
-            'magicDamage',
-            'defensiveDamage',
-            'taskDamage',
-            'physicalAmplify',
-            'waterAmplify',
-            'natureAmplify',
-            'fireAmplify',
-            'healingAmplify',
-            'stabEvasion',
-            'slashEvasion',
-            'smashEvasion',
-            'rangedEvasion',
-            'magicEvasion',
-            'armor',
-            'waterResistance',
-            'natureResistance',
-            'fireResistance',
-            'maxHitpoints',
-            'maxManapoints',
-            'lifeSteal',
-            'hpRegenPer10',
-            'mpRegenPer10',
-            'physicalThorns',
-            'elementalThorns',
-            'combatDropRate',
-            'combatRareFind',
-            'combatDropQuantity',
-            'combatExperience',
-            'criticalRate',
-            'criticalDamage',
-            'armorPenetration',
-            'waterPenetration',
-            'naturePenetration',
-            'firePenetration',
-            'abilityHaste',
-            'tenacity',
-            'manaLeech',
-            'castSpeed',
-            'threat',
-            'parry',
-            'mayhem',
-            'pierce',
-            'curse',
-            'fury',
-            'weaken',
-            'ripple',
-            'bloom',
-            'blaze',
-            'attackSpeed',
-            'foodHaste',
-            'drinkConcentration',
-            'autoAttackDamage',
-            'abilityDamage',
-            'retaliation',
-        ].forEach((stat) => {
+        MONSTER_COMBAT_STATS.forEach((stat) => {
             if (gameMonster.combatDetails.combatStats[stat] == null) {
                 this.combatDetails.combatStats[stat] = 0;
             }

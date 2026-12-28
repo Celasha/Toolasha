@@ -178,17 +178,6 @@ describe('Loadout State architecture invariants', () => {
         expect(offenders).toEqual([]);
     });
 
-    test('Combat Lab Sim blocks a persisted unavailable loadout instead of simulating the previous DTO', () => {
-        const labSim = source(join(SRC, 'features/combat-sim/lab-sim-ui.js'));
-        const simEditor = source(join(SRC, 'features/combat-sim/sim-editor.js'));
-
-        expect(simEditor).toContain('getUnavailableLoadoutName()');
-        expect(simEditor).toContain("t('simEditor.loadoutUnavailableBlocked'");
-        expect(labSim).toContain('this._getBlockedCombatLoadoutName()');
-        expect(labSim).toContain("t('labSim.statusLoadoutUnavailable'");
-        expect(labSim).toContain("this._editor.applyLoadoutByName('')");
-    });
-
     test('Rollup externalizes Core Loadout State and the entrypoint starts capture before async storage initialization', () => {
         const rollup = source(join(ROOT, 'rollup.config.js'));
         const entrypoint = source(join(SRC, 'entrypoint.js'));

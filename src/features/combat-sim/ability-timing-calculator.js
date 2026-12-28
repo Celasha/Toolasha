@@ -60,11 +60,6 @@ export function getCurrentAbilityTimingStats() {
 
     setGameData(gameData);
     const player = Player.createFromDTO(dto);
-    // Base CombatUnit defaults zoneBuffs/extraBuffs to {} (not arrays); generatePermanentBuffs()
-    // calls .forEach() on them, so they must be real arrays even though no zone/labyrinth is
-    // in play here. Only equipment/house-room buffs are relevant to this standalone reconstruction.
-    player.zoneBuffs = [];
-    player.extraBuffs = [];
     player.generatePermanentBuffs();
     player.clearBuffs();
 

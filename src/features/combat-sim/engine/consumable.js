@@ -26,26 +26,13 @@ class Consumable {
             }
         }
 
-        if (triggers) {
-            this.triggers = triggers;
-        } else {
-            this.triggers = [];
-            for (const defaultTrigger of gameConsumable.consumableDetail.defaultCombatTriggers) {
-                const trigger = new Trigger(
-                    defaultTrigger.dependencyHrid,
-                    defaultTrigger.conditionHrid,
-                    defaultTrigger.comparatorHrid,
-                    defaultTrigger.value
-                );
-                this.triggers.push(trigger);
-            }
-        }
+        this.triggers = triggers || gameConsumable.consumableDetail.defaultCombatTriggers.map(Trigger.createFromDTO);
 
         this.lastUsed = Number.MIN_SAFE_INTEGER;
     }
 
     static createFromDTO(dto) {
-        const triggers = dto.triggers ? dto.triggers.map((trigger) => Trigger.createFromDTO(trigger)) : null;
+        const triggers = dto.triggers ? dto.triggers.map(Trigger.createFromDTO) : null;
         const consumable = new Consumable(dto.hrid, triggers);
 
         return consumable;
@@ -70,18 +57,7 @@ class Consumable {
             return false;
         }
 
-        if (this.triggers.length === 0) {
-            return true;
-        }
-
-        let shouldTrigger = true;
-        for (const trigger of this.triggers) {
-            if (!trigger.isActive(source, target, friendlies, enemies, currentTime)) {
-                shouldTrigger = false;
-            }
-        }
-
-        return shouldTrigger;
+        return Trigger.allActive(this.triggers, source, target, friendlies, enemies, currentTime);
     }
 }
 

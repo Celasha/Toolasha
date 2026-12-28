@@ -213,7 +213,7 @@ describe('Player.createFromDTO - Achievement Tier wiring (TLA-044)', () => {
         completeDamageOnly.generatePermanentBuffs();
         completeDamageOnly.clearBuffs();
 
-        expect(completeDamageOnly.combatDetails.smashMaxDamage).toBeGreaterThan(baselineMaxDamage);
+        expect(completeDamageOnly.combatDetails.smashMaxDamage).toBeCloseTo(baselineMaxDamage * 1.02);
 
         const completeGatheringOnly = Player.createFromDTO(
             baseDTO({
@@ -301,7 +301,7 @@ describe('Player.createFromDTO - Griffin Bulwark Refined +13 identity semantics 
         expect(player.equipment['/equipment_types/two_hand'].enhancementLevel).toBe(13);
         // Bulwark-specific defensive-damage contribution to Smash (combat-unit.js) is only
         // reachable when the item lives under the canonical two_hand slot.
-        expect(player.combatDetails.smashMaxDamage).toBeGreaterThan(0);
-        expect(player.combatDetails.defensiveMaxDamage).toBeGreaterThan(0);
+        expect(player.combatDetails.smashMaxDamage).toBeCloseTo(38.46568);
+        expect(player.combatDetails.defensiveMaxDamage).toBeCloseTo(27.46568);
     });
 });

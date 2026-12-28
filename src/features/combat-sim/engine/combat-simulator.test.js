@@ -15,54 +15,26 @@ function makeUnit() {
 }
 
 describe('CombatSimulator._processFuryUpdate - fractional miss decay (CSIM-AUD-003)', () => {
-    test('a miss halves the current stack without flooring: 5 -> 2.5', () => {
+    test.each([
+        [5, false, 2.5],
+        [3, false, 1.5],
+        [1.5, false, 0.75],
+        [5, true, 5],
+        [0, true, 1],
+    ])('updates %s stacks on hit=%s to %s and refreshes one expiration', (initial, hit, expected) => {
         const simulator = makeSimulator();
         const unit = makeUnit();
-        unit.furyAmount = 5;
-
-        simulator._processFuryUpdate(unit, false);
-
-        expect(unit.furyAmount).toBe(2.5);
-    });
-
-    test('a miss halves the current stack without flooring: 3 -> 1.5', () => {
-        const simulator = makeSimulator();
-        const unit = makeUnit();
-        unit.furyAmount = 3;
-
-        simulator._processFuryUpdate(unit, false);
-
-        expect(unit.furyAmount).toBe(1.5);
-    });
-
-    test('a further miss keeps decaying fractionally: 1.5 -> 0.75', () => {
-        const simulator = makeSimulator();
-        const unit = makeUnit();
-        unit.furyAmount = 1.5;
-
-        simulator._processFuryUpdate(unit, false);
-
-        expect(unit.furyAmount).toBe(0.75);
-    });
-
-    test('a hit still caps at MAX_FURY_STACK = 5 (protected)', () => {
-        const simulator = makeSimulator();
-        const unit = makeUnit();
-        unit.furyAmount = 5;
-
+        simulator.simulationTime = 0;
         simulator._processFuryUpdate(unit, true);
-
-        expect(unit.furyAmount).toBe(5);
-    });
-
-    test('a hit from 0 increments by 1', () => {
-        const simulator = makeSimulator();
-        const unit = makeUnit();
-        unit.furyAmount = 0;
-
-        simulator._processFuryUpdate(unit, true);
-
-        expect(unit.furyAmount).toBe(1);
+        unit.furyAmount = initial;
+        simulator.simulationTime = 2e9;
+        simulator._processFuryUpdate(unit, hit);
+        expect(unit.furyAmount).toBe(expected);
+        const expiry = simulator.eventQueue.getNextEvent();
+        expect(expiry.type).toBe('furyExpiration');
+        expect(expiry.source).toBe(unit);
+        expect(expiry.time).toBe(17e9);
+        expect(simulator.eventQueue.peekNextEvent()).toBeUndefined();
     });
 });
 
@@ -222,12 +194,11 @@ describe('CombatSimulator personal combat buff lifetime (CSIM-AUD-019, TLA-039 d
         expect(buff.duration).toBe(600_000_000_000);
         expect(player.permanentBuffs['/buff_types/wisdom']).toBeUndefined();
 
-        const scheduled = simulator.eventQueue.minHeap.data;
-        expect(scheduled).toHaveLength(1);
-        expect(scheduled[0].time).toBe(600_000_000_000);
-
-        // Expiry actually removes it once the scheduled time is reached.
-        player.removeExpiredBuffs(600_000_000_000);
+        simulator.players = [player];
+        expect(simulator.eventQueue.peekNextEvent().time).toBe(600_000_000_000);
+        simulator.processEvent(simulator.eventQueue.getNextEvent());
+        expect(simulator.simulationTime).toBe(600_000_000_000);
+        expect(simulator.eventQueue.peekNextEvent()).toBeUndefined();
         expect(Object.values(player.combatBuffs).some((b) => b.typeHrid === '/buff_types/wisdom')).toBe(false);
     });
 
@@ -357,7 +328,7 @@ describe('CombatSimulator.simulate - strict horizon (TLA-039 HZN-01/02/03)', () 
 
     test('HZN-02/HZN-03: an event exactly at the horizon is processed, and simulatedTime is the exact requested horizon', () => {
         const simulator = new CombatSimulator([], makeEmptyZone(), null, null);
-        const result = simulator.simulate(20_000_000_000); // RegenTick fires at 0, 10s, 20s
+        const result = simulator.simulate(20_000_000_000); // Combat starts at 0, then regen fires at 10s and 20s
 
         expect(simulator.simulationTime).toBe(20_000_000_000);
         expect(result.simulatedTime).toBe(20_000_000_000);
@@ -401,7 +372,7 @@ describe('CombatSimulator.checkEncounterEnd - dungeon terminal accounting (TLA-0
         });
     }
 
-    test('HZN-04/05/10: a final-wave kill counts the completion, drop context, and duration exactly once, immediately', () => {
+    test('HZN-04/05/10/11: a final-wave kill counts the completion, drop context, and duration exactly once, immediately', () => {
         const simulator = makeSimulator();
         simulator.players = [makeAlivePlayer()];
         simulator.zone = makeDungeonZone(3, 4); // just killed wave 3 of 3; encountersKilled already advanced past it
@@ -418,6 +389,11 @@ describe('CombatSimulator.checkEncounterEnd - dungeon terminal accounting (TLA-0
         expect(simulator.simResult.dungeonCompletionDropContext.count).toBe(1);
         expect(simulator.simResult.totalDungeonCompletionDuration).toBe(4_000_000_000); // 5s - 1s
         expect(simulator.justCompletedDungeonRun).toBe(true);
+
+        simulator.checkEncounterEnd();
+        expect(simulator.zone.dungeonsCompleted).toBe(1);
+        expect(simulator.simResult.dungeonCompletionDropContext.count).toBe(1);
+        expect(simulator.simResult.totalDungeonCompletionDuration).toBe(4_000_000_000);
     });
 
     test('HZN-12: killing a non-final wave does not count a completion', () => {
@@ -437,27 +413,12 @@ describe('CombatSimulator.checkEncounterEnd - dungeon terminal accounting (TLA-0
         expect(simulator.justCompletedDungeonRun).toBe(false);
     });
 
-    test('HZN-11: a second checkEncounterEnd call with no new enemies never double-counts the same completion', () => {
-        const simulator = makeSimulator();
-        simulator.players = [makeAlivePlayer()];
-        simulator.zone = makeDungeonZone(3, 4);
-        simulator.dungeonRunStartTime = 1_000_000_000;
-        simulator.simulationTime = 5_000_000_000;
-        simulator.justCompletedDungeonRun = false;
-        seedWaveStart(simulator, '#3', 4_000_000_000);
-        simulator.enemies = [makeDeadEnemy()];
-
-        simulator.checkEncounterEnd();
-        expect(simulator.zone.dungeonsCompleted).toBe(1);
-
-        // this.enemies is now null - a stray re-check must be a no-op, not a second completion.
-        simulator.checkEncounterEnd();
-        expect(simulator.zone.dungeonsCompleted).toBe(1);
-    });
-
     test('HZN-07: a full-party wipe counts the failure immediately and resets wave progress, without waiting for the delayed restart', () => {
         const simulator = makeSimulator();
-        const deadPlayer = { hrid: 'player1', combatDetails: { currentHitpoints: 0, combatStats: {} } };
+        const deadPlayer = makeUnit();
+        deadPlayer.hrid = 'player1';
+        deadPlayer.combatDetails.currentHitpoints = 0;
+        deadPlayer.combatDetails.currentManapoints = 0;
         simulator.players = [deadPlayer];
         simulator.zone = makeDungeonZone(3, 2); // wiped partway through wave 1
         simulator.simulationTime = 3_000_000_000;
@@ -468,9 +429,16 @@ describe('CombatSimulator.checkEncounterEnd - dungeon terminal accounting (TLA-0
         expect(simulator.zone.dungeonsFailed).toBe(1);
         expect(simulator.zone.encountersKilled).toBe(1);
         expect(simulator.allPlayersDead).toBe(true);
-        // The delayed restart event was still scheduled (existing behavior preserved) - the failure
-        // above must not be double-counted when it eventually fires 3s later.
-        expect(simulator.eventQueue.minHeap.data.some((e) => e.type === CombatStartEvent.type)).toBe(true);
+        simulator.zone.getNextWave = () => {
+            simulator.zone.encountersKilled++;
+            return [];
+        };
+        const restart = simulator.eventQueue.getNextEvent();
+        expect(restart).toMatchObject({ type: CombatStartEvent.type, time: 6e9 });
+        simulator.processEvent(restart);
+        expect(simulator.zone.dungeonsFailed).toBe(1);
+        expect(deadPlayer.combatDetails.currentHitpoints).toBe(deadPlayer.combatDetails.maxHitpoints);
+        expect(deadPlayer.combatDetails.currentManapoints).toBe(deadPlayer.combatDetails.maxManapoints);
     });
 });
 
@@ -522,6 +490,8 @@ describe('CombatSimulator.startNewEncounter - dungeon run-start capture and post
         const player = makeUnit();
         player.combatDetails.currentHitpoints = 1;
         player.combatDetails.maxHitpoints = 500;
+        player.combatDetails.currentManapoints = 2;
+        player.combatDetails.maxManapoints = 100;
         simulator.players = [player];
         simulator.justCompletedDungeonRun = false;
 
@@ -529,9 +499,10 @@ describe('CombatSimulator.startNewEncounter - dungeon run-start capture and post
 
         expect(simulator.dungeonRunStartTime).toBe(5_000_000_000); // untouched
         expect(player.combatDetails.currentHitpoints).toBe(1); // not restored
+        expect(player.combatDetails.currentManapoints).toBe(2);
     });
 
-    test('a wipe restart (justCompletedDungeonRun still false) does not grant a free HP/MP restore', () => {
+    test('startNewEncounter alone skips the completion-only HP/MP restore after a wipe', () => {
         const simulator = makeSimulator();
         simulator.zone = makeDungeonZone(3);
         simulator.zone.encountersKilled = 1; // reset to 1 immediately at wipe-detection time
@@ -539,6 +510,8 @@ describe('CombatSimulator.startNewEncounter - dungeon run-start capture and post
         const player = makeUnit();
         player.combatDetails.currentHitpoints = 1;
         player.combatDetails.maxHitpoints = 500;
+        player.combatDetails.currentManapoints = 2;
+        player.combatDetails.maxManapoints = 100;
         simulator.players = [player];
         simulator.justCompletedDungeonRun = false;
 
@@ -546,6 +519,7 @@ describe('CombatSimulator.startNewEncounter - dungeon run-start capture and post
 
         expect(simulator.dungeonRunStartTime).toBe(30_000_000_000); // new attempt's start time captured
         expect(player.combatDetails.currentHitpoints).toBe(1); // not restored - this was a wipe, not a clear
+        expect(player.combatDetails.currentManapoints).toBe(2);
     });
 });
 
@@ -618,4 +592,20 @@ describe('CombatSimulator labyrinth attempt-count runs', () => {
         expect(result.labyAttemptCount).toBe(4);
         expect(result.simulatedTime).toBe(10e9);
     });
+});
+
+test('an unaffordable first trigger falls back to auto attack without trying the next ability', () => {
+    const simulator = makeSimulator();
+    const player = makeUnit();
+    simulator.players = [player];
+    simulator.enemies = [makeUnit()];
+    player.combatDetails.currentHitpoints = 1;
+    player.combatDetails.currentManapoints = 0;
+    player.abilities = [
+        { shouldTrigger: () => true, manaCost: 1 },
+        { shouldTrigger: () => true, manaCost: 0 },
+    ];
+    simulator.addNextAttackEvent(player);
+    expect(simulator.eventQueue.getNextEvent().type).toBe('autoAttack');
+    expect(simulator.eventQueue.peekNextEvent()).toBeUndefined();
 });

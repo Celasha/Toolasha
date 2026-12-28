@@ -1,5 +1,14 @@
 import { getGameData } from './game-data.js';
 
+function emptySkillTotals() {
+    return { stamina: 0, intelligence: 0, attack: 0, melee: 0, defense: 0, ranged: 0, magic: 0 };
+}
+
+function addResourceAmount(totals, unit, source, amount) {
+    const bySource = (totals[unit.hrid] ??= {});
+    bySource[source] = (bySource[source] || 0) + amount;
+}
+
 class SimResult {
     constructor(zone, numberOfPlayers) {
         this.deaths = {};
@@ -147,41 +156,25 @@ class SimResult {
         }
 
         if (!this.experienceGained[unit.hrid]) {
-            this.experienceGained[unit.hrid] = {
-                stamina: 0,
-                intelligence: 0,
-                attack: 0,
-                melee: 0,
-                defense: 0,
-                ranged: 0,
-                magic: 0,
-            };
+            this.experienceGained[unit.hrid] = emptySkillTotals();
         }
 
-        const experienceGainedRate = {
-            stamina: 0,
-            intelligence: 0,
-            attack: 0,
-            melee: 0,
-            defense: 0,
-            ranged: 0,
-            magic: 0,
-        };
+        const experienceGainedRate = emptySkillTotals();
 
         const primaryTraining = unit.combatDetails.combatStats.primaryTraining;
         experienceGainedRate[primaryTraining.split('/')[2]] = 0.3;
 
         const combatStyleDetailMap = getGameData().combatStyleDetailMap;
         const skillExpMap = combatStyleDetailMap[unit.combatDetails.combatStats.combatStyleHrid].skillExpMap;
-        const skillExpMapLength = Object.keys(skillExpMap).length;
 
         const focusTraining = unit.combatDetails.combatStats.focusTraining;
         if (focusTraining && skillExpMap[focusTraining]) {
             experienceGainedRate[focusTraining.split('/')[2]] += 0.7;
         } else {
-            Object.keys(skillExpMap).forEach((skillHrid) => {
-                experienceGainedRate[skillHrid.split('/')[2]] += 0.7 / skillExpMapLength;
-            });
+            const skills = Object.keys(skillExpMap);
+            for (const skillHrid of skills) {
+                experienceGainedRate[skillHrid.split('/')[2]] += 0.7 / skills.length;
+            }
         }
 
         for (const [type, rate] of Object.entries(experienceGainedRate)) {
@@ -230,65 +223,29 @@ class SimResult {
     }
 
     addHitpointsGained(unit, source, amount) {
-        if (!this.hitpointsGained[unit.hrid]) {
-            this.hitpointsGained[unit.hrid] = {};
-        }
-        if (!this.hitpointsGained[unit.hrid][source]) {
-            this.hitpointsGained[unit.hrid][source] = 0;
-        }
-
-        this.hitpointsGained[unit.hrid][source] += amount;
+        addResourceAmount(this.hitpointsGained, unit, source, amount);
     }
 
     addManapointsGained(unit, source, amount) {
-        if (!this.manapointsGained[unit.hrid]) {
-            this.manapointsGained[unit.hrid] = {};
-        }
-        if (!this.manapointsGained[unit.hrid][source]) {
-            this.manapointsGained[unit.hrid][source] = 0;
-        }
-
-        this.manapointsGained[unit.hrid][source] += amount;
+        addResourceAmount(this.manapointsGained, unit, source, amount);
     }
 
     setDropRateMultipliers(unit) {
-        if (!this.dropRateMultiplier[unit.hrid]) {
-            this.dropRateMultiplier[unit.hrid] = {};
-        }
         this.dropRateMultiplier[unit.hrid] = 1 + unit.combatDetails.combatStats.combatDropRate;
 
-        if (!this.rareFindMultiplier[unit.hrid]) {
-            this.rareFindMultiplier[unit.hrid] = {};
-        }
         this.rareFindMultiplier[unit.hrid] = 1 + unit.combatDetails.combatStats.combatRareFind;
 
-        if (!this.combatDropQuantity[unit.hrid]) {
-            this.combatDropQuantity[unit.hrid] = {};
-        }
         this.combatDropQuantity[unit.hrid] = unit.combatDetails.combatStats.combatDropQuantity;
 
-        if (!this.debuffOnLevelGap[unit.hrid]) {
-            this.debuffOnLevelGap[unit.hrid] = {};
-        }
         this.debuffOnLevelGap[unit.hrid] = unit.debuffOnLevelGap;
     }
 
     setManaUsed(unit) {
-        this.manaUsed[unit.hrid] = {};
-        for (const [key, value] of unit.abilityManaCosts.entries()) {
-            this.manaUsed[unit.hrid][key] = value;
-        }
+        this.manaUsed[unit.hrid] = Object.fromEntries(unit.abilityManaCosts);
     }
 
     addHitpointsSpent(unit, source, amount) {
-        if (!this.hitpointsSpent[unit.hrid]) {
-            this.hitpointsSpent[unit.hrid] = {};
-        }
-        if (!this.hitpointsSpent[unit.hrid][source]) {
-            this.hitpointsSpent[unit.hrid][source] = 0;
-        }
-
-        this.hitpointsSpent[unit.hrid][source] += amount;
+        addResourceAmount(this.hitpointsSpent, unit, source, amount);
     }
 
     addRanOutOfManaCount(unit, isOutOfMana, time) {

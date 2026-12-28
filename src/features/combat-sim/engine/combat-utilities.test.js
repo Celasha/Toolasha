@@ -48,9 +48,8 @@ describe('CombatUtilities.getEffectiveTaskDamage (CSIM-AUD-023) - target-aware t
         expect(CombatUtilities.getEffectiveTaskDamage(player, makeMonster('/monsters/wolf'))).toBe(0);
     });
 
-    test("a manual/imported party member with unknown task context (empty array) stays neutral, never inherits another player's task", () => {
+    test("a manual/imported party member with unknown task context stays neutral, never inherits another player's task", () => {
         const unknownTeammate = makePlayer(undefined, 0.15);
-        unknownTeammate.taskEligibleMonsterHrids = [];
         const monster = makeMonster('/monsters/bear');
 
         expect(CombatUtilities.getEffectiveTaskDamage(unknownTeammate, monster)).toBe(0);
@@ -77,7 +76,6 @@ function makeCombatant(overrides = {}) {
         isPlayer: true,
         hrid: 'attacker',
         taskEligibleMonsterHrids: [],
-        isWeakened: false,
         combatDetails: {
             currentHitpoints: 1_000_000,
             stabAccuracyRating: 1000,
@@ -180,7 +178,11 @@ describe('CombatUtilities.processAttack - target-aware Task Damage on direct hit
     });
 
     test('TD-05: an unknown/empty teammate task context (no taskEligibleMonsterHrids) stays neutral', () => {
-        const source = makeCombatant({ hrid: 'player1', taskEligibleMonsterHrids: undefined });
+        const source = makeCombatant({
+            hrid: 'player1',
+            taskEligibleMonsterHrids: undefined,
+            combatStats: { taskDamage: 0.5 },
+        });
         const target = makeCombatant({ hrid: '/monsters/bear' });
 
         const result = CombatUtilities.processAttack(source, target);
@@ -218,10 +220,11 @@ describe('CombatUtilities.processAttack - target-aware Task Damage on direct hit
             combatStats: { taskDamage: 0.3, physicalThorns: 1 },
         });
 
+        CombatUtilities.randomInt.mockImplementation((_minimum, maximum) => maximum);
         const result = CombatUtilities.processAttack(source, target);
 
-        // Primary hit gets the attacker's own Task Damage exactly once, unaffected by the target's
-        // unrelated thorns/task-damage configuration.
         expect(result.damageDone).toBe(150);
+        expect(CombatUtilities.randomInt).toHaveBeenNthCalledWith(2, 1, 13);
+        expect(result.thornDamageDone).toBe(13);
     });
 });

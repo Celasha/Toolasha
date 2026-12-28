@@ -16,6 +16,7 @@ vi.mock('../../core/config.js', () => ({
 
 vi.mock('./combat-sim-adapter.js', () => ({
     buildGameDataPayload: vi.fn(() => ({
+        abilityDetailMap: { '/abilities/a': { name: 'A' } },
         houseRoomDetailMap: {
             '/house_rooms/armory': {
                 name: 'Armory',
@@ -32,9 +33,13 @@ vi.mock('./combat-sim-adapter.js', () => ({
     calculateSimRevenue: vi.fn(() => ({ netPerHour: 0 })),
 }));
 
+vi.mock('../../utils/ability-cost-calculator.js', () => ({
+    calculateAbilityLevelUpCost: () => ({ cost: 1, isOutlier: false }),
+}));
+
 vi.mock('./combat-sim-runner.js', () => ({
     runSimulation: vi.fn(async ({ playerDTOs }) => {
-        mocks.simCalls.push(playerDTOs[0].houseRooms);
+        mocks.simCalls.push(structuredClone(playerDTOs[0]));
         return { experienceGained: { player1: {} }, deaths: {}, encounters: 0, totalDamageDealt: {} };
     }),
     runLabyrinthSimulation: vi.fn(),
@@ -71,8 +76,10 @@ describe('runUpgradeAnalysis - House Rooms mode skips skilling-only rooms when t
 
         expect(results.results).toHaveLength(1);
         expect(results.results[0].candidate.currentHrid).toBe('/house_rooms/armory');
-        // 1 baseline sim + 1 candidate sim (Armory only) = 2 total runSimulation calls
-        expect(mocks.simCalls).toHaveLength(2);
+        expect(mocks.simCalls.map((player) => player.houseRooms)).toEqual([
+            playerDTOs()[0].houseRooms,
+            { '/house_rooms/armory': 1, '/house_rooms/garden': 0 },
+        ]);
     });
 
     test('with the setting off, both rooms are simulated', async () => {
@@ -82,19 +89,21 @@ describe('runUpgradeAnalysis - House Rooms mode skips skilling-only rooms when t
         expect(results.results).toHaveLength(2);
         const simulatedHrids = results.results.map((r) => r.candidate.currentHrid).sort();
         expect(simulatedHrids).toEqual(['/house_rooms/armory', '/house_rooms/garden']);
-        // 1 baseline sim + 2 candidate sims = 3 total runSimulation calls
-        expect(mocks.simCalls).toHaveLength(3);
+        expect(mocks.simCalls.map((player) => player.houseRooms)).toEqual([
+            playerDTOs()[0].houseRooms,
+            { '/house_rooms/armory': 1, '/house_rooms/garden': 0 },
+            { '/house_rooms/armory': 0, '/house_rooms/garden': 1 },
+        ]);
     });
 
-    test('the setting has no effect on non-house modes', async () => {
-        mocks.skipSkillingRooms = true;
+    test.each([true, false])('skipping rooms %s retains eligible ability candidates', async (skip) => {
+        mocks.skipSkillingRooms = skip;
         const results = await runUpgradeAnalysis({
             ...baseParams,
             upgradeMode: 'ability_level',
-            playerDTOs: [{ hrid: 'player1', houseRooms: {}, abilities: [], equipment: {} }],
+            playerDTOs: [{ hrid: 'player1', equipment: {}, abilities: [{ hrid: '/abilities/a', level: 1 }] }],
         });
-        // No ability candidates generated from an empty abilities array - just confirms the mode
-        // guard doesn't throw or misbehave outside 'house'.
-        expect(results.results).toHaveLength(0);
+        expect(results.results).toHaveLength(1);
+        expect(mocks.simCalls.map((player) => player.abilities[0].level)).toEqual([1, 6]);
     });
 });

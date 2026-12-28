@@ -15,10 +15,6 @@ class IndexedMinHeap {
         this.data = [];
     }
 
-    get size() {
-        return this.data.length;
-    }
-
     push(event) {
         event._heapIndex = this.data.length;
         this.data.push(event);
@@ -130,19 +126,6 @@ class EventQueue {
     }
 
     /**
-     * Check if any event of the given type exists.
-     * @param {string} type
-     * @returns {boolean}
-     */
-    containsEventOfType(type) {
-        const data = this.minHeap.data;
-        for (let i = 0; i < data.length; i++) {
-            if (data[i].type === type) return true;
-        }
-        return false;
-    }
-
-    /**
      * Check if an event of the given type and hrid exists.
      * @param {string} type
      * @param {string} hrid
@@ -177,15 +160,7 @@ class EventQueue {
      * @returns {boolean} true if any events were cleared
      */
     clearByTypeAndSource(type, source) {
-        let cleared = false;
-        const data = this.minHeap.data;
-        for (let i = data.length - 1; i >= 0; i--) {
-            if (data[i].type === type && data[i].source === source) {
-                this.minHeap.remove(data[i]);
-                cleared = true;
-            }
-        }
-        return cleared;
+        return this.clearMatching((event) => event.type === type && event.source === source);
     }
 
     /**
@@ -195,15 +170,7 @@ class EventQueue {
      * @returns {boolean}
      */
     clearByTypeAndHrid(type, hrid) {
-        let cleared = false;
-        const data = this.minHeap.data;
-        for (let i = data.length - 1; i >= 0; i--) {
-            if (data[i].type === type && data[i].hrid === hrid) {
-                this.minHeap.remove(data[i]);
-                cleared = true;
-            }
-        }
-        return cleared;
+        return this.clearMatching((event) => event.type === type && event.hrid === hrid);
     }
 
     /**
@@ -211,12 +178,7 @@ class EventQueue {
      * @param {Object} unit
      */
     clearEventsForUnit(unit) {
-        const data = this.minHeap.data;
-        for (let i = data.length - 1; i >= 0; i--) {
-            if (data[i].source === unit || data[i].target === unit) {
-                this.minHeap.remove(data[i]);
-            }
-        }
+        this.clearMatching((event) => event.source === unit || event.target === unit);
     }
 
     /**
@@ -224,12 +186,7 @@ class EventQueue {
      * @param {string} type
      */
     clearEventsOfType(type) {
-        const data = this.minHeap.data;
-        for (let i = data.length - 1; i >= 0; i--) {
-            if (data[i].type === type) {
-                this.minHeap.remove(data[i]);
-            }
-        }
+        this.clearMatching((event) => event.type === type);
     }
 
     /**
@@ -245,28 +202,22 @@ class EventQueue {
      * @returns {boolean}
      */
     clearMatching(fn) {
-        let cleared = false;
         const data = this.minHeap.data;
-        for (let i = data.length - 1; i >= 0; i--) {
-            if (fn(data[i])) {
+        let cleared = false;
+        let rescan;
+        do {
+            rescan = false;
+            for (let i = data.length - 1; i >= 0; i--) {
+                if (!fn(data[i])) continue;
+                const last = data[data.length - 1];
                 this.minHeap.remove(data[i]);
                 cleared = true;
+                // Only a sift up moves an unchecked parent into the scanned suffix.
+                // Finish this pass in the original order to preserve ties.
+                if (last._heapIndex >= 0 && last._heapIndex < i) rescan = true;
             }
-        }
+        } while (rescan);
         return cleared;
-    }
-
-    /**
-     * Generic getMatching for complex predicates.
-     * @param {Function} fn - Predicate
-     * @returns {Object|null}
-     */
-    getMatching(fn) {
-        const data = this.minHeap.data;
-        for (let i = 0; i < data.length; i++) {
-            if (fn(data[i])) return data[i];
-        }
-        return null;
     }
 }
 
