@@ -41,6 +41,24 @@ export const DUNGEON_CHEST_CHEST_KEYS = {
 };
 
 /**
+ * A container's value before market tax: its expected value (which has the tax on its contents
+ * already taken off) plus that tax. Combat Statistics shows loot before tax and the tax on its own
+ * row, so a chest is counted the same way as a drop that is sold directly.
+ * @param {string} itemHrid - Container item HRID
+ * @returns {{gross: number, tax: number}|null} Per-container value before tax and the tax in it,
+ *   or null when the container has no expected value
+ */
+export function getContainerGrossValue(itemHrid) {
+    const ev =
+        expectedValueCalculator.getCachedValue(itemHrid) || expectedValueCalculator.calculateSingleContainer(itemHrid);
+    if (ev === null || !(ev > 0)) {
+        return null;
+    }
+    const tax = expectedValueCalculator.getContainerTax?.(itemHrid) || 0;
+    return { gross: ev + tax, tax };
+}
+
+/**
  * Calculate total income from loot
  * @param {Object} lootMap - totalLootMap from player data
  * @returns {Object} { ask: number, bid: number, isOutlier: boolean }
@@ -64,13 +82,11 @@ export function calculateIncome(lootMap) {
         } else {
             const itemDetails = dataManager.getItemDetails(loot.itemHrid);
             if (itemDetails?.isOpenable) {
-                // Openable containers (chests, crates, etc.): use expected value
-                const ev =
-                    expectedValueCalculator.getCachedValue(loot.itemHrid) ||
-                    expectedValueCalculator.calculateSingleContainer(loot.itemHrid);
-                if (ev !== null && ev > 0) {
-                    totalAsk += ev * itemCount;
-                    totalBid += ev * itemCount;
+                // Openable containers (chests, crates, etc.): expected value, before market tax
+                const container = getContainerGrossValue(loot.itemHrid);
+                if (container) {
+                    totalAsk += container.gross * itemCount;
+                    totalBid += container.gross * itemCount;
                 }
             } else {
                 // Other items: get market price
@@ -114,7 +130,10 @@ export function calculateIncomeBreakdown(lootMap) {
         const evData = expectedValueCalculator.isInitialized
             ? expectedValueCalculator.calculateExpectedValue(loot.itemHrid)
             : null;
-        const evPerChest = evData?.expectedValue ?? 0;
+        // Before market tax, like the Income row this breaks down
+        const evPerChest = evData
+            ? (evData.expectedValue ?? 0) + (expectedValueCalculator.getContainerTax?.(loot.itemHrid) || 0)
+            : 0;
         const totalValue = evPerChest * loot.count;
 
         breakdown.push({
@@ -384,10 +403,8 @@ export function getLootValueEach(itemHrid, itemDetails) {
         return { ask: 1, bid: 1 };
     }
     if (itemDetails?.isOpenable) {
-        const ev =
-            expectedValueCalculator.getCachedValue(itemHrid) ||
-            expectedValueCalculator.calculateSingleContainer(itemHrid);
-        return ev !== null && ev > 0 ? { ask: ev, bid: ev } : null;
+        const container = getContainerGrossValue(itemHrid);
+        return container ? { ask: container.gross, bid: container.gross } : null;
     }
     const prices = getItemPrices(itemHrid);
     return prices ? { ask: prices.ask, bid: prices.bid } : null;
@@ -432,11 +449,9 @@ export function formatLootList(lootMap) {
         if (loot.itemHrid === '/items/coin') {
             totalValue = loot.count;
         } else if (itemDetails?.isOpenable) {
-            const ev =
-                expectedValueCalculator.getCachedValue(loot.itemHrid) ||
-                expectedValueCalculator.calculateSingleContainer(loot.itemHrid);
-            if (ev !== null && ev > 0) {
-                totalValue = ev * loot.count;
+            const container = getContainerGrossValue(loot.itemHrid);
+            if (container) {
+                totalValue = container.gross * loot.count;
             }
         } else {
             const prices = marketAPI.getPrice(loot.itemHrid);
@@ -522,7 +537,15 @@ export function calculatePlayerStats(
     // use. Applied as a share of each side's income, so the ask and bid columns each lose the tax
     // fraction of their own figure.
     const lootValuation = calculateValuedRevenue(Object.values(playerData.loot || {}));
-    const taxFraction = lootValuation.gross > 0 ? lootValuation.tax / lootValuation.gross : 0;
+    // A container's expected value has the tax on its contents taken off already, so the valuation
+    // above sees none on it. Add that tax back to both sides: income counts containers before tax.
+    let containerTax = 0;
+    for (const loot of Object.values(playerData.loot || {})) {
+        if (!dataManager.getItemDetails(loot.itemHrid)?.isOpenable) continue;
+        containerTax += (getContainerGrossValue(loot.itemHrid)?.tax || 0) * (loot.count || 0);
+    }
+    const lootGross = lootValuation.gross + containerTax;
+    const taxFraction = lootGross > 0 ? (lootValuation.tax + containerTax) / lootGross : 0;
     const dailyMarketTax = {
         ask: dailyIncomeAsk * taxFraction,
         bid: dailyIncomeBid * taxFraction,

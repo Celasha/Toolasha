@@ -576,6 +576,40 @@ class ExpectedValueCalculator {
     }
 
     /**
+     * Market tax already taken off inside a container's expected value: the tax on every drop that
+     * is sold on the market, and on the same inside any container it holds. Expected value plus
+     * this is the container's value before tax.
+     * @param {string} containerHrid - Container item HRID
+     * @param {Set<string>} [seen] - Containers already on this path (guards a drop table loop)
+     * @returns {number} Tax in gold for one container, 0 when it cannot be valued
+     */
+    getContainerTax(containerHrid, seen = new Set()) {
+        const dropTable = dataManager.getInitClientData()?.openableLootDropMap?.[containerHrid];
+        if (!dropTable || seen.has(containerHrid)) {
+            return 0;
+        }
+        const path = new Set(seen).add(containerHrid);
+
+        let tax = 0;
+        for (const drop of dropTable) {
+            const dropRate = drop.dropRate || 0;
+            const avgCount = ((drop.minCount || 0) + (drop.maxCount || 0)) / 2;
+            if (dropRate <= 0 || avgCount <= 0) continue;
+
+            // Same resolver and options as calculateSingleContainer, so the two always agree
+            const resolved = this.resolveSellSideValue(drop.itemHrid, 0, { allowIndirect: true });
+            if (!resolved) continue;
+
+            if (resolved.needsTax) {
+                tax += avgCount * dropRate * resolved.value * this.MARKET_TAX;
+            } else if (resolved.source === 'expectedValue') {
+                tax += avgCount * dropRate * this.getContainerTax(drop.itemHrid, path);
+            }
+        }
+        return tax;
+    }
+
+    /**
      * Invalidate cache (call when market data refreshes)
      */
     invalidateCache() {
