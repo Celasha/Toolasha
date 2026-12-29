@@ -2525,6 +2525,7 @@ export default {
         limitLabelMax: 'max',
         limitLabelUpgrade: 'upgrade',
         limitLabelUpgradeLimit: 'upgrade limit',
+        materialsOnHand: (p) => `materials on hand: ${p.count}`,
         matsLabel: 'Mats:',
         profitLabel: 'Profit:',
         protections: (p) => `~${p.count} protections`,

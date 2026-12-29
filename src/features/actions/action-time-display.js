@@ -72,6 +72,7 @@ function unavailableTiming(isInfinite, isEnhancing) {
         isTrulyInfinite: isInfinite,
         isInfinite,
         materialLimit: null,
+        materialShortfall: null,
         limitType: null,
         limitLabel: '',
         isEnhancing,
@@ -537,7 +538,9 @@ export class ActionTimeDisplay {
                 const actionDetails = dataManager.getActionDetails(actionObj.actionHrid);
                 if (!actionDetails) continue;
 
-                const result = this.calculateSingleQueueActionTime(actionObj, actionDetails, inventoryLookup);
+                const result = this.calculateSingleQueueActionTime(actionObj, actionDetails, inventoryLookup, null, {
+                    capToMaterials: false,
+                });
 
                 if (result.timingUnavailable) {
                     hasTimingUnavailable = true;
@@ -547,24 +550,9 @@ export class ActionTimeDisplay {
                     accumulatedTime += result.actionTimeSeconds;
                 }
 
-                // Format time text
-                let timeText;
-                if (result.timingUnavailable) {
-                    timeText = '[?]';
-                } else if (result.isTrulyInfinite) {
-                    timeText = '[∞]';
-                } else if (result.isInfinite && result.materialLimit !== null) {
-                    const timeStr = timeReadable(result.totalTime);
-                    timeText = `[${timeStr} · ${result.limitLabel}: ${this.formatLargeNumber(result.materialLimit)}]`;
-                } else {
-                    const timeStr = timeReadable(result.totalTime);
-                    timeText = `[${timeStr}]`;
-                }
-
-                // Add completion time
-                if (!hasInfinite && !hasTimingUnavailable) {
-                    timeText += buildCompletionText(accumulatedTime);
-                }
+                const completionText =
+                    !hasInfinite && !hasTimingUnavailable ? buildCompletionText(accumulatedTime) : '';
+                const timeText = this.buildQueueRowText(result, completionText);
 
                 this.appendTimeToActionDiv(actionDiv, timeText);
             }
@@ -632,6 +620,29 @@ export class ActionTimeDisplay {
     }
 
     /**
+     * Text for one queued row, shared by the hover tooltip and the Queued Actions menu
+     * @param {Object} result - calculateSingleQueueActionTime result
+     * @param {string} completionText - Completion time suffix, or ''
+     * @returns {string}
+     */
+    buildQueueRowText(result, completionText) {
+        if (result.timingUnavailable) return '[?]';
+        if (result.isTrulyInfinite) return '[∞]';
+
+        const timeStr = timeReadable(result.totalTime);
+        if (result.isInfinite && result.materialLimit !== null) {
+            return `[${timeStr} · ${result.limitLabel}: ${this.formatLargeNumber(result.materialLimit)}]${completionText}`;
+        }
+
+        let text = `[${timeStr}]${completionText}`;
+        if (result.materialShortfall !== null) {
+            const count = this.formatLargeNumber(result.materialShortfall);
+            text += ` · ${t('actionTimeDisplay.materialsOnHand', { count })}`;
+        }
+        return text;
+    }
+
+    /**
      * Calculate time for the currently active action (for total time calculation)
      * @param {Array} currentActions - All current actions from dataManager
      * @param {Object} inventoryLookup - Inventory lookup map
@@ -671,9 +682,18 @@ export class ActionTimeDisplay {
      * @param {Object} inventoryLookup - Inventory lookup map
      * @param {{equipment: Map, drinks: Array}|null} [actionContext=null] - Atomic context. When
      *   omitted, defaults to the predictive live/saved action context.
-     * @returns {Object} { totalTime, actionTimeSeconds, count, baseActionsNeeded, isTrulyInfinite, isInfinite, materialLimit, limitType, limitLabel, isEnhancing }
+     * @param {{capToMaterials?: boolean}} [options] - capToMaterials: end a counted action where
+     *   the materials on hand run out. Right for the running action; queued rows pass false, because
+     *   earlier rows may consume or produce materials before they start.
+     * @returns {Object} { totalTime, actionTimeSeconds, count, baseActionsNeeded, isTrulyInfinite, isInfinite, materialLimit, materialShortfall, limitType, limitLabel, isEnhancing }
      */
-    calculateSingleQueueActionTime(actionObj, actionDetails, inventoryLookup, actionContext = null) {
+    calculateSingleQueueActionTime(
+        actionObj,
+        actionDetails,
+        inventoryLookup,
+        actionContext = null,
+        { capToMaterials = true } = {}
+    ) {
         const isEnhancing = actionDetails.type === '/action_types/enhancing';
         const isInfinite = !actionObj.hasMaxCount || actionObj.actionHrid.includes('/combat/');
 
@@ -683,6 +703,7 @@ export class ActionTimeDisplay {
         let baseActionsNeeded = 0;
         let isTrulyInfinite = false;
         let materialLimit = null;
+        let materialShortfall = null;
         let limitType = null;
 
         if (isEnhancing) {
@@ -722,9 +743,11 @@ export class ActionTimeDisplay {
 
             if (!isInfinite) {
                 const requestedCount = actionObj.maxCount - actionObj.currentCount;
-                if (materialLimit !== null && materialLimit < requestedCount) {
+                const isShort = materialLimit !== null && materialLimit < requestedCount;
+                if (isShort && capToMaterials) {
                     count = materialLimit;
                 } else {
+                    if (isShort) materialShortfall = materialLimit;
                     count = requestedCount;
                     // The requested count itself is the binding constraint here, not the resource
                     // limit (if any) - clear limitType so callers don't misreport this as a
@@ -758,6 +781,7 @@ export class ActionTimeDisplay {
             isTrulyInfinite,
             isInfinite,
             materialLimit,
+            materialShortfall,
             limitType,
             limitLabel: getLimitLabel(limitType),
             isEnhancing,
@@ -1313,10 +1337,10 @@ export class ActionTimeDisplay {
             itemsPerHour = actionsPerHourWithEfficiency;
         }
 
-        // Calculate material limit for infinite actions
+        // Calculate material limit
         let materialLimit = null;
         let limitType = null;
-        if (!action.hasMaxCount) {
+        {
             // Get inventory and calculate Artisan bonus
             const inventory = dataManager.getInventory();
             const inventoryLookup = this.buildInventoryLookup(inventory);
@@ -1329,6 +1353,12 @@ export class ActionTimeDisplay {
                 materialLimit = limitResult.maxActions;
                 limitType = limitResult.limitType;
             }
+        }
+
+        // A counted action is only limited when its materials run out before the count does
+        if (action.hasMaxCount && materialLimit !== null && materialLimit >= action.maxCount - action.currentCount) {
+            materialLimit = null;
+            limitType = null;
         }
 
         let limitingItemHrid = null;
@@ -1355,12 +1385,12 @@ export class ActionTimeDisplay {
         // Get remaining actions for time calculation
         // For infinite actions, use material limit if available, then inventory count
         let remainingQueuedActions;
-        if (action.hasMaxCount) {
+        if (materialLimit !== null) {
+            // Limited by materials (materialLimit is queued actions)
+            remainingQueuedActions = materialLimit;
+        } else if (action.hasMaxCount) {
             // Finite action: maxCount is the target, currentCount is progress toward that target
             remainingQueuedActions = action.maxCount - action.currentCount;
-        } else if (materialLimit !== null) {
-            // Infinite action limited by materials (materialLimit is queued actions)
-            remainingQueuedActions = materialLimit;
         } else if (inventoryCount !== null) {
             // Infinite action: currentCount is lifetime total, so just use inventory count directly
             remainingQueuedActions = inventoryCount;
@@ -2469,109 +2499,29 @@ export class ActionTimeDisplay {
             if (currentAction) {
                 const actionDetails = dataManager.getActionDetails(currentAction.actionHrid);
                 if (actionDetails) {
-                    const isEnhancing = actionDetails.type === '/action_types/enhancing';
+                    // Current action is already running: use the proven live setup.
+                    const result = this.calculateSingleQueueActionTime(
+                        currentAction,
+                        actionDetails,
+                        inventoryLookup,
+                        resolveCurrentActionContext(actionDetails.type)
+                    );
 
-                    // Check if infinite BEFORE calculating count
-                    const isInfinite = !currentAction.hasMaxCount || currentAction.actionHrid.includes('/combat/');
-
-                    let actionTimeSeconds = 0; // Time spent on this action (for profit calculation)
-                    let count = 0; // Queued action count for profit calculation
-                    let baseActionsNeeded = 0; // Time-consuming actions for time calculation
-
-                    if (isEnhancing) {
-                        // Enhancing: use enhancement-specific time calculation
-                        const enhancingTime = this.calculateEnhancingQueueTime(
-                            currentAction,
-                            actionDetails,
-                            inventoryLookup
-                        );
-                        if (enhancingTime?.timingUnavailable) {
-                            hasTimingUnavailable = true;
-                        } else if (enhancingTime) {
-                            accumulatedTime += enhancingTime.totalTime;
-                        } else if (isInfinite) {
-                            hasInfinite = true;
-                        }
-                    } else if (isInfinite) {
-                        // Check for material limit on infinite actions
-                        const currentContext = resolveCurrentActionContext(actionDetails.type);
-                        const equipment = currentContext.equipment;
-                        const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-                        const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
-                        const artisanBonus = parseArtisanBonus(
-                            currentContext.drinks,
-                            itemDetailMap,
-                            drinkConcentration
-                        );
-
-                        // Current action is already running: use the proven live setup.
-                        const timeData = this.calculateActionTime(
-                            actionDetails,
-                            currentAction.actionHrid,
-                            currentContext
-                        );
-                        if (timeData) {
-                            const { actionTime, totalEfficiency } = timeData;
-                            const limitResult = this.calculateMaterialLimit(
-                                actionDetails,
-                                inventoryLookup,
-                                artisanBonus,
-                                currentAction
-                            );
-
-                            const materialLimit = limitResult?.maxActions || null;
-
-                            if (materialLimit !== null) {
-                                // Material-limited infinite action - calculate time
-                                count = materialLimit; // Max queued actions based on materials
-                                const avgActionsPerBaseAction = calculateEfficiencyMultiplier(totalEfficiency);
-                                baseActionsNeeded = Math.ceil(count / avgActionsPerBaseAction);
-                                const elapsedInCurrentUnit = dataManager.getElapsedSecondsInCurrentUnit(
-                                    currentAction.id,
-                                    currentAction.currentCount,
-                                    actionTime
-                                );
-                                const totalTime = Math.max(0, baseActionsNeeded * actionTime - elapsedInCurrentUnit);
-                                accumulatedTime += totalTime;
-                                actionTimeSeconds = totalTime;
-                            }
-                        } else {
-                            // Could not calculate action time
-                            hasInfinite = true;
-                        }
+                    if (result.timingUnavailable) {
+                        hasTimingUnavailable = true;
+                    } else if (result.isTrulyInfinite) {
+                        hasInfinite = true;
                     } else {
-                        count = currentAction.maxCount - currentAction.currentCount;
-                        const timeData = this.calculateActionTime(
-                            actionDetails,
-                            currentAction.actionHrid,
-                            resolveCurrentActionContext(actionDetails.type)
-                        );
-                        if (timeData) {
-                            const { actionTime, totalEfficiency } = timeData;
-
-                            // Calculate average queued actions per time-consuming action
-                            const avgActionsPerBaseAction = calculateEfficiencyMultiplier(totalEfficiency);
-
-                            // Calculate time-consuming actions needed
-                            baseActionsNeeded = Math.ceil(count / avgActionsPerBaseAction);
-                            const elapsedInCurrentUnit = dataManager.getElapsedSecondsInCurrentUnit(
-                                currentAction.id,
-                                currentAction.currentCount,
-                                actionTime
-                            );
-                            const totalTime = Math.max(0, baseActionsNeeded * actionTime - elapsedInCurrentUnit);
-                            accumulatedTime += totalTime;
-                            actionTimeSeconds = totalTime;
-                        }
+                        accumulatedTime += result.actionTimeSeconds;
                     }
 
                     // Store action for profit calculation (done async after UI renders)
                     // Skip enhancing actions — no profit applies
-                    if (actionTimeSeconds > 0 && !isEnhancing) {
+                    if (result.actionTimeSeconds > 0 && !result.isEnhancing) {
                         actionsToCalculate.push({
                             actionHrid: currentAction.actionHrid,
                             primaryItemHash: currentAction.primaryItemHash || null,
-                            count: count,
+                            count: result.count,
                         });
                     }
                 }
@@ -2623,91 +2573,17 @@ export class ActionTimeDisplay {
                     continue;
                 }
 
-                const isEnhancing = actionDetails.type === '/action_types/enhancing';
+                const result = this.calculateSingleQueueActionTime(actionObj, actionDetails, inventoryLookup, null, {
+                    capToMaterials: false,
+                });
+                const { actionTimeSeconds, count, isTrulyInfinite, isEnhancing } = result;
 
-                // Check if infinite BEFORE calculating count
-                const isInfinite = !actionObj.hasMaxCount || actionObj.actionHrid.includes('/combat/');
-
-                let totalTime;
-                let actionTimeSeconds = 0;
-                let baseActionsNeeded = 0;
-                let count = 0;
-                let isTrulyInfinite = false;
-                let isRowTimingUnavailable = false;
-                let materialLimit = null;
-                let limitType = null;
-
-                if (isEnhancing) {
-                    // Enhancing: use enhancement-specific time calculation
-                    const enhancingTime = this.calculateEnhancingQueueTime(actionObj, actionDetails, inventoryLookup);
-                    if (enhancingTime?.timingUnavailable) {
-                        isRowTimingUnavailable = true;
-                        hasTimingUnavailable = true;
-                        totalTime = 0;
-                    } else if (enhancingTime) {
-                        totalTime = enhancingTime.totalTime;
-                        accumulatedTime += enhancingTime.totalTime;
-                    } else if (isInfinite) {
-                        isTrulyInfinite = true;
-                        hasInfinite = true;
-                        totalTime = Infinity;
-                    } else {
-                        totalTime = 0;
-                    }
+                if (result.timingUnavailable) {
+                    hasTimingUnavailable = true;
+                } else if (isTrulyInfinite) {
+                    hasInfinite = true;
                 } else {
-                    // Non-enhancing future queue entry: use the prediction context selected for
-                    // that action type (saved loadout when enabled, current setup otherwise).
-                    const queuedContext = resolveActionContext(actionDetails.type);
-                    const timeData = this.calculateActionTime(actionDetails, actionObj.actionHrid, queuedContext);
-                    if (!timeData) continue;
-
-                    const { actionTime, totalEfficiency } = timeData;
-
-                    // Calculate material limit from the same prediction context.
-                    if (isInfinite) {
-                        const equipment = queuedContext.equipment;
-                        const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-                        const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
-                        const artisanBonus = parseArtisanBonus(queuedContext.drinks, itemDetailMap, drinkConcentration);
-
-                        const limitResult = this.calculateMaterialLimit(
-                            actionDetails,
-                            inventoryLookup,
-                            artisanBonus,
-                            actionObj
-                        );
-
-                        if (limitResult) {
-                            materialLimit = limitResult.maxActions;
-                            limitType = limitResult.limitType;
-                        }
-                    }
-
-                    // Determine if truly infinite (no material limit)
-                    isTrulyInfinite = isInfinite && materialLimit === null;
-
-                    if (isTrulyInfinite) {
-                        hasInfinite = true;
-                    }
-
-                    // Calculate count for finite actions or material-limited infinite actions
-                    if (!isInfinite) {
-                        count = actionObj.maxCount - actionObj.currentCount;
-                    } else if (materialLimit !== null) {
-                        count = materialLimit;
-                    }
-
-                    // Calculate total time for this action
-                    if (isTrulyInfinite) {
-                        totalTime = Infinity;
-                    } else {
-                        // Calculate time-consuming actions needed
-                        const avgActionsPerBaseAction = calculateEfficiencyMultiplier(totalEfficiency);
-                        baseActionsNeeded = Math.ceil(count / avgActionsPerBaseAction);
-                        totalTime = baseActionsNeeded * actionTime;
-                        accumulatedTime += totalTime;
-                        actionTimeSeconds = totalTime;
-                    }
+                    accumulatedTime += actionTimeSeconds;
                 }
 
                 // Store action for profit calculation (done async after UI renders)
@@ -2742,18 +2618,7 @@ export class ActionTimeDisplay {
                         margin-top: 2px;
                     `;
 
-                    if (isRowTimingUnavailable) {
-                        timeDiv.textContent = '[?]';
-                    } else if (isTrulyInfinite) {
-                        timeDiv.textContent = '[∞]';
-                    } else if (isInfinite && materialLimit !== null) {
-                        const limitLabel = getLimitLabel(limitType);
-                        const timeStr = timeReadable(totalTime);
-                        timeDiv.textContent = `[${timeStr} · ${limitLabel}: ${this.formatLargeNumber(materialLimit)}]${completionText}`;
-                    } else {
-                        const timeStr = timeReadable(totalTime);
-                        timeDiv.textContent = `[${timeStr}]${completionText}`;
-                    }
+                    timeDiv.textContent = this.buildQueueRowText(result, completionText);
 
                     if (actionTextContainer) {
                         actionTextContainer.appendChild(timeDiv);

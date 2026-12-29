@@ -436,6 +436,7 @@ export default {
         limitLabelMax: '最大',
         limitLabelUpgrade: '升级',
         limitLabelUpgradeLimit: '升级上限',
+        materialsOnHand: (p) => `现有材料可做：${p.count}`,
         matsLabel: '材料：',
         profitLabel: '利润：',
         protections: (p) => `约 ${p.count} 次保护`,

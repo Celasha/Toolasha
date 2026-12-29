@@ -1421,3 +1421,53 @@ describe('ActionTimeDisplay combat header keeps the loot chips from stretching t
         expect(lootContainer.style.minWidth).toBe('');
     });
 });
+
+describe('ActionTimeDisplay queued rows: the tooltip and the menu agree when materials are short', () => {
+    let instance;
+    const details = {
+        name: 'Iron Bar',
+        type: '/action_types/cheesesmithing',
+        inputItems: [{ itemHrid: '/items/iron', count: 1 }],
+    };
+    const queued = {
+        id: 2,
+        hasMaxCount: true,
+        maxCount: 100,
+        currentCount: 0,
+        actionHrid: '/actions/cheesesmithing/iron_bar',
+    };
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+        instance = new ActionTimeDisplay();
+        config.getSetting.mockImplementation((key) => key === 'actionQueue');
+        calculateActionStats.mockReturnValue({ actionTime: 10, totalEfficiency: 0 });
+        dataManager.getCurrentActions.mockReturnValue([queued]);
+        dataManager.getActionDetails.mockReturnValue(details);
+        dataManager.getInventory.mockReturnValue([
+            { itemHrid: '/items/iron', count: 40, itemLocationHrid: '/item_locations/inventory' },
+        ]);
+    });
+
+    afterEach(() => {
+        config.getSetting.mockImplementation(() => false);
+        dataManager.getCurrentActions.mockReturnValue([]);
+        dataManager.getInventory.mockReturnValue([]);
+    });
+
+    test('both show the requested count’s time and say how many the materials cover', () => {
+        const menu = makeQueueMenu([{ ordinal: 2, name: 'Iron Bar' }]);
+        instance.injectQueueTimes(menu);
+        const menuText = menu.querySelector('.mwi-queue-action-time').textContent;
+        menu.remove();
+
+        const tooltip = makeQueueMenu([{ ordinal: 2, name: 'Iron Bar' }]);
+        instance.injectQueueTimesTooltip(tooltip);
+        const tooltipText = tooltip.querySelector('.mwi-queue-action-time').textContent;
+
+        expect(menuText).toBe(tooltipText);
+        expect(menuText).toContain('[1000s]');
+        expect(menuText).toContain('materials on hand: 40');
+    });
+});
