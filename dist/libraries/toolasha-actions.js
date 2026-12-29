@@ -1,11 +1,11 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.43.0
+ * Version: 3.43.1
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (dataManager, config, domObserver, i18n_js, enhancementConfig_js, enhancementCalculator_js, profitConstants_js, formatters_js, marketData_js, warningIcon_js, domObserverHelpers_js, bonusRevenueCalculator_js, efficiency_js, profitHelpers_js, profitCalculator, uiComponents_js, actionPanelHelper_js, loadoutState, storage, dom_js, timerRegistry_js, marketplaceSession_js, actionOutputIndex_js, teaParser_js, marketAPI, marketValuesAPI, tooltipObserver, alchemyProfitCalculator, actionCalculator_js, cleanupRegistry_js, buffParser_js, equipmentParser_js, experienceParser_js, reactInput_js, experienceCalculator_js, materialCalculator_js, expectedValueCalculator, houseEfficiency_js) {
+(function (dataManager, config, domObserver, i18n_js, enhancementConfig_js, enhancementCalculator_js, profitConstants_js, formatters_js, marketData_js, warningIcon_js, domObserverHelpers_js, bonusRevenueCalculator_js, efficiency_js, profitHelpers_js, profitCalculator, uiComponents_js, actionPanelHelper_js, loadoutState, storage, dom_js, timerRegistry_js, marketplaceSession_js, actionOutputIndex_js, teaParser_js, marketAPI, marketValuesAPI, tooltipObserver, alchemyProfitCalculator, actionCalculator_js, cleanupRegistry_js, buffParser_js, equipmentParser_js, experienceParser_js, reactInput_js, experienceCalculator_js, houseEfficiency_js, materialCalculator_js) {
     'use strict';
 
     /**
@@ -42,28 +42,15 @@
      * @returns {HTMLElement|null}
      */
     function renderInlineXpRate(panel, xpPerHour, { approximate = false, owner } = {}) {
-        const existing = panel?.querySelector(`${INLINE_RATE_SELECTOR}[data-mwi-inline-xp-owner="${owner || ''}"]`);
-
-        if (!Number.isFinite(xpPerHour) || xpPerHour <= 0) {
-            existing?.remove();
-            return null;
-        }
-
-        const experienceRow = findNativeExperienceRow(panel);
-        if (!experienceRow) {
-            existing?.remove();
-            return null;
-        }
-
-        // A React rerender can replace the native row while leaving a stale Toolasha
-        // node elsewhere in the panel. Always keep exactly one node on the live row.
-        panel.querySelectorAll(`${INLINE_RATE_SELECTOR}[data-mwi-inline-xp-owner="${owner || ''}"]`).forEach((node) => {
-            if (node.parentElement !== experienceRow) node.remove();
+        const experienceRow = Number.isFinite(xpPerHour) && xpPerHour > 0 ? findNativeExperienceRow(panel) : null;
+        let rate;
+        // Preserve exactly one marker for this owner on the live row after a React remount.
+        panel?.querySelectorAll(`${INLINE_RATE_SELECTOR}[data-mwi-inline-xp-owner="${owner || ''}"]`).forEach((node) => {
+            if (!rate && node.parentElement === experienceRow) rate = node;
+            else node.remove();
         });
-
-        const rate =
-            experienceRow.querySelector(`${INLINE_RATE_SELECTOR}[data-mwi-inline-xp-owner="${owner || ''}"]`) ||
-            document.createElement('span');
+        if (!experienceRow) return null;
+        rate ??= document.createElement('span');
 
         rate.setAttribute('data-mwi-inline-xp-rate', 'true');
         rate.setAttribute('data-mwi-inline-xp-owner', owner || '');
@@ -127,7 +114,6 @@
         const stack = [fiber];
         while (stack.length > 0) {
             const f = stack.pop();
-            if (!f) continue;
             try {
                 const props = f.memoizedProps || {};
                 if (props.i18n && typeof props.i18n.t === 'function') {
@@ -308,6 +294,18 @@
         }).format(num);
     }
 
+    function enhancementInputs(params, itemLevel) {
+        return {
+            enhancingLevel: params.enhancingLevel,
+            houseLevel: params.houseLevel,
+            toolBonus: params.toolBonus,
+            speedBonus: params.speedBonus,
+            itemLevel,
+            blessedTea: params.teas.blessed,
+            guzzlingBonus: params.guzzlingBonus,
+        };
+    }
+
     /**
      * Read the currently selected enhancement target directly from the native UI.
      * @param {HTMLElement} panel
@@ -335,7 +333,7 @@
         const primaryContainer = panel?.querySelector('[class*="primaryItemSelectorContainer"]');
         const itemName = primaryContainer?.querySelector('[class*="Item_name"]')?.textContent?.trim() || '';
         const match = itemName.match(/\+(\d+)$/);
-        return match ? Math.max(0, Math.min(19, Number.parseInt(match[1], 10))) : 0;
+        return match ? Math.min(19, Number.parseInt(match[1], 10)) : 0;
     }
 
     /**
@@ -356,7 +354,7 @@
         for (let level = 0; level < targetLevel; level++) {
             const visits = Number(calculation.visitCounts[level]) || 0;
             const successRate = (Number(calculation.successRates[level]?.actualRate) || 0) / 100;
-            const enhancementMultiplier = level === 0 ? 1 : level + 1;
+            const enhancementMultiplier = level + 1;
             // MWI client: 1.4 × Wisdom × (enhancementLevel + 1) × (10 + itemLevel).
             // Keep the raw decimal value; the native Experience row also displays one decimal.
             const successXP = 1.4 * (1 + wisdomDecimal) * enhancementMultiplier * (10 + itemLevel);
@@ -373,36 +371,31 @@
      * @param {Object} params
      * @param {Object} itemDetails
      * @param {number} perActionTime
+     * @param {number} [protectFromLevel] Protection threshold, defaulting to the native control
      * @returns {number}
      */
-    function calculateSelectedEnhancementXpPerHour(panel, params, itemDetails, perActionTime) {
+    function calculateSelectedEnhancementXpPerHour(panel, params, itemDetails, perActionTime, protectFromLevel) {
         const targetLevel = getEnhancementTargetLevelFromUI(panel);
         const startLevel = getSelectedEnhancementLevelFromUI(panel);
         if (!targetLevel || targetLevel <= startLevel || !Number.isFinite(perActionTime) || perActionTime <= 0) {
             return 0;
         }
 
-        const protectFromLevel = getProtectFromLevelFromUI(panel);
+        protectFromLevel ??= getProtectFromLevelFromUI(panel);
         const effectiveProtectFrom = protectFromLevel >= 2 && protectFromLevel < targetLevel ? protectFromLevel : 0;
         const itemLevel = itemDetails.itemLevel || 1;
         const enhancementXpItemLevel = Number(itemDetails.itemLevel) || 0;
         const wisdomDecimal = (params.experienceBonus || 0) / 100;
 
         const calculation = enhancementCalculator_js.calculateEnhancement({
-            enhancingLevel: params.enhancingLevel,
-            houseLevel: params.houseLevel,
-            toolBonus: params.toolBonus,
-            speedBonus: params.speedBonus,
-            itemLevel,
+            ...enhancementInputs(params, itemLevel),
             targetLevel,
             startLevel,
             protectFrom: effectiveProtectFrom,
-            blessedTea: params.teas.blessed,
-            guzzlingBonus: params.guzzlingBonus,
         });
 
         const totalTime = perActionTime * calculation.attempts;
-        if (!calculation.visitCounts || totalTime <= 0) return 0;
+        if (totalTime <= 0) return 0;
 
         const totalXP = calculateExpectedEnhancementXp(calculation, targetLevel, wisdomDecimal, enhancementXpItemLevel);
         return totalXP > 0 ? (totalXP / totalTime) * 3600 : 0;
@@ -410,7 +403,6 @@
 
     /**
      * Get protection item HRID from the Protection slot in the UI
-     * @param {HTMLElement} panel - Enhancement action panel element
      * @returns {string|null} Protection item HRID or null if none equipped
      */
     function getProtectionItemFromUI(panel) {
@@ -455,6 +447,7 @@
     /**
      * Calculate and display enhancement statistics in the panel
      * @param {HTMLElement} panel - Enhancement action panel element
+     * @param {HTMLElement} panel - Enhancement action panel element
      * @param {string} itemHrid - Item HRID (e.g., "/items/cheese_sword")
      */
     async function displayEnhancementStats(panel, itemHrid) {
@@ -469,7 +462,6 @@
                 return;
             }
 
-            // Get game data
             const gameData = dataManager.getInitClientData();
 
             // Get item details directly (itemHrid is passed from panel observer)
@@ -533,10 +525,14 @@
             );
             injectDisplay(panel, html);
 
-            renderInlineXpRate(panel, calculateSelectedEnhancementXpPerHour(panel, params, itemDetails, perActionTime), {
-                approximate: true,
-                owner: 'enhancing',
-            });
+            renderInlineXpRate(
+                panel,
+                calculateSelectedEnhancementXpPerHour(panel, params, itemDetails, perActionTime, protectFromLevel),
+                {
+                    approximate: true,
+                    owner: 'enhancing',
+                }
+            );
 
             // Attach mode toggle button handler
             const modeToggleBtn = panel.querySelector('#mwi-enhance-mode-toggle');
@@ -551,22 +547,22 @@
             panel?.querySelector?.('#mwi-enhancement-stats')?.remove();
             removeInlineXpRate(panel, 'enhancing');
             console.error('[Toolasha] ❌ Error displaying enhancement stats:', error);
-            console.error('[Toolasha] Error stack:', error.stack);
         }
     }
 
     /**
      * Generate costs by level table HTML for all 20 enhancement levels
-     * @param {HTMLElement} panel - Enhancement action panel element
+     * @param {Function} priceFor - Render-local material quote lookup
      * @param {Object} params - Enhancement parameters
-     * @param {number} itemLevel - Item level being enhanced
+     * @param {Object} itemDetails - Item being enhanced
      * @param {number} protectFromLevel - Protection level from UI
      * @param {Array} enhancementCosts - Array of {itemHrid, count} for materials
      * @param {string|null} protectionItemHrid - Protection item HRID (cached, avoid repeated DOM queries)
+     * @param {number} perActionTime - Seconds per enhancement attempt
      * @returns {string} HTML string
      */
     function generateCostsByLevelTable(
-        panel,
+        priceFor,
         params,
         itemDetails,
         protectFromLevel,
@@ -575,7 +571,6 @@
         perActionTime
     ) {
         const lines = [];
-        const gameData = dataManager.getInitClientData();
         const itemLevel = itemDetails.itemLevel || 1;
         const enhancementXpItemLevel = Number(itemDetails.itemLevel) || 0;
         const wisdomDecimal = params.experienceBonus / 100;
@@ -592,20 +587,15 @@
 
         // Calculate costs for each level
         const costData = [];
+        const inputs = enhancementInputs(params, itemLevel);
         for (let level = 1; level <= 20; level++) {
             // Protection only applies when target level reaches the protection threshold
             const effectiveProtect = protectFromLevel >= 2 && level >= protectFromLevel ? protectFromLevel : 0;
 
             const calc = enhancementCalculator_js.calculateEnhancement({
-                enhancingLevel: params.enhancingLevel,
-                houseLevel: params.houseLevel,
-                toolBonus: params.toolBonus,
-                speedBonus: params.speedBonus,
-                itemLevel: itemLevel,
+                ...inputs,
                 targetLevel: level,
                 protectFrom: effectiveProtect,
-                blessedTea: params.teas.blessed,
-                guzzlingBonus: params.guzzlingBonus,
             });
 
             // Calculate material cost breakdown
@@ -614,28 +604,11 @@
 
             if (enhancementCosts && enhancementCosts.length > 0) {
                 enhancementCosts.forEach((cost) => {
-                    const itemDetail = gameData.itemDetailMap[cost.itemHrid];
-                    let itemPrice = 0;
-                    let itemIsOutlier = false;
-
-                    if (cost.itemHrid === '/items/coin') {
-                        itemPrice = 1;
-                    } else {
-                        const priceInfo = marketData_js.getItemPriceOutlierInfo(cost.itemHrid, { mode: 'ask' });
-                        if (priceInfo.value) {
-                            itemPrice = priceInfo.value;
-                            itemIsOutlier = priceInfo.isOutlier;
-                        } else {
-                            itemPrice = itemDetail?.sellPrice || 0;
-                        }
-                    }
-
+                    const { name: itemName, price: itemPrice, isOutlier: itemIsOutlier } = priceFor(cost.itemHrid);
                     const quantity = cost.count * calc.attempts; // Use exact decimal attempts
                     const itemCost = quantity * itemPrice;
                     materialCost += itemCost;
 
-                    // Store breakdown by item name with quantity and unit price
-                    const itemName = getItemName(cost.itemHrid, itemDetail?.name || cost.itemHrid);
                     materialBreakdown[itemName] = {
                         cost: itemCost,
                         quantity: quantity,
@@ -648,20 +621,12 @@
             // Add protection item cost (but NOT for Philosopher's Mirror - it uses different mechanics)
             let protectionCost = 0;
             if (calc.protectionCount > 0 && protectionItemHrid && protectionItemHrid !== '/items/philosophers_mirror') {
-                const protectionItemDetail = gameData.itemDetailMap[protectionItemHrid];
-                let protectionPrice = 0;
-                let protectionIsOutlier = false;
-
-                const protectionPriceInfo = marketData_js.getItemPriceOutlierInfo(protectionItemHrid, { mode: 'ask' });
-                if (protectionPriceInfo.value) {
-                    protectionPrice = protectionPriceInfo.value;
-                    protectionIsOutlier = protectionPriceInfo.isOutlier;
-                } else {
-                    protectionPrice = protectionItemDetail?.sellPrice || 0;
-                }
-
+                const {
+                    name: protectionName,
+                    price: protectionPrice,
+                    isOutlier: protectionIsOutlier,
+                } = priceFor(protectionItemHrid);
                 protectionCost = calc.protectionCount * protectionPrice;
-                const protectionName = getItemName(protectionItemHrid, protectionItemDetail?.name || protectionItemHrid);
                 materialBreakdown[protectionName] = {
                     cost: protectionCost,
                     quantity: calc.protectionCount,
@@ -714,7 +679,7 @@
                     mirrorPriceIsOutlier || costData[level - 3].isOutlier || costData[level - 2].isOutlier;
 
                 // Find first level where mirror becomes cheaper
-                if (mirrorStartLevel === null && mirrorCost < traditionalCost) {
+                if (mirrorStartLevel === null && costData[level - 1].isMirrorCheaper) {
                     mirrorStartLevel = level;
                 }
             }
@@ -728,7 +693,7 @@
         }
 
         // Add Philosopher's Mirror summary banner (if applicable)
-        if (isPhilosopherMirror && mirrorStartLevel !== null) {
+        if (mirrorStartLevel !== null) {
             lines.push(
                 '<div style="background: linear-gradient(90deg, rgba(255, 215, 0, 0.15), rgba(255, 215, 0, 0.05)); border: 1px solid #FFD700; border-radius: 4px; padding: 8px; margin-bottom: 8px;">'
             );
@@ -790,7 +755,7 @@
 
             // Highlight row if mirror is cheaper
             let rowStyle = borderStyle;
-            if (isPhilosopherMirror && data.isMirrorCheaper) {
+            if (data.isMirrorCheaper) {
                 rowStyle += ' background: linear-gradient(90deg, rgba(255, 215, 0, 0.15), rgba(255, 215, 0, 0.05));';
             }
 
@@ -811,7 +776,7 @@
                     const unitPrice = Math.round(matData.unitPrice).toLocaleString();
                     const qty =
                         matData.quantity % 1 === 0
-                            ? Math.round(matData.quantity).toLocaleString()
+                            ? matData.quantity.toLocaleString()
                             : matData.quantity.toLocaleString(undefined, {
                                   minimumFractionDigits: 2,
                                   maximumFractionDigits: 2,
@@ -869,13 +834,11 @@
     function getProtectFromLevelFromUI(panel) {
         // Find the "Protect From Level" input (zh: 保护起始等级)
         const protectFromLevelLabels = getProtectFromLevelLabels$1();
-        const labels = Array.from(panel.querySelectorAll('*')).filter(
-            (el) => protectFromLevelLabels.has(el.textContent.trim()) && el.children.length === 0
+        const label = Array.from(panel.querySelectorAll('*')).find(
+            (el) => el.children.length === 0 && protectFromLevelLabels.has(el.textContent.trim())
         );
-
-        if (labels.length > 0) {
-            const parent = labels[0].parentElement;
-            const input = parent.querySelector('input[type="number"], input[type="text"]');
+        if (label) {
+            const input = label.parentElement.querySelector('input[type="number"], input[type="text"]');
             if (input && input.value) {
                 const value = parseInt(input.value, 10);
                 return Math.max(0, Math.min(20, value)); // Clamp 0-20
@@ -1223,9 +1186,26 @@
         lines.push('</div>'); // Close grid
         lines.push('</div>'); // Close stats section
 
-        // Costs by level table for all 20 levels
+        // All twenty levels and the per-attempt summary use the same material quotes.
+        const gameData = dataManager.getInitClientData();
+        const prices = new Map();
+        const priceFor = (hrid) => {
+            if (!prices.has(hrid)) {
+                const detail = gameData.itemDetailMap[hrid];
+                const quote =
+                    hrid === '/items/coin'
+                        ? { value: 1, isOutlier: false }
+                        : marketData_js.getItemPriceOutlierInfo(hrid, { mode: 'ask' });
+                prices.set(hrid, {
+                    name: getItemName(hrid, detail?.name || hrid),
+                    price: quote.value || detail?.sellPrice || 0,
+                    isOutlier: quote.value ? quote.isOutlier : false,
+                });
+            }
+            return prices.get(hrid);
+        };
         const costsByLevelHTML = generateCostsByLevelTable(
-            panel,
+            priceFor,
             params,
             itemDetails,
             protectFromLevel,
@@ -1242,28 +1222,9 @@
                 `<div style="color: #ffa500; font-weight: bold; margin-bottom: 6px; font-size: 0.95em;">${i18n_js.t('enhancementDisplay.materialsPerAttemptHeader')}</div>`
             );
 
-            // Get game data for item names
-            const gameData = dataManager.getInitClientData();
-
             // Materials per attempt with pricing
             enhancementCosts.forEach((cost) => {
-                const itemDetail = gameData.itemDetailMap[cost.itemHrid];
-                const itemName = itemDetail ? getItemName(cost.itemHrid, itemDetail.name) : cost.itemHrid;
-
-                // Get price
-                let itemPrice = 0;
-                let itemIsOutlier = false;
-                if (cost.itemHrid === '/items/coin') {
-                    itemPrice = 1;
-                } else {
-                    const priceInfo = marketData_js.getItemPriceOutlierInfo(cost.itemHrid, { mode: 'ask' });
-                    if (priceInfo.value) {
-                        itemPrice = priceInfo.value;
-                        itemIsOutlier = priceInfo.isOutlier;
-                    } else {
-                        itemPrice = itemDetail?.sellPrice || 0;
-                    }
-                }
+                const { name: itemName, price: itemPrice, isOutlier: itemIsOutlier } = priceFor(cost.itemHrid);
 
                 const totalCost = cost.count * itemPrice;
                 const formattedCount = Number.isInteger(cost.count)
@@ -1277,22 +1238,11 @@
             // Show protection item cost if protection is active (level 2+) AND item is equipped
             if (protectFromLevel >= 2) {
                 if (protectionItemHrid) {
-                    const protectionItemDetail = gameData.itemDetailMap[protectionItemHrid];
-                    const protectionItemName = getItemName(
-                        protectionItemHrid,
-                        protectionItemDetail?.name || protectionItemHrid
-                    );
-
-                    // Get protection item price
-                    let protectionPrice = 0;
-                    let protectionIsOutlier = false;
-                    const protectionPriceInfo = marketData_js.getItemPriceOutlierInfo(protectionItemHrid, { mode: 'ask' });
-                    if (protectionPriceInfo.value) {
-                        protectionPrice = protectionPriceInfo.value;
-                        protectionIsOutlier = protectionPriceInfo.isOutlier;
-                    } else {
-                        protectionPrice = protectionItemDetail?.sellPrice || 0;
-                    }
+                    const {
+                        name: protectionItemName,
+                        price: protectionPrice,
+                        isOutlier: protectionIsOutlier,
+                    } = priceFor(protectionItemHrid);
 
                     lines.push(
                         `<div style="font-size: 0.85em; color: #ffa500; margin-top: 4px;">1× ${protectionItemName} <span style="color: #888;">${i18n_js.t('enhancementDisplay.ifUsedSuffix')} (@${protectionPrice.toLocaleString()})</span>${warningIcon_js.buildOutlierPriceWarningIcon(protectionIsOutlier)}</div>`
@@ -1323,7 +1273,6 @@
         );
         lines.push('</div>');
 
-        lines.push('</div>'); // Close targets section
         lines.push('</div>'); // Close main container
 
         return lines.join('');
@@ -1550,12 +1499,16 @@
         backdrop.appendChild(modal);
         document.body.appendChild(backdrop);
 
+        const close = () => {
+            document.removeEventListener('keydown', escHandler);
+            observer();
+            backdrop.remove();
+        };
+
         // Close button handler
         const closeBtn = modal.querySelector('#mwi-close-costs-modal');
         if (closeBtn) {
-            closeBtn.addEventListener('click', () => {
-                backdrop.remove();
-            });
+            closeBtn.addEventListener('click', close);
             closeBtn.addEventListener('mouseenter', () => {
                 closeBtn.style.color = '#ff0055';
             });
@@ -1566,17 +1519,12 @@
 
         // Backdrop click to close
         backdrop.addEventListener('click', (e) => {
-            if (e.target === backdrop) {
-                backdrop.remove();
-            }
+            if (e.target === backdrop) close();
         });
 
         // ESC key to close
         const escHandler = (e) => {
-            if (e.key === 'Escape') {
-                backdrop.remove();
-                document.removeEventListener('keydown', escHandler);
-            }
+            if (e.key === 'Escape') close();
         };
         document.addEventListener('keydown', escHandler);
 
@@ -1584,10 +1532,7 @@
         const observer = domObserverHelpers_js.createMutationWatcher(
             document.body,
             () => {
-                if (!document.body.contains(backdrop)) {
-                    document.removeEventListener('keydown', escHandler);
-                    observer();
-                }
+                if (!backdrop.isConnected) close();
             },
             { childList: true }
         );
@@ -1601,7 +1546,6 @@
      * - Drink consumption costs
      * - Equipment speed bonuses
      * - Efficiency buffs (level, house, tea, equipment)
-     * - Gourmet tea bonus items (production skills only)
      * - Market tax
      */
 
@@ -1615,7 +1559,7 @@
     /**
      * Build processing conversion cache from game data
      * @param {Object} gameData - Game data from dataManager
-     * @returns {Map} Map of inputItemHrid → {actionHrid, outputItemHrid, conversionRatio}
+     * @returns {Map} Map of inputItemHrid → {outputItemHrid, conversionRatio}
      */
     function buildProcessingConversionCache(gameData) {
         const cache = new Map();
@@ -1625,7 +1569,7 @@
             '/action_types/tailoring', // Cotton/Flax/Bamboo/Cocoon/Radiant → Fabric conversions
         ];
 
-        for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
+        for (const action of Object.values(gameData.actionDetailMap)) {
             if (!validProcessingTypes.includes(action.type)) {
                 continue;
             }
@@ -1635,7 +1579,6 @@
 
             if (inputItem && outputItem) {
                 cache.set(inputItem.itemHrid, {
-                    actionHrid: actionHrid,
                     outputItemHrid: outputItem.itemHrid,
                     conversionRatio: inputItem.count,
                 });
@@ -1652,7 +1595,7 @@
      * @param {{equipment: Map, drinks: Array}|null} [options.actionContext=null] - Exact live context
      *   override (e.g. from resolveCurrentActionContext) for the Current Action Bar. When omitted,
      *   uses the normal predictive live/saved action context.
-     * @returns {Object|null} Profit data or null if not applicable
+     * @returns {Promise<Object|null>} Profit data or null if not applicable
      */
     async function calculateGatheringProfit(actionHrid, options = {}) {
         const { actionContext = null } = options;
@@ -1741,20 +1684,19 @@
         // Processing happens PER ACTION (before efficiency multiplies the count)
         // So we calculate per-action outputs, then multiply by actionsPerHour and efficiency
         let baseRevenuePerHour = 0;
-        let gourmetRevenueBonus = 0;
-        let gourmetRevenueBonusPerAction = 0;
         let processingRevenueBonus = 0; // Track extra revenue from Processing Tea
         let processingRevenueBonusPerAction = 0; // Per-action processing revenue
         const processingConversions = []; // Track conversion details for display
-        const baseOutputs = []; // Baseline outputs (before gourmet and processing)
-        const gourmetBonuses = []; // Gourmet bonus outputs (display-only)
+        const baseOutputs = []; // Baseline outputs (before processing)
         const dropTable = actionDetail.dropTable;
 
         for (const drop of dropTable) {
-            const rawPrice = getCachedPrice(drop.itemHrid, { context: 'profit', side: 'sell' });
+            const { value: rawPrice, isOutlier: rawPriceOutlier } = getCachedPriceOutlierInfo(drop.itemHrid, {
+                context: 'profit',
+                side: 'sell',
+            });
             const rawPriceMissing = rawPrice === null;
-            const resolvedRawPrice = rawPriceMissing ? 0 : rawPrice;
-            const rawPriceOutlier = getCachedPriceOutlierInfo(drop.itemHrid, { context: 'profit', side: 'sell' }).isOutlier;
+            const resolvedRawPrice = rawPrice ?? 0;
             // Apply gathering quantity bonus to drop amounts
             const baseAvgAmount = (drop.minCount + drop.maxCount) / 2;
             const avgAmountPerAction = baseAvgAmount * (1 + totalGathering);
@@ -1763,12 +1705,6 @@
             // Processing Tea only applies to: Milk→Cheese, Log→Lumber, Cotton/Flax/Bamboo/Cocoon/Radiant→Fabric
             const conversionData = processingConversionCache.get(drop.itemHrid);
             const processedItemHrid = conversionData?.outputItemHrid || null;
-            conversionData?.actionHrid || null;
-
-            // Per-action calculations (efficiency will be applied when converting to items per hour)
-            let rawPerAction = 0;
-            let processedPerAction = 0;
-
             const rawItemName = getItemName(drop.itemHrid, gameData.itemDetailMap[drop.itemHrid]?.name || 'Unknown');
             const baseItemsPerHour = actionsPerHour * drop.dropRate * avgAmountPerAction * efficiencyMultiplier;
             const baseItemsPerAction = drop.dropRate * avgAmountPerAction;
@@ -1796,16 +1732,17 @@
                 // Processing Tea check happens per action. If it procs, the whole drop converts at the
                 // conversion ratio; a leftover item still yields one with proportional chance, so the
                 // expected output is linear in the drop size and no raw items remain.
-                processedPerAction = processingBonus * (avgAmountPerAction / conversionRatio);
-                rawPerAction = (1 - processingBonus) * avgAmountPerAction;
+                const processedPerAction = processingBonus * (avgAmountPerAction / conversionRatio);
 
-                const processedPrice = getCachedPrice(processedItemHrid, { context: 'profit', side: 'sell' });
+                const { value: processedPrice, isOutlier: processedPriceOutlier } = getCachedPriceOutlierInfo(
+                    processedItemHrid,
+                    {
+                        context: 'profit',
+                        side: 'sell',
+                    }
+                );
                 const processedPriceMissing = processedPrice === null;
-                const resolvedProcessedPrice = processedPriceMissing ? 0 : processedPrice;
-                const processedPriceOutlier = getCachedPriceOutlierInfo(processedItemHrid, {
-                    context: 'profit',
-                    side: 'sell',
-                }).isOutlier;
+                const resolvedProcessedPrice = processedPrice ?? 0;
 
                 const processedItemsPerHour = actionsPerHour * drop.dropRate * processedPerAction * efficiencyMultiplier;
                 const processedItemsPerAction = drop.dropRate * processedPerAction;
@@ -1840,60 +1777,6 @@
                     missingPrice: rawPriceMissing || processedPriceMissing,
                     isOutlier: rawPriceOutlier || processedPriceOutlier,
                 });
-            } else {
-                // No processing - simple calculation
-                rawPerAction = avgAmountPerAction;
-            }
-
-            // Gourmet tea bonus (only for production skills, not gathering)
-            if (gourmetBonus > 0) {
-                const totalPerAction = rawPerAction + processedPerAction;
-                const bonusPerAction = totalPerAction * (gourmetBonus / 100);
-                const bonusItemsPerHour = actionsPerHour * drop.dropRate * bonusPerAction * efficiencyMultiplier;
-                const bonusItemsPerAction = drop.dropRate * bonusPerAction;
-
-                // Use weighted average price for gourmet bonus
-                if (processedItemHrid && processingBonus > 0) {
-                    const processedPrice = getCachedPrice(processedItemHrid, { context: 'profit', side: 'sell' });
-                    const processedPriceMissing = processedPrice === null;
-                    const resolvedProcessedPrice = processedPriceMissing ? 0 : processedPrice;
-                    const processedPriceOutlier = getCachedPriceOutlierInfo(processedItemHrid, {
-                        context: 'profit',
-                        side: 'sell',
-                    }).isOutlier;
-                    const weightedPrice =
-                        (rawPerAction * resolvedRawPrice + processedPerAction * resolvedProcessedPrice) /
-                        (rawPerAction + processedPerAction);
-                    const bonusRevenue = bonusItemsPerHour * weightedPrice;
-                    gourmetRevenueBonus += bonusRevenue;
-                    gourmetRevenueBonusPerAction += bonusItemsPerAction * weightedPrice;
-                    gourmetBonuses.push({
-                        name: rawItemName,
-                        itemsPerHour: bonusItemsPerHour,
-                        itemsPerAction: bonusItemsPerAction,
-                        dropRate: drop.dropRate,
-                        priceEach: weightedPrice,
-                        revenuePerHour: bonusRevenue,
-                        revenuePerAction: bonusItemsPerAction * weightedPrice,
-                        missingPrice: rawPriceMissing || processedPriceMissing,
-                        isOutlier: rawPriceOutlier || processedPriceOutlier,
-                    });
-                } else {
-                    const bonusRevenue = bonusItemsPerHour * resolvedRawPrice;
-                    gourmetRevenueBonus += bonusRevenue;
-                    gourmetRevenueBonusPerAction += bonusItemsPerAction * resolvedRawPrice;
-                    gourmetBonuses.push({
-                        name: rawItemName,
-                        itemsPerHour: bonusItemsPerHour,
-                        itemsPerAction: bonusItemsPerAction,
-                        dropRate: drop.dropRate,
-                        priceEach: resolvedRawPrice,
-                        revenuePerHour: bonusRevenue,
-                        revenuePerAction: bonusItemsPerAction * resolvedRawPrice,
-                        missingPrice: rawPriceMissing,
-                        isOutlier: rawPriceOutlier,
-                    });
-                }
             }
         }
 
@@ -1903,20 +1786,17 @@
         // Apply efficiency multiplier to bonus revenue (efficiency repeats the action, including bonus rolls)
         const efficiencyBoostedBonusRevenue = bonusRevenue.totalBonusRevenue * efficiencyMultiplier;
 
-        const revenuePerHour =
-            baseRevenuePerHour + gourmetRevenueBonus + processingRevenueBonus + efficiencyBoostedBonusRevenue;
+        const revenuePerHour = baseRevenuePerHour + processingRevenueBonus + efficiencyBoostedBonusRevenue;
 
         const hasMissingPrices =
             drinkCosts.some((drink) => drink.missingPrice) ||
             baseOutputs.some((output) => output.missingPrice) ||
-            gourmetBonuses.some((output) => output.missingPrice) ||
             processingConversions.some((conversion) => conversion.missingPrice) ||
             (bonusRevenue?.hasMissingPrices ?? false);
 
         const hasOutlierPrices =
             drinkCosts.some((drink) => drink.isOutlier) ||
             baseOutputs.some((output) => output.isOutlier) ||
-            gourmetBonuses.some((output) => output.isOutlier) ||
             processingConversions.some((conversion) => conversion.isOutlier);
 
         // Calculate market tax (percentage of gross revenue) - skipped when producing for personal
@@ -1938,7 +1818,7 @@
             drinkCosts, // Array of individual drink costs {name, priceEach, costPerHour}
             actionsPerHour, // Base actions per hour (without efficiency)
             baseOutputs, // Display-only base outputs {name, itemsPerHour, dropRate, priceEach, revenuePerHour}
-            gourmetBonuses, // Display-only gourmet bonus outputs
+            gourmetBonuses: [],
             totalEfficiency, // Total efficiency percentage
             efficiencyMultiplier, // Efficiency as multiplier (1 + totalEfficiency / 100)
             speedBonus,
@@ -1948,17 +1828,11 @@
             processingRevenueBonus, // Extra revenue from Processing conversions
             processingConversions, // Array of conversion details {rawItem, processedItem, valueGain}
             processingRevenueBonusPerAction, // Processing bonus per action
-            gourmetRevenueBonus, // Gourmet bonus revenue per hour
-            gourmetRevenueBonusPerAction, // Gourmet bonus revenue per action
+            gourmetRevenueBonus: 0,
+            gourmetRevenueBonusPerAction: 0,
             gatheringQuantity: totalGathering, // Total gathering quantity bonus (as decimal) - renamed for display consistency
-            totalGathering, // Alias used by formatProfitDisplay
             hasMissingPrices,
             hasOutlierPrices,
-            // Top-level gathering breakdown for formatProfitDisplay
-            gatheringTea,
-            communityGathering,
-            achievementGathering,
-            personalGathering,
             details: {
                 levelEfficiency,
                 houseEfficiency,
@@ -1985,20 +1859,9 @@
 
 
     /**
-     * Action types for production skills (5 skills)
-     */
-    const PRODUCTION_TYPES$7 = [
-        '/action_types/brewing',
-        '/action_types/cooking',
-        '/action_types/cheesesmithing',
-        '/action_types/crafting',
-        '/action_types/tailoring',
-    ];
-
-    /**
      * Calculate comprehensive profit for a production action
      * @param {string} actionHrid - Action HRID (e.g., "/actions/brewing/efficiency_tea")
-     * @returns {Object|null} Profit data or null if not applicable
+     * @returns {Promise<Object|null>} Profit data or null if not applicable
      */
     async function calculateProductionProfit(actionHrid) {
         const gameData = dataManager.getInitClientData();
@@ -2009,7 +1872,7 @@
         }
 
         // Only process production actions with outputs
-        if (!PRODUCTION_TYPES$7.includes(actionDetail.type)) {
+        if (!profitConstants_js.PRODUCTION_TYPES.includes(actionDetail.type)) {
             return null;
         }
 
@@ -2017,20 +1880,7 @@
             return null; // No output - nothing to calculate
         }
 
-        // Note: Market API is pre-loaded by caller (max-produceable.js)
-        // No need to check or fetch here
-
-        // Get output item HRID
-        const outputItemHrid = actionDetail.outputItems[0].itemHrid;
-
-        // Reuse existing profit calculator (does all the heavy lifting)
-        const profitData = await profitCalculator.calculateProfit(outputItemHrid);
-
-        if (!profitData) {
-            return null;
-        }
-
-        return profitData;
+        return profitCalculator.calculateProfit(actionDetail.outputItems[0].itemHrid);
     }
 
     /**
@@ -2051,7 +1901,7 @@
         const itemRequirements = panel.querySelector('[class*="SkillActionDetail_itemRequirements"]');
         const valueCell = itemRequirements?.closest('[class*="SkillActionDetail_value"]');
         const infoGrid = valueCell?.parentElement;
-        if (!itemRequirements || !valueCell || !infoGrid?.matches('[class*="SkillActionDetail_info"]')) return null;
+        if (!infoGrid?.matches('[class*="SkillActionDetail_info"]')) return null;
 
         let block = panel.querySelector(`#${TOOLS_BLOCK_ID}`);
         if (!block) {
@@ -2082,10 +1932,10 @@
     /**
      * Move all companion controls into the shared row in deterministic order.
      * @param {HTMLElement} panel
+     * @param {HTMLElement|null} [block] Shared block if the caller has already resolved it.
      * @returns {HTMLElement|null}
      */
-    function normalizeProductionToolsBlock(panel) {
-        const block = getOrCreateProductionToolsBlock(panel);
+    function normalizeProductionToolsBlock(panel, block = getOrCreateProductionToolsBlock(panel)) {
         if (!block) return null;
 
         const entries = [
@@ -2218,6 +2068,16 @@
      */
 
 
+    const SCROLL_BUFF_VALUES = {
+        '/buff_types/efficiency': 0.14,
+        '/buff_types/gathering': 0.18,
+        '/buff_types/wisdom': 0.2,
+        '/buff_types/action_speed': 0.15,
+        '/buff_types/rare_find': 0.6,
+        '/buff_types/processing': 0.16,
+        '/buff_types/gourmet': 0.16,
+    };
+
     const SCROLL_BUFF_ITEMS = {
         '/buff_types/efficiency': 'seal_of_efficiency',
         '/buff_types/gathering': 'seal_of_gathering',
@@ -2227,6 +2087,43 @@
         '/buff_types/processing': 'seal_of_processing',
         '/buff_types/gourmet': 'seal_of_gourmet',
     };
+
+    const SCROLL_NAMES = {
+        '/buff_types/efficiency': 'Scroll of Efficiency',
+        '/buff_types/gathering': 'Scroll of Gathering',
+        '/buff_types/wisdom': 'Scroll of Wisdom',
+        '/buff_types/action_speed': 'Scroll of Action Speed',
+        '/buff_types/rare_find': 'Scroll of Rare Find',
+        '/buff_types/processing': 'Scroll of Processing',
+        '/buff_types/gourmet': 'Scroll of Gourmet',
+    };
+
+    function withPercentage(name, buffType) {
+        return name + ' (+' + Math.round((SCROLL_BUFF_VALUES[buffType] || 0) * 100) + '%)';
+    }
+
+    Object.fromEntries(
+        Object.entries(SCROLL_NAMES).map(([key, name]) => [key, withPercentage(name, key)])
+    );
+
+    let spriteUrl;
+
+    /**
+     * Render a simulated scroll beside its modifier, once the game sprite is available.
+     * @param {string} buffTypeHrid - Scroll buff type
+     * @param {number} [size=14] - Icon size in pixels
+     * @returns {string} Inline icon or an empty string
+     */
+    function scrollSpriteHtml(buffTypeHrid, size = 14) {
+        const itemSuffix = SCROLL_BUFF_ITEMS[buffTypeHrid];
+        if (!itemSuffix) return '';
+        spriteUrl ||= dom_js.findItemsSpriteUrl();
+        if (!spriteUrl) return '';
+        return (
+            `<svg width="${size}" height="${size}" style="vertical-align:middle;margin-right:3px">` +
+            `<use href="${spriteUrl}#${itemSuffix}"></use></svg>`
+        );
+    }
 
     /**
      * Profit Display Functions
@@ -2257,6 +2154,10 @@
             };
         }
         const label = missing ? '-- ⚠' : `${formatters_js.formatLargeNumber(amount)}${suffix}${estimated ? ' ⚠' : ''}`;
+        return marketTaxText(label);
+    }
+
+    function marketTaxText(label) {
         return {
             line: i18n_js.t('profitDisplay.marketTaxLine', { pct: profitConstants_js.MARKET_TAX * 100, label }),
             section: i18n_js.t('profitDisplay.marketTaxSectionTitle', { label, pct: profitConstants_js.MARKET_TAX * 100 }),
@@ -2297,20 +2198,6 @@
     }
     const formatMissingLabel = (isMissing, value) => (isMissing ? '-- ⚠' : value);
 
-    let _spriteUrl = null;
-    function scrollSpriteHtml$1(buffTypeHrid, size = 14) {
-        if (_spriteUrl === null) {
-            const el = document.querySelector('use[href*="items_sprite"]');
-            _spriteUrl = el ? el.getAttribute('href').split('#')[0] : '';
-        }
-        const itemSuffix = SCROLL_BUFF_ITEMS[buffTypeHrid];
-        if (!_spriteUrl || !itemSuffix) return '';
-        return (
-            `<svg width="${size}" height="${size}" style="vertical-align:middle;margin-right:3px">` +
-            `<use href="${_spriteUrl}#${itemSuffix}"></use></svg>`
-        );
-    }
-
     const getBonusDropPerHourTotals = (drop, efficiencyMultiplier = 1) => ({
         dropsPerHour: drop.dropsPerHour * efficiencyMultiplier,
         revenuePerHour: drop.revenuePerHour * efficiencyMultiplier,
@@ -2330,607 +2217,83 @@
         return i18n_js.t('profitDisplay.rareFindBonusSummary', { value: formatters_js.formatFixed(rareFindBonus, 2) });
     };
 
-    /**
-     * Display gathering profit calculation in panel
-     * @param {HTMLElement} panel - Action panel element
-     * @param {string} actionHrid - Action HRID
-     * @param {string} dropTableSelector - CSS selector for drop table element
-     */
-    async function displayGatheringProfit(panel, actionHrid, dropTableSelector) {
-        // Check global hide setting
-        if (!config.getSetting('actionPanel_showProfitDetail')) {
-            return;
-        }
+    function appendDetailLine(parent, text) {
+        const line = document.createElement('div');
+        line.style.marginLeft = '8px';
+        line.textContent = text;
+        parent.appendChild(line);
+    }
 
-        // Arm scroll simulation before calculations
-        const gatheringActionType = dataManager.getActionDetails(actionHrid)?.type;
-        dataManager.setScrollSimulation(
-            gatheringActionType,
-            scrollSimulator.getScrollSetForActionType(gatheringActionType)
-        );
+    function appendDetailSection(parent, title, content) {
+        parent.appendChild(uiComponents_js.createCollapsibleSection('', title, null, content, false, 1));
+    }
 
-        // Calculate profit
-        const profitData = await calculateGatheringProfit(actionHrid);
-        if (!profitData) {
-            dataManager.clearScrollSimulation(gatheringActionType);
-            console.error('❌ Gathering profit calculation failed for:', actionHrid);
-            return;
-        }
-
-        // Check if we already added profit display
-        const existingProfit = panel.querySelector('#mwi-foraging-profit');
-        const openSectionTitles = new Set();
-        if (existingProfit) {
-            existingProfit.querySelectorAll('.mwi-section-header').forEach((header) => {
-                const content = header.parentElement.querySelector('.mwi-section-content');
-                if (content?.style.display === 'block') {
-                    const label = header.querySelector('span:last-child');
-                    if (label) openSectionTitles.add(label.textContent.trim());
-                }
-            });
-            existingProfit.remove();
-        }
-
-        // Create top-level summary
-        const profit = Math.round(profitData.profitPerHour);
-        const profitPerDay = Math.round(profitData.profitPerDay);
-        const baseMissing = profitData.baseOutputs?.some((output) => output.missingPrice || output.isOutlier) || false;
-        const gourmetMissing =
-            profitData.gourmetBonuses?.some((output) => output.missingPrice || output.isOutlier) || false;
-        const bonusMissing = profitData.bonusRevenue?.hasMissingPrices || false;
-        const processingMissing =
-            profitData.processingConversions?.some((conversion) => conversion.missingPrice || conversion.isOutlier) ||
-            false;
-        const primaryMissing = baseMissing || gourmetMissing || processingMissing;
-        const revenueMissing = primaryMissing || bonusMissing;
-        const drinkCostsMissing = profitData.drinkCosts?.some((drink) => drink.missingPrice) || false;
-        const costsMissing = drinkCostsMissing || revenueMissing;
-        const marketTaxMissing = revenueMissing;
-        const netMissing = profitData.hasMissingPrices || profitData.hasOutlierPrices;
-        const efficiencyMultiplier = profitData.efficiencyMultiplier || 1;
-        // Revenue is now gross (pre-tax)
-        const revenue = Math.round(profitData.revenuePerHour);
-        const marketTax = Math.round(profitData.marketTax);
-        const costs = Math.round(profitData.drinkCostPerHour + marketTax);
-        const summary = formatMissingLabel(
-            netMissing,
-            i18n_js.t('profitDisplay.totalProfitSummary', {
-                base: i18n_js.t('profitDisplay.perHourPerDay', {
-                    perHour: `${formatters_js.formatLargeNumber(profit)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    perDay: `${formatters_js.formatLargeNumber(profitPerDay)}${i18n_js.t('profitDisplay.daySuffix')}`,
-                }),
-                value: '0',
-            })
-        );
-
-        const detailsContent = document.createElement('div');
-
-        // Revenue Section
+    function revenueSection(revenueLabel) {
         const revenueDiv = document.createElement('div');
-        const revenueLabel = formatMissingLabel(
-            revenueMissing,
-            `${formatters_js.formatLargeNumber(revenue)}${i18n_js.t('profitDisplay.hrSuffix')}`
-        );
         revenueDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_PROFIT}; margin-bottom: 4px;">${i18n_js.t('profitDisplay.revenueHeader', { label: revenueLabel })}</div>`;
+        return revenueDiv;
+    }
 
-        // Primary Outputs subsection
-        const primaryDropsContent = document.createElement('div');
-        if (profitData.baseOutputs && profitData.baseOutputs.length > 0) {
-            for (const output of profitData.baseOutputs) {
-                const decimals = output.itemsPerHour < 1 ? 2 : 1;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
-                    name: output.name,
-                    rate: `${formatters_js.formatFixed(output.itemsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    price: formatters_js.formatWithSeparator(output.priceEach),
-                    missingNote: missingPriceNote,
-                    revenue: `${formatters_js.formatLargeNumber(Math.round(output.revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                });
-                primaryDropsContent.appendChild(line);
-            }
-        }
-
-        if (profitData.gourmetBonuses && profitData.gourmetBonuses.length > 0) {
-            for (const output of profitData.gourmetBonuses) {
-                const decimals = output.itemsPerHour < 1 ? 2 : 1;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.gourmetOutputLine', {
-                    name: output.name,
-                    pct: formatters_js.formatPercentage(profitData.gourmetBonus || 0, 1),
-                    rate: `${formatters_js.formatFixed(output.itemsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    price: formatters_js.formatWithSeparator(output.priceEach),
-                    missingNote: missingPriceNote,
-                    revenue: `${formatters_js.formatLargeNumber(Math.round(output.revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                });
-                primaryDropsContent.appendChild(line);
-            }
-        }
-
-        if (profitData.processingConversions && profitData.processingConversions.length > 0) {
-            const netProcessingValue = Math.round(profitData.processingRevenueBonus || 0);
-            const netProcessingLabel = formatMissingLabel(
-                processingMissing,
-                `${netProcessingValue >= 0 ? '+' : '-'}${formatters_js.formatLargeNumber(Math.abs(netProcessingValue))}`
-            );
-            const processingContent = document.createElement('div');
-
-            for (const conversion of profitData.processingConversions) {
-                const consumedLine = document.createElement('div');
-                consumedLine.style.marginLeft = '8px';
-                const consumedMissingNote = getMissingPriceIndicator(conversion.missingPrice || conversion.isOutlier);
-                const consumedRevenue = conversion.rawConsumedPerHour * conversion.rawPriceEach;
-                consumedLine.textContent = i18n_js.t('profitDisplay.processingConsumedLine', {
-                    item: conversion.rawItem,
-                    rate: `${formatters_js.formatFixed(conversion.rawConsumedPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    price: formatters_js.formatWithSeparator(conversion.rawPriceEach),
-                    missingNote: consumedMissingNote,
-                    revenue: `${formatters_js.formatLargeNumber(Math.round(consumedRevenue))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                });
-                processingContent.appendChild(consumedLine);
-
-                const producedLine = document.createElement('div');
-                producedLine.style.marginLeft = '8px';
-                const producedMissingNote = getMissingPriceIndicator(conversion.missingPrice || conversion.isOutlier);
-                const producedRevenue = conversion.conversionsPerHour * conversion.processedPriceEach;
-                producedLine.textContent = i18n_js.t('profitDisplay.processingProducedLine', {
-                    item: conversion.processedItem,
-                    rate: `${formatters_js.formatFixed(conversion.conversionsPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    price: formatters_js.formatWithSeparator(conversion.processedPriceEach),
-                    missingNote: producedMissingNote,
-                    revenue: `${formatters_js.formatLargeNumber(Math.round(producedRevenue))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                });
-                processingContent.appendChild(producedLine);
-            }
-
-            const processingSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.processingSectionTitle', {
-                    pct: formatters_js.formatPercentage(profitData.processingBonus || 0, 1),
-                    net: `${netProcessingLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                }),
-                null,
-                processingContent,
-                false,
-                1
-            );
-            primaryDropsContent.appendChild(processingSection);
-        }
-
-        const baseRevenue = profitData.baseOutputs?.reduce((sum, o) => sum + o.revenuePerHour, 0) || 0;
-        const gourmetRevenue = profitData.gourmetRevenueBonus || 0;
-        const processingRevenue = profitData.processingRevenueBonus || 0;
-        const primaryRevenue = baseRevenue + gourmetRevenue + processingRevenue;
-        const primaryRevenueLabel = formatMissingLabel(primaryMissing, formatters_js.formatLargeNumber(Math.round(primaryRevenue)));
-        const outputItemCount =
-            (profitData.baseOutputs?.length || 0) +
-            (profitData.processingConversions && profitData.processingConversions.length > 0 ? 1 : 0);
-        const primaryDropsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.primaryOutputsHeaderGathering', {
-                label: `${primaryRevenueLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                count: outputItemCount,
-            }),
-            null,
-            primaryDropsContent,
-            false,
-            1
-        );
-
-        // Bonus Drops subsections - split by type (bonus drops are base actions/hour)
-        const bonusDrops = profitData.bonusRevenue?.bonusDrops || [];
-        const essenceDrops = bonusDrops.filter((drop) => drop.type === 'essence');
-        const rareFinds = bonusDrops.filter((drop) => drop.type === 'rare_find');
-
-        // Essence Drops subsection
-        let essenceSection = null;
-        if (essenceDrops.length > 0) {
-            const essenceContent = document.createElement('div');
-            for (const drop of essenceDrops) {
-                const { dropsPerHour, revenuePerHour } = getBonusDropPerHourTotals(drop, efficiencyMultiplier);
-                const decimals = dropsPerHour < 1 ? 2 : 1;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(dropsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    pct: dropRatePct,
-                    revenue: `${formatters_js.formatLargeNumber(Math.round(revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                });
-                essenceContent.appendChild(line);
-            }
-
-            const essenceRevenue = essenceDrops.reduce(
-                (sum, drop) => sum + getBonusDropPerHourTotals(drop, efficiencyMultiplier).revenuePerHour,
-                0
-            );
-            const essenceRevenueLabel = formatMissingLabel(bonusMissing, formatters_js.formatLargeNumber(Math.round(essenceRevenue)));
-            const essenceFindBonus = profitData.bonusRevenue?.essenceFindBonus || 0;
-            essenceSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.essenceDropsHeader', {
-                    label: `${essenceRevenueLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    count: essenceDrops.length,
-                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
-                }),
-                null,
-                essenceContent,
-                false,
-                1
-            );
-        }
-
-        // Rare Finds subsection
-        let rareFindSection = null;
-        if (rareFinds.length > 0) {
-            const rareFindContent = document.createElement('div');
-            for (const drop of rareFinds) {
-                const { dropsPerHour, revenuePerHour } = getBonusDropPerHourTotals(drop, efficiencyMultiplier);
-                const decimals = dropsPerHour < 1 ? 2 : 1;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(dropsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    pct: dropRatePct,
-                    revenue: `${formatters_js.formatLargeNumber(Math.round(revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                });
-                rareFindContent.appendChild(line);
-            }
-
-            const rareFindRevenue = rareFinds.reduce(
-                (sum, drop) => sum + getBonusDropPerHourTotals(drop, efficiencyMultiplier).revenuePerHour,
-                0
-            );
-            const rareFindRevenueLabel = formatMissingLabel(bonusMissing, formatters_js.formatLargeNumber(Math.round(rareFindRevenue)));
-            const rareFindSummary = formatRareFindBonusSummary(profitData.bonusRevenue);
-            rareFindSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.rareFindsHeader', {
-                    label: `${rareFindRevenueLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    count: rareFinds.length,
-                    summary: rareFindSummary,
-                }),
-                null,
-                rareFindContent,
-                false,
-                1
-            );
-        }
-
-        revenueDiv.appendChild(primaryDropsSection);
-        if (essenceSection) {
-            revenueDiv.appendChild(essenceSection);
-        }
-        if (rareFindSection) {
-            revenueDiv.appendChild(rareFindSection);
-        }
-
-        // Costs Section
+    function costsSection(costsLabel) {
         const costsDiv = document.createElement('div');
-        const costsLabel = formatMissingLabel(costsMissing, `${formatters_js.formatLargeNumber(costs)}${i18n_js.t('profitDisplay.hrSuffix')}`);
         costsDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_LOSS}; margin-top: 12px; margin-bottom: 4px;">${i18n_js.t('profitDisplay.costsHeader', { label: costsLabel })}</div>`;
+        return costsDiv;
+    }
 
-        // Drink Costs subsection
-        const drinkCostsContent = document.createElement('div');
-        if (profitData.drinkCosts && profitData.drinkCosts.length > 0) {
-            for (const drink of profitData.drinkCosts) {
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const missingPriceNote = getMissingPriceIndicator(drink.missingPrice || drink.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.drinkCostLineNoEach', {
-                    name: getItemName(drink.hrid, drink.name),
-                    rate: `${formatters_js.formatFixed(drink.drinksPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    price: formatters_js.formatWithSeparator(drink.priceEach),
-                    missingNote: missingPriceNote,
-                    revenue: `${formatters_js.formatLargeNumber(Math.round(drink.costPerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                });
-                drinkCostsContent.appendChild(line);
-            }
-        }
+    function unitSuffix(unit) {
+        if (unit === 'action') return i18n_js.t('profitDisplay.actionSuffix');
+        if (unit === 'hour') return i18n_js.t('profitDisplay.hrSuffix');
+        return '';
+    }
 
-        const drinkCount = profitData.drinkCosts?.length || 0;
-        const drinkCostsLabel = drinkCostsMissing ? '-- ⚠' : formatters_js.formatLargeNumber(Math.round(profitData.drinkCostPerHour));
-        const drinkCostsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.drinkCostsHeader', {
-                label: `${drinkCostsLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                count: drinkCount,
-            }),
-            null,
-            drinkCostsContent,
-            false,
-            1
-        );
+    function formatRevenue(value, unit) {
+        const amount = unit === 'action' ? formatPerAction(value) : formatters_js.formatLargeNumber(Math.round(value));
+        return amount + unitSuffix(unit);
+    }
 
-        costsDiv.appendChild(drinkCostsSection);
+    function subtotalLabel(value, unit, missing) {
+        // Hourly headings retain the unit even when prices are unavailable.
+        if (missing) return '-- ⚠' + (unit === 'hour' ? unitSuffix(unit) : '');
+        return formatRevenue(value, unit);
+    }
 
-        // Market Tax subsection
-        const marketTaxContent = document.createElement('div');
-        const marketTaxLine = document.createElement('div');
-        marketTaxLine.style.marginLeft = '8px';
-        const marketTaxText = formatMarketTaxText(
-            profitData.excludeSellTax,
-            marketTaxMissing,
-            marketTax,
-            i18n_js.t('profitDisplay.hrSuffix')
-        );
-        marketTaxLine.textContent = marketTaxText.line;
-        marketTaxContent.appendChild(marketTaxLine);
+    function appendTax(costsDiv, profitData, flags, amount, unit) {
+        const { excludeSellTax } = profitData;
+        const { revenueMissing, revenueEstimated } = flags;
+        const suffix = unitSuffix(unit);
+        const tax =
+            unit === 'action' && !excludeSellTax && !revenueMissing
+                ? marketTaxText(formatPerAction(amount) + suffix + getMissingPriceIndicator(revenueEstimated))
+                : formatMarketTaxText(excludeSellTax, revenueMissing, amount, suffix, revenueEstimated);
+        const content = document.createElement('div');
+        appendDetailLine(content, tax.line);
+        appendDetailSection(costsDiv, tax.section, content);
+    }
 
-        const marketTaxSection = uiComponents_js.createCollapsibleSection('', marketTaxText.section, null, marketTaxContent, false, 1);
-
-        costsDiv.appendChild(marketTaxSection);
-
-        // Modifiers Section — collapsible, with each modifier as a nested collapsible
-        const modifierSummaryParts = [];
-        const modifierSubSections = [];
-
-        // Helper: build a sub-collapsible for a modifier
-        const makeModifierSection = (title, total, rows) => {
-            const content = document.createElement('div');
-            for (const row of rows) {
-                const line = document.createElement('div');
-                line.innerHTML = row;
-                content.appendChild(line);
-            }
-            return uiComponents_js.createCollapsibleSection(
-                null,
-                i18n_js.t('profitDisplay.modifierSectionTitle', { title, total }),
-                null,
-                content,
-                false,
-                1
-            );
-        };
-
-        // Efficiency
-        const effRows = [];
-        if (profitData.details.levelEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: formatters_js.formatFixed(profitData.details.levelEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.levelAdvantageLabel'),
-                })
-            );
-        }
-        if (profitData.details.houseEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: formatters_js.formatFixed(profitData.details.houseEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.houseRoomLabel'),
-                })
-            );
-        }
-        if (profitData.details.teaEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: formatters_js.formatFixed(profitData.details.teaEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.teaLabel'),
-                })
-            );
-        }
-        if ((profitData.details.equipmentEfficiencyItems || []).length > 0) {
-            for (const item of profitData.details.equipmentEfficiencyItems) {
-                const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                effRows.push(`+${formatters_js.formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
-            }
-        } else if (profitData.details.equipmentEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: formatters_js.formatFixed(profitData.details.equipmentEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.equipmentLabel'),
-                })
-            );
-        }
-        if (profitData.details.communityEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: formatters_js.formatFixed(profitData.details.communityEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.communityBuffLabel'),
-                })
-            );
-        }
-        if (profitData.details.achievementEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: formatters_js.formatFixed(profitData.details.achievementEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.achievementLabel'),
-                })
-            );
-        }
-        if (profitData.details.personalEfficiency > 0) {
-            const icon = dataManager.isBuffBeingSimulated(gatheringActionType, '/buff_types/efficiency')
-                ? scrollSpriteHtml$1('/buff_types/efficiency')
-                : '';
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon,
-                    value: formatters_js.formatFixed(profitData.details.personalEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.scrollOfEfficiencyLabel'),
-                })
-            );
-        }
-        if (effRows.length > 0) {
-            modifierSummaryParts.push(
-                i18n_js.t('profitDisplay.modifierSummaryEff', { value: formatters_js.formatFixed(profitData.totalEfficiency, 2) })
-            );
-            modifierSubSections.push(
-                makeModifierSection(
-                    i18n_js.t('profitDisplay.efficiencyLabel'),
-                    `${formatters_js.formatFixed(profitData.totalEfficiency, 2)}%`,
-                    effRows
-                )
-            );
-        }
-
-        // Gathering Quantity
-        if (profitData.gatheringQuantity > 0) {
-            const gatherRows = [];
-            if (profitData.details.communityBuffQuantity > 0) {
-                gatherRows.push(
-                    i18n_js.t('profitDisplay.modifierRow', {
-                        icon: '',
-                        value: formatters_js.formatFixed(profitData.details.communityBuffQuantity * 100, 2),
-                        label: i18n_js.t('profitDisplay.communityBuffLabel'),
-                    })
-                );
-            }
-            if (profitData.details.gatheringTeaBonus > 0) {
-                gatherRows.push(
-                    i18n_js.t('profitDisplay.modifierRow', {
-                        icon: '',
-                        value: formatters_js.formatFixed(profitData.details.gatheringTeaBonus * 100, 2),
-                        label: i18n_js.t('profitDisplay.teaLabel'),
-                    })
-                );
-            }
-            if (profitData.details.achievementGathering > 0) {
-                gatherRows.push(
-                    i18n_js.t('profitDisplay.modifierRow', {
-                        icon: '',
-                        value: formatters_js.formatFixed(profitData.details.achievementGathering * 100, 2),
-                        label: i18n_js.t('profitDisplay.achievementLabel'),
-                    })
-                );
-            }
-            if (profitData.details.personalGathering > 0) {
-                const icon = dataManager.isBuffBeingSimulated(gatheringActionType, '/buff_types/gathering')
-                    ? scrollSpriteHtml$1('/buff_types/gathering')
-                    : '';
-                gatherRows.push(
-                    i18n_js.t('profitDisplay.modifierRow', {
-                        icon,
-                        value: formatters_js.formatFixed(profitData.details.personalGathering * 100, 2),
-                        label: i18n_js.t('profitDisplay.scrollOfGatheringLabel'),
-                    })
-                );
-            }
-            const gatherTotal = `${formatters_js.formatFixed(profitData.gatheringQuantity * 100, 2)}%`;
-            modifierSummaryParts.push(
-                i18n_js.t('profitDisplay.modifierSummaryGather', { value: formatters_js.formatFixed(profitData.gatheringQuantity * 100, 2) })
-            );
-            modifierSubSections.push(
-                makeModifierSection(i18n_js.t('profitDisplay.gatheringQuantityLabel'), gatherTotal, gatherRows)
-            );
-        }
-
-        // Rare Find
-        const rareFindBonus = profitData.bonusRevenue?.rareFindBonus || 0;
-        const rareFindBreakdown = profitData.bonusRevenue?.rareFindBreakdown || {};
-        if (rareFindBonus > 0) {
-            const rareRows = [];
-            for (const item of rareFindBreakdown.equipmentItems || []) {
-                const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                rareRows.push(`+${formatters_js.formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
-            }
-            if (rareFindBreakdown.house > 0) {
-                rareRows.push(
-                    i18n_js.t('profitDisplay.modifierRow', {
-                        icon: '',
-                        value: formatters_js.formatFixed(rareFindBreakdown.house, 2),
-                        label: i18n_js.t('profitDisplay.houseRoomsPluralLabel'),
-                    })
-                );
-            }
-            if (rareFindBreakdown.achievement > 0) {
-                rareRows.push(
-                    i18n_js.t('profitDisplay.modifierRow', {
-                        icon: '',
-                        value: formatters_js.formatFixed(rareFindBreakdown.achievement, 2),
-                        label: i18n_js.t('profitDisplay.achievementLabel'),
-                    })
-                );
-            }
-            if (rareFindBreakdown.personal > 0) {
-                const icon = dataManager.isBuffBeingSimulated(gatheringActionType, '/buff_types/rare_find')
-                    ? scrollSpriteHtml$1('/buff_types/rare_find')
-                    : '';
-                rareRows.push(
-                    i18n_js.t('profitDisplay.modifierRow', {
-                        icon,
-                        value: formatters_js.formatFixed(rareFindBreakdown.personal, 2),
-                        label: i18n_js.t('profitDisplay.scrollOfRareFindLabel'),
-                    })
-                );
-            }
-            if (rareFindBreakdown.guild > 0) {
-                rareRows.push(
-                    i18n_js.t('profitDisplay.modifierRow', {
-                        icon: '',
-                        value: formatters_js.formatFixed(rareFindBreakdown.guild, 2),
-                        label: i18n_js.t('profitDisplay.guildShrineLabel'),
-                    })
-                );
-            }
-            modifierSummaryParts.push(i18n_js.t('profitDisplay.modifierSummaryRare', { value: formatters_js.formatFixed(rareFindBonus, 2) }));
-            modifierSubSections.push(
-                makeModifierSection(i18n_js.t('profitDisplay.rareFindLabel'), `${formatters_js.formatFixed(rareFindBonus, 2)}%`, rareRows)
-            );
-        }
-
-        // Assemble Detailed Breakdown (WITHOUT net profit - that goes in top level)
-        detailsContent.appendChild(revenueDiv);
-        detailsContent.appendChild(costsDiv);
-
-        if (modifierSubSections.length > 0) {
-            const modifierContent = document.createElement('div');
-            for (const sub of modifierSubSections) {
-                modifierContent.appendChild(sub);
-            }
-            const modifiersSection = uiComponents_js.createCollapsibleSection(
-                '⚙️',
-                i18n_js.t('profitDisplay.modifiersHeader'),
-                modifierSummaryParts.join(' | '),
-                modifierContent,
-                false,
-                0
-            );
-            detailsContent.appendChild(modifiersSection);
-        }
-
-        // Create "Detailed Breakdown" collapsible
-        const topLevelContent = document.createElement('div');
-        topLevelContent.innerHTML = `
-        <div style="margin-bottom: 4px;">${i18n_js.t('profitDisplay.actionsEfficiencyLine', {
-            actions: `${formatters_js.formatFixed(profitData.actionsPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-            efficiency: formatters_js.formatFixed(profitData.totalEfficiency, 2),
-        })}</div>
-    `;
-
-        // Add Net Profit line at top level (always visible when Profitability is expanded)
-        const profitColor = netMissing ? config.SCRIPT_COLOR_ALERT : profit >= 0 ? '#4ade80' : config.COLOR_LOSS; // green if positive, red if negative
+    function appendNetProfit(topLevelContent, profitData, { netMissing }, profit, value) {
+        const profitColor = netMissing ? config.SCRIPT_COLOR_ALERT : profit >= 0 ? '#4ade80' : config.COLOR_LOSS;
         const netProfitLine = document.createElement('div');
         netProfitLine.style.cssText = `
         font-weight: 500;
         color: ${profitColor};
         margin-bottom: 8px;
     `;
-        netProfitLine.textContent = netMissing
-            ? i18n_js.t('profitDisplay.netProfitLine', { value: '-- ⚠' })
-            : i18n_js.t('profitDisplay.netProfitLine', {
-                  value: i18n_js.t('profitDisplay.perHourPerDay', {
-                      perHour: `${formatters_js.formatLargeNumber(profit)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                      perDay: `${formatters_js.formatLargeNumber(profitPerDay)}${i18n_js.t('profitDisplay.daySuffix')}`,
-                  }),
-              });
+        netProfitLine.textContent = i18n_js.t('profitDisplay.netProfitLine', { value: formatMissingLabel(netMissing, value) });
         topLevelContent.appendChild(netProfitLine);
         if (profitData.excludeSellTax) {
             topLevelContent.appendChild(buildSellTaxExcludedWarning());
         }
+    }
 
-        // Add pricing mode label
+    function hourlyProfitLabel(profit, profitPerDay, estimated = false) {
+        const warning = getMissingPriceIndicator(estimated);
+        return i18n_js.t('profitDisplay.perHourPerDay', {
+            perHour: formatRevenue(profit, 'hour') + warning,
+            perDay: formatters_js.formatLargeNumber(profitPerDay) + i18n_js.t('profitDisplay.daySuffix') + warning,
+        });
+    }
+
+    function appendHourlyBreakdown(topLevelContent, detailsContent, profitData, actionType) {
         const pricingMode = profitData.pricingMode || 'hybrid';
         const modeLabel = config.getPricingModeLabel(pricingMode);
 
@@ -2940,8 +2303,8 @@
         color: #888;
         font-size: 0.85em;
     `;
-        const gatheringLoadoutLabel = getAutomaticLoadoutLabel(gatheringActionType);
-        modeDiv.textContent = i18n_js.t('profitDisplay.pricingModeLine', { mode: modeLabel, loadout: gatheringLoadoutLabel });
+        const loadoutLabel = getAutomaticLoadoutLabel(actionType);
+        modeDiv.textContent = i18n_js.t('profitDisplay.pricingModeLine', { mode: modeLabel, loadout: loadoutLabel });
         topLevelContent.appendChild(modeDiv);
 
         const detailedBreakdownSection = uiComponents_js.createCollapsibleSection(
@@ -2954,106 +2317,278 @@
         );
 
         topLevelContent.appendChild(detailedBreakdownSection);
+    }
 
-        // Add per-action breakdown section
-        const perActionBreakdown = buildGatheringPerActionBreakdown(profitData);
-        topLevelContent.appendChild(perActionBreakdown);
-
-        // Add X actions breakdown section (updates dynamically with input)
-        const inputField = actionPanelHelper_js.findActionInput(panel);
-        if (inputField) {
-            const inputValue = parseInt(inputField.value) || 0;
-
-            // Add initial X actions breakdown if input has value
-            if (inputValue > 0) {
-                const actionsBreakdown = buildGatheringActionsBreakdown(profitData, inputValue);
-                topLevelContent.appendChild(actionsBreakdown);
-            }
-
-            // Set up input listener to update X actions breakdown dynamically
-            actionPanelHelper_js.attachInputListeners(panel, inputField, (newValue) => {
-                // Remove existing X actions breakdown
-                const existingBreakdown = topLevelContent.querySelector('.mwi-actions-breakdown');
-                if (existingBreakdown) {
-                    existingBreakdown.remove();
-                }
-
-                // Add new X actions breakdown if value > 0
-                if (newValue > 0) {
-                    const actionsBreakdown = buildGatheringActionsBreakdown(profitData, newValue);
-                    topLevelContent.appendChild(actionsBreakdown);
-                }
-            });
-        }
-
-        // Create main profit section
-        const profitSection = compactActionPanelSection(
-            uiComponents_js.createCollapsibleSection('💰', i18n_js.t('profitDisplay.profitabilityTitle'), summary, topLevelContent, false, 0)
+    function buildQuantityBreakdown(detailsContent, profitData, flags, actionsCount, totalProfit, revenue, costs) {
+        const topLevelContent = document.createElement('div');
+        appendNetProfit(
+            topLevelContent,
+            profitData,
+            flags,
+            totalProfit,
+            formatters_js.formatLargeNumber(totalProfit) + getMissingPriceIndicator(flags.netEstimated)
         );
-        profitSection.id = 'mwi-foraging-profit';
-        profitSection.setAttribute('data-mwi-profit-display', 'true');
-        profitSection.dataset.mwiActionHrid = actionHrid;
-        profitSection.dataset.mwiActionType = 'gathering';
+        appendDetailSection(topLevelContent, i18n_js.t('profitDisplay.revenueCostsSummary', { revenue, costs }), detailsContent);
+        const mainSection = uiComponents_js.createCollapsibleSection(
+            '📋',
+            i18n_js.t('profitDisplay.actionsCountBreakdownTitle', { count: formatters_js.formatWithSeparator(actionsCount) }),
+            null,
+            topLevelContent,
+            false,
+            0
+        );
+        mainSection.className = 'mwi-collapsible-section mwi-actions-breakdown';
 
-        // Get the summary div to update it dynamically
-        const profitSummaryDiv = profitSection.querySelector('.mwi-section-header + div');
+        return mainSection;
+    }
 
-        // Set up listener to update summary with total profit when input changes
-        if (inputField && profitSummaryDiv) {
-            const baseSummary = formatMissingLabel(
-                netMissing,
-                i18n_js.t('profitDisplay.perHourPerDay', {
-                    perHour: `${formatters_js.formatLargeNumber(profit)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    perDay: `${formatters_js.formatLargeNumber(profitPerDay)}${i18n_js.t('profitDisplay.daySuffix')}`,
+    function perActionSection(detailsContent, profitData, flags, profitPerAction, revenue, costs) {
+        const topLevelContent = document.createElement('div');
+        appendNetProfit(
+            topLevelContent,
+            profitData,
+            flags,
+            profitPerAction,
+            formatRevenue(profitPerAction, 'action') + getMissingPriceIndicator(flags.netEstimated)
+        );
+        appendDetailSection(topLevelContent, i18n_js.t('profitDisplay.revenueCostsSummary', { revenue, costs }), detailsContent);
+        return uiComponents_js.createCollapsibleSection('🔢', i18n_js.t('profitDisplay.perActionBreakdownTitle'), null, topLevelContent, false, 0);
+    }
+
+    function gatheringPriceFlags(profitData) {
+        const baseMissing = profitData.baseOutputs?.some((output) => output.missingPrice || output.isOutlier) || false;
+        const bonusMissing = profitData.bonusRevenue?.hasMissingPrices || false;
+        const processingMissing =
+            profitData.processingConversions?.some((conversion) => conversion.missingPrice || conversion.isOutlier) ||
+            false;
+        const primaryMissing = baseMissing || processingMissing;
+        const revenueMissing = primaryMissing || bonusMissing;
+        const drinkCostsMissing = profitData.drinkCosts?.some((drink) => drink.missingPrice) || false;
+        const costsMissing = drinkCostsMissing || revenueMissing;
+        const netMissing = profitData.hasMissingPrices || profitData.hasOutlierPrices;
+        return { processingMissing, primaryMissing, revenueMissing, drinkCostsMissing, costsMissing, netMissing };
+    }
+
+    function productionPriceFlags(profitData) {
+        const outputMissing = profitData.outputPriceMissing || false;
+        const outputEstimated = profitData.outputPriceEstimated || false;
+        const bonusMissing = profitData.bonusRevenue?.hasMissingPrices || false;
+        const materialMissing =
+            profitData.materialCosts?.some((material) => material.missingPrice || material.isOutlier) || false;
+        const teaMissing = profitData.teaCosts?.some((tea) => tea.missingPrice || tea.isOutlier) || false;
+        const revenueMissing = (outputMissing && !outputEstimated) || profitData.outputPriceOutlier || bonusMissing;
+        const revenueEstimated = outputEstimated && !revenueMissing;
+        const costsMissing = materialMissing || teaMissing || revenueMissing;
+        const costsEstimated = revenueEstimated && !costsMissing;
+        const netMissing = profitData.hasMissingPrices || profitData.hasOutlierPrices;
+        const netEstimated = revenueEstimated && !netMissing;
+        return {
+            outputMissing,
+            outputEstimated,
+            materialMissing,
+            drinkCostsMissing: teaMissing,
+            revenueMissing,
+            costsMissing,
+            netMissing,
+            revenueEstimated,
+            costsEstimated,
+            netEstimated,
+        };
+    }
+
+    function appendGatheringOutputs(parent, data, flags, unit, actionsCount, processingRevenue) {
+        const content = document.createElement('div');
+        const suffix = unitSuffix(unit);
+        const itemsUnit = unit === 'total' ? ' ' + i18n_js.t('profitDisplay.itemsUnit') : suffix;
+        const count = (perHour, perAction) =>
+            unit === 'hour' ? perHour : (perAction ?? perHour / data.actionsPerHour) * actionsCount;
+        let baseRevenue = 0;
+        for (const output of data.baseOutputs || []) {
+            const amount = count(output.itemsPerHour, output.itemsPerAction);
+            const revenue = count(output.revenuePerHour, output.revenuePerAction);
+            baseRevenue += revenue;
+            const decimals = unit === 'hour' && amount >= 1 ? 1 : 2;
+            appendDetailLine(
+                content,
+                i18n_js.t('profitDisplay.baseOutputLine', {
+                    name: output.name,
+                    rate: formatters_js.formatFixed(amount, decimals) + itemsUnit,
+                    price: formatters_js.formatWithSeparator(output.priceEach),
+                    missingNote: getMissingPriceIndicator(output.missingPrice || output.isOutlier),
+                    revenue: formatRevenue(revenue, unit),
                 })
             );
-
-            const updateSummary = (newValue) => {
-                if (netMissing) {
-                    profitSummaryDiv.textContent = i18n_js.t('profitDisplay.totalProfitSummary', {
-                        base: baseSummary,
-                        value: '-- ⚠',
-                    });
-                    return;
-                }
-                const inputValue = inputField.value;
-
-                if (inputValue === '∞') {
-                    profitSummaryDiv.textContent = i18n_js.t('profitDisplay.totalProfitSummary', {
-                        base: baseSummary,
-                        value: '∞',
-                    });
-                } else if (newValue > 0) {
-                    const totals = profitHelpers_js.calculateGatheringActionTotalsFromBase({
-                        actionsCount: newValue,
-                        actionsPerHour: profitData.actionsPerHour,
-                        baseOutputs: profitData.baseOutputs,
-                        bonusDrops: profitData.bonusRevenue?.bonusDrops || [],
-                        processingRevenueBonusPerAction: profitData.processingRevenueBonusPerAction,
-                        gourmetRevenueBonusPerAction: profitData.gourmetRevenueBonusPerAction,
-                        drinkCostPerHour: profitData.drinkCostPerHour,
-                        efficiencyMultiplier: profitData.efficiencyMultiplier || 1,
-                        excludeSellTax: profitData.excludeSellTax,
-                    });
-                    const totalProfit = Math.round(totals.totalProfit);
-                    profitSummaryDiv.textContent = i18n_js.t('profitDisplay.totalProfitSummary', {
-                        base: baseSummary,
-                        value: formatters_js.formatLargeNumber(totalProfit),
-                    });
-                } else {
-                    profitSummaryDiv.textContent = i18n_js.t('profitDisplay.totalProfitSummary', { base: baseSummary, value: '0' });
-                }
-            };
-
-            // Update summary initially
-            const initialValue = parseInt(inputField.value) || 0;
-            updateSummary(initialValue);
-
-            // Attach listener for future changes
-            actionPanelHelper_js.attachInputListeners(panel, inputField, updateSummary);
         }
 
-        // Find insertion point - look for existing collapsible sections or drop table
+        const hasProcessing = data.processingConversions?.length > 0;
+        if (hasProcessing) {
+            const processing = document.createElement('div');
+            for (const conversion of data.processingConversions) {
+                const consumed = count(conversion.rawConsumedPerHour, conversion.rawConsumedPerAction);
+                const produced = count(conversion.conversionsPerHour, conversion.conversionsPerAction);
+                const missingNote = getMissingPriceIndicator(conversion.missingPrice || conversion.isOutlier);
+                appendDetailLine(
+                    processing,
+                    i18n_js.t('profitDisplay.processingConsumedLine', {
+                        item: conversion.rawItem,
+                        rate: formatters_js.formatFixed(consumed, 2) + itemsUnit,
+                        price: formatters_js.formatWithSeparator(conversion.rawPriceEach),
+                        missingNote,
+                        revenue: formatRevenue(consumed * conversion.rawPriceEach, unit),
+                    })
+                );
+                appendDetailLine(
+                    processing,
+                    i18n_js.t('profitDisplay.processingProducedLine', {
+                        item: conversion.processedItem,
+                        rate: formatters_js.formatFixed(produced, 2) + itemsUnit,
+                        price: formatters_js.formatWithSeparator(conversion.processedPriceEach),
+                        missingNote,
+                        revenue: formatRevenue(produced * conversion.processedPriceEach, unit),
+                    })
+                );
+            }
+            const rounded = Math.round(processingRevenue);
+            const sign = (unit === 'hour' ? rounded : processingRevenue) >= 0 ? '+' : '-';
+            const amount =
+                unit === 'action' ? formatPerAction(Math.abs(processingRevenue)) : formatters_js.formatLargeNumber(Math.abs(rounded));
+            const net = formatMissingLabel(flags.processingMissing, sign + amount) + suffix;
+            appendDetailSection(
+                content,
+                i18n_js.t('profitDisplay.processingSectionTitle', {
+                    pct: formatters_js.formatPercentage(data.processingBonus || 0, 1),
+                    net,
+                }),
+                processing
+            );
+        }
+        appendDetailSection(
+            parent,
+            i18n_js.t('profitDisplay.primaryOutputsHeaderGathering', {
+                label: subtotalLabel((baseRevenue || 0) + processingRevenue, unit, flags.primaryMissing),
+                count: (data.baseOutputs?.length || 0) + (hasProcessing ? 1 : 0),
+            }),
+            content
+        );
+    }
+
+    function appendProductionOutputs(parent, data, flags, unit, { baseItems, baseRevenue, gourmetItems, gourmetRevenue }) {
+        const content = document.createElement('div');
+        const suffix = unit === 'total' ? ' ' + i18n_js.t('profitDisplay.itemsUnit') : unitSuffix(unit);
+        const common = {
+            name: data.itemName,
+            price: formatters_js.formatWithSeparator(Math.round(data.outputPrice)),
+            missingNote: getMissingPriceIndicator(flags.outputMissing || flags.outputEstimated),
+        };
+        appendDetailLine(
+            content,
+            i18n_js.t('profitDisplay.baseOutputLine', {
+                ...common,
+                rate: formatters_js.formatFixed(baseItems, 2) + suffix,
+                revenue: formatRevenue(baseRevenue, unit),
+            })
+        );
+        const pct = formatters_js.formatPercentage(data.gourmetBonus, 1);
+        if ((unit === 'hour' ? gourmetItems : data.gourmetBonus) > 0) {
+            appendDetailLine(
+                content,
+                i18n_js.t('profitDisplay.gourmetOutputLinePlus', {
+                    ...common,
+                    pct,
+                    rate: formatters_js.formatFixed(gourmetItems, 2) + suffix,
+                    revenue: formatRevenue(gourmetRevenue, unit),
+                })
+            );
+        }
+        const primaryRevenue = baseRevenue + gourmetRevenue;
+        // The hourly header hides missing quotes, including estimates.
+        const label =
+            unit === 'hour'
+                ? subtotalLabel(primaryRevenue, unit, flags.outputMissing)
+                : formatMissingLabel(
+                      flags.outputMissing && !flags.outputEstimated,
+                      formatRevenue(primaryRevenue, unit) + getMissingPriceIndicator(flags.outputEstimated)
+                  );
+        const gourmetSuffix = data.gourmetBonus > 0 ? i18n_js.t('profitDisplay.gourmetSuffixParen', { pct }) : '';
+        appendDetailSection(parent, i18n_js.t('profitDisplay.primaryOutputsHeaderProduction', { label, gourmetSuffix }), content);
+    }
+
+    function productionDropTotals(drop, count, actionsPerHour) {
+        const drops = drop.dropsPerAction ?? profitHelpers_js.calculateProfitPerAction(drop.dropsPerHour, actionsPerHour);
+        const revenue = drop.revenuePerAction ?? profitHelpers_js.calculateProfitPerAction(drop.revenuePerHour, actionsPerHour);
+        return { totalDrops: drops * count, totalRevenue: revenue * count };
+    }
+
+    function appendBonusDrops(parent, data, unit, actionsCount, totalsForCount) {
+        const bonus = data.bonusRevenue;
+        if (!bonus?.bonusDrops?.length) return;
+        const suffix = unit === 'total' ? ' ' + i18n_js.t('profitDisplay.dropsUnit') : unitSuffix(unit);
+        for (const type of ['essence', 'rare_find']) {
+            const drops = bonus.bonusDrops.filter((drop) => drop.type === type);
+            if (!drops.length) continue;
+            const content = document.createElement('div');
+            let revenue = 0;
+            for (const drop of drops) {
+                let amount;
+                let value;
+                if (unit === 'total') {
+                    const totals = totalsForCount(drop, actionsCount, data.actionsPerHour);
+                    amount = totals.totalDrops;
+                    value = totals.totalRevenue;
+                } else {
+                    // Bonus drops are based on base actions/hour. Apply efficiency before converting units.
+                    const hourly = getBonusDropPerHourTotals(drop, data.efficiencyMultiplier || 1);
+                    const divisor = unit === 'action' ? data.actionsPerHour : 1;
+                    amount = hourly.dropsPerHour / divisor;
+                    value = hourly.revenuePerHour / divisor;
+                }
+                revenue += value;
+                const decimals = unit === 'action' ? 4 : unit === 'hour' && amount >= 1 ? 1 : 2;
+                appendDetailLine(
+                    content,
+                    i18n_js.t('profitDisplay.dropLine', {
+                        itemName: drop.itemName,
+                        rate: formatters_js.formatFixed(amount, decimals) + suffix,
+                        pct: formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2),
+                        revenue: formatRevenue(value, unit),
+                    })
+                );
+            }
+            const label = subtotalLabel(revenue, unit, bonus.hasMissingPrices);
+            const count = drops.length;
+            const title =
+                type === 'essence'
+                    ? i18n_js.t('profitDisplay.essenceDropsHeader', {
+                          label,
+                          count,
+                          pct: formatters_js.formatFixed(bonus.essenceFindBonus || 0, 2),
+                      })
+                    : i18n_js.t('profitDisplay.rareFindsHeader', { label, count, summary: formatRareFindBonusSummary(bonus) });
+            appendDetailSection(parent, title, content);
+        }
+    }
+
+    const profitListeners = new WeakMap();
+
+    function removePreviousProfit(panel, id) {
+        profitListeners.get(panel)?.();
+        profitListeners.delete(panel);
+        const existingProfit = panel.querySelector('#' + id);
+        const openSectionTitles = new Set();
+        if (existingProfit) {
+            existingProfit.querySelectorAll('.mwi-section-header').forEach((header) => {
+                const content = header.parentElement.querySelector('.mwi-section-content');
+                if (content?.style.display === 'block') {
+                    const label = header.querySelector('span:last-child');
+                    if (label) openSectionTitles.add(label.textContent.trim());
+                }
+            });
+            existingProfit.remove();
+        }
+        return openSectionTitles;
+    }
+
+    function insertProfitSection(panel, profitSection, dropTableSelector, openSectionTitles) {
         let insertionPoint = panel.querySelector('.mwi-collapsible-section');
         if (insertionPoint) {
             // Insert after last collapsible section
@@ -3084,6 +2619,350 @@
                 }
             });
         }
+    }
+
+    function gatheringTotals(profitData, actionsCount) {
+        return profitHelpers_js.calculateGatheringActionTotalsFromBase({
+            actionsCount,
+            actionsPerHour: profitData.actionsPerHour,
+            baseOutputs: profitData.baseOutputs,
+            bonusDrops: profitData.bonusRevenue?.bonusDrops || [],
+            processingRevenueBonusPerAction: profitData.processingRevenueBonusPerAction,
+            drinkCostPerHour: profitData.drinkCostPerHour,
+            efficiencyMultiplier: profitData.efficiencyMultiplier || 1,
+            excludeSellTax: profitData.excludeSellTax,
+        });
+    }
+
+    function productionTotals(profitData, actionsCount) {
+        return profitHelpers_js.calculateProductionActionTotalsFromBase({
+            actionsCount,
+            actionsPerHour: profitData.actionsPerHour,
+            outputAmount: profitData.outputAmount || 1,
+            outputPrice: profitData.outputPrice,
+            gourmetBonus: profitData.gourmetBonus || 0,
+            bonusDrops: profitData.bonusRevenue?.bonusDrops || [],
+            materialCosts: profitData.materialCosts,
+            totalTeaCostPerHour: profitData.totalTeaCostPerHour,
+            efficiencyMultiplier: profitData.efficiencyMultiplier || 1,
+            excludeSellTax: profitData.excludeSellTax,
+        });
+    }
+
+    function mountProfitSection(
+        panel,
+        topLevelContent,
+        profitData,
+        flags,
+        { actionHrid, actionType, id, dropTableSelector, openSectionTitles, getTotals, buildBreakdown }
+    ) {
+        const base = formatMissingLabel(
+            flags.netMissing,
+            hourlyProfitLabel(Math.round(profitData.profitPerHour), Math.round(profitData.profitPerDay))
+        );
+        const summary = formatMissingLabel(flags.netMissing, i18n_js.t('profitDisplay.totalProfitSummary', { base, value: '0' }));
+        const profitSection = compactActionPanelSection(
+            uiComponents_js.createCollapsibleSection('💰', i18n_js.t('profitDisplay.profitabilityTitle'), summary, topLevelContent, false, 0)
+        );
+        profitSection.id = id;
+        profitSection.setAttribute('data-mwi-profit-display', 'true');
+        profitSection.dataset.mwiActionHrid = actionHrid;
+        profitSection.dataset.mwiActionType = actionType;
+
+        const inputField = actionPanelHelper_js.findActionInput(panel);
+        if (inputField) {
+            const summaryDiv = profitSection.querySelector('.mwi-section-header + div');
+            const refresh = (count) => {
+                topLevelContent.querySelector('.mwi-actions-breakdown')?.remove();
+                const totals = count > 0 ? getTotals(profitData, count) : null;
+                if (totals) topLevelContent.appendChild(buildBreakdown(profitData, count, flags, totals));
+                if (!summaryDiv) return;
+                let value = '0';
+                if (flags.netMissing) value = '-- ⚠';
+                else if (inputField.value === '∞') value = '∞';
+                else if (totals) value = formatters_js.formatLargeNumber(Math.round(totals.totalProfit));
+                summaryDiv.textContent = i18n_js.t('profitDisplay.totalProfitSummary', { base, value });
+            };
+            refresh(parseInt(inputField.value) || 0);
+            profitListeners.set(
+                panel,
+                actionPanelHelper_js.attachInputListeners(panel, inputField, (count) => {
+                    if (panel.contains(profitSection)) refresh(count);
+                })
+            );
+        }
+        insertProfitSection(panel, profitSection, dropTableSelector, openSectionTitles);
+    }
+
+    function appendModifiers(detailsContent, profitData, actionType, gathering) {
+        const details = gathering ? profitData.details : profitData;
+        const modifierSummaryParts = [];
+        const modifierSubSections = [];
+
+        const makeModifierSection = (title, total, rows) => {
+            const content = document.createElement('div');
+            for (const row of rows) {
+                const line = document.createElement('div');
+                line.innerHTML = row;
+                content.appendChild(line);
+            }
+            return uiComponents_js.createCollapsibleSection(
+                null,
+                i18n_js.t('profitDisplay.modifierSectionTitle', { title, total }),
+                null,
+                content,
+                false,
+                1
+            );
+        };
+
+        function addRow(rows, amount, label, buff) {
+            if (!(amount > 0)) return;
+            const icon = buff && dataManager.isBuffBeingSimulated(actionType, buff) ? scrollSpriteHtml(buff) : '';
+            rows.push(i18n_js.t('profitDisplay.modifierRow', { icon, value: formatters_js.formatFixed(amount, 2), label }));
+        }
+        function equipmentRow(item) {
+            const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
+            return `+${formatters_js.formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`;
+        }
+        const effRows = [];
+        if (details.levelEfficiency > 0) {
+            const value = gathering ? formatters_js.formatFixed(details.levelEfficiency, 2) : details.levelEfficiency;
+            effRows.push(
+                i18n_js.t('profitDisplay.modifierRow', { icon: '', value, label: i18n_js.t('profitDisplay.levelAdvantageLabel') })
+            );
+        }
+        addRow(effRows, details.houseEfficiency, i18n_js.t('profitDisplay.houseRoomLabel'));
+        addRow(effRows, details.teaEfficiency, i18n_js.t('profitDisplay.teaLabel'));
+        if (details.equipmentEfficiencyItems?.length) {
+            for (const item of details.equipmentEfficiencyItems) effRows.push(equipmentRow(item));
+        } else addRow(effRows, details.equipmentEfficiency, i18n_js.t('profitDisplay.equipmentLabel'));
+        addRow(effRows, details.communityEfficiency, i18n_js.t('profitDisplay.communityBuffLabel'));
+        addRow(effRows, details.achievementEfficiency, i18n_js.t('profitDisplay.achievementLabel'));
+        addRow(effRows, details.personalEfficiency, i18n_js.t('profitDisplay.scrollOfEfficiencyLabel'), '/buff_types/efficiency');
+        if (effRows.length > 0) {
+            const value = formatters_js.formatFixed(profitData.totalEfficiency, 2);
+            modifierSummaryParts.push(i18n_js.t('profitDisplay.modifierSummaryEff', { value }));
+            modifierSubSections.push(makeModifierSection(i18n_js.t('profitDisplay.efficiencyLabel'), value + '%', effRows));
+        }
+        if (gathering && profitData.gatheringQuantity > 0) {
+            const rows = [];
+            addRow(rows, details.communityBuffQuantity * 100, i18n_js.t('profitDisplay.communityBuffLabel'));
+            addRow(rows, details.gatheringTeaBonus * 100, i18n_js.t('profitDisplay.teaLabel'));
+            addRow(rows, details.achievementGathering * 100, i18n_js.t('profitDisplay.achievementLabel'));
+            addRow(
+                rows,
+                details.personalGathering * 100,
+                i18n_js.t('profitDisplay.scrollOfGatheringLabel'),
+                '/buff_types/gathering'
+            );
+            const value = formatters_js.formatFixed(profitData.gatheringQuantity * 100, 2);
+            modifierSummaryParts.push(i18n_js.t('profitDisplay.modifierSummaryGather', { value }));
+            modifierSubSections.push(makeModifierSection(i18n_js.t('profitDisplay.gatheringQuantityLabel'), value + '%', rows));
+        }
+        const rareFindBonus = profitData.bonusRevenue?.rareFindBonus || 0;
+        if (rareFindBonus > 0) {
+            const rare = profitData.bonusRevenue.rareFindBreakdown || {};
+            const rows = (rare.equipmentItems || []).map(equipmentRow);
+            addRow(rows, rare.house, i18n_js.t('profitDisplay.houseRoomsPluralLabel'));
+            addRow(rows, rare.achievement, i18n_js.t('profitDisplay.achievementLabel'));
+            addRow(rows, rare.personal, i18n_js.t('profitDisplay.scrollOfRareFindLabel'), '/buff_types/rare_find');
+            if (gathering) addRow(rows, rare.guild, i18n_js.t('profitDisplay.guildShrineLabel'));
+            const value = formatters_js.formatFixed(rareFindBonus, 2);
+            modifierSummaryParts.push(i18n_js.t('profitDisplay.modifierSummaryRare', { value }));
+            modifierSubSections.push(makeModifierSection(i18n_js.t('profitDisplay.rareFindLabel'), value + '%', rows));
+        }
+        function addBonus(title, summary, text) {
+            const content = document.createElement('div');
+            content.textContent = text;
+            modifierSummaryParts.push(summary);
+            modifierSubSections.push(uiComponents_js.createCollapsibleSection(null, title, null, content, false, 1));
+        }
+        if (!gathering && profitData.artisanBonus > 0) {
+            const value = formatters_js.formatPercentage(profitData.artisanBonus, 1);
+            addBonus(
+                i18n_js.t('profitDisplay.artisanSectionTitle', { value }),
+                i18n_js.t('profitDisplay.modifierSummaryArtisan', { value }),
+                i18n_js.t('profitDisplay.artisanReductionSentence', { value })
+            );
+        }
+        if (!gathering && profitData.gourmetBonus > 0) {
+            const value = formatters_js.formatPercentage(profitData.gourmetBonus, 1);
+            addBonus(
+                i18n_js.t('profitDisplay.gourmetSectionTitle', { value }),
+                i18n_js.t('profitDisplay.modifierSummaryGourmet', { value }),
+                i18n_js.t('profitDisplay.gourmetBonusSentence', { value })
+            );
+        }
+        if (modifierSubSections.length > 0) {
+            const modifierContent = document.createElement('div');
+            for (const sub of modifierSubSections) {
+                modifierContent.appendChild(sub);
+            }
+            const modifiersSection = uiComponents_js.createCollapsibleSection(
+                '⚙️',
+                i18n_js.t('profitDisplay.modifiersHeader'),
+                modifierSummaryParts.join(' | '),
+                modifierContent,
+                false,
+                0
+            );
+            detailsContent.appendChild(modifiersSection);
+        }
+    }
+
+    function appendDrinkCosts(parent, drinks, unit, scale, total, missing) {
+        const content = document.createElement('div');
+        const suffix = unit === 'total' ? ' ' + i18n_js.t('profitDisplay.drinksUnit') : unitSuffix(unit);
+        for (const drink of drinks || []) {
+            const values = {
+                name: drink.itemName ?? getItemName(drink.hrid, drink.name),
+                rate: formatters_js.formatFixed(scale(drink.drinksPerHour), 2) + suffix,
+                price: formatters_js.formatWithSeparator(drink.priceEach ?? Math.round(drink.pricePerDrink)),
+                missingNote: getMissingPriceIndicator(drink.missingPrice || drink.isOutlier),
+                revenue: formatRevenue(scale(drink.totalCost ?? drink.costPerHour), unit),
+            };
+            appendDetailLine(
+                content,
+                unit === 'action'
+                    ? i18n_js.t('profitDisplay.drinkCostLineEach', values)
+                    : i18n_js.t('profitDisplay.drinkCostLineNoEach', values)
+            );
+        }
+        appendDetailSection(
+            parent,
+            i18n_js.t('profitDisplay.drinkCostsHeader', {
+                label: subtotalLabel(total, unit, missing),
+                count: drinks?.length || 0,
+            }),
+            content
+        );
+    }
+
+    function appendMaterialCosts(parent, data, unit, scale, total, missing) {
+        const content = document.createElement('div');
+        const suffix = unit === 'total' ? ' ' + i18n_js.t('profitDisplay.itemsUnit') : unitSuffix(unit);
+        for (const material of data.materialCosts || []) {
+            let artisanNote = '';
+            if (data.artisanBonus > 0 && material.baseAmount && material.amount !== material.baseAmount) {
+                artisanNote = i18n_js.t('profitDisplay.artisanReductionNote', {
+                    baseAmount: formatters_js.formatFixed(scale(material.baseAmount), 2),
+                    pct: formatters_js.formatPercentage(data.artisanBonus, 1),
+                });
+            }
+            appendDetailLine(
+                content,
+                i18n_js.t('profitDisplay.materialCostLine', {
+                    name: material.itemName,
+                    rate: formatters_js.formatFixed(scale(material.amount || 0), 2) + suffix,
+                    artisanNote,
+                    price: formatters_js.formatWithSeparator(Math.round(material.askPrice)),
+                    missingNote: getMissingPriceIndicator(material.missingPrice || material.isOutlier),
+                    customNote: material.customPrice ? ' *' : '',
+                    revenue: formatRevenue(scale(material.totalCost), unit),
+                })
+            );
+        }
+        appendDetailSection(
+            parent,
+            i18n_js.t('profitDisplay.materialCostsHeader', {
+                label: subtotalLabel(total, unit, missing),
+                count: data.materialCosts?.length || 0,
+            }),
+            content
+        );
+    }
+
+    /**
+     * Display gathering profit calculation in panel
+     * @param {HTMLElement} panel - Action panel element
+     * @param {string} actionHrid - Action HRID
+     * @param {string} dropTableSelector - CSS selector for drop table element
+     */
+    async function displayGatheringProfit(panel, actionHrid, dropTableSelector) {
+        if (!config.getSetting('actionPanel_showProfitDetail')) {
+            return;
+        }
+
+        // Arm scroll simulation before calculations
+        const gatheringActionType = dataManager.getActionDetails(actionHrid)?.type;
+        dataManager.setScrollSimulation(
+            gatheringActionType,
+            scrollSimulator.getScrollSetForActionType(gatheringActionType)
+        );
+
+        const profitData = await calculateGatheringProfit(actionHrid);
+        if (!profitData) {
+            dataManager.clearScrollSimulation(gatheringActionType);
+            console.error('❌ Gathering profit calculation failed for:', actionHrid);
+            return;
+        }
+
+        const openSectionTitles = removePreviousProfit(panel, 'mwi-foraging-profit');
+        const profit = Math.round(profitData.profitPerHour);
+        const profitPerDay = Math.round(profitData.profitPerDay);
+        const flags = gatheringPriceFlags(profitData);
+        const { revenueMissing, costsMissing } = flags;
+        const revenue = Math.round(profitData.revenuePerHour);
+        const marketTax = Math.round(profitData.marketTax);
+        const costs = Math.round(profitData.drinkCostPerHour + marketTax);
+
+        const detailsContent = document.createElement('div');
+
+        const revenueLabel = formatMissingLabel(
+            revenueMissing,
+            `${formatters_js.formatLargeNumber(revenue)}${i18n_js.t('profitDisplay.hrSuffix')}`
+        );
+        const revenueDiv = revenueSection(revenueLabel);
+
+        appendGatheringOutputs(revenueDiv, profitData, flags, 'hour', 1, profitData.processingRevenueBonus || 0);
+        appendBonusDrops(revenueDiv, profitData, 'hour');
+
+        const costsLabel = formatMissingLabel(costsMissing, `${formatters_js.formatLargeNumber(costs)}${i18n_js.t('profitDisplay.hrSuffix')}`);
+        const costsDiv = costsSection(costsLabel);
+
+        appendDrinkCosts(
+            costsDiv,
+            profitData.drinkCosts,
+            'hour',
+            (value) => value,
+            profitData.drinkCostPerHour,
+            flags.drinkCostsMissing
+        );
+
+        appendTax(costsDiv, profitData, flags, marketTax, 'hour');
+
+        detailsContent.appendChild(revenueDiv);
+        detailsContent.appendChild(costsDiv);
+        appendModifiers(detailsContent, profitData, gatheringActionType, true);
+
+        const topLevelContent = document.createElement('div');
+        topLevelContent.innerHTML = `
+        <div style="margin-bottom: 4px;">${i18n_js.t('profitDisplay.actionsEfficiencyLine', {
+            actions: `${formatters_js.formatFixed(profitData.actionsPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
+            efficiency: formatters_js.formatFixed(profitData.totalEfficiency, 2),
+        })}</div>
+    `;
+
+        appendNetProfit(
+            topLevelContent,
+            profitData,
+            flags,
+            profit,
+            hourlyProfitLabel(profit, profitPerDay, flags.netEstimated)
+        );
+        appendHourlyBreakdown(topLevelContent, detailsContent, profitData, gatheringActionType);
+
+        topLevelContent.appendChild(buildGatheringPerActionBreakdown(profitData, flags));
+        mountProfitSection(panel, topLevelContent, profitData, flags, {
+            actionHrid,
+            actionType: 'gathering',
+            id: 'mwi-foraging-profit',
+            dropTableSelector,
+            openSectionTitles,
+            getTotals: gatheringTotals,
+            buildBreakdown: buildGatheringActionsBreakdown,
+        });
         dataManager.clearScrollSimulation(gatheringActionType);
     }
 
@@ -3094,7 +2973,6 @@
      * @param {string} dropTableSelector - CSS selector for drop table element
      */
     async function displayProductionProfit(panel, actionHrid, dropTableSelector) {
-        // Check global hide setting
         if (!config.getSetting('actionPanel_showProfitDetail')) {
             return;
         }
@@ -3106,19 +2984,18 @@
             scrollSimulator.getScrollSetForActionType(productionActionType)
         );
 
-        // Calculate profit
         const profitData = await calculateProductionProfit(actionHrid);
         if (!profitData) {
             console.error('❌ Production profit calculation failed for:', actionHrid);
             return;
         }
 
-        // Validate required fields
         const requiredFields = [
             'profitPerHour',
             'profitPerDay',
             'itemsPerHour',
-            'priceAfterTax',
+            'outputPrice',
+            'marketTax',
             'gourmetBonusItems',
             'materialCostPerHour',
             'totalTeaCostPerHour',
@@ -3137,35 +3014,12 @@
         const missingFields = requiredFields.filter((field) => profitData[field] === undefined);
         if (missingFields.length > 0) {
             console.error('❌ Production profit data missing required fields:', missingFields, 'for action:', actionHrid);
-            console.error('Received profitData:', profitData);
             return;
         }
 
-        // Check if we already added profit display
-        const existingProfit = panel.querySelector('#mwi-production-profit');
-        const openSectionTitles = new Set();
-        if (existingProfit) {
-            existingProfit.querySelectorAll('.mwi-section-header').forEach((header) => {
-                const content = header.parentElement.querySelector('.mwi-section-content');
-                if (content?.style.display === 'block') {
-                    const label = header.querySelector('span:last-child');
-                    if (label) openSectionTitles.add(label.textContent.trim());
-                }
-            });
-            existingProfit.remove();
-        }
-
-        // Create top-level summary (bonus revenue now included in profitPerHour)
+        const openSectionTitles = removePreviousProfit(panel, 'mwi-production-profit');
         const profit = Math.round(profitData.profitPerHour);
         const profitPerDay = Math.round(profitData.profitPerDay);
-        const outputMissing = profitData.outputPriceMissing || false;
-        const outputEstimated = profitData.outputPriceEstimated || false;
-        const bonusMissing = profitData.bonusRevenue?.hasMissingPrices || false;
-        const materialMissing =
-            profitData.materialCosts?.some((material) => material.missingPrice || material.isOutlier) || false;
-        const teaMissing = profitData.teaCosts?.some((tea) => tea.missingPrice || tea.isOutlier) || false;
-        const revenueMissing = (outputMissing && !outputEstimated) || profitData.outputPriceOutlier || bonusMissing;
-
         // Skip profit display entirely for untradable items (e.g. tailoring back slot items).
         // Action Speed & Time and Level Progress already cover these.
         const outputItemDetails = dataManager.getItemDetails(profitData.itemHrid);
@@ -3173,521 +3027,61 @@
             return;
         }
 
-        const revenueEstimated = outputEstimated && !revenueMissing;
-        const costsMissing = materialMissing || teaMissing || revenueMissing;
-        const costsEstimated = revenueEstimated && !costsMissing;
-        const marketTaxMissing = revenueMissing;
-        const marketTaxEstimated = revenueEstimated && !marketTaxMissing;
-        const netMissing = profitData.hasMissingPrices || profitData.hasOutlierPrices;
-        const netEstimated = (revenueEstimated || costsEstimated) && !netMissing;
-        const bonusDrops = profitData.bonusRevenue?.bonusDrops || [];
+        const flags = productionPriceFlags(profitData);
+        const { revenueMissing, costsMissing, revenueEstimated, costsEstimated } = flags;
         const bonusRevenueTotal = profitData.bonusRevenue?.totalBonusRevenue || 0;
         const efficiencyMultiplier = profitData.efficiencyMultiplier || 1;
-        // Use outputPrice (pre-tax) for revenue display
-        const revenue = Math.round(
-            profitData.itemsPerHour * profitData.outputPrice +
-                profitData.gourmetBonusItems * profitData.outputPrice +
-                bonusRevenueTotal * efficiencyMultiplier
-        );
-        // Calculate market tax (percentage of revenue)
-        const marketTax = Math.round(profitData.marketTax);
-        const costs = Math.round(profitData.materialCostPerHour + profitData.totalTeaCostPerHour + marketTax);
-        const summary = netMissing
-            ? '-- ⚠'
-            : i18n_js.t('profitDisplay.totalProfitSummary', {
-                  base: i18n_js.t('profitDisplay.perHourPerDay', {
-                      perHour: `${formatters_js.formatLargeNumber(profit)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                      perDay: `${formatters_js.formatLargeNumber(profitPerDay)}${i18n_js.t('profitDisplay.daySuffix')}`,
-                  }),
-                  value: '0',
-              });
-
-        const detailsContent = document.createElement('div');
-
-        // Revenue Section
-        const revenueDiv = document.createElement('div');
-        const revenueLabel = revenueMissing
-            ? '-- ⚠'
-            : `${formatters_js.formatLargeNumber(revenue)}${i18n_js.t('profitDisplay.hrSuffix')}${revenueEstimated ? ' ⚠' : ''}`;
-        revenueDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_PROFIT}; margin-bottom: 4px;">${i18n_js.t('profitDisplay.revenueHeader', { label: revenueLabel })}</div>`;
-
-        // Primary Outputs subsection
-        const primaryOutputContent = document.createElement('div');
-        const baseOutputLine = document.createElement('div');
-        baseOutputLine.style.marginLeft = '8px';
-        const baseOutputMissingNote = getMissingPriceIndicator(
-            profitData.outputPriceMissing || profitData.outputPriceEstimated
-        );
-        baseOutputLine.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
-            name: profitData.itemName,
-            rate: `${formatters_js.formatFixed(profitData.itemsPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-            price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
-            missingNote: baseOutputMissingNote,
-            revenue: `${formatters_js.formatLargeNumber(Math.round(profitData.itemsPerHour * profitData.outputPrice))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-        });
-        primaryOutputContent.appendChild(baseOutputLine);
-
-        if (profitData.gourmetBonusItems > 0) {
-            const gourmetLine = document.createElement('div');
-            gourmetLine.style.marginLeft = '8px';
-            gourmetLine.textContent = i18n_js.t('profitDisplay.gourmetOutputLinePlus', {
-                name: profitData.itemName,
-                pct: formatters_js.formatPercentage(profitData.gourmetBonus, 1),
-                rate: `${formatters_js.formatFixed(profitData.gourmetBonusItems, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
-                missingNote: baseOutputMissingNote,
-                revenue: `${formatters_js.formatLargeNumber(Math.round(profitData.gourmetBonusItems * profitData.outputPrice))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-            });
-            primaryOutputContent.appendChild(gourmetLine);
-        }
-
         const baseRevenue = profitData.itemsPerHour * profitData.outputPrice;
         const gourmetRevenue = profitData.gourmetBonusItems * profitData.outputPrice;
         const primaryRevenue = baseRevenue + gourmetRevenue;
-        const primaryRevenueLabel = outputMissing ? '-- ⚠' : formatters_js.formatLargeNumber(Math.round(primaryRevenue));
-        const gourmetLabel =
-            profitData.gourmetBonus > 0
-                ? i18n_js.t('profitDisplay.gourmetSuffixParen', { pct: formatters_js.formatPercentage(profitData.gourmetBonus, 1) })
-                : '';
-        const primaryOutputSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.primaryOutputsHeaderProduction', {
-                label: `${primaryRevenueLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                gourmetSuffix: gourmetLabel,
-            }),
-            null,
-            primaryOutputContent,
-            false,
-            1
-        );
+        const revenue = Math.round(primaryRevenue + bonusRevenueTotal * efficiencyMultiplier);
+        const marketTax = Math.round(profitData.marketTax);
+        const costs = Math.round(profitData.materialCostPerHour + profitData.totalTeaCostPerHour + marketTax);
 
-        revenueDiv.appendChild(primaryOutputSection);
+        const detailsContent = document.createElement('div');
 
-        // Bonus Drops subsections - split by type
-        const essenceDrops = bonusDrops.filter((drop) => drop.type === 'essence');
-        const rareFinds = bonusDrops.filter((drop) => drop.type === 'rare_find');
+        const revenueLabel = revenueMissing
+            ? '-- ⚠'
+            : `${formatters_js.formatLargeNumber(revenue)}${i18n_js.t('profitDisplay.hrSuffix')}${revenueEstimated ? ' ⚠' : ''}`;
+        const revenueDiv = revenueSection(revenueLabel);
 
-        // Essence Drops subsection
-        let essenceSection = null;
-        if (essenceDrops.length > 0) {
-            const essenceContent = document.createElement('div');
-            for (const drop of essenceDrops) {
-                const { dropsPerHour, revenuePerHour } = getBonusDropPerHourTotals(drop, efficiencyMultiplier);
-                const decimals = dropsPerHour < 1 ? 2 : 1;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(dropsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    pct: dropRatePct,
-                    revenue: `${formatters_js.formatLargeNumber(Math.round(revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                });
-                essenceContent.appendChild(line);
-            }
+        appendProductionOutputs(revenueDiv, profitData, flags, 'hour', {
+            baseItems: profitData.itemsPerHour,
+            baseRevenue,
+            gourmetItems: profitData.gourmetBonusItems,
+            gourmetRevenue,
+        });
 
-            const essenceRevenue = essenceDrops.reduce(
-                (sum, drop) => sum + getBonusDropPerHourTotals(drop, efficiencyMultiplier).revenuePerHour,
-                0
-            );
-            const essenceRevenueLabel = bonusMissing ? '-- ⚠' : formatters_js.formatLargeNumber(Math.round(essenceRevenue));
-            const essenceFindBonus = profitData.bonusRevenue?.essenceFindBonus || 0;
-            essenceSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.essenceDropsHeader', {
-                    label: `${essenceRevenueLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    count: essenceDrops.length,
-                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
-                }),
-                null,
-                essenceContent,
-                false,
-                1
-            );
-        }
+        appendBonusDrops(revenueDiv, profitData, 'hour');
 
-        // Rare Finds subsection
-        let rareFindSection = null;
-        if (rareFinds.length > 0) {
-            const rareFindContent = document.createElement('div');
-            for (const drop of rareFinds) {
-                const { dropsPerHour, revenuePerHour } = getBonusDropPerHourTotals(drop, efficiencyMultiplier);
-                const decimals = dropsPerHour < 1 ? 2 : 1;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(dropsPerHour, decimals)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    pct: dropRatePct,
-                    revenue: `${formatters_js.formatLargeNumber(Math.round(revenuePerHour))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                });
-                rareFindContent.appendChild(line);
-            }
-
-            const rareFindRevenue = rareFinds.reduce(
-                (sum, drop) => sum + getBonusDropPerHourTotals(drop, efficiencyMultiplier).revenuePerHour,
-                0
-            );
-            const rareFindRevenueLabel = bonusMissing ? '-- ⚠' : formatters_js.formatLargeNumber(Math.round(rareFindRevenue));
-            const rareFindSummary = formatRareFindBonusSummary(profitData.bonusRevenue);
-            rareFindSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.rareFindsHeader', {
-                    label: `${rareFindRevenueLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    count: rareFinds.length,
-                    summary: rareFindSummary,
-                }),
-                null,
-                rareFindContent,
-                false,
-                1
-            );
-        }
-
-        if (essenceSection) {
-            revenueDiv.appendChild(essenceSection);
-        }
-        if (rareFindSection) {
-            revenueDiv.appendChild(rareFindSection);
-        }
-
-        // Costs Section
-        const costsDiv = document.createElement('div');
         const costsLabel = costsMissing
             ? '-- ⚠'
             : `${formatters_js.formatLargeNumber(costs)}${i18n_js.t('profitDisplay.hrSuffix')}${costsEstimated ? ' ⚠' : ''}`;
-        costsDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_LOSS}; margin-top: 12px; margin-bottom: 4px;">${i18n_js.t('profitDisplay.costsHeader', { label: costsLabel })}</div>`;
+        const costsDiv = costsSection(costsLabel);
 
-        // Material Costs subsection
-        const materialCostsContent = document.createElement('div');
-        if (profitData.materialCosts && profitData.materialCosts.length > 0) {
-            for (const material of profitData.materialCosts) {
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                // Material structure: { itemName, amount, askPrice, totalCost, baseAmount }
-                const amountPerAction = material.amount || 0;
-                const efficiencyMultiplier = profitData.efficiencyMultiplier;
-                const amountPerHour = amountPerAction * profitData.actionsPerHour * efficiencyMultiplier;
-
-                // Add Artisan reduction info if present (only show if actually reduced)
-                let artisanNote = '';
-                if (profitData.artisanBonus > 0 && material.baseAmount && material.amount !== material.baseAmount) {
-                    const baseAmountPerHour = material.baseAmount * profitData.actionsPerHour * efficiencyMultiplier;
-                    artisanNote = i18n_js.t('profitDisplay.artisanReductionNote', {
-                        baseAmount: formatters_js.formatFixed(baseAmountPerHour, 2),
-                        pct: formatters_js.formatPercentage(profitData.artisanBonus, 1),
-                    });
-                }
-
-                const missingPriceNote = getMissingPriceIndicator(material.missingPrice || material.isOutlier);
-                const customPriceNote = material.customPrice ? ' *' : '';
-
-                line.textContent = i18n_js.t('profitDisplay.materialCostLine', {
-                    name: material.itemName,
-                    rate: `${formatters_js.formatFixed(amountPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    artisanNote,
-                    price: formatters_js.formatWithSeparator(Math.round(material.askPrice)),
-                    missingNote: missingPriceNote,
-                    customNote: customPriceNote,
-                    revenue: `${formatters_js.formatLargeNumber(Math.round(material.totalCost * profitData.actionsPerHour * efficiencyMultiplier))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                });
-                materialCostsContent.appendChild(line);
-            }
-        }
-
-        const materialCostsLabel = formatMissingLabel(
-            materialMissing,
-            formatters_js.formatLargeNumber(Math.round(profitData.materialCostPerHour))
+        appendMaterialCosts(
+            costsDiv,
+            profitData,
+            'hour',
+            (value) => value * profitData.actionsPerHour * efficiencyMultiplier,
+            profitData.materialCostPerHour,
+            flags.materialMissing
         );
-        const materialCostsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.materialCostsHeader', {
-                label: `${materialCostsLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                count: profitData.materialCosts?.length || 0,
-            }),
-            null,
-            materialCostsContent,
-            false,
-            1
+        appendDrinkCosts(
+            costsDiv,
+            profitData.teaCosts,
+            'hour',
+            (value) => value,
+            profitData.totalTeaCostPerHour,
+            flags.drinkCostsMissing
         );
 
-        // Tea Costs subsection
-        const teaCostsContent = document.createElement('div');
-        if (profitData.teaCosts && profitData.teaCosts.length > 0) {
-            for (const tea of profitData.teaCosts) {
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                // Tea structure: { itemName, pricePerDrink, drinksPerHour, totalCost }
-                const missingPriceNote = getMissingPriceIndicator(tea.missingPrice || tea.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.drinkCostLineNoEach', {
-                    name: tea.itemName,
-                    rate: `${formatters_js.formatFixed(tea.drinksPerHour, 2)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    price: formatters_js.formatWithSeparator(Math.round(tea.pricePerDrink)),
-                    missingNote: missingPriceNote,
-                    revenue: `${formatters_js.formatLargeNumber(Math.round(tea.totalCost))}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                });
-                teaCostsContent.appendChild(line);
-            }
-        }
+        appendTax(costsDiv, profitData, flags, marketTax, 'hour');
 
-        const teaCount = profitData.teaCosts?.length || 0;
-        const teaCostsLabel = formatMissingLabel(teaMissing, formatters_js.formatLargeNumber(Math.round(profitData.totalTeaCostPerHour)));
-        const teaCostsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.drinkCostsHeader', {
-                label: `${teaCostsLabel}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                count: teaCount,
-            }),
-            null,
-            teaCostsContent,
-            false,
-            1
-        );
-
-        costsDiv.appendChild(materialCostsSection);
-        costsDiv.appendChild(teaCostsSection);
-
-        // Market Tax subsection
-        const marketTaxContent = document.createElement('div');
-        const marketTaxLine = document.createElement('div');
-        marketTaxLine.style.marginLeft = '8px';
-        const marketTaxText = formatMarketTaxText(
-            profitData.excludeSellTax,
-            marketTaxMissing,
-            marketTax,
-            i18n_js.t('profitDisplay.hrSuffix'),
-            marketTaxEstimated
-        );
-        marketTaxLine.textContent = marketTaxText.line;
-        marketTaxContent.appendChild(marketTaxLine);
-
-        const marketTaxSection = uiComponents_js.createCollapsibleSection('', marketTaxText.section, null, marketTaxContent, false, 1);
-
-        costsDiv.appendChild(marketTaxSection);
-
-        // Modifiers Section — collapsible, with each modifier as a nested collapsible
-        const modifierSummaryParts = [];
-        const modifierSubSections = [];
-
-        // Helper reused from gathering section (defined per-function scope)
-        const makeModifierSectionProd = (title, total, rows) => {
-            const content = document.createElement('div');
-            for (const row of rows) {
-                const line = document.createElement('div');
-                line.innerHTML = row;
-                content.appendChild(line);
-            }
-            return uiComponents_js.createCollapsibleSection(
-                null,
-                i18n_js.t('profitDisplay.modifierSectionTitle', { title, total }),
-                null,
-                content,
-                false,
-                1
-            );
-        };
-
-        // Efficiency
-        const effRows = [];
-        if (profitData.levelEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: profitData.levelEfficiency,
-                    label: i18n_js.t('profitDisplay.levelAdvantageLabel'),
-                })
-            );
-        }
-        if (profitData.houseEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: formatters_js.formatFixed(profitData.houseEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.houseRoomLabel'),
-                })
-            );
-        }
-        if (profitData.teaEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: formatters_js.formatFixed(profitData.teaEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.teaLabel'),
-                })
-            );
-        }
-        if ((profitData.equipmentEfficiencyItems || []).length > 0) {
-            for (const item of profitData.equipmentEfficiencyItems) {
-                const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                effRows.push(`+${formatters_js.formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
-            }
-        } else if (profitData.equipmentEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: formatters_js.formatFixed(profitData.equipmentEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.equipmentLabel'),
-                })
-            );
-        }
-        if (profitData.communityEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: formatters_js.formatFixed(profitData.communityEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.communityBuffLabel'),
-                })
-            );
-        }
-        if (profitData.achievementEfficiency > 0) {
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: '',
-                    value: formatters_js.formatFixed(profitData.achievementEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.achievementLabel'),
-                })
-            );
-        }
-        if (profitData.personalEfficiency > 0) {
-            const simSprite = dataManager.isBuffBeingSimulated(productionActionType, '/buff_types/efficiency')
-                ? scrollSpriteHtml$1('/buff_types/efficiency')
-                : '';
-            effRows.push(
-                i18n_js.t('profitDisplay.modifierRow', {
-                    icon: simSprite,
-                    value: formatters_js.formatFixed(profitData.personalEfficiency, 2),
-                    label: i18n_js.t('profitDisplay.scrollOfEfficiencyLabel'),
-                })
-            );
-        }
-        if (effRows.length > 0) {
-            modifierSummaryParts.push(
-                i18n_js.t('profitDisplay.modifierSummaryEff', { value: formatters_js.formatFixed(profitData.totalEfficiency, 2) })
-            );
-            modifierSubSections.push(
-                makeModifierSectionProd(
-                    i18n_js.t('profitDisplay.efficiencyLabel'),
-                    `${formatters_js.formatFixed(profitData.totalEfficiency, 2)}%`,
-                    effRows
-                )
-            );
-        }
-
-        // Rare Find
-        const productionRareFindBonus = profitData.bonusRevenue?.rareFindBonus || 0;
-        const productionRareFindBreakdown = profitData.bonusRevenue?.rareFindBreakdown || {};
-        if (productionRareFindBonus > 0) {
-            const rareRows = [];
-            for (const item of productionRareFindBreakdown.equipmentItems || []) {
-                const enh = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                rareRows.push(`+${formatters_js.formatFixed(item.value, 2)}% ${getItemName(item.itemHrid, item.name)}${enh}`);
-            }
-            if (productionRareFindBreakdown.house > 0) {
-                rareRows.push(
-                    i18n_js.t('profitDisplay.modifierRow', {
-                        icon: '',
-                        value: formatters_js.formatFixed(productionRareFindBreakdown.house, 2),
-                        label: i18n_js.t('profitDisplay.houseRoomsPluralLabel'),
-                    })
-                );
-            }
-            if (productionRareFindBreakdown.achievement > 0) {
-                rareRows.push(
-                    i18n_js.t('profitDisplay.modifierRow', {
-                        icon: '',
-                        value: formatters_js.formatFixed(productionRareFindBreakdown.achievement, 2),
-                        label: i18n_js.t('profitDisplay.achievementLabel'),
-                    })
-                );
-            }
-            if (productionRareFindBreakdown.personal > 0) {
-                const simSprite = dataManager.isBuffBeingSimulated(productionActionType, '/buff_types/rare_find')
-                    ? scrollSpriteHtml$1('/buff_types/rare_find')
-                    : '';
-                rareRows.push(
-                    i18n_js.t('profitDisplay.modifierRow', {
-                        icon: simSprite,
-                        value: formatters_js.formatFixed(productionRareFindBreakdown.personal, 2),
-                        label: i18n_js.t('profitDisplay.scrollOfRareFindLabel'),
-                    })
-                );
-            }
-            modifierSummaryParts.push(
-                i18n_js.t('profitDisplay.modifierSummaryRare', { value: formatters_js.formatFixed(productionRareFindBonus, 2) })
-            );
-            modifierSubSections.push(
-                makeModifierSectionProd(
-                    i18n_js.t('profitDisplay.rareFindLabel'),
-                    `${formatters_js.formatFixed(productionRareFindBonus, 2)}%`,
-                    rareRows
-                )
-            );
-        }
-
-        // Artisan Bonus (no sub-breakdown needed — single source)
-        if (profitData.artisanBonus > 0) {
-            const artisanContent = document.createElement('div');
-            artisanContent.textContent = i18n_js.t('profitDisplay.artisanReductionSentence', {
-                value: formatters_js.formatPercentage(profitData.artisanBonus, 1),
-            });
-            modifierSummaryParts.push(
-                i18n_js.t('profitDisplay.modifierSummaryArtisan', { value: formatters_js.formatPercentage(profitData.artisanBonus, 1) })
-            );
-            modifierSubSections.push(
-                uiComponents_js.createCollapsibleSection(
-                    null,
-                    i18n_js.t('profitDisplay.artisanSectionTitle', { value: formatters_js.formatPercentage(profitData.artisanBonus, 1) }),
-                    null,
-                    artisanContent,
-                    false,
-                    1
-                )
-            );
-        }
-
-        // Gourmet Bonus (no sub-breakdown needed — single source)
-        if (profitData.gourmetBonus > 0) {
-            const gourmetContent = document.createElement('div');
-            gourmetContent.textContent = i18n_js.t('profitDisplay.gourmetBonusSentence', {
-                value: formatters_js.formatPercentage(profitData.gourmetBonus, 1),
-            });
-            modifierSummaryParts.push(
-                i18n_js.t('profitDisplay.modifierSummaryGourmet', { value: formatters_js.formatPercentage(profitData.gourmetBonus, 1) })
-            );
-            modifierSubSections.push(
-                uiComponents_js.createCollapsibleSection(
-                    null,
-                    i18n_js.t('profitDisplay.gourmetSectionTitle', { value: formatters_js.formatPercentage(profitData.gourmetBonus, 1) }),
-                    null,
-                    gourmetContent,
-                    false,
-                    1
-                )
-            );
-        }
-
-        // Assemble Detailed Breakdown (WITHOUT net profit - that goes in top level)
         detailsContent.appendChild(revenueDiv);
         detailsContent.appendChild(costsDiv);
+        appendModifiers(detailsContent, profitData, productionActionType, false);
 
-        if (modifierSubSections.length > 0) {
-            const modifierContent = document.createElement('div');
-            for (const sub of modifierSubSections) {
-                modifierContent.appendChild(sub);
-            }
-            const modifiersSection = uiComponents_js.createCollapsibleSection(
-                '⚙️',
-                i18n_js.t('profitDisplay.modifiersHeader'),
-                modifierSummaryParts.join(' | '),
-                modifierContent,
-                false,
-                0
-            );
-            detailsContent.appendChild(modifiersSection);
-        }
-
-        // Create "Detailed Breakdown" collapsible
         const topLevelContent = document.createElement('div');
         const effectiveActionsPerHour = profitData.actionsPerHour * profitData.efficiencyMultiplier;
         topLevelContent.innerHTML = `
@@ -3696,179 +3090,25 @@
         })}</div>
     `;
 
-        // Add Net Profit line at top level (always visible when Profitability is expanded)
-        const profitColor = netMissing ? config.SCRIPT_COLOR_ALERT : profit >= 0 ? '#4ade80' : config.COLOR_LOSS; // green if positive, red if negative
-        const netProfitLine = document.createElement('div');
-        netProfitLine.style.cssText = `
-        font-weight: 500;
-        color: ${profitColor};
-        margin-bottom: 8px;
-    `;
-        netProfitLine.textContent = netMissing
-            ? i18n_js.t('profitDisplay.netProfitLine', { value: '-- ⚠' })
-            : i18n_js.t('profitDisplay.netProfitLine', {
-                  value: i18n_js.t('profitDisplay.perHourPerDay', {
-                      perHour: `${formatters_js.formatLargeNumber(profit)}${i18n_js.t('profitDisplay.hrSuffix')}${netEstimated ? ' ⚠' : ''}`,
-                      perDay: `${formatters_js.formatLargeNumber(profitPerDay)}${i18n_js.t('profitDisplay.daySuffix')}${netEstimated ? ' ⚠' : ''}`,
-                  }),
-              });
-        topLevelContent.appendChild(netProfitLine);
-        if (profitData.excludeSellTax) {
-            topLevelContent.appendChild(buildSellTaxExcludedWarning());
-        }
-
-        // Add pricing mode label
-        const pricingMode = profitData.pricingMode || 'hybrid';
-        const modeLabel = config.getPricingModeLabel(pricingMode);
-
-        const modeDiv = document.createElement('div');
-        modeDiv.style.cssText = `
-        margin-bottom: 8px;
-        color: #888;
-        font-size: 0.85em;
-    `;
-        const productionLoadoutLabel = getAutomaticLoadoutLabel(productionActionType);
-        modeDiv.textContent = i18n_js.t('profitDisplay.pricingModeLine', { mode: modeLabel, loadout: productionLoadoutLabel });
-        topLevelContent.appendChild(modeDiv);
-
-        const detailedBreakdownSection = uiComponents_js.createCollapsibleSection(
-            '📊',
-            i18n_js.t('profitDisplay.perHourBreakdownTitle'),
-            null,
-            detailsContent,
-            false,
-            0
+        appendNetProfit(
+            topLevelContent,
+            profitData,
+            flags,
+            profit,
+            hourlyProfitLabel(profit, profitPerDay, flags.netEstimated)
         );
+        appendHourlyBreakdown(topLevelContent, detailsContent, profitData, productionActionType);
 
-        topLevelContent.appendChild(detailedBreakdownSection);
-
-        // Add per-action breakdown section
-        const perActionBreakdown = buildProductionPerActionBreakdown(profitData);
-        topLevelContent.appendChild(perActionBreakdown);
-
-        // Add X actions breakdown section (updates dynamically with input)
-        const inputField = actionPanelHelper_js.findActionInput(panel);
-        if (inputField) {
-            const inputValue = parseInt(inputField.value) || 0;
-
-            // Add initial X actions breakdown if input has value
-            if (inputValue > 0) {
-                const actionsBreakdown = buildProductionActionsBreakdown(profitData, inputValue);
-                topLevelContent.appendChild(actionsBreakdown);
-            }
-
-            // Set up input listener to update X actions breakdown dynamically
-            actionPanelHelper_js.attachInputListeners(panel, inputField, (newValue) => {
-                // Remove existing X actions breakdown
-                const existingBreakdown = topLevelContent.querySelector('.mwi-actions-breakdown');
-                if (existingBreakdown) {
-                    existingBreakdown.remove();
-                }
-
-                // Add new X actions breakdown if value > 0
-                if (newValue > 0) {
-                    const actionsBreakdown = buildProductionActionsBreakdown(profitData, newValue);
-                    topLevelContent.appendChild(actionsBreakdown);
-                }
-            });
-        }
-
-        // Create main profit section
-        const profitSection = compactActionPanelSection(
-            uiComponents_js.createCollapsibleSection('💰', i18n_js.t('profitDisplay.profitabilityTitle'), summary, topLevelContent, false, 0)
-        );
-        profitSection.id = 'mwi-production-profit';
-        profitSection.setAttribute('data-mwi-profit-display', 'true');
-        profitSection.dataset.mwiActionHrid = actionHrid;
-        profitSection.dataset.mwiActionType = 'production';
-        const profitSummaryDiv = profitSection.querySelector('.mwi-section-header + div');
-
-        // Set up listener to update summary with total profit when input changes
-        if (inputField && profitSummaryDiv) {
-            const baseSummary = formatMissingLabel(
-                netMissing,
-                i18n_js.t('profitDisplay.perHourPerDay', {
-                    perHour: `${formatters_js.formatLargeNumber(profit)}${i18n_js.t('profitDisplay.hrSuffix')}`,
-                    perDay: `${formatters_js.formatLargeNumber(profitPerDay)}${i18n_js.t('profitDisplay.daySuffix')}`,
-                })
-            );
-
-            const updateSummary = (newValue) => {
-                if (netMissing) {
-                    profitSummaryDiv.textContent = i18n_js.t('profitDisplay.totalProfitSummary', {
-                        base: baseSummary,
-                        value: '-- ⚠',
-                    });
-                    return;
-                }
-                const inputValue = inputField.value;
-
-                if (inputValue === '∞') {
-                    profitSummaryDiv.textContent = i18n_js.t('profitDisplay.totalProfitSummary', {
-                        base: baseSummary,
-                        value: '∞',
-                    });
-                } else if (newValue > 0) {
-                    const totals = profitHelpers_js.calculateProductionActionTotalsFromBase({
-                        actionsCount: newValue,
-                        actionsPerHour: profitData.actionsPerHour,
-                        outputAmount: profitData.outputAmount || 1,
-                        outputPrice: profitData.outputPrice,
-                        gourmetBonus: profitData.gourmetBonus || 0,
-                        bonusDrops: profitData.bonusRevenue?.bonusDrops || [],
-                        materialCosts: profitData.materialCosts,
-                        totalTeaCostPerHour: profitData.totalTeaCostPerHour,
-                        efficiencyMultiplier: profitData.efficiencyMultiplier || 1,
-                        excludeSellTax: profitData.excludeSellTax,
-                    });
-                    const totalProfit = Math.round(totals.totalProfit);
-                    profitSummaryDiv.textContent = i18n_js.t('profitDisplay.totalProfitSummary', {
-                        base: baseSummary,
-                        value: formatters_js.formatLargeNumber(totalProfit),
-                    });
-                } else {
-                    profitSummaryDiv.textContent = i18n_js.t('profitDisplay.totalProfitSummary', { base: baseSummary, value: '0' });
-                }
-            };
-
-            // Update summary initially
-            const initialValue = parseInt(inputField.value) || 0;
-            updateSummary(initialValue);
-
-            // Attach listener for future changes
-            actionPanelHelper_js.attachInputListeners(panel, inputField, updateSummary);
-        }
-
-        // Find insertion point - look for existing collapsible sections or drop table
-        let insertionPoint = panel.querySelector('.mwi-collapsible-section');
-        if (insertionPoint) {
-            // Insert after last collapsible section
-            while (
-                insertionPoint.nextElementSibling &&
-                insertionPoint.nextElementSibling.className === 'mwi-collapsible-section'
-            ) {
-                insertionPoint = insertionPoint.nextElementSibling;
-            }
-            insertionPoint.insertAdjacentElement('afterend', profitSection);
-        } else {
-            // Fallback: insert after drop table
-            const dropTableElement = panel.querySelector(dropTableSelector);
-            if (dropTableElement) {
-                dropTableElement.parentNode.insertBefore(profitSection, dropTableElement.nextSibling);
-            } else {
-                panel.appendChild(profitSection);
-            }
-        }
-
-        // Restore any sections the user had previously opened
-        if (openSectionTitles.size > 0) {
-            profitSection.querySelectorAll('.mwi-section-header').forEach((header) => {
-                const label = header.querySelector('span:last-child');
-                if (label && openSectionTitles.has(label.textContent.trim())) {
-                    header.click();
-                }
-            });
-        }
+        topLevelContent.appendChild(buildProductionPerActionBreakdown(profitData, flags));
+        mountProfitSection(panel, topLevelContent, profitData, flags, {
+            actionHrid,
+            actionType: 'production',
+            id: 'mwi-production-profit',
+            dropTableSelector,
+            openSectionTitles,
+            getTotals: productionTotals,
+            buildBreakdown: buildProductionActionsBreakdown,
+        });
         dataManager.clearScrollSimulation(productionActionType);
     }
 
@@ -3880,8 +3120,6 @@
     function formatPerAction(value) {
         const abs = Math.abs(value);
         if (abs >= 1000) return formatters_js.formatLargeNumber(Math.round(value));
-        if (abs >= 10) return formatters_js.formatFixed(value, 2);
-        if (abs >= 1) return formatters_js.formatFixed(value, 2);
         if (abs === 0) return '0';
         return formatters_js.formatFixed(value, 2);
     }
@@ -3889,24 +3127,12 @@
     /**
      * Build "Per action breakdown" section for gathering actions
      * @param {Object} profitData - Profit calculation data
+     * @param {Object} flags - Price warnings for this result
      * @returns {HTMLElement} Breakdown section element
      */
-    function buildGatheringPerActionBreakdown(profitData) {
+    function buildGatheringPerActionBreakdown(profitData, flags) {
         const actionsPerHour = profitData.actionsPerHour;
-        const baseMissing = profitData.baseOutputs?.some((output) => output.missingPrice || output.isOutlier) || false;
-        const gourmetMissing =
-            profitData.gourmetBonuses?.some((output) => output.missingPrice || output.isOutlier) || false;
-        const bonusMissing = profitData.bonusRevenue?.hasMissingPrices || false;
-        const processingMissing =
-            profitData.processingConversions?.some((conversion) => conversion.missingPrice || conversion.isOutlier) ||
-            false;
-        const primaryMissing = baseMissing || gourmetMissing || processingMissing;
-        const revenueMissing = primaryMissing || bonusMissing;
-        const drinkCostsMissing = profitData.drinkCosts?.some((drink) => drink.missingPrice) || false;
-        const costsMissing = drinkCostsMissing || revenueMissing;
-        const marketTaxMissing = revenueMissing;
-        const netMissing = profitData.hasMissingPrices || profitData.hasOutlierPrices;
-        const efficiencyMultiplier = profitData.efficiencyMultiplier || 1;
+        const { revenueMissing, costsMissing } = flags;
 
         const revenuePerHour = profitData.revenuePerHour;
         const revenuePerAction = revenuePerHour / actionsPerHour;
@@ -3917,374 +3143,57 @@
 
         const detailsContent = document.createElement('div');
 
-        // Revenue Section
-        const revenueDiv = document.createElement('div');
         const revenueLabel = formatMissingLabel(
             revenueMissing,
             `${formatPerAction(revenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
         );
-        revenueDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_PROFIT}; margin-bottom: 4px;">${i18n_js.t('profitDisplay.revenueHeader', { label: revenueLabel })}</div>`;
+        const revenueDiv = revenueSection(revenueLabel);
 
-        // Primary Outputs subsection
-        const primaryDropsContent = document.createElement('div');
-        if (profitData.baseOutputs && profitData.baseOutputs.length > 0) {
-            for (const output of profitData.baseOutputs) {
-                const itemsPerAction = output.itemsPerAction ?? output.itemsPerHour / actionsPerHour;
-                const revPerAction = output.revenuePerAction ?? output.revenuePerHour / actionsPerHour;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
-                    name: output.name,
-                    rate: `${formatters_js.formatFixed(itemsPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                    price: formatters_js.formatWithSeparator(output.priceEach),
-                    missingNote: missingPriceNote,
-                    revenue: `${formatPerAction(revPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                });
-                primaryDropsContent.appendChild(line);
-            }
-        }
-
-        if (profitData.gourmetBonuses && profitData.gourmetBonuses.length > 0) {
-            for (const output of profitData.gourmetBonuses) {
-                const itemsPerAction = output.itemsPerAction ?? output.itemsPerHour / actionsPerHour;
-                const revPerAction = output.revenuePerAction ?? output.revenuePerHour / actionsPerHour;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.gourmetOutputLine', {
-                    name: output.name,
-                    pct: formatters_js.formatPercentage(profitData.gourmetBonus || 0, 1),
-                    rate: `${formatters_js.formatFixed(itemsPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                    price: formatters_js.formatWithSeparator(output.priceEach),
-                    missingNote: missingPriceNote,
-                    revenue: `${formatPerAction(revPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                });
-                primaryDropsContent.appendChild(line);
-            }
-        }
-
-        if (profitData.processingConversions && profitData.processingConversions.length > 0) {
-            const netProcessingPerAction = (profitData.processingRevenueBonus || 0) / actionsPerHour;
-            const netProcessingLabel = formatMissingLabel(
-                processingMissing,
-                `${netProcessingPerAction >= 0 ? '+' : '-'}${formatPerAction(Math.abs(netProcessingPerAction))}`
-            );
-            const processingContent = document.createElement('div');
-
-            for (const conversion of profitData.processingConversions) {
-                const rawConsumedPerAction =
-                    conversion.rawConsumedPerAction ?? conversion.rawConsumedPerHour / actionsPerHour;
-                const conversionsPerAction =
-                    conversion.conversionsPerAction ?? conversion.conversionsPerHour / actionsPerHour;
-                const consumedRevenuePerAction = rawConsumedPerAction * conversion.rawPriceEach;
-                const producedRevenuePerAction = conversionsPerAction * conversion.processedPriceEach;
-                const missingPriceNote = getMissingPriceIndicator(conversion.missingPrice || conversion.isOutlier);
-
-                const consumedLine = document.createElement('div');
-                consumedLine.style.marginLeft = '8px';
-                consumedLine.textContent = i18n_js.t('profitDisplay.processingConsumedLine', {
-                    item: conversion.rawItem,
-                    rate: `${formatters_js.formatFixed(rawConsumedPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                    price: formatters_js.formatWithSeparator(conversion.rawPriceEach),
-                    missingNote: missingPriceNote,
-                    revenue: `${formatPerAction(consumedRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                });
-                processingContent.appendChild(consumedLine);
-
-                const producedLine = document.createElement('div');
-                producedLine.style.marginLeft = '8px';
-                producedLine.textContent = i18n_js.t('profitDisplay.processingProducedLine', {
-                    item: conversion.processedItem,
-                    rate: `${formatters_js.formatFixed(conversionsPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                    price: formatters_js.formatWithSeparator(conversion.processedPriceEach),
-                    missingNote: missingPriceNote,
-                    revenue: `${formatPerAction(producedRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                });
-                processingContent.appendChild(producedLine);
-            }
-
-            const processingSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.processingSectionTitle', {
-                    pct: formatters_js.formatPercentage(profitData.processingBonus || 0, 1),
-                    net: `${netProcessingLabel}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                }),
-                null,
-                processingContent,
-                false,
-                1
-            );
-            primaryDropsContent.appendChild(processingSection);
-        }
-
-        const baseRevenuePerAction =
-            profitData.baseOutputs?.reduce((sum, o) => {
-                const rev = o.revenuePerAction ?? o.revenuePerHour / actionsPerHour;
-                return sum + rev;
-            }, 0) || 0;
-        const gourmetRevenuePerAction = (profitData.gourmetRevenueBonus || 0) / actionsPerHour;
-        const processingRevenuePerAction = (profitData.processingRevenueBonus || 0) / actionsPerHour;
-        const primaryRevenuePerAction = baseRevenuePerAction + gourmetRevenuePerAction + processingRevenuePerAction;
-        const primaryRevenueLabel = formatMissingLabel(
-            primaryMissing,
-            `${formatPerAction(primaryRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
+        appendGatheringOutputs(
+            revenueDiv,
+            profitData,
+            flags,
+            'action',
+            1,
+            (profitData.processingRevenueBonus || 0) / actionsPerHour
         );
-        const outputItemCount =
-            (profitData.baseOutputs?.length || 0) +
-            (profitData.processingConversions && profitData.processingConversions.length > 0 ? 1 : 0);
-        const primaryDropsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.primaryOutputsHeaderGathering', { label: primaryRevenueLabel, count: outputItemCount }),
-            null,
-            primaryDropsContent,
-            false,
-            1
-        );
+        appendBonusDrops(revenueDiv, profitData, 'action');
 
-        // Bonus Drops subsections
-        const bonusDrops = profitData.bonusRevenue?.bonusDrops || [];
-        const essenceDrops = bonusDrops.filter((drop) => drop.type === 'essence');
-        const rareFinds = bonusDrops.filter((drop) => drop.type === 'rare_find');
-
-        let essenceSection = null;
-        if (essenceDrops.length > 0) {
-            const essenceContent = document.createElement('div');
-            for (const drop of essenceDrops) {
-                const { dropsPerHour, revenuePerHour } = getBonusDropPerHourTotals(drop, efficiencyMultiplier);
-                const dropsPA = dropsPerHour / actionsPerHour;
-                const revenuePA = revenuePerHour / actionsPerHour;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(dropsPA, 4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                    pct: dropRatePct,
-                    revenue: `${formatPerAction(revenuePA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                });
-                essenceContent.appendChild(line);
-            }
-
-            const essenceRevenuePerAction = essenceDrops.reduce(
-                (sum, drop) => sum + getBonusDropPerHourTotals(drop, efficiencyMultiplier).revenuePerHour / actionsPerHour,
-                0
-            );
-            const essenceRevenueLabel = formatMissingLabel(
-                bonusMissing,
-                `${formatPerAction(essenceRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
-            );
-            const essenceFindBonus = profitData.bonusRevenue?.essenceFindBonus || 0;
-            essenceSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.essenceDropsHeader', {
-                    label: essenceRevenueLabel,
-                    count: essenceDrops.length,
-                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
-                }),
-                null,
-                essenceContent,
-                false,
-                1
-            );
-        }
-
-        let rareFindSection = null;
-        if (rareFinds.length > 0) {
-            const rareFindContent = document.createElement('div');
-            for (const drop of rareFinds) {
-                const { dropsPerHour, revenuePerHour } = getBonusDropPerHourTotals(drop, efficiencyMultiplier);
-                const dropsPA = dropsPerHour / actionsPerHour;
-                const revenuePA = revenuePerHour / actionsPerHour;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(dropsPA, 4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                    pct: dropRatePct,
-                    revenue: `${formatPerAction(revenuePA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                });
-                rareFindContent.appendChild(line);
-            }
-
-            const rareFindRevenuePerAction = rareFinds.reduce(
-                (sum, drop) => sum + getBonusDropPerHourTotals(drop, efficiencyMultiplier).revenuePerHour / actionsPerHour,
-                0
-            );
-            const rareFindRevenueLabel = formatMissingLabel(
-                bonusMissing,
-                `${formatPerAction(rareFindRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
-            );
-            const rareFindSummary = formatRareFindBonusSummary(profitData.bonusRevenue);
-            rareFindSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.rareFindsHeader', {
-                    label: rareFindRevenueLabel,
-                    count: rareFinds.length,
-                    summary: rareFindSummary,
-                }),
-                null,
-                rareFindContent,
-                false,
-                1
-            );
-        }
-
-        revenueDiv.appendChild(primaryDropsSection);
-        if (essenceSection) {
-            revenueDiv.appendChild(essenceSection);
-        }
-        if (rareFindSection) {
-            revenueDiv.appendChild(rareFindSection);
-        }
-
-        // Costs Section
-        const costsDiv = document.createElement('div');
         const costsLabel = formatMissingLabel(
             costsMissing,
             `${formatPerAction(costsPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
         );
-        costsDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_LOSS}; margin-top: 12px; margin-bottom: 4px;">${i18n_js.t('profitDisplay.costsHeader', { label: costsLabel })}</div>`;
+        const costsDiv = costsSection(costsLabel);
 
-        // Drink Costs subsection
-        const drinkCostsContent = document.createElement('div');
-        if (profitData.drinkCosts && profitData.drinkCosts.length > 0) {
-            for (const drink of profitData.drinkCosts) {
-                const drinksPA = drink.drinksPerHour / actionsPerHour;
-                const costPA = drink.costPerHour / actionsPerHour;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const missingPriceNote = getMissingPriceIndicator(drink.missingPrice || drink.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.drinkCostLineEach', {
-                    name: getItemName(drink.hrid, drink.name),
-                    rate: `${formatters_js.formatFixed(drinksPA, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                    price: formatters_js.formatWithSeparator(drink.priceEach),
-                    missingNote: missingPriceNote,
-                    revenue: `${formatPerAction(costPA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                });
-                drinkCostsContent.appendChild(line);
-            }
-        }
-
-        const drinkCount = profitData.drinkCosts?.length || 0;
-        const drinkCostsLabel = formatMissingLabel(
-            drinkCostsMissing,
-            `${formatPerAction(drinkCostPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
-        );
-        const drinkCostsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.drinkCostsHeader', { label: drinkCostsLabel, count: drinkCount }),
-            null,
-            drinkCostsContent,
-            false,
-            1
+        appendDrinkCosts(
+            costsDiv,
+            profitData.drinkCosts,
+            'action',
+            (value) => value / actionsPerHour,
+            drinkCostPerAction,
+            flags.drinkCostsMissing
         );
 
-        costsDiv.appendChild(drinkCostsSection);
+        appendTax(costsDiv, profitData, flags, marketTaxPerAction, 'action');
 
-        // Market Tax subsection
-        const marketTaxContent = document.createElement('div');
-        const marketTaxLine = document.createElement('div');
-        marketTaxLine.style.marginLeft = '8px';
-        const marketTaxLabel = profitData.excludeSellTax
-            ? i18n_js.t('profitDisplay.marketTaxExcludedLabel')
-            : formatMissingLabel(
-                  marketTaxMissing,
-                  `${formatPerAction(marketTaxPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
-              );
-        marketTaxLine.textContent = profitData.excludeSellTax
-            ? i18n_js.t('profitDisplay.marketTaxExcludedLine')
-            : i18n_js.t('profitDisplay.marketTaxLine', { pct: profitConstants_js.MARKET_TAX * 100, label: marketTaxLabel });
-        marketTaxContent.appendChild(marketTaxLine);
-
-        const marketTaxSection = uiComponents_js.createCollapsibleSection(
-            '',
-            profitData.excludeSellTax
-                ? i18n_js.t('profitDisplay.marketTaxExcludedSectionTitle')
-                : i18n_js.t('profitDisplay.marketTaxSectionTitle', { label: marketTaxLabel, pct: profitConstants_js.MARKET_TAX * 100 }),
-            null,
-            marketTaxContent,
-            false,
-            1
-        );
-
-        costsDiv.appendChild(marketTaxSection);
-
-        // Assemble
         detailsContent.appendChild(revenueDiv);
         detailsContent.appendChild(costsDiv);
 
-        // Top-level content with net profit
-        const topLevelContent = document.createElement('div');
-        const profitColor = netMissing ? config.SCRIPT_COLOR_ALERT : profitPerAction >= 0 ? '#4ade80' : config.COLOR_LOSS;
-        const netProfitLine = document.createElement('div');
-        netProfitLine.style.cssText = `
-        font-weight: 500;
-        color: ${profitColor};
-        margin-bottom: 8px;
-    `;
-        netProfitLine.textContent = netMissing
-            ? i18n_js.t('profitDisplay.netProfitLine', { value: '-- ⚠' })
-            : i18n_js.t('profitDisplay.netProfitLine', {
-                  value: `${formatPerAction(profitPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-              });
-        topLevelContent.appendChild(netProfitLine);
-        if (profitData.excludeSellTax) {
-            topLevelContent.appendChild(buildSellTaxExcludedWarning());
-        }
-
-        const summarySection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.revenueCostsSummary', {
-                revenue: formatMissingLabel(
-                    revenueMissing,
-                    `${formatPerAction(revenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
-                ),
-                costs: formatMissingLabel(
-                    costsMissing,
-                    `${formatPerAction(costsPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
-                ),
-            }),
-            null,
-            detailsContent,
-            false,
-            1
-        );
-        topLevelContent.appendChild(summarySection);
-
-        return uiComponents_js.createCollapsibleSection('🔢', i18n_js.t('profitDisplay.perActionBreakdownTitle'), null, topLevelContent, false, 0);
+        return perActionSection(detailsContent, profitData, flags, profitPerAction, revenueLabel, costsLabel);
     }
 
     /**
      * Build "Per action breakdown" section for production actions
      * @param {Object} profitData - Profit calculation data
+     * @param {Object} flags - Price warnings for this result
      * @returns {HTMLElement} Breakdown section element
      */
-    function buildProductionPerActionBreakdown(profitData) {
+    function buildProductionPerActionBreakdown(profitData, flags) {
         const actionsPerHour = profitData.actionsPerHour;
-        const efficiencyMultiplier = profitData.efficiencyMultiplier || 1;
-        const outputMissing = profitData.outputPriceMissing || false;
-        const outputEstimated = profitData.outputPriceEstimated || false;
-        const bonusMissing = profitData.bonusRevenue?.hasMissingPrices || false;
-        const materialMissing =
-            profitData.materialCosts?.some((material) => material.missingPrice || material.isOutlier) || false;
-        const teaMissing = profitData.teaCosts?.some((tea) => tea.missingPrice || tea.isOutlier) || false;
-        const revenueMissing = (outputMissing && !outputEstimated) || profitData.outputPriceOutlier || bonusMissing;
-        const revenueEstimated = outputEstimated && !revenueMissing;
-        const costsMissing = materialMissing || teaMissing || revenueMissing;
-        const costsEstimated = revenueEstimated && !costsMissing;
-        const marketTaxMissing = revenueMissing;
-        const marketTaxEstimated = revenueEstimated && !marketTaxMissing;
-        const netMissing = profitData.hasMissingPrices || profitData.hasOutlierPrices;
-        const netEstimated = (revenueEstimated || costsEstimated) && !netMissing;
-
-        const bonusDrops = profitData.bonusRevenue?.bonusDrops || [];
+        const { revenueMissing, costsMissing, revenueEstimated, costsEstimated } = flags;
         const bonusRevenueTotal = profitData.bonusRevenue?.totalBonusRevenue || 0;
-        const outputAmount = profitData.outputAmount || 1;
-
-        // Per-action values (base, no efficiency multiplier — this section shows one action's true cost/revenue)
-        const baseItemsPerAction = outputAmount;
+        // Per-action materials use base quantities without the efficiency multiplier.
+        const baseItemsPerAction = profitData.outputAmount || 1;
         const baseRevenuePerAction = baseItemsPerAction * profitData.outputPrice;
         const gourmetItemsPerAction = baseItemsPerAction * (profitData.gourmetBonus || 0);
         const gourmetRevenuePerAction = gourmetItemsPerAction * profitData.outputPrice;
@@ -4298,725 +3207,104 @@
 
         const detailsContent = document.createElement('div');
 
-        // Revenue Section
-        const revenueDiv = document.createElement('div');
         const revenueLabel = revenueMissing
             ? '-- ⚠'
             : `${formatPerAction(revenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}${revenueEstimated ? ' ⚠' : ''}`;
-        revenueDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_PROFIT}; margin-bottom: 4px;">${i18n_js.t('profitDisplay.revenueHeader', { label: revenueLabel })}</div>`;
+        const revenueDiv = revenueSection(revenueLabel);
 
-        // Primary Outputs subsection
-        const primaryOutputContent = document.createElement('div');
-        const baseOutputLine = document.createElement('div');
-        baseOutputLine.style.marginLeft = '8px';
-        const baseOutputMissingNote = getMissingPriceIndicator(
-            profitData.outputPriceMissing || profitData.outputPriceEstimated
-        );
-        baseOutputLine.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
-            name: profitData.itemName,
-            rate: `${formatters_js.formatFixed(baseItemsPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-            price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
-            missingNote: baseOutputMissingNote,
-            revenue: `${formatPerAction(baseRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
+        appendProductionOutputs(revenueDiv, profitData, flags, 'action', {
+            baseItems: baseItemsPerAction,
+            baseRevenue: baseRevenuePerAction,
+            gourmetItems: gourmetItemsPerAction,
+            gourmetRevenue: gourmetRevenuePerAction,
         });
-        primaryOutputContent.appendChild(baseOutputLine);
 
-        if (profitData.gourmetBonus > 0) {
-            const gourmetLine = document.createElement('div');
-            gourmetLine.style.marginLeft = '8px';
-            gourmetLine.textContent = i18n_js.t('profitDisplay.gourmetOutputLinePlus', {
-                name: profitData.itemName,
-                pct: formatters_js.formatPercentage(profitData.gourmetBonus, 1),
-                rate: `${formatters_js.formatFixed(gourmetItemsPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
-                missingNote: baseOutputMissingNote,
-                revenue: `${formatPerAction(gourmetRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-            });
-            primaryOutputContent.appendChild(gourmetLine);
-        }
+        appendBonusDrops(revenueDiv, profitData, 'action');
 
-        const primaryRevenuePerAction = baseRevenuePerAction + gourmetRevenuePerAction;
-        const primaryOutputLabel =
-            outputMissing && !outputEstimated
-                ? '-- ⚠'
-                : `${formatPerAction(primaryRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}${outputEstimated ? ' ⚠' : ''}`;
-        const gourmetLabel =
-            profitData.gourmetBonus > 0
-                ? i18n_js.t('profitDisplay.gourmetSuffixParen', { pct: formatters_js.formatPercentage(profitData.gourmetBonus, 1) })
-                : '';
-        const primaryOutputSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.primaryOutputsHeaderProduction', { label: primaryOutputLabel, gourmetSuffix: gourmetLabel }),
-            null,
-            primaryOutputContent,
-            false,
-            1
-        );
-
-        revenueDiv.appendChild(primaryOutputSection);
-
-        // Bonus Drops subsections
-        const essenceDrops = bonusDrops.filter((drop) => drop.type === 'essence');
-        const rareFinds = bonusDrops.filter((drop) => drop.type === 'rare_find');
-
-        let essenceSection = null;
-        if (essenceDrops.length > 0) {
-            const essenceContent = document.createElement('div');
-            for (const drop of essenceDrops) {
-                const { dropsPerHour, revenuePerHour } = getBonusDropPerHourTotals(drop, efficiencyMultiplier);
-                const dropsPA = dropsPerHour / actionsPerHour;
-                const revenuePA = revenuePerHour / actionsPerHour;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(dropsPA, 4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                    pct: dropRatePct,
-                    revenue: `${formatPerAction(revenuePA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                });
-                essenceContent.appendChild(line);
-            }
-
-            const essenceRevenuePerAction = essenceDrops.reduce(
-                (sum, drop) => sum + getBonusDropPerHourTotals(drop, efficiencyMultiplier).revenuePerHour / actionsPerHour,
-                0
-            );
-            const essenceRevenueLabel = formatMissingLabel(
-                bonusMissing,
-                `${formatPerAction(essenceRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
-            );
-            const essenceFindBonus = profitData.bonusRevenue?.essenceFindBonus || 0;
-            essenceSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.essenceDropsHeader', {
-                    label: essenceRevenueLabel,
-                    count: essenceDrops.length,
-                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
-                }),
-                null,
-                essenceContent,
-                false,
-                1
-            );
-        }
-
-        let rareFindSection = null;
-        if (rareFinds.length > 0) {
-            const rareFindContent = document.createElement('div');
-            for (const drop of rareFinds) {
-                const { dropsPerHour, revenuePerHour } = getBonusDropPerHourTotals(drop, efficiencyMultiplier);
-                const dropsPA = dropsPerHour / actionsPerHour;
-                const revenuePA = revenuePerHour / actionsPerHour;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(dropsPA, 4)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                    pct: dropRatePct,
-                    revenue: `${formatPerAction(revenuePA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                });
-                rareFindContent.appendChild(line);
-            }
-
-            const rareFindRevenuePerAction = rareFinds.reduce(
-                (sum, drop) => sum + getBonusDropPerHourTotals(drop, efficiencyMultiplier).revenuePerHour / actionsPerHour,
-                0
-            );
-            const rareFindRevenueLabel = formatMissingLabel(
-                bonusMissing,
-                `${formatPerAction(rareFindRevenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
-            );
-            const rareFindSummary = formatRareFindBonusSummary(profitData.bonusRevenue);
-            rareFindSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.rareFindsHeader', {
-                    label: rareFindRevenueLabel,
-                    count: rareFinds.length,
-                    summary: rareFindSummary,
-                }),
-                null,
-                rareFindContent,
-                false,
-                1
-            );
-        }
-
-        if (essenceSection) {
-            revenueDiv.appendChild(essenceSection);
-        }
-        if (rareFindSection) {
-            revenueDiv.appendChild(rareFindSection);
-        }
-
-        // Costs Section
-        const costsDiv = document.createElement('div');
         const costsLabel = costsMissing
             ? '-- ⚠'
             : `${formatPerAction(costsPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}${costsEstimated ? ' ⚠' : ''}`;
-        costsDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_LOSS}; margin-top: 12px; margin-bottom: 4px;">${i18n_js.t('profitDisplay.costsHeader', { label: costsLabel })}</div>`;
+        const costsDiv = costsSection(costsLabel);
 
-        // Material Costs subsection
-        const materialCostsContent = document.createElement('div');
-        if (profitData.materialCosts && profitData.materialCosts.length > 0) {
-            for (const material of profitData.materialCosts) {
-                const amountPerAction = material.amount; // per-action quantity is fixed, unaffected by efficiency
-                const costPerAction = material.totalCost; // per-action cost is fixed, unaffected by efficiency
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-
-                let artisanNote = '';
-                if (profitData.artisanBonus > 0 && material.baseAmount && material.amount !== material.baseAmount) {
-                    const baseAmountPerAction = material.baseAmount; // per-action quantity is fixed, unaffected by efficiency
-                    artisanNote = i18n_js.t('profitDisplay.artisanReductionNote', {
-                        baseAmount: formatters_js.formatFixed(baseAmountPerAction, 2),
-                        pct: formatters_js.formatPercentage(profitData.artisanBonus, 1),
-                    });
-                }
-
-                const missingPriceNote = getMissingPriceIndicator(material.missingPrice || material.isOutlier);
-                const customPriceNote = material.customPrice ? ' *' : '';
-
-                line.textContent = i18n_js.t('profitDisplay.materialCostLine', {
-                    name: material.itemName,
-                    rate: `${formatters_js.formatFixed(amountPerAction, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                    artisanNote,
-                    price: formatters_js.formatWithSeparator(Math.round(material.askPrice)),
-                    missingNote: missingPriceNote,
-                    customNote: customPriceNote,
-                    revenue: `${formatPerAction(costPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                });
-                materialCostsContent.appendChild(line);
-            }
-        }
-
-        const materialCostsLabel = formatMissingLabel(
-            materialMissing,
-            `${formatPerAction(materialCostPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
-        );
-        const materialCostsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.materialCostsHeader', {
-                label: materialCostsLabel,
-                count: profitData.materialCosts?.length || 0,
-            }),
-            null,
-            materialCostsContent,
-            false,
-            1
+        appendMaterialCosts(costsDiv, profitData, 'action', (value) => value, materialCostPerAction, flags.materialMissing);
+        appendDrinkCosts(
+            costsDiv,
+            profitData.teaCosts,
+            'action',
+            (value) => value / actionsPerHour,
+            teaCostPerAction,
+            flags.drinkCostsMissing
         );
 
-        // Tea Costs subsection
-        const teaCostsContent = document.createElement('div');
-        if (profitData.teaCosts && profitData.teaCosts.length > 0) {
-            for (const tea of profitData.teaCosts) {
-                const drinksPA = tea.drinksPerHour / actionsPerHour;
-                const costPA = tea.totalCost / actionsPerHour;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const missingPriceNote = getMissingPriceIndicator(tea.missingPrice || tea.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.drinkCostLineEach', {
-                    name: tea.itemName,
-                    rate: `${formatters_js.formatFixed(drinksPA, 2)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                    price: formatters_js.formatWithSeparator(Math.round(tea.pricePerDrink)),
-                    missingNote: missingPriceNote,
-                    revenue: `${formatPerAction(costPA)}${i18n_js.t('profitDisplay.actionSuffix')}`,
-                });
-                teaCostsContent.appendChild(line);
-            }
-        }
+        appendTax(costsDiv, profitData, flags, marketTaxPerAction, 'action');
 
-        const teaCount = profitData.teaCosts?.length || 0;
-        const teaCostsLabel = formatMissingLabel(
-            teaMissing,
-            `${formatPerAction(teaCostPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}`
-        );
-        const teaCostsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.drinkCostsHeader', { label: teaCostsLabel, count: teaCount }),
-            null,
-            teaCostsContent,
-            false,
-            1
-        );
-
-        costsDiv.appendChild(materialCostsSection);
-        costsDiv.appendChild(teaCostsSection);
-
-        // Market Tax subsection
-        const marketTaxContent = document.createElement('div');
-        const marketTaxLine = document.createElement('div');
-        marketTaxLine.style.marginLeft = '8px';
-        const marketTaxLabel = profitData.excludeSellTax
-            ? i18n_js.t('profitDisplay.marketTaxExcludedLabel')
-            : marketTaxMissing
-              ? '-- ⚠'
-              : `${formatPerAction(marketTaxPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}${marketTaxEstimated ? ' ⚠' : ''}`;
-        marketTaxLine.textContent = profitData.excludeSellTax
-            ? i18n_js.t('profitDisplay.marketTaxExcludedLine')
-            : i18n_js.t('profitDisplay.marketTaxLine', { pct: profitConstants_js.MARKET_TAX * 100, label: marketTaxLabel });
-        marketTaxContent.appendChild(marketTaxLine);
-
-        const marketTaxSection = uiComponents_js.createCollapsibleSection(
-            '',
-            profitData.excludeSellTax
-                ? i18n_js.t('profitDisplay.marketTaxExcludedSectionTitle')
-                : i18n_js.t('profitDisplay.marketTaxSectionTitle', { label: marketTaxLabel, pct: profitConstants_js.MARKET_TAX * 100 }),
-            null,
-            marketTaxContent,
-            false,
-            1
-        );
-
-        costsDiv.appendChild(marketTaxSection);
-
-        // Assemble
         detailsContent.appendChild(revenueDiv);
         detailsContent.appendChild(costsDiv);
 
-        // Top-level content with net profit
-        const topLevelContent = document.createElement('div');
-        const profitColor = netMissing ? config.SCRIPT_COLOR_ALERT : profitPerAction >= 0 ? '#4ade80' : config.COLOR_LOSS;
-        const netProfitLine = document.createElement('div');
-        netProfitLine.style.cssText = `
-        font-weight: 500;
-        color: ${profitColor};
-        margin-bottom: 8px;
-    `;
-        netProfitLine.textContent = netMissing
-            ? i18n_js.t('profitDisplay.netProfitLine', { value: '-- ⚠' })
-            : i18n_js.t('profitDisplay.netProfitLine', {
-                  value: `${formatPerAction(profitPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}${netEstimated ? ' ⚠' : ''}`,
-              });
-        topLevelContent.appendChild(netProfitLine);
-        if (profitData.excludeSellTax) {
-            topLevelContent.appendChild(buildSellTaxExcludedWarning());
-        }
-
-        const revenueSummaryLabel = revenueMissing
-            ? '-- ⚠'
-            : `${formatPerAction(revenuePerAction)}${i18n_js.t('profitDisplay.actionSuffix')}${revenueEstimated ? ' ⚠' : ''}`;
-        const costsSummaryLabel = costsMissing
-            ? '-- ⚠'
-            : `${formatPerAction(costsPerAction)}${i18n_js.t('profitDisplay.actionSuffix')}${costsEstimated ? ' ⚠' : ''}`;
-        const summarySection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.revenueCostsSummary', { revenue: revenueSummaryLabel, costs: costsSummaryLabel }),
-            null,
-            detailsContent,
-            false,
-            1
-        );
-        topLevelContent.appendChild(summarySection);
-
-        return uiComponents_js.createCollapsibleSection('🔢', i18n_js.t('profitDisplay.perActionBreakdownTitle'), null, topLevelContent, false, 0);
+        return perActionSection(detailsContent, profitData, flags, profitPerAction, revenueLabel, costsLabel);
     }
 
     /**
      * Build "X actions breakdown" section for gathering actions
      * @param {Object} profitData - Profit calculation data
      * @param {number} actionsCount - Number of actions from input field
+     * @param {Object} flags - Price warnings for this result
+     * @param {Object} totals - Totals for the entered count
      * @returns {HTMLElement} Breakdown section element
      */
-    function buildGatheringActionsBreakdown(profitData, actionsCount) {
-        const totals = profitHelpers_js.calculateGatheringActionTotalsFromBase({
-            actionsCount,
-            actionsPerHour: profitData.actionsPerHour,
-            baseOutputs: profitData.baseOutputs,
-            bonusDrops: profitData.bonusRevenue?.bonusDrops || [],
-            processingRevenueBonusPerAction: profitData.processingRevenueBonusPerAction,
-            gourmetRevenueBonusPerAction: profitData.gourmetRevenueBonusPerAction,
-            drinkCostPerHour: profitData.drinkCostPerHour,
-            efficiencyMultiplier: profitData.efficiencyMultiplier || 1,
-            excludeSellTax: profitData.excludeSellTax,
-        });
-        const hoursNeeded = totals.hoursNeeded;
-
-        // Calculate totals
-        const baseMissing = profitData.baseOutputs?.some((output) => output.missingPrice || output.isOutlier) || false;
-        const gourmetMissing =
-            profitData.gourmetBonuses?.some((output) => output.missingPrice || output.isOutlier) || false;
-        const bonusMissing = profitData.bonusRevenue?.hasMissingPrices || false;
-        const processingMissing =
-            profitData.processingConversions?.some((conversion) => conversion.missingPrice || conversion.isOutlier) ||
-            false;
-        const primaryMissing = baseMissing || gourmetMissing || processingMissing;
-        const revenueMissing = primaryMissing || bonusMissing;
-        const drinkCostsMissing = profitData.drinkCosts?.some((drink) => drink.missingPrice) || false;
-        const costsMissing = drinkCostsMissing || revenueMissing;
-        const marketTaxMissing = revenueMissing;
-        const netMissing = profitData.hasMissingPrices || profitData.hasOutlierPrices;
+    function buildGatheringActionsBreakdown(profitData, actionsCount, flags, totals) {
+        const { revenueMissing, costsMissing } = flags;
         const totalRevenue = Math.round(totals.totalRevenue);
         const totalMarketTax = Math.round(totals.totalMarketTax);
-        const totalDrinkCosts = Math.round(totals.totalDrinkCost);
         const totalCosts = Math.round(totals.totalCosts);
         const totalProfit = Math.round(totals.totalProfit);
 
         const detailsContent = document.createElement('div');
 
-        // Revenue Section
-        const revenueDiv = document.createElement('div');
         const revenueLabel = formatMissingLabel(revenueMissing, formatters_js.formatLargeNumber(totalRevenue));
-        revenueDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_PROFIT}; margin-bottom: 4px;">${i18n_js.t('profitDisplay.revenueHeader', { label: revenueLabel })}</div>`;
+        const revenueDiv = revenueSection(revenueLabel);
 
-        // Primary Outputs subsection
-        const primaryDropsContent = document.createElement('div');
-        if (profitData.baseOutputs && profitData.baseOutputs.length > 0) {
-            for (const output of profitData.baseOutputs) {
-                const itemsPerAction = output.itemsPerAction ?? output.itemsPerHour / profitData.actionsPerHour;
-                const revenuePerAction = output.revenuePerAction ?? output.revenuePerHour / profitData.actionsPerHour;
-                const totalItems = itemsPerAction * actionsCount;
-                const totalRevenueLine = revenuePerAction * actionsCount;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
-                    name: output.name,
-                    rate: `${formatters_js.formatFixed(totalItems, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
-                    price: formatters_js.formatWithSeparator(output.priceEach),
-                    missingNote: missingPriceNote,
-                    revenue: formatters_js.formatLargeNumber(Math.round(totalRevenueLine)),
-                });
-                primaryDropsContent.appendChild(line);
-            }
-        }
+        appendGatheringOutputs(revenueDiv, profitData, flags, 'total', actionsCount, totals.totalProcessingRevenue);
+        appendBonusDrops(revenueDiv, profitData, 'total', actionsCount, getBonusDropTotalsForActions);
 
-        if (profitData.gourmetBonuses && profitData.gourmetBonuses.length > 0) {
-            for (const output of profitData.gourmetBonuses) {
-                const itemsPerAction = output.itemsPerAction ?? output.itemsPerHour / profitData.actionsPerHour;
-                const revenuePerAction = output.revenuePerAction ?? output.revenuePerHour / profitData.actionsPerHour;
-                const totalItems = itemsPerAction * actionsCount;
-                const totalRevenueLine = revenuePerAction * actionsCount;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const missingPriceNote = getMissingPriceIndicator(output.missingPrice || output.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.gourmetOutputLine', {
-                    name: output.name,
-                    pct: formatters_js.formatPercentage(profitData.gourmetBonus || 0, 1),
-                    rate: `${formatters_js.formatFixed(totalItems, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
-                    price: formatters_js.formatWithSeparator(output.priceEach),
-                    missingNote: missingPriceNote,
-                    revenue: formatters_js.formatLargeNumber(Math.round(totalRevenueLine)),
-                });
-                primaryDropsContent.appendChild(line);
-            }
-        }
-
-        if (profitData.processingConversions && profitData.processingConversions.length > 0) {
-            const totalProcessingRevenue = totals.totalProcessingRevenue;
-            const processingLabel = formatMissingLabel(
-                processingMissing,
-                `${totalProcessingRevenue >= 0 ? '+' : '-'}${formatters_js.formatLargeNumber(Math.abs(Math.round(totalProcessingRevenue)))}`
-            );
-            const processingContent = document.createElement('div');
-
-            for (const conversion of profitData.processingConversions) {
-                const conversionsPerAction =
-                    conversion.conversionsPerAction ?? conversion.conversionsPerHour / profitData.actionsPerHour;
-                const rawConsumedPerAction =
-                    conversion.rawConsumedPerAction ?? conversion.rawConsumedPerHour / profitData.actionsPerHour;
-                const totalConsumed = rawConsumedPerAction * actionsCount;
-                const totalProduced = conversionsPerAction * actionsCount;
-                const consumedRevenue = totalConsumed * conversion.rawPriceEach;
-                const producedRevenue = totalProduced * conversion.processedPriceEach;
-                const missingPriceNote = getMissingPriceIndicator(conversion.missingPrice || conversion.isOutlier);
-
-                const consumedLine = document.createElement('div');
-                consumedLine.style.marginLeft = '8px';
-                consumedLine.textContent = i18n_js.t('profitDisplay.processingConsumedLine', {
-                    item: conversion.rawItem,
-                    rate: `${formatters_js.formatFixed(totalConsumed, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
-                    price: formatters_js.formatWithSeparator(conversion.rawPriceEach),
-                    missingNote: missingPriceNote,
-                    revenue: formatters_js.formatLargeNumber(Math.round(consumedRevenue)),
-                });
-                processingContent.appendChild(consumedLine);
-
-                const producedLine = document.createElement('div');
-                producedLine.style.marginLeft = '8px';
-                producedLine.textContent = i18n_js.t('profitDisplay.processingProducedLine', {
-                    item: conversion.processedItem,
-                    rate: `${formatters_js.formatFixed(totalProduced, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
-                    price: formatters_js.formatWithSeparator(conversion.processedPriceEach),
-                    missingNote: missingPriceNote,
-                    revenue: formatters_js.formatLargeNumber(Math.round(producedRevenue)),
-                });
-                processingContent.appendChild(producedLine);
-            }
-
-            const processingSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.processingSectionTitle', {
-                    pct: formatters_js.formatPercentage(profitData.processingBonus || 0, 1),
-                    net: processingLabel,
-                }),
-                null,
-                processingContent,
-                false,
-                1
-            );
-            primaryDropsContent.appendChild(processingSection);
-        }
-
-        const baseRevenue =
-            profitData.baseOutputs?.reduce((sum, output) => {
-                const revenuePerAction = output.revenuePerAction ?? output.revenuePerHour / profitData.actionsPerHour;
-                return sum + revenuePerAction * actionsCount;
-            }, 0) || 0;
-        const gourmetRevenue = totals.totalGourmetRevenue;
-        const processingRevenue = totals.totalProcessingRevenue;
-        const primaryRevenue = baseRevenue + gourmetRevenue + processingRevenue;
-        const primaryRevenueLabel = formatMissingLabel(primaryMissing, formatters_js.formatLargeNumber(Math.round(primaryRevenue)));
-        const outputItemCount =
-            (profitData.baseOutputs?.length || 0) +
-            (profitData.processingConversions && profitData.processingConversions.length > 0 ? 1 : 0);
-        const primaryDropsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.primaryOutputsHeaderGathering', { label: primaryRevenueLabel, count: outputItemCount }),
-            null,
-            primaryDropsContent,
-            false,
-            1
-        );
-
-        // Bonus Drops subsections (bonus drops are per action)
-        const bonusDrops = profitData.bonusRevenue?.bonusDrops || [];
-        const essenceDrops = bonusDrops.filter((drop) => drop.type === 'essence');
-        const rareFinds = bonusDrops.filter((drop) => drop.type === 'rare_find');
-
-        // Essence Drops subsection
-        let essenceSection = null;
-        if (essenceDrops.length > 0) {
-            const essenceContent = document.createElement('div');
-            for (const drop of essenceDrops) {
-                const { totalDrops, totalRevenue } = getBonusDropTotalsForActions(
-                    drop,
-                    actionsCount,
-                    profitData.actionsPerHour
-                );
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(totalDrops, 2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
-                    pct: dropRatePct,
-                    revenue: formatters_js.formatLargeNumber(Math.round(totalRevenue)),
-                });
-                essenceContent.appendChild(line);
-            }
-
-            const essenceRevenue = essenceDrops.reduce((sum, drop) => {
-                return sum + getBonusDropTotalsForActions(drop, actionsCount, profitData.actionsPerHour).totalRevenue;
-            }, 0);
-            const essenceRevenueLabel = formatMissingLabel(bonusMissing, formatters_js.formatLargeNumber(Math.round(essenceRevenue)));
-            const essenceFindBonus = profitData.bonusRevenue?.essenceFindBonus || 0;
-            essenceSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.essenceDropsHeader', {
-                    label: essenceRevenueLabel,
-                    count: essenceDrops.length,
-                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
-                }),
-                null,
-                essenceContent,
-                false,
-                1
-            );
-        }
-
-        // Rare Finds subsection
-        let rareFindSection = null;
-        if (rareFinds.length > 0) {
-            const rareFindContent = document.createElement('div');
-            for (const drop of rareFinds) {
-                const { totalDrops, totalRevenue } = getBonusDropTotalsForActions(
-                    drop,
-                    actionsCount,
-                    profitData.actionsPerHour
-                );
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(totalDrops, 2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
-                    pct: dropRatePct,
-                    revenue: formatters_js.formatLargeNumber(Math.round(totalRevenue)),
-                });
-                rareFindContent.appendChild(line);
-            }
-
-            const rareFindRevenue = rareFinds.reduce((sum, drop) => {
-                return sum + getBonusDropTotalsForActions(drop, actionsCount, profitData.actionsPerHour).totalRevenue;
-            }, 0);
-            const rareFindRevenueLabel = formatMissingLabel(bonusMissing, formatters_js.formatLargeNumber(Math.round(rareFindRevenue)));
-            const rareFindSummary = formatRareFindBonusSummary(profitData.bonusRevenue);
-            rareFindSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.rareFindsHeader', {
-                    label: rareFindRevenueLabel,
-                    count: rareFinds.length,
-                    summary: rareFindSummary,
-                }),
-                null,
-                rareFindContent,
-                false,
-                1
-            );
-        }
-
-        revenueDiv.appendChild(primaryDropsSection);
-        if (essenceSection) {
-            revenueDiv.appendChild(essenceSection);
-        }
-        if (rareFindSection) {
-            revenueDiv.appendChild(rareFindSection);
-        }
-
-        // Costs Section
-        const costsDiv = document.createElement('div');
         const costsLabel = costsMissing ? '-- ⚠' : formatters_js.formatLargeNumber(totalCosts);
-        costsDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_LOSS}; margin-top: 12px; margin-bottom: 4px;">${i18n_js.t('profitDisplay.costsHeader', { label: costsLabel })}</div>`;
+        const costsDiv = costsSection(costsLabel);
 
-        // Drink Costs subsection
-        const drinkCostsContent = document.createElement('div');
-        if (profitData.drinkCosts && profitData.drinkCosts.length > 0) {
-            for (const drink of profitData.drinkCosts) {
-                const totalDrinks = drink.drinksPerHour * hoursNeeded;
-                const totalCostLine = drink.costPerHour * hoursNeeded;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const missingPriceNote = getMissingPriceIndicator(drink.missingPrice || drink.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.drinkCostLineNoEach', {
-                    name: getItemName(drink.hrid, drink.name),
-                    rate: `${formatters_js.formatFixed(totalDrinks, 2)} ${i18n_js.t('profitDisplay.drinksUnit')}`,
-                    price: formatters_js.formatWithSeparator(drink.priceEach),
-                    missingNote: missingPriceNote,
-                    revenue: formatters_js.formatLargeNumber(Math.round(totalCostLine)),
-                });
-                drinkCostsContent.appendChild(line);
-            }
-        }
-
-        const drinkCount = profitData.drinkCosts?.length || 0;
-        const drinkCostsLabel = drinkCostsMissing ? '-- ⚠' : formatters_js.formatLargeNumber(totalDrinkCosts);
-        const drinkCostsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.drinkCostsHeader', { label: drinkCostsLabel, count: drinkCount }),
-            null,
-            drinkCostsContent,
-            false,
-            1
+        appendDrinkCosts(
+            costsDiv,
+            profitData.drinkCosts,
+            'total',
+            (value) => value * totals.hoursNeeded,
+            totals.totalDrinkCost,
+            flags.drinkCostsMissing
         );
 
-        costsDiv.appendChild(drinkCostsSection);
+        appendTax(costsDiv, profitData, flags, totalMarketTax, 'total');
 
-        // Market Tax subsection
-        const marketTaxContent = document.createElement('div');
-        const marketTaxLine = document.createElement('div');
-        marketTaxLine.style.marginLeft = '8px';
-        const marketTaxLabel = profitData.excludeSellTax
-            ? i18n_js.t('profitDisplay.marketTaxExcludedLabel')
-            : marketTaxMissing
-              ? '-- ⚠'
-              : formatters_js.formatLargeNumber(totalMarketTax);
-        marketTaxLine.textContent = profitData.excludeSellTax
-            ? i18n_js.t('profitDisplay.marketTaxExcludedLine')
-            : i18n_js.t('profitDisplay.marketTaxLine', { pct: profitConstants_js.MARKET_TAX * 100, label: marketTaxLabel });
-        marketTaxContent.appendChild(marketTaxLine);
-
-        const marketTaxSection = uiComponents_js.createCollapsibleSection(
-            '',
-            profitData.excludeSellTax
-                ? i18n_js.t('profitDisplay.marketTaxExcludedSectionTitle')
-                : i18n_js.t('profitDisplay.marketTaxSectionTitle', { label: marketTaxLabel, pct: profitConstants_js.MARKET_TAX * 100 }),
-            null,
-            marketTaxContent,
-            false,
-            1
-        );
-
-        costsDiv.appendChild(marketTaxSection);
-
-        // Assemble breakdown
         detailsContent.appendChild(revenueDiv);
         detailsContent.appendChild(costsDiv);
 
-        // Add Net Profit at top
-        const topLevelContent = document.createElement('div');
-        const profitColor = netMissing ? config.SCRIPT_COLOR_ALERT : totalProfit >= 0 ? '#4ade80' : config.COLOR_LOSS;
-        const netProfitLine = document.createElement('div');
-        netProfitLine.style.cssText = `
-        font-weight: 500;
-        color: ${profitColor};
-        margin-bottom: 8px;
-    `;
-        netProfitLine.textContent = netMissing
-            ? i18n_js.t('profitDisplay.netProfitLine', { value: '-- ⚠' })
-            : i18n_js.t('profitDisplay.netProfitLine', { value: formatters_js.formatLargeNumber(totalProfit) });
-        topLevelContent.appendChild(netProfitLine);
-        if (profitData.excludeSellTax) {
-            topLevelContent.appendChild(buildSellTaxExcludedWarning());
-        }
-
-        const actionsSummary = i18n_js.t('profitDisplay.revenueCostsSummary', {
-            revenue: formatMissingLabel(revenueMissing, formatters_js.formatLargeNumber(totalRevenue)),
-            costs: formatMissingLabel(costsMissing, formatters_js.formatLargeNumber(totalCosts)),
-        });
-        const actionsBreakdownSection = uiComponents_js.createCollapsibleSection('', actionsSummary, null, detailsContent, false, 1);
-        topLevelContent.appendChild(actionsBreakdownSection);
-
-        const mainSection = uiComponents_js.createCollapsibleSection(
-            '📋',
-            i18n_js.t('profitDisplay.actionsCountBreakdownTitle', { count: formatters_js.formatWithSeparator(actionsCount) }),
-            null,
-            topLevelContent,
-            false,
-            0
+        return buildQuantityBreakdown(
+            detailsContent,
+            profitData,
+            flags,
+            actionsCount,
+            totalProfit,
+            revenueLabel,
+            costsLabel
         );
-        mainSection.className = 'mwi-collapsible-section mwi-actions-breakdown';
-
-        return mainSection;
     }
 
     /**
      * Build "X actions breakdown" section for production actions
      * @param {Object} profitData - Profit calculation data
      * @param {number} actionsCount - Number of actions from input field
+     * @param {Object} flags - Price warnings for this result
+     * @param {Object} totals - Totals for the entered count
      * @returns {HTMLElement} Breakdown section element
      */
-    function buildProductionActionsBreakdown(profitData, actionsCount) {
-        // Calculate queued actions breakdown
-        const efficiencyMultiplier = profitData.efficiencyMultiplier || 1;
-        const outputMissing = profitData.outputPriceMissing || false;
-        const outputEstimated = profitData.outputPriceEstimated || false;
-        const bonusMissing = profitData.bonusRevenue?.hasMissingPrices || false;
-        const materialMissing =
-            profitData.materialCosts?.some((material) => material.missingPrice || material.isOutlier) || false;
-        const teaMissing = profitData.teaCosts?.some((tea) => tea.missingPrice || tea.isOutlier) || false;
-        const revenueMissing = (outputMissing && !outputEstimated) || profitData.outputPriceOutlier || bonusMissing;
-        const revenueEstimated = outputEstimated && !revenueMissing;
-        const costsMissing = materialMissing || teaMissing || revenueMissing;
-        const costsEstimated = revenueEstimated && !costsMissing;
-        const marketTaxMissing = revenueMissing;
-        const marketTaxEstimated = revenueEstimated && !marketTaxMissing;
-        const netMissing = profitData.hasMissingPrices || profitData.hasOutlierPrices;
-        const netEstimated = (revenueEstimated || costsEstimated) && !netMissing;
-        const bonusDrops = profitData.bonusRevenue?.bonusDrops || [];
-        const totals = profitHelpers_js.calculateProductionActionTotalsFromBase({
-            actionsCount,
-            actionsPerHour: profitData.actionsPerHour,
-            outputAmount: profitData.outputAmount || 1,
-            outputPrice: profitData.outputPrice,
-            gourmetBonus: profitData.gourmetBonus || 0,
-            bonusDrops,
-            materialCosts: profitData.materialCosts,
-            totalTeaCostPerHour: profitData.totalTeaCostPerHour,
-            efficiencyMultiplier,
-            excludeSellTax: profitData.excludeSellTax,
-        });
+    function buildProductionActionsBreakdown(profitData, actionsCount, flags, totals) {
+        const { revenueMissing, costsMissing, revenueEstimated, costsEstimated } = flags;
         const totalRevenue = Math.round(totals.totalRevenue);
         const totalMarketTax = Math.round(totals.totalMarketTax);
         const totalCosts = Math.round(totals.totalCosts);
@@ -5024,322 +3312,52 @@
 
         const detailsContent = document.createElement('div');
 
-        // Revenue Section
-        const revenueDiv = document.createElement('div');
         const revenueLabel = revenueMissing ? '-- ⚠' : `${formatters_js.formatLargeNumber(totalRevenue)}${revenueEstimated ? ' ⚠' : ''}`;
-        revenueDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_PROFIT}; margin-bottom: 4px;">${i18n_js.t('profitDisplay.revenueHeader', { label: revenueLabel })}</div>`;
+        const revenueDiv = revenueSection(revenueLabel);
 
-        // Primary Outputs subsection
-        const primaryOutputContent = document.createElement('div');
-        const totalBaseItems = totals.totalBaseItems;
-        const totalBaseRevenue = totals.totalBaseRevenue;
-        const baseOutputLine = document.createElement('div');
-        baseOutputLine.style.marginLeft = '8px';
-        const baseOutputMissingNote = getMissingPriceIndicator(
-            profitData.outputPriceMissing || profitData.outputPriceEstimated
-        );
-        baseOutputLine.textContent = i18n_js.t('profitDisplay.baseOutputLine', {
-            name: profitData.itemName,
-            rate: `${formatters_js.formatFixed(totalBaseItems, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
-            price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
-            missingNote: baseOutputMissingNote,
-            revenue: formatters_js.formatLargeNumber(Math.round(totalBaseRevenue)),
+        appendProductionOutputs(revenueDiv, profitData, flags, 'total', {
+            baseItems: totals.totalBaseItems,
+            baseRevenue: totals.totalBaseRevenue,
+            gourmetItems: totals.totalGourmetItems,
+            gourmetRevenue: totals.totalGourmetRevenue,
         });
-        primaryOutputContent.appendChild(baseOutputLine);
 
-        if (profitData.gourmetBonus > 0) {
-            const totalGourmetItems = totals.totalGourmetItems;
-            const totalGourmetRevenue = totals.totalGourmetRevenue;
-            const gourmetLine = document.createElement('div');
-            gourmetLine.style.marginLeft = '8px';
-            gourmetLine.textContent = i18n_js.t('profitDisplay.gourmetOutputLinePlus', {
-                name: profitData.itemName,
-                pct: formatters_js.formatPercentage(profitData.gourmetBonus, 1),
-                rate: `${formatters_js.formatFixed(totalGourmetItems, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
-                price: formatters_js.formatWithSeparator(Math.round(profitData.outputPrice)),
-                missingNote: baseOutputMissingNote,
-                revenue: formatters_js.formatLargeNumber(Math.round(totalGourmetRevenue)),
-            });
-            primaryOutputContent.appendChild(gourmetLine);
-        }
+        appendBonusDrops(revenueDiv, profitData, 'total', actionsCount, productionDropTotals);
 
-        const primaryRevenue = totals.totalBaseRevenue + totals.totalGourmetRevenue;
-        const primaryOutputLabel =
-            outputMissing && !outputEstimated
-                ? '-- ⚠'
-                : `${formatters_js.formatLargeNumber(Math.round(primaryRevenue))}${outputEstimated ? ' ⚠' : ''}`;
-        const gourmetLabel =
-            profitData.gourmetBonus > 0
-                ? i18n_js.t('profitDisplay.gourmetSuffixParen', { pct: formatters_js.formatPercentage(profitData.gourmetBonus, 1) })
-                : '';
-        const primaryOutputSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.primaryOutputsHeaderProduction', { label: primaryOutputLabel, gourmetSuffix: gourmetLabel }),
-            null,
-            primaryOutputContent,
-            false,
-            1
-        );
-
-        revenueDiv.appendChild(primaryOutputSection);
-
-        // Bonus Drops subsections
-        const essenceDrops = bonusDrops.filter((drop) => drop.type === 'essence');
-        const rareFinds = bonusDrops.filter((drop) => drop.type === 'rare_find');
-
-        // Essence Drops subsection
-        let essenceSection = null;
-        if (essenceDrops.length > 0) {
-            const essenceContent = document.createElement('div');
-            for (const drop of essenceDrops) {
-                const dropsPerAction =
-                    drop.dropsPerAction ?? profitHelpers_js.calculateProfitPerAction(drop.dropsPerHour, profitData.actionsPerHour);
-                const revenuePerAction =
-                    drop.revenuePerAction ?? profitHelpers_js.calculateProfitPerAction(drop.revenuePerHour, profitData.actionsPerHour);
-                const totalDrops = dropsPerAction * actionsCount;
-                const totalRevenueLine = revenuePerAction * actionsCount;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(totalDrops, 2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
-                    pct: dropRatePct,
-                    revenue: formatters_js.formatLargeNumber(Math.round(totalRevenueLine)),
-                });
-                essenceContent.appendChild(line);
-            }
-
-            const essenceRevenue = essenceDrops.reduce((sum, drop) => {
-                const revenuePerAction =
-                    drop.revenuePerAction ?? profitHelpers_js.calculateProfitPerAction(drop.revenuePerHour, profitData.actionsPerHour);
-                return sum + revenuePerAction * actionsCount;
-            }, 0);
-            const essenceRevenueLabel = formatMissingLabel(bonusMissing, formatters_js.formatLargeNumber(Math.round(essenceRevenue)));
-            const essenceFindBonus = profitData.bonusRevenue?.essenceFindBonus || 0;
-            essenceSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.essenceDropsHeader', {
-                    label: essenceRevenueLabel,
-                    count: essenceDrops.length,
-                    pct: formatters_js.formatFixed(essenceFindBonus, 2),
-                }),
-                null,
-                essenceContent,
-                false,
-                1
-            );
-        }
-
-        // Rare Finds subsection
-        let rareFindSection = null;
-        if (rareFinds.length > 0) {
-            const rareFindContent = document.createElement('div');
-            for (const drop of rareFinds) {
-                const dropsPerAction =
-                    drop.dropsPerAction ?? profitHelpers_js.calculateProfitPerAction(drop.dropsPerHour, profitData.actionsPerHour);
-                const revenuePerAction =
-                    drop.revenuePerAction ?? profitHelpers_js.calculateProfitPerAction(drop.revenuePerHour, profitData.actionsPerHour);
-                const totalDrops = dropsPerAction * actionsCount;
-                const totalRevenueLine = revenuePerAction * actionsCount;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const dropRatePct = formatters_js.formatPercentage(drop.dropRate, drop.dropRate < 0.01 ? 3 : 2);
-                line.textContent = i18n_js.t('profitDisplay.dropLine', {
-                    itemName: drop.itemName,
-                    rate: `${formatters_js.formatFixed(totalDrops, 2)} ${i18n_js.t('profitDisplay.dropsUnit')}`,
-                    pct: dropRatePct,
-                    revenue: formatters_js.formatLargeNumber(Math.round(totalRevenueLine)),
-                });
-                rareFindContent.appendChild(line);
-            }
-
-            const rareFindRevenue = rareFinds.reduce((sum, drop) => {
-                const revenuePerAction =
-                    drop.revenuePerAction ?? profitHelpers_js.calculateProfitPerAction(drop.revenuePerHour, profitData.actionsPerHour);
-                return sum + revenuePerAction * actionsCount;
-            }, 0);
-            const rareFindRevenueLabel = formatMissingLabel(bonusMissing, formatters_js.formatLargeNumber(Math.round(rareFindRevenue)));
-            const rareFindSummary = formatRareFindBonusSummary(profitData.bonusRevenue);
-            rareFindSection = uiComponents_js.createCollapsibleSection(
-                '',
-                i18n_js.t('profitDisplay.rareFindsHeader', {
-                    label: rareFindRevenueLabel,
-                    count: rareFinds.length,
-                    summary: rareFindSummary,
-                }),
-                null,
-                rareFindContent,
-                false,
-                1
-            );
-        }
-
-        if (essenceSection) {
-            revenueDiv.appendChild(essenceSection);
-        }
-        if (rareFindSection) {
-            revenueDiv.appendChild(rareFindSection);
-        }
-
-        // Costs Section
-        const costsDiv = document.createElement('div');
         const costsLabel = costsMissing ? '-- ⚠' : `${formatters_js.formatLargeNumber(totalCosts)}${costsEstimated ? ' ⚠' : ''}`;
-        costsDiv.innerHTML = `<div style="font-weight: 500; color: ${config.COLOR_TOOLTIP_LOSS}; margin-top: 12px; margin-bottom: 4px;">${i18n_js.t('profitDisplay.costsHeader', { label: costsLabel })}</div>`;
+        const costsDiv = costsSection(costsLabel);
 
-        // Material Costs subsection
-        const materialCostsContent = document.createElement('div');
-        if (profitData.materialCosts && profitData.materialCosts.length > 0) {
-            for (const material of profitData.materialCosts) {
-                const totalMaterial = material.amount * actionsCount;
-                const totalMaterialCost = material.totalCost * actionsCount;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-
-                // Add Artisan reduction info if present
-                let artisanNote = '';
-                if (profitData.artisanBonus > 0 && material.baseAmount && material.amount !== material.baseAmount) {
-                    const baseTotalAmount = material.baseAmount * actionsCount;
-                    artisanNote = i18n_js.t('profitDisplay.artisanReductionNote', {
-                        baseAmount: formatters_js.formatFixed(baseTotalAmount, 2),
-                        pct: formatters_js.formatPercentage(profitData.artisanBonus, 1),
-                    });
-                }
-
-                const missingPriceNote = getMissingPriceIndicator(material.missingPrice || material.isOutlier);
-                const customPriceNote = material.customPrice ? ' *' : '';
-
-                line.textContent = i18n_js.t('profitDisplay.materialCostLine', {
-                    name: material.itemName,
-                    rate: `${formatters_js.formatFixed(totalMaterial, 2)} ${i18n_js.t('profitDisplay.itemsUnit')}`,
-                    artisanNote,
-                    price: formatters_js.formatWithSeparator(Math.round(material.askPrice)),
-                    missingNote: missingPriceNote,
-                    customNote: customPriceNote,
-                    revenue: formatters_js.formatLargeNumber(Math.round(totalMaterialCost)),
-                });
-                materialCostsContent.appendChild(line);
-            }
-        }
-
-        const totalMaterialCost = totals.totalMaterialCost;
-        const materialCostsLabel = formatMissingLabel(materialMissing, formatters_js.formatLargeNumber(Math.round(totalMaterialCost)));
-        const materialCostsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.materialCostsHeader', {
-                label: materialCostsLabel,
-                count: profitData.materialCosts?.length || 0,
-            }),
-            null,
-            materialCostsContent,
-            false,
-            1
+        appendMaterialCosts(
+            costsDiv,
+            profitData,
+            'total',
+            (value) => value * actionsCount,
+            totals.totalMaterialCost,
+            flags.materialMissing
+        );
+        appendDrinkCosts(
+            costsDiv,
+            profitData.teaCosts,
+            'total',
+            (value) => value * totals.hoursNeeded,
+            totals.totalTeaCost,
+            flags.drinkCostsMissing
         );
 
-        // Tea Costs subsection
-        const teaCostsContent = document.createElement('div');
-        if (profitData.teaCosts && profitData.teaCosts.length > 0) {
-            for (const tea of profitData.teaCosts) {
-                const totalDrinks = tea.drinksPerHour * totals.hoursNeeded;
-                const totalTeaCost = tea.totalCost * totals.hoursNeeded;
-                const line = document.createElement('div');
-                line.style.marginLeft = '8px';
-                const missingPriceNote = getMissingPriceIndicator(tea.missingPrice || tea.isOutlier);
-                line.textContent = i18n_js.t('profitDisplay.drinkCostLineNoEach', {
-                    name: tea.itemName,
-                    rate: `${formatters_js.formatFixed(totalDrinks, 2)} ${i18n_js.t('profitDisplay.drinksUnit')}`,
-                    price: formatters_js.formatWithSeparator(Math.round(tea.pricePerDrink)),
-                    missingNote: missingPriceNote,
-                    revenue: formatters_js.formatLargeNumber(Math.round(totalTeaCost)),
-                });
-                teaCostsContent.appendChild(line);
-            }
-        }
+        appendTax(costsDiv, profitData, flags, totalMarketTax, 'total');
 
-        const totalTeaCost = totals.totalTeaCost;
-        const teaCount = profitData.teaCosts?.length || 0;
-        const teaCostsLabel = formatMissingLabel(teaMissing, formatters_js.formatLargeNumber(Math.round(totalTeaCost)));
-        const teaCostsSection = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('profitDisplay.drinkCostsHeader', { label: teaCostsLabel, count: teaCount }),
-            null,
-            teaCostsContent,
-            false,
-            1
-        );
-
-        costsDiv.appendChild(materialCostsSection);
-        costsDiv.appendChild(teaCostsSection);
-
-        // Market Tax subsection
-        const marketTaxContent = document.createElement('div');
-        const marketTaxLine = document.createElement('div');
-        marketTaxLine.style.marginLeft = '8px';
-        const marketTaxLabel = profitData.excludeSellTax
-            ? i18n_js.t('profitDisplay.marketTaxExcludedLabel')
-            : marketTaxMissing
-              ? '-- ⚠'
-              : `${formatters_js.formatLargeNumber(totalMarketTax)}${marketTaxEstimated ? ' ⚠' : ''}`;
-        marketTaxLine.textContent = profitData.excludeSellTax
-            ? i18n_js.t('profitDisplay.marketTaxExcludedLine')
-            : i18n_js.t('profitDisplay.marketTaxLine', { pct: profitConstants_js.MARKET_TAX * 100, label: marketTaxLabel });
-        marketTaxContent.appendChild(marketTaxLine);
-
-        const marketTaxSection = uiComponents_js.createCollapsibleSection(
-            '',
-            profitData.excludeSellTax
-                ? i18n_js.t('profitDisplay.marketTaxExcludedSectionTitle')
-                : i18n_js.t('profitDisplay.marketTaxSectionTitle', { label: marketTaxLabel, pct: profitConstants_js.MARKET_TAX * 100 }),
-            null,
-            marketTaxContent,
-            false,
-            1
-        );
-
-        costsDiv.appendChild(marketTaxSection);
-
-        // Assemble breakdown
         detailsContent.appendChild(revenueDiv);
         detailsContent.appendChild(costsDiv);
 
-        // Add Net Profit at top
-        const topLevelContent = document.createElement('div');
-        const profitColor = netMissing ? config.SCRIPT_COLOR_ALERT : totalProfit >= 0 ? '#4ade80' : config.COLOR_LOSS;
-        const netProfitLine = document.createElement('div');
-        netProfitLine.style.cssText = `
-        font-weight: 500;
-        color: ${profitColor};
-        margin-bottom: 8px;
-    `;
-        netProfitLine.textContent = netMissing
-            ? i18n_js.t('profitDisplay.netProfitLine', { value: '-- ⚠' })
-            : i18n_js.t('profitDisplay.netProfitLine', {
-                  value: `${formatters_js.formatLargeNumber(totalProfit)}${netEstimated ? ' ⚠' : ''}`,
-              });
-        topLevelContent.appendChild(netProfitLine);
-        if (profitData.excludeSellTax) {
-            topLevelContent.appendChild(buildSellTaxExcludedWarning());
-        }
-
-        const revenueDisplay = revenueMissing
-            ? '-- ⚠'
-            : `${formatters_js.formatLargeNumber(totalRevenue)}${revenueEstimated ? ' ⚠' : ''}`;
-        const costsDisplay = costsMissing ? '-- ⚠' : `${formatters_js.formatLargeNumber(totalCosts)}${costsEstimated ? ' ⚠' : ''}`;
-        const actionsSummary = i18n_js.t('profitDisplay.revenueCostsSummary', { revenue: revenueDisplay, costs: costsDisplay });
-        const actionsBreakdownSection = uiComponents_js.createCollapsibleSection('', actionsSummary, null, detailsContent, false, 1);
-        topLevelContent.appendChild(actionsBreakdownSection);
-
-        const mainSection = uiComponents_js.createCollapsibleSection(
-            '📋',
-            i18n_js.t('profitDisplay.actionsCountBreakdownTitle', { count: formatters_js.formatWithSeparator(actionsCount) }),
-            null,
-            topLevelContent,
-            false,
-            0
+        return buildQuantityBreakdown(
+            detailsContent,
+            profitData,
+            flags,
+            actionsCount,
+            totalProfit,
+            revenueLabel,
+            costsLabel
         );
-        mainSection.className = 'mwi-collapsible-section mwi-actions-breakdown';
-
-        return mainSection;
     }
 
     /**
@@ -5351,6 +3369,11 @@
      */
 
 
+    function descending(a, b) {
+        if (a === null) return b === null ? 0 : 1;
+        return b === null ? -1 : b - a;
+    }
+
     class ActionPanelSort {
         constructor() {
             this.panels = new Map(); // actionPanel → {actionHrid, profitPerHour, expPerHour, maxProduceable}
@@ -5359,7 +3382,6 @@
             this.sortMode = 'default'; // 'default' | 'profit' | 'xp' | 'coinsPerXp' | 'craftable'
             this.sortTimeout = null; // Debounce timer
             this.initialized = false;
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
             this.handlers = {};
             this.pinChangeListeners = [];
             this.sortModeListeners = [];
@@ -5389,11 +3411,7 @@
         async initialize() {
             if (this.initialized) return;
 
-            const pinnedData = await storage.getJSON(this._getPinnedStorageKey(), 'settings', []);
-            this.pinnedActions = new Set(pinnedData);
-            this.sortMode = await storage.get(this._getSortStorageKey(), 'settings', 'default');
-            this.initialized = true;
-            this._notifySortModeListeners();
+            await this.onCharacterInitialized();
 
             // Listen for character switch to clear character-specific data
             if (!this.handlers.characterSwitch) {
@@ -5555,14 +3573,13 @@
                 this.pinnedActions.add(actionHrid);
             }
 
-            // Save to storage
             await storage.setJSON(this._getPinnedStorageKey(), Array.from(this.pinnedActions), 'settings', true);
 
             for (const cb of this.pinChangeListeners) {
                 try {
                     cb();
-                } catch {
-                    /* ignore */
+                } catch (error) {
+                    console.error('[ActionPanelSort] Pin change listener failed', error);
                 }
             }
 
@@ -5608,15 +3625,11 @@
          * Clear all panel references (called during character switch to prevent memory leaks)
          */
         clearAllPanels() {
-            // Clear sort timeout
             if (this.sortTimeout) {
                 clearTimeout(this.sortTimeout);
                 this.sortTimeout = null;
             }
 
-            this.timerRegistry.clearAll();
-
-            // Clear all panel references
             this.panels.clear();
         }
 
@@ -5624,13 +3637,6 @@
          * Trigger a debounced sort
          */
         triggerSort() {
-            this.scheduleSortIfEnabled();
-        }
-
-        /**
-         * Schedule a sort to run after a short delay (debounced)
-         */
-        scheduleSortIfEnabled() {
             const hasPinnedActions = this.pinnedActions.size > 0;
 
             // Only sort if a sort mode is active OR there are pinned actions
@@ -5638,17 +3644,14 @@
                 return;
             }
 
-            // Clear existing timeout
             if (this.sortTimeout) {
                 clearTimeout(this.sortTimeout);
             }
 
-            // Schedule new sort after 300ms of inactivity (reduced from 500ms)
             this.sortTimeout = setTimeout(() => {
                 this.sortPanelsByProfit();
                 this.sortTimeout = null;
             }, 300);
-            this.timerRegistry.registerTimeout(this.sortTimeout);
         }
 
         /**
@@ -5717,7 +3720,6 @@
                 }
 
                 // Reorder DOM elements using DocumentFragment to batch reflows
-                // This prevents 50 individual reflows (one per appendChild)
                 const fragment = document.createDocumentFragment();
                 panels.forEach(({ panel }) => {
                     fragment.appendChild(panel);
@@ -5731,34 +3733,13 @@
          * @private
          */
         _compareByMode(a, b, sortMode) {
-            if (sortMode === 'profit') {
-                if (a.profit === null && b.profit === null) return 0;
-                if (a.profit === null) return 1;
-                if (b.profit === null) return -1;
-                return b.profit - a.profit;
-            }
-
-            if (sortMode === 'xp') {
-                if (a.exp === null && b.exp === null) return 0;
-                if (a.exp === null) return 1;
-                if (b.exp === null) return -1;
-                return b.exp - a.exp;
-            }
-
+            if (sortMode === 'profit') return descending(a.profit, b.profit);
+            if (sortMode === 'xp') return descending(a.exp, b.exp);
+            if (sortMode === 'craftable') return descending(a.maxProduceable, b.maxProduceable);
             if (sortMode === 'coinsPerXp') {
                 const aRatio = a.profit !== null && a.exp ? a.profit / a.exp : null;
                 const bRatio = b.profit !== null && b.exp ? b.profit / b.exp : null;
-                if (aRatio === null && bRatio === null) return 0;
-                if (aRatio === null) return 1;
-                if (bRatio === null) return -1;
-                return bRatio - aRatio;
-            }
-
-            if (sortMode === 'craftable') {
-                if (a.maxProduceable === null && b.maxProduceable === null) return 0;
-                if (a.maxProduceable === null) return 1;
-                if (b.maxProduceable === null) return -1;
-                return b.maxProduceable - a.maxProduceable;
+                return descending(aRatio, bRatio);
             }
 
             // 'default' — sort ascending by required level, falling back to insertion order
@@ -5783,16 +3764,26 @@
      */
 
 
+    const BUTTON_STYLE = `
+    padding: 8px 12px;
+    font-size: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.23);
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+    font-family: inherit;
+    flex-shrink: 0;
+`;
+
     class ActionFilter {
         constructor() {
-            this.panels = new Map(); // actionPanel → {actionName, container}
-            this.filterValue = ''; // Current filter text
-            this.filterInput = null; // Reference to the input element
-            this.sortButton = null; // Reference to the sort toggle button
-            this.modeButton = null; // Reference to the profit mode toggle button
-            this.noResultsMessage = null; // Reference to "No matching actions" message
+            this.panels = new Map();
+            this.filterValue = '';
+            this.filterInput = null;
+            this.sortButton = null;
+            this.modeButton = null;
+            this.noResultsMessage = null;
             this.initialized = false;
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
             this.filterTimeout = null;
             this.unregisterHandlers = [];
             this.currentTitleElement = null; // Track which title we're attached to
@@ -5876,7 +3867,6 @@
                 return;
             }
 
-            // Track the new title element
             this.currentTitleElement = titleElement;
 
             // Reset UI refs for new page (panels are NOT cleared — they may have been
@@ -5915,9 +3905,8 @@
             input.style.color = 'inherit';
             input.style.width = '200px';
             input.style.fontFamily = 'inherit';
-            input.style.flexShrink = '0'; // Don't shrink the input
+            input.style.flexShrink = '0';
 
-            // Add focus styles
             input.addEventListener('focus', () => {
                 input.style.borderColor = config.COLOR_ACCENT;
                 input.style.outline = 'none';
@@ -5935,7 +3924,6 @@
             // Insert at the beginning of the title element (before the skill name div)
             titleElement.insertBefore(input, titleElement.firstChild);
 
-            // Store reference
             this.filterInput = input;
 
             if (!config.getSetting('actionPanel_showFilter')) {
@@ -5960,16 +3948,7 @@
                 sortBtn.style.borderColor = isActive ? config.COLOR_ACCENT : 'rgba(255, 255, 255, 0.23)';
                 sortBtn.style.color = isActive ? config.COLOR_ACCENT : 'inherit';
             };
-            sortBtn.style.cssText = `
-            padding: 8px 12px;
-            font-size: 14px;
-            border: 1px solid rgba(255, 255, 255, 0.23);
-            border-radius: 4px;
-            background: transparent;
-            cursor: pointer;
-            font-family: inherit;
-            flex-shrink: 0;
-        `;
+            sortBtn.style.cssText = BUTTON_STYLE;
             updateSortBtn();
             this._updateSortBtn = updateSortBtn;
             sortBtn.addEventListener('click', () => {
@@ -5994,16 +3973,7 @@
                 const mode = config.getSettingValue('profitCalc_pricingMode', 'hybrid');
                 modeBtn.textContent = i18n_js.t('actionFilter.modeLabel', { mode: config.getPricingModeLabel(mode) });
             };
-            modeBtn.style.cssText = `
-            padding: 8px 12px;
-            font-size: 14px;
-            border: 1px solid rgba(255, 255, 255, 0.23);
-            border-radius: 4px;
-            background: transparent;
-            cursor: pointer;
-            font-family: inherit;
-            flex-shrink: 0;
-        `;
+            modeBtn.style.cssText = BUTTON_STYLE;
             updateModeBtn();
             this._updateModeBtn = updateModeBtn;
             modeBtn.addEventListener('click', async () => {
@@ -6028,16 +3998,7 @@
                 const enabled = config.getSetting('profitCalc_craftUpgradeItems');
                 craftBtn.textContent = enabled ? i18n_js.t('actionFilter.craftOnLabel') : i18n_js.t('actionFilter.craftOffLabel');
             };
-            craftBtn.style.cssText = `
-            padding: 8px 12px;
-            font-size: 14px;
-            border: 1px solid rgba(255, 255, 255, 0.23);
-            border-radius: 4px;
-            background: transparent;
-            cursor: pointer;
-            font-family: inherit;
-            flex-shrink: 0;
-        `;
+            craftBtn.style.cssText = BUTTON_STYLE;
             updateCraftBtn();
             this._updateCraftBtn = updateCraftBtn;
             craftBtn.addEventListener('click', async () => {
@@ -6065,16 +4026,7 @@
                 sellTaxBtn.style.color = enabled ? config.COLOR_WARNING : '';
                 sellTaxBtn.style.borderColor = enabled ? config.COLOR_WARNING : 'rgba(255, 255, 255, 0.23)';
             };
-            sellTaxBtn.style.cssText = `
-            padding: 8px 12px;
-            font-size: 14px;
-            border: 1px solid rgba(255, 255, 255, 0.23);
-            border-radius: 4px;
-            background: transparent;
-            cursor: pointer;
-            font-family: inherit;
-            flex-shrink: 0;
-        `;
+            sellTaxBtn.style.cssText = BUTTON_STYLE;
             updateSellTaxBtn();
             this._updateSellTaxBtn = updateSellTaxBtn;
             sellTaxBtn.addEventListener('click', async () => {
@@ -6134,19 +4086,15 @@
          * @param {string} value - Filter text
          */
         handleFilterInput(value) {
-            // Clear existing timeout
             if (this.filterTimeout) {
                 clearTimeout(this.filterTimeout);
             }
 
-            // Schedule filter update after 300ms of inactivity
             this.filterTimeout = setTimeout(() => {
                 this.filterValue = value.toLowerCase().trim();
                 this.applyFilter();
                 this.filterTimeout = null;
             }, 300);
-
-            this.timerRegistry.registerTimeout(this.filterTimeout);
         }
 
         /**
@@ -6165,12 +4113,8 @@
                 this.currentTitleElement = null;
             }
 
-            // Store the container for later "no results" check
-            const container = actionPanel.parentElement;
-
             this.panels.set(actionPanel, {
                 actionName: actionName.toLowerCase(),
-                container: container,
             });
 
             // Apply current filter if one is active
@@ -6215,26 +4159,16 @@
         applyFilter() {
             let totalPanels = 0;
             let visiblePanels = 0;
-            const containerMap = new Map(); // Track panels per container
 
-            // Apply filter to each panel
-            for (const [actionPanel, data] of this.panels.entries()) {
+            for (const actionPanel of this.panels.keys()) {
                 // Clean up detached panels
                 if (!actionPanel.parentElement) {
-                    this.panels.delete(actionPanel);
+                    this.unregisterPanel(actionPanel);
                     continue;
                 }
 
                 totalPanels++;
 
-                // Track container
-                if (!containerMap.has(data.container)) {
-                    containerMap.set(data.container, { total: 0, visible: 0 });
-                }
-                const containerStats = containerMap.get(data.container);
-                containerStats.total++;
-
-                // Apply filter
                 this.applyFilterToPanel(actionPanel);
 
                 // Check if panel should be visible
@@ -6242,7 +4176,6 @@
 
                 if (!isFilterHidden) {
                     visiblePanels++;
-                    containerStats.visible++;
                 }
 
                 // Apply display directly — don't rely on other features to read the data attribute
@@ -6276,18 +4209,20 @@
          * Clear filter and reset state
          */
         clearFilter() {
-            // Clear input value
+            if (this.filterTimeout) {
+                clearTimeout(this.filterTimeout);
+                this.filterTimeout = null;
+            }
             if (this.filterInput) {
                 this.filterInput.value = '';
             }
 
-            // Reset filter value
             this.filterValue = '';
 
             // Reset filter attributes on still-attached panels; purge detached ones
             for (const [actionPanel] of this.panels.entries()) {
                 if (!actionPanel.parentElement) {
-                    this.panels.delete(actionPanel);
+                    this.unregisterPanel(actionPanel);
                 } else {
                     actionPanel.dataset.mwiFilterHidden = 'false';
                 }
@@ -6344,23 +4279,19 @@
                 return null;
             }
 
-            // The title element contains multiple children:
-            // - Our injected filter input
-            // - A div with the skill name text
-            // Find the div that contains the skill name (not our input)
             for (const child of this.currentTitleElement.children) {
-                if (child.id === 'mwi-action-filter') continue;
                 if (child.tagName === 'DIV' && child.textContent) {
                     return child.textContent.trim();
                 }
             }
 
-            // Fallback: try to get text content minus input value
-            const text = this.currentTitleElement.textContent.trim();
-            if (this.filterInput && this.filterInput.value) {
-                return text.replace(this.filterInput.value, '').trim();
-            }
-
+            // Some titles use direct text instead of a name div. Exclude injected controls.
+            const controls = [this.filterInput, this.sortButton, this.modeButton, this.craftButton, this.sellTaxButton];
+            const text = Array.from(this.currentTitleElement.childNodes)
+                .filter((node) => !controls.includes(node))
+                .map((node) => node.textContent)
+                .join('')
+                .trim();
             return text || null;
         }
 
@@ -6396,14 +4327,6 @@
          * Cleanup function for disabling filter
          */
         cleanup() {
-            // Clear timeout
-            if (this.filterTimeout) {
-                clearTimeout(this.filterTimeout);
-                this.filterTimeout = null;
-            }
-
-            this.timerRegistry.clearAll();
-
             // Unregister observers
             this.unregisterHandlers.forEach((unregister) => unregister());
             this.unregisterHandlers = [];
@@ -6429,7 +4352,6 @@
                 this.unregisterSortModeHandler = null;
             }
 
-            // Clear filter
             this.clearFilter();
             this.panels.clear();
 
@@ -6440,15 +4362,88 @@
     const actionFilter = new ActionFilter();
 
     /**
+     * Track the marketplace roots seen by one observer. Check mutations against the
+     * current roots, including hidden duplicates and visibility changes on ancestors.
+     * Only discovery/removal of a panel needs a new document-wide query.
+     */
+    const PANEL_CLASS$1 = 'MarketplacePanel_marketplacePanel';
+    const MARKETPLACE_PANEL_SELECTOR = `[class*="${PANEL_CLASS$1}"]`;
+    /**
+     * Return true only when an element and all element ancestors are actually visible.
+     * @param {HTMLElement} element
+     * @returns {boolean}
+     */
+    function isElementActuallyVisible(element) {
+        if (!element || element.nodeType !== 1 || !element.isConnected) return false;
+
+        for (let current = element; current; current = current.parentElement) {
+            if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false;
+            const style = window.getComputedStyle(current);
+            if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+        }
+
+        return true;
+    }
+
+    function isPanel(node) {
+        return node.getAttribute('class')?.includes(PANEL_CLASS$1) ?? false;
+    }
+
+    /**
+     * Create a filter for a body observer watching child lists and class/visibility
+     * attributes. Deliver every batch to this filter, even during a debounce window.
+     * @returns {(records: MutationRecord[]) => boolean}
+     */
+    function createMarketplaceMutationFilter() {
+        const readPanels = () => Array.from(document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR));
+        let panels = readPanels();
+        const rescan = () => {
+            panels = readPanels();
+            return true;
+        };
+
+        return (records) => {
+            let relevant = false;
+            for (const record of records) {
+                const target = record.target;
+                if (record.type === 'attributes') {
+                    // React can give an existing shell the marketplace class without adding a node.
+                    if (record.attributeName === 'class' && isPanel(target) !== panels.includes(target)) {
+                        return rescan();
+                    }
+                } else {
+                    if (record.removedNodes.length && panels.some((panel) => !panel.isConnected)) return rescan();
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType !== 1) continue;
+                        if (isPanel(node) || (node.childElementCount && node.querySelector(MARKETPLACE_PANEL_SELECTOR))) {
+                            return rescan();
+                        }
+                    }
+                }
+
+                if (!relevant) {
+                    for (const panel of panels) {
+                        if (panel.contains(target) || (record.type === 'attributes' && target.contains(panel))) {
+                            relevant = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            return relevant;
+        };
+    }
+
+    /**
      * Marketplace Buy Modal Autofill Utility
      * Session-aware autofill manager.  Each consumer calls createAutofillManager() to get
      * an instance, then drives it with startSession / arm / exitSession.
      *
      * Exported helpers:
      *   readMarketplaceRuntimeState()  — reads live Marketplace React component state via fiber
-     *   readMarketplaceItemIdentity()  — @deprecated, DOM-based; absent selector in current client
      *   createAutofillManager(observerId)
      */
+
 
     const MARKETPLACE_STATE_KEYS = ['marketTabKey', 'marketListingsView', 'itemHrid', 'enhancementLevel', 'isSell'];
     const REACT_FIBER_PREFIXES = ['__reactFiber$', '__reactInternalInstance$'];
@@ -6457,20 +4452,6 @@
 
     function hasMarketplaceStateSignature(state) {
         return state && typeof state === 'object' && MARKETPLACE_STATE_KEYS.every((key) => key in state);
-    }
-
-    function isElementVisible(element) {
-        if (!element || element.nodeType !== 1 || !element.isConnected) return false;
-
-        for (let current = element; current; current = current.parentElement) {
-            if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false;
-            const style = window.getComputedStyle(current);
-            if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     function getReactRootFiber() {
@@ -6562,13 +4543,9 @@
     }
 
     /**
-     * Read the live Marketplace React component state from the unique visible Marketplace panel.
-     * The selected component must be on that panel host fiber's bounded return ancestry.
-     *
-     * @returns {{ marketTabKey: string, marketListingsView: string, itemHrid: string|null,
-     *             enhancementLevel: number, enhancementLevelInput: number|undefined, isSell: boolean,
-     *             showPostListing: boolean|undefined, isPostNewListing: boolean|undefined,
-     *             isInstantOrder: boolean|undefined, quantityInput: *, priceInput: * }|null}
+     * Resolve a unique Marketplace owner along the bounded return ancestry of this element.
+     * @param {HTMLElement} element
+     * @returns {Object|null} Live component instance or null if ownership is ambiguous
      */
     function getMarketplaceRuntimeComponentFromElement(element) {
         let fiber = getReactFiberFromElement(element);
@@ -6763,11 +4740,11 @@
             const allInputs = Array.from(modal.querySelectorAll('input[type="number"], input[type="text"]'));
             if (allInputs.length === 1) return allInputs[0];
 
+            // Labels are localized by the game (zh: Quantity 数量 / Enhancement Level 强化等级);
+            // match the translated strings alongside the English ones.
+            const quantityLabel = translateGameName('marketplacePanel', 'quantity', 'Quantity');
+            const enhancementLabel = translateGameName('marketplacePanel', 'enhancementLevel', 'Enhancement Level');
             const labeled = allInputs.filter((input) => {
-                // Labels are localized by the game (zh: Quantity 数量 / Enhancement Level 强化等级);
-                // match the translated strings alongside the English ones.
-                const quantityLabel = translateGameName('marketplacePanel', 'quantity', 'Quantity');
-                const enhancementLabel = translateGameName('marketplacePanel', 'enhancementLevel', 'Enhancement Level');
                 let parent = input.parentElement;
                 for (let depth = 0; parent && depth < 4; depth += 1) {
                     const text = parent.textContent || '';
@@ -6783,7 +4760,7 @@
         }
 
         function isVisibleBuyModal(modal) {
-            if (!modal || !modal.isConnected || !isElementVisible(modal)) return false;
+            if (!isElementActuallyVisible(modal)) return false;
             const header = modal.querySelector('[class*="MarketplacePanel_header"]');
             if (!header) return false;
             const text = header.textContent?.trim() || '';
@@ -6873,12 +4850,9 @@
             delays.forEach((delay) => {
                 const timer = setTimeout(() => {
                     modalRetryTimers.delete(timer);
-                    if (!activeTarget || activeTarget.generation !== target.generation) return;
                     if (fillVerifiedModal(modal, target)) {
                         clearRetryTimers();
                     }
-                    // Keep the verified target armed after a bounded miss. A retained or unrelated
-                    // modal must not destroy the workflow; the next exact Buy modal can still fill.
                 }, delay);
                 modalRetryTimers.add(timer);
             });
@@ -6910,9 +4884,8 @@
      *
      * Centralized functions for resolving display names to HRIDs, plus locale-independent
      * resolution via icon sprite references (see below) - prefer the sprite-based functions
-     * over the name-based ones wherever a `<use>` element is reachable, since display names are
-     * translated client-side and the name-based functions below only ever match the client's
-     * English-language data, silently failing on any other game locale.
+     * over name-based matching where possible. Name lookups try translated and English
+     * display names before refined variants.
      */
 
 
@@ -6926,7 +4899,22 @@
         return hrid.slice(hrid.lastIndexOf('/') + 1);
     }
 
-    let actionFragmentToHridMap = null;
+    const fragmentIndexes = new WeakMap();
+
+    function lookupFragment(href, sprite, mapKey) {
+        if (!href || !href.includes(sprite)) return null;
+        const fragment = href.split('#')[1];
+        if (!fragment) return null;
+        const source = dataManager.getInitClientData()?.[mapKey];
+        if (!source) return null;
+        let index = fragmentIndexes.get(source);
+        if (!index) {
+            index = new Map();
+            for (const hrid of Object.keys(source)) index.set(lastHridSegment(hrid), hrid);
+            fragmentIndexes.set(source, index);
+        }
+        return index.get(fragment) || null;
+    }
 
     /**
      * Resolve an action HRID from its icon sprite `<use>` href (e.g.
@@ -6936,26 +4924,13 @@
      * @returns {string|null}
      */
     function getActionHridFromIconHref(href) {
-        if (!href || !href.includes('actions_sprite')) return null;
-        const fragment = href.split('#')[1];
-        if (!fragment) return null;
-
-        if (!actionFragmentToHridMap) {
-            actionFragmentToHridMap = new Map();
-            const gameData = dataManager.getInitClientData();
-            for (const hrid of Object.keys(gameData?.actionDetailMap || {})) {
-                actionFragmentToHridMap.set(lastHridSegment(hrid), hrid);
-            }
-        }
-
-        return actionFragmentToHridMap.get(fragment) || null;
+        return lookupFragment(href, 'actions_sprite', 'actionDetailMap');
     }
 
     /**
      * Resolve an item HRID from its icon sprite `<use>` href (e.g.
-     * ".../items_sprite.<hash>.svg#redwood_log"), which is locale-independent - unlike items, the
-     * href's fragment IS the full remaining hrid segment (items have no sub-category prefix like
-     * actions/skills do), so no reverse map is needed - just validate it against itemDetailMap.
+     * ".../items_sprite.<hash>.svg#redwood_log"). The fragment follows /items/ directly,
+     * so validate the constructed HRID against itemDetailMap.
      * @param {string|null|undefined} href
      * @returns {string|null}
      */
@@ -6992,29 +4967,24 @@
      * @returns {string|null} Action HRID or null if not found
      */
     function getActionHridFromName(actionName) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.actionDetailMap) {
+        return lookupDisplayName(actionName, dataManager.getInitClientData()?.actionDetailMap, getActionName);
+    }
+
+    function lookupDisplayName(name, details, translate) {
+        if (!details) return null;
+        const entries = Object.entries(details);
+        function match(candidate) {
+            for (const [hrid, detail] of entries) {
+                if (translate(hrid, detail.name) === candidate || detail.name === candidate) return hrid;
+            }
             return null;
         }
-
-        // Try exact match first (English or translated)
-        for (const [hrid, detail] of Object.entries(gameData.actionDetailMap)) {
-            const displayName = getActionName(hrid, detail.name);
-            if (displayName === actionName || detail.name === actionName) {
-                return hrid;
-            }
+        const exact = match(name);
+        if (exact !== null) return exact;
+        for (const variant of getRefinedNameVariants(name)) {
+            const hrid = match(variant);
+            if (hrid !== null) return hrid;
         }
-
-        // Try ★ ↔ (R) variants for refined items
-        for (const variant of getRefinedNameVariants(actionName)) {
-            for (const [hrid, detail] of Object.entries(gameData.actionDetailMap)) {
-                const displayName = getActionName(hrid, detail.name);
-                if (displayName === variant || detail.name === variant) {
-                    return hrid;
-                }
-            }
-        }
-
         return null;
     }
 
@@ -7025,30 +4995,7 @@
      * @returns {string|null} Item HRID or null if not found
      */
     function getItemHridFromName(itemName) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.itemDetailMap) {
-            return null;
-        }
-
-        // Try exact match first (English or translated)
-        for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-            const displayName = getItemName(hrid, detail.name);
-            if (displayName === itemName || detail.name === itemName) {
-                return hrid;
-            }
-        }
-
-        // Try ★ ↔ (R) variants for refined items
-        for (const variant of getRefinedNameVariants(itemName)) {
-            for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-                const displayName = getItemName(hrid, detail.name);
-                if (displayName === variant || detail.name === variant) {
-                    return hrid;
-                }
-            }
-        }
-
-        return null;
+        return lookupDisplayName(itemName, dataManager.getInitClientData()?.itemDetailMap, getItemName);
     }
 
     /**
@@ -7145,7 +5092,7 @@
      * @returns {number} 0, or the Mirror of Protection price when the setting is on "mirror"
      */
     function getCapeBaseValue(side = 'buy') {
-        if (config.getSettingValue(CAPE_BASE_VALUE_SETTING, CAPE_BASE_VALUE_ZERO) !== CAPE_BASE_VALUE_MIRROR) {
+        if (getCapeBaseValueMode() !== CAPE_BASE_VALUE_MIRROR) {
             return 0;
         }
         return marketData_js.getItemPrice(MIRROR_OF_PROTECTION_HRID, { context: 'profit', side }) || 0;
@@ -7166,10 +5113,6 @@
      *
      * Provides enhancement analysis for item tooltips.
      * Calculates optimal enhancement path and total costs for reaching current enhancement level.
-     *
-     * This module is part of Phase 2 of Option D (Hybrid Approach):
-     * - Enhancement panel: Shows 20-level enhancement table
-     * - Item tooltips: Shows optimal path to reach current enhancement level
      */
 
     const toolashaConfig = config;
@@ -7256,64 +5199,31 @@
             realisticPrice
         );
 
-        // Step 1: Build 2D matrix like Enhancelator (all_results)
-        // For each target level (1 to currentEnhancementLevel)
-        // Test all protection strategies (0, 2, 3, ..., targetLevel)
-        // Result: allResults[targetLevel][protectFrom] = cost data
-
-        const allResults = [];
-
-        for (let targetLevel = 1; targetLevel <= currentEnhancementLevel; targetLevel++) {
-            const resultsForLevel = [];
-
-            // Test "never protect" (0)
-            const neverProtect = calculateCostForStrategy(targetLevel, 0, itemLevel, config, pricing, strategyStats);
-            if (neverProtect) {
-                resultsForLevel.push({ protectFrom: 0, ...neverProtect });
+        // Evaluate never-protect first so ties keep the original threshold order.
+        const bestStrategy = (level, baseLevel, prices) => {
+            let best = null;
+            for (let protectFrom = 0; protectFrom <= level; protectFrom++) {
+                if (protectFrom === 1) continue;
+                const result = calculateCostForStrategy(level, protectFrom, baseLevel, config, prices, strategyStats);
+                if (result && (!best || result.totalCost < best.totalCost)) best = result;
             }
+            return best;
+        };
 
-            // Test all "protect from X" strategies (2 through targetLevel)
-            for (let protectFrom = 2; protectFrom <= targetLevel; protectFrom++) {
-                const result = calculateCostForStrategy(
-                    targetLevel,
-                    protectFrom,
-                    itemLevel,
-                    config,
-                    pricing,
-                    strategyStats
-                );
-                if (result) {
-                    resultsForLevel.push({ protectFrom, ...result });
-                }
-            }
-
-            allResults.push(resultsForLevel);
-        }
-
-        // Step 2: Build target_costs and target_times arrays (minimum cost/time for each level)
-        // Like Enhancelator line 451-453
+        let optimalTraditional;
         const targetCosts = new Array(currentEnhancementLevel + 1);
         const targetTimes = new Array(currentEnhancementLevel + 1);
         const targetAttempts = new Array(currentEnhancementLevel + 1);
-        targetCosts[0] = pricing.levelZeroCost; // Level 0: base item
-        targetTimes[0] = 0; // Level 0: no time needed
-        targetAttempts[0] = 0; // Level 0: no attempts needed
 
         for (let level = 1; level <= currentEnhancementLevel; level++) {
-            const resultsForLevel = allResults[level - 1];
-            // Find the result with minimum cost
-            const minResult = resultsForLevel.reduce((best, curr) => (curr.totalCost < best.totalCost ? curr : best));
-            targetCosts[level] = minResult.totalCost;
-            targetTimes[level] = minResult.totalTime;
-            targetAttempts[level] = minResult.expectedAttempts;
+            const best = bestStrategy(level, itemLevel, pricing);
+            if (!best) return null;
+            targetCosts[level] = best.totalCost;
+            targetTimes[level] = best.totalTime;
+            targetAttempts[level] = best.expectedAttempts;
+            optimalTraditional = best;
         }
 
-        const mirrorTargetCosts = targetCosts;
-        const mirrorTargetTimes = targetTimes;
-        const mirrorTargetAttempts = targetAttempts;
-
-        // Step 3: Apply Philosopher's Mirror optimization (single pass, in-place)
-        // Like Enhancelator lines 456-465
         const mirrorPrice = realisticPrice('/items/philosophers_mirror');
         let mirrorStartLevel = null;
         let refinedFodder = null;
@@ -7355,31 +5265,8 @@
                         readPrices,
                         realisticPrice
                     );
-                    const fodderResults = [];
-                    const neverProtect = calculateCostForStrategy(
-                        fodderLevel,
-                        0,
-                        baseItemLevel,
-                        config,
-                        fodderPricing,
-                        strategyStats
-                    );
-                    if (neverProtect) fodderResults.push({ protectFrom: 0, ...neverProtect });
-                    for (let protectFrom = 2; protectFrom <= fodderLevel; protectFrom++) {
-                        const result = calculateCostForStrategy(
-                            fodderLevel,
-                            protectFrom,
-                            baseItemLevel,
-                            config,
-                            fodderPricing,
-                            strategyStats
-                        );
-                        if (result) fodderResults.push({ protectFrom, ...result });
-                    }
-                    if (fodderResults.length > 0) {
-                        const bestFodder = fodderResults.reduce((best, curr) =>
-                            curr.totalCost < best.totalCost ? curr : best
-                        );
+                    const bestFodder = bestStrategy(fodderLevel, baseItemLevel, fodderPricing);
+                    if (bestFodder) {
                         fodderCost = bestFodder.totalCost;
                         fodderTime = bestFodder.totalTime;
                         fodderAttempts = bestFodder.expectedAttempts;
@@ -7411,15 +5298,6 @@
             }
         }
 
-        // Step 4: Build final result with breakdown
-        targetCosts[currentEnhancementLevel];
-
-        // Find which protection strategy was optimal for final level (before mirrors)
-        const finalLevelResults = allResults[currentEnhancementLevel - 1];
-        const optimalTraditional = finalLevelResults.reduce((best, curr) =>
-            curr.totalCost < best.totalCost ? curr : best
-        );
-
         let optimalStrategy;
 
         if (refinedFodder !== null) {
@@ -7442,12 +5320,11 @@
                 currentEnhancementLevel,
                 mirrorStartLevel,
                 targetCosts,
-                itemHrid,
-                mirrorTargetCosts,
-                mirrorTargetTimes,
-                mirrorTargetAttempts,
+                targetTimes,
+                targetAttempts,
                 optimalTraditional,
-                mirrorPrice);
+                mirrorPrice
+            );
         } else {
             // No mirror used - return traditional result
             optimalStrategy = {
@@ -7480,19 +5357,7 @@
         let xpPerHour = null;
         let totalExpectedXP = null;
         try {
-            const xpCalc = strategyStats
-                ? strategyStats[itemLevel]?.[currentEnhancementLevel]?.[optimalStrategy.protectFrom]
-                : enhancementCalculator_js.calculateEnhancement({
-                      enhancingLevel: config.enhancingLevel,
-                      houseLevel: config.houseLevel,
-                      toolBonus: config.toolBonus || 0,
-                      speedBonus: config.speedBonus || 0,
-                      itemLevel,
-                      targetLevel: currentEnhancementLevel,
-                      protectFrom: optimalStrategy.protectFrom,
-                      blessedTea: config.teas.blessed,
-                      guzzlingBonus: config.guzzlingBonus,
-                  });
+            const xpCalc = optimalTraditional.stats;
 
             if (xpCalc && xpCalc.visitCounts && xpCalc.totalTime > 0) {
                 const wisdomDecimal = (config.experienceBonus || 0) / 100;
@@ -7501,7 +5366,7 @@
                 for (let i = 0; i < currentEnhancementLevel; i++) {
                     const visits = xpCalc.visitCounts[i];
                     const successRate = xpCalc.successRates[i].actualRate / 100;
-                    const enhMult = i === 0 ? 1.0 : i + 1;
+                    const enhMult = i + 1;
                     const successXP = Math.floor(1.4 * (1 + wisdomDecimal) * enhMult * (10 + xpBaseLevel));
                     const failXP = Math.floor(successXP * 0.1);
                     totalXP += visits * (successRate * successXP + (1 - successRate) * failXP);
@@ -7555,17 +5420,29 @@
             // Calculate costs
             const costs = calculateTotalCost(result, protectFrom, pricing);
 
-            return {
-                expectedAttempts: result.attempts,
-                totalTime: result.totalTime,
-                ...costs,
-            };
+            return { protectFrom, stats: result, expectedAttempts: result.attempts, totalTime: result.totalTime, ...costs };
         } catch (error) {
             console.error('[Enhancement Tooltip] Strategy calculation error:', error);
             return null;
         }
     }
 
+    function mirrorFields({ protectFrom, totalCost }) {
+        return {
+            protectFrom,
+            label:
+                protectFrom === 0
+                    ? i18n_js.t('tooltipEnhancement.neverProtectionLabel')
+                    : i18n_js.t('tooltipEnhancement.fromLevelLabel', { level: protectFrom }),
+            baseCost: 0,
+            materialCost: 0,
+            protectionCost: 0,
+            protectionItemHrid: null,
+            protectionCount: 0,
+            usedMirror: true,
+            traditionalCost: totalCost,
+        };
+    }
     /**
      * Build mirror-optimized result for a refined item's single protected step.
      * A refined item is a unique owned instance -- it's never "rebuilt" by combining two lower
@@ -7592,24 +5469,13 @@
         const upperAttempts = targetAttempts[upperLevel];
 
         return {
-            protectFrom: optimalTraditional.protectFrom,
-            label:
-                optimalTraditional.protectFrom === 0
-                    ? i18n_js.t('tooltipEnhancement.neverProtectionLabel')
-                    : i18n_js.t('tooltipEnhancement.fromLevelLabel', { level: optimalTraditional.protectFrom }),
+            ...mirrorFields(optimalTraditional),
             expectedAttempts: upperAttempts + fodderAttempts,
             totalTime: upperTime + fodderTime,
-            baseCost: 0, // Not applicable for mirror phase
-            materialCost: 0, // Not applicable for mirror phase
-            protectionCost: 0, // Not applicable for mirror phase
-            protectionItemHrid: null,
-            protectionCount: 0,
             consumedItemsCost: upperCost + fodderCost,
             philosopherMirrorCost: mirrorPrice,
             totalCost: targetCosts[targetLevel],
             mirrorStartLevel: targetLevel,
-            usedMirror: true,
-            traditionalCost: optimalTraditional.totalCost,
             consumedItems: [
                 {
                     hrid: itemHrid,
@@ -7640,37 +5506,32 @@
         targetLevel,
         mirrorStartLevel,
         targetCosts,
-        consumedItemHrid,
-        mirrorTargetCosts,
-        mirrorTargetTimes,
-        mirrorTargetAttempts,
+        targetTimes,
+        targetAttempts,
         optimalTraditional,
-        mirrorPrice,
-        _config
+        mirrorPrice
     ) {
-        const gameData = dataManager.getInitClientData();
-        gameData.itemDetailMap[itemHrid];
-
         // Calculate Fibonacci quantities for consumed items
         const n = targetLevel - mirrorStartLevel;
         const numLowerTier = fib(n); // Quantity of (mirrorStartLevel - 2) items
         const numUpperTier = fib(n + 1); // Quantity of (mirrorStartLevel - 1) items
-        const numMirrors = mirrorFib(n); // Quantity of Philosopher's Mirrors
+        // Each combine consumes two items and produces one, leaving one final item.
+        const numMirrors = numLowerTier + numUpperTier - 1;
 
         const lowerTierLevel = mirrorStartLevel - 2;
         const upperTierLevel = mirrorStartLevel - 1;
 
-        // Get cost of one item at each level from mirrorTargetCosts (base item for refined items)
-        const costLowerTier = mirrorTargetCosts[lowerTierLevel];
-        const costUpperTier = mirrorTargetCosts[upperTierLevel];
+        // Get cost of one item at each level from targetCosts (base item for refined items)
+        const costLowerTier = targetCosts[lowerTierLevel];
+        const costUpperTier = targetCosts[upperTierLevel];
 
-        // Get time to make one item at each level from mirrorTargetTimes
-        const timeLowerTier = mirrorTargetTimes[lowerTierLevel];
-        const timeUpperTier = mirrorTargetTimes[upperTierLevel];
+        // Get time to make one item at each level from targetTimes
+        const timeLowerTier = targetTimes[lowerTierLevel];
+        const timeUpperTier = targetTimes[upperTierLevel];
 
-        // Get attempts to make one item at each level from mirrorTargetAttempts
-        const attemptsLowerTier = mirrorTargetAttempts[lowerTierLevel];
-        const attemptsUpperTier = mirrorTargetAttempts[upperTierLevel];
+        // Get attempts to make one item at each level from targetAttempts
+        const attemptsLowerTier = targetAttempts[lowerTierLevel];
+        const attemptsUpperTier = targetAttempts[upperTierLevel];
 
         // Calculate total costs for consumed items and mirrors
         const totalLowerTierCost = numLowerTier * costLowerTier;
@@ -7706,27 +5567,16 @@
         // NO separate base/materials/protection for main item!
 
         return {
-            protectFrom: optimalTraditional.protectFrom,
-            label:
-                optimalTraditional.protectFrom === 0
-                    ? i18n_js.t('tooltipEnhancement.neverProtectionLabel')
-                    : i18n_js.t('tooltipEnhancement.fromLevelLabel', { level: optimalTraditional.protectFrom }),
+            ...mirrorFields(optimalTraditional),
             expectedAttempts: totalAttempts,
             totalTime: totalTime,
-            baseCost: 0, // Not applicable for mirror phase
-            materialCost: 0, // Not applicable for mirror phase
-            protectionCost: 0, // Not applicable for mirror phase
-            protectionItemHrid: null,
-            protectionCount: 0,
             consumedItemsCost: totalLowerTierCost + totalUpperTierCost,
             philosopherMirrorCost: totalMirrorsCost,
             totalCost: targetCosts[targetLevel], // Use recursive formula result for consistency
             mirrorStartLevel: mirrorStartLevel,
-            usedMirror: true,
-            traditionalCost: optimalTraditional.totalCost,
             consumedItems: consumedItems,
             mirrorCount: numMirrors,
-            consumedItemHrid: consumedItemHrid,
+            consumedItemHrid: itemHrid,
         };
     }
 
@@ -7805,9 +5655,6 @@
             ? findCheapestProtectionPrice(itemHrid, itemDetails, realisticPrice, useCraftingCost ? craftingCostAsk : 0)
             : null;
         const protectionPrices = protection?.itemHrid && !protection.isCrafted ? readPrices(protection.itemHrid) : null;
-        const levelZeroCost = useCraftingCost
-            ? Math.min(craftingCostAsk || Infinity, baseItemPrices?.ask || Infinity) || realisticPrice(itemHrid)
-            : realisticPrice(itemHrid);
         // Ask drives the decision: use crafted if ask is missing OR crafted ask is cheaper
         // An untradable cape is always priced by getRealisticBaseItemPrice so the cape setting applies
         // to its base cape too (the crafting-cost helpers know nothing about it).
@@ -7824,7 +5671,6 @@
         const baseBidOutlier = !askIsCrafted && marketBid > 0 && baseItemPrices?.bidOutlier;
 
         return {
-            levelZeroCost,
             base: {
                 baseCost: baseAskPrice,
                 baseAskPrice,
@@ -8125,10 +5971,7 @@
      * Calculate the cheapest viewer-relative expected coin cost to enhance an item directly from
      * `startLevel` to `targetLevel` (K->N), sweeping protection strategies itself and calling
      * `calculateEnhancement()` with `startLevel` set on every call. Never approximates K->N via two
-     * independently-optimized 0-based totals (TLA-041 / F-04). Composed entirely from already-exported
-     * primitives (`calculatePerAttemptMaterialCost`, `getCheapestProtectionPrice`, `calculateEnhancement`)
-     * — it does not call `calculateEnhancementPath`/`calculateCostForStrategy`/`calculateTotalCost`, so
-     * no existing consumer of this file is affected by this addition.
+     * independently optimized level-zero totals (TLA-041 / F-04).
      * @param {string} itemHrid
      * @param {number} startLevel - Current enhancement level to start from (0 <= startLevel < targetLevel)
      * @param {number} targetLevel - Desired enhancement level
@@ -8157,6 +6000,7 @@
         for (let pf = 2; pf <= targetLevel; pf++) protectFromCandidates.push(pf);
 
         let best = null;
+        let protectionPrice;
         for (const protectFrom of protectFromCandidates) {
             let stats;
             try {
@@ -8179,9 +6023,9 @@
             if (protectFrom > 0 && stats.protectionCount > 0) {
                 // getCheapestProtectionPrice() has no outlier visibility of its own (same pre-existing
                 // gap documented in equipment-resolver.js) - only the material leg can be flagged here.
-                const { price } = getCheapestProtectionPrice(itemHrid);
-                if (!(price > 0)) continue; // protection needed but unpriceable - strategy unusable
-                protectionCost = price * stats.protectionCount;
+                protectionPrice ??= getCheapestProtectionPrice(itemHrid).price;
+                if (!(protectionPrice > 0)) continue;
+                protectionCost = protectionPrice * stats.protectionCount;
             }
 
             const totalCost = perAttemptCost * stats.attempts + protectionCost;
@@ -8209,46 +6053,16 @@
     }
 
     /**
-     * Mirror Fibonacci calculation for mirror quantities (from Enhancelator)
-     * @private
-     */
-    function mirrorFib(n) {
-        if (n === 0) return 1;
-        let a = 1,
-            b = 2;
-        for (let i = 2; i <= n; i++) {
-            [a, b] = [b, a + b + 1];
-        }
-        return b;
-    }
-
-    /**
      * Action Panel Observer
      *
      * Detects when action panels appear and enhances them with:
      * - Gathering profit calculations (Foraging, Woodcutting, Milking)
      * - Production profit calculations (Brewing, Cooking, Crafting, Tailoring, Cheesesmithing)
-     * - Other action panel enhancements (future)
+     * - Enhancement costs, XP and protection controls
      *
      * Automatically filters out combat action panels.
      */
 
-
-    /**
-     * Action types for gathering skills (3 skills)
-     */
-    const GATHERING_TYPES$3 = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-
-    /**
-     * Action types for production skills (5 skills)
-     */
-    const PRODUCTION_TYPES$6 = [
-        '/action_types/brewing',
-        '/action_types/cooking',
-        '/action_types/cheesesmithing',
-        '/action_types/crafting',
-        '/action_types/tailoring',
-    ];
 
     /**
      * Debounced update tracker for enhancement calculations
@@ -8296,7 +6110,6 @@
     let autoProtectTargetInputs = new WeakSet();
     let itemsUpdatedHandler = null;
     let consumablesUpdatedHandler = null;
-    let buffsUpdatedHandler = null; // Handler for the native live-buff family (TLA-028)
 
     /**
      * Trigger debounced enhancement stats update
@@ -8320,22 +6133,26 @@
             }
         }, 150);
 
-        timerRegistry$1.registerTimeout(timeoutId);
         updateTimeouts.set(panel, timeoutId);
     }
 
     /**
      * CSS selectors for action panel detection
      */
+    const MODAL_CLASS = 'Modal_modalContainer__3B80m';
+    const ENHANCING_CLASS = 'SkillActionDetail_enhancingComponent__17bOx';
+    const OUTPUT_CLASS = 'SkillActionDetail_enhancingOutput__VPHbY';
+    const ITEM_NAME_CLASS = 'Item_name__2C42x';
+
     const SELECTORS = {
-        MODAL_CONTAINER: '.Modal_modalContainer__3B80m',
+        MODAL_CONTAINER: '.' + MODAL_CLASS,
         REGULAR_PANEL: 'div.SkillActionDetail_regularComponent__3oCgr',
-        ENHANCING_PANEL: 'div.SkillActionDetail_enhancingComponent__17bOx',
+        ENHANCING_PANEL: 'div.' + ENHANCING_CLASS,
         EXP_GAIN: 'div.SkillActionDetail_expGain__F5xHu',
         ACTION_NAME: 'div.SkillActionDetail_name__3erHV',
         DROP_TABLE: 'div.SkillActionDetail_dropTable__3ViVp',
-        ENHANCING_OUTPUT: 'div.SkillActionDetail_enhancingOutput__VPHbY', // Outputs container
-        ITEM_NAME: 'div.Item_name__2C42x', // Item name (without +1)
+        ENHANCING_OUTPUT: 'div.' + OUTPUT_CLASS,
+        ITEM_NAME: 'div.' + ITEM_NAME_CLASS,
     };
 
     /**
@@ -8351,7 +6168,6 @@
         // Listen for equipment and consumable changes to refresh enhancement calculator
         setupEnhancementRefreshListeners();
 
-        // Initialize action filter
         actionFilter.initialize();
     }
 
@@ -8359,33 +6175,26 @@
      * Set up MutationObserver to detect action panels
      */
     function setupMutationObserver() {
-        domObserver.onClass(
-            'ActionPanelObserver-Modal',
-            'Modal_modalContainer__3B80m',
-            (modal) => {
-                const panel = modal.querySelector(SELECTORS.REGULAR_PANEL);
-                if (panel) {
-                    handleActionPanel(panel);
-                }
+        domObserver.onClass('ActionPanelObserver-Modal', MODAL_CLASS, (modal) => {
+            const panel = modal.querySelector(SELECTORS.REGULAR_PANEL);
+            if (panel) {
+                handleActionPanel(panel);
             }
-        );
+        });
 
         domObserver.onClass(
             'ActionPanelObserver-Enhancing',
-            'SkillActionDetail_enhancingComponent__17bOx',
+            ENHANCING_CLASS,
             (panel) => {
                 handleEnhancingPanel(panel);
                 registerEnhancingPanelWatcher(panel);
             }
         );
 
-        // NEW: Observe for skill action grid tiles (the clickable action tiles on gathering/production pages)
         domObserver.onClass(
             'ActionPanelObserver-SkillAction',
             'SkillAction_skillAction__1esCp',
-            (actionTile) => {
-                handleSkillActionTile(actionTile);
-            }
+            handleSkillActionTile
         );
     }
 
@@ -8394,43 +6203,23 @@
      * Refreshes enhancement calculator and production/gathering profit panels when gear or teas change
      */
     function setupEnhancementRefreshListeners() {
-        // Listen for equipment changes (equipping/unequipping items) with debouncing
-        if (!itemsUpdatedHandler) {
-            itemsUpdatedHandler = () => {
-                clearTimeout(itemsUpdatedDebounceTimer);
-                itemsUpdatedDebounceTimer = setTimeout(() => {
-                    refreshEnhancementCalculator();
-                    refreshProfitPanel();
-                }, DEBOUNCE_DELAY);
-            };
-            dataManager.on('items_updated', itemsUpdatedHandler);
-        }
-
-        // Listen for consumable changes (drinking teas) with debouncing
-        if (!consumablesUpdatedHandler) {
-            consumablesUpdatedHandler = () => {
-                clearTimeout(consumablesUpdatedDebounceTimer);
-                consumablesUpdatedDebounceTimer = setTimeout(() => {
-                    refreshEnhancementCalculator();
-                    refreshProfitPanel();
-                }, DEBOUNCE_DELAY);
-            };
-            dataManager.on('consumables_updated', consumablesUpdatedHandler);
-        }
-
-        // House/achievement/MooPass/community/consumable/equipment/personal/guild buff changes
-        // (TLA-028) don't fire items_updated/consumables_updated - success/speed/rare-find/XP
-        // breakdowns in the enhancement calculator and action-panel profit all depend on this state.
-        if (!buffsUpdatedHandler) {
-            buffsUpdatedHandler = () => {
-                clearTimeout(itemsUpdatedDebounceTimer);
-                itemsUpdatedDebounceTimer = setTimeout(() => {
-                    refreshEnhancementCalculator();
-                    refreshProfitPanel();
-                }, DEBOUNCE_DELAY);
-            };
-            dataManager.on('buffs_updated', buffsUpdatedHandler);
-        }
+        if (itemsUpdatedHandler) return;
+        const refresh = () => {
+            refreshEnhancementCalculator();
+            refreshProfitPanel();
+        };
+        itemsUpdatedHandler = () => {
+            clearTimeout(itemsUpdatedDebounceTimer);
+            itemsUpdatedDebounceTimer = setTimeout(refresh, DEBOUNCE_DELAY);
+        };
+        consumablesUpdatedHandler = () => {
+            clearTimeout(consumablesUpdatedDebounceTimer);
+            consumablesUpdatedDebounceTimer = setTimeout(refresh, DEBOUNCE_DELAY);
+        };
+        // Live buffs can change enhancement and profit rates without an inventory change.
+        dataManager.on('buffs_updated', itemsUpdatedHandler);
+        dataManager.on('items_updated', itemsUpdatedHandler);
+        dataManager.on('consumables_updated', consumablesUpdatedHandler);
     }
 
     /**
@@ -8438,12 +6227,11 @@
      */
     function refreshEnhancementCalculator() {
         const panel = document.querySelector(SELECTORS.ENHANCING_PANEL);
-        if (!panel) return; // Not on enhancing panel, skip
+        if (!panel) return;
 
         const itemHrid = panel.dataset.mwiItemHrid;
-        if (!itemHrid) return; // No item detected yet, skip
+        if (!itemHrid) return;
 
-        // Trigger debounced update
         triggerEnhancementUpdate(panel, itemHrid);
     }
 
@@ -8494,7 +6282,6 @@
                 childList: true,
                 subtree: true,
                 attributes: true,
-                attributeOldValue: true,
             }
         );
 
@@ -8526,7 +6313,7 @@
                     if (addedNode.nodeType !== Node.ELEMENT_NODE) return;
 
                     if (
-                        addedNode.classList?.contains('SkillActionDetail_enhancingOutput__VPHbY') ||
+                        addedNode.classList?.contains(OUTPUT_CLASS) ||
                         (addedNode.querySelector && addedNode.querySelector(SELECTORS.ENHANCING_OUTPUT))
                     ) {
                         handleEnhancingPanel(panel);
@@ -8534,7 +6321,7 @@
 
                     if (
                         addedNode.classList?.contains('SkillActionDetail_item__2vEAz') ||
-                        addedNode.classList?.contains('Item_name__2C42x')
+                        addedNode.classList?.contains(ITEM_NAME_CLASS)
                     ) {
                         handleEnhancingPanel(panel);
                     }
@@ -8629,7 +6416,7 @@
         }
 
         // Check if this is a gathering action
-        if (GATHERING_TYPES$3.includes(actionDetail.type)) {
+        if (profitConstants_js.GATHERING_TYPES.includes(actionDetail.type)) {
             const dropTableElement = panel.querySelector(SELECTORS.DROP_TABLE);
             if (dropTableElement) {
                 await displayGatheringProfit(panel, actionHrid, SELECTORS.DROP_TABLE);
@@ -8637,7 +6424,7 @@
         }
 
         // Check if this is a production action
-        if (PRODUCTION_TYPES$6.includes(actionDetail.type)) {
+        if (profitConstants_js.PRODUCTION_TYPES.includes(actionDetail.type)) {
             await displayProductionProfit(panel, actionHrid, SELECTORS.DROP_TABLE);
         }
     }
@@ -8707,6 +6494,20 @@
         return true;
     }
 
+    function findLevelInput(panel, labels) {
+        const label = Array.from(panel.querySelectorAll('*')).find(
+            (el) => !el.children.length && labels.has(el.textContent.trim())
+        );
+        return label?.parentElement?.querySelector('input[type="number"], input[type="text"]');
+    }
+
+    function setLevelInput(input, value) {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(input, String(value));
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
     /**
      * Fill the Protect From Level input with the optimal value for the current item and target level.
      * @param {HTMLElement} panel
@@ -8716,10 +6517,7 @@
         const protectionItemHrid = getProtectionItemFromUI(panel);
         if (!protectionItemHrid) return;
 
-        const targetLabels = Array.from(panel.querySelectorAll('*')).filter(
-            (el) => getTargetLevelLabels().has(el.textContent.trim()) && el.children.length === 0
-        );
-        const targetInput = targetLabels[0]?.parentElement?.querySelector('input[type="number"], input[type="text"]');
+        const targetInput = findLevelInput(panel, getTargetLevelLabels());
         const targetLevel = targetInput ? parseInt(targetInput.value, 10) : 0;
         if (!targetLevel || targetLevel < 1) return;
 
@@ -8729,17 +6527,9 @@
 
         const optimalProtectFrom = pathResult.optimalStrategy.protectFrom;
 
-        const protectLabels = Array.from(panel.querySelectorAll('*')).filter(
-            (el) => getProtectFromLevelLabels().has(el.textContent.trim()) && el.children.length === 0
-        );
-        const protectInput = protectLabels[0]?.parentElement?.querySelector('input[type="number"], input[type="text"]');
-        if (!protectInput) return;
-
-        const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-        if (protectInput.value === optimalProtectFrom.toString()) return;
-        nativeSetter.call(protectInput, optimalProtectFrom.toString());
-        protectInput.dispatchEvent(new Event('input', { bubbles: true }));
-        protectInput.dispatchEvent(new Event('change', { bubbles: true }));
+        const protectInput = findLevelInput(panel, getProtectFromLevelLabels());
+        if (!protectInput || protectInput.value === optimalProtectFrom.toString()) return;
+        setLevelInput(protectInput, optimalProtectFrom);
     }
 
     /**
@@ -8793,7 +6583,6 @@
         // Set up tab click listeners (only once per panel)
         if (!panel.dataset.mwiTabListenersAdded) {
             setupTabClickListeners(panel);
-            panel.dataset.mwiTabListenersAdded = 'true';
         }
 
         // Only show calculator on "Enhance" tab, not "Current Action" tab
@@ -8858,21 +6647,8 @@
         if (panel.dataset.mwiAutoTargetFilledFor !== itemHrid) {
             const autoTargetLevel = config.getSettingValue('enhanceSim_autoTargetLevel', 0);
             if (autoTargetLevel >= 1 && autoTargetLevel <= 20) {
-                const labels = Array.from(panel.querySelectorAll('*')).filter(
-                    (el) => getTargetLevelLabels().has(el.textContent.trim()) && el.children.length === 0
-                );
-                if (labels.length > 0) {
-                    const input = labels[0].parentElement?.querySelector('input[type="number"], input[type="text"]');
-                    if (input) {
-                        const nativeSetter = Object.getOwnPropertyDescriptor(
-                            window.HTMLInputElement.prototype,
-                            'value'
-                        ).set;
-                        nativeSetter.call(input, autoTargetLevel.toString());
-                        input.dispatchEvent(new Event('input', { bubbles: true }));
-                        input.dispatchEvent(new Event('change', { bubbles: true }));
-                    }
-                }
+                const input = findLevelInput(panel, getTargetLevelLabels());
+                if (input) setLevelInput(input, autoTargetLevel);
             }
             panel.dataset.mwiAutoTargetFilledFor = itemHrid;
         }
@@ -8892,10 +6668,8 @@
             return;
         }
 
-        // Display enhancement stats using the item HRID directly
         await displayEnhancementStats(panel, itemHrid);
 
-        // Set up observers for Target Level and Protect From Level inputs
         setupInputObservers(panel);
 
         // Re-trigger auto-fill when target level changes. Inputs can remount, so bind per element.
@@ -8938,9 +6712,8 @@
             return; // Can't find tabs, skip listener setup
         }
 
-        // Add click listeners to both tabs
         tabButtons.forEach((button) => {
-            button.addEventListener('click', async () => {
+            button.addEventListener('click', () => {
                 // Small delay to let the tab change take effect
                 const tabTimeout = setTimeout(async () => {
                     const isEnhanceActive = isEnhanceTabActive(panel);
@@ -8962,6 +6735,7 @@
                 timerRegistry$1.registerTimeout(tabTimeout);
             });
         });
+        panel.dataset.mwiTabListenersAdded = 'true';
     }
 
     /**
@@ -8970,10 +6744,7 @@
      * @param {HTMLElement} panel - Enhancing panel element
      */
     function setupTargetAutoProtectListener(panel) {
-        const targetLabels = Array.from(panel.querySelectorAll('*')).filter(
-            (el) => getTargetLevelLabels().has(el.textContent.trim()) && el.children.length === 0
-        );
-        const targetInput = targetLabels[0]?.parentElement?.querySelector('input[type="number"], input[type="text"]');
+        const targetInput = findLevelInput(panel, getTargetLevelLabels());
         if (!targetInput || autoProtectTargetInputs.has(targetInput)) return;
 
         autoProtectTargetInputs.add(targetInput);
@@ -9010,10 +6781,8 @@
      * @param {HTMLElement} panel - Enhancing panel element
      */
     function setupInputObservers(panel) {
-        // Find all input elements in the panel
         const inputs = panel.querySelectorAll('input[type="number"], input[type="text"]');
 
-        // Add listeners to all existing inputs
         inputs.forEach((input) => {
             addInputListener(input, panel);
         });
@@ -9027,7 +6796,7 @@
      * enabled and a saved loadout matches the action type, the canonical Core
      * loadout state is resolved against current ownership at read time.
      *
-     * Resolution priority (handled inside loadoutState.findSnapshotForActionType):
+     * Resolution priority (handled inside loadoutState.findCalculationSelectionForActionType):
      *   1. Skill-specific default loadout
      *   2. All-skills default loadout
      *   3. Skill-specific non-default
@@ -9047,6 +6816,14 @@
      */
 
 
+    function getCurrentDrinks(actionTypeHrid) {
+        const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
+        const inventory = dataManager.getInventory();
+        return (rawDrinks || []).filter(
+            (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
+        );
+    }
+
     /**
      * Resolve the character's proven current live setup, ignoring saved-loadout prediction settings.
      * Equipment and drinks are returned as one atomic context so callers cannot accidentally mix
@@ -9057,12 +6834,7 @@
      * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: null}}
      */
     function resolveCurrentActionContext(actionTypeHrid) {
-        const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
-        const inventory = dataManager.getInventory();
-        const drinks = (rawDrinks || []).filter(
-            (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
-        );
-
+        const drinks = getCurrentDrinks(actionTypeHrid);
         return {
             equipment: dataManager.getEquipment(),
             drinks,
@@ -9091,7 +6863,7 @@
             // slots. Do not rescan the full inventory again on every action calculation.
             drinks = (snapshot.drinks || []).filter((entry) => entry.itemHrid);
         } else {
-            drinks = resolveCurrentActionContext(actionTypeHrid).drinks;
+            drinks = getCurrentDrinks(actionTypeHrid);
         }
 
         return {
@@ -9173,6 +6945,18 @@
         }
     }
 
+    function sumEnhancingBuffs(maps, typeHrid, field) {
+        let total = 0;
+        for (const map of maps) {
+            const buffs = map?.['/action_types/enhancing'];
+            if (!Array.isArray(buffs)) continue;
+            for (const buff of buffs) {
+                if (buff.typeHrid === typeHrid) total += buff[field] || 0;
+            }
+        }
+        return total;
+    }
+
     /**
      * Calculate enhancing action time from the game's buff maps
      * Reads the pre-computed action_speed flatBoost values from all buff sources
@@ -9204,9 +6988,6 @@
                 }
             }
 
-            // Sum action_speed flatBoost from ALL buff sources (equipment, house, community, tea)
-            let totalSpeedBuff = 0;
-
             const buffMaps = [
                 charData.equipmentActionTypeBuffsMap,
                 charData.houseActionTypeBuffsMap,
@@ -9215,16 +6996,7 @@
                 charData.consumableActionTypeBuffsMap,
             ];
 
-            for (const buffMap of buffMaps) {
-                const enhancingBuffs = buffMap?.['/action_types/enhancing'];
-                if (!Array.isArray(enhancingBuffs)) continue;
-
-                for (const buff of enhancingBuffs) {
-                    if (buff.typeHrid === '/buff_types/action_speed') {
-                        totalSpeedBuff += buff.flatBoost || 0;
-                    }
-                }
-            }
+            let totalSpeedBuff = sumEnhancingBuffs(buffMaps, '/buff_types/action_speed', 'flatBoost');
 
             // Add personal buffs (Labyrinth seals)
             totalSpeedBuff += dataManager.getPersonalBuffFlatBoost('/action_types/enhancing', '/buff_types/action_speed');
@@ -9284,7 +7056,7 @@
             const perActionTime = getEnhancingActionTime(itemHrid);
 
             return {
-                expectedAttempts: Math.round(result.attemptsRounded),
+                expectedAttempts: result.attemptsRounded,
                 expectedProtections: Math.round(result.protectionCount),
                 expectedTime: perActionTime * result.attempts,
                 perActionTime,
@@ -9299,7 +7071,7 @@
      * Action Time Display Module
      *
      * Displays estimated completion time for queued actions.
-     * Uses WebSocket data from data-manager instead of DOM scraping.
+     * Matches cached action data to native header and queue labels.
      *
      * Features:
      * - Appends stats to game's action name (queue count, time/action, actions/hr)
@@ -9309,14 +7081,36 @@
      */
 
 
-    /**
-     * Format a completion Date as a clock string, respecting user's time/date format settings.
-     * @param {Date} completionTime
-     * @param {boolean} includeDate - Whether to include the date portion
-     * @returns {string}
-     */
-    function formatCompletionTime(completionTime, includeDate) {
+    function formatCompletionTime(seconds) {
+        const completionTime = new Date();
+        completionTime.setSeconds(completionTime.getSeconds() + seconds);
+        const includeDate = completionTime.toDateString() !== new Date().toDateString();
         return formatters_js.formatDateTime(completionTime, { includeDate, includeTime: true, includeSeconds: true });
+    }
+
+    function getLimitLabel(limitType) {
+        if (limitType === 'gold') return i18n_js.t('actionTimeDisplay.limitLabelGold');
+        if (limitType?.startsWith('material:')) return i18n_js.t('actionTimeDisplay.limitLabelMat');
+        if (limitType?.startsWith('upgrade:')) return i18n_js.t('actionTimeDisplay.limitLabelUpgrade');
+        return i18n_js.t('actionTimeDisplay.limitLabelMax');
+    }
+
+    // Callers need to distinguish unavailable timing from a genuinely finished action.
+    function unavailableTiming(isInfinite, isEnhancing) {
+        return {
+            totalTime: 0,
+            actionTimeSeconds: 0,
+            count: 0,
+            baseActionsNeeded: 0,
+            isTrulyInfinite: isInfinite,
+            isInfinite,
+            materialLimit: null,
+            materialShortfall: null,
+            limitType: null,
+            limitLabel: '',
+            isEnhancing,
+            timingUnavailable: true,
+        };
     }
 
     /**
@@ -9335,8 +7129,7 @@
 
     /**
      * Build the " Complete in X · Complete at Y" suffix for a queued action, per the
-     * actionQueue_completionTimeStyle setting. Returns '' when the row has no reachable completion
-     * (i.e. a truly-infinite action is queued at or before this row).
+     * actionQueue_completionTimeStyle setting. Callers skip unreachable rows.
      * @param {number} accumulatedTime - Cumulative seconds from now until this row finishes.
      * @returns {string}
      */
@@ -9348,10 +7141,7 @@
             parts.push(i18n_js.t('actionTimeDisplay.completeIn', { time: formatters_js.timeReadable(accumulatedTime) }));
         }
         if (style === 'absolute' || style === 'both') {
-            const completionDate = new Date();
-            completionDate.setSeconds(completionDate.getSeconds() + accumulatedTime);
-            const isToday = completionDate.toDateString() === new Date().toDateString();
-            parts.push(i18n_js.t('actionTimeDisplay.completeAt', { time: formatCompletionTime(completionDate, !isToday) }));
+            parts.push(i18n_js.t('actionTimeDisplay.completeAt', { time: formatCompletionTime(accumulatedTime) }));
         }
 
         return parts.length ? ` ${parts.join(' · ')}` : '';
@@ -9390,13 +7180,11 @@
             return false;
         }
         const translatedActionName = getActionName(actionHrid, actionName);
+        const matches = (name) => actionName === name || translatedActionName === name;
         return (
-            actionName === domName ||
-            translatedActionName === domName ||
-            (domName.includes('★') && actionName === domName.replace(/\s*★/, ' (R)')) ||
-            (domName.includes('(R)') && actionName === domName.replace(/\s*\(R\)/, ' ★')) ||
-            (domName.includes('★') && translatedActionName === domName.replace(/\s*★/, ' (R)')) ||
-            (domName.includes('(R)') && translatedActionName === domName.replace(/\s*\(R\)/, ' ★'))
+            matches(domName) ||
+            (domName.includes('★') && matches(domName.replace(/\s*★/, ' (R)'))) ||
+            (domName.includes('(R)') && matches(domName.replace(/\s*\(R\)/, ' ★')))
         );
     }
 
@@ -9412,10 +7200,7 @@
             return true;
         }
         const className = typeof element.className === 'string' ? element.className : '';
-        return className
-            .split(/\s+/)
-            .filter(Boolean)
-            .some((token) => token.startsWith('mwi-'));
+        return className.split(/\s+/).some((token) => token.startsWith('mwi-'));
     }
 
     // Marks a native QueuedActions edit-menu once Toolasha has enhanced it, so the width contract
@@ -9486,7 +7271,6 @@
             this.displayElement = null;
             this.profitElement = null;
             this.isInitialized = false;
-            this.updateTimer = null;
             this.unregisterQueueObserver = null;
             this.actionNameObserver = null;
             this.queueMenuObserver = null; // Observer for queue menu mutations
@@ -9626,23 +7410,9 @@
             });
 
             this.cleanupRegistry.registerCleanup(() => {
-                if (this.updateTimer) {
-                    clearInterval(this.updateTimer);
-                    this.updateTimer = null;
-                }
-            });
-
-            this.cleanupRegistry.registerCleanup(() => {
                 if (this.actionNameObserver) {
                     this.actionNameObserver();
                     this.actionNameObserver = null;
-                }
-            });
-
-            this.cleanupRegistry.registerCleanup(() => {
-                if (this.queueMenuObserver) {
-                    this.queueMenuObserver();
-                    this.queueMenuObserver = null;
                 }
             });
 
@@ -9658,7 +7428,7 @@
 
             this.initializeActionNameWatcher();
 
-            // Initialize queue tooltip observer
+            // Watch the native queue menu.
             this.initializeQueueObserver();
 
             // Initialize queue hover tooltip observer
@@ -9697,21 +7467,21 @@
                 'ActionTimeDisplay-Queue',
                 'QueuedActions_queuedActionsEditMenu',
                 (queueMenu) => {
+                    if (!queueMenu.isConnected) return;
                     // classList.add is a no-op if already present, so repeated mounts/reorders of the
                     // same element can never duplicate the marker.
                     queueMenu.classList.add(QUEUE_EDIT_MENU_MARKER_CLASS);
 
                     this.injectQueueTimes(queueMenu);
-
                     this.setupQueueMenuObserver(queueMenu);
                 }
             );
 
             this.cleanupRegistry.registerCleanup(() => {
-                if (this.unregisterQueueObserver) {
-                    this.unregisterQueueObserver();
-                    this.unregisterQueueObserver = null;
-                }
+                this.queueMenuObserver?.();
+                this.queueMenuObserver = null;
+                this.unregisterQueueObserver?.();
+                this.unregisterQueueObserver = null;
             });
 
             this.cleanupRegistry.registerCleanup(() => {
@@ -9801,7 +7571,9 @@
                     const actionDetails = dataManager.getActionDetails(actionObj.actionHrid);
                     if (!actionDetails) continue;
 
-                    const result = this.calculateSingleQueueActionTime(actionObj, actionDetails, inventoryLookup);
+                    const result = this.calculateSingleQueueActionTime(actionObj, actionDetails, inventoryLookup, null, {
+                        capToMaterials: false,
+                    });
 
                     if (result.timingUnavailable) {
                         hasTimingUnavailable = true;
@@ -9811,24 +7583,9 @@
                         accumulatedTime += result.actionTimeSeconds;
                     }
 
-                    // Format time text
-                    let timeText;
-                    if (result.timingUnavailable) {
-                        timeText = '[?]';
-                    } else if (result.isTrulyInfinite) {
-                        timeText = '[∞]';
-                    } else if (result.isInfinite && result.materialLimit !== null) {
-                        const timeStr = formatters_js.timeReadable(result.totalTime);
-                        timeText = `[${timeStr} · ${result.limitLabel}: ${this.formatLargeNumber(result.materialLimit)}]`;
-                    } else {
-                        const timeStr = formatters_js.timeReadable(result.totalTime);
-                        timeText = `[${timeStr}]`;
-                    }
-
-                    // Add completion time
-                    if (!hasInfinite && !hasTimingUnavailable && !result.isTrulyInfinite && !result.timingUnavailable) {
-                        timeText += buildCompletionText(accumulatedTime);
-                    }
+                    const completionText =
+                        !hasInfinite && !hasTimingUnavailable ? buildCompletionText(accumulatedTime) : '';
+                    const timeText = this.buildQueueRowText(result, completionText);
 
                     this.appendTimeToActionDiv(actionDiv, timeText);
                 }
@@ -9896,6 +7653,29 @@
         }
 
         /**
+         * Text for one queued row, shared by the hover tooltip and the Queued Actions menu
+         * @param {Object} result - calculateSingleQueueActionTime result
+         * @param {string} completionText - Completion time suffix, or ''
+         * @returns {string}
+         */
+        buildQueueRowText(result, completionText) {
+            if (result.timingUnavailable) return '[?]';
+            if (result.isTrulyInfinite) return '[∞]';
+
+            const timeStr = formatters_js.timeReadable(result.totalTime);
+            if (result.isInfinite && result.materialLimit !== null) {
+                return `[${timeStr} · ${result.limitLabel}: ${this.formatLargeNumber(result.materialLimit)}]${completionText}`;
+            }
+
+            let text = `[${timeStr}]${completionText}`;
+            if (result.materialShortfall !== null) {
+                const count = this.formatLargeNumber(result.materialShortfall);
+                text += ` · ${i18n_js.t('actionTimeDisplay.materialsOnHand', { count })}`;
+            }
+            return text;
+        }
+
+        /**
          * Calculate time for the currently active action (for total time calculation)
          * @param {Array} currentActions - All current actions from dataManager
          * @param {Object} inventoryLookup - Inventory lookup map
@@ -9906,8 +7686,7 @@
             if (!actionNameElement || !actionNameElement.textContent) return null;
 
             const actionNameText = this.getCleanActionName(actionNameElement);
-            const sorted = [...currentActions].sort((a, b) => a.ordinal - b.ordinal);
-            const currentAction = this.matchCurrentActionFromText(sorted.slice(0, 1), actionNameText);
+            const currentAction = this._matchFrontAction(currentActions, actionNameText);
 
             if (!currentAction) return null;
 
@@ -9936,10 +7715,18 @@
          * @param {Object} inventoryLookup - Inventory lookup map
          * @param {{equipment: Map, drinks: Array}|null} [actionContext=null] - Atomic context. When
          *   omitted, defaults to the predictive live/saved action context.
-         * @returns {Object} { totalTime, actionTimeSeconds, count, baseActionsNeeded, isTrulyInfinite, isInfinite, materialLimit, limitType, limitLabel, isEnhancing }
+         * @param {{capToMaterials?: boolean}} [options] - capToMaterials: end a counted action where
+         *   the materials on hand run out. Right for the running action; queued rows pass false, because
+         *   earlier rows may consume or produce materials before they start.
+         * @returns {Object} { totalTime, actionTimeSeconds, count, baseActionsNeeded, isTrulyInfinite, isInfinite, materialLimit, materialShortfall, limitType, limitLabel, isEnhancing }
          */
-        calculateSingleQueueActionTime(actionObj, actionDetails, inventoryLookup, actionContext = null) {
-            const context = actionContext ?? resolveActionContext(actionDetails.type);
+        calculateSingleQueueActionTime(
+            actionObj,
+            actionDetails,
+            inventoryLookup,
+            actionContext = null,
+            { capToMaterials = true } = {}
+        ) {
             const isEnhancing = actionDetails.type === '/action_types/enhancing';
             const isInfinite = !actionObj.hasMaxCount || actionObj.actionHrid.includes('/combat/');
 
@@ -9949,25 +7736,13 @@
             let baseActionsNeeded = 0;
             let isTrulyInfinite = false;
             let materialLimit = null;
+            let materialShortfall = null;
             let limitType = null;
-            let limitLabel = '';
 
             if (isEnhancing) {
                 const enhancingTime = this.calculateEnhancingQueueTime(actionObj, actionDetails, inventoryLookup);
                 if (enhancingTime?.timingUnavailable) {
-                    return {
-                        totalTime: 0,
-                        actionTimeSeconds: 0,
-                        count: 0,
-                        baseActionsNeeded: 0,
-                        isTrulyInfinite: isInfinite,
-                        isInfinite,
-                        materialLimit: null,
-                        limitType: null,
-                        limitLabel: '',
-                        isEnhancing,
-                        timingUnavailable: true,
-                    };
+                    return unavailableTiming(isInfinite, isEnhancing);
                 } else if (enhancingTime) {
                     count = enhancingTime.count;
                     totalTime = enhancingTime.totalTime;
@@ -9977,24 +7752,9 @@
                     totalTime = Infinity;
                 }
             } else {
+                const context = actionContext ?? resolveActionContext(actionDetails.type);
                 const timeData = this.calculateActionTime(actionDetails, actionObj.actionHrid, context);
-                if (!timeData) {
-                    return {
-                        totalTime: 0,
-                        actionTimeSeconds: 0,
-                        count: 0,
-                        baseActionsNeeded: 0,
-                        isTrulyInfinite: isInfinite,
-                        isInfinite,
-                        materialLimit: null,
-                        limitType: null,
-                        limitLabel: '',
-                        isEnhancing,
-                        // Calculation failure, not a genuine zero-duration/zero-work result - callers
-                        // must fail closed to uncertain rather than treat this as an ended action.
-                        timingUnavailable: true,
-                    };
-                }
+                if (!timeData) return unavailableTiming(isInfinite, isEnhancing);
 
                 const { actionTime, totalEfficiency } = timeData;
 
@@ -10016,9 +7776,11 @@
 
                 if (!isInfinite) {
                     const requestedCount = actionObj.maxCount - actionObj.currentCount;
-                    if (materialLimit !== null && materialLimit < requestedCount) {
+                    const isShort = materialLimit !== null && materialLimit < requestedCount;
+                    if (isShort && capToMaterials) {
                         count = materialLimit;
                     } else {
+                        if (isShort) materialShortfall = materialLimit;
                         count = requestedCount;
                         // The requested count itself is the binding constraint here, not the resource
                         // limit (if any) - clear limitType so callers don't misreport this as a
@@ -10044,17 +7806,6 @@
                 }
             }
 
-            // Derive limit label
-            if (limitType === 'gold') {
-                limitLabel = i18n_js.t('actionTimeDisplay.limitLabelGold');
-            } else if (limitType && limitType.startsWith('material:')) {
-                limitLabel = i18n_js.t('actionTimeDisplay.limitLabelMat');
-            } else if (limitType && limitType.startsWith('upgrade:')) {
-                limitLabel = i18n_js.t('actionTimeDisplay.limitLabelUpgrade');
-            } else {
-                limitLabel = i18n_js.t('actionTimeDisplay.limitLabelMax');
-            }
-
             return {
                 totalTime,
                 actionTimeSeconds,
@@ -10063,8 +7814,9 @@
                 isTrulyInfinite,
                 isInfinite,
                 materialLimit,
+                materialShortfall,
                 limitType,
-                limitLabel,
+                limitLabel: getLimitLabel(limitType),
                 isEnhancing,
             };
         }
@@ -10085,9 +7837,7 @@
                         return;
                     }
 
-                    this.createDisplayPanel();
-                    this.setupActionNameObserver(actionNameElement);
-                    this.updateDisplay();
+                    this._mountHeader(actionNameElement);
                 }
             );
         }
@@ -10101,29 +7851,16 @@
                 return;
             }
 
-            if (this.queueMenuObserver) {
-                this.queueMenuObserver();
-                this.queueMenuObserver = null;
-            }
+            this.queueMenuObserver?.();
+            this.queueMenuObserver = domObserverHelpers_js.createMutationWatcher(queueMenu, (mutations, observer) => {
+                if (!queueMenu.isConnected) return;
+                // Late profit writes touch only our placeholders. A mixed batch still includes a native change.
+                if (mutations.every(({ target }) => target.classList?.contains('mwi-queue-action-profit'))) return;
 
-            this.queueMenuObserver = domObserverHelpers_js.createMutationWatcher(
-                queueMenu,
-                () => {
-                    // Disconnect to prevent infinite loop (our injection triggers mutations)
-                    if (this.queueMenuObserver) {
-                        this.queueMenuObserver();
-                        this.queueMenuObserver = null;
-                    }
-
-                    // Queue DOM changed (reordering) - re-inject times
-                    // NOTE: Reconnection happens inside injectQueueTimes after async completes
-                    this.injectQueueTimes(queueMenu);
-                },
-                {
-                    childList: true,
-                    subtree: true,
-                }
-            );
+                this.injectQueueTimes(queueMenu);
+                // Discard our synchronous row edits while continuing to watch for reorders during quotes.
+                observer.takeRecords();
+            });
         }
 
         /**
@@ -10165,9 +7902,7 @@
             const actionNameElement = document.querySelector('div[class*="Header_actionName"]');
 
             if (actionNameElement) {
-                this.createDisplayPanel();
-                this.setupActionNameObserver(actionNameElement);
-                this.updateDisplay();
+                this._mountHeader(actionNameElement);
             } else {
                 // Not found, try again in 200ms
                 if (this.waitForPanelTimeout) {
@@ -10177,8 +7912,13 @@
                     this.waitForPanelTimeout = null;
                     this.waitForActionPanel();
                 }, 200);
-                this.cleanupRegistry.registerTimeout(this.waitForPanelTimeout);
             }
+        }
+
+        _mountHeader(actionNameElement) {
+            this.createDisplayPanel();
+            this.setupActionNameObserver(actionNameElement);
+            this.updateDisplay();
         }
 
         /**
@@ -10289,17 +8029,6 @@
             white-space: pre-wrap;
         `;
             this.displayElement.parentNode.insertBefore(this.profitElement, this.displayElement.nextSibling);
-
-            this.cleanupRegistry.registerCleanup(() => {
-                if (this.displayElement && this.displayElement.parentNode) {
-                    this.displayElement.parentNode.removeChild(this.displayElement);
-                }
-                this.displayElement = null;
-                if (this.profitElement && this.profitElement.parentNode) {
-                    this.profitElement.parentNode.removeChild(this.profitElement);
-                }
-                this.profitElement = null;
-            });
         }
 
         /**
@@ -10372,14 +8101,7 @@
 
             // Find the matching action in cache
             const cachedActions = dataManager.getCurrentActions();
-            let action;
-
-            // Match against the front action (lowest ordinal = most active).
-            // Sort needed because the array is in insertion order, not ordinal order.
-            if (cachedActions.length > 0) {
-                const sorted = cachedActions.sort((a, b) => a.ordinal - b.ordinal);
-                action = this.matchCurrentActionFromText(sorted.slice(0, 1), actionNameText);
-            }
+            const action = this._matchFrontAction(cachedActions, actionNameText);
 
             if (!action) {
                 this.displayElement.innerHTML = '';
@@ -10536,7 +8258,7 @@
             const equipment = liveActionContext.equipment;
             const skills = dataManager.getSkills();
             const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-            this.lastLiveContextSignature = this.buildLiveContextSignature(action, actionDetails);
+            this.lastLiveContextSignature = this.buildLiveContextSignature(action, actionDetails, liveActionContext);
 
             // For alchemy actions, use item level for efficiency calculation (not action requirement)
             let levelRequirementOverride = undefined;
@@ -10588,16 +8310,13 @@
             // Calculate items per hour based on action type
             let itemsPerHour;
 
-            // Gathering action types (need special handling for dropTable)
-            const GATHERING_TYPES = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-
             // Production action types that benefit from Gourmet Tea
             const PRODUCTION_TYPES = ['/action_types/brewing', '/action_types/cooking'];
 
             if (
                 actionDetails.dropTable &&
                 actionDetails.dropTable.length > 0 &&
-                GATHERING_TYPES.includes(actionDetails.type)
+                profitConstants_js.GATHERING_TYPES.includes(actionDetails.type)
             ) {
                 // Gathering action - use dropTable with gathering quantity bonus
                 const mainDrop = actionDetails.dropTable[0];
@@ -10651,10 +8370,10 @@
                 itemsPerHour = actionsPerHourWithEfficiency;
             }
 
-            // Calculate material limit for infinite actions
+            // Calculate material limit
             let materialLimit = null;
             let limitType = null;
-            if (!action.hasMaxCount) {
+            {
                 // Get inventory and calculate Artisan bonus
                 const inventory = dataManager.getInventory();
                 const inventoryLookup = this.buildInventoryLookup(inventory);
@@ -10667,6 +8386,12 @@
                     materialLimit = limitResult.maxActions;
                     limitType = limitResult.limitType;
                 }
+            }
+
+            // A counted action is only limited when its materials run out before the count does
+            if (action.hasMaxCount && materialLimit !== null && materialLimit >= action.maxCount - action.currentCount) {
+                materialLimit = null;
+                limitType = null;
             }
 
             let limitingItemHrid = null;
@@ -10693,12 +8418,12 @@
             // Get remaining actions for time calculation
             // For infinite actions, use material limit if available, then inventory count
             let remainingQueuedActions;
-            if (action.hasMaxCount) {
+            if (materialLimit !== null) {
+                // Limited by materials (materialLimit is queued actions)
+                remainingQueuedActions = materialLimit;
+            } else if (action.hasMaxCount) {
                 // Finite action: maxCount is the target, currentCount is progress toward that target
                 remainingQueuedActions = action.maxCount - action.currentCount;
-            } else if (materialLimit !== null) {
-                // Infinite action limited by materials (materialLimit is queued actions)
-                remainingQueuedActions = materialLimit;
             } else if (inventoryCount !== null) {
                 // Infinite action: currentCount is lifetime total, so just use inventory count directly
                 remainingQueuedActions = inventoryCount;
@@ -10706,15 +8431,7 @@
                 remainingQueuedActions = Infinity;
             }
 
-            // Calculate time-consuming actions needed
-            let baseActionsNeeded;
-            if (!action.hasMaxCount && materialLimit !== null) {
-                // Material-limited infinite action - convert queued actions to time-consuming actions
-                baseActionsNeeded = Math.ceil(materialLimit / avgActionsPerBaseAction);
-            } else {
-                // Finite action or inventory-count infinite - remainingQueuedActions is queued actions
-                baseActionsNeeded = Math.ceil(remainingQueuedActions / avgActionsPerBaseAction);
-            }
+            const baseActionsNeeded = Math.ceil(remainingQueuedActions / avgActionsPerBaseAction);
             // Subtract time already elapsed in the currently in-progress base action — baseActionsNeeded
             // counts that active unit as a full one, so without this the ETA re-anchors to a fresh full
             // action on every reload/remount instead of continuing from the server-side unit boundary.
@@ -10761,18 +8478,6 @@
                 }
             }
 
-            // Calculate completion time
-            const completionTime = new Date();
-            completionTime.setSeconds(completionTime.getSeconds() + totalTimeSeconds);
-
-            // Format time strings (timeReadable handles days/hours/minutes properly)
-            const timeStr = formatters_js.timeReadable(totalTimeSeconds);
-
-            // Format completion time
-            const now = new Date();
-            const isToday = completionTime.toDateString() === now.toDateString();
-            const clockTime = formatCompletionTime(completionTime, !isToday);
-
             // Build display HTML
             // Line 1: Append stats to game's action name div
             const statsToAppend = [];
@@ -10818,25 +8523,21 @@
 
             // Line 2: Time estimates in our div
             const timeRemainingMode = config.getSettingValue('actionBar_showTimeRemaining', 'both');
-            if (
-                timeRemainingMode !== 'none' &&
-                remainingQueuedActions !== Infinity &&
-                !isNaN(remainingQueuedActions) &&
-                remainingQueuedActions > 0
-            ) {
+            if (timeRemainingMode !== 'none' && remainingQueuedActions !== Infinity && remainingQueuedActions > 0) {
                 const itemIconHtml = this.getItemIconHtml(limitingItemHrid);
                 const matsLabel = itemIconHtml ? `${itemIconHtml}:` : '';
                 let recycleHtml = '';
                 if (recycleTimeSeconds !== null) {
-                    const recycleCompletion = new Date();
-                    recycleCompletion.setSeconds(recycleCompletion.getSeconds() + recycleTimeSeconds);
                     const recycleTimeStr = formatters_js.timeReadable(recycleTimeSeconds);
-                    const recycleIsToday = recycleCompletion.toDateString() === new Date().toDateString();
-                    const recycleClockTime = formatCompletionTime(recycleCompletion, !recycleIsToday);
+                    const recycleClockTime = formatCompletionTime(recycleTimeSeconds);
                     const recycleText = buildTimeRemainingText(timeRemainingMode, recycleTimeStr, recycleClockTime);
                     recycleHtml = `<span style="color:#4dd0a0; margin-left:12px; font-size:11px;">${i18n_js.t('actionTimeDisplay.estWithRecycle', { text: recycleText })}</span>`;
                 }
-                const timeText = buildTimeRemainingText(timeRemainingMode, timeStr, clockTime);
+                const timeText = buildTimeRemainingText(
+                    timeRemainingMode,
+                    formatters_js.timeReadable(totalTimeSeconds),
+                    formatCompletionTime(totalTimeSeconds)
+                );
                 this.displayElement.innerHTML = `<span style="display: inline-flex; flex-wrap: nowrap; align-items: baseline; gap: 0.25em;"><span>⏱</span>${matsLabel} ${timeText}</span>${recycleHtml}`;
             } else {
                 this.displayElement.innerHTML = '';
@@ -10849,10 +8550,6 @@
             this.reconnectActionNameObserver(actionNameElement);
         }
 
-        /**
-         * Reconnect action name observer after making our changes
-         * @param {HTMLElement} actionNameElement - Action name element
-         */
         /**
          * The game's recent-loot chips sit in a zero-height container inside the current-action block.
          * Once that block has no width cap, a long run of chips would stretch it (and the HP/MP bars)
@@ -10878,24 +8575,7 @@
                 return;
             }
 
-            if (this.actionNameObserver) {
-                this.actionNameObserver();
-            }
-
-            this.actionNameObserver = domObserverHelpers_js.createMutationWatcher(
-                actionNameElement,
-                (mutations) => {
-                    if (this.isSelfInflictedMutation(mutations)) {
-                        return;
-                    }
-                    this.updateDisplay();
-                },
-                {
-                    childList: true,
-                    characterData: true,
-                    subtree: true,
-                }
-            );
+            this.setupActionNameObserver(actionNameElement);
         }
 
         /**
@@ -10903,7 +8583,6 @@
          * @param {Object} action - Current action object from dataManager
          * @param {Object} actionDetails - Action details
          * @param {HTMLElement} actionNameElement - Action name DOM element
-         * @param {string} displayMode - Display mode ('full', 'compact', 'minimal')
          */
         buildEnhancingDisplay(action, actionDetails, actionNameElement) {
             // Parse primaryItemHash to get item HRID and current enhancement level
@@ -10957,27 +8636,20 @@
             const baseRate = currentLevel < enhancementCalculator_js.BASE_SUCCESS_RATES.length ? enhancementCalculator_js.BASE_SUCCESS_RATES[currentLevel] : 30;
             const actualSuccessRate = usesMirror ? 100 : Math.min(100, baseRate * successMultiplier);
 
-            // Determine queue count
-            let queuedActions;
             let materialLimit = null;
             let limitingItemHrid = null;
 
-            if (action.hasMaxCount) {
-                queuedActions = action.maxCount - action.currentCount;
-            } else {
+            if (!action.hasMaxCount) {
                 // Infinite action — calculate material limit from enhancementCosts
                 const inventory = dataManager.getInventory();
                 const inventoryLookup = this.buildInventoryLookup(inventory);
                 const limitResult = this.calculateMaterialLimit(actionDetails, inventoryLookup, 0, action);
                 if (limitResult) {
                     materialLimit = limitResult.maxActions;
-                    queuedActions = materialLimit;
                     // Extract item HRID from limitType (e.g. "material:/items/foo" → "/items/foo")
                     if (limitResult.limitType?.startsWith('material:')) {
                         limitingItemHrid = limitResult.limitType.slice('material:'.length);
                     }
-                } else {
-                    queuedActions = Infinity;
                 }
 
                 // Also check protection item availability if protection is active
@@ -10995,8 +8667,7 @@
                             const maxAttemptsFromProtection =
                                 protectionRatio > 0 ? Math.floor(availableProtections / protectionRatio) : Infinity;
 
-                            if (maxAttemptsFromProtection < queuedActions) {
-                                queuedActions = maxAttemptsFromProtection;
+                            if (maxAttemptsFromProtection < (materialLimit ?? Infinity)) {
                                 materialLimit = maxAttemptsFromProtection;
                                 limitingItemHrid = protectionItemHrid;
                             }
@@ -11008,8 +8679,7 @@
                 if (usesMirror) {
                     const byHrid = inventoryLookup?.byHrid || {};
                     const availableMirrors = byHrid['/items/philosophers_mirror'] || 0;
-                    if (availableMirrors < queuedActions) {
-                        queuedActions = availableMirrors;
+                    if (availableMirrors < (materialLimit ?? Infinity)) {
                         materialLimit = availableMirrors;
                         limitingItemHrid = '/items/philosophers_mirror';
                     }
@@ -11053,7 +8723,7 @@
                 }
             }
 
-            // Build stats line — enhancing is always infinite, so skip queue count display
+            // Enhancing stats omit the queue count.
             const statsToAppend = [];
 
             if (config.getSetting('actionBar_showActionDuration')) {
@@ -11075,12 +8745,7 @@
             if (timeRemainingMode !== 'none' && materialTime !== null && materialTime > 0 && isFinite(materialTime)) {
                 const timeStr = formatters_js.timeReadable(materialTime);
 
-                const completionTime = new Date();
-                completionTime.setSeconds(completionTime.getSeconds() + materialTime);
-
-                const now = new Date();
-                const isToday = completionTime.toDateString() === now.toDateString();
-                const clockTime = formatCompletionTime(completionTime, !isToday);
+                const clockTime = formatCompletionTime(materialTime);
 
                 const itemIconHtml = this.getItemIconHtml(limitingItemHrid);
                 const matsLabel = itemIconHtml ? `${itemIconHtml}:` : i18n_js.t('actionTimeDisplay.matsLabel');
@@ -11156,10 +8821,7 @@
                 queuedActions = limitResult?.maxActions ?? Infinity;
             }
 
-            const realisticActions =
-                queuedActions === Infinity
-                    ? predictions.expectedAttempts
-                    : Math.min(queuedActions, predictions.expectedAttempts);
+            const realisticActions = Math.min(queuedActions, predictions.expectedAttempts);
             const elapsedInCurrentUnit = dataManager.getElapsedSecondsInCurrentUnit(
                 actionObj.id,
                 actionObj.currentCount,
@@ -11222,6 +8884,14 @@
             }
         }
 
+        _matchFrontAction(actions, actionNameText) {
+            // Cache insertion order can differ from queue order. Preserve ties and the original array.
+            let front = null;
+            for (const action of actions) {
+                if (!front || action.ordinal < front.ordinal) front = action;
+            }
+            return front && this.matchCurrentActionFromText([front], actionNameText);
+        }
         matchCurrentActionFromText(currentActions, actionNameText) {
             const { actionNameFromDom, itemNameFromDom } = this.parseActionNameFromDom(actionNameText);
             const itemHridFromDom = this.buildItemHridFromName(itemNameFromDom || actionNameFromDom);
@@ -11296,7 +8966,6 @@
                     this.scheduleUpdateRetry(attempt + 1);
                 }
             }, delays[attempt]);
-            this.cleanupRegistry.registerTimeout(this.retryUpdateTimeout);
         }
 
         /**
@@ -11307,10 +8976,8 @@
         getCleanActionName(actionNameElement) {
             // Walk direct children to join their text with spaces, preserving word boundaries
             // that textContent would collapse (e.g. <span>Dragon</span><span>Fruit</span> → "Dragon Fruit")
-            const markerSpan = actionNameElement.querySelector('.mwi-appended-stats');
             const parts = [];
             for (const node of actionNameElement.childNodes) {
-                if (node === markerSpan) continue;
                 // Skip Toolasha-injected children (e.g. the combat battle counter's
                 // #mwi-battle-counter span) so their text can't pollute the game's action
                 // name and break current-action matching - in any locale.
@@ -11342,9 +9009,6 @@
             // Clear any previous appended stats
             this.clearAppendedStats(actionNameElement);
 
-            // Get clean action name before appending stats
-            const cleanActionName = this.getCleanActionName(actionNameElement);
-
             // Create marker span for our additions
             const statsSpan = document.createElement('span');
             statsSpan.className = 'mwi-appended-stats';
@@ -11364,7 +9028,7 @@
                 vertical-align: bottom;
             `;
                 // Set full text as tooltip on both stats span and parent element
-                const fullText = cleanActionName + ' ' + statsText;
+                const fullText = this.getCleanActionName(actionNameElement) + ' ' + statsText;
                 statsSpan.setAttribute('title', fullText);
                 actionNameElement.setAttribute('title', fullText);
             } else {
@@ -11387,10 +9051,10 @@
          * resolveCurrentActionContext() plus the other live modifiers the calculation reads.
          * @param {Object} action
          * @param {Object} actionDetails
+         * @param {Object} [context] Current equipment and drinks, when already resolved
          * @returns {string}
          */
-        buildLiveContextSignature(action, actionDetails) {
-            const context = resolveCurrentActionContext(actionDetails.type);
+        buildLiveContextSignature(action, actionDetails, context = resolveCurrentActionContext(actionDetails.type)) {
             const equipment = Array.from(context.equipment?.entries?.() || [])
                 .map(([location, item]) => `${location}:${item?.itemHrid || ''}:${item?.enhancementLevel ?? 0}`)
                 .sort();
@@ -11493,9 +9157,6 @@
         }
 
         /**
-         * Build inventory lookup maps for fast material queries
-         * @param {Array} inventory - Character inventory items
-        /**
          * Build an inline SVG icon HTML string for an item HRID.
          * Returns an empty string if the sprite URL cannot be found or no HRID given.
          * @param {string|null} itemHrid - e.g. "/items/mirror_of_protection"
@@ -11561,7 +9222,7 @@
             const byHrid = lookup?.byHrid || {};
             const byEnhancedKey = lookup?.byEnhancedKey || {};
 
-            // Check for primaryItemHash (ONLY for Alchemy actions: Coinify, Decompose, Transmute)
+            // Alchemy uses the primary item to disambiguate translated action names.
             // Crafting actions also have primaryItemHash but should use the standard input/upgrade logic
             // Format: "characterID::itemLocation::itemHrid::enhancementLevel"
             const isEnhancingAction = actionDetails.type === '/action_types/enhancing';
@@ -11697,7 +9358,7 @@
          * Match an action from cache by reading its name from a queue div
          * @param {HTMLElement} actionDiv - The queue action div element
          * @param {Array} cachedActions - Array of actions from dataManager
-         * @returns {Object|null} Matched action object or null
+         * @returns {Object|null|undefined} Matched action or an empty result
          */
         matchActionFromDiv(actionDiv, cachedActions, usedActionIds = new Set()) {
             // Find the action text element within the div
@@ -11763,6 +9424,7 @@
             // Parse action name (same logic as main display; tolerates the full-width colon
             // the game renders in Chinese, e.g. "炼金：林中精华")
             const { actionName: actionNameFromDiv, itemName: itemNameFromDiv } = splitActionAndItemNames(actionNameText);
+            let itemHridCandidates;
 
             // Match action from cache (same logic as main display, excluding already-used actions)
             return cachedActions.find((a) => {
@@ -11781,13 +9443,15 @@
                     // The item part of the label is likewise localized; resolve it through the
                     // dual-name index first and keep the English slug form only as a fallback
                     // for names the index cannot resolve.
-                    const itemHridCandidates = new Set();
-                    const resolvedItemHrid = itemNameFromDiv ? getItemHridFromName(itemNameFromDiv) : null;
-                    if (resolvedItemHrid) {
-                        itemHridCandidates.add(resolvedItemHrid);
+                    if (!itemHridCandidates) {
+                        itemHridCandidates = new Set();
+                        const resolvedItemHrid = itemNameFromDiv ? getItemHridFromName(itemNameFromDiv) : null;
+                        if (resolvedItemHrid) {
+                            itemHridCandidates.add(resolvedItemHrid);
+                        }
+                        const slugSource = itemNameFromDiv || actionNameFromDiv;
+                        itemHridCandidates.add(`/items/${slugSource.toLowerCase().replace(/\s+/g, '_')}`);
                     }
-                    const slugSource = itemNameFromDiv || actionNameFromDiv;
-                    itemHridCandidates.add(`/items/${slugSource.toLowerCase().replace(/\s+/g, '_')}`);
                     const outputItems = actionDetails.outputItems || [];
                     const dropTable = actionDetails.dropTable || [];
                     const matchesOutput = outputItems.some((item) => itemHridCandidates.has(item.itemHrid));
@@ -11820,12 +9484,12 @@
         }
 
         /**
-         * Inject time display into queue tooltip
+         * Inject time display into the queue menu
          * @param {HTMLElement} queueMenu - Queue menu container element
          */
         injectQueueTimes(queueMenu) {
-            // Track if we need to reconnect observer at the end
-            let shouldReconnectObserver = false;
+            // A replacement or reorder supersedes the previous quote even when the new queue is empty.
+            this.activeProfitCalculationId = null;
 
             try {
                 // Get all queued actions
@@ -11850,9 +9514,6 @@
                     existingTotal.remove();
                 }
 
-                // Observer is already disconnected by callback - we'll reconnect in finally
-                shouldReconnectObserver = true;
-
                 let accumulatedTime = 0;
                 let hasInfinite = false;
                 let hasTimingUnavailable = false;
@@ -11863,8 +9524,7 @@
                 const actionNameElement = document.querySelector('div[class*="Header_actionName"]');
                 if (actionNameElement && actionNameElement.textContent) {
                     const actionNameText = this.getCleanActionName(actionNameElement);
-                    const sorted = [...currentActions].sort((a, b) => a.ordinal - b.ordinal);
-                    currentAction = this.matchCurrentActionFromText(sorted.slice(0, 1), actionNameText);
+                    currentAction = this._matchFrontAction(currentActions, actionNameText);
                 }
 
                 // Calculate time for current action to include in total
@@ -11872,113 +9532,29 @@
                 if (currentAction) {
                     const actionDetails = dataManager.getActionDetails(currentAction.actionHrid);
                     if (actionDetails) {
-                        const isEnhancing = actionDetails.type === '/action_types/enhancing';
+                        // Current action is already running: use the proven live setup.
+                        const result = this.calculateSingleQueueActionTime(
+                            currentAction,
+                            actionDetails,
+                            inventoryLookup,
+                            resolveCurrentActionContext(actionDetails.type)
+                        );
 
-                        // Check if infinite BEFORE calculating count
-                        const isInfinite = !currentAction.hasMaxCount || currentAction.actionHrid.includes('/combat/');
-
-                        let actionTimeSeconds = 0; // Time spent on this action (for profit calculation)
-                        let count = 0; // Queued action count for profit calculation
-                        let baseActionsNeeded = 0; // Time-consuming actions for time calculation
-
-                        if (isEnhancing) {
-                            // Enhancing: use enhancement-specific time calculation
-                            const enhancingTime = this.calculateEnhancingQueueTime(
-                                currentAction,
-                                actionDetails,
-                                inventoryLookup
-                            );
-                            if (enhancingTime?.timingUnavailable) {
-                                hasTimingUnavailable = true;
-                            } else if (enhancingTime) {
-                                count = enhancingTime.count;
-                                actionTimeSeconds = enhancingTime.totalTime;
-                                accumulatedTime += enhancingTime.totalTime;
-                            } else if (isInfinite) {
-                                hasInfinite = true;
-                            }
-                        } else if (isInfinite) {
-                            // Check for material limit on infinite actions
-                            const currentContext = resolveCurrentActionContext(actionDetails.type);
-                            const equipment = currentContext.equipment;
-                            const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-                            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
-                            const artisanBonus = teaParser_js.parseArtisanBonus(
-                                currentContext.drinks,
-                                itemDetailMap,
-                                drinkConcentration
-                            );
-
-                            // Current action is already running: use the proven live setup.
-                            const timeData = this.calculateActionTime(
-                                actionDetails,
-                                currentAction.actionHrid,
-                                currentContext
-                            );
-                            if (timeData) {
-                                const { actionTime, totalEfficiency } = timeData;
-                                const limitResult = this.calculateMaterialLimit(
-                                    actionDetails,
-                                    inventoryLookup,
-                                    artisanBonus,
-                                    currentAction
-                                );
-
-                                const materialLimit = limitResult?.maxActions || null;
-
-                                if (materialLimit !== null) {
-                                    // Material-limited infinite action - calculate time
-                                    count = materialLimit; // Max queued actions based on materials
-                                    const avgActionsPerBaseAction = efficiency_js.calculateEfficiencyMultiplier(totalEfficiency);
-                                    baseActionsNeeded = Math.ceil(count / avgActionsPerBaseAction);
-                                    const elapsedInCurrentUnit = dataManager.getElapsedSecondsInCurrentUnit(
-                                        currentAction.id,
-                                        currentAction.currentCount,
-                                        actionTime
-                                    );
-                                    const totalTime = Math.max(0, baseActionsNeeded * actionTime - elapsedInCurrentUnit);
-                                    accumulatedTime += totalTime;
-                                    actionTimeSeconds = totalTime;
-                                }
-                            } else {
-                                // Could not calculate action time
-                                hasInfinite = true;
-                            }
+                        if (result.timingUnavailable) {
+                            hasTimingUnavailable = true;
+                        } else if (result.isTrulyInfinite) {
+                            hasInfinite = true;
                         } else {
-                            count = currentAction.maxCount - currentAction.currentCount;
-                            const timeData = this.calculateActionTime(
-                                actionDetails,
-                                currentAction.actionHrid,
-                                resolveCurrentActionContext(actionDetails.type)
-                            );
-                            if (timeData) {
-                                const { actionTime, totalEfficiency } = timeData;
-
-                                // Calculate average queued actions per time-consuming action
-                                const avgActionsPerBaseAction = efficiency_js.calculateEfficiencyMultiplier(totalEfficiency);
-
-                                // Calculate time-consuming actions needed
-                                baseActionsNeeded = Math.ceil(count / avgActionsPerBaseAction);
-                                const elapsedInCurrentUnit = dataManager.getElapsedSecondsInCurrentUnit(
-                                    currentAction.id,
-                                    currentAction.currentCount,
-                                    actionTime
-                                );
-                                const totalTime = Math.max(0, baseActionsNeeded * actionTime - elapsedInCurrentUnit);
-                                accumulatedTime += totalTime;
-                                actionTimeSeconds = totalTime;
-                            }
+                            accumulatedTime += result.actionTimeSeconds;
                         }
 
                         // Store action for profit calculation (done async after UI renders)
                         // Skip enhancing actions — no profit applies
-                        if (actionTimeSeconds > 0 && !isEnhancing) {
+                        if (result.actionTimeSeconds > 0 && !result.isEnhancing) {
                             actionsToCalculate.push({
                                 actionHrid: currentAction.actionHrid,
                                 primaryItemHash: currentAction.primaryItemHash || null,
-                                timeSeconds: actionTimeSeconds,
-                                count: count,
-                                baseActionsNeeded: baseActionsNeeded,
+                                count: result.count,
                             });
                         }
                     }
@@ -11989,8 +9565,7 @@
                 // Track used action IDs to prevent duplicate matching (e.g., two identical infinite actions)
                 const usedActionIds = new Set();
 
-                // CRITICAL FIX: Always mark current action as used to prevent queue from matching it
-                // The isCurrentActionInQueue flag only controls whether we add current action time to total
+                // A queued row must never reuse the current action's identity.
                 if (currentAction) {
                     usedActionIds.add(currentAction.id);
                 }
@@ -12031,93 +9606,17 @@
                         continue;
                     }
 
-                    const isEnhancing = actionDetails.type === '/action_types/enhancing';
+                    const result = this.calculateSingleQueueActionTime(actionObj, actionDetails, inventoryLookup, null, {
+                        capToMaterials: false,
+                    });
+                    const { actionTimeSeconds, count, isTrulyInfinite, isEnhancing } = result;
 
-                    // Check if infinite BEFORE calculating count
-                    const isInfinite = !actionObj.hasMaxCount || actionObj.actionHrid.includes('/combat/');
-
-                    let totalTime;
-                    let actionTimeSeconds = 0;
-                    let baseActionsNeeded = 0;
-                    let count = 0;
-                    let isTrulyInfinite = false;
-                    let isRowTimingUnavailable = false;
-                    let materialLimit = null;
-                    let limitType = null;
-
-                    if (isEnhancing) {
-                        // Enhancing: use enhancement-specific time calculation
-                        const enhancingTime = this.calculateEnhancingQueueTime(actionObj, actionDetails, inventoryLookup);
-                        if (enhancingTime?.timingUnavailable) {
-                            isRowTimingUnavailable = true;
-                            hasTimingUnavailable = true;
-                            totalTime = 0;
-                        } else if (enhancingTime) {
-                            count = enhancingTime.count;
-                            totalTime = enhancingTime.totalTime;
-                            actionTimeSeconds = enhancingTime.totalTime;
-                            accumulatedTime += enhancingTime.totalTime;
-                        } else if (isInfinite) {
-                            isTrulyInfinite = true;
-                            hasInfinite = true;
-                            totalTime = Infinity;
-                        } else {
-                            totalTime = 0;
-                        }
+                    if (result.timingUnavailable) {
+                        hasTimingUnavailable = true;
+                    } else if (isTrulyInfinite) {
+                        hasInfinite = true;
                     } else {
-                        // Non-enhancing future queue entry: use the prediction context selected for
-                        // that action type (saved loadout when enabled, current setup otherwise).
-                        const queuedContext = resolveActionContext(actionDetails.type);
-                        const timeData = this.calculateActionTime(actionDetails, actionObj.actionHrid, queuedContext);
-                        if (!timeData) continue;
-
-                        const { actionTime, totalEfficiency } = timeData;
-
-                        // Calculate material limit from the same prediction context.
-                        if (isInfinite) {
-                            const equipment = queuedContext.equipment;
-                            const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-                            const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
-                            const artisanBonus = teaParser_js.parseArtisanBonus(queuedContext.drinks, itemDetailMap, drinkConcentration);
-
-                            const limitResult = this.calculateMaterialLimit(
-                                actionDetails,
-                                inventoryLookup,
-                                artisanBonus,
-                                actionObj
-                            );
-
-                            if (limitResult) {
-                                materialLimit = limitResult.maxActions;
-                                limitType = limitResult.limitType;
-                            }
-                        }
-
-                        // Determine if truly infinite (no material limit)
-                        isTrulyInfinite = isInfinite && materialLimit === null;
-
-                        if (isTrulyInfinite) {
-                            hasInfinite = true;
-                        }
-
-                        // Calculate count for finite actions or material-limited infinite actions
-                        if (!isInfinite) {
-                            count = actionObj.maxCount - actionObj.currentCount;
-                        } else if (materialLimit !== null) {
-                            count = materialLimit;
-                        }
-
-                        // Calculate total time for this action
-                        if (isTrulyInfinite) {
-                            totalTime = Infinity;
-                        } else {
-                            // Calculate time-consuming actions needed
-                            const avgActionsPerBaseAction = efficiency_js.calculateEfficiencyMultiplier(totalEfficiency);
-                            baseActionsNeeded = Math.ceil(count / avgActionsPerBaseAction);
-                            totalTime = baseActionsNeeded * actionTime;
-                            accumulatedTime += totalTime;
-                            actionTimeSeconds = totalTime;
-                        }
+                        accumulatedTime += actionTimeSeconds;
                     }
 
                     // Store action for profit calculation (done async after UI renders)
@@ -12126,9 +9625,7 @@
                         actionsToCalculate.push({
                             actionHrid: actionObj.actionHrid,
                             primaryItemHash: actionObj.primaryItemHash || null,
-                            timeSeconds: actionTimeSeconds,
                             count: count,
-                            baseActionsNeeded: baseActionsNeeded,
                             divIndex: divIndex, // Store index to match back to DOM element
                         });
                     }
@@ -12141,7 +9638,7 @@
                     if (config.getSetting('actionQueue')) {
                         // Format completion time
                         let completionText = '';
-                        if (!hasInfinite && !hasTimingUnavailable && !isTrulyInfinite && !isRowTimingUnavailable) {
+                        if (!hasInfinite && !hasTimingUnavailable) {
                             completionText = buildCompletionText(accumulatedTime);
                         }
 
@@ -12154,28 +9651,7 @@
                         margin-top: 2px;
                     `;
 
-                        if (isRowTimingUnavailable) {
-                            timeDiv.textContent = '[?]';
-                        } else if (isTrulyInfinite) {
-                            timeDiv.textContent = '[∞]';
-                        } else if (isInfinite && materialLimit !== null) {
-                            // Material-limited infinite action
-                            let limitLabel = '';
-                            if (limitType === 'gold') {
-                                limitLabel = i18n_js.t('actionTimeDisplay.limitLabelGold');
-                            } else if (limitType && limitType.startsWith('material:')) {
-                                limitLabel = i18n_js.t('actionTimeDisplay.limitLabelMat');
-                            } else if (limitType && limitType.startsWith('upgrade:')) {
-                                limitLabel = i18n_js.t('actionTimeDisplay.limitLabelUpgrade');
-                            } else {
-                                limitLabel = i18n_js.t('actionTimeDisplay.limitLabelMax');
-                            }
-                            const timeStr = formatters_js.timeReadable(totalTime);
-                            timeDiv.textContent = `[${timeStr} · ${limitLabel}: ${this.formatLargeNumber(materialLimit)}]${completionText}`;
-                        } else {
-                            const timeStr = formatters_js.timeReadable(totalTime);
-                            timeDiv.textContent = `[${timeStr}]${completionText}`;
-                        }
+                        timeDiv.textContent = this.buildQueueRowText(result, completionText);
 
                         if (actionTextContainer) {
                             actionTextContainer.appendChild(timeDiv);
@@ -12264,18 +9740,11 @@
 
                     // Calculate profit asynchronously (non-blocking)
                     if (willShowValue) {
-                        // Async will handle observer reconnection after updates complete
-                        shouldReconnectObserver = false;
                         this.calculateAndDisplayTotalProfit(totalDiv, actionsToCalculate, totalText, queueMenu);
                     }
                 }
             } catch (error) {
                 console.error('[Toolasha] Error injecting queue times:', error);
-            } finally {
-                // Reconnect observer only if async didn't take over
-                if (shouldReconnectObserver) {
-                    this.setupQueueMenuObserver(queueMenu);
-                }
             }
         }
 
@@ -12284,31 +9753,32 @@
          * @param {HTMLElement} totalDiv - The total display div element
          * @param {Array} actionsToCalculate - Array of {actionHrid, timeSeconds, count, baseActionsNeeded, divIndex} objects
          * @param {string} baseText - Base text (time) to prepend
-         * @param {HTMLElement} queueMenu - Queue menu element to reconnect observer after updates
+         * @param {HTMLElement} queueMenu - Menu containing this calculation's profit placeholders
          */
         async calculateAndDisplayTotalProfit(totalDiv, actionsToCalculate, baseText, queueMenu) {
-            // Generate unique ID for this calculation to prevent race conditions
-            const calculationId = Date.now() + Math.random();
+            const calculationId = Symbol();
             this.activeProfitCalculationId = calculationId;
 
             try {
                 let totalProfit = 0;
                 let hasProfitData = false;
 
-                // Create all profit calculation promises at once (parallel execution)
-                const profitPromises = actionsToCalculate.map(
-                    (action) =>
-                        Promise.race([
+                const profitPromises = actionsToCalculate.map(async (action) => {
+                    let timeout;
+                    try {
+                        return await Promise.race([
                             this.calculateProfitForAction(action),
-                            new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 500)),
-                        ]).catch(() => null) // Convert rejections to null
-                );
-
-                // Wait for all calculations to complete in parallel
+                            new Promise((resolve) => {
+                                timeout = setTimeout(() => resolve(null), 500);
+                            }),
+                        ]);
+                    } finally {
+                        clearTimeout(timeout);
+                    }
+                });
                 const results = await Promise.allSettled(profitPromises);
 
-                // Check if this calculation is still valid (character might have switched)
-                if (this.activeProfitCalculationId !== calculationId) {
+                if (this.activeProfitCalculationId !== calculationId || !queueMenu.isConnected || !totalDiv.isConnected) {
                     return;
                 }
 
@@ -12323,7 +9793,7 @@
                         // Update individual action's profit display
                         const action = actionsToCalculate[index];
                         if (action.divIndex !== undefined) {
-                            const profitDiv = document.querySelector(
+                            const profitDiv = queueMenu.querySelector(
                                 `.mwi-queue-action-profit[data-div-index="${action.divIndex}"]`
                             );
                             if (profitDiv) {
@@ -12363,16 +9833,12 @@
                 }
             } catch (error) {
                 console.warn('[Action Time Display] Error calculating total profit:', error);
-            } finally {
-                // CRITICAL: Reconnect mutation observer after ALL DOM updates are complete
-                // This prevents infinite loop by ensuring observer only reconnects once all profit divs are updated
-                this.setupQueueMenuObserver(queueMenu);
             }
         }
 
         /**
          * Calculate profit or estimated value for a single action based on action count
-         * @param {Object} action - Action object with {actionHrid, timeSeconds, count, baseActionsNeeded}
+         * @param {Object} action - Action identity, optional primary item hash and count
          * @returns {Promise<number|null>} Total value (profit or revenue) or null if unavailable
          */
         async calculateProfitForAction(action) {
@@ -12576,9 +10042,10 @@
          */
         disable() {
             this.cleanupRegistry.cleanupAll();
+            this.displayElement?.remove();
+            this.profitElement?.remove();
             this.displayElement = null;
             this.profitElement = null;
-            this.updateTimer = null;
             this.unregisterQueueObserver = null;
             this.actionNameObserver = null;
             this.queueMenuObserver = null;
@@ -12624,7 +10091,6 @@
             if (!this.settingChangeHandler) {
                 this.settingChangeHandler = (enabled) => {
                     if (enabled) {
-                        this.initialized = false;
                         this.initialize();
                     } else {
                         this.disable();
@@ -12658,11 +10124,14 @@
             this._startLoop();
         }
 
+        _resolveSpan() {
+            if (!this.spanEl?.isConnected) this.spanEl = this.textEl?.querySelector('span');
+            return this.spanEl;
+        }
+
         _parseTotalTime() {
-            if (!this.textEl) return;
-            const span = this.spanEl?.isConnected ? this.spanEl : this.textEl.querySelector('span');
+            const span = this._resolveSpan();
             if (!span) return;
-            this.spanEl = span;
 
             const values = normalizeGameNumbers(span.textContent).match(/\d+(?:\.\d+)?/g);
             if (!values?.length) return;
@@ -12670,8 +10139,8 @@
             // When the span already contains our own "remaining / total" rendering,
             // the final value is the duration. Parsing the first value would gradually
             // shrink totalTime after every action completion.
-            const val = Number(values.length > 1 ? values[values.length - 1] : values[0]);
-            if (!isNaN(val) && val > 0) {
+            const val = Number(values.at(-1));
+            if (val > 0) {
                 this.totalTime = val;
             }
         }
@@ -12696,11 +10165,9 @@
 
             for (const child of parent.children) {
                 if (child === this.textEl) continue;
-                if (child.children.length > 0) {
-                    for (const grandchild of child.children) {
-                        if (grandchild.className?.includes('innerBar')) {
-                            return grandchild;
-                        }
+                for (const grandchild of child.children) {
+                    if (grandchild.className?.includes('innerBar')) {
+                        return grandchild;
                     }
                 }
             }
@@ -12738,9 +10205,8 @@
                 if (!this.totalTime) return;
             }
 
-            const span = this.spanEl?.isConnected ? this.spanEl : this.textEl.querySelector('span');
+            const span = this._resolveSpan();
             if (!span) return;
-            this.spanEl = span;
 
             if (!this.fillBar || !this.fillBar.isConnected) {
                 this.fillBar = this._findFillBar();
@@ -12767,7 +10233,7 @@
 
             if (remaining === undefined && this.lastCompletedAt) {
                 const elapsed = (Date.now() - this.lastCompletedAt) / 1000;
-                remaining = Math.max(0, this.totalTime - elapsed);
+                remaining = this.totalTime - elapsed;
             }
 
             if (remaining !== undefined) {
@@ -12783,7 +10249,7 @@
                 this.parseTimeout = null;
             }
             if (this.textEl && this.totalTime) {
-                const span = this.spanEl?.isConnected ? this.spanEl : this.textEl.querySelector('span');
+                const span = this._resolveSpan();
                 if (span) {
                     span.textContent = formatters_js.formatFixed(this.totalTime, 1) + 's';
                 }
@@ -12822,18 +10288,14 @@
      */
 
 
-    let _qibSpriteUrl = null;
-    function scrollSpriteHtml(buffTypeHrid, size = 14) {
-        if (_qibSpriteUrl === null) {
-            const el = document.querySelector('use[href*="items_sprite"]');
-            _qibSpriteUrl = el ? el.getAttribute('href').split('#')[0] : '';
-        }
-        const itemSuffix = SCROLL_BUFF_ITEMS[buffTypeHrid];
-        if (!_qibSpriteUrl || !itemSuffix) return '';
-        return (
-            `<svg width="${size}" height="${size}" style="vertical-align:middle;margin-right:3px">` +
-            `<use href="${_qibSpriteUrl}#${itemSuffix}"></use></svg>`
-        );
+    function getQueueInput(panel) {
+        return actionPanelHelper_js.findActionInput(panel) || panel.querySelector('input[type="number"]:not([id^="mwi-"])');
+    }
+
+    function getGuildSpeed(actionType) {
+        return (dataManager.characterData?.guildActionTypeBuffsMap?.[actionType] || [])
+            .filter((buff) => buff.typeHrid === '/buff_types/action_speed')
+            .reduce((sum, buff) => sum + (buff.flatBoost || 0) + (buff.ratioBoost || 0), 0);
     }
 
     /**
@@ -12944,7 +10406,7 @@
         /**
          * Parse a comma-separated preset string into a sorted array of positive numbers.
          * Returns defaults if the string is blank or yields no valid values.
-         * Capped at 8 entries to avoid UI overflow.
+         * Custom lists are capped at 8 entries to avoid UI overflow.
          * @param {string} raw - Comma-separated string from settings
          * @param {number[]} defaults - Fallback values
          * @returns {number[]}
@@ -13010,14 +10472,11 @@
 
             const activePresetValues = this._parsePresets(
                 config.getSettingValue('actionPanel_quickInputs_countPresets', ''),
-                [10, 100, 1000]
+                this.presetValues
             );
             activePresetValues.forEach((value) => {
                 const button = this.createButton(formatters_js.formatKMB(value), () => {
-                    const currentInput =
-                        panel.querySelector('[class*="maxActionCountInput"] input') ||
-                        panel.querySelector('input[type="number"]') ||
-                        numberInput;
+                    const currentInput = getQueueInput(panel) || numberInput;
                     if (this.addMode) {
                         const current = parseInt(currentInput.value) || 0;
                         this.setInputValue(currentInput, current + value);
@@ -13029,10 +10488,7 @@
             });
 
             const maxButton = this.createButton(i18n_js.t('alchemyBestItems.maxPlaceholder'), () => {
-                const currentInput =
-                    panel.querySelector('[class*="maxActionCountInput"] input') ||
-                    panel.querySelector('input[type="number"]') ||
-                    numberInput;
+                const currentInput = getQueueInput(panel) || numberInput;
                 const nameEl = panel.querySelector('[class*="SkillActionDetail_name"]');
                 const currentName = nameEl?.textContent?.trim();
                 const currentDetails =
@@ -13086,10 +10542,8 @@
          * @private
          */
         _pruneDetachedPanelListeners() {
-            for (const [trackedPanel, unregisters] of this.panelUnregisters) {
-                if (trackedPanel.isConnected) continue;
-                unregisters.forEach((unregister) => unregister());
-                this.panelUnregisters.delete(trackedPanel);
+            for (const trackedPanel of this.panelUnregisters.keys()) {
+                if (!trackedPanel.isConnected) this._releasePanelListeners(trackedPanel);
             }
         }
 
@@ -13128,37 +10582,22 @@
 
             let actionDetails = null;
             try {
-                // Check if already injected for this same action
                 const actionNameElement = panel.querySelector('[class*="SkillActionDetail_name"]');
                 const currentActionName = actionNameElement?.textContent?.trim() || '';
                 const previousActionName = panel.dataset.mwiInjectedAction || '';
 
-                if (panel.querySelector('.mwi-collapsible-section') || panel.querySelector('.mwi-quick-input-btn')) {
+                if (panel.querySelector('[data-mwi-quick-inputs]')) {
                     if (currentActionName && currentActionName === previousActionName) {
                         return;
                     }
                     // Action changed (React reused the panel) — remove old injections and release
                     // the listeners/observers wired to the previous action's closures.
                     this._releasePanelListeners(panel);
-                    panel.querySelectorAll('.mwi-collapsible-section').forEach((el) => el.remove());
-                    panel.querySelectorAll('.mwi-quick-input-btn').forEach((el) => el.remove());
+                    panel.querySelectorAll('[data-mwi-quick-inputs]').forEach((el) => el.remove());
                 }
 
-                // Find the queue input field - prioritize maxActionCountInput container
-                // to avoid matching other number inputs (e.g., crafting plan gold/hr input)
-                let numberInput = null;
-                const maxInputContainer = panel.querySelector('[class*="maxActionCountInput"]');
-                if (maxInputContainer) {
-                    numberInput = maxInputContainer.querySelector('input');
-                }
-                if (!numberInput) {
-                    numberInput = panel.querySelector('input[type="number"]');
-                }
-                if (!numberInput) {
-                    // This is a panel type that doesn't have queue inputs (Enhancing, Alchemy, etc.)
-                    // Skip silently - not an error, just not applicable
-                    return;
-                }
+                const numberInput = getQueueInput(panel);
+                if (!numberInput) return;
 
                 // Cache game data once for all method calls
                 const gameData = dataManager.getInitClientData();
@@ -13167,7 +10606,6 @@
                     return;
                 }
 
-                // Get action details for time-based calculations
                 if (!actionNameElement) {
                     console.warn('[Quick Input Buttons] No action name element found');
                     return;
@@ -13193,7 +10631,6 @@
                     scrollSimulator.getScrollSetForActionType(actionDetails.type)
                 );
 
-                // Calculate action duration and efficiency
                 // One atomic equipment+drinks context for the whole panel, so speed, efficiency and the
                 // displayed breakdown never mix current gear with saved-loadout drinks (or vice versa).
                 const actionContext = resolveActionContext(actionDetails.type);
@@ -13205,17 +10642,14 @@
                 const efficiencyMultiplier = 1 + totalEfficiency / 100;
                 let levelContext = null;
 
-                // Find the container to insert after (same as original MWI Tools)
                 const inputContainer = numberInput.parentNode.parentNode.parentNode;
                 if (!inputContainer) {
                     return;
                 }
 
-                // Get equipment details for display
                 const equipment = actionContext.equipment;
                 const itemDetailMap = gameData.itemDetailMap || {};
 
-                // Calculate speed breakdown
                 const baseTime = actionDetails.baseTimeCost / 1e9;
                 const equipmentSpeedBonus = equipmentParser_js.parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap);
                 const personalSpeedBonus = dataManager.getPersonalBuffFlatBoost(
@@ -13224,9 +10658,7 @@
                 );
                 // Guild shrine speed is listed in the breakdown and applied by calculateActionStats, so the
                 // displayed total and "Base -> time" line must include it too.
-                const guildSpeedBonus = (dataManager.characterData?.guildActionTypeBuffsMap?.[actionDetails.type] || [])
-                    .filter((buff) => buff.typeHrid === '/buff_types/action_speed')
-                    .reduce((sum, buff) => sum + (buff.flatBoost || 0) + (buff.ratioBoost || 0), 0);
+                const guildSpeedBonus = getGuildSpeed(actionDetails.type);
                 const speedBonus = equipmentSpeedBonus + personalSpeedBonus + guildSpeedBonus;
 
                 let speedSection = null;
@@ -13306,7 +10738,7 @@
                                     : '';
                             speedLines.push(
                                 i18n_js.t('alchemyProfitDisplay.speedDetailLine', {
-                                    name: getItemName(item.hrid, item.name),
+                                    name: item.name,
                                     enh: '',
                                     value: `${formatters_js.formatFixed(item.speed, 2)}%`,
                                 }) + detailText
@@ -13377,10 +10809,12 @@
                         }
                     }
 
-                    // Add Efficiency breakdown
-                    speedLines.push(''); // Empty line
+                    const actionsPerHourWithEfficiency = Math.round(
+                        profitHelpers_js.calculateEffectiveActionsPerHour(profitHelpers_js.calculateActionsPerHour(actionTime), efficiencyMultiplier)
+                    );
+                    speedLines.push('');
                     speedLines.push(
-                        `<span style="font-weight: 500; color: var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY});">${i18n_js.t('alchemyProfitDisplay.efficiencyOutputLine', { efficiency: formatters_js.formatFixed(totalEfficiency, 2), multiplier: formatters_js.formatFixed(efficiencyMultiplier, 2), actionsPerHour: Math.round(profitHelpers_js.calculateActionsPerHour(actionTime) * efficiencyMultiplier) })}</span>`
+                        `<span style="font-weight: 500; color: var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY});">${i18n_js.t('alchemyProfitDisplay.efficiencyOutputLine', { efficiency: formatters_js.formatFixed(totalEfficiency, 2), multiplier: formatters_js.formatFixed(efficiencyMultiplier, 2), actionsPerHour: actionsPerHourWithEfficiency })}</span>`
                     );
 
                     // Detailed efficiency breakdown
@@ -13528,118 +10962,67 @@
                             ? computeProgressiveQueueTime(queueCount, levelContext, totalEfficiency, actionTime)
                             : Math.ceil(queueCount / efficiencyMultiplier) * actionTime;
 
-                    const updateTotalTime = () => {
-                        const inputValue = numberInput.value;
-
-                        if (inputValue === '∞') {
-                            totalTimeLine.textContent = i18n_js.t('taskProfitDisplay.totalTimeLine', { time: '∞' });
-                            return;
-                        }
-
-                        const queueCount = parseInt(inputValue) || 0;
-                        if (queueCount > 0) {
-                            const totalSeconds = computeTotalSeconds(queueCount);
-                            totalTimeLine.textContent = i18n_js.t('taskProfitDisplay.totalTimeLine', {
-                                time: formatters_js.timeReadable(totalSeconds),
-                            });
-                        } else {
-                            totalTimeLine.textContent = i18n_js.t('taskProfitDisplay.totalTimeLine', { time: '0s' });
-                        }
-                    };
-
                     speedLines.push(''); // Empty line before total time
                     speedContent.innerHTML = speedLines.join('<br>');
                     speedContent.appendChild(totalTimeLine);
 
-                    // Initial update
-                    updateTotalTime();
-
-                    // Create initial summary for Action Speed & Time
-                    const actionsPerHourWithEfficiency = Math.round(
-                        profitHelpers_js.calculateEffectiveActionsPerHour(profitHelpers_js.calculateActionsPerHour(actionTime), efficiencyMultiplier)
-                    );
-                    const initialSummary = i18n_js.t('alchemyProfitDisplay.speedTimeSummary', {
-                        actionsPerHour: actionsPerHourWithEfficiency,
-                        time: '0s',
-                    });
+                    const readDuration = () => {
+                        const value = numberInput.value;
+                        if (value === '∞') return '∞';
+                        const count = parseInt(value) || 0;
+                        return count > 0 ? formatters_js.timeReadable(computeTotalSeconds(count)) : '0s';
+                    };
+                    const summaryFor = (time) =>
+                        i18n_js.t('alchemyProfitDisplay.speedTimeSummary', {
+                            actionsPerHour: actionsPerHourWithEfficiency,
+                            time,
+                        });
+                    const initialTime = readDuration();
+                    totalTimeLine.textContent = i18n_js.t('taskProfitDisplay.totalTimeLine', { time: initialTime });
 
                     speedSection = uiComponents_js.createCollapsibleSection(
                         '⏱',
                         i18n_js.t('alchemyProfitDisplay.actionSpeedTimeTitle'),
-                        initialSummary,
+                        summaryFor(initialTime),
                         speedContent,
                         false // Collapsed by default
                     );
 
-                    // Get the summary div to update it dynamically
                     const speedSummaryDiv = speedSection.querySelector('.mwi-section-header + div');
 
-                    // Enhanced updateTotalTime to also update the summary
-                    const enhancedUpdateTotalTime = () => {
-                        updateTotalTime();
-
-                        // Update summary when collapsed
-                        if (speedSummaryDiv) {
-                            const inputValue = numberInput.value;
-                            if (inputValue === '∞') {
-                                speedSummaryDiv.textContent = i18n_js.t('alchemyProfitDisplay.speedTimeSummary', {
-                                    actionsPerHour: actionsPerHourWithEfficiency,
-                                    time: '∞',
-                                });
-                            } else {
-                                const queueCount = parseInt(inputValue) || 0;
-                                if (queueCount > 0) {
-                                    const totalSeconds = computeTotalSeconds(queueCount);
-                                    speedSummaryDiv.textContent = i18n_js.t('alchemyProfitDisplay.speedTimeSummary', {
-                                        actionsPerHour: actionsPerHourWithEfficiency,
-                                        time: formatters_js.timeReadable(totalSeconds),
-                                    });
-                                } else {
-                                    speedSummaryDiv.textContent = i18n_js.t('alchemyProfitDisplay.speedTimeSummary', {
-                                        actionsPerHour: actionsPerHourWithEfficiency,
-                                        time: '0s',
-                                    });
-                                }
-                            }
-                        }
+                    const updateTotalTime = () => {
+                        const time = readDuration();
+                        totalTimeLine.textContent = i18n_js.t('taskProfitDisplay.totalTimeLine', { time });
+                        if (speedSummaryDiv) speedSummaryDiv.textContent = summaryFor(time);
                     };
 
                     // Watch for input changes and reflect them in both the detail line and summary
-                    const inputObserverCleanup = domObserverHelpers_js.createMutationWatcher(
-                        numberInput,
-                        () => {
-                            enhancedUpdateTotalTime();
-                        },
-                        {
-                            attributes: true,
-                            attributeFilter: ['value'],
-                        }
-                    );
+                    const inputObserverCleanup = domObserverHelpers_js.createMutationWatcher(numberInput, updateTotalTime, {
+                        attributes: true,
+                        attributeFilter: ['value'],
+                    });
                     this._trackPanelUnregister(panel, this.cleanupRegistry.registerCleanup(inputObserverCleanup));
 
-                    const updateOnInputEnhanced = () => enhancedUpdateTotalTime();
-                    const updateOnChangeEnhanced = () => enhancedUpdateTotalTime();
-                    const updateOnClickEnhanced = () => {
-                        const clickTimeout = setTimeout(enhancedUpdateTotalTime, 50);
-                        this._trackPanelUnregister(panel, this.cleanupRegistry.registerTimeout(clickTimeout));
+                    for (const event of ['input', 'change']) {
+                        this._trackPanelUnregister(
+                            panel,
+                            this.cleanupRegistry.registerListener(numberInput, event, updateTotalTime)
+                        );
+                    }
+                    let clickTimeout;
+                    const updateAfterClick = () => {
+                        clearTimeout(clickTimeout);
+                        clickTimeout = setTimeout(updateTotalTime, 50);
                     };
-
                     this._trackPanelUnregister(
                         panel,
-                        this.cleanupRegistry.registerListener(numberInput, 'input', updateOnInputEnhanced)
+                        this.cleanupRegistry.registerCleanup(() => clearTimeout(clickTimeout))
                     );
                     this._trackPanelUnregister(
                         panel,
-                        this.cleanupRegistry.registerListener(numberInput, 'change', updateOnChangeEnhanced)
+                        this.cleanupRegistry.registerListener(panel, 'click', updateAfterClick)
                     );
-                    this._trackPanelUnregister(
-                        panel,
-                        this.cleanupRegistry.registerListener(panel, 'click', updateOnClickEnhanced)
-                    );
-
-                    // Initial update with enhanced version
-                    enhancedUpdateTotalTime();
-                } // End hasNormalXP check - speedSection only created for non-combat
+                }
 
                 const levelProgressSection = this.createLevelProgressSection(
                     actionDetails,
@@ -13647,73 +11030,55 @@
                     gameData,
                     numberInput,
                     totalEfficiency,
-                    levelContext
+                    levelContext,
+                    panel
                 );
 
-                let queueContent = null;
-
-                if (hasNormalXP) {
-                    queueContent = document.createElement('div');
-                    queueContent.style.cssText = `
+                const queueContent = document.createElement('div');
+                queueContent.style.cssText = `
                     color: var(--text-color-secondary, ${config.COLOR_TEXT_SECONDARY});
                     font-size: 0.9em;
                     margin-top: 8px;
                     margin-bottom: 8px;
                 `;
 
-                    // FIRST ROW: Time-based buttons (hours)
+                if (hasNormalXP) {
                     queueContent.appendChild(document.createTextNode(i18n_js.t('quickInputButtons.doPrefixLabel')));
 
                     const activePresetHours = this._parsePresets(
                         config.getSettingValue('actionPanel_quickInputs_hourPresets', ''),
-                        [0.5, 1, 2, 3, 4, 5, 6, 10, 12, 24]
+                        this.presetHours
                     );
                     activePresetHours.forEach((hours) => {
                         const button = this.createButton(this._formatHoursLabel(hours), () => {
-                            // How many actions fit in X hours?
-                            // With efficiency, queued actions complete more quickly
-                            // Time (seconds) = hours × 3600
-                            // Time-consuming actions = Time / actionTime
-                            // Queue count (actions) = Time-consuming actions × efficiencyMultiplier
-                            // Round to whole number (input doesn't accept decimals)
                             const totalSeconds = hours * 60 * 60;
                             const baseActions = totalSeconds / actionTime;
                             const actionCount = Math.round(baseActions * efficiencyMultiplier);
-                            this.setInputValue(numberInput, actionCount);
+                            this.setInputValue(getQueueInput(panel) || numberInput, actionCount);
                         });
                         queueContent.appendChild(button);
                     });
 
                     queueContent.appendChild(document.createTextNode(' '));
                     queueContent.appendChild(document.createElement('div')); // Line break
-
-                    // SECOND ROW: Count-based buttons (times)
-                    queueContent.appendChild(this._createCountPresetRow(panel, numberInput, gameData, actionDetails));
-                } else {
-                    // Combat: count presets only (no hour-based buttons)
-                    queueContent = document.createElement('div');
-                    queueContent.style.cssText = `
-                    color: var(--text-color-secondary, ${config.COLOR_TEXT_SECONDARY});
-                    font-size: 0.9em;
-                    margin-top: 8px;
-                    margin-bottom: 8px;
-                `;
-                    queueContent.appendChild(this._createCountPresetRow(panel, numberInput, gameData, actionDetails));
                 }
+                queueContent.appendChild(this._createCountPresetRow(panel, numberInput, gameData, actionDetails));
 
-                // Insert sections into DOM
                 const hideSpeedTime = !config.getSetting('actionPanel_showSpeedTime');
                 const hideLevelProgress = !config.getSetting('actionPanel_showLevelProgress');
 
+                queueContent.dataset.mwiQuickInputs = 'true';
                 inputContainer.insertAdjacentElement('afterend', queueContent);
                 let lastInserted = queueContent;
 
                 if (speedSection && !hideSpeedTime) {
+                    speedSection.dataset.mwiQuickInputs = 'true';
                     lastInserted.insertAdjacentElement('afterend', speedSection);
                     lastInserted = speedSection;
                 }
 
                 if (levelProgressSection && !hideLevelProgress) {
+                    levelProgressSection.dataset.mwiQuickInputs = 'true';
                     lastInserted.insertAdjacentElement('afterend', levelProgressSection);
                 }
 
@@ -13750,8 +11115,7 @@
         disable() {
             this.cleanupRegistry.cleanupAll();
             this.panelUnregisters.clear();
-            document.querySelectorAll('.mwi-collapsible-section').forEach((section) => section.remove());
-            document.querySelectorAll('.mwi-quick-input-btn').forEach((button) => button.remove());
+            document.querySelectorAll('[data-mwi-quick-inputs]').forEach((el) => el.remove());
             document.querySelectorAll('[class*="SkillActionDetail_regularComponent"]').forEach((el) => {
                 el.style.maxHeight = '';
                 el.style.overflowY = '';
@@ -13842,18 +11206,7 @@
          */
         getHouseRoomName(actionType) {
             const houseRooms = dataManager.getHouseRooms();
-            const roomMapping = {
-                '/action_types/cheesesmithing': '/house_rooms/forge',
-                '/action_types/cooking': '/house_rooms/kitchen',
-                '/action_types/crafting': '/house_rooms/workshop',
-                '/action_types/foraging': '/house_rooms/garden',
-                '/action_types/milking': '/house_rooms/dairy_barn',
-                '/action_types/tailoring': '/house_rooms/sewing_parlor',
-                '/action_types/woodcutting': '/house_rooms/log_shed',
-                '/action_types/brewing': '/house_rooms/brewery',
-            };
-
-            const roomHrid = roomMapping[actionType];
+            const roomHrid = houseEfficiency_js.getHouseRoomForActionType(actionType);
             if (!roomHrid) return i18n_js.t('taskProfitDisplay.unknownRoomLabel');
 
             const room = houseRooms.get(roomHrid);
@@ -13878,44 +11231,24 @@
          * @returns {Object} Speed breakdown by source
          */
         calculateSpeedBreakdown(actionData, equipment, itemDetailMap, drinks) {
-            const breakdown = {
-                equipmentAndTools: [],
-                consumables: [],
-                total: 0,
-            };
-
-            // Get all equipment speed bonuses using the existing parser
-            const allSpeedBonuses = equipmentParser_js.debugEquipmentSpeedBonuses(equipment, itemDetailMap);
-
-            // Determine which speed types are relevant for this action
             const actionType = actionData.type;
             const skillName = actionType.replace('/action_types/', '');
             const skillSpecificSpeed = skillName + 'Speed';
 
             // Filter for relevant speeds (skill-specific or generic skillingSpeed)
-            const relevantSpeeds = allSpeedBonuses.filter((item) => {
+            const relevantSpeeds = equipmentParser_js.debugEquipmentSpeedBonuses(equipment, itemDetailMap).filter((item) => {
                 return item.speedType === skillSpecificSpeed || item.speedType === 'skillingSpeed';
             });
 
-            // Add to breakdown
-            for (const item of relevantSpeeds) {
-                breakdown.equipmentAndTools.push(item);
-                breakdown.total += item.scaledBonus * 100; // Convert to percentage
-            }
-
-            // Consumables (teas)
-            const consumableSpeed = this.getConsumableSpeed(actionData, equipment, itemDetailMap, drinks);
-            breakdown.consumables = consumableSpeed;
-            breakdown.total += consumableSpeed.reduce((sum, c) => sum + c.speed, 0);
-
-            // Guild shrine action speed
-            const guildBuffs = dataManager.characterData?.guildActionTypeBuffsMap?.[actionData.type] || [];
-            const guildSpeed =
-                guildBuffs.reduce(
-                    (sum, b) =>
-                        b.typeHrid === '/buff_types/action_speed' ? sum + (b.flatBoost || 0) + (b.ratioBoost || 0) : sum,
-                    0
-                ) * 100;
+            const consumables = this.getConsumableSpeed(actionData, equipment, itemDetailMap, drinks);
+            const breakdown = {
+                equipmentAndTools: relevantSpeeds,
+                consumables,
+                total:
+                    relevantSpeeds.reduce((sum, item) => sum + item.scaledBonus * 100, 0) +
+                    consumables.reduce((sum, tea) => sum + tea.speed, 0),
+            };
+            const guildSpeed = getGuildSpeed(actionType) * 100;
             if (guildSpeed > 0) {
                 breakdown.guild = guildSpeed;
                 breakdown.total += guildSpeed;
@@ -13939,12 +11272,10 @@
 
             const consumables = [];
 
-            // Only Enhancing is relevant (all actions except combat)
             if (actionType === '/action_types/combat') {
                 return consumables;
             }
 
-            // Get drink concentration using existing utility
             const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, itemDetailMap);
 
             // Check drink slots for Enhancing Teas
@@ -13953,25 +11284,18 @@
                 '/items/super_enhancing_tea': 0.04,
                 '/items/ultra_enhancing_tea': 0.06,
             };
-            const enhancingTeas = {};
-            for (const [hrid, baseSpeed] of Object.entries(enhancingTeaBaseSpeeds)) {
-                const teaItemDetails = dataManager.getItemDetails(hrid);
-                enhancingTeas[hrid] = {
-                    name: getItemName(hrid, teaItemDetails?.name || hrid.split('/').pop().replace(/_/g, ' ')),
-                    baseSpeed,
-                };
-            }
-
             for (const drink of drinkSlots) {
                 if (!drink || !drink.itemHrid) continue;
 
-                const teaInfo = enhancingTeas[drink.itemHrid];
-                if (teaInfo) {
-                    const scaledSpeed = teaInfo.baseSpeed * (1 + drinkConcentration);
+                const hrid = drink.itemHrid;
+                const baseSpeed = enhancingTeaBaseSpeeds[hrid];
+                if (baseSpeed) {
+                    const scaledSpeed = baseSpeed * (1 + drinkConcentration);
+                    const teaItemDetails = dataManager.getItemDetails(hrid);
                     consumables.push({
-                        hrid: drink.itemHrid,
-                        name: teaInfo.name,
-                        baseSpeed: teaInfo.baseSpeed * 100,
+                        hrid,
+                        name: getItemName(hrid, teaItemDetails?.name || hrid.split('/').pop().replace(/_/g, ' ')),
+                        baseSpeed: baseSpeed * 100,
                         drinkConcentration: drinkConcentration * 100,
                         speed: scaledSpeed * 100,
                     });
@@ -14063,17 +11387,8 @@
                         (item) => item.itemHrid === actionDetails.upgradeItemHrid && item.enhancementLevel === 0
                     );
                     const availableAmount = upgradeItem?.count || 0;
-                    const baseRequirement = 1; // Upgrade items always require exactly 1
-
-                    // Upgrade items are NOT affected by Artisan Tea (only regular inputItems are)
-                    // Materials are consumed PER ACTION (including instant repeats)
-                    // Efficiency gives bonus actions for FREE (no material cost)
-                    const materialsPerAction = baseRequirement;
-
-                    if (materialsPerAction > 0) {
-                        const possibleActions = Math.floor(availableAmount / materialsPerAction);
-                        maxActions = Math.min(maxActions, possibleActions);
-                    }
+                    // One upgrade item is required per action, unaffected by Artisan Tea.
+                    maxActions = Math.min(maxActions, Math.floor(availableAmount));
                 }
 
                 // Check regular input items (materials like lumber, etc.)
@@ -14158,7 +11473,7 @@
             const baseXP = experienceGain.value;
             const modifiedXP = baseXP * xpData.totalMultiplier;
 
-            return { skillHrid, skill, currentLevel, currentXP, levelExperienceTable, xpData, baseXP, modifiedXP };
+            return { currentLevel, currentXP, levelExperienceTable, xpData, baseXP, modifiedXP };
         }
 
         /**
@@ -14169,9 +11484,10 @@
          * @param {HTMLInputElement} numberInput - Queue input element
          * @param {number} totalEfficiency - Current efficiency percentage
          * @param {Object|null} levelContext - Pre-computed from _buildLevelContext; null returns null
+         * @param {HTMLElement} [panel] - Owning action panel for queue listener cleanup
          * @returns {HTMLElement|null} Level progress section or null if not applicable
          */
-        createLevelProgressSection(actionDetails, actionTime, gameData, numberInput, totalEfficiency, levelContext) {
+        createLevelProgressSection(actionDetails, actionTime, gameData, numberInput, totalEfficiency, levelContext, panel) {
             try {
                 if (!levelContext) {
                     return null;
@@ -14231,11 +11547,8 @@
                     const totalXPBonus = (xpData.totalMultiplier - 1) * 100;
                     lines.push(i18n_js.t('alchemyProfitDisplay.totalXpBonusLine', { value: formatters_js.formatFixed(totalXPBonus, 2) }));
 
-                    // List all sources that contribute
-
-                    // Equipment skill-specific XP (e.g., Celestial Shears foragingExperience)
-                    if (xpData.charmBreakdown && xpData.charmBreakdown.length > 0) {
-                        for (const item of xpData.charmBreakdown) {
+                    for (const items of [xpData.charmBreakdown, xpData.wisdomBreakdown]) {
+                        for (const item of items || []) {
                             const enhText = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
                             lines.push(
                                 i18n_js.t('alchemyProfitDisplay.xpItemBonusLine', {
@@ -14247,64 +11560,22 @@
                         }
                     }
 
-                    // Equipment wisdom (e.g., Necklace Of Wisdom, Philosopher's Necklace skillingExperience)
-                    if (xpData.wisdomBreakdown && xpData.wisdomBreakdown.length > 0) {
-                        for (const item of xpData.wisdomBreakdown) {
-                            const enhText = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                            lines.push(
-                                i18n_js.t('alchemyProfitDisplay.xpItemBonusLine', {
-                                    name: getItemName(item.itemHrid, item.name),
-                                    enh: enhText,
-                                    value: formatters_js.formatFixed(item.value, 2),
-                                })
-                            );
-                        }
-                    }
-
-                    // House rooms
-                    if (xpData.breakdown.houseWisdom > 0) {
+                    const { houseWisdom, communityWisdom, consumableWisdom, achievementWisdom, mooPassWisdom } =
+                        xpData.breakdown;
+                    if (houseWisdom > 0)
+                        lines.push(i18n_js.t('alchemyProfitDisplay.xpHouseRoomsLine', { value: formatters_js.formatFixed(houseWisdom, 2) }));
+                    if (communityWisdom > 0)
                         lines.push(
-                            i18n_js.t('alchemyProfitDisplay.xpHouseRoomsLine', {
-                                value: formatters_js.formatFixed(xpData.breakdown.houseWisdom, 2),
-                            })
+                            i18n_js.t('alchemyProfitDisplay.xpCommunityBuffLine', { value: formatters_js.formatFixed(communityWisdom, 2) })
                         );
-                    }
-
-                    // Community buff
-                    if (xpData.breakdown.communityWisdom > 0) {
+                    if (consumableWisdom > 0)
+                        lines.push(i18n_js.t('alchemyProfitDisplay.xpWisdomTeaLine', { value: formatters_js.formatFixed(consumableWisdom, 2) }));
+                    if (achievementWisdom > 0)
                         lines.push(
-                            i18n_js.t('alchemyProfitDisplay.xpCommunityBuffLine', {
-                                value: formatters_js.formatFixed(xpData.breakdown.communityWisdom, 2),
-                            })
+                            i18n_js.t('alchemyProfitDisplay.xpAchievementLine', { value: formatters_js.formatFixed(achievementWisdom, 2) })
                         );
-                    }
-
-                    // Tea/Coffee
-                    if (xpData.breakdown.consumableWisdom > 0) {
-                        lines.push(
-                            i18n_js.t('alchemyProfitDisplay.xpWisdomTeaLine', {
-                                value: formatters_js.formatFixed(xpData.breakdown.consumableWisdom, 2),
-                            })
-                        );
-                    }
-
-                    // Achievement wisdom
-                    if (xpData.breakdown.achievementWisdom > 0) {
-                        lines.push(
-                            i18n_js.t('alchemyProfitDisplay.xpAchievementLine', {
-                                value: formatters_js.formatFixed(xpData.breakdown.achievementWisdom, 2),
-                            })
-                        );
-                    }
-
-                    // MooPass wisdom
-                    if (xpData.breakdown.mooPassWisdom > 0) {
-                        lines.push(
-                            i18n_js.t('alchemyProfitDisplay.xpMooPassLine', {
-                                value: formatters_js.formatFixed(xpData.breakdown.mooPassWisdom, 2),
-                            })
-                        );
-                    }
+                    if (mooPassWisdom > 0)
+                        lines.push(i18n_js.t('alchemyProfitDisplay.xpMooPassLine', { value: formatters_js.formatFixed(mooPassWisdom, 2) }));
 
                     // Personal buff (Scroll of Wisdom)
                     if (xpData.breakdown.personalWisdom > 0) {
@@ -14416,7 +11687,7 @@
                         targetLevelResult.innerHTML = `
                         ${i18n_js.t('alchemyProfitDisplay.actionsTimeResult', { actions: formatters_js.formatWithSeparator(result.actionsNeeded), time: formatters_js.timeReadable(result.timeNeeded) })}
                     `;
-                        targetLevelResult.style.color = 'var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY})';
+                        targetLevelResult.style.color = `var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY})`;
 
                         // Auto-fill queue input when target level changes
                         this.setInputValue(numberInput, result.actionsNeeded);
@@ -14459,8 +11730,16 @@
                     targetLevelResult.style.color = `var(--text-color-primary, ${config.COLOR_TEXT_PRIMARY})`;
                 };
 
-                numberInput.addEventListener('input', updateFromQuantity);
-                numberInput.addEventListener('change', updateFromQuantity);
+                for (const event of ['input', 'change']) {
+                    if (panel) {
+                        this._trackPanelUnregister(
+                            panel,
+                            this.cleanupRegistry.registerListener(numberInput, event, updateFromQuantity)
+                        );
+                    } else {
+                        numberInput.addEventListener(event, updateFromQuantity);
+                    }
+                }
 
                 // If restoring a saved target level, compute and display the result immediately
                 if (initialTargetLevel !== nextLevel) {
@@ -14550,9 +11829,7 @@
      */
     function containerIsRareTable(container, rareHrids) {
         if (!container || rareHrids.size === 0) return false;
-        const hrids = Array.from(container.children)
-            .map((row) => getRowItemHrid(row))
-            .filter(Boolean);
+        const hrids = Array.from(container.children).map(getRowItemHrid).filter(Boolean);
         return hrids.length > 0 && hrids.every((hrid) => rareHrids.has(hrid));
     }
 
@@ -14561,6 +11838,17 @@
             minimumFractionDigits: 1,
             maximumFractionDigits: 1,
         });
+
+    function cloneTotal(element) {
+        const clone = element.cloneNode(true);
+        clone.classList.add('mwi-output-total');
+        clone.style.cssText = `
+            color: ${config.COLOR_TEXT_SECONDARY};
+            font-weight: 600;
+            margin-top: 2px;
+        `;
+        return clone;
+    }
 
     class OutputTotals {
         constructor() {
@@ -14607,26 +11895,21 @@
         attachToActionPanel(detailPanel) {
             this.pruneDisconnectedInputs();
 
-            // Find the input box using utility
             const inputBox = actionPanelHelper_js.findActionInput(detailPanel);
             if (!inputBox) {
                 return;
             }
 
-            // Avoid duplicate observers
             if (this.observedInputs.has(inputBox)) {
                 return;
             }
 
-            // Attach input listeners using utility
-            const cleanup = actionPanelHelper_js.attachInputListeners(detailPanel, inputBox, (_value) => {
+            const cleanup = actionPanelHelper_js.attachInputListeners(detailPanel, inputBox, () => {
                 this.updateOutputTotals(detailPanel, inputBox);
             });
 
-            // Store cleanup function
             this.observedInputs.set(inputBox, cleanup);
 
-            // Initial update if there's already a value
             actionPanelHelper_js.performInitialUpdate(inputBox, () => {
                 this.updateOutputTotals(detailPanel, inputBox);
             });
@@ -14677,37 +11960,30 @@
             // Get alchemy success rate (1.0 for non-alchemy actions)
             const successRate = this.getSuccessRate(detailPanel);
 
-            // Find main drop container
             let dropTable = detailPanel.querySelector('[class*="SkillActionDetail_dropTable"]');
             if (!dropTable) return;
 
             const outputItems = detailPanel.querySelector('[class*="SkillActionDetail_outputItems"]');
             if (outputItems) dropTable = outputItems;
 
-            // Track processed containers to avoid duplicates
-            const processedContainers = new Set();
-
             // Process main outputs (affected by success rate)
             this.processDropContainer(dropTable, amount, isIndeterminate, placeholderLabel, successRate);
-            processedContainers.add(dropTable);
 
             // Process Essences and Rares - find all dropTable containers
             // Note: essences and rares are NOT affected by success rate (drop on every action)
             const allDropTables = detailPanel.querySelectorAll('[class*="SkillActionDetail_dropTable"]');
             const actionHrid = this.getActionHridFromPanel(detailPanel);
-            const rareDropTable = (actionHrid && dataManager.getActionDetails(actionHrid)?.rareDropTable) || [];
+            const actionDetails = actionHrid ? dataManager.getActionDetails(actionHrid) : null;
+            const rareDropTable = actionDetails?.rareDropTable || [];
             const rareHrids = new Set(rareDropTable.map((drop) => drop.itemHrid));
             const rareContainers = [];
 
             allDropTables.forEach((container) => {
-                if (processedContainers.has(container)) {
-                    return;
-                }
+                if (container === dropTable) return;
 
                 // Check for essences (locale-independent, by item HRID)
                 if (containerHasEssenceItem(container)) {
                     this.processDropContainer(container, amount, isIndeterminate, placeholderLabel);
-                    processedContainers.add(container);
                     return;
                 }
 
@@ -14719,7 +11995,6 @@
                 }
                 if (isRare) {
                     this.processDropContainer(container, amount, isIndeterminate, placeholderLabel);
-                    processedContainers.add(container);
                     rareContainers.push(container);
                 }
             });
@@ -14728,8 +12003,7 @@
                 this.addRareToOutputTotals(dropTable, rareContainers);
             }
 
-            // Process XP element
-            this.processXpElement(detailPanel, amount, isIndeterminate, placeholderLabel);
+            this.processXpElement(detailPanel, amount, isIndeterminate, placeholderLabel, actionDetails ?? null);
         }
 
         /**
@@ -14776,35 +12050,12 @@
                     return;
                 }
 
-                // Check if this child has multiple drop elements
-                const hasDropElements =
-                    child.children.length > 1 && child.querySelector('[class*="SkillActionDetail_drop"]');
-
-                if (hasDropElements) {
-                    // Process multiple drop elements (typical for outputs/essences/rares)
-                    const dropElements = child.querySelectorAll('[class*="SkillActionDetail_drop"]');
-                    dropElements.forEach((dropEl) => {
-                        // Skip if this drop element already has a total
-                        if (dropEl.nextSibling?.classList?.contains('mwi-output-total')) {
-                            return;
-                        }
-                        const clone = this.processChildElement(
-                            dropEl,
-                            amount,
-                            isIndeterminate,
-                            placeholderLabel,
-                            successRate
-                        );
-                        if (clone) {
-                            dropEl.after(clone);
-                        }
-                    });
-                } else {
-                    // Process single element
-                    const clone = this.processChildElement(child, amount, isIndeterminate, placeholderLabel, successRate);
-                    if (clone) {
-                        child.parentNode.insertBefore(clone, child.nextSibling);
-                    }
+                const drops =
+                    child.children.length > 1 ? child.querySelectorAll('[class*="SkillActionDetail_drop"]') : null;
+                for (const drop of drops?.length ? drops : [child]) {
+                    if (drop !== child && drop.nextSibling?.classList?.contains('mwi-output-total')) continue;
+                    const clone = this.processChildElement(drop, amount, isIndeterminate, placeholderLabel, successRate);
+                    if (clone) drop.after(clone);
                 }
             });
         }
@@ -14832,59 +12083,31 @@
             const rateMatch = dropRateText.match(/~?([\d.]+)%/);
             const dropRate = rateMatch ? parseFloat(rateMatch[1]) / 100 : 1; // Default to 100%
 
-            // Create styled clone (same as MWIT-E)
-            const clone = outputElement.cloneNode(true);
-            clone.classList.add('mwi-output-total');
+            const clone = cloneTotal(outputElement);
             const itemHrid = getRowItemHrid(child);
             if (itemHrid) clone.dataset.itemHrid = itemHrid;
-
-            const color = config.COLOR_TEXT_SECONDARY;
-
-            clone.style.cssText = `
-            color: ${color};
-            font-weight: 600;
-            margin-top: 2px;
-        `;
 
             if (isIndeterminate) {
                 clone.innerText = placeholderLabel;
                 return clone;
             }
 
-            // Parse output values
             const output = normalizeGameNumbers(outputElement.innerText).split('-');
 
-            // Calculate and set the expected output
             if (output.length > 1) {
                 // Range output (e.g., "1.3 - 4")
                 const minOutput = parseFloat(output[0].trim());
                 const maxOutput = parseFloat(output[1].trim());
-                const expectedMin = (minOutput * amount * dropRate * successRate).toLocaleString(undefined, {
-                    minimumFractionDigits: 1,
-                    maximumFractionDigits: 1,
-                });
-                const expectedMax = (maxOutput * amount * dropRate * successRate).toLocaleString(undefined, {
-                    minimumFractionDigits: 1,
-                    maximumFractionDigits: 1,
-                });
-                const expectedAvg = (((minOutput + maxOutput) / 2) * amount * dropRate * successRate).toLocaleString(
-                    undefined,
-                    {
-                        minimumFractionDigits: 1,
-                        maximumFractionDigits: 1,
-                    }
-                );
-                clone.innerText = `${expectedMin} - ${expectedMax} (${expectedAvg})`;
-                clone.dataset.total = String(((minOutput + maxOutput) / 2) * amount * dropRate * successRate);
+                const min = minOutput * amount * dropRate * successRate;
+                const max = maxOutput * amount * dropRate * successRate;
+                const average = ((minOutput + maxOutput) / 2) * amount * dropRate * successRate;
+                clone.innerText = `${formatTotal(min)} - ${formatTotal(max)} (${formatTotal(average)})`;
+                clone.dataset.total = String(average);
             } else {
-                // Single value output
                 const value = parseFloat(output[0].trim());
-                const expectedValue = (value * amount * dropRate * successRate).toLocaleString(undefined, {
-                    minimumFractionDigits: 1,
-                    maximumFractionDigits: 1,
-                });
-                clone.innerText = `${expectedValue}`;
-                clone.dataset.total = String(value * amount * dropRate * successRate);
+                const total = value * amount * dropRate * successRate;
+                clone.innerText = formatTotal(total);
+                clone.dataset.total = String(total);
             }
 
             return clone;
@@ -14903,7 +12126,6 @@
                 return hridFromFiber;
             }
 
-            // Find action name element
             const nameElement = detailPanel.querySelector('[class*="SkillActionDetail_name"]');
 
             if (!nameElement) {
@@ -14919,35 +12141,23 @@
          * Process XP element and display total XP
          * @param {HTMLElement} detailPanel - The action detail panel
          * @param {number} amount - Number of actions
+         * @param {boolean} isIndeterminate
+         * @param {string} placeholderLabel
+         * @param {Object|null} [actionDetails] Previously resolved action details, if available.
          */
-        processXpElement(detailPanel, amount, isIndeterminate, placeholderLabel) {
-            // Find XP element
+        processXpElement(detailPanel, amount, isIndeterminate, placeholderLabel, actionDetails) {
             const xpElement = detailPanel.querySelector('[class*="SkillActionDetail_expGain"]');
             if (!xpElement) {
                 return;
             }
 
-            // Get action HRID
-            const actionHrid = this.getActionHridFromPanel(detailPanel);
-            if (!actionHrid) {
-                return;
+            if (actionDetails === undefined) {
+                const actionHrid = this.getActionHridFromPanel(detailPanel);
+                actionDetails = actionHrid ? dataManager.getActionDetails(actionHrid) : null;
             }
+            if (!actionDetails?.experienceGain) return;
 
-            const actionDetails = dataManager.getActionDetails(actionHrid);
-            if (!actionDetails || !actionDetails.experienceGain) {
-                return;
-            }
-
-            // Create clone for total display
-            const clone = xpElement.cloneNode(true);
-            clone.classList.add('mwi-output-total');
-
-            // Apply secondary color for XP
-            clone.style.cssText = `
-            color: ${config.COLOR_TEXT_SECONDARY};
-            font-weight: 600;
-            margin-top: 2px;
-        `;
+            const clone = cloneTotal(xpElement);
 
             if (isIndeterminate) {
                 clone.childNodes[0].textContent = placeholderLabel;
@@ -14960,14 +12170,9 @@
                 const modifiedXP = baseXP * xpData.totalMultiplier;
                 const totalXP = modifiedXP * amount;
 
-                // Set total XP text (formatted with 1 decimal place and thousand separators)
-                clone.childNodes[0].textContent = totalXP.toLocaleString(undefined, {
-                    minimumFractionDigits: 1,
-                    maximumFractionDigits: 1,
-                });
+                clone.childNodes[0].textContent = formatTotal(totalXP);
             }
 
-            // Insert after original XP element
             xpElement.parentNode.insertBefore(clone, xpElement.nextSibling);
         }
 
@@ -14975,7 +12180,6 @@
          * Disable the output totals display
          */
         disable() {
-            // Clean up all input observers
             for (const cleanup of this.observedInputs.values()) {
                 cleanup();
             }
@@ -14986,7 +12190,6 @@
                 this.unregisterObserver = null;
             }
 
-            // Remove all injected elements
             document.querySelectorAll('.mwi-output-total').forEach((el) => el.remove());
 
             this.isInitialized = false;
@@ -15050,6 +12253,292 @@
         return profitChanged || expChanged || overallChanged;
     }
 
+    /** Ranking and layout common to gathering and production action tiles. */
+    class ActionStatDisplay {
+        constructor({ production }) {
+            this.production = production;
+            this.actionElements = new Map();
+            this.resizeObserver = null;
+            this.pendingFits = new WeakSet();
+            this.waitingForWidth = new WeakSet();
+        }
+
+        /** Apply the shared stats style after settings have loaded. */
+        styleDisplay(display) {
+            display.style.cssText = `
+                position: absolute;
+                top: 100%;
+                left: 0;
+                right: 0;
+                font-size: 11px;
+                padding: 4px 8px;
+                text-align: center;
+                background: rgba(0, 0, 0, 0.7);
+                border-top: 1px solid var(--border-color, ${config.COLOR_BORDER});
+                z-index: 10;
+                line-height: 1.3;
+                overflow: hidden;
+            `;
+        }
+
+        /** Keep fitted lines intact across updates with unchanged markup. */
+        renderStatLines(actionPanel, data, html) {
+            // Rewriting innerHTML inserts new elements every time, which wakes every DOM observer handler.
+            // When the rendered lines are unchanged keep the existing elements (and their emoji/font fit).
+            if (data.lastHtml === html && (!html || data.displayElement.firstElementChild)) {
+                // A detached tile can miss its initial animation frame and return unchanged.
+                if (
+                    html &&
+                    this.waitingForWidth.has(data.displayElement) &&
+                    data.displayElement.style.visibility === 'hidden'
+                ) {
+                    this.fitLineFontSizes(actionPanel, data.displayElement);
+                }
+                return;
+            }
+            data.lastHtml = html;
+            data.displayElement.innerHTML = html;
+            if (!html) {
+                data.displayElement.style.display = 'none';
+                this.syncStatsLayout(actionPanel, data.displayElement);
+                return;
+            }
+            data.displayElement.style.display = 'block';
+            data.displayElement.style.visibility = 'hidden';
+            this.fitLineFontSizes(actionPanel, data.displayElement);
+        }
+
+        /**
+         * Find best actions and add visual indicators
+         */
+        addBestActionIndicators() {
+            let bestProfit = null;
+            let bestProfitExp = null;
+            let bestProfitHrid = null;
+            let bestExp = null;
+            let bestOverall = null;
+            let bestProfitPanels = [];
+            let bestExpPanels = [];
+            let bestOverallPanels = [];
+
+            // First pass: find the best values
+            for (const [actionPanel, data] of this.actionElements.entries()) {
+                if (!document.body.contains(actionPanel) || !data.displayElement) {
+                    continue;
+                }
+
+                const { profitPerHour, expPerHour, hasMissingPrices, outputPriceEstimated } = data;
+                const unreliablePrice = hasMissingPrices || (this.production && outputPriceEstimated);
+
+                // Gathering can still highlight the least costly option when all actions lose money.
+                if (!unreliablePrice && profitPerHour !== null && (!this.production || profitPerHour > 0)) {
+                    if (bestProfit === null || profitPerHour > bestProfit) {
+                        bestProfit = profitPerHour;
+                        bestProfitExp = expPerHour;
+                        bestProfitHrid = data.actionHrid;
+                        bestProfitPanels = [actionPanel];
+                    } else if (profitPerHour === bestProfit) {
+                        bestProfitPanels.push(actionPanel);
+                    }
+                }
+
+                // Find best exp/hr
+                if (expPerHour !== null && expPerHour > 0) {
+                    if (bestExp === null || expPerHour > bestExp) {
+                        bestExp = expPerHour;
+                        bestExpPanels = [actionPanel];
+                    } else if (expPerHour === bestExp) {
+                        bestExpPanels.push(actionPanel);
+                    }
+                }
+            }
+
+            // Second pass: compute gold-neutral effective XP/hr and find best overall
+            for (const [actionPanel, data] of this.actionElements.entries()) {
+                if (!document.body.contains(actionPanel) || !data.displayElement) {
+                    continue;
+                }
+
+                // A previously profitable comparison may no longer be available after a price update.
+                data.effectiveXpPerHour = null;
+                const { profitPerHour, expPerHour, hasMissingPrices, outputPriceEstimated } = data;
+                const unreliablePrice = hasMissingPrices || (this.production && outputPriceEstimated);
+                if (unreliablePrice || profitPerHour === null || expPerHour === null || expPerHour <= 0) {
+                    continue;
+                }
+
+                let effectiveXp;
+                if (profitPerHour >= 0) {
+                    effectiveXp = expPerHour;
+                } else if (bestProfit > 0) {
+                    const loss = Math.abs(profitPerHour);
+                    const recoveryRatio = loss / bestProfit;
+                    effectiveXp = (expPerHour + recoveryRatio * (bestProfitExp || 0)) / (1 + recoveryRatio);
+                } else {
+                    continue;
+                }
+
+                data.effectiveXpPerHour = effectiveXp;
+
+                if (bestOverall === null || effectiveXp > bestOverall) {
+                    bestOverall = effectiveXp;
+                    bestOverallPanels = [actionPanel];
+                } else if (effectiveXp === bestOverall) {
+                    bestOverallPanels.push(actionPanel);
+                }
+            }
+
+            // Only update text and refit lines on tiles whose indicators changed.
+            const bestProfitName = bestProfitHrid
+                ? getActionName(bestProfitHrid, dataManager.getActionDetails(bestProfitHrid)?.name || bestProfitHrid)
+                : null;
+
+            for (const [actionPanel, data] of this.actionElements.entries()) {
+                if (!document.body.contains(actionPanel) || !data.displayElement) {
+                    continue;
+                }
+
+                const changed = updateActionStatIndicators(data, {
+                    bestProfit,
+                    bestProfitExp,
+                    bestProfitName,
+                    isBestProfit: bestProfitPanels.includes(actionPanel),
+                    isBestExp: bestExpPanels.includes(actionPanel),
+                    isBestOverall: bestOverallPanels.includes(actionPanel),
+                });
+                if (changed) this.fitLineFontSizes(actionPanel, data.displayElement);
+            }
+        }
+
+        /**
+         * Fit each stat line to the action panel width
+         * @param {HTMLElement} actionPanel - Action panel container
+         * @param {HTMLElement} displayElement - Stats container
+         */
+        fitLineFontSizes(actionPanel, displayElement, retries = 4) {
+            // A render and the best-action pass can request the same fit before a single paint.
+            if (this.pendingFits.has(displayElement)) return;
+            this.pendingFits.add(displayElement);
+            requestAnimationFrame(() => {
+                this.pendingFits.delete(displayElement);
+                if (!displayElement.isConnected) {
+                    this.waitingForWidth.add(displayElement);
+                    return;
+                }
+                if (displayElement.style.display === 'none') return;
+                const rawWidth = actionPanel.getBoundingClientRect().width || displayElement.getBoundingClientRect().width;
+                const availableWidth = Math.max(0, rawWidth - 16);
+                if (!availableWidth) {
+                    this.waitingForWidth.add(displayElement);
+                    if (retries > 0) {
+                        setTimeout(() => this.fitLineFontSizes(actionPanel, displayElement, retries - 1), 60);
+                    } else {
+                        // Out of retries — reveal anyway so it's never permanently hidden.
+                        displayElement.style.visibility = '';
+                    }
+                    return;
+                }
+
+                this.waitingForWidth.delete(displayElement);
+                const baseFontSize = 11;
+                const minFontSize = 5;
+                const lines = displayElement.querySelectorAll('.mwi-action-stat-line');
+
+                lines.forEach((line) => {
+                    const textSpan = line.querySelector('span');
+                    if (!textSpan) {
+                        return;
+                    }
+
+                    textSpan.style.setProperty('display', 'inline-block');
+                    textSpan.style.setProperty('transform-origin', 'left center');
+                    textSpan.style.setProperty('transform', 'scaleX(1)');
+
+                    let fontSize = baseFontSize;
+                    textSpan.style.setProperty('font-size', `${fontSize}px`, 'important');
+                    let textWidth = textSpan.getBoundingClientRect().width;
+
+                    while (textWidth > availableWidth && fontSize > minFontSize) {
+                        fontSize -= 1;
+                        textSpan.style.setProperty('font-size', `${fontSize}px`, 'important');
+                        textWidth = textSpan.getBoundingClientRect().width;
+                    }
+
+                    if (textWidth > availableWidth) {
+                        const scaleX = Math.max(0.6, availableWidth / textWidth);
+                        textSpan.style.setProperty('transform', `scaleX(${scaleX})`);
+                    }
+                });
+
+                // Reveal now that sizing is complete.
+                displayElement.style.visibility = '';
+
+                this.syncStatsLayout(actionPanel, displayElement);
+                this.scheduleStatsLayoutSync(actionPanel, displayElement);
+            });
+        }
+
+        /** @returns {ResizeObserver} The observer for this feature's tiles. */
+        getResizeObserver() {
+            if (!this.resizeObserver) {
+                // A resize can require a new font fit even while every label stays unchanged.
+                const widths = new WeakMap();
+                this.resizeObserver = new ResizeObserver((entries) => {
+                    for (const entry of entries) {
+                        const displayElement = entry.target;
+                        const actionPanel = displayElement.parentElement;
+                        if (actionPanel) {
+                            const width = entry.contentRect.width;
+                            // An initially hidden tile may deliver its first resize only once shown.
+                            const changed = widths.has(displayElement) && widths.get(displayElement) !== width;
+                            if (width && (changed || this.waitingForWidth.has(displayElement))) {
+                                this.fitLineFontSizes(actionPanel, displayElement);
+                            }
+                            widths.set(displayElement, width);
+                            this.syncStatsLayout(actionPanel, displayElement);
+                            this.scheduleStatsLayoutSync(actionPanel, displayElement);
+                        }
+                    }
+                });
+            }
+            return this.resizeObserver;
+        }
+
+        /** Reserve room below a connected tile for its visible stats. */
+        syncStatsLayout(actionPanel, displayElement) {
+            if (!actionPanel || !displayElement) return;
+            if (!document.body.contains(actionPanel) || !document.body.contains(displayElement)) return;
+
+            actionPanel.style.alignSelf = 'flex-start';
+            actionPanel.style.overflow = 'visible';
+
+            if (actionPanel.style.position !== 'relative' && actionPanel.style.position !== 'absolute') {
+                actionPanel.style.position = 'relative';
+            }
+
+            if (displayElement.style.display === 'none') {
+                actionPanel.style.marginBottom = '';
+                return;
+            }
+
+            const height = Math.ceil(displayElement.getBoundingClientRect().height || displayElement.offsetHeight || 0);
+
+            if (height > 0) {
+                actionPanel.style.marginBottom = `${height}px`;
+            }
+        }
+
+        /** Recheck margins as the game settles the tile layout across frames. */
+        scheduleStatsLayoutSync(actionPanel, displayElement) {
+            requestAnimationFrame(() => {
+                this.syncStatsLayout(actionPanel, displayElement);
+                requestAnimationFrame(() => {
+                    this.syncStatsLayout(actionPanel, displayElement);
+                });
+            });
+        }
+    }
+
     /**
      * Max Produceable Display Module
      *
@@ -15061,18 +12550,6 @@
      * - Display: "Can produce: 12" (limited by 120/10 = 12)
      */
 
-
-    /**
-     * Action type constants for classification
-     */
-    const GATHERING_TYPES$2 = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-    const PRODUCTION_TYPES$5 = [
-        '/action_types/brewing',
-        '/action_types/cooking',
-        '/action_types/cheesesmithing',
-        '/action_types/crafting',
-        '/action_types/tailoring',
-    ];
 
     /**
      * Build inventory index map for O(1) lookups. Only indexes the unenhanced (+0) stack of each
@@ -15091,31 +12568,27 @@
         return index;
     }
 
-    class MaxProduceable {
+    const STAT_SETTINGS$1 = [
+        'profitCalc_pricingMode',
+        'profitCalc_excludeSellTax',
+        'actionPanel_maxProduceable',
+        'actionPanel_showProfitPerHour_production',
+        'actionPanel_showExpPerHour_production',
+        'loadoutSnapshot',
+    ];
+
+    class MaxProduceable extends ActionStatDisplay {
         constructor() {
-            this.actionElements = new Map(); // actionPanel → {actionHrid, displayElement, pinElement}
+            super({ production: true });
             this.unregisterObserver = null;
-            this.lastCrimsonMilkCount = null; // For debugging inventory updates
             this.itemsUpdatedHandler = null;
-            this.actionCompletedHandler = null;
-            this.buffsUpdatedHandler = null; // Handler for the native live-buff family (TLA-028)
-            this.characterSwitchingHandler = null; // Handler for character switch cleanup
-            this.pricingModeHandler = null; // Handler for pricing mode changes
-            this.excludeSellTaxHandler = null; // Handler for the sell-tax exclusion toggle
-            this.maxProduceableHandler = null;
-            this.showProfitPerHourHandler = null;
-            this.showExpPerHourHandler = null;
-            this.loadoutStateHandler = null;
-            this.loadoutSnapshotSettingHandler = null;
+            this.characterSwitchingHandler = null;
+            this.settingsHandler = null;
             this.profitCalcTimeout = null; // Debounce timer for deferred profit calculations
             this.actionNameToHridCache = null; // Cached reverse lookup map (name → hrid)
             this.isInitialized = false;
             this.itemsUpdatedDebounceTimer = null; // Debounce timer for items_updated events
             this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
-            this.resizeObserver = null;
-            this.pendingFits = new WeakSet();
-            this.waitingForWidth = new WeakSet();
         }
 
         /**
@@ -15140,64 +12613,26 @@
                     this.updateAllCounts();
                 }, this.DEBOUNCE_DELAY);
             };
-            this.consumablesUpdatedHandler = () => {
-                clearTimeout(this.itemsUpdatedDebounceTimer);
-                this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                    this.updateAllCounts();
-                }, this.DEBOUNCE_DELAY);
-            };
             // House/achievement/MooPass/community/consumable/equipment/personal/guild buff changes
             // (TLA-028) don't fire items_updated/consumables_updated - route through the same
             // debounce so an achievement tier unlock etc. refreshes profit/hr and exp/hr too.
-            this.buffsUpdatedHandler = () => {
-                clearTimeout(this.itemsUpdatedDebounceTimer);
-                this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                    this.updateAllCounts();
-                }, this.DEBOUNCE_DELAY);
-            };
             this.characterSwitchingHandler = () => {
                 this.clearAllReferences();
             };
 
             // Event-driven updates (no polling needed)
             dataManager.on('items_updated', this.itemsUpdatedHandler);
-            dataManager.on('consumables_updated', this.consumablesUpdatedHandler);
-            dataManager.on('buffs_updated', this.buffsUpdatedHandler);
+            dataManager.on('consumables_updated', this.itemsUpdatedHandler);
+            dataManager.on('buffs_updated', this.itemsUpdatedHandler);
             dataManager.on('character_switching', this.characterSwitchingHandler);
 
             // Saved-loadout state can change without an items_updated event (editing a loadout,
             // changing its Exact/Highest mode, etc.). Reuse the same debounce bucket so a loadout
             // update that accompanies an inventory change coalesces into one action-card refresh.
-            this.loadoutStateHandler = () => {
-                clearTimeout(this.itemsUpdatedDebounceTimer);
-                this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                    this.updateAllCounts();
-                }, this.DEBOUNCE_DELAY);
-            };
-            loadoutState.onUpdate(this.loadoutStateHandler);
+            loadoutState.onUpdate(this.itemsUpdatedHandler);
 
-            this.pricingModeHandler = () => {
-                this.updateAllCounts();
-            };
-            this.maxProduceableHandler = () => {
-                this.updateAllCounts();
-            };
-            this.showProfitPerHourHandler = () => {
-                this.updateAllCounts();
-            };
-            this.showExpPerHourHandler = () => {
-                this.updateAllCounts();
-            };
-            config.onSettingChange('profitCalc_pricingMode', this.pricingModeHandler);
-            this.excludeSellTaxHandler = () => {
-                this.updateAllCounts();
-            };
-            config.onSettingChange('profitCalc_excludeSellTax', this.excludeSellTaxHandler);
-            config.onSettingChange('actionPanel_maxProduceable', this.maxProduceableHandler);
-            config.onSettingChange('actionPanel_showProfitPerHour_production', this.showProfitPerHourHandler);
-            config.onSettingChange('actionPanel_showExpPerHour_production', this.showExpPerHourHandler);
-            this.loadoutSnapshotSettingHandler = () => this.updateAllCounts();
-            config.onSettingChange('loadoutSnapshot', this.loadoutSnapshotSettingHandler);
+            this.settingsHandler = () => this.updateAllCounts();
+            for (const setting of STAT_SETTINGS$1) config.onSettingChange(setting, this.settingsHandler);
         }
 
         /**
@@ -15218,11 +12653,7 @@
 
                 // Schedule profit calculation after panels settle
                 // This prevents 20-50 simultaneous API calls during character switch
-                clearTimeout(this.profitCalcTimeout);
-                this.profitCalcTimeout = setTimeout(() => {
-                    this.updateAllCounts();
-                }, 50); // Wait 50ms after last panel appears for better responsiveness
-                this.timerRegistry.registerTimeout(this.profitCalcTimeout);
+                this._scheduleProfitUpdate();
             });
 
             // Check for existing action panels that may already be open
@@ -15233,12 +12664,16 @@
 
             // Calculate profits for existing panels after initial load
             if (existingPanels.length > 0) {
-                clearTimeout(this.profitCalcTimeout);
-                this.profitCalcTimeout = setTimeout(() => {
-                    this.updateAllCounts();
-                }, 50); // Fast initial load for better responsiveness
-                this.timerRegistry.registerTimeout(this.profitCalcTimeout);
+                this._scheduleProfitUpdate();
             }
+        }
+
+        _scheduleProfitUpdate() {
+            clearTimeout(this.profitCalcTimeout);
+            this.profitCalcTimeout = setTimeout(() => {
+                this.profitCalcTimeout = null;
+                this.updateAllCounts();
+            }, 50);
         }
 
         /**
@@ -15265,35 +12700,26 @@
             const existingDisplay = actionPanel.querySelector('.mwi-max-produceable');
             if (existingDisplay?.style.visibility === 'hidden') this.fitLineFontSizes(actionPanel, existingDisplay);
             const existingPin = actionPanel.querySelector('.mwi-action-pin');
-            if (existingPin) {
-                // Re-register existing elements
-                this.actionElements.set(actionPanel, {
-                    actionHrid: actionHrid,
-                    displayElement: existingDisplay || null,
-                    pinElement: existingPin,
-                });
-                // Update pin state
-                this.updatePinIcon(existingPin, actionHrid);
+            // A sort can reinsert the same node with just a pin, just a display, or both.
+            // Keep the fitted lines for a matching tile and avoid scheduling another sort.
+            if (existingPin || existingDisplay) {
+                const previous = this.actionElements.get(actionPanel);
+                if (
+                    previous?.actionHrid !== actionHrid ||
+                    previous.displayElement !== existingDisplay ||
+                    previous.pinElement !== existingPin
+                ) {
+                    this.actionElements.set(actionPanel, {
+                        actionHrid,
+                        displayElement: existingDisplay,
+                        pinElement: existingPin,
+                    });
+                }
+                if (existingPin) this.updatePinIcon(existingPin, actionHrid);
                 if (existingDisplay) {
                     this.scheduleStatsLayoutSync(actionPanel, existingDisplay);
                     this.getResizeObserver().observe(existingDisplay);
                 }
-                // Note: Profit update is deferred to updateAllCounts() in setupObserver()
-                return;
-            }
-
-            // Pin feature is off (no pin element ever created), but the display already
-            // exists — this is a sort-triggered re-insertion, not a fresh panel. Re-register
-            // and return without calling triggerSort() again, or every re-insertion would
-            // append a duplicate display and re-trigger the sort, looping forever.
-            if (existingDisplay) {
-                this.actionElements.set(actionPanel, {
-                    actionHrid,
-                    displayElement: existingDisplay,
-                    pinElement: null,
-                });
-                this.scheduleStatsLayoutSync(actionPanel, existingDisplay);
-                this.getResizeObserver().observe(existingDisplay);
                 return;
             }
 
@@ -15311,20 +12737,7 @@
 
                 display = document.createElement('div');
                 display.className = 'mwi-max-produceable';
-                display.style.cssText = `
-                position: absolute;
-                top: 100%;
-                left: 0;
-                right: 0;
-                font-size: 11px;
-                padding: 4px 8px;
-                text-align: center;
-                background: rgba(0, 0, 0, 0.7);
-                border-top: 1px solid var(--border-color, ${config.COLOR_BORDER});
-                z-index: 10;
-                line-height: 1.3;
-                overflow: hidden;
-            `;
+                this.styleDisplay(display);
 
                 actionPanel.appendChild(display);
 
@@ -15366,9 +12779,7 @@
             transition: all 0.2s;
             z-index: 11;
             user-select: none;
-            filter: grayscale(100%) brightness(0.7);
         `;
-            pinIcon.title = i18n_js.t('maxProduceable.pinTooltip');
 
             // Pin hover effect
             pinIcon.addEventListener('mouseenter', () => {
@@ -15478,10 +12889,11 @@
             // Get inventory index if not provided
             if (!inventoryIndex) {
                 const inventory = dataManager.getInventory();
+                if (!inventory) return null;
                 inventoryIndex = buildInventoryIndex(inventory);
             }
 
-            if (!actionDetails || !inventoryIndex) {
+            if (!actionDetails) {
                 return null;
             }
 
@@ -15562,12 +12974,12 @@
             const actionDetails = dataManager.getActionDetails(data.actionHrid);
 
             if (actionDetails) {
-                if (GATHERING_TYPES$2.includes(actionDetails.type)) {
+                if (profitConstants_js.GATHERING_TYPES.includes(actionDetails.type)) {
                     const profitData = await calculateGatheringProfit(data.actionHrid);
                     profitPerHour = profitData?.profitPerHour || null;
                     hasMissingPrices = profitData?.hasMissingPrices || false;
                     excludeSellTax = profitData?.excludeSellTax || false;
-                } else if (PRODUCTION_TYPES$5.includes(actionDetails.type)) {
+                } else if (profitConstants_js.PRODUCTION_TYPES.includes(actionDetails.type)) {
                     const profitData = await calculateProductionProfit(data.actionHrid);
                     profitPerHour = profitData?.profitPerHour || null;
                     hasMissingPrices = profitData?.hasMissingPrices || false;
@@ -15586,18 +12998,11 @@
             const isPinned = actionPanelSort.isPinned(data.actionHrid);
             const isFilterHidden = actionFilter.isFilterHidden(actionPanel);
 
-            if (hideNegativeProfit && resolvedProfitPerHour !== null && resolvedProfitPerHour < 0 && !isPinned) {
-                // Hide the entire action panel (unless it's pinned)
+            if (isFilterHidden || (hideNegativeProfit && resolvedProfitPerHour < 0 && !isPinned)) {
                 actionPanel.style.display = 'none';
                 return;
-            } else if (isFilterHidden) {
-                // Hide the panel if filter doesn't match
-                actionPanel.style.display = 'none';
-                return;
-            } else {
-                // Show the action panel (in case it was previously hidden)
-                actionPanel.style.display = '';
             }
+            actionPanel.style.display = '';
 
             // Only update display element if it exists (production actions only)
             if (!data.displayElement) {
@@ -15620,7 +13025,6 @@
 
             // Store metrics for best action comparison
             data.maxCrafts = maxCrafts;
-            data.profitPerHour = resolvedProfitPerHour;
             data.expPerHour = expPerHour;
             data.hasMissingPrices = hasMissingPrices;
             data.outputPriceEstimated = outputPriceEstimated;
@@ -15656,46 +13060,17 @@
                 }
             }
 
-            if (showExp && expPerHour !== null && expPerHour > 0) {
+            if (showExp && expPerHour > 0) {
                 html += `<div class="mwi-action-stat-line" style="white-space: nowrap;">`;
                 html += `<span data-stat="exp" style="color: #fff;">${i18n_js.t('maxProduceable.expPerHourLine', { value: formatters_js.formatKMB(expPerHour) })}</span></div>`;
             }
 
-            if (
-                showProfit &&
-                showExp &&
-                !hasMissingPrices &&
-                resolvedProfitPerHour !== null &&
-                expPerHour !== null &&
-                expPerHour > 0
-            ) {
+            if (showProfit && showExp && resolvedProfitPerHour !== null && expPerHour > 0) {
                 html += `<div class="mwi-action-stat-line" style="white-space: nowrap;">`;
                 html += `<span data-stat="overall" style="color: #fff;">${i18n_js.t('maxProduceable.effXpPerHourLine', { value: formatters_js.formatKMB(expPerHour) })}</span></div>`;
             }
 
-            // Rewriting innerHTML inserts new elements every time, which wakes every DOM observer handler.
-            // When the rendered lines are unchanged keep the existing elements (and their emoji/font fit).
-            if (data.lastHtml === html && (!html || data.displayElement.firstElementChild)) {
-                // A detached tile can miss its initial animation frame and return unchanged.
-                if (
-                    html &&
-                    this.waitingForWidth.has(data.displayElement) &&
-                    data.displayElement.style.visibility === 'hidden'
-                ) {
-                    this.fitLineFontSizes(actionPanel, data.displayElement);
-                }
-                return;
-            }
-            data.lastHtml = html;
-            data.displayElement.innerHTML = html;
-            if (!html) {
-                data.displayElement.style.display = 'none';
-                this.syncStatsLayout(actionPanel, data.displayElement);
-                return;
-            }
-            data.displayElement.style.display = 'block';
-            data.displayElement.style.visibility = 'hidden';
-            this.fitLineFontSizes(actionPanel, data.displayElement);
+            this.renderStatLines(actionPanel, data, html);
         }
 
         /**
@@ -15754,235 +13129,6 @@
         }
 
         /**
-         * Find best actions and add visual indicators
-         */
-        addBestActionIndicators() {
-            let bestProfit = null;
-            let bestProfitExp = null;
-            let bestProfitHrid = null;
-            let bestExp = null;
-            let bestOverall = null;
-            let bestProfitPanels = [];
-            let bestExpPanels = [];
-            let bestOverallPanels = [];
-
-            // First pass: find the best values
-            for (const [actionPanel, data] of this.actionElements.entries()) {
-                if (!document.body.contains(actionPanel) || !data.displayElement) {
-                    continue;
-                }
-
-                const { profitPerHour, expPerHour, hasMissingPrices, outputPriceEstimated } = data;
-                const unreliablePrice = hasMissingPrices || outputPriceEstimated;
-
-                // Skip actions with missing or estimated prices for profit comparison
-                if (!unreliablePrice && profitPerHour !== null && profitPerHour > 0) {
-                    if (bestProfit === null || profitPerHour > bestProfit) {
-                        bestProfit = profitPerHour;
-                        bestProfitExp = expPerHour;
-                        bestProfitHrid = data.actionHrid;
-                        bestProfitPanels = [actionPanel];
-                    } else if (profitPerHour === bestProfit) {
-                        bestProfitPanels.push(actionPanel);
-                    }
-                }
-
-                // Find best exp/hr
-                if (expPerHour !== null && expPerHour > 0) {
-                    if (bestExp === null || expPerHour > bestExp) {
-                        bestExp = expPerHour;
-                        bestExpPanels = [actionPanel];
-                    } else if (expPerHour === bestExp) {
-                        bestExpPanels.push(actionPanel);
-                    }
-                }
-            }
-
-            // Second pass: compute gold-neutral effective XP/hr and find best overall
-            for (const [actionPanel, data] of this.actionElements.entries()) {
-                if (!document.body.contains(actionPanel) || !data.displayElement) {
-                    continue;
-                }
-
-                // A previously profitable comparison may no longer be available after a price update.
-                data.effectiveXpPerHour = null;
-                const { profitPerHour, expPerHour, hasMissingPrices, outputPriceEstimated } = data;
-                const unreliablePrice = hasMissingPrices || outputPriceEstimated;
-                if (unreliablePrice || profitPerHour === null || expPerHour === null || expPerHour <= 0) {
-                    continue;
-                }
-
-                let effectiveXp;
-                if (profitPerHour >= 0) {
-                    effectiveXp = expPerHour;
-                } else if (bestProfit > 0) {
-                    const loss = Math.abs(profitPerHour);
-                    const recoveryRatio = loss / bestProfit;
-                    effectiveXp = (expPerHour + recoveryRatio * (bestProfitExp || 0)) / (1 + recoveryRatio);
-                } else {
-                    continue;
-                }
-
-                data.effectiveXpPerHour = effectiveXp;
-
-                if (bestOverall === null || effectiveXp > bestOverall) {
-                    bestOverall = effectiveXp;
-                    bestOverallPanels = [actionPanel];
-                } else if (effectiveXp === bestOverall) {
-                    bestOverallPanels.push(actionPanel);
-                }
-            }
-
-            // Only update text and refit lines on tiles whose indicators changed.
-            const bestProfitName = bestProfitHrid
-                ? getActionName(bestProfitHrid, dataManager.getActionDetails(bestProfitHrid)?.name || bestProfitHrid)
-                : null;
-
-            for (const [actionPanel, data] of this.actionElements.entries()) {
-                if (!document.body.contains(actionPanel) || !data.displayElement) {
-                    continue;
-                }
-
-                const changed = updateActionStatIndicators(data, {
-                    bestProfit,
-                    bestProfitExp,
-                    bestProfitName,
-                    isBestProfit: bestProfitPanels.includes(actionPanel),
-                    isBestExp: bestExpPanels.includes(actionPanel),
-                    isBestOverall: bestOverallPanels.includes(actionPanel),
-                });
-                if (changed) this.fitLineFontSizes(actionPanel, data.displayElement);
-            }
-        }
-
-        /**
-         * Fit each stat line to the action panel width
-         * @param {HTMLElement} actionPanel - Action panel container
-         * @param {HTMLElement} displayElement - Stats container
-         */
-        fitLineFontSizes(actionPanel, displayElement, retries = 4) {
-            // A render and the best-action pass can request the same fit before a single paint.
-            if (this.pendingFits.has(displayElement)) return;
-            this.pendingFits.add(displayElement);
-            requestAnimationFrame(() => {
-                this.pendingFits.delete(displayElement);
-                if (!displayElement.isConnected) {
-                    this.waitingForWidth.add(displayElement);
-                    return;
-                }
-                if (displayElement.style.display === 'none') return;
-                const rawWidth = actionPanel.getBoundingClientRect().width || displayElement.getBoundingClientRect().width;
-                const availableWidth = Math.max(0, rawWidth - 16);
-                if (!availableWidth) {
-                    this.waitingForWidth.add(displayElement);
-                    if (retries > 0) {
-                        setTimeout(() => this.fitLineFontSizes(actionPanel, displayElement, retries - 1), 60);
-                    } else {
-                        // Out of retries — reveal anyway so it's never permanently hidden.
-                        displayElement.style.visibility = '';
-                    }
-                    return;
-                }
-
-                this.waitingForWidth.delete(displayElement);
-                const baseFontSize = 11;
-                const minFontSize = 5;
-                const lines = displayElement.querySelectorAll('.mwi-action-stat-line');
-
-                lines.forEach((line) => {
-                    const textSpan = line.querySelector('span');
-                    if (!textSpan) {
-                        return;
-                    }
-
-                    textSpan.style.setProperty('display', 'inline-block');
-                    textSpan.style.setProperty('transform-origin', 'left center');
-                    textSpan.style.setProperty('transform', 'scaleX(1)');
-
-                    let fontSize = baseFontSize;
-                    textSpan.style.setProperty('font-size', `${fontSize}px`, 'important');
-                    let textWidth = textSpan.getBoundingClientRect().width;
-                    let iterations = 0;
-
-                    while (textWidth > availableWidth && fontSize > minFontSize && iterations < 20) {
-                        fontSize -= 1;
-                        textSpan.style.setProperty('font-size', `${fontSize}px`, 'important');
-                        textWidth = textSpan.getBoundingClientRect().width;
-                        iterations += 1;
-                    }
-
-                    if (textWidth > availableWidth) {
-                        const scaleX = Math.max(0.6, availableWidth / textWidth);
-                        textSpan.style.setProperty('transform', `scaleX(${scaleX})`);
-                    }
-                });
-
-                // Reveal now that sizing is complete.
-                displayElement.style.visibility = '';
-
-                this.syncStatsLayout(actionPanel, displayElement);
-                this.scheduleStatsLayoutSync(actionPanel, displayElement);
-            });
-        }
-
-        getResizeObserver() {
-            if (!this.resizeObserver) {
-                // A resize can require a new font fit even while every label stays unchanged.
-                const widths = new WeakMap();
-                this.resizeObserver = new ResizeObserver((entries) => {
-                    for (const entry of entries) {
-                        const displayElement = entry.target;
-                        const actionPanel = displayElement.parentElement;
-                        if (actionPanel) {
-                            const width = entry.contentRect.width;
-                            // An initially hidden tile may deliver its first resize only once shown.
-                            const changed = widths.has(displayElement) && widths.get(displayElement) !== width;
-                            if (width && (changed || this.waitingForWidth.has(displayElement))) {
-                                this.fitLineFontSizes(actionPanel, displayElement);
-                            }
-                            widths.set(displayElement, width);
-                            this.syncStatsLayout(actionPanel, displayElement);
-                            this.scheduleStatsLayoutSync(actionPanel, displayElement);
-                        }
-                    }
-                });
-            }
-            return this.resizeObserver;
-        }
-
-        syncStatsLayout(actionPanel, displayElement) {
-            if (!actionPanel || !displayElement) return;
-            if (!document.body.contains(actionPanel) || !document.body.contains(displayElement)) return;
-
-            actionPanel.style.alignSelf = 'flex-start';
-            actionPanel.style.overflow = 'visible';
-
-            if (actionPanel.style.position !== 'relative' && actionPanel.style.position !== 'absolute') {
-                actionPanel.style.position = 'relative';
-            }
-
-            if (displayElement.style.display === 'none') {
-                actionPanel.style.marginBottom = '';
-                return;
-            }
-
-            const height = Math.ceil(displayElement.getBoundingClientRect().height || displayElement.offsetHeight || 0);
-
-            if (height > 0) {
-                actionPanel.style.marginBottom = `${height}px`;
-            }
-        }
-
-        scheduleStatsLayoutSync(actionPanel, displayElement) {
-            requestAnimationFrame(() => {
-                this.syncStatsLayout(actionPanel, displayElement);
-                requestAnimationFrame(() => {
-                    this.syncStatsLayout(actionPanel, displayElement);
-                });
-            });
-        }
-
-        /**
          * Toggle pin state for an action
          * @param {string} actionHrid - Action HRID to toggle
          * @param {HTMLElement} pinIcon - Pin icon element
@@ -16026,8 +13172,6 @@
                 this.profitCalcTimeout = null;
             }
 
-            this.timerRegistry.clearAll();
-
             if (this.resizeObserver) {
                 this.resizeObserver.disconnect();
                 this.resizeObserver = null;
@@ -16070,66 +13214,23 @@
         disable() {
             // Clear debounce timers
             clearTimeout(this.itemsUpdatedDebounceTimer);
-            clearTimeout(this.actionCompletedDebounceTimer);
             this.itemsUpdatedDebounceTimer = null;
-            this.actionCompletedDebounceTimer = null;
 
             if (this.itemsUpdatedHandler) {
                 dataManager.off('items_updated', this.itemsUpdatedHandler);
+                dataManager.off('buffs_updated', this.itemsUpdatedHandler);
+                dataManager.off('consumables_updated', this.itemsUpdatedHandler);
+                loadoutState.offUpdate(this.itemsUpdatedHandler);
                 this.itemsUpdatedHandler = null;
             }
-
-            if (this.consumablesUpdatedHandler) {
-                dataManager.off('consumables_updated', this.consumablesUpdatedHandler);
-                this.consumablesUpdatedHandler = null;
-            }
-
-            if (this.buffsUpdatedHandler) {
-                dataManager.off('buffs_updated', this.buffsUpdatedHandler);
-                this.buffsUpdatedHandler = null;
-            }
-
             if (this.characterSwitchingHandler) {
                 dataManager.off('character_switching', this.characterSwitchingHandler);
                 this.characterSwitchingHandler = null;
             }
-
-            if (this.loadoutStateHandler) {
-                loadoutState.offUpdate(this.loadoutStateHandler);
-                this.loadoutStateHandler = null;
+            if (this.settingsHandler) {
+                for (const setting of STAT_SETTINGS$1) config.offSettingChange(setting, this.settingsHandler);
+                this.settingsHandler = null;
             }
-
-            if (this.pricingModeHandler) {
-                config.offSettingChange('profitCalc_pricingMode', this.pricingModeHandler);
-                this.pricingModeHandler = null;
-            }
-
-            if (this.excludeSellTaxHandler) {
-                config.offSettingChange('profitCalc_excludeSellTax', this.excludeSellTaxHandler);
-                this.excludeSellTaxHandler = null;
-            }
-
-            if (this.maxProduceableHandler) {
-                config.offSettingChange('actionPanel_maxProduceable', this.maxProduceableHandler);
-                this.maxProduceableHandler = null;
-            }
-
-            if (this.showProfitPerHourHandler) {
-                config.offSettingChange('actionPanel_showProfitPerHour_production', this.showProfitPerHourHandler);
-                this.showProfitPerHourHandler = null;
-            }
-
-            if (this.showExpPerHourHandler) {
-                config.offSettingChange('actionPanel_showExpPerHour_production', this.showExpPerHourHandler);
-                this.showExpPerHourHandler = null;
-            }
-
-            if (this.loadoutSnapshotSettingHandler) {
-                config.offSettingChange('loadoutSnapshot', this.loadoutSnapshotSettingHandler);
-                this.loadoutSnapshotSettingHandler = null;
-            }
-
-            // Clear all DOM references
             this.clearAllReferences();
 
             // Remove DOM observer
@@ -16138,15 +13239,9 @@
                 this.unregisterObserver = null;
             }
 
-            if (this.mutationObserver) {
-                this.mutationObserver.disconnect();
-                this.mutationObserver = null;
-            }
-
             // Remove all injected elements
             document.querySelectorAll('.mwi-max-produceable').forEach((el) => el.remove());
             document.querySelectorAll('.mwi-action-pin').forEach((el) => el.remove());
-            this.actionElements.clear();
 
             this.isInitialized = false;
         }
@@ -16162,29 +13257,26 @@
      */
 
 
-    class GatheringStats {
+    const STAT_SETTINGS = [
+        'profitCalc_pricingMode',
+        'profitCalc_excludeSellTax',
+        'actionPanel_showProfitPerHour_gathering',
+        'actionPanel_showExpPerHour_gathering',
+        'loadoutSnapshot',
+    ];
+
+    class GatheringStats extends ActionStatDisplay {
         constructor() {
-            this.actionElements = new Map(); // actionPanel → {actionHrid, displayElement}
+            super({ production: false });
             this.unregisterObserver = null;
             this.itemsUpdatedHandler = null;
-            this.actionCompletedHandler = null;
             this.consumablesUpdatedHandler = null; // Handler for tea/drink changes
-            this.buffsUpdatedHandler = null; // Handler for the native live-buff family (TLA-028)
-            this.characterSwitchingHandler = null; // Handler for character switch cleanup
-            this.pricingModeHandler = null; // Handler for pricing mode changes
-            this.excludeSellTaxHandler = null; // Handler for the sell-tax exclusion toggle
-            this.showProfitPerHourHandler = null;
-            this.showExpPerHourHandler = null;
-            this.loadoutStateHandler = null;
-            this.loadoutSnapshotSettingHandler = null;
+            this.characterSwitchingHandler = null;
+            this.settingsHandler = null;
             this.isInitialized = false;
-            this.itemsUpdatedDebounceTimer = null; // Debounce timer for items_updated events
-            this.consumablesUpdatedDebounceTimer = null; // Debounce timer for consumables_updated events
-            this.indicatorUpdateDebounceTimer = null; // Debounce timer for indicator rendering
-            this.DEBOUNCE_DELAY = 300; // 300ms debounce for event handlers
-            this.resizeObserver = null;
-            this.pendingFits = new WeakSet();
-            this.waitingForWidth = new WeakSet();
+            this.itemsUpdatedDebounceTimer = null;
+            this.consumablesUpdatedDebounceTimer = null;
+            this.DEBOUNCE_DELAY = 300;
         }
 
         /**
@@ -16226,45 +13318,19 @@
             // House/achievement/MooPass/community/consumable/equipment/personal/guild buff changes
             // (TLA-028) don't fire items_updated/consumables_updated - route through the same
             // debounce so an achievement tier unlock etc. refreshes profit/hr and exp/hr too.
-            this.buffsUpdatedHandler = () => {
-                clearTimeout(this.itemsUpdatedDebounceTimer);
-                this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                    this.updateAllStats();
-                }, this.DEBOUNCE_DELAY);
-            };
-
             this.characterSwitchingHandler = () => {
                 this.clearAllReferences();
             };
 
-            // Event-driven updates (no polling needed)
             dataManager.on('items_updated', this.itemsUpdatedHandler);
             dataManager.on('consumables_updated', this.consumablesUpdatedHandler);
-            dataManager.on('buffs_updated', this.buffsUpdatedHandler);
+            dataManager.on('buffs_updated', this.itemsUpdatedHandler);
             dataManager.on('character_switching', this.characterSwitchingHandler);
 
-            this.loadoutStateHandler = () => {
-                clearTimeout(this.itemsUpdatedDebounceTimer);
-                this.itemsUpdatedDebounceTimer = setTimeout(() => {
-                    this.updateAllStats();
-                }, this.DEBOUNCE_DELAY);
-            };
-            loadoutState.onUpdate(this.loadoutStateHandler);
+            loadoutState.onUpdate(this.itemsUpdatedHandler);
 
-            this.pricingModeHandler = () => {
-                this.updateAllStats();
-            };
-            config.onSettingChange('profitCalc_pricingMode', this.pricingModeHandler);
-            this.excludeSellTaxHandler = () => {
-                this.updateAllStats();
-            };
-            config.onSettingChange('profitCalc_excludeSellTax', this.excludeSellTaxHandler);
-            this.showProfitPerHourHandler = () => this.updateAllStats();
-            this.showExpPerHourHandler = () => this.updateAllStats();
-            config.onSettingChange('actionPanel_showProfitPerHour_gathering', this.showProfitPerHourHandler);
-            config.onSettingChange('actionPanel_showExpPerHour_gathering', this.showExpPerHourHandler);
-            this.loadoutSnapshotSettingHandler = () => this.updateAllStats();
-            config.onSettingChange('loadoutSnapshot', this.loadoutSnapshotSettingHandler);
+            this.settingsHandler = () => this.updateAllStats();
+            for (const setting of STAT_SETTINGS) config.onSettingChange(setting, this.settingsHandler);
         }
 
         /**
@@ -16298,8 +13364,7 @@
             const actionDetails = dataManager.getActionDetails(actionHrid);
 
             // Only show for gathering actions (no inputItems)
-            const gatheringTypes = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-            if (!actionDetails || !gatheringTypes.includes(actionDetails.type)) {
+            if (!actionDetails || !profitConstants_js.GATHERING_TYPES.includes(actionDetails.type)) {
                 return;
             }
 
@@ -16324,13 +13389,9 @@
                 this.updateStats(actionPanel, { skipRender: true }).then(() => {
                     this.scheduleIndicatorUpdate();
                 });
-                // Register with shared sort manager
                 actionPanelSort.registerPanel(actionPanel, actionHrid);
-                if (existingDisplay) {
-                    this.scheduleStatsLayoutSync(actionPanel, existingDisplay);
-                    this.getResizeObserver().observe(existingDisplay);
-                }
-                // Trigger sort
+                this.scheduleStatsLayoutSync(actionPanel, existingDisplay);
+                this.getResizeObserver().observe(existingDisplay);
                 actionPanelSort.triggerSort();
                 return;
             }
@@ -16338,20 +13399,7 @@
             // Create display element
             const display = document.createElement('div');
             display.className = 'mwi-gathering-stats';
-            display.style.cssText = `
-            position: absolute;
-            top: 100%;
-            left: 0;
-            right: 0;
-            font-size: 11px;
-            padding: 4px 8px;
-            text-align: center;
-            background: rgba(0, 0, 0, 0.7);
-            border-top: 1px solid var(--border-color, ${config.COLOR_BORDER});
-            z-index: 10;
-            line-height: 1.3;
-            overflow: hidden;
-        `;
+            this.styleDisplay(display);
 
             // Make sure the action panel has relative positioning and extra bottom margin
             if (actionPanel.style.position !== 'relative' && actionPanel.style.position !== 'absolute') {
@@ -16360,26 +13408,22 @@
             actionPanel.style.alignSelf = 'flex-start';
             actionPanel.style.overflow = 'visible';
 
-            // Append directly to action panel with absolute positioning
             actionPanel.appendChild(display);
 
             this.scheduleStatsLayoutSync(actionPanel, display);
             this.getResizeObserver().observe(display);
 
-            // Store reference
             this.actionElements.set(actionPanel, {
                 actionHrid: actionHrid,
                 displayElement: display,
             });
 
-            // Register with shared sort manager
             actionPanelSort.registerPanel(actionPanel, actionHrid);
 
             this.updateStats(actionPanel).then(() => {
                 this.scheduleIndicatorUpdate();
             });
 
-            // Trigger sort
             actionPanelSort.triggerSort();
         }
 
@@ -16451,18 +13495,11 @@
             const isPinned = actionPanelSort.isPinned(data.actionHrid);
             const isFilterHidden = actionFilter.isFilterHidden(actionPanel);
 
-            if (hideNegativeProfit && profitPerHour !== null && profitPerHour < 0 && !isPinned) {
-                // Hide the entire action panel
+            if (isFilterHidden || (hideNegativeProfit && profitPerHour < 0 && !isPinned)) {
                 actionPanel.style.display = 'none';
                 return;
-            } else if (isFilterHidden) {
-                // Hide the panel if filter doesn't match
-                actionPanel.style.display = 'none';
-                return;
-            } else {
-                // Show the action panel (in case it was previously hidden)
-                actionPanel.style.display = '';
             }
+            actionPanel.style.display = '';
 
             if (skipRender) {
                 return;
@@ -16480,8 +13517,7 @@
             const updatePromises = [];
             for (const actionPanel of [...this.actionElements.keys()]) {
                 if (document.body.contains(actionPanel)) {
-                    // skipRender: bulk updates go through addBestActionIndicators
-                    // which updates spans in-place — avoids double render + flash.
+                    // Rebuild all base lines together before ranking and adding markers.
                     updatePromises.push(this.updateStats(actionPanel, { skipRender: true }));
                 } else {
                     // Panel no longer in DOM - remove injected elements BEFORE deleting from Map
@@ -16524,106 +13560,6 @@
         }
 
         /**
-         * Find best actions and add visual indicators
-         */
-        addBestActionIndicators() {
-            let bestProfit = null;
-            let bestProfitExp = null;
-            let bestProfitHrid = null;
-            let bestExp = null;
-            let bestOverall = null;
-            let bestProfitPanels = [];
-            let bestExpPanels = [];
-            let bestOverallPanels = [];
-
-            // First pass: find the best values
-            for (const [actionPanel, data] of this.actionElements.entries()) {
-                if (!document.body.contains(actionPanel) || !data.displayElement) {
-                    continue;
-                }
-
-                const { profitPerHour, expPerHour, hasMissingPrices } = data;
-
-                // Skip actions with missing prices for profit comparison
-                if (!hasMissingPrices && profitPerHour !== null) {
-                    if (bestProfit === null || profitPerHour > bestProfit) {
-                        bestProfit = profitPerHour;
-                        bestProfitExp = expPerHour;
-                        bestProfitHrid = data.actionHrid;
-                        bestProfitPanels = [actionPanel];
-                    } else if (profitPerHour === bestProfit) {
-                        bestProfitPanels.push(actionPanel);
-                    }
-                }
-
-                // Find best exp/hr
-                if (expPerHour !== null && expPerHour > 0) {
-                    if (bestExp === null || expPerHour > bestExp) {
-                        bestExp = expPerHour;
-                        bestExpPanels = [actionPanel];
-                    } else if (expPerHour === bestExp) {
-                        bestExpPanels.push(actionPanel);
-                    }
-                }
-            }
-
-            // Second pass: compute gold-neutral effective XP/hr and find best overall
-            for (const [actionPanel, data] of this.actionElements.entries()) {
-                if (!document.body.contains(actionPanel) || !data.displayElement) {
-                    continue;
-                }
-
-                // A previously profitable comparison may no longer be available after a price update.
-                data.effectiveXpPerHour = null;
-                const { profitPerHour, expPerHour, hasMissingPrices } = data;
-                if (hasMissingPrices || profitPerHour === null || expPerHour === null || expPerHour <= 0) {
-                    continue;
-                }
-
-                let effectiveXp;
-                if (profitPerHour >= 0) {
-                    effectiveXp = expPerHour;
-                } else if (bestProfit > 0) {
-                    const loss = Math.abs(profitPerHour);
-                    const recoveryRatio = loss / bestProfit;
-                    effectiveXp = (expPerHour + recoveryRatio * (bestProfitExp || 0)) / (1 + recoveryRatio);
-                } else {
-                    continue;
-                }
-
-                data.effectiveXpPerHour = effectiveXp;
-
-                if (bestOverall === null || effectiveXp > bestOverall) {
-                    bestOverall = effectiveXp;
-                    bestOverallPanels = [actionPanel];
-                } else if (effectiveXp === bestOverall) {
-                    bestOverallPanels.push(actionPanel);
-                }
-            }
-
-            // Only update text and refit lines on tiles whose indicators changed.
-            const bestProfitName = bestProfitHrid
-                ? getActionName(bestProfitHrid, dataManager.getActionDetails(bestProfitHrid)?.name || bestProfitHrid)
-                : null;
-
-            for (const [actionPanel, data] of this.actionElements.entries()) {
-                if (!document.body.contains(actionPanel) || !data.displayElement) {
-                    continue;
-                }
-
-                const changed = updateActionStatIndicators(data, {
-                    bestProfit,
-                    bestProfitExp,
-                    bestProfitName,
-                    isBestProfit: bestProfitPanels.includes(actionPanel),
-                    isBestExp: bestExpPanels.includes(actionPanel),
-                    isBestOverall: bestOverallPanels.includes(actionPanel),
-                });
-                if (changed) this.fitLineFontSizes(actionPanel, data.displayElement);
-            }
-        }
-
-        /**
          * Render stat lines into the display element and size them to fit.
          * @param {HTMLElement} actionPanel - Action panel container
          * @param {Object} data - Stored action data
@@ -16645,165 +13581,17 @@
                 html += `<span data-stat="profit" style="color: ${profitColor};">${i18n_js.t('maxProduceable.profitPerHourLine', { sign: profitSign, value: formatters_js.formatKMB(Math.abs(profitPerHour)), note: '' })}${sellTaxNote}</span></div>`;
             }
 
-            if (showExp && expPerHour !== null && expPerHour > 0) {
+            if (showExp && expPerHour > 0) {
                 html += `<div class="mwi-action-stat-line" style="white-space: nowrap;">`;
                 html += `<span data-stat="exp" style="color: #fff;">${i18n_js.t('maxProduceable.expPerHourLine', { value: formatters_js.formatKMB(expPerHour) })}</span></div>`;
             }
 
-            if (showProfit && showExp && profitPerHour !== null && expPerHour !== null && expPerHour > 0) {
+            if (showProfit && showExp && profitPerHour !== null && expPerHour > 0) {
                 html += `<div class="mwi-action-stat-line" style="white-space: nowrap;">`;
                 html += `<span data-stat="overall" style="color: #fff;">${i18n_js.t('maxProduceable.effXpPerHourLine', { value: formatters_js.formatKMB(expPerHour) })}</span></div>`;
             }
 
-            // Keep the fitted lines, markers and warning tooltips across inventory ticks.
-            if (data.lastHtml === html && (!html || data.displayElement.firstElementChild)) {
-                // A detached tile can miss its initial animation frame and return unchanged.
-                if (
-                    html &&
-                    this.waitingForWidth.has(data.displayElement) &&
-                    data.displayElement.style.visibility === 'hidden'
-                ) {
-                    this.fitLineFontSizes(actionPanel, data.displayElement);
-                }
-                return;
-            }
-            data.lastHtml = html;
-            data.displayElement.innerHTML = html;
-            if (!html) {
-                data.displayElement.style.display = 'none';
-                this.syncStatsLayout(actionPanel, data.displayElement);
-                return;
-            }
-            data.displayElement.style.display = 'block';
-            data.displayElement.style.visibility = 'hidden';
-            this.fitLineFontSizes(actionPanel, data.displayElement);
-        }
-
-        /**
-         * Fit each stat line to the action panel width
-         * @param {HTMLElement} actionPanel - Action panel container
-         * @param {HTMLElement} displayElement - Stats container
-         */
-        fitLineFontSizes(actionPanel, displayElement, retries = 4) {
-            // A render and the best-action pass can request the same fit before a single paint.
-            if (this.pendingFits.has(displayElement)) return;
-            this.pendingFits.add(displayElement);
-            requestAnimationFrame(() => {
-                this.pendingFits.delete(displayElement);
-                if (!displayElement.isConnected) {
-                    this.waitingForWidth.add(displayElement);
-                    return;
-                }
-                if (displayElement.style.display === 'none') return;
-                const rawWidth = actionPanel.getBoundingClientRect().width || displayElement.getBoundingClientRect().width;
-                const availableWidth = Math.max(0, rawWidth - 16);
-                if (!availableWidth) {
-                    this.waitingForWidth.add(displayElement);
-                    if (retries > 0) {
-                        setTimeout(() => this.fitLineFontSizes(actionPanel, displayElement, retries - 1), 60);
-                    } else {
-                        // Out of retries — reveal anyway so it's never permanently hidden.
-                        displayElement.style.visibility = '';
-                    }
-                    return;
-                }
-
-                this.waitingForWidth.delete(displayElement);
-                const baseFontSize = 11;
-                const minFontSize = 5;
-                const lines = displayElement.querySelectorAll('.mwi-action-stat-line');
-
-                lines.forEach((line) => {
-                    const textSpan = line.querySelector('span');
-                    if (!textSpan) {
-                        return;
-                    }
-
-                    textSpan.style.setProperty('display', 'inline-block');
-                    textSpan.style.setProperty('transform-origin', 'left center');
-                    textSpan.style.setProperty('transform', 'scaleX(1)');
-
-                    let fontSize = baseFontSize;
-                    textSpan.style.setProperty('font-size', `${fontSize}px`, 'important');
-                    let textWidth = textSpan.getBoundingClientRect().width;
-                    let iterations = 0;
-
-                    while (textWidth > availableWidth && fontSize > minFontSize && iterations < 20) {
-                        fontSize -= 1;
-                        textSpan.style.setProperty('font-size', `${fontSize}px`, 'important');
-                        textWidth = textSpan.getBoundingClientRect().width;
-                        iterations += 1;
-                    }
-
-                    if (textWidth > availableWidth) {
-                        const scaleX = Math.max(0.6, availableWidth / textWidth);
-                        textSpan.style.setProperty('transform', `scaleX(${scaleX})`);
-                    }
-                });
-
-                // Reveal now that sizing is complete.
-                displayElement.style.visibility = '';
-
-                this.syncStatsLayout(actionPanel, displayElement);
-                this.scheduleStatsLayoutSync(actionPanel, displayElement);
-            });
-        }
-
-        getResizeObserver() {
-            if (!this.resizeObserver) {
-                // A resize can require a new font fit even while every label stays unchanged.
-                const widths = new WeakMap();
-                this.resizeObserver = new ResizeObserver((entries) => {
-                    for (const entry of entries) {
-                        const displayElement = entry.target;
-                        const actionPanel = displayElement.parentElement;
-                        if (actionPanel) {
-                            const width = entry.contentRect.width;
-                            // An initially hidden tile may deliver its first resize only once shown.
-                            const changed = widths.has(displayElement) && widths.get(displayElement) !== width;
-                            if (width && (changed || this.waitingForWidth.has(displayElement))) {
-                                this.fitLineFontSizes(actionPanel, displayElement);
-                            }
-                            widths.set(displayElement, width);
-                            this.syncStatsLayout(actionPanel, displayElement);
-                            this.scheduleStatsLayoutSync(actionPanel, displayElement);
-                        }
-                    }
-                });
-            }
-            return this.resizeObserver;
-        }
-
-        syncStatsLayout(actionPanel, displayElement) {
-            if (!actionPanel || !displayElement) return;
-            if (!document.body.contains(actionPanel) || !document.body.contains(displayElement)) return;
-
-            actionPanel.style.alignSelf = 'flex-start';
-            actionPanel.style.overflow = 'visible';
-
-            if (actionPanel.style.position !== 'relative' && actionPanel.style.position !== 'absolute') {
-                actionPanel.style.position = 'relative';
-            }
-
-            if (displayElement.style.display === 'none') {
-                actionPanel.style.marginBottom = '';
-                return;
-            }
-
-            const height = Math.ceil(displayElement.getBoundingClientRect().height || displayElement.offsetHeight || 0);
-
-            if (height > 0) {
-                actionPanel.style.marginBottom = `${height}px`;
-            }
-        }
-
-        scheduleStatsLayoutSync(actionPanel, displayElement) {
-            requestAnimationFrame(() => {
-                this.syncStatsLayout(actionPanel, displayElement);
-                requestAnimationFrame(() => {
-                    this.syncStatsLayout(actionPanel, displayElement);
-                });
-            });
+            this.renderStatLines(actionPanel, data, html);
         }
 
         /**
@@ -16842,68 +13630,33 @@
          * Disable the gathering stats display
          */
         disable() {
-            // Clear debounce timers
             clearTimeout(this.itemsUpdatedDebounceTimer);
-            clearTimeout(this.actionCompletedDebounceTimer);
             clearTimeout(this.consumablesUpdatedDebounceTimer);
             clearTimeout(this.indicatorUpdateDebounceTimer);
             this.itemsUpdatedDebounceTimer = null;
-            this.actionCompletedDebounceTimer = null;
             this.consumablesUpdatedDebounceTimer = null;
             this.indicatorUpdateDebounceTimer = null;
 
             if (this.itemsUpdatedHandler) {
                 dataManager.off('items_updated', this.itemsUpdatedHandler);
+                dataManager.off('buffs_updated', this.itemsUpdatedHandler);
+                loadoutState.offUpdate(this.itemsUpdatedHandler);
                 this.itemsUpdatedHandler = null;
             }
-
             if (this.consumablesUpdatedHandler) {
                 dataManager.off('consumables_updated', this.consumablesUpdatedHandler);
                 this.consumablesUpdatedHandler = null;
-            }
-            if (this.buffsUpdatedHandler) {
-                dataManager.off('buffs_updated', this.buffsUpdatedHandler);
-                this.buffsUpdatedHandler = null;
             }
             if (this.characterSwitchingHandler) {
                 dataManager.off('character_switching', this.characterSwitchingHandler);
                 this.characterSwitchingHandler = null;
             }
-
-            if (this.loadoutStateHandler) {
-                loadoutState.offUpdate(this.loadoutStateHandler);
-                this.loadoutStateHandler = null;
+            if (this.settingsHandler) {
+                for (const setting of STAT_SETTINGS) config.offSettingChange(setting, this.settingsHandler);
+                this.settingsHandler = null;
             }
-
-            if (this.pricingModeHandler) {
-                config.offSettingChange('profitCalc_pricingMode', this.pricingModeHandler);
-                this.pricingModeHandler = null;
-            }
-
-            if (this.excludeSellTaxHandler) {
-                config.offSettingChange('profitCalc_excludeSellTax', this.excludeSellTaxHandler);
-                this.excludeSellTaxHandler = null;
-            }
-
-            if (this.showProfitPerHourHandler) {
-                config.offSettingChange('actionPanel_showProfitPerHour_gathering', this.showProfitPerHourHandler);
-                this.showProfitPerHourHandler = null;
-            }
-
-            if (this.showExpPerHourHandler) {
-                config.offSettingChange('actionPanel_showExpPerHour_gathering', this.showExpPerHourHandler);
-                this.showExpPerHourHandler = null;
-            }
-
-            if (this.loadoutSnapshotSettingHandler) {
-                config.offSettingChange('loadoutSnapshot', this.loadoutSnapshotSettingHandler);
-                this.loadoutSnapshotSettingHandler = null;
-            }
-
-            // Clear all DOM references
             this.clearAllReferences();
 
-            // Remove DOM observer
             if (this.unregisterObserver) {
                 this.unregisterObserver();
                 this.unregisterObserver = null;
@@ -16911,13 +13664,67 @@
 
             // Remove all injected elements
             document.querySelectorAll('.mwi-gathering-stats').forEach((el) => el.remove());
-            this.actionElements.clear();
 
             this.isInitialized = false;
         }
     }
 
     const gatheringStats = new GatheringStats();
+
+    /**
+     * Bind an action feature to the current native amount inputs.
+     * @param {(panel: HTMLElement, value: string) => void} update
+     * @returns {{scan: Function, clear: Function}} Independent mount and cleanup callbacks for this feature.
+     */
+    function trackActionPanelInputs(update) {
+        const bindings = new Map();
+        function scan() {
+            for (const [panel, binding] of bindings) {
+                if (panel.isConnected && panel.contains(binding.input)) continue;
+                binding.dispose();
+                bindings.delete(panel);
+            }
+            for (const panel of document.querySelectorAll('[class*="SkillActionDetail_skillActionDetail"]')) {
+                if (bindings.has(panel)) continue;
+                const input = actionPanelHelper_js.findActionInput(panel);
+                if (!input) continue;
+                const refresh = (value) => {
+                    // A delayed click callback can outlive its original binding.
+                    if (bindings.get(panel)?.refresh === refresh) update(panel, value);
+                };
+                bindings.set(panel, { input, refresh, dispose: actionPanelHelper_js.attachInputListeners(panel, input, refresh) });
+                actionPanelHelper_js.performInitialUpdate(input, refresh);
+            }
+        }
+
+        function clear() {
+            for (const binding of bindings.values()) binding.dispose();
+            bindings.clear();
+        }
+        return { scan, clear };
+    }
+
+    /**
+     * Get action HRID from panel element.
+     * @param {HTMLElement} panel
+     * @returns {string|null}
+     */
+    function getActionHridFromPanel(panel) {
+        // The detail modal renders no hrid-keyed icon of its own, unlike the tile list - resolve
+        // via the component's own React props first, falling back to the translated name text.
+        const hridFromFiber = getActionHridFromFiber(panel);
+        if (hridFromFiber) return hridFromFiber;
+
+        const nameEl = panel.querySelector('[class*="SkillActionDetail_name"]');
+        if (!nameEl) return null;
+        // Child spans can contain an injected inventory count.
+        const actionName = Array.from(nameEl.childNodes)
+            .filter((n) => n.nodeType === Node.TEXT_NODE)
+            .map((n) => n.textContent)
+            .join('')
+            .trim();
+        return getActionHridFromName(actionName);
+    }
 
     /**
      * Required Materials Display
@@ -16943,18 +13750,38 @@
         return text;
     }
 
+    function createStatus(material, isIndeterminate, placeholderLabel) {
+        const displaySpan = document.createElement('span');
+        displaySpan.className = 'mwi-required-materials';
+        displaySpan.style.cssText = `
+                    display: block;
+                    font-size: 0.85em;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    margin-top: 2px;
+                `;
+
+        if (isIndeterminate) {
+            displaySpan.textContent = i18n_js.t('requiredMaterials.requiredLine', { required: placeholderLabel, queuedSuffix: '' });
+        } else {
+            displaySpan.textContent = formatRequiredMaterialStatus(material);
+            displaySpan.style.color = material.missing > 0 ? config.COLOR_LOSS : config.COLOR_PROFIT;
+        }
+        return displaySpan;
+    }
+
     class RequiredMaterials {
         constructor() {
             this.initialized = false;
             this.observers = [];
-            this.processedPanels = new WeakSet();
+            this.inputs = trackActionPanelInputs((panel, value) => this.updateRequiredMaterials(panel, value));
             this.actionsUpdatedHandler = null;
         }
 
         initialize() {
             if (this.initialized) return;
 
-            // Watch for action panels appearing
             const unregister = domObserver.onClass(
                 'RequiredMaterials-ActionPanel',
                 'SkillActionDetail_skillActionDetail',
@@ -16969,39 +13796,13 @@
                 actionPanelHelper_js.refreshActionPanels((panel, value) => this.updateRequiredMaterials(panel, value));
             dataManager.on('actions_updated', this.actionsUpdatedHandler);
 
-            // Process existing panels
             this.processActionPanels();
 
             this.initialized = true;
         }
 
         processActionPanels() {
-            const panels = document.querySelectorAll('[class*="SkillActionDetail_skillActionDetail"]');
-
-            panels.forEach((panel) => {
-                if (this.processedPanels.has(panel)) {
-                    return;
-                }
-
-                // Find the input box using utility
-                const inputField = actionPanelHelper_js.findActionInput(panel);
-                if (!inputField) {
-                    return;
-                }
-
-                // Mark as processed
-                this.processedPanels.add(panel);
-
-                // Attach input listeners using utility
-                actionPanelHelper_js.attachInputListeners(panel, inputField, (value) => {
-                    this.updateRequiredMaterials(panel, value);
-                });
-
-                // Initial update if there's already a value
-                actionPanelHelper_js.performInitialUpdate(inputField, (value) => {
-                    this.updateRequiredMaterials(panel, value);
-                });
-            });
+            this.inputs.scan();
         }
 
         updateRequiredMaterials(panel, amount) {
@@ -17009,14 +13810,10 @@
             const existingDisplays = panel.querySelectorAll('.mwi-required-materials, .mwi-artisan-warning');
             existingDisplays.forEach((el) => el.remove());
 
-            const numActions = parseInt(amount) || 0;
-            const isIndeterminate = numActions <= 0;
+            const numActions = parseInt(amount);
+            const isIndeterminate = !(numActions > 0);
+            const placeholderLabel = Number.isNaN(numActions) ? '∞' : '0';
 
-            // Determine placeholder label for indeterminate state
-            // '∞' input parses to NaN→0; explicit '0' also hits this branch
-            const placeholderLabel = isNaN(parseInt(amount)) ? '∞' : '0';
-
-            // Get action HRID from panel
             const actionHrid = this.getActionHridFromPanel(panel);
             if (!actionHrid) {
                 return;
@@ -17025,17 +13822,15 @@
             // Use shared material calculator with queue accounting (always enabled for Required Materials)
             // When indeterminate, pass 1 just to get the item list for rendering placeholders
             const materials = materialCalculator_js.calculateMaterialRequirements(actionHrid, isIndeterminate ? 1 : numActions, true);
-            if (!materials || materials.length === 0) {
+            if (!materials.length) {
                 return;
             }
 
-            // Find requirements container for regular materials
             const requiresDiv = panel.querySelector('[class*="SkillActionDetail_itemRequirements"]');
             if (!requiresDiv) {
                 return;
             }
 
-            // Warn if artisan tea is slotted but out of stock
             if (materialCalculator_js.isArtisanTeaOutOfStock(actionHrid)) {
                 const warning = document.createElement('div');
                 warning.className = 'mwi-artisan-warning';
@@ -17044,61 +13839,24 @@
                 requiresDiv.insertAdjacentElement('afterend', warning);
             }
 
-            // Process each material
-            const children = Array.from(requiresDiv.children);
             let materialIndex = 0;
-
-            // Separate upgrade items from regular materials
             const regularMaterials = materials.filter((m) => !m.isUpgradeItem);
             const upgradeMaterial = materials.find((m) => m.isUpgradeItem);
 
-            // Process upgrade item first (if exists)
             if (upgradeMaterial) {
                 this.processUpgradeItemWithData(panel, upgradeMaterial, isIndeterminate, placeholderLabel);
             }
 
-            // Process regular materials
-            children.forEach((child, index) => {
+            Array.from(requiresDiv.children).forEach((child) => {
                 if (child.className && child.className.includes('inputCount')) {
                     // Found an inputCount span - the next sibling is our target container
-                    const targetContainer = requiresDiv.children[index + 1];
+                    const targetContainer = child.nextElementSibling;
                     if (!targetContainer) return;
 
-                    // Get corresponding material data
                     if (materialIndex >= regularMaterials.length) return;
                     const material = regularMaterials[materialIndex];
 
-                    // Create display element
-                    const displaySpan = document.createElement('span');
-                    displaySpan.className = 'mwi-required-materials';
-                    displaySpan.style.cssText = `
-                    display: block;
-                    font-size: 0.85em;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                    margin-top: 2px;
-                `;
-
-                    // Build text with queue info
-                    let text;
-                    if (isIndeterminate) {
-                        text = i18n_js.t('requiredMaterials.requiredLine', { required: placeholderLabel, queuedSuffix: '' });
-                        displaySpan.style.color = '';
-                    } else {
-                        text = formatRequiredMaterialStatus(material);
-
-                        if (material.missing > 0) {
-                            displaySpan.style.color = config.COLOR_LOSS; // Missing materials
-                        } else {
-                            displaySpan.style.color = config.COLOR_PROFIT; // Sufficient materials
-                        }
-                    }
-
-                    displaySpan.textContent = text;
-
-                    // Append to target container
-                    targetContainer.appendChild(displaySpan);
+                    targetContainer.appendChild(createStatus(material, isIndeterminate, placeholderLabel));
 
                     materialIndex++;
                 }
@@ -17112,43 +13870,12 @@
          */
         processUpgradeItemWithData(panel, material, isIndeterminate, placeholderLabel) {
             try {
-                // Find upgrade item selector container
                 const upgradeContainer = panel.querySelector('[class*="SkillActionDetail_upgradeItemSelectorInput"]');
                 if (!upgradeContainer) {
                     return;
                 }
 
-                // Create display element (matching style of regular materials)
-                const displaySpan = document.createElement('span');
-                displaySpan.className = 'mwi-required-materials';
-                displaySpan.style.cssText = `
-                display: block;
-                font-size: 0.85em;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                margin-top: 2px;
-            `;
-
-                // Build text with queue info
-                let text;
-                if (isIndeterminate) {
-                    text = `Required: ${placeholderLabel}`;
-                    displaySpan.style.color = '';
-                } else {
-                    text = formatRequiredMaterialStatus(material);
-
-                    if (material.missing > 0) {
-                        displaySpan.style.color = config.COLOR_LOSS; // Missing materials
-                    } else {
-                        displaySpan.style.color = config.COLOR_PROFIT; // Sufficient materials
-                    }
-                }
-
-                displaySpan.textContent = text;
-
-                // Insert after entire upgrade container (not inside it)
-                upgradeContainer.after(displaySpan);
+                upgradeContainer.after(createStatus(material, isIndeterminate, placeholderLabel));
             } catch (error) {
                 console.error('[Required Materials] Error processing upgrade item:', error);
             }
@@ -17160,40 +13887,20 @@
          * @returns {string|null} Action HRID or null
          */
         getActionHridFromPanel(panel) {
-            // The detail modal renders no hrid-keyed icon of its own, unlike the tile list -
-            // resolve via the component's own React props first, falling back to the name text.
-            const hridFromFiber = getActionHridFromFiber(panel);
-            if (hridFromFiber) {
-                return hridFromFiber;
-            }
-
-            // Get action name from panel
-            const actionNameElement = panel.querySelector('[class*="SkillActionDetail_name"]');
-            if (!actionNameElement) {
-                return null;
-            }
-
-            // Read only direct text nodes to avoid picking up injected child spans
-            // (e.g. inventory count display appends "(20 in inventory)" as a child span)
-            const actionName = Array.from(actionNameElement.childNodes)
-                .filter((node) => node.nodeType === Node.TEXT_NODE)
-                .map((node) => node.textContent)
-                .join('')
-                .trim();
-            return getActionHridFromName(actionName);
+            return getActionHridFromPanel(panel);
         }
 
         cleanup() {
             this.observers.forEach((unregister) => unregister());
             this.observers = [];
-            this.processedPanels = new WeakSet();
+            this.inputs.clear();
 
             if (this.actionsUpdatedHandler) {
                 dataManager.off('actions_updated', this.actionsUpdatedHandler);
                 this.actionsUpdatedHandler = null;
             }
 
-            document.querySelectorAll('.mwi-required-materials').forEach((el) => el.remove());
+            document.querySelectorAll('.mwi-required-materials, .mwi-artisan-warning').forEach((el) => el.remove());
 
             this.initialized = false;
         }
@@ -17204,6 +13911,40 @@
     }
 
     const requiredMaterials = new RequiredMaterials();
+
+    /**
+     * Build a requirement from unenhanced stock. Enhanced copies cannot satisfy a crafting input.
+     * @param {Array} inventory
+     * @param {string} itemHrid
+     * @param {Object} details
+     * @param {number} required
+     * @param {Object} [options] Queue reservations and any earlier input sharing an upgrade item
+     * @returns {Object} Stock, shortfall and display fields for one material
+     */
+    function materialRow(
+        inventory,
+        itemHrid,
+        details,
+        required,
+        { queued, isUpgradeItem = false, usedByInputRow = 0 } = {}
+    ) {
+        const have = inventory
+            .filter((item) => item.itemHrid === itemHrid && !item.enhancementLevel)
+            .reduce((sum, item) => sum + (item.count || 0), 0);
+        const available = queued === undefined ? have : Math.max(0, have - queued);
+        const remaining = isUpgradeItem ? Math.max(0, available - usedByInputRow) : available;
+        return {
+            itemHrid,
+            itemName: details.name,
+            required,
+            have,
+            queued: queued ?? 0,
+            available,
+            missing: Math.max(0, required - remaining),
+            isTradeable: details.isTradable === true,
+            isUpgradeItem,
+        };
+    }
 
     /**
      * Alchemy Material Calculator
@@ -17225,29 +13966,25 @@
         return { itemHrid: parts.at(-2), enhancementLevel };
     }
 
-    /**
-     * Items consumed per Alchemy action for an item.
-     * @param {string} itemHrid - Item HRID
-     * @returns {number} Items consumed per action (at least 1)
-     */
-    function getAlchemyItemsPerAction(itemHrid) {
-        const bulk = Number(dataManager.getItemDetails(itemHrid)?.alchemyDetail?.bulkMultiplier);
+    function bulkMultiplier(details) {
+        const bulk = Number(details?.alchemyDetail?.bulkMultiplier);
         return Number.isFinite(bulk) && bulk >= 1 ? bulk : 1;
     }
 
     /**
      * Items already reserved by finite queued Alchemy actions on the same unenhanced item.
      * @param {string} itemHrid - Item HRID
+     * @param {number} bulk - Items consumed per action
      * @returns {number} Reserved item count
      */
-    function calculateQueuedAlchemyItems(itemHrid) {
+    function calculateQueuedAlchemyItems(itemHrid, bulk) {
         let reserved = 0;
         for (const queued of dataManager.getCurrentActions() || []) {
             if (!queued.hasMaxCount || !queued.primaryItemHash) continue;
             const parsed = parseInventoryItemHash(queued.primaryItemHash);
             if (!parsed || parsed.itemHrid !== itemHrid || parsed.enhancementLevel !== 0) continue;
             const remaining = (queued.maxCount ?? 0) - (queued.currentCount ?? 0);
-            if (remaining > 0) reserved += remaining * getAlchemyItemsPerAction(itemHrid);
+            if (remaining > 0) reserved += remaining * bulk;
         }
         return reserved;
     }
@@ -17266,45 +14003,18 @@
         const itemDetails = dataManager.getItemDetails(itemHrid);
         if (!itemDetails || !(numActions > 0)) return [];
 
-        const required = numActions * getAlchemyItemsPerAction(itemHrid);
-        const have = (dataManager.getInventory() || [])
-            .filter((item) => item.itemHrid === itemHrid && !item.enhancementLevel)
-            .reduce((sum, item) => sum + (item.count || 0), 0);
+        const bulk = bulkMultiplier(itemDetails);
+        const inventory = dataManager.getInventory() || [];
         const queued = accountForQueue
-            ? (materialCalculator_js.calculateQueuedMaterialsForAction(null).get(itemHrid) || 0) + calculateQueuedAlchemyItems(itemHrid)
+            ? (materialCalculator_js.calculateQueuedMaterialsForAction(null).get(itemHrid) || 0) + calculateQueuedAlchemyItems(itemHrid, bulk)
             : 0;
-        const available = Math.max(0, have - queued);
-
-        const materials = [
-            {
-                itemHrid,
-                itemName: itemDetails.name,
-                required,
-                have,
-                queued,
-                available,
-                missing: Math.max(0, required - available),
-                isTradeable: itemDetails.isTradable === true,
-                isUpgradeItem: false,
-            },
-        ];
+        const materials = [materialRow(inventory, itemHrid, itemDetails, numActions * bulk, { queued })];
 
         const catalystDetails = catalyst?.catalystHrid ? dataManager.getItemDetails(catalyst.catalystHrid) : null;
         if (catalystDetails && catalyst.successRate > 0) {
             const catalystRequired = Math.ceil(numActions * catalyst.successRate);
-            const catalystHave = (dataManager.getInventory() || [])
-                .filter((item) => item.itemHrid === catalyst.catalystHrid && !item.enhancementLevel)
-                .reduce((sum, item) => sum + (item.count || 0), 0);
             materials.push({
-                itemHrid: catalyst.catalystHrid,
-                itemName: catalystDetails.name,
-                required: catalystRequired,
-                have: catalystHave,
-                queued: 0,
-                available: catalystHave,
-                missing: Math.max(0, catalystRequired - catalystHave),
-                isTradeable: catalystDetails.isTradable === true,
-                isUpgradeItem: false,
+                ...materialRow(inventory, catalyst.catalystHrid, catalystDetails, catalystRequired),
                 isEstimate: true,
             });
         }
@@ -17378,63 +14088,6 @@
     }
 
     /**
-     * Track the marketplace roots seen by one observer. Check mutations against the
-     * current roots, including hidden duplicates and visibility changes on ancestors.
-     * Only discovery/removal of a panel needs a new document-wide query.
-     */
-    const PANEL_CLASS$1 = 'MarketplacePanel_marketplacePanel';
-    const MARKETPLACE_PANEL_SELECTOR = `[class*="${PANEL_CLASS$1}"]`;
-
-    function isPanel(node) {
-        return node.getAttribute('class')?.includes(PANEL_CLASS$1) ?? false;
-    }
-
-    /**
-     * Create a filter for a body observer watching child lists and class/visibility
-     * attributes. Deliver every batch to this filter, even during a debounce window.
-     * @returns {(records: MutationRecord[]) => boolean}
-     */
-    function createMarketplaceMutationFilter() {
-        const readPanels = () => Array.from(document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR));
-        let panels = readPanels();
-        const rescan = () => {
-            panels = readPanels();
-            return true;
-        };
-
-        return (records) => {
-            let relevant = false;
-            for (const record of records) {
-                const target = record.target;
-                if (record.type === 'attributes') {
-                    // React can give an existing shell the marketplace class without adding a node.
-                    if (record.attributeName === 'class' && isPanel(target) !== panels.includes(target)) {
-                        return rescan();
-                    }
-                } else {
-                    if (record.removedNodes.length && panels.some((panel) => !panel.isConnected)) return rescan();
-                    for (const node of record.addedNodes) {
-                        if (node.nodeType !== 1) continue;
-                        if (isPanel(node) || (node.childElementCount && node.querySelector(MARKETPLACE_PANEL_SELECTOR))) {
-                            return rescan();
-                        }
-                    }
-                }
-
-                if (!relevant) {
-                    for (const panel of panels) {
-                        if (panel.contains(target) || (record.type === 'attributes' && target.contains(panel))) {
-                            relevant = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            return relevant;
-        };
-    }
-
-    /**
      * Marketplace Custom Tabs Utility
      * Provides shared functionality for creating and managing custom marketplace tabs
      * Used by missing materials features (actions, houses, etc.)
@@ -17457,36 +14110,20 @@
     }
 
     /**
-     * Return true only when an element and all element ancestors are actually visible.
-     * @param {HTMLElement} element
-     * @returns {boolean}
-     */
-    function isElementActuallyVisible(element) {
-        if (!element || element.nodeType !== 1 || !element.isConnected) return false;
-
-        for (let current = element; current; current = current.parentElement) {
-            if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false;
-            const style = window.getComputedStyle(current);
-            if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
-        }
-
-        return true;
-    }
-
-    /**
-     * Collect every visible native Marketplace tab container currently in the DOM.
+     * Collect native Marketplace tab containers. Only tab installation includes hidden panels.
      * Exposed separately from getVisibleMarketplaceTabContainer so diagnostics can report
      * *how many* candidates were found (0 vs 2+) instead of just the collapsed null.
+     * @param {boolean} [visibleOnly=true]
      * @returns {Set<HTMLElement>}
      */
-    function getMarketplaceTabContainerCandidates() {
+    function getMarketplaceTabContainerCandidates(visibleOnly = true) {
         const candidates = new Set();
 
         for (const panel of document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)) {
-            if (!isElementActuallyVisible(panel)) continue;
+            if (visibleOnly && !isElementActuallyVisible(panel)) continue;
 
             for (const tabsContainer of panel.querySelectorAll('.MuiTabs-flexContainer[role="tablist"]')) {
-                if (!isElementActuallyVisible(tabsContainer)) continue;
+                if (visibleOnly && !isElementActuallyVisible(tabsContainer)) continue;
                 const hasNativeTab = Array.from(tabsContainer.children).some((tab) => {
                     const text = tab.textContent || '';
                     return (
@@ -17636,7 +14273,6 @@
         tab.removeAttribute('id');
         tab.removeAttribute('aria-controls');
         tab.setAttribute('data-item-hrid', material.itemHrid);
-        tab.setAttribute('data-missing-quantity', material.missing.toString());
         if (forceActionable) tab.setAttribute('data-mwi-force-actionable', 'true');
         if (owner) tab.setAttribute('data-mwi-tab-owner', owner);
 
@@ -17646,16 +14282,7 @@
             badgeSpan.innerHTML = buildTabBadgeHtml(material);
         }
 
-        // Disable non-tradeable and already-complete tabs.
-        if (!material.isTradeable || (material.missing <= 0 && !forceActionable)) {
-            tab.style.opacity = material.isTradeable ? '0.7' : '0.5';
-            tab.style.cursor = 'not-allowed';
-            tab.setAttribute('aria-disabled', 'true');
-        } else {
-            tab.style.opacity = '1';
-            tab.style.cursor = 'pointer';
-            tab.setAttribute('aria-disabled', 'false');
-        }
+        applyMaterialState(tab, material, forceActionable);
 
         // Remove selected state
         tab.classList.remove('Mui-selected');
@@ -17694,9 +14321,11 @@
 
         badgeSpan.innerHTML = buildTabBadgeHtml(material);
 
-        tab.setAttribute('data-missing-quantity', material.missing.toString());
+        applyMaterialState(tab, material, tab.getAttribute('data-mwi-force-actionable') === 'true');
+    }
 
-        const forceActionable = tab.getAttribute('data-mwi-force-actionable') === 'true';
+    function applyMaterialState(tab, material, forceActionable) {
+        tab.setAttribute('data-missing-quantity', material.missing.toString());
         if (!material.isTradeable || (material.missing <= 0 && !forceActionable)) {
             tab.style.opacity = material.isTradeable ? '0.7' : '0.5';
             tab.style.cursor = 'not-allowed';
@@ -17821,16 +14450,8 @@
         return null;
     }
 
-    /**
-     * Diagnostic-only: native-tab selection markers, for a one-line comparison of the state at
-     * different moments (armed / first invalid / now).
-     * @returns {string}
-     */
-    function summarizeNativeTabMarkers() {
-        const candidates = getMarketplaceTabContainerCandidates();
-        if (candidates.size !== 1) return `${candidates.size} visible marketplace tab container(s)`;
-        const container = candidates.values().next().value;
-        const states = Array.from(container.children)
+    function nativeTabStates(container) {
+        return Array.from(container.children)
             .filter(
                 (tab) =>
                     tab.getAttribute('role') === 'tab' &&
@@ -17841,6 +14462,18 @@
                 (tab) =>
                     `"${(tab.textContent || '').trim()}" aria-selected=${tab.getAttribute('aria-selected')} Mui-selected=${tab.classList.contains('Mui-selected')}`
             );
+    }
+
+    /**
+     * Diagnostic-only: native-tab selection markers, for a one-line comparison of the state at
+     * different moments (armed / first invalid / now).
+     * @returns {string}
+     */
+    function summarizeNativeTabMarkers() {
+        const candidates = getMarketplaceTabContainerCandidates();
+        if (candidates.size !== 1) return `${candidates.size} visible marketplace tab container(s)`;
+        const container = candidates.values().next().value;
+        const states = nativeTabStates(container);
         return states.join('; ') || 'no native tabs found';
     }
 
@@ -17915,35 +14548,14 @@
      * Setup marketplace cleanup observer.
      * Uses MutationObserver for prompt close/remount detection, with polling as a fallback.
      *
-     * Accepts either the legacy call signature:
-     *   setupMarketplaceCleanupObserver(onCleanup, tabsArray)
-     *
-     * Or a new single-object signature:
-     *   setupMarketplaceCleanupObserver({ owner, onTabsGone, invalidStateGraceMs })
-     *   where onTabsGone is called when the owner's tabs are missing from the current
-     *   unique visible Marketplace tablist or the marketplace panel becomes hidden.
-     *   invalidStateGraceMs optionally tolerates a brief React remount gap.
-     *
-     * @param {Function|Object} onCleanupOrOpts
-     * @param {Array} [tabsArray]
+     * @param {Object} options
+     * @param {string} options.owner - Owner whose tabs must remain on the visible Market Listings tablist
+     * @param {Function} options.onTabsGone - Called when the owner loses its tabs or the marketplace closes
+     * @param {number} [options.invalidStateGraceMs=0] - Time to allow for a React remount
      * @returns {Function} Unregister function
      */
-    function setupMarketplaceCleanupObserver(onCleanupOrOpts, tabsArray) {
-        let owner = null;
-        let onTabsGone = null;
-        let legacyTabsArray = null;
-        let invalidStateGraceMs = 0;
-
-        if (typeof onCleanupOrOpts === 'function') {
-            // Legacy signature
-            onTabsGone = onCleanupOrOpts;
-            legacyTabsArray = tabsArray;
-        } else {
-            owner = onCleanupOrOpts?.owner || null;
-            onTabsGone = onCleanupOrOpts?.onTabsGone || null;
-            invalidStateGraceMs = Math.max(0, Number(onCleanupOrOpts?.invalidStateGraceMs) || 0);
-        }
-
+    function setupMarketplaceCleanupObserver({ owner, onTabsGone, invalidStateGraceMs: grace = 0 }) {
+        const invalidStateGraceMs = Math.max(0, Number(grace) || 0);
         let pollInterval = null;
         let mutationObserver = null;
         let invalidStateTimer = null;
@@ -17973,11 +14585,6 @@
                 return ownerTabs.some((tab) => tab.isConnected && isElementActuallyVisible(tab));
             }
 
-            if (legacyTabsArray) {
-                if (legacyTabsArray.length === 0) return true;
-                return legacyTabsArray.some((tab) => document.body.contains(tab));
-            }
-
             return true;
         }
 
@@ -17999,24 +14606,13 @@
                 // Full per-native-tab breakdown, not just "was something selected" - distinguishes a
                 // genuine tab switch (My Listings now selected) from both native tabs losing their
                 // selected marker simultaneously (a render/reconciliation glitch, not user action).
-                const nativeTabs = Array.from(container.children).filter(
-                    (tab) =>
-                        tab.getAttribute('role') === 'tab' &&
-                        !tab.hasAttribute('data-mwi-custom-tab') &&
-                        !tab.hasAttribute('data-mwi-shrine-tab')
-                );
-                const states = nativeTabs
-                    .map(
-                        (tab) =>
-                            `"${tab.textContent}" aria-selected=${tab.getAttribute('aria-selected')} Mui-selected=${tab.classList.contains('Mui-selected')}`
-                    )
-                    .join('; ');
+                const states = nativeTabStates(container).join('; ');
                 return `Market Listings tab not selected (native tabs: ${states || 'none found'})`;
             }
             if (owner) {
                 return `no connected/visible custom tabs remain for owner "${owner}"`;
             }
-            return 'legacy tabsArray no longer in document';
+            return 'no marketplace owner';
         }
 
         // Diagnostic-only: renders the captured mutation trail (see poll()) so the warning below
@@ -18051,22 +14647,24 @@
             ].join('\n');
         }
 
+        function reportInvalidState() {
+            invalidStateNotified = true;
+            console.warn(buildCleanupReport());
+            onTabsGone();
+        }
+
         function notifyInvalidState() {
             if (invalidStateNotified || invalidStateTimer || !onTabsGone) return;
 
             if (invalidStateGraceMs <= 0) {
-                invalidStateNotified = true;
-                console.warn(buildCleanupReport());
-                onTabsGone();
+                reportInvalidState();
                 return;
             }
 
             invalidStateTimer = setTimeout(() => {
                 invalidStateTimer = null;
                 if (isStopped || invalidStateNotified || hasValidState()) return;
-                invalidStateNotified = true;
-                console.warn(buildCleanupReport());
-                onTabsGone();
+                reportInvalidState();
             }, invalidStateGraceMs);
         }
 
@@ -18106,11 +14704,9 @@
         const markersAtArm = summarizeNativeTabMarkers();
 
         if (document.body && typeof MutationObserver === 'function') {
-            // Legacy callers may track tabs outside the panel. Owner-based workflows
-            // only need to validate when a panel or one of its ancestors changes.
-            const affectsMarketplace = owner ? createMarketplaceMutationFilter() : null;
+            const affectsMarketplace = createMarketplaceMutationFilter();
             mutationObserver = new MutationObserver((mutations) => {
-                if (!affectsMarketplace || affectsMarketplace(mutations)) poll(mutations);
+                if (affectsMarketplace(mutations)) poll(mutations);
             });
             mutationObserver.observe(document.body, {
                 childList: true,
@@ -18145,7 +14741,7 @@
      * Get game object via React fiber
      * @returns {Object|null} Game component instance
      */
-    function getGameObject$3() {
+    function getGameObject() {
         const rootEl = document.getElementById('root');
         const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
         if (!rootFiber) return null;
@@ -18202,7 +14798,7 @@
      */
     function navigateToMarketplace(itemHrid, enhancementLevel = 0) {
         if (!canOpenInMarketplace(itemHrid)) return false;
-        const game = getGameObject$3();
+        const game = getGameObject();
         if (game?.handleGoToMarketplace) {
             game.handleGoToMarketplace(itemHrid, enhancementLevel);
             return true;
@@ -18211,27 +14807,47 @@
     }
 
     /**
-     * Missing Materials Marketplace Button
-     * Adds button to production and enhancement panels that opens marketplace with tabs for missing materials
+     * Item Navigation Utilities
+     * Handles Alt+click navigation to crafting/gathering actions or item dictionary
      */
 
 
     /**
-     * Module-level state
+     * The return tabs and task rows need a component with action navigation.
+     * Marketplace navigation can be exposed by a different node.
+     * @returns {Object|null}
      */
+    function findActionNavigator() {
+        const root = document.getElementById('root');
+        const rootFiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
+        if (!rootFiber) return null;
+
+        const stack = [rootFiber];
+        while (stack.length > 0) {
+            const fiber = stack.pop();
+            if (typeof fiber?.stateNode?.handleGoToAction === 'function') return fiber.stateNode;
+            if (fiber?.sibling) stack.push(fiber.sibling);
+            if (fiber?.child) stack.push(fiber.child);
+        }
+        return null;
+    }
+
+    /**
+     * Missing Materials Marketplace Button
+     * Opens marketplace tabs for missing production, enhancement and Alchemy materials.
+     */
+
+
     let cleanupObserver$1 = null;
     let nativeTabExitCleanup$1 = null;
     let domObserverUnregister$1 = null;
     let enhancementDomObserverUnregister = null;
-    let processedPanels$1 = new WeakSet();
-    let processedEnhancingPanels = new WeakSet();
+    const productionInputs = trackActionPanelInputs(updateButtonForPanel);
     const enhancingPanelWatchers = new Map();
     let alchemyDomObserverUnregister = null;
-    let processedAlchemyPanels = new WeakSet();
     const alchemyPanelWatchers = new Map();
     let alchemyDebounceTimeout = null;
     let catalystWhatIfUnsubscribe = null;
-    let inventoryUpdateHandler$1 = null;
     let activeWorkflowModel$1 = null;
     let actionsSessionId = null;
     let enhancingReturnGeneration = 0;
@@ -18244,16 +14860,13 @@
      */
     let enhancementDebounceTimeout = null;
 
-    /**
-     * Production action types (where button should appear)
-     */
-    const PRODUCTION_TYPES$4 = [
-        '/action_types/brewing',
-        '/action_types/cooking',
-        '/action_types/cheesesmithing',
-        '/action_types/crafting',
-        '/action_types/tailoring',
-    ];
+    function isMissingTradeable(material) {
+        return material.isTradeable !== false && Number(material.missing) > 0;
+    }
+
+    function refreshAlchemyPanels() {
+        document.querySelectorAll(ALCHEMY_PANEL_SELECTOR).forEach(updateAlchemyButton);
+    }
 
     /**
      * Initialize missing materials button feature
@@ -18261,33 +14874,26 @@
     function initialize$1() {
         autofillManager$1.initialize();
 
-        // Watch for production action panels appearing
         domObserverUnregister$1 = domObserver.onClass(
             'MissingMaterialsButton-ActionPanel',
             'SkillActionDetail_skillActionDetail',
-            () => processActionPanels$1()
+            productionInputs.scan
         );
 
-        // Watch for enhancement panels appearing
         enhancementDomObserverUnregister = domObserver.onClass(
             'MissingMaterialsButton-EnhancingPanel',
             'SkillActionDetail_enhancingComponent__17bOx',
-            (panel) => processEnhancingPanel(panel)
+            processEnhancingPanel
         );
 
         // The Alchemy button also covers the catalyst picked in the profit display's what-if
         catalystWhatIfUnsubscribe?.();
-        catalystWhatIfUnsubscribe = onCatalystWhatIfChange(() => {
-            document
-                .querySelectorAll('[class*="SkillActionDetail_alchemyComponent"]')
-                .forEach((panel) => updateAlchemyButton(panel));
-        });
+        catalystWhatIfUnsubscribe = onCatalystWhatIfChange(refreshAlchemyPanels);
 
-        // Watch for Alchemy panels appearing
         alchemyDomObserverUnregister = domObserver.onClass(
             'MissingMaterialsButton-AlchemyPanel',
             'SkillActionDetail_alchemyComponent',
-            (panel) => processAlchemyPanel(panel)
+            processAlchemyPanel
         );
 
         // Refresh the queue-aware button state when the finite action queue changes (add/remove),
@@ -18297,15 +14903,12 @@
             dataManager.off('actions_updated', actionsUpdatedHandler$1);
         }
         actionsUpdatedHandler$1 = () => {
-            actionPanelHelper_js.refreshActionPanels((panel, value) => updateButtonForPanel(panel, value));
-            document
-                .querySelectorAll('[class*="SkillActionDetail_alchemyComponent"]')
-                .forEach((panel) => updateAlchemyButton(panel));
+            actionPanelHelper_js.refreshActionPanels(updateButtonForPanel);
+            refreshAlchemyPanels();
         };
         dataManager.on('actions_updated', actionsUpdatedHandler$1);
 
-        // Process existing panels
-        processActionPanels$1();
+        productionInputs.scan();
         processExistingEnhancingPanels();
         processExistingAlchemyPanels();
     }
@@ -18315,12 +14918,7 @@
      */
     function cleanup$1() {
         enhancingReturnGeneration += 1;
-        const activeSessionId = actionsSessionId ?? activeWorkflowModel$1?.sessionId ?? null;
-        if (activeSessionId !== null && marketplaceSession_js.marketplaceSession.isActive(activeSessionId)) {
-            marketplaceSession_js.marketplaceSession.end(activeSessionId);
-        } else {
-            teardownActionsMarketplaceSession();
-        }
+        handleMarketplaceCleanup();
 
         if (domObserverUnregister$1) {
             domObserverUnregister$1();
@@ -18347,17 +14945,7 @@
             actionsUpdatedHandler$1 = null;
         }
 
-        // Disconnect marketplace cleanup observer
-        if (cleanupObserver$1) {
-            cleanupObserver$1();
-            cleanupObserver$1 = null;
-        }
-
         autofillManager$1.cleanup();
-
-        // Remove any existing custom tabs
-        handleMarketplaceCleanup();
-
         for (const unwatchPanel of enhancingPanelWatchers.values()) {
             unwatchPanel();
         }
@@ -18368,10 +14956,7 @@
         }
         alchemyPanelWatchers.clear();
 
-        // Clear processed panels
-        processedPanels$1 = new WeakSet();
-        processedEnhancingPanels = new WeakSet();
-        processedAlchemyPanels = new WeakSet();
+        productionInputs.clear();
 
         // Clear enhancement debounce
         if (enhancementDebounceTimeout) {
@@ -18385,38 +14970,6 @@
         }
 
         timerRegistry.clearAll();
-    }
-
-    /**
-     * Process action panels - watch for input changes
-     */
-    function processActionPanels$1() {
-        const panels = document.querySelectorAll('[class*="SkillActionDetail_skillActionDetail"]');
-
-        panels.forEach((panel) => {
-            if (processedPanels$1.has(panel)) {
-                return;
-            }
-
-            // Find the input box using utility
-            const inputField = actionPanelHelper_js.findActionInput(panel);
-            if (!inputField) {
-                return;
-            }
-
-            // Mark as processed
-            processedPanels$1.add(panel);
-
-            // Attach input listeners using utility
-            actionPanelHelper_js.attachInputListeners(panel, inputField, (value) => {
-                updateButtonForPanel(panel, value);
-            });
-
-            // Initial update if there's already a value
-            actionPanelHelper_js.performInitialUpdate(inputField, (value) => {
-                updateButtonForPanel(panel, value);
-            });
-        });
     }
 
     /**
@@ -18442,7 +14995,7 @@
             return;
         }
 
-        const actionHrid = getActionHridFromPanel$3(panel);
+        const actionHrid = getActionHridFromPanel(panel);
         if (!actionHrid) {
             return;
         }
@@ -18454,7 +15007,7 @@
         }
 
         // Verify this is a production action
-        if (!PRODUCTION_TYPES$4.includes(actionDetail.type)) {
+        if (!profitConstants_js.PRODUCTION_TYPES.includes(actionDetail.type)) {
             return;
         }
 
@@ -18463,23 +15016,13 @@
             return;
         }
 
-        // Determine disabled state: no quantity entered (∞ parses to 0)
-        let missingMaterials = [];
-        let disabled = false;
-
-        if (numActions <= 0) {
-            disabled = true;
-        } else {
-            // Get missing materials using shared utility
-            // Check if user wants to ignore queue (default: false, meaning we DO account for queue)
-            const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false;
-            const accountForQueue = !ignoreQueue; // Invert: ignoreQueue=false means accountForQueue=true
-            missingMaterials = materialCalculator_js.calculateMaterialRequirements(actionHrid, numActions, accountForQueue);
-            disabled = !missingMaterials.some((material) => material.isTradeable !== false && Number(material.missing) > 0);
+        let disabled = true;
+        if (numActions > 0) {
+            const accountForQueue = !config.getSetting('actions_missingMaterialsButton_ignoreQueue');
+            disabled = !materialCalculator_js.calculateMaterialRequirements(actionHrid, numActions, accountForQueue).some(isMissingTradeable);
         }
 
-        // Create and insert button with actionHrid and numActions for live updates.
-        const button = createMissingMaterialsButton(missingMaterials, actionHrid, numActions, disabled);
+        const button = createMissingMaterialsButton(actionHrid, numActions, disabled);
         button.style.boxSizing = 'border-box';
         button.style.width = '100%';
         button.style.maxWidth = '100%';
@@ -18494,7 +15037,7 @@
         const toolsBlock = getOrCreateProductionToolsBlock(panel);
         if (toolsBlock) {
             toolsBlock.appendChild(button);
-            normalizeProductionToolsBlock(panel);
+            normalizeProductionToolsBlock(panel, toolsBlock);
         } else {
             const costSummary = panel.querySelector('#mwi-cost-summary');
             const budgetCalculator = panel.querySelector('#mwi-budget-calculator');
@@ -18509,40 +15052,11 @@
     }
 
     /**
-     * Get action HRID from panel
-     * @param {HTMLElement} panel - Action panel element
-     * @returns {string|null} Action HRID or null
-     */
-    function getActionHridFromPanel$3(panel) {
-        // The detail modal renders no hrid-keyed icon of its own, unlike the tile list - resolve
-        // via the component's own React props first, falling back to the translated name text.
-        const hridFromFiber = getActionHridFromFiber(panel);
-        if (hridFromFiber) {
-            return hridFromFiber;
-        }
-
-        // Get action name from panel
-        const actionNameElement = panel.querySelector('[class*="SkillActionDetail_name"]');
-        if (!actionNameElement) {
-            return null;
-        }
-
-        // Read only direct text nodes to avoid picking up injected child spans
-        // (e.g. inventory count display appends "(20 in inventory)" as a child span)
-        const actionName = Array.from(actionNameElement.childNodes)
-            .filter((node) => node.nodeType === Node.TEXT_NODE)
-            .map((node) => node.textContent)
-            .join('')
-            .trim();
-        return getActionHridFromName(actionName);
-    }
-
-    /**
      * Process existing enhancing panels on the page
      */
     function processExistingEnhancingPanels() {
         const panels = document.querySelectorAll('[class*="SkillActionDetail_enhancingComponent"]');
-        panels.forEach((panel) => processEnhancingPanel(panel));
+        panels.forEach(processEnhancingPanel);
     }
 
     /**
@@ -18550,7 +15064,7 @@
      * @param {HTMLElement} panel - Enhancing panel element
      */
     function processEnhancingPanel(panel) {
-        if (!panel || processedEnhancingPanels.has(panel)) {
+        if (!panel || enhancingPanelWatchers.has(panel)) {
             return;
         }
 
@@ -18561,8 +15075,6 @@
             enhancingPanelWatchers.delete(trackedPanel);
         }
 
-        processedEnhancingPanels.add(panel);
-
         // Watch for changes (item swap, level change, protection change) with debounce.
         // Track the exact native observer so feature disable/re-enable cannot leave a stale
         // watcher attached to an already-processed Enhancing panel.
@@ -18572,17 +15084,7 @@
                 // Ignore every mutation caused by the injected button itself. In particular,
                 // its hover style changes must not schedule a replacement between mouseenter
                 // and click, which made the Enhancing button appear enabled but act as a no-op.
-                const isOwnButtonMutation = mutations.every((m) => {
-                    const targetElement = m.target?.nodeType === Node.ELEMENT_NODE ? m.target : m.target?.parentElement;
-                    if (targetElement?.closest?.('#mwi-missing-mats-button')) return true;
-
-                    const nodes = [...m.addedNodes, ...m.removedNodes];
-                    return (
-                        nodes.length > 0 &&
-                        nodes.every((n) => n?.nodeType !== Node.ELEMENT_NODE || n.id === 'mwi-missing-mats-button')
-                    );
-                });
-                if (isOwnButtonMutation) return;
+                if (mutations.every(isButtonMutation)) return;
 
                 if (enhancementDebounceTimeout) {
                     clearTimeout(enhancementDebounceTimeout);
@@ -18605,7 +15107,11 @@
                 return;
             }
             updateEnhancementButton(panel);
-            if (!panel.querySelector('#mwi-missing-mats-button') && attempt < 20) {
+            if (
+                config.getSetting('actions_missingMaterialsButton') &&
+                !panel.querySelector('#mwi-missing-mats-button') &&
+                attempt < 20
+            ) {
                 const retryTimer = setTimeout(() => tryInitialButton(attempt + 1), 50);
                 timerRegistry.registerTimeout(retryTimer);
             }
@@ -18615,9 +15121,9 @@
     }
 
     /**
-     * Resolve the live SkillActionDetail class that owns the visible Enhancing component.
-     * @param {HTMLElement} panel
-     * @returns {Object|null}
+     * Identify the native component that owns the visible enhancing controls.
+     * @param {Object} node
+     * @returns {boolean}
      */
     function isEnhancingActionComponent(node) {
         if (
@@ -18637,6 +15143,7 @@
         return !actionHrid || actionHrid === '/actions/enhancing/enhance';
     }
 
+    /** Resolve the enhancing component for a native panel. */
     function getEnhancingActionComponent(panel) {
         return findActionDetailComponent(panel, isEnhancingActionComponent);
     }
@@ -18813,7 +15320,7 @@
     /**
      * Get repeat count from enhancement panel UI
      * @param {HTMLElement} panel - Enhancing panel element
-     * @returns {number} Repeat count (defaults to 1 if not found)
+     * @returns {number|null} Repeat count, one when absent or null for unlimited
      */
     function getRepeatCountFromUI(panel) {
         // The label is localized by the game (zh: 重复), so match both languages.
@@ -18914,22 +15421,14 @@
             repeatCount
         );
 
-        const disabled = !missingMaterials.some(
-            (material) => material.isTradeable !== false && Number(material.missing) > 0
-        );
-
-        // Create button
+        const disabled = !missingMaterials.some(isMissingTradeable);
         const strategyInfo = autoProtection
             ? { protectFrom: resolvedProtectFrom, protectionItemHrid: resolvedProtectionItem }
             : null;
         const button = createEnhancementMissingMaterialsButton(
-            missingMaterials,
             itemHrid,
             startLevel,
             targetLevel,
-            resolvedProtectionItem,
-            resolvedProtectFrom,
-            repeatCount,
             disabled,
             strategyInfo,
             panel
@@ -18937,45 +15436,21 @@
 
         // The Enhancing component is a two-column flex layout. A panel-level sibling
         // becomes a third off-screen column. Keep the button inside the visible info column.
+        const infoColumn = panel.querySelector('[class*="SkillActionDetail_info"]');
+        const costsSection = infoColumn?.querySelector('[class*="SkillActionDetail_costs"]');
+        placeMaterialButton(panel, button, infoColumn, costsSection);
+    }
+
+    function placeMaterialButton(panel, button, infoColumn, anchor) {
         button.style.boxSizing = 'border-box';
         button.style.width = '100%';
         button.style.maxWidth = '360px';
         button.style.alignSelf = 'flex-start';
-
-        const infoColumn = panel.querySelector('[class*="SkillActionDetail_info"]');
-        const costsSection = infoColumn?.querySelector('[class*="SkillActionDetail_costs"]');
-        if (costsSection?.parentElement) {
-            costsSection.after(button);
-        } else if (infoColumn) {
-            infoColumn.prepend(button);
-        } else {
-            panel.prepend(button);
-        }
+        if (anchor?.parentElement) anchor.after(button);
+        else (infoColumn || panel).prepend(button);
     }
 
-    /**
-     * Create missing materials button for enhancement panels
-     * @param {Array} missingMaterials - Array of missing material objects
-     * @param {string} itemHrid - Item being enhanced
-     * @param {number} startLevel - Current enhancement level
-     * @param {number} targetLevel - Target enhancement level
-     * @param {string|null} protectionItemHrid - Protection item HRID
-     * @param {number} protectFromLevel - Protect from level
-     * @param {boolean} disabled - Whether button should be disabled
-     * @returns {HTMLElement} Button element
-     */
-    function createEnhancementMissingMaterialsButton(
-        missingMaterials,
-        itemHrid,
-        startLevel,
-        targetLevel,
-        protectionItemHrid,
-        protectFromLevel,
-        repeatCount,
-        disabled,
-        strategyInfo,
-        panel
-    ) {
+    function createMaterialButton(disabled) {
         const button = document.createElement('button');
         button.id = 'mwi-missing-mats-button';
         button.type = 'button';
@@ -18999,20 +15474,14 @@
 `;
 
         if (!disabled) {
-            button.addEventListener('mouseenter', () => {
-                button.style.background =
-                    'linear-gradient(180deg, rgba(91, 141, 239, 0.35) 0%, rgba(91, 141, 239, 0.25) 100%)';
-                button.style.borderColor = 'rgba(91, 141, 239, 0.6)';
-                button.style.boxShadow = '0 3px 6px rgba(0, 0, 0, 0.3)';
-            });
+            uiComponents_js.attachMaterialButtonHover(button);
+        }
+        return button;
+    }
 
-            button.addEventListener('mouseleave', () => {
-                button.style.background =
-                    'linear-gradient(180deg, rgba(91, 141, 239, 0.2) 0%, rgba(91, 141, 239, 0.1) 100%)';
-                button.style.borderColor = 'rgba(91, 141, 239, 0.4)';
-                button.style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.2)';
-            });
-
+    function createEnhancementMissingMaterialsButton(itemHrid, startLevel, targetLevel, disabled, strategyInfo, panel) {
+        const button = createMaterialButton(disabled);
+        if (!disabled) {
             let activationStarted = false;
             const activate = async () => {
                 if (activationStarted) return;
@@ -19098,7 +15567,6 @@
 
     /**
      * Handle enhancement missing materials button click
-     * @param {Array} missingMaterials - Array of missing material objects
      * @param {string} itemHrid - Item being enhanced
      * @param {number} startLevel - Current enhancement level
      * @param {number} targetLevel - Target enhancement level
@@ -19115,57 +15583,16 @@
         strategyInfo,
         enhancingReturnState
     ) {
-        // Starting any new ACTIONS workflow invalidates an older asynchronous Enhancing Return.
-        enhancingReturnGeneration += 1;
-
-        // Claim session ownership BEFORE first await
-        const capturedSessionId = marketplaceSession_js.marketplaceSession.start({
-            owner: marketplaceSession_js.MARKETPLACE_OWNER.ACTIONS,
-            onEnd: teardownActionsMarketplaceSession,
-        });
-        actionsSessionId = capturedSessionId;
-
-        // Navigate to marketplace
-        const success = await openMarketplacePage(capturedSessionId);
-        if (!success) {
-            console.error('[MissingMats] Failed to navigate to marketplace');
-            marketplaceSession_js.marketplaceSession.end(capturedSessionId);
-            return;
-        }
-
-        // Guard: verify session still active after navigation
-        if (!marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) {
-            return;
-        }
-
-        // Wait a moment for marketplace to settle
-        await new Promise((resolve) => {
-            const delayTimeout = setTimeout(resolve, 200);
-            timerRegistry.registerTimeout(delayTimeout);
-        });
-
-        // Guard again after the extra delay
-        if (!marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) {
-            return;
-        }
-
-        // Recalculate materials fresh (inventory may have changed since button was rendered)
-        const freshMaterials = materialCalculator_js.mergeMaterialsByItem(
-            materialCalculator_js.calculateEnhancementMaterialRequirements(
-                itemHrid,
-                startLevel,
-                targetLevel,
-                protectionItemHrid,
-                protectFromLevel,
-                repeatCount
-            )
-        );
-
-        // Set activeWorkflowModel AFTER startSession
-        autofillManager$1.startSession({ sessionId: capturedSessionId, quantityProvider: null });
-        activeWorkflowModel$1 = {
-            sessionId: capturedSessionId,
-            materials: freshMaterials.map((m) => ({ ...m })),
+        await startMarketplaceWorkflow({
+            computeMaterials: () =>
+                materialCalculator_js.calculateEnhancementMaterialRequirements(
+                    itemHrid,
+                    startLevel,
+                    targetLevel,
+                    protectionItemHrid,
+                    protectFromLevel,
+                    repeatCount
+                ),
             returnContext: {
                 actionHrid: null,
                 numActions: 0,
@@ -19180,54 +15607,26 @@
                     restoreState: enhancingReturnState,
                 },
             },
-        };
-
-        // Create custom tabs in the unique visible Marketplace tablist.
-        if (!createMissingMaterialTabs(freshMaterials, strategyInfo, capturedSessionId)) {
-            marketplaceSession_js.marketplaceSession.end(capturedSessionId);
-            return;
-        }
-
-        // Activate the first tradeable missing material automatically (same as manual tab click).
-        const firstMaterial = freshMaterials.find((m) => m.isTradeable !== false && m.missing > 0);
-        if (!firstMaterial) {
-            marketplaceSession_js.marketplaceSession.end(capturedSessionId);
-            return;
-        }
-
-        const armed = autofillManager$1.arm({
-            sessionId: capturedSessionId,
-            itemHrid: firstMaterial.itemHrid,
-            enhancementLevel: 0,
-            modalMode: 'buy',
-            quantityProvider: () => {
-                const model = activeWorkflowModel$1;
-                if (model?.sessionId !== capturedSessionId) return 0;
-                return model.materials.find((entry) => entry.itemHrid === firstMaterial.itemHrid)?.missing ?? 0;
-            },
         });
-        if (!armed || !navigateToMarketplace(firstMaterial.itemHrid, 0)) {
-            marketplaceSession_js.marketplaceSession.end(capturedSessionId);
-            return;
-        }
-
-        // Only arm the cleanup/exit observer once our own initial navigation has been
-        // initiated. Arming it earlier lets it see a retained native "My Listings" state
-        // from before this workflow started and tear the session down mid-initialization.
-        setupActionsCleanupObserver();
-
-        // Setup inventory listener for live updates
-        setupInventoryListener();
     }
 
     const ALCHEMY_PANEL_SELECTOR = '[class*="SkillActionDetail_alchemyComponent"]';
     const alchemyBoundInputs = new WeakSet();
 
+    function isButtonMutation(m) {
+        const target = m.target?.nodeType === Node.ELEMENT_NODE ? m.target : m.target?.parentElement;
+        if (target?.closest?.('#mwi-missing-mats-button')) return true;
+        const nodes = [...m.addedNodes, ...m.removedNodes];
+        return (
+            nodes.length > 0 && nodes.every((n) => n?.nodeType !== Node.ELEMENT_NODE || n.id === 'mwi-missing-mats-button')
+        );
+    }
+
     /**
      * Process existing Alchemy panels on the page
      */
     function processExistingAlchemyPanels() {
-        document.querySelectorAll(ALCHEMY_PANEL_SELECTOR).forEach((panel) => processAlchemyPanel(panel));
+        document.querySelectorAll(ALCHEMY_PANEL_SELECTOR).forEach(processAlchemyPanel);
     }
 
     function scheduleAlchemyUpdate(panel) {
@@ -19245,7 +15644,7 @@
      * @param {HTMLElement} panel - Alchemy component element
      */
     function processAlchemyPanel(panel) {
-        if (!panel || processedAlchemyPanels.has(panel)) {
+        if (!panel || alchemyPanelWatchers.has(panel)) {
             return;
         }
 
@@ -19255,22 +15654,10 @@
             alchemyPanelWatchers.delete(trackedPanel);
         }
 
-        processedAlchemyPanels.add(panel);
-
         const unwatchPanel = domObserverHelpers_js.createMutationWatcher(
             panel,
             (mutations) => {
-                const isOwnButtonMutation = mutations.every((m) => {
-                    const targetElement = m.target?.nodeType === Node.ELEMENT_NODE ? m.target : m.target?.parentElement;
-                    if (targetElement?.closest?.('#mwi-missing-mats-button')) return true;
-
-                    const nodes = [...m.addedNodes, ...m.removedNodes];
-                    return (
-                        nodes.length > 0 &&
-                        nodes.every((n) => n?.nodeType !== Node.ELEMENT_NODE || n.id === 'mwi-missing-mats-button')
-                    );
-                });
-                if (isOwnButtonMutation) return;
+                if (mutations.every(isButtonMutation)) return;
 
                 scheduleAlchemyUpdate(panel);
             },
@@ -19331,14 +15718,14 @@
         }
 
         const numActions = parseInt(input?.value, 10) || 0;
-        const accountForQueue = !(config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false);
+        const accountForQueue = !config.getSetting('actions_missingMaterialsButton_ignoreQueue');
         const catalyst = getCatalystWhatIfResult();
 
         let materials = [];
         let disabled = true;
         if (numActions > 0) {
             materials = calculateAlchemyMaterialRequirements(selection.itemHrid, numActions, accountForQueue, catalyst);
-            disabled = !materials.some((material) => material.isTradeable !== false && Number(material.missing) > 0);
+            disabled = !materials.some(isMissingTradeable);
         }
 
         const stateKey = [
@@ -19352,78 +15739,30 @@
         }
         existingButton?.remove();
 
-        const button = createMissingMaterialsButton(materials, null, numActions, disabled, () =>
+        const button = createMissingMaterialsButton(null, numActions, disabled, () =>
             handleAlchemyMissingMaterialsClick(selection.itemHrid, numActions, catalyst)
         );
         button.dataset.mwiState = stateKey;
-        button.style.boxSizing = 'border-box';
-        button.style.width = '100%';
-        button.style.maxWidth = '360px';
-        button.style.alignSelf = 'flex-start';
-
         const infoColumn = panel.querySelector('[class*="SkillActionDetail_info"]');
         const anchor =
             infoColumn?.querySelector('.mwi-alchemy-gold-summary') ||
             infoColumn?.querySelector('[class*="SkillActionDetail_alchemyCosts"]');
-        if (anchor?.parentElement) {
-            anchor.after(button);
-        } else if (infoColumn) {
-            infoColumn.prepend(button);
-        } else {
-            panel.prepend(button);
-        }
+        placeMaterialButton(panel, button, infoColumn, anchor);
     }
 
     /**
      * Create missing materials marketplace button
-     * @param {Array} missingMaterials - Array of missing material objects
      * @param {string} actionHrid - Action HRID for recalculating materials
      * @param {number} numActions - Number of actions for recalculating materials
      * @param {boolean} disabled - Whether the button should be rendered in a disabled state
      * @param {Function|null} [onClick] - Replaces the default production workflow when provided
      * @returns {HTMLElement} Button element
      */
-    function createMissingMaterialsButton(missingMaterials, actionHrid, numActions, disabled = false, onClick = null) {
-        const button = document.createElement('button');
-        button.id = 'mwi-missing-mats-button';
-        button.type = 'button';
-        button.textContent = i18n_js.t('guildCreditValue.missingMatsButtonLabel');
-        button.disabled = disabled;
+    function createMissingMaterialsButton(actionHrid, numActions, disabled = false, onClick = null) {
+        const button = createMaterialButton(disabled);
         button.title = disabled && numActions <= 0 ? i18n_js.t('missingMaterialsButton.enterQuantityTooltip') : '';
-        button.style.cssText = `
-    width: 100%;
-    padding: 10px 16px;
-    margin: 8px 0 16px 0;
-    background: linear-gradient(180deg, rgba(91, 141, 239, 0.2) 0%, rgba(91, 141, 239, 0.1) 100%);
-    color: #ffffff;
-    border: 1px solid rgba(91, 141, 239, 0.4);
-    border-radius: 8px;
-    cursor: ${disabled ? 'default' : 'pointer'};
-    font-size: 14px;
-    font-weight: 600;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-    transition: all 0.2s ease;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
-    opacity: ${disabled ? '0.45' : '1'};
-`;
 
         if (!disabled) {
-            // Hover effect
-            button.addEventListener('mouseenter', () => {
-                button.style.background =
-                    'linear-gradient(180deg, rgba(91, 141, 239, 0.35) 0%, rgba(91, 141, 239, 0.25) 100%)';
-                button.style.borderColor = 'rgba(91, 141, 239, 0.6)';
-                button.style.boxShadow = '0 3px 6px rgba(0, 0, 0, 0.3)';
-            });
-
-            button.addEventListener('mouseleave', () => {
-                button.style.background =
-                    'linear-gradient(180deg, rgba(91, 141, 239, 0.2) 0%, rgba(91, 141, 239, 0.1) 100%)';
-                button.style.borderColor = 'rgba(91, 141, 239, 0.4)';
-                button.style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.2)';
-            });
-
-            // Click handler
             button.addEventListener('click', async () => {
                 try {
                     await (onClick ? onClick() : handleMissingMaterialsClick(actionHrid, numActions));
@@ -19456,7 +15795,6 @@
         });
         actionsSessionId = capturedSessionId;
 
-        // Navigate to marketplace
         const success = await openMarketplacePage(capturedSessionId);
         if (!success) {
             console.error('[MissingMats] Failed to navigate to marketplace');
@@ -19464,7 +15802,6 @@
             return;
         }
 
-        // Guard: verify session still active after navigation
         if (!marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) {
             return;
         }
@@ -19475,7 +15812,6 @@
             timerRegistry.registerTimeout(delayTimeout);
         });
 
-        // Guard again after the extra delay
         if (!marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) {
             return;
         }
@@ -19487,45 +15823,37 @@
         autofillManager$1.startSession({ sessionId: capturedSessionId, quantityProvider: null });
         activeWorkflowModel$1 = {
             sessionId: capturedSessionId,
+            computeMaterials,
             materials: freshMaterials.map((m) => ({ ...m })),
             returnContext,
         };
 
         // Create custom tabs in the unique visible Marketplace tablist.
-        if (!createMissingMaterialTabs(freshMaterials, null, capturedSessionId)) {
+        if (
+            !createMissingMaterialTabs(
+                freshMaterials,
+                returnContext.enhancementContext?.strategyInfo ?? null,
+                capturedSessionId
+            )
+        ) {
             marketplaceSession_js.marketplaceSession.end(capturedSessionId);
             return;
         }
 
         // Activate the first tradeable missing material automatically (same as manual tab click).
-        const firstMaterial = freshMaterials.find((m) => m.isTradeable !== false && m.missing > 0);
+        const firstMaterial = freshMaterials.find(isMissingTradeable);
         if (!firstMaterial) {
             marketplaceSession_js.marketplaceSession.end(capturedSessionId);
             return;
         }
 
-        const armed = autofillManager$1.arm({
-            sessionId: capturedSessionId,
-            itemHrid: firstMaterial.itemHrid,
-            enhancementLevel: 0,
-            modalMode: 'buy',
-            quantityProvider: () => {
-                const model = activeWorkflowModel$1;
-                if (model?.sessionId !== capturedSessionId) return 0;
-                return model.materials.find((entry) => entry.itemHrid === firstMaterial.itemHrid)?.missing ?? 0;
-            },
-        });
-        if (!armed || !navigateToMarketplace(firstMaterial.itemHrid, 0)) {
-            marketplaceSession_js.marketplaceSession.end(capturedSessionId);
-            return;
-        }
+        if (!openMaterial(firstMaterial.itemHrid, capturedSessionId)) return;
 
         // Only arm the cleanup/exit observer once our own initial navigation has been
         // initiated. Arming it earlier lets it see a retained native "My Listings" state
         // from before this workflow started and tear the session down mid-initialization.
         setupActionsCleanupObserver();
 
-        // Setup inventory listener for live updates
         setupInventoryListener();
     }
 
@@ -19538,7 +15866,7 @@
         await startMarketplaceWorkflow({
             computeMaterials: () => {
                 // Default (off) accounts for materials already reserved by the queue.
-                const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false;
+                const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue');
                 return materialCalculator_js.calculateMaterialRequirements(actionHrid, numActions, !ignoreQueue);
             },
             returnContext: { actionHrid, numActions, enhancementContext: null },
@@ -19554,7 +15882,7 @@
     async function handleAlchemyMissingMaterialsClick(itemHrid, numActions, catalyst = null) {
         await startMarketplaceWorkflow({
             computeMaterials: () => {
-                const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false;
+                const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue');
                 return calculateAlchemyMaterialRequirements(itemHrid, numActions, !ignoreQueue, catalyst);
             },
             returnContext: {
@@ -19602,32 +15930,22 @@
         return false;
     }
 
-    /**
-     * Build the click handler for a material tab.
-     * Defined outside the loop to satisfy the no-loop-func lint rule.
-     * @param {{ tab: HTMLElement|null }} tabRef - Holder updated to the tab element after creation
-     * @param {number} sessionId - The marketplaceSession token for this workflow
-     * @returns {Function}
-     */
-    function makeMaterialClickHandler(tabRef, sessionId) {
-        return (_e, mat) => {
-            if (!marketplaceSession_js.marketplaceSession.isActive(sessionId)) return;
-            const liveMissing = parseInt(tabRef.tab?.getAttribute('data-missing-quantity') || '0', 10);
-            if (!Number.isFinite(liveMissing) || liveMissing <= 0 || mat.isTradeable === false) return;
-
-            const armed = autofillManager$1.arm({
-                sessionId,
-                itemHrid: mat.itemHrid,
-                enhancementLevel: 0,
-                modalMode: 'buy',
-                quantityProvider: () => {
-                    const model = activeWorkflowModel$1;
-                    if (model?.sessionId !== sessionId) return 0;
-                    return model.materials.find((entry) => entry.itemHrid === mat.itemHrid)?.missing ?? 0;
-                },
-            });
-            if (!armed || !navigateToMarketplace(mat.itemHrid, 0)) marketplaceSession_js.marketplaceSession.end(sessionId);
-        };
+    function openMaterial(itemHrid, sessionId) {
+        if (!marketplaceSession_js.marketplaceSession.isActive(sessionId)) return false;
+        const armed = autofillManager$1.arm({
+            sessionId,
+            itemHrid,
+            enhancementLevel: 0,
+            modalMode: 'buy',
+            quantityProvider: () => {
+                const model = activeWorkflowModel$1;
+                if (model?.sessionId !== sessionId) return 0;
+                return model.materials.find((entry) => entry.itemHrid === itemHrid)?.missing ?? 0;
+            },
+        });
+        if (armed && navigateToMarketplace(itemHrid, 0)) return true;
+        marketplaceSession_js.marketplaceSession.end(sessionId);
+        return false;
     }
 
     /**
@@ -19672,25 +15990,6 @@
         }
 
         return indicator;
-    }
-
-    /**
-     * Get game object via React fiber tree traversal
-     * @returns {Object|null} Game component instance
-     */
-    function getGameObject$2() {
-        const rootEl = document.getElementById('root');
-        const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-        if (!rootFiber) return null;
-
-        const stack = [rootFiber];
-        while (stack.length > 0) {
-            const fiber = stack.pop();
-            if (typeof fiber?.stateNode?.handleGoToAction === 'function') return fiber.stateNode;
-            if (fiber?.sibling) stack.push(fiber.sibling);
-            if (fiber?.child) stack.push(fiber.child);
-        }
-        return null;
     }
 
     /**
@@ -19776,7 +16075,7 @@
     async function handleReturnToAction() {
         const capturedSessionId = activeWorkflowModel$1?.sessionId ?? null;
         const returnGeneration = ++enhancingReturnGeneration;
-        const game = getGameObject$2();
+        const game = findActionNavigator();
         if (!game) {
             console.error('[MissingMats] Return could not resolve the game navigation component');
             if (capturedSessionId !== null) marketplaceSession_js.marketplaceSession.end(capturedSessionId);
@@ -20048,15 +16347,11 @@
     /**
      * Idempotent teardown for the ACTIONS marketplace session.
      * Cleans up tabs, inventory listener, cleanup observer, autofill session, and workflow model.
-     * Does NOT touch storedActionHrid / storedNumActions / storedEnhancementContext (Return context).
+     * Return keeps its own local snapshot before teardown clears the workflow model.
      */
     function teardownActionsMarketplaceSession() {
         removeMaterialTabsForOwner(marketplaceSession_js.MARKETPLACE_OWNER.ACTIONS);
-
-        if (inventoryUpdateHandler$1) {
-            dataManager.off('items_updated', inventoryUpdateHandler$1);
-            inventoryUpdateHandler$1 = null;
-        }
+        dataManager.off('items_updated', updateTabsOnInventoryChange);
 
         if (cleanupObserver$1) {
             cleanupObserver$1();
@@ -20068,8 +16363,7 @@
             nativeTabExitCleanup$1 = null;
         }
 
-        const sessionIdToExit = actionsSessionId ?? activeWorkflowModel$1?.sessionId ?? null;
-        autofillManager$1.exitSession(sessionIdToExit);
+        autofillManager$1.exitSession(actionsSessionId);
 
         actionsSessionId = null;
         activeWorkflowModel$1 = null;
@@ -20127,10 +16421,12 @@
         }
 
         for (const material of missingMaterials) {
-            const tabRef = { tab: null };
-            const handler = makeMaterialClickHandler(tabRef, sessionId);
-            const tab = createMaterialTab(material, referenceTab, handler, marketplaceSession_js.MARKETPLACE_OWNER.ACTIONS);
-            tabRef.tab = tab;
+            const tab = createMaterialTab(
+                material,
+                referenceTab,
+                (_event, mat) => openMaterial(mat.itemHrid, sessionId),
+                marketplaceSession_js.MARKETPLACE_OWNER.ACTIONS
+            );
             tabsContainer.appendChild(tab);
         }
 
@@ -20148,17 +16444,8 @@
      * Listens for inventory changes via dataManager and updates tabs accordingly
      */
     function setupInventoryListener() {
-        // Remove existing listener if any
-        if (inventoryUpdateHandler$1) {
-            dataManager.off('items_updated', inventoryUpdateHandler$1);
-        }
-
-        // Create new listener that watches for inventory-related messages
-        inventoryUpdateHandler$1 = () => {
-            updateTabsOnInventoryChange();
-        };
-
-        dataManager.on('items_updated', inventoryUpdateHandler$1);
+        dataManager.off('items_updated', updateTabsOnInventoryChange);
+        dataManager.on('items_updated', updateTabsOnInventoryChange);
     }
 
     /**
@@ -20166,43 +16453,8 @@
      * Recalculates materials and updates badge display
      */
     function updateTabsOnInventoryChange() {
-        let updatedMaterials;
-
-        if (activeWorkflowModel$1?.returnContext?.enhancementContext) {
-            // Enhancement mode
-            const ctx = activeWorkflowModel$1.returnContext.enhancementContext;
-            updatedMaterials = materialCalculator_js.calculateEnhancementMaterialRequirements(
-                ctx.itemHrid,
-                ctx.startLevel,
-                ctx.targetLevel,
-                ctx.protectionItemHrid,
-                ctx.protectFromLevel,
-                ctx.repeatCount
-            );
-        } else if (activeWorkflowModel$1?.returnContext?.alchemyContext) {
-            // Alchemy mode
-            const ctx = activeWorkflowModel$1.returnContext.alchemyContext;
-            const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false;
-            updatedMaterials = calculateAlchemyMaterialRequirements(
-                ctx.itemHrid,
-                ctx.numActions,
-                !ignoreQueue,
-                ctx.catalyst
-            );
-        } else if (activeWorkflowModel$1?.returnContext?.actionHrid && activeWorkflowModel$1.returnContext.numActions > 0) {
-            // Production mode
-            const ignoreQueue = config.getSetting('actions_missingMaterialsButton_ignoreQueue') || false;
-            const accountForQueue = !ignoreQueue;
-            updatedMaterials = materialCalculator_js.calculateMaterialRequirements(
-                activeWorkflowModel$1.returnContext.actionHrid,
-                activeWorkflowModel$1.returnContext.numActions,
-                accountForQueue
-            );
-        } else {
-            return;
-        }
-
         if (!activeWorkflowModel$1) return;
+        const updatedMaterials = activeWorkflowModel$1.computeMaterials();
         // One row per item, as in the model: a charm listed as both input and upgrade item must not
         // let its upgrade row overwrite the input row's amounts
         const updatedByHrid = new Map(
@@ -20227,12 +16479,8 @@
         }
     }
 
-    /**
-     * Handle marketplace cleanup (when leaving marketplace)
-     * Called by the marketplace cleanup observer
-     */
     function handleMarketplaceCleanup() {
-        const sessionId = actionsSessionId ?? activeWorkflowModel$1?.sessionId ?? null;
+        const sessionId = actionsSessionId;
         if (sessionId !== null && marketplaceSession_js.marketplaceSession.isActive(sessionId)) {
             marketplaceSession_js.marketplaceSession.end(sessionId);
             return;
@@ -20252,14 +16500,6 @@
      */
 
 
-    const PRODUCTION_TYPES$3 = [
-        '/action_types/brewing',
-        '/action_types/cooking',
-        '/action_types/cheesesmithing',
-        '/action_types/crafting',
-        '/action_types/tailoring',
-    ];
-
     const UI_ID$2 = 'mwi-budget-calculator';
     const COIN_HRID = '/items/coin';
 
@@ -20278,33 +16518,12 @@
     }
 
     /**
-     * Get action HRID from panel element.
-     * @param {HTMLElement} panel
-     * @returns {string|null}
-     */
-    function getActionHridFromPanel$2(panel) {
-        // The detail modal renders no hrid-keyed icon of its own, unlike the tile list - resolve
-        // via the component's own React props first, falling back to the translated name text.
-        const hridFromFiber = getActionHridFromFiber(panel);
-        if (hridFromFiber) return hridFromFiber;
-
-        const nameEl = panel.querySelector('[class*="SkillActionDetail_name"]');
-        if (!nameEl) return null;
-        const actionName = Array.from(nameEl.childNodes)
-            .filter((n) => n.nodeType === Node.TEXT_NODE)
-            .map((n) => n.textContent)
-            .join('')
-            .trim();
-        return getActionHridFromName(actionName);
-    }
-
-    /**
      * Find the action count input element within a panel.
      * @param {HTMLElement} panel
      * @returns {HTMLInputElement|null}
      */
     function findActionInput(panel) {
-        return panel.querySelector('[class*="maxActionCountInput"] input') || null;
+        return panel.querySelector('[class*="maxActionCountInput"] input');
     }
 
     /**
@@ -20317,15 +16536,21 @@
         const gameData = dataManager.getInitClientData();
         const actionDetail = gameData?.actionDetailMap[actionHrid];
         if (!actionDetail) return null;
-        if (!PRODUCTION_TYPES$3.includes(actionDetail.type)) return null;
+        if (!profitConstants_js.PRODUCTION_TYPES.includes(actionDetail.type)) return null;
         if (!actionDetail.inputItems?.length) return null;
+
+        // A synchronous binary search must compare every probe against the same asks.
+        const asks = new Map();
+        const askFor = (hrid) => {
+            if (!asks.has(hrid)) asks.set(hrid, marketData_js.getItemPriceOutlierInfo(hrid, { mode: 'ask' }).value);
+            return asks.get(hrid);
+        };
 
         // Verify at least one tradeable material has a market price
         const hasTradeableMat = actionDetail.inputItems.some((input) => {
             const itemDetails = gameData.itemDetailMap[input.itemHrid];
             if (!itemDetails?.isTradable) return false;
-            const priceInfo = marketData_js.getItemPriceOutlierInfo(input.itemHrid, { mode: 'ask' });
-            return priceInfo.value > 0;
+            return askFor(input.itemHrid) > 0;
         });
         if (!hasTradeableMat) return null;
 
@@ -20337,7 +16562,6 @@
          * @returns {number}
          */
         const costForN = (n) => {
-            if (n <= 0) return 0;
             const mats = materialCalculator_js.calculateMaterialRequirements(actionHrid, n, false);
             let total = 0;
             for (const mat of mats) {
@@ -20346,9 +16570,8 @@
                     continue;
                 }
                 if (!mat.isTradeable || mat.missing <= 0) continue;
-                const priceInfo = marketData_js.getItemPriceOutlierInfo(mat.itemHrid, { mode: 'ask' });
-                if (!priceInfo.value) continue;
-                total += mat.missing * priceInfo.value;
+                const ask = askFor(mat.itemHrid);
+                if (ask) total += mat.missing * ask;
             }
             return total;
         };
@@ -20376,14 +16599,15 @@
         return { n: lo, materials };
     }
 
+    let closeBreakdown = null;
+
     /**
      * Show the breakdown modal for a budget calculation result.
      * @param {number} budget - The budget entered
      * @param {{n: number, materials: Array}} result
      */
     function showBreakdownModal(budget, result) {
-        // Remove any existing modal
-        document.getElementById('mwi-budget-modal-overlay')?.remove();
+        closeBreakdown?.();
 
         const overlay = document.createElement('div');
         overlay.id = 'mwi-budget-modal-overlay';
@@ -20519,7 +16743,9 @@
         const close = () => {
             overlay.remove();
             document.removeEventListener('keydown', onEsc);
+            if (closeBreakdown === close) closeBreakdown = null;
         };
+        closeBreakdown = close;
         overlay.querySelector('#mwi-budget-modal-close').addEventListener('click', close);
         overlay.addEventListener('click', (e) => {
             if (e.target === overlay) close();
@@ -20537,7 +16763,6 @@
             this.isInitialized = false;
             this.unregisterHandlers = [];
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
-            this.processedPanels = new WeakSet();
             this.panelObservers = new Map();
         }
 
@@ -20559,17 +16784,16 @@
             this._pruneDisconnectedPanels();
 
             document.querySelectorAll('[class*="SkillActionDetail_skillActionDetail"]').forEach((panel) => {
-                if (this.processedPanels.has(panel)) return;
+                if (this.panelObservers.has(panel)) return;
 
-                const actionHrid = getActionHridFromPanel$2(panel);
+                const actionHrid = getActionHridFromPanel(panel);
                 if (!actionHrid) return;
 
                 const gameData = dataManager.getInitClientData();
                 const actionDetail = gameData?.actionDetailMap[actionHrid];
-                if (!actionDetail || !PRODUCTION_TYPES$3.includes(actionDetail.type)) return;
+                if (!actionDetail || !profitConstants_js.PRODUCTION_TYPES.includes(actionDetail.type)) return;
                 if (!actionDetail.inputItems?.length) return;
 
-                this.processedPanels.add(panel);
                 this._attachToPanel(panel);
             });
         }
@@ -20591,15 +16815,14 @@
          * @param {HTMLElement} panel
          */
         _attachToPanel(panel) {
-            const ui = this._createUI(panel);
+            const ui = panel.querySelector(`#${UI_ID$2}`) || this._createUI(panel);
 
             const position = () => {
                 const existing = panel.querySelector(`#${UI_ID$2}`) || ui;
                 const toolsBlock = getOrCreateProductionToolsBlock(panel);
                 if (toolsBlock) {
-                    existing.style.order = '3';
                     if (existing.parentElement !== toolsBlock) toolsBlock.appendChild(existing);
-                    normalizeProductionToolsBlock(panel);
+                    normalizeProductionToolsBlock(panel, toolsBlock);
                     return;
                 }
 
@@ -20693,7 +16916,7 @@
                 }
                 input.style.borderColor = '#555';
 
-                const actionHrid = getActionHridFromPanel$2(panel);
+                const actionHrid = getActionHridFromPanel(panel);
                 if (!actionHrid) return;
 
                 const result = findMaxUnits(actionHrid, budget);
@@ -20742,12 +16965,11 @@
             this.timerRegistry.clearAll();
 
             document.querySelectorAll(`#${UI_ID$2}`).forEach((el) => el.remove());
-            document.getElementById('mwi-budget-modal-overlay')?.remove();
+            closeBreakdown?.();
 
             // Disconnect all panel observers
             this.panelObservers.forEach((obs) => obs.disconnect());
             this.panelObservers = new Map();
-            this.processedPanels = new WeakSet();
             this.isInitialized = false;
         }
     }
@@ -20812,7 +17034,7 @@
      * @param {boolean} [buyRawOnly=false] - When true, always craft items that have a recipe; only buy uncraftable items
      * @param {boolean} [forceRootCraft=false] - When true, forces the root item (depth 0) to be crafted
      * @param {number} [timeCostPerHour=0] - Gold value per hour of player time (0 = disabled)
-     * @param {boolean} [skipProcessing=false] - When true, forces buy for processing actions (single input, no upgrade)
+     * @param {boolean} [skipProcessing=false] - Buy materials and lumber identified by action category.
      * @param {Object} [run] - Scratch state shared only within a synchronous plan or fulfillment pass
      * @param {boolean} [run.strategyOnly] - Fulfillment probes may return the cached decision without a display tree
      * @returns {CraftingPlanNode|{strategy: string, actionHrid: string|null, unitCost: number}}
@@ -20835,28 +17057,6 @@
         // recipe unresolved until a shallower visit, so keep normal expansion in that case.
         if (run.strategyOnly && !run.hitGuard && memo.has(itemHrid)) return memo.get(itemHrid);
 
-        const itemDetails = dataManager.getItemDetails(itemHrid);
-        const itemName = itemDetails?.name || itemHrid.split('/').pop();
-        const isTradable = itemDetails?.isTradable ?? false;
-        const artisanMode = materialCalculator_js.getArtisanMaterialMode();
-
-        // Get market buy price (min of market ask and shop cost)
-        let buyPrice = null;
-        let buyPriceOutlier = false;
-        if (isTradable) {
-            const marketPriceInfo = marketData_js.getItemPriceOutlierInfo(itemHrid, { mode, context: 'profit', side: 'buy' });
-            if (marketPriceInfo.value !== null && marketPriceInfo.value > 0) {
-                buyPrice = marketPriceInfo.value;
-                buyPriceOutlier = marketPriceInfo.isOutlier;
-            }
-        }
-        const shopCost = getShopCoinCost(itemHrid);
-        if (shopCost > 0 && (buyPrice === null || shopCost < buyPrice)) {
-            buyPrice = shopCost;
-            buyPriceOutlier = false; // Shop cost is a fixed vendor price, never a market outlier
-        }
-
-        // Coins always cost 1 each
         if (itemHrid === '/items/coin') {
             return {
                 itemHrid,
@@ -20872,6 +17072,27 @@
                 actionsNeeded: 0,
                 children: [],
             };
+        }
+
+        const itemDetails = dataManager.getItemDetails(itemHrid);
+        const itemName = itemDetails?.name || itemHrid.split('/').pop();
+        const isTradable = itemDetails?.isTradable ?? false;
+        const artisanMode = materialCalculator_js.getArtisanMaterialMode();
+
+        // Get market buy price (min of market ask and shop cost)
+        let buyPrice = null;
+        let buyPriceOutlier = false;
+        if (isTradable) {
+            const marketPriceInfo = marketData_js.getItemPriceOutlierInfo(itemHrid, { mode, context: 'profit', side: 'buy' });
+            if (marketPriceInfo.value > 0) {
+                buyPrice = marketPriceInfo.value;
+                buyPriceOutlier = marketPriceInfo.isOutlier;
+            }
+        }
+        const shopCost = getShopCoinCost(itemHrid);
+        if (shopCost > 0 && (buyPrice === null || shopCost < buyPrice)) {
+            buyPrice = shopCost;
+            buyPriceOutlier = false; // Shop cost is a fixed vendor price, never a market outlier
         }
 
         const planChild = (hrid, count) =>
@@ -20890,8 +17111,9 @@
                 run
             );
 
-        const expandChildren = (decision, actions) =>
-            decision.childrenTemplate.map((child) =>
+        const expandChildren = (decision, actions) => {
+            visited.add(itemHrid);
+            const children = decision.childrenTemplate.map((child) =>
                 planChild(
                     child.itemHrid,
                     child.isUpgrade
@@ -20899,8 +17121,42 @@
                         : materialCalculator_js.calculateTotalRequired(child.basePerAction, decision.artisanBonus, actions, artisanMode)
                 )
             );
+            visited.delete(itemHrid);
+            return children;
+        };
 
-        // Check memo for previously computed unit cost
+        const buyLeaf = (unitCost, cache) => {
+            if (cache) {
+                memo.set(itemHrid, {
+                    strategy: 'buy',
+                    unitCost,
+                    craftCost: null,
+                    actionHrid: null,
+                    outputCount: 1,
+                    childrenTemplate: [],
+                });
+            }
+            return {
+                itemHrid,
+                itemName,
+                quantity,
+                strategy: 'buy',
+                unitCost,
+                totalCost: unitCost * quantity,
+                buyPrice,
+                isOutlier: buyPriceOutlier,
+                craftCost: null,
+                actionHrid: null,
+                actionsNeeded: 0,
+                children: [],
+            };
+        };
+
+        // A memoized recipe can recurse back into itself while reconstructing guarded branches.
+        if (visited.has(itemHrid)) {
+            run.hitGuard = true;
+            return buyLeaf(buyPrice ?? Infinity, false);
+        }
         if (memo.has(itemHrid)) {
             const cachedUnitCost = memo.get(itemHrid);
             const actionsNeeded =
@@ -20921,91 +17177,29 @@
             };
         }
 
-        // Circular dependency or depth limit — must buy
-        if (visited.has(itemHrid) || depth >= maxDepth) {
+        if (depth >= maxDepth) {
             run.hitGuard = true;
-            return {
-                itemHrid,
-                itemName,
-                quantity,
-                strategy: 'buy',
-                unitCost: buyPrice ?? Infinity,
-                totalCost: (buyPrice ?? Infinity) * quantity,
-                buyPrice,
-                isOutlier: buyPriceOutlier,
-                craftCost: null,
-                actionHrid: null,
-                actionsNeeded: 0,
-                children: [],
-            };
+            return buyLeaf(buyPrice ?? Infinity, false);
         }
 
-        // Find production action
         run.productionByItem ??= indexProductionActions();
         const production = run.productionByItem.get(itemHrid);
         if (!production) {
-            // No recipe — must buy
-            const unitCost = buyPrice ?? 0;
-            memo.set(itemHrid, {
-                strategy: 'buy',
-                unitCost,
-                craftCost: null,
-                actionHrid: null,
-                outputCount: 1,
-                childrenTemplate: [],
-            });
-            return {
-                itemHrid,
-                itemName,
-                quantity,
-                strategy: 'buy',
-                unitCost,
-                totalCost: unitCost * quantity,
-                buyPrice,
-                isOutlier: buyPriceOutlier,
-                craftCost: null,
-                actionHrid: null,
-                actionsNeeded: 0,
-                children: [],
-            };
+            return buyLeaf(buyPrice ?? 0, true);
         }
 
-        // Skip processing actions if flag is set
         // Processing = material conversion actions (milk → cheese, fiber → fabric, log → lumber)
         // Identified by category ending in /material or /lumber (vs equipment crafting like /feet, /crossbow)
         const isProcessingAction =
             production.action.category?.endsWith('/material') || production.action.category?.endsWith('/lumber');
         if (skipProcessing && isProcessingAction) {
-            const unitCost = buyPrice ?? Infinity;
-            memo.set(itemHrid, {
-                strategy: 'buy',
-                unitCost,
-                craftCost: null,
-                actionHrid: null,
-                outputCount: 1,
-                childrenTemplate: [],
-            });
-            return {
-                itemHrid,
-                itemName,
-                quantity,
-                strategy: 'buy',
-                unitCost,
-                totalCost: unitCost * quantity,
-                buyPrice,
-                isOutlier: buyPriceOutlier,
-                craftCost: null,
-                actionHrid: null,
-                actionsNeeded: 0,
-                children: [],
-            };
+            return buyLeaf(buyPrice ?? Infinity, true);
         }
 
-        // Recurse into crafting
         visited.add(itemHrid);
         const { actionHrid, action, outputCount } = production;
         const artisanBonus = getArtisanBonus(action.type);
-        const actionsForOne = 1 / outputCount; // actions per 1 output item
+        const actionsForOne = 1 / outputCount;
         const actionsNeeded = Math.ceil(quantity / outputCount);
 
         let craftCostPerUnit = 0;
@@ -21037,12 +17231,10 @@
 
         visited.delete(itemHrid);
 
-        // Add time cost to craft cost if enabled
         if (timeCostPerHour > 0) {
             const gameData = dataManager.getInitClientData();
-            const actionDetails = gameData?.actionDetailMap?.[actionHrid];
-            if (actionDetails) {
-                const stats = actionCalculator_js.calculateActionStats(actionDetails, {
+            if (gameData) {
+                const stats = actionCalculator_js.calculateActionStats(action, {
                     skills: dataManager.getSkills(),
                     equipment: dataManager.getEquipment(),
                     itemDetailMap: gameData.itemDetailMap,
@@ -21053,7 +17245,6 @@
             }
         }
 
-        // Buy vs craft decision
         // When buyRawOnly is true, always craft (we only reach here if a recipe exists)
         // When forceRootCraft is true and depth === 0, always craft the root item
         const shouldBuy =
@@ -21061,7 +17252,6 @@
         const strategy = shouldBuy ? 'buy' : 'craft';
         const unitCost = shouldBuy ? buyPrice : craftCostPerUnit;
 
-        // Cache the decision
         const decision = {
             strategy,
             unitCost,
@@ -21104,21 +17294,15 @@
 
     const UI_ID$1 = 'mwi-cost-summary';
 
-    const PRODUCTION_TYPES$2 = [
-        '/action_types/brewing',
-        '/action_types/cooking',
-        '/action_types/cheesesmithing',
-        '/action_types/crafting',
-        '/action_types/tailoring',
-    ];
-
     let domObserverUnregister = null;
-    let processedPanels = new WeakSet();
+    const inputs = trackActionPanelInputs(updatePanel);
     let actionsUpdatedHandler = null;
 
     function initialize() {
-        domObserverUnregister = domObserver.onClass('CostSummary-ActionPanel', 'SkillActionDetail_skillActionDetail', () =>
-            processActionPanels()
+        domObserverUnregister = domObserver.onClass(
+            'CostSummary-ActionPanel',
+            'SkillActionDetail_skillActionDetail',
+            inputs.scan
         );
 
         // Refresh Missing direct mats when the finite action queue changes (add/remove), since the
@@ -21127,10 +17311,10 @@
         if (actionsUpdatedHandler) {
             dataManager.off('actions_updated', actionsUpdatedHandler);
         }
-        actionsUpdatedHandler = () => actionPanelHelper_js.refreshActionPanels((panel, value) => updatePanel(panel, value));
+        actionsUpdatedHandler = () => actionPanelHelper_js.refreshActionPanels(updatePanel);
         dataManager.on('actions_updated', actionsUpdatedHandler);
 
-        processActionPanels();
+        inputs.scan();
     }
 
     function cleanup() {
@@ -21143,35 +17327,7 @@
             actionsUpdatedHandler = null;
         }
         document.querySelectorAll(`#${UI_ID$1}`).forEach((el) => el.remove());
-        processedPanels = new WeakSet();
-    }
-
-    function processActionPanels() {
-        const panels = document.querySelectorAll('[class*="SkillActionDetail_skillActionDetail"]');
-        panels.forEach((panel) => {
-            if (processedPanels.has(panel)) return;
-            const inputField = actionPanelHelper_js.findActionInput(panel);
-            if (!inputField) return;
-            processedPanels.add(panel);
-            actionPanelHelper_js.attachInputListeners(panel, inputField, (value) => updatePanel(panel, value));
-            actionPanelHelper_js.performInitialUpdate(inputField, (value) => updatePanel(panel, value));
-        });
-    }
-
-    function getActionHridFromPanel$1(panel) {
-        // The detail modal renders no hrid-keyed icon of its own, unlike the tile list - resolve
-        // via the component's own React props first, falling back to the translated name text.
-        const hridFromFiber = getActionHridFromFiber(panel);
-        if (hridFromFiber) return hridFromFiber;
-
-        const nameEl = panel.querySelector('[class*="SkillActionDetail_name"]');
-        if (!nameEl) return null;
-        const actionName = Array.from(nameEl.childNodes)
-            .filter((n) => n.nodeType === Node.TEXT_NODE)
-            .map((n) => n.textContent)
-            .join('')
-            .trim();
-        return getActionHridFromName(actionName);
+        inputs.clear();
     }
 
     function updatePanel(panel, value) {
@@ -21183,13 +17339,13 @@
         const numActions = parseInt(value) || 0;
         if (numActions <= 0) return;
 
-        const actionHrid = getActionHridFromPanel$1(panel);
+        const actionHrid = getActionHridFromPanel(panel);
         if (!actionHrid) return;
 
         const gameData = dataManager.getInitClientData();
         const actionDetail = gameData?.actionDetailMap?.[actionHrid];
         if (!actionDetail) return;
-        if (!PRODUCTION_TYPES$2.includes(actionDetail.type)) return;
+        if (!profitConstants_js.PRODUCTION_TYPES.includes(actionDetail.type)) return;
         if (!actionDetail.inputItems || actionDetail.inputItems.length === 0) return;
 
         const output = actionDetail.outputItems?.[0];
@@ -21203,9 +17359,8 @@
     function insertBlock(panel, block) {
         const toolsBlock = getOrCreateProductionToolsBlock(panel);
         if (toolsBlock) {
-            block.style.order = '2';
             toolsBlock.appendChild(block);
-            normalizeProductionToolsBlock(panel);
+            normalizeProductionToolsBlock(panel, toolsBlock);
             return;
         }
 
@@ -21373,9 +17528,7 @@
     /**
      * Inventory-Aware Missing Materials Fulfillment (TLA-042)
      *
-     * The displayed Best Crafting Plan (`computeBestCraftingPlan`) answers an inventory-independent
-     * question — "what is the economically preferred route to reproduce this item?" — and its
-     * displayed economics must not change in this ticket.
+     * The displayed plan compares production costs independently of items already owned.
      *
      * "Buy Missing Materials" answers a different question: for the exact selected root action count
      * and the inventory already owned, what still needs to be acquired to execute the chosen route?
@@ -21440,7 +17593,6 @@
      * @param {number} params.numActions - Exact selected root action count
      * @param {string} params.mode - Pricing mode passed through to the strategy oracle
      * @param {boolean} params.buyRawOnly - "Buy raw materials only" setting
-     * @param {boolean} params.forceRootCraft - Task mode; applies only to the root, never recursive deficits
      * @param {number} params.timeCostPerHour - Gold value per hour of player time (0 = disabled)
      * @param {boolean} params.skipProcessing - "No processing" setting
      * @param {Map<string, number>} [params.owned] - Unenhanced inventory counts shared with the progress display
@@ -21455,7 +17607,6 @@
         numActions,
         mode,
         buyRawOnly,
-        forceRootCraft,
         timeCostPerHour,
         skipProcessing,
         owned,
@@ -21486,11 +17637,12 @@
         }
 
         function addBuyRequirement(itemHrid, missingQuantity) {
-            if (!(missingQuantity > 0)) return;
             buyRequirements.set(itemHrid, (buyRequirements.get(itemHrid) || 0) + missingQuantity);
         }
 
-        function fulfill(itemHrid, quantity, depth, visited, isRoot, forcedActions) {
+        const visited = new Set();
+        function fulfill(itemHrid, quantity, depth) {
+            const isRoot = depth === 0;
             if (!(quantity > 0)) return;
 
             let remaining = quantity;
@@ -21520,7 +17672,7 @@
                     depth,
                     MAX_DEPTH,
                     buyRawOnly,
-                    forceRootCraft,
+                    false,
                     timeCostPerHour,
                     skipProcessing,
                     strategyRun
@@ -21534,7 +17686,7 @@
                 return;
             }
 
-            const actionsNeeded = isRoot ? forcedActions : Math.ceil(remaining / recipe.outputCount);
+            const actionsNeeded = isRoot ? numActions : Math.ceil(remaining / recipe.outputCount);
 
             craftQuantities?.set(itemHrid, (craftQuantities.get(itemHrid) || 0) + actionsNeeded * recipe.outputCount);
 
@@ -21543,11 +17695,11 @@
                 // Match the artisan mode selected on the Best Crafting Plan panel, so purchase
                 // quantities agree with what's displayed there.
                 const required = materialCalculator_js.calculateTotalRequired(input.count || 1, recipe.artisanBonus, actionsNeeded, artisanMode);
-                fulfill(input.itemHrid, required, depth + 1, visited, false, null);
+                fulfill(input.itemHrid, required, depth + 1);
             }
             if (recipe.upgradeItemHrid) {
                 // Upgrade item is one per action and is never Artisan-reduced.
-                fulfill(recipe.upgradeItemHrid, actionsNeeded, depth + 1, visited, false, null);
+                fulfill(recipe.upgradeItemHrid, actionsNeeded, depth + 1);
             }
             visited.delete(itemHrid);
 
@@ -21557,11 +17709,10 @@
             }
         }
 
-        fulfill(rootItemHrid, numActions * rootOutputCount, 0, new Set(), true, numActions);
+        fulfill(rootItemHrid, numActions * rootOutputCount, 0);
 
         const materials = [];
         for (const [itemHrid, missing] of buyRequirements) {
-            if (!(missing > 0)) continue;
             const itemDetails = dataManager.getItemDetails(itemHrid);
             materials.push({
                 itemHrid,
@@ -21752,6 +17903,32 @@
     }
 
     /**
+     * Collect the steps and calculate metrics once for a plan.
+     * @param {Object} plan
+     * @returns {Object} Step metrics and total time and XP
+     */
+    function getCraftMetrics(plan) {
+        const craftSteps = [];
+        collectCraftSteps(plan, craftSteps);
+        return plan.strategy === 'craft' && craftSteps.length
+            ? calculateCraftingPlanMetrics(craftSteps)
+            : { steps: [], totalCraftSeconds: 0, totalXP: 0 };
+    }
+
+    /** @returns {HTMLElement} A divider between plan sections. */
+    function createPlanDivider() {
+        const divider = document.createElement('div');
+        divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
+        return divider;
+    }
+
+    /** @param {HTMLElement} row - Total row in any plan section. */
+    function styleTotalRow(row) {
+        row.style.borderTop = '1px solid var(--border-color, #333)';
+        row.style.marginTop = '4px';
+        row.style.paddingTop = '4px';
+    }
+    /**
      * Write a shopping list row. With an inventory status it reads "have/needed": green when enough
      * is owned, red when some still has to be bought, grey when none is needed because owned
      * intermediates already cover it.
@@ -21765,10 +17942,11 @@
         const name = getItemName(item.itemHrid, item.itemName);
         const titles = item.isOutlier ? [i18n_js.t('marketData.outlierPriceWarningTooltip')] : [];
 
-        let amount = `x${formatters_js.formatWithSeparator(qty)}`;
+        const amount = status
+            ? `${formatters_js.formatWithSeparator(status.have)}/${formatters_js.formatWithSeparator(qty)}`
+            : `x${formatters_js.formatWithSeparator(qty)}`;
         let color = '';
         if (status) {
-            amount = `${formatters_js.formatWithSeparator(status.have)}/${formatters_js.formatWithSeparator(qty)}`;
             if (status.have >= qty) {
                 color = '#4ade80';
             } else if (status.missing > 0) {
@@ -21798,7 +17976,6 @@
             const existing = merged.get(step.actionHrid);
             if (existing) {
                 existing.quantity += step.quantity;
-                existing.actionsNeeded += step.actionsNeeded;
                 existing.totalSeconds += step.totalSeconds;
             } else {
                 merged.set(step.actionHrid, { ...step });
@@ -21821,23 +17998,24 @@
             const isNext = remaining > 0 && !nextMarked;
             if (isNext) nextMarked = true;
 
-            const seconds = remaining === null ? step.totalSeconds : (step.totalSeconds * remaining) / (step.quantity || 1);
-            const details = [];
-            if (seconds > 0) details.push(formatters_js.timeReadable(seconds));
-            if (step.expPerHour > 0) details.push(`${formatters_js.formatKMB(step.expPerHour)} xp/hr`);
-            const suffix = details.length > 0 ? ` (${details.join(' · ')})` : '';
-
             const marker = done ? '✓ ' : isNext ? '▶ ' : '';
             const name = getItemName(step.itemHrid, step.itemName);
             const label = `${marker}${index + 1}. ${name}`;
             if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
 
-            let amount = `x${formatters_js.formatWithSeparator(step.quantity)}${suffix}`;
-            if (done) {
-                amount = i18n_js.t('craftingPlanTreeRenderer.stepDoneLabel');
-            } else if (remaining !== null) {
-                const count = formatters_js.formatWithSeparator(remaining);
-                amount = `${i18n_js.t('craftingPlanTreeRenderer.stepRemainingLabel', { count })}${suffix}`;
+            let amount;
+            if (done) amount = i18n_js.t('craftingPlanTreeRenderer.stepDoneLabel');
+            else {
+                const seconds =
+                    remaining === null ? step.totalSeconds : (step.totalSeconds * remaining) / (step.quantity || 1);
+                const details = [];
+                if (seconds > 0) details.push(formatters_js.timeReadable(seconds));
+                if (step.expPerHour > 0) details.push(`${formatters_js.formatKMB(step.expPerHour)} xp/hr`);
+                const suffix = details.length > 0 ? ` (${details.join(' · ')})` : '';
+                const count = formatters_js.formatWithSeparator(remaining ?? step.quantity);
+                amount =
+                    (remaining === null ? 'x' + count : i18n_js.t('craftingPlanTreeRenderer.stepRemainingLabel', { count })) +
+                    suffix;
             }
             if (row.lastChild.textContent !== amount) row.lastChild.textContent = amount;
 
@@ -21864,22 +18042,13 @@
      *   may be omitted if there's nothing to show for that part of the plan).
      */
     function renderCraftingPlanBreakdown(plan, options = {}) {
-        let craftMetrics = options.craftMetrics;
-        if (!craftMetrics) {
-            const craftSteps = [];
-            collectCraftSteps(plan, craftSteps);
-            craftMetrics =
-                plan.strategy === 'craft' && craftSteps.length > 0
-                    ? calculateCraftingPlanMetrics(craftSteps)
-                    : { steps: [], totalCraftSeconds: 0, totalXP: 0 };
-        }
+        const craftMetrics = options.craftMetrics || getCraftMetrics(plan);
 
         const container = document.createElement('div');
         const progress = options.getInventoryProgress?.() ?? null;
         const shoppingRows = [];
         const stepRows = [];
 
-        // === Shopping List (what to buy) ===
         const buyItems = new Map();
         collectBuyItems(plan, buyItems);
 
@@ -21895,7 +18064,6 @@
             shoppingHeader.textContent = i18n_js.t('craftingPlanTreeRenderer.shoppingListHeader');
             shoppingListContainer.appendChild(shoppingHeader);
 
-            // Sort by total cost descending
             const sortedItems = [...buyItems.values()].sort((a, b) => b.totalCost - a.totalCost);
 
             for (const item of sortedItems) {
@@ -21907,7 +18075,6 @@
                 shoppingListContainer.appendChild(row);
             }
 
-            // Total buy cost
             const totalBuyCost = sortedItems.reduce((sum, item) => sum + item.totalCost, 0);
             const totalRow = createRow(
                 i18n_js.t('craftingPlanTreeRenderer.totalMaterialCostLabel'),
@@ -21916,9 +18083,7 @@
                     leftColor: 'var(--text-color-primary, #fff)',
                 }
             );
-            totalRow.style.borderTop = '1px solid var(--border-color, #333)';
-            totalRow.style.marginTop = '4px';
-            totalRow.style.paddingTop = '4px';
+            styleTotalRow(totalRow);
             shoppingListContainer.appendChild(totalRow);
 
             if (options.onShoppingListRendered) {
@@ -21928,12 +18093,9 @@
             container.appendChild(shoppingListContainer);
         }
 
-        // === Crafting Steps (what to craft, in order) ===
         if (craftMetrics.steps.length > 0) {
             if (buyItems.size > 0) {
-                const divider = document.createElement('div');
-                divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
-                container.appendChild(divider);
+                container.appendChild(createPlanDivider());
             }
 
             const stepsHeader = document.createElement('div');
@@ -21961,9 +18123,7 @@
                         leftColor: 'var(--text-color-primary, #fff)',
                     }
                 );
-                totalTimeRow.style.borderTop = '1px solid var(--border-color, #333)';
-                totalTimeRow.style.marginTop = '4px';
-                totalTimeRow.style.paddingTop = '4px';
+                styleTotalRow(totalTimeRow);
                 container.appendChild(totalTimeRow);
             }
 
@@ -22029,7 +18189,7 @@
     let craftingPlanSessionId = null;
     let inventoryUpdateHandler = null;
 
-    const PRODUCTION_TYPES$1 = [
+    const PRODUCTION_TYPES = [
         '/action_types/brewing',
         '/action_types/cooking',
         '/action_types/cheesesmithing',
@@ -22037,35 +18197,9 @@
         '/action_types/tailoring',
     ];
 
-    /**
-     * Get action HRID from panel element.
-     * @param {HTMLElement} panel
-     * @returns {string|null}
-     */
-    function getActionHridFromPanel(panel) {
-        // The detail modal renders no hrid-keyed icon of its own, unlike the tile list - resolve
-        // via the component's own React props first, falling back to the translated name text.
-        const hridFromFiber = getActionHridFromFiber(panel);
-        if (hridFromFiber) return hridFromFiber;
-
-        const nameEl = panel.querySelector('[class*="SkillActionDetail_name"]');
-        if (!nameEl) return null;
-        const actionName = Array.from(nameEl.childNodes)
-            .filter((n) => n.nodeType === Node.TEXT_NODE)
-            .map((n) => n.textContent)
-            .join('')
-            .trim();
-        return getActionHridFromName(actionName);
-    }
-
-    /**
-     * Get the primary output item for an action.
-     * @param {Object} actionDetail
-     * @returns {{ itemHrid: string, count: number }|null}
-     */
-    function getPrimaryOutput(actionDetail) {
-        if (!actionDetail?.outputItems?.length) return null;
-        return actionDetail.outputItems[0];
+    function readActionCount(panel) {
+        const value = parseInt(actionPanelHelper_js.findActionInput(panel)?.value, 10);
+        return Number.isFinite(value) && value > 0 ? value : 1;
     }
 
     /**
@@ -22182,9 +18316,7 @@
                 rightColor: saved ? '#4ade80' : '#f87171',
             }
         );
-        totalRow.style.borderTop = '1px solid var(--border-color, #333)';
-        totalRow.style.marginTop = '4px';
-        totalRow.style.paddingTop = '4px';
+        styleTotalRow(totalRow);
         container.appendChild(totalRow);
 
         const perHour = calculateSavingsPerHour(savings.saving, craftSeconds);
@@ -22218,10 +18350,9 @@
         const actionDetail = gameData?.actionDetailMap?.[actionHrid];
         if (!actionDetail) return null;
 
-        // Only production actions
-        if (!PRODUCTION_TYPES$1.includes(actionDetail.type)) return null;
+        if (!PRODUCTION_TYPES.includes(actionDetail.type)) return null;
 
-        const output = getPrimaryOutput(actionDetail);
+        const output = actionDetail.outputItems?.[0];
         if (!output) return null;
 
         const pricingModeSetting = getProfitPricingModeSetting();
@@ -22235,12 +18366,7 @@
         const goldPerHour = Number(config.getSettingValue('actionPanel_craftingPlanGoldPerHour', 0)) || 0;
 
         // The panel input counts actions; the plan counts items, and one action can make several
-        let requestedActions = 1;
-        if (matchQuantity) {
-            const inputField = actionPanelHelper_js.findActionInput(panel);
-            const parsed = parseInt(inputField?.value, 10);
-            requestedActions = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
-        }
+        const requestedActions = matchQuantity ? readActionCount(panel) : 1;
         const requestedQuantity = requestedActions * (output.count || 1);
 
         let plan;
@@ -22266,23 +18392,15 @@
         // Don't show if item has no production recipe (true raw material)
         if (plan.craftCost === null) return null;
 
-        const craftSteps = [];
-        collectCraftSteps(plan, craftSteps);
-        const craftMetrics =
-            plan.strategy === 'craft' && craftSteps.length > 0
-                ? calculateCraftingPlanMetrics(craftSteps)
-                : { steps: [], totalCraftSeconds: 0, totalXP: 0 };
+        const craftMetrics = getCraftMetrics(plan);
 
-        // Build content
         const content = document.createElement('div');
 
-        // === Summary comparison ===
         const unitCostText = plan.unitCost === Infinity ? '?' : formatters_js.formatWithSeparator(Math.round(plan.unitCost));
         const buyText =
             (plan.buyPrice !== null ? formatters_js.formatWithSeparator(Math.round(plan.buyPrice)) : i18n_js.t('combatSimUi.notAvailableLabel')) +
             warningIcon_js.buildOutlierPriceWarningIcon(plan.isOutlier);
-        const craftText =
-            plan.craftCost !== null ? formatters_js.formatWithSeparator(Math.round(plan.craftCost)) : i18n_js.t('combatSimUi.notAvailableLabel');
+        const craftText = formatters_js.formatWithSeparator(Math.round(plan.craftCost));
         const strategyText =
             plan.strategy === 'buy'
                 ? i18n_js.t('craftingPlanDisplay.strategyBuyFromMarket')
@@ -22310,144 +18428,62 @@
     `;
         content.appendChild(summary);
 
-        // === Pricing mode toggle ===
-        const pricingModes = getPricingModes();
-        const currentMode = pricingModes.find((m) => m.value === pricingModeSetting) || pricingModes[0];
-        content.appendChild(
-            createModePillRow(i18n_js.t('craftingPlanDisplay.pricingPillLabel'), currentMode.label, () => {
-                const idx = pricingModes.findIndex((m) => m.value === pricingModeSetting);
-                const next = pricingModes[(idx + 1) % pricingModes.length];
-                config.setSettingValue('profitCalc_pricingMode', next.value);
-                if (onToggle) onToggle();
-            })
+        function modeRow(label, modes, selected, key, title) {
+            const index = modes.findIndex((m) => m.value === selected);
+            const current = modes[index] || modes[0];
+            content.appendChild(
+                createModePillRow(
+                    label,
+                    current.label,
+                    () => {
+                        config.setSettingValue(key, modes[(index + 1) % modes.length].value);
+                        onToggle?.();
+                    },
+                    title
+                )
+            );
+        }
+        modeRow(i18n_js.t('craftingPlanDisplay.pricingPillLabel'), getPricingModes(), pricingModeSetting, 'profitCalc_pricingMode');
+        modeRow(
+            i18n_js.t('craftingPlanDisplay.artisanModePillLabel'),
+            getArtisanModes(),
+            artisanMode,
+            'actions_artisanMaterialMode',
+            i18n_js.t('craftingPlanDisplay.artisanModeTooltip')
         );
 
-        // === Artisan material mode toggle ===
-        const artisanModes = getArtisanModes();
-        const currentArtisanMode = artisanModes.find((m) => m.value === artisanMode) || artisanModes[0];
-        content.appendChild(
-            createModePillRow(
-                i18n_js.t('craftingPlanDisplay.artisanModePillLabel'),
-                currentArtisanMode.label,
-                () => {
-                    const idx = artisanModes.findIndex((m) => m.value === artisanMode);
-                    const next = artisanModes[(idx + 1) % artisanModes.length];
-                    config.setSettingValue('actions_artisanMaterialMode', next.value);
-                    if (onToggle) onToggle();
-                },
-                i18n_js.t('craftingPlanDisplay.artisanModeTooltip')
-            )
+        function option(label, key, checked, changed) {
+            const toggleRow = document.createElement('label');
+            toggleRow.style.cssText = `
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.85em;
+        color: var(--text-color-secondary, #888);
+        cursor: pointer;
+        margin-bottom: 4px;
+    `;
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.checked = checked;
+            checkbox.style.cssText = 'margin: 0; cursor: pointer;';
+            checkbox.addEventListener('change', () => {
+                config.setSetting(key, checkbox.checked);
+                changed?.(checkbox.checked);
+                onToggle?.();
+            });
+            toggleRow.append(checkbox, document.createTextNode(label));
+            content.appendChild(toggleRow);
+            return toggleRow;
+        }
+        option(i18n_js.t('craftingPlanDisplay.matchQuantityLabel'), 'actionPanel_craftingPlanMatchQuantity', matchQuantity);
+        option(
+            i18n_js.t('craftingPlanDisplay.buyRawMaterialsOnlyLabel'),
+            'actionPanel_craftingPlanBuyIntermediates',
+            buyIntermediates
         );
-
-        // === Match action quantity toggle ===
-        const matchQuantityRow = document.createElement('label');
-        matchQuantityRow.style.cssText = `
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.85em;
-        color: var(--text-color-secondary, #888);
-        cursor: pointer;
-        margin-bottom: 4px;
-    `;
-        const matchQuantityCheckbox = document.createElement('input');
-        matchQuantityCheckbox.type = 'checkbox';
-        matchQuantityCheckbox.checked = matchQuantity;
-        matchQuantityCheckbox.style.cssText = 'margin: 0; cursor: pointer;';
-        matchQuantityCheckbox.addEventListener('change', () => {
-            config.setSetting('actionPanel_craftingPlanMatchQuantity', matchQuantityCheckbox.checked);
-            if (onToggle) onToggle();
-        });
-        matchQuantityRow.appendChild(matchQuantityCheckbox);
-        matchQuantityRow.appendChild(document.createTextNode(i18n_js.t('craftingPlanDisplay.matchQuantityLabel')));
-        content.appendChild(matchQuantityRow);
-
-        // === Buy intermediates toggle ===
-        const toggleRow = document.createElement('label');
-        toggleRow.style.cssText = `
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.85em;
-        color: var(--text-color-secondary, #888);
-        cursor: pointer;
-        margin-bottom: 4px;
-    `;
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.checked = buyIntermediates;
-        checkbox.style.cssText = 'margin: 0; cursor: pointer;';
-        checkbox.addEventListener('change', () => {
-            config.setSetting('actionPanel_craftingPlanBuyIntermediates', checkbox.checked);
-            if (onToggle) onToggle();
-        });
-        toggleRow.appendChild(checkbox);
-        toggleRow.appendChild(document.createTextNode(i18n_js.t('craftingPlanDisplay.buyRawMaterialsOnlyLabel')));
-        content.appendChild(toggleRow);
-
-        // === No processing toggle ===
-        const noProcessingRow = document.createElement('label');
-        noProcessingRow.style.cssText = `
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.85em;
-        color: var(--text-color-secondary, #888);
-        cursor: pointer;
-        margin-bottom: 4px;
-    `;
-        const noProcessingCheckbox = document.createElement('input');
-        noProcessingCheckbox.type = 'checkbox';
-        noProcessingCheckbox.checked = noProcessing;
-        noProcessingCheckbox.style.cssText = 'margin: 0; cursor: pointer;';
-        noProcessingCheckbox.addEventListener('change', () => {
-            config.setSetting('actionPanel_craftingPlanNoProcessing', noProcessingCheckbox.checked);
-            if (onToggle) onToggle();
-        });
-        noProcessingRow.appendChild(noProcessingCheckbox);
-        noProcessingRow.appendChild(document.createTextNode(i18n_js.t('craftingPlanDisplay.noProcessingLabel')));
-        content.appendChild(noProcessingRow);
-
-        // === Task mode toggle ===
-        const taskToggleRow = document.createElement('label');
-        taskToggleRow.style.cssText = `
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.85em;
-        color: var(--text-color-secondary, #888);
-        cursor: pointer;
-        margin-bottom: 4px;
-    `;
-        const taskCheckbox = document.createElement('input');
-        taskCheckbox.type = 'checkbox';
-        taskCheckbox.checked = taskMode;
-        taskCheckbox.style.cssText = 'margin: 0; cursor: pointer;';
-        taskCheckbox.addEventListener('change', () => {
-            config.setSetting('actionPanel_craftingPlanTaskMode', taskCheckbox.checked);
-            if (onToggle) onToggle();
-        });
-        taskToggleRow.appendChild(taskCheckbox);
-        taskToggleRow.appendChild(document.createTextNode(i18n_js.t('craftingPlanDisplay.taskModeLabel')));
-        content.appendChild(taskToggleRow);
-
-        // === Time cost toggle ===
-        const timeCostRow = document.createElement('label');
-        timeCostRow.style.cssText = `
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 0.85em;
-        color: var(--text-color-secondary, #888);
-        cursor: pointer;
-        margin-bottom: 4px;
-    `;
-        const timeCostCheckbox = document.createElement('input');
-        timeCostCheckbox.type = 'checkbox';
-        timeCostCheckbox.checked = timeCostEnabled;
-        timeCostCheckbox.style.cssText = 'margin: 0; cursor: pointer;';
-        timeCostRow.appendChild(timeCostCheckbox);
-        timeCostRow.appendChild(document.createTextNode(i18n_js.t('craftingPlanDisplay.factorTimeCostLabel')));
+        option(i18n_js.t('craftingPlanDisplay.noProcessingLabel'), 'actionPanel_craftingPlanNoProcessing', noProcessing);
+        option(i18n_js.t('craftingPlanDisplay.taskModeLabel'), 'actionPanel_craftingPlanTaskMode', taskMode);
 
         const goldInput = document.createElement('input');
         goldInput.type = 'number';
@@ -22464,12 +18500,15 @@
         goldLabel.style.fontSize = '0.85em';
         goldLabel.style.display = timeCostEnabled ? '' : 'none';
 
-        timeCostCheckbox.addEventListener('change', () => {
-            config.setSetting('actionPanel_craftingPlanTimeCost', timeCostCheckbox.checked);
-            goldInput.style.display = timeCostCheckbox.checked ? '' : 'none';
-            goldLabel.style.display = timeCostCheckbox.checked ? '' : 'none';
-            if (onToggle) onToggle();
-        });
+        const timeCostRow = option(
+            i18n_js.t('craftingPlanDisplay.factorTimeCostLabel'),
+            'actionPanel_craftingPlanTimeCost',
+            timeCostEnabled,
+            (enabled) => {
+                goldInput.style.display = enabled ? '' : 'none';
+                goldLabel.style.display = enabled ? '' : 'none';
+            }
+        );
         goldInput.addEventListener('change', () => {
             config.setSettingValue('actionPanel_craftingPlanGoldPerHour', parseInt(goldInput.value) || 0);
             if (onToggle) onToggle();
@@ -22477,10 +18516,8 @@
 
         timeCostRow.appendChild(goldInput);
         timeCostRow.appendChild(goldLabel);
-        content.appendChild(timeCostRow);
 
-        // Only show breakdown if crafting is the optimal strategy
-        if (plan.strategy !== 'craft' || plan.children.length === 0) {
+        function finishSection(refreshInventory) {
             const costText = formatCraftingPlanSummary(plan, craftMetrics.totalCraftSeconds);
             const section = uiComponents_js.createCollapsibleSection(
                 '',
@@ -22492,8 +18529,10 @@
             );
             section.id = UI_ID;
             section.className = 'mwi-crafting-plan-section';
+            if (refreshInventory) section.refreshInventoryProgress = refreshInventory;
             return compactActionPanelSection(section);
         }
+        if (plan.strategy !== 'craft' || !plan.children.length) return finishSection();
 
         const computeFulfillment = (numActions, craftQuantities, owned) =>
             computeInventoryAwareMissingMaterials({
@@ -22505,7 +18544,6 @@
                 numActions,
                 mode,
                 buyRawOnly: buyIntermediates,
-                forceRootCraft: taskMode,
                 timeCostPerHour: timeCostEnabled ? goldPerHour : 0,
                 skipProcessing: noProcessing,
             });
@@ -22516,12 +18554,6 @@
             getInventoryProgress: () =>
                 buildInventoryProgress((craft, owned) => computeFulfillment(requestedActions, craft, owned)),
             onShoppingListRendered: (shoppingListContainer) => {
-                const divider = document.createElement('div');
-                divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
-                content.appendChild(divider);
-                content.appendChild(shoppingListContainer);
-
-                // === Buy Missing Materials button ===
                 const buyButton = document.createElement('button');
                 buyButton.type = 'button';
                 buyButton.textContent = i18n_js.t('craftingPlanDisplay.buyMissingMaterialsButton');
@@ -22535,8 +18567,7 @@
                     let capturedSessionId = null;
                     try {
                         const panel = buyButton.closest('[class*="SkillActionDetail_skillActionDetail"]');
-                        const inputField = actionPanelHelper_js.findActionInput(panel);
-                        const numActions = parseInt(inputField?.value) || 1;
+                        const numActions = readActionCount(panel);
                         const fulfillment = computeFulfillment(numActions);
                         const missingMaterials = fulfillment.filter(
                             (material) => material.isTradeable && material.missing > 0
@@ -22569,7 +18600,7 @@
                         }
                         if (!marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) return;
 
-                        const materials = missingMaterials.map((material) => ({ ...material }));
+                        const materials = missingMaterials;
                         activeWorkflowModel = {
                             sessionId: capturedSessionId,
                             materials,
@@ -22585,30 +18616,7 @@
                             return;
                         }
 
-                        const firstMaterial = activeWorkflowModel.materials.find(
-                            (material) => material.isTradeable !== false && material.missing > 0
-                        );
-                        if (!firstMaterial) {
-                            marketplaceSession_js.marketplaceSession.end(capturedSessionId);
-                            return;
-                        }
-
-                        const armed = autofillManager.arm({
-                            sessionId: capturedSessionId,
-                            itemHrid: firstMaterial.itemHrid,
-                            enhancementLevel: 0,
-                            modalMode: 'buy',
-                            quantityProvider: () => {
-                                const model = activeWorkflowModel;
-                                if (model?.sessionId !== capturedSessionId) return 0;
-                                return model.byHrid.get(firstMaterial.itemHrid)?.missing ?? 0;
-                            },
-                        });
-                        if (!armed) {
-                            marketplaceSession_js.marketplaceSession.end(capturedSessionId);
-                            return;
-                        }
-                        if (!navigateToMarketplace(firstMaterial.itemHrid, 0)) {
+                        if (!armAndNavigate(capturedSessionId, materials[0].itemHrid)) {
                             marketplaceSession_js.marketplaceSession.end(capturedSessionId);
                             return;
                         }
@@ -22654,37 +18662,19 @@
             },
         });
         if (breakdown.children.length > 0) {
-            const divider = document.createElement('div');
-            divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
-            content.appendChild(divider);
+            content.appendChild(createPlanDivider());
             content.appendChild(breakdown);
         }
 
         const savings = calculateCraftingSavings(plan);
         if (savings) {
-            const divider = document.createElement('div');
-            divider.style.cssText = 'border-top: 1px solid var(--border-color, #333); margin: 6px 0;';
-            content.appendChild(divider);
+            content.appendChild(createPlanDivider());
             content.appendChild(
                 buildSavingsSection(savings, requestedQuantity, timeCostEnabled, craftMetrics.totalCraftSeconds)
             );
         }
 
-        const costText = formatCraftingPlanSummary(plan, craftMetrics.totalCraftSeconds);
-        const section = uiComponents_js.createCollapsibleSection(
-            '',
-            i18n_js.t('craftingPlanDisplay.bestCraftingPlanTitle'),
-            costText,
-            content,
-            defaultOpen,
-            0
-        );
-        section.id = UI_ID;
-        section.className = 'mwi-crafting-plan-section';
-        section.refreshInventoryProgress = breakdown.refreshInventory;
-        compactActionPanelSection(section);
-
-        return section;
+        return finishSection(breakdown.refreshInventory);
     }
 
     /**
@@ -22759,21 +18749,6 @@
         activeWorkflowModel = null;
     }
 
-    function getGameObject$1() {
-        const root = document.getElementById('root');
-        const rootFiber = root?._reactRootContainer?.current || root?._reactRootContainer?._internalRoot?.current;
-        if (!rootFiber) return null;
-
-        const stack = [rootFiber];
-        while (stack.length > 0) {
-            const fiber = stack.pop();
-            if (typeof fiber?.stateNode?.handleGoToAction === 'function') return fiber.stateNode;
-            if (fiber?.sibling) stack.push(fiber.sibling);
-            if (fiber?.child) stack.push(fiber.child);
-        }
-        return null;
-    }
-
     function createCraftingPlanReturnTab(referenceTab, returnContext, sessionId) {
         const actionDetail = dataManager.getActionDetails(returnContext.actionHrid);
         const actionName = getActionName(
@@ -22811,7 +18786,7 @@
             event.preventDefault();
             event.stopPropagation();
             if (!marketplaceSession_js.marketplaceSession.isActive(sessionId)) return;
-            const game = getGameObject$1();
+            const game = findActionNavigator();
             if (!game) {
                 marketplaceSession_js.marketplaceSession.end(sessionId);
                 return;
@@ -22833,7 +18808,21 @@
         return createCraftingPlanTabs(model.materials, tabContainer, model.sessionId);
     }
 
-    function createCraftingPlanTabs(missingMaterials, tabsContainer = null, sessionId = craftingPlanSessionId) {
+    function armAndNavigate(sessionId, itemHrid) {
+        const armed = autofillManager.arm({
+            sessionId,
+            itemHrid,
+            enhancementLevel: 0,
+            modalMode: 'buy',
+            quantityProvider: () => {
+                const model = activeWorkflowModel;
+                if (model?.sessionId !== sessionId) return 0;
+                return model.byHrid.get(itemHrid)?.missing ?? 0;
+            },
+        });
+        return armed && navigateToMarketplace(itemHrid, 0);
+    }
+    function createCraftingPlanTabs(missingMaterials, tabsContainer, sessionId) {
         const container = tabsContainer || getVisibleMarketplaceTabContainer();
         if (!container || !marketplaceSession_js.marketplaceSession.isActive(sessionId)) return false;
 
@@ -22852,27 +18841,11 @@
         nativeTabExitCleanup = watchNativeTabExit(container, () => marketplaceSession_js.marketplaceSession.end(sessionId));
 
         for (const material of missingMaterials) {
-            const tabRef = { tab: null };
-            // activeWorkflowModel (read inside quantityProvider below) is module-level state,
-            // not a per-iteration loop variable — this intentionally reads its live value when
-            // the quantity provider is invoked later, not a stale snapshot from loop creation.
-            // eslint-disable-next-line no-loop-func
             const handler = () => {
                 if (!marketplaceSession_js.marketplaceSession.isActive(sessionId)) return;
-                const liveMissing = Number.parseInt(tabRef.tab?.getAttribute('data-missing-quantity') || '0', 10);
+                const liveMissing = Number.parseInt(tab.getAttribute('data-missing-quantity') || '0', 10);
                 if (!Number.isFinite(liveMissing) || liveMissing <= 0 || material.isTradeable === false) return;
-                const armed = autofillManager.arm({
-                    sessionId,
-                    itemHrid: material.itemHrid,
-                    enhancementLevel: 0,
-                    modalMode: 'buy',
-                    quantityProvider: () => {
-                        const model = activeWorkflowModel;
-                        if (model?.sessionId !== sessionId) return 0;
-                        return model.byHrid.get(material.itemHrid)?.missing ?? 0;
-                    },
-                });
-                if (!armed || !navigateToMarketplace(material.itemHrid, 0)) marketplaceSession_js.marketplaceSession.end(sessionId);
+                if (!armAndNavigate(sessionId, material.itemHrid)) marketplaceSession_js.marketplaceSession.end(sessionId);
             };
             const tab = createMaterialTab(
                 { ...material, itemName: getItemName(material.itemHrid, material.itemName) },
@@ -22880,7 +18853,6 @@
                 handler,
                 marketplaceSession_js.MARKETPLACE_OWNER.CRAFTING_PLAN
             );
-            tabRef.tab = tab;
             container.appendChild(tab);
         }
 
@@ -22984,48 +18956,24 @@
         }
 
         _attachToPanel(panel, actionHrid) {
-            const rebuild = () => {
-                const existing = panel.querySelector(`#${UI_ID}`);
-                const wasOpen = existing?.querySelector('.mwi-section-header span')?.textContent === '▼';
-                if (existing) existing.remove();
-
-                const newUI = buildPlanUI(actionHrid, panel, rebuild, wasOpen);
-                if (!newUI) return;
-
-                const profitSection = panel.querySelector('[data-mwi-profit-display]');
-                if (profitSection) {
-                    profitSection.parentNode.insertBefore(newUI, profitSection);
-                } else {
-                    panel.appendChild(newUI);
-                }
-            };
-
-            const ui = buildPlanUI(actionHrid, panel, rebuild);
-            if (!ui) return;
-
-            const inputField = actionPanelHelper_js.findActionInput(panel);
-            if (inputField) actionPanelHelper_js.attachInputListeners(panel, inputField, () => rebuild());
-
+            let ui;
             const position = () => {
-                const existing = panel.querySelector(`#${UI_ID}`);
-                // Insert before Profitability section
+                if (!ui) return;
                 const profitSection = panel.querySelector('[data-mwi-profit-display]');
-
                 if (profitSection) {
-                    if (existing) {
-                        if (existing.nextElementSibling !== profitSection) {
-                            profitSection.parentNode.insertBefore(existing, profitSection);
-                        }
-                    } else {
-                        profitSection.parentNode.insertBefore(ui, profitSection);
-                    }
-                    return;
-                }
-
-                // Fallback: append to panel
-                if (!existing) panel.appendChild(ui);
+                    if (ui.nextElementSibling !== profitSection) profitSection.parentNode.insertBefore(ui, profitSection);
+                } else if (!panel.contains(ui)) panel.appendChild(ui);
             };
-
+            const rebuild = () => {
+                const wasOpen = ui?.querySelector('.mwi-section-header span')?.textContent === '▼';
+                ui?.remove();
+                ui = buildPlanUI(actionHrid, panel, rebuild, wasOpen);
+                position();
+            };
+            ui = buildPlanUI(actionHrid, panel, rebuild);
+            if (!ui) return;
+            const inputField = actionPanelHelper_js.findActionInput(panel);
+            if (inputField) actionPanelHelper_js.attachInputListeners(panel, inputField, rebuild);
             position();
 
             // Watch for profit section or crafting plan being added/removed
@@ -23071,85 +19019,9 @@
         },
     };
 
-    /**
-     * Alchemy Profit Calculator Module
-     * Calculates real-time profit for alchemy actions accounting for:
-     * - Success rate (failures consume materials but not catalyst)
-     * - Efficiency bonuses
-     * - Tea buff costs and duration
-     * - Market prices (ask/bid based on pricing mode)
-     */
-
+    /** Read the alchemy panel's selected items and change fingerprint. Pricing lives in the market calculator. */
 
     class AlchemyProfit {
-        constructor() {
-            this.cachedData = null;
-            this.lastFingerprint = null;
-        }
-
-        /**
-         * Extract alchemy action data from the DOM
-         * @returns {Object|null} Action data or null if extraction fails
-         */
-        async extractActionData() {
-            try {
-                const alchemyComponent = document.querySelector('[class*="SkillActionDetail_alchemyComponent"]');
-                if (!alchemyComponent) return null;
-
-                // Get action HRID from current actions
-                const actionHrid = this.getCurrentActionHrid();
-
-                // Get success rate with breakdown
-                const successRateBreakdown = this.extractSuccessRate();
-                if (successRateBreakdown === null) return null;
-
-                // Get action time (base 20 seconds)
-                const actionSpeedBreakdown = this.extractActionSpeed();
-                const actionTime = 20 / (1 + actionSpeedBreakdown.total);
-
-                // Get efficiency
-                const efficiencyBreakdown = this.extractEfficiency();
-
-                // Get rare find
-                const rareFindBreakdown = this.extractRareFind();
-
-                // Get essence find
-                const essenceFindBreakdown = this.extractEssenceFind();
-
-                // Get requirements (inputs)
-                const requirements = await this.extractRequirements();
-
-                // Get drops (outputs) - now passing actionHrid for game data lookup
-                const drops = await this.extractDrops(actionHrid);
-
-                // Get catalyst
-                const catalyst = await this.extractCatalyst();
-
-                // Get consumables (tea/drinks)
-                const consumables = await this.extractConsumables();
-                const teaDuration = this.extractTeaDuration();
-
-                return {
-                    successRate: successRateBreakdown.total,
-                    successRateBreakdown,
-                    actionTime,
-                    efficiency: efficiencyBreakdown.total,
-                    efficiencyBreakdown,
-                    actionSpeedBreakdown,
-                    rareFindBreakdown,
-                    essenceFindBreakdown,
-                    requirements,
-                    drops,
-                    catalyst,
-                    consumables,
-                    teaDuration,
-                };
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract action data:', error);
-                return null;
-            }
-        }
-
         /**
          * Get current alchemy action HRID
          * @returns {string|null} Action HRID or null
@@ -23171,768 +19043,29 @@
             }
         }
 
-        /**
-         * Extract success rate with breakdown from the DOM and active buffs
-         * @returns {Object} Success rate breakdown { total, base, tea }
-         */
-        extractSuccessRate() {
-            try {
-                const element = document.querySelector(
-                    '[class*="SkillActionDetail_successRate"] [class*="SkillActionDetail_value"]'
-                );
-                if (!element) return null;
-
-                const text = element.textContent.trim();
-                const match = normalizeGameNumbers(text).match(/(\d+\.?\d*)/);
-                if (!match) return null;
-
-                const totalSuccessRate = parseFloat(match[1]) / 100;
-
-                // Calculate tea bonus from active drinks
-                const gameData = dataManager.getInitClientData();
-                if (!gameData) {
-                    return {
-                        total: totalSuccessRate,
-                        base: totalSuccessRate,
-                        tea: 0,
-                    };
-                }
-
-                const actionTypeHrid = '/action_types/alchemy';
-                const drinkSlots = dataManager.getActionDrinkSlots(actionTypeHrid);
-                const equipment = dataManager.getEquipment();
-
-                // Get drink concentration from equipment
-                const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, gameData.itemDetailMap);
-
-                // Calculate tea success rate bonus
-                let teaBonus = 0;
-
-                if (drinkSlots && drinkSlots.length > 0) {
-                    for (const drink of drinkSlots) {
-                        if (!drink || !drink.itemHrid) continue;
-
-                        const itemDetails = gameData.itemDetailMap[drink.itemHrid];
-                        if (!itemDetails || !itemDetails.consumableDetail || !itemDetails.consumableDetail.buffs) {
-                            continue;
-                        }
-
-                        // Check for alchemy_success buff
-                        for (const buff of itemDetails.consumableDetail.buffs) {
-                            if (buff.typeHrid === '/buff_types/alchemy_success') {
-                                // ratioBoost is a percentage multiplier (e.g., 0.05 = 5% of base)
-                                // It scales with drink concentration
-                                const ratioBoost = buff.ratioBoost * (1 + drinkConcentration);
-                                teaBonus += ratioBoost;
-                            }
-                        }
-                    }
-                }
-
-                // Calculate base success rate (before tea bonus)
-                // Formula: total = base × (1 + tea_ratio_boost)
-                // So: base = total / (1 + tea_ratio_boost)
-                const baseSuccessRate = totalSuccessRate / (1 + teaBonus);
-
-                return {
-                    total: totalSuccessRate,
-                    base: baseSuccessRate,
-                    tea: teaBonus,
-                };
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract success rate:', error);
-                return null;
-            }
-        }
-
-        /**
-         * Extract action speed buff using dataManager (matches Action Panel pattern)
-         * @returns {Object} Action speed breakdown { total, equipment, tea }
-         */
-        extractActionSpeed() {
-            try {
-                const gameData = dataManager.getInitClientData();
-                if (!gameData) {
-                    return { total: 0, equipment: 0, tea: 0 };
-                }
-
-                const equipment = dataManager.getEquipment();
-                const actionTypeHrid = '/action_types/alchemy';
-
-                // Parse equipment speed bonuses using utility
-                const equipmentSpeed = equipmentParser_js.parseEquipmentSpeedBonuses(equipment, actionTypeHrid, gameData.itemDetailMap);
-
-                // TODO: Add tea speed bonuses when tea-parser supports it
-                const teaSpeed = 0;
-
-                const total = equipmentSpeed + teaSpeed;
-
-                return {
-                    total,
-                    equipment: equipmentSpeed,
-                    tea: teaSpeed,
-                };
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract action speed:', error);
-                return { total: 0, equipment: 0, tea: 0 };
-            }
-        }
-
-        /**
-         * Extract efficiency using dataManager (matches Action Panel pattern)
-         * @returns {Object} Efficiency breakdown { total, level, house, tea, equipment, community }
-         */
-        extractEfficiency() {
-            try {
-                const gameData = dataManager.getInitClientData();
-                if (!gameData) {
-                    return { total: 0, level: 0, house: 0, tea: 0, equipment: 0, community: 0 };
-                }
-
-                const equipment = dataManager.getEquipment();
-                const skills = dataManager.getSkills();
-                const houseRooms = Array.from(dataManager.getHouseRooms().values());
-                const actionTypeHrid = '/action_types/alchemy';
-
-                // Get required level from the DOM (action-specific)
-                const requiredLevel = this.extractRequiredLevel();
-
-                // Get current alchemy level from character skills
-                let currentLevel = requiredLevel;
-                for (const skill of skills) {
-                    if (skill.skillHrid === '/skills/alchemy') {
-                        currentLevel = skill.level;
-                        break;
-                    }
-                }
-
-                // Calculate house efficiency bonus (room level × 1.5%)
-                let houseEfficiency = 0;
-                for (const room of houseRooms) {
-                    const roomDetail = gameData.houseRoomDetailMap?.[room.houseRoomHrid];
-                    if (roomDetail?.usableInActionTypeMap?.[actionTypeHrid]) {
-                        houseEfficiency += (room.level || 0) * 1.5;
-                    }
-                }
-
-                // Get equipped drink slots for alchemy
-                const drinkSlots = dataManager.getActionDrinkSlots(actionTypeHrid);
-
-                // Get drink concentration from equipment
-                const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, gameData.itemDetailMap);
-
-                // Parse tea efficiency bonus using utility
-                const teaEfficiency = teaParser_js.parseTeaEfficiency(
-                    actionTypeHrid,
-                    drinkSlots,
-                    gameData.itemDetailMap,
-                    drinkConcentration
-                );
-
-                // Parse tea skill level bonus (e.g., +8 Cheesesmithing from Ultra Cheesesmithing Tea)
-                const teaLevelBonus = teaParser_js.parseTeaSkillLevelBonus(
-                    actionTypeHrid,
-                    drinkSlots,
-                    gameData.itemDetailMap,
-                    drinkConcentration
-                );
-
-                // Calculate equipment efficiency bonus using utility
-                const equipmentEfficiency = equipmentParser_js.parseEquipmentEfficiencyBonuses(
-                    equipment,
-                    actionTypeHrid,
-                    gameData.itemDetailMap
-                );
-
-                // Get community buff efficiency (Production Efficiency)
-                const communityBuffLevel = dataManager.getCommunityBuffLevel('/community_buff_types/production_efficiency');
-                let communityEfficiency = 0;
-                if (communityBuffLevel > 0) {
-                    // Formula: 0.14 + ((level - 1) × 0.003) = 14% base, +0.3% per level
-                    const flatBoost = 0.14;
-                    const flatBoostLevelBonus = 0.003;
-                    const communityBonus = flatBoost + (communityBuffLevel - 1) * flatBoostLevelBonus;
-                    communityEfficiency = communityBonus * 100; // Convert to percentage
-                }
-
-                // Get achievement buffs (Adept tier: +2% efficiency per tier)
-                const achievementEfficiency =
-                    dataManager.getAchievementBuffFlatBoost(actionTypeHrid, '/buff_types/efficiency') * 100;
-
-                const efficiencyBreakdown = efficiency_js.calculateEfficiencyBreakdown({
-                    requiredLevel,
-                    skillLevel: currentLevel,
-                    teaSkillLevelBonus: teaLevelBonus,
-                    houseEfficiency,
-                    teaEfficiency,
-                    equipmentEfficiency,
-                    communityEfficiency,
-                    achievementEfficiency,
-                });
-                const totalEfficiency = efficiencyBreakdown.totalEfficiency;
-                const levelEfficiency = efficiencyBreakdown.levelEfficiency;
-
-                return {
-                    total: totalEfficiency / 100, // Convert percentage to decimal
-                    level: levelEfficiency,
-                    house: houseEfficiency,
-                    tea: teaEfficiency,
-                    equipment: equipmentEfficiency,
-                    community: communityEfficiency,
-                    achievement: achievementEfficiency,
-                };
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract efficiency:', error);
-                return { total: 0, level: 0, house: 0, tea: 0, equipment: 0, community: 0, achievement: 0 };
-            }
-        }
-
-        /**
-         * Extract rare find bonus from equipment and buffs
-         * @returns {Object} Rare find breakdown { total, equipment, achievement }
-         */
-        extractRareFind() {
-            try {
-                const gameData = dataManager.getInitClientData();
-                if (!gameData) {
-                    return { total: 0, equipment: 0, achievement: 0 };
-                }
-
-                const equipment = dataManager.getEquipment();
-                const actionTypeHrid = '/action_types/alchemy';
-
-                // Parse equipment rare find bonuses
-                let equipmentRareFind = 0;
-                for (const slot of equipment) {
-                    if (!slot || !slot.itemHrid) continue;
-
-                    const itemDetail = gameData.itemDetailMap[slot.itemHrid];
-                    if (!itemDetail?.noncombatStats?.rareFind) continue;
-
-                    const enhancementLevel = slot.enhancementLevel || 0;
-                    const enhancementBonus = this.getEnhancementBonus(enhancementLevel);
-                    const slotMultiplier = this.getSlotMultiplier(itemDetail.equipmentType);
-
-                    equipmentRareFind += itemDetail.noncombatStats.rareFind * (1 + enhancementBonus * slotMultiplier);
-                }
-
-                // Get achievement rare find bonus (Veteran tier: +2%)
-                const achievementRareFind =
-                    dataManager.getAchievementBuffFlatBoost(actionTypeHrid, '/buff_types/rare_find') * 100;
-
-                const total = equipmentRareFind + achievementRareFind;
-
-                return {
-                    total: total / 100, // Convert to decimal
-                    equipment: equipmentRareFind,
-                    achievement: achievementRareFind,
-                };
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract rare find:', error);
-                return { total: 0, equipment: 0, achievement: 0 };
-            }
-        }
-
-        /**
-         * Extract essence find bonus from equipment and buffs
-         * @returns {Object} Essence find breakdown { total, equipment }
-         */
-        extractEssenceFind() {
-            try {
-                const gameData = dataManager.getInitClientData();
-                if (!gameData) {
-                    return { total: 0, equipment: 0 };
-                }
-
-                const equipment = dataManager.getEquipment();
-
-                // Parse equipment essence find bonuses
-                let equipmentEssenceFind = 0;
-                for (const slot of equipment) {
-                    if (!slot || !slot.itemHrid) continue;
-
-                    const itemDetail = gameData.itemDetailMap[slot.itemHrid];
-                    if (!itemDetail?.noncombatStats?.essenceFind) continue;
-
-                    const enhancementLevel = slot.enhancementLevel || 0;
-                    const enhancementBonus = this.getEnhancementBonus(enhancementLevel);
-                    const slotMultiplier = this.getSlotMultiplier(itemDetail.equipmentType);
-
-                    equipmentEssenceFind += itemDetail.noncombatStats.essenceFind * (1 + enhancementBonus * slotMultiplier);
-                }
-
-                return {
-                    total: equipmentEssenceFind / 100, // Convert to decimal
-                    equipment: equipmentEssenceFind,
-                };
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract essence find:', error);
-                return { total: 0, equipment: 0 };
-            }
-        }
-
-        /**
-         * Get enhancement bonus percentage for a given enhancement level
-         * @param {number} enhancementLevel - Enhancement level (0-20)
-         * @returns {number} Enhancement bonus as decimal
-         */
-        getEnhancementBonus(enhancementLevel) {
-            const bonuses = {
-                0: 0,
-                1: 0.02,
-                2: 0.042,
-                3: 0.066,
-                4: 0.092,
-                5: 0.12,
-                6: 0.15,
-                7: 0.182,
-                8: 0.216,
-                9: 0.252,
-                10: 0.29,
-                11: 0.334,
-                12: 0.384,
-                13: 0.44,
-                14: 0.502,
-                15: 0.57,
-                16: 0.644,
-                17: 0.724,
-                18: 0.81,
-                19: 0.902,
-                20: 1.0,
-            };
-            return bonuses[enhancementLevel] || 0;
-        }
-
-        /**
-         * Get slot multiplier for enhancement bonuses
-         * @param {string} equipmentType - Equipment type HRID
-         * @returns {number} Multiplier (1 or 5)
-         */
-        getSlotMultiplier(equipmentType) {
-            // 5× multiplier for accessories, back, trinket, charm, pouch
-            const fiveXSlots = [
-                '/equipment_types/neck',
-                '/equipment_types/ring',
-                '/equipment_types/earrings',
-                '/equipment_types/back',
-                '/equipment_types/trinket',
-                '/equipment_types/charm',
-                '/equipment_types/pouch',
-            ];
-            return fiveXSlots.includes(equipmentType) ? 5 : 1;
-        }
-
-        /**
-         * Extract required level from notes
-         * @returns {number} Required alchemy level
-         */
-        extractRequiredLevel() {
-            try {
-                const notesEl = document.querySelector('[class*="SkillActionDetail_notes"]');
-                if (!notesEl) return 0;
-
-                const text = notesEl.textContent;
-                const match = text.match(/(\d+)/);
-                return match ? parseInt(match[1]) : 0;
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract required level:', error);
-                return 0;
-            }
-        }
-
-        /**
-         * Extract tea buff duration from React props
-         * @returns {number} Duration in seconds (default 300)
-         */
-        extractTeaDuration() {
-            try {
-                const rootEl = document.getElementById('root');
-                const rootFiber =
-                    rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-                if (!rootFiber) return 300;
-
-                function find(fiber) {
-                    if (!fiber) return null;
-                    if (fiber.memoizedProps?.actionBuffs) return fiber;
-                    return find(fiber.child) || find(fiber.sibling);
-                }
-
-                const fiberNode = find(rootFiber);
-                if (!fiberNode) return 300;
-
-                const buffs = fiberNode.memoizedProps.actionBuffs;
-                for (const buff of buffs) {
-                    if (buff.uniqueHrid && buff.uniqueHrid.endsWith('tea')) {
-                        const duration = buff.duration || 0;
-                        return duration / 1e9; // Convert nanoseconds to seconds
-                    }
-                }
-
-                return 300; // Default 5 minutes
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract tea duration:', error);
-                return 300;
-            }
-        }
-
-        /**
-         * Extract requirements (input materials) from the DOM
-         * @returns {Promise<Array>} Array of requirement objects
-         */
+        /** @returns {Promise<Array>} Selected inputs in panel order, including enhancement level. */
         async extractRequirements() {
-            try {
-                const elements = document.querySelectorAll(
-                    '[class*="SkillActionDetail_itemRequirements"] [class*="Item_itemContainer"]'
-                );
-                const requirements = [];
-
-                for (let i = 0; i < elements.length; i++) {
-                    const el = elements[i];
-                    const itemData = await this.extractItemData(el, true, i);
-                    if (itemData) {
-                        requirements.push(itemData);
-                    }
-                }
-
-                return requirements;
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract requirements:', error);
-                return [];
-            }
+            return this._panelItems('SkillActionDetail_itemRequirements', true);
         }
 
-        /**
-         * Extract drops (outputs) from the DOM
-         * @returns {Promise<Array>} Array of drop objects
-         */
-        async extractDrops(actionHrid) {
-            try {
-                const elements = document.querySelectorAll(
-                    '[class*="SkillActionDetail_dropTable"] [class*="Item_itemContainer"]'
-                );
-                const drops = [];
-
-                // Get action details from game data for drop rates
-                const gameData = dataManager.getInitClientData();
-                const actionDetail = actionHrid && gameData ? gameData.actionDetailMap?.[actionHrid] : null;
-
-                for (let i = 0; i < elements.length; i++) {
-                    const el = elements[i];
-                    const itemData = await this.extractItemData(el, false, i, actionDetail);
-                    if (itemData) {
-                        drops.push(itemData);
-                    }
-                }
-
-                return drops;
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract drops:', error);
-                return [];
-            }
+        /** @returns {Promise<Array>} Output item identities in panel order. */
+        async extractDrops() {
+            return this._panelItems('SkillActionDetail_dropTable', false);
         }
 
-        /**
-         * Extract catalyst from the DOM
-         * @returns {Promise<Object>} Catalyst object with prices
-         */
-        async extractCatalyst() {
-            try {
-                const element =
-                    document.querySelector(
-                        '[class*="SkillActionDetail_catalystItemInputContainer"] [class*="ItemSelector_itemContainer"]'
-                    ) ||
-                    document.querySelector(
-                        '[class*="SkillActionDetail_catalystItemInputContainer"] [class*="SkillActionDetail_itemContainer"]'
-                    );
-
-                if (!element) {
-                    return { ask: 0, bid: 0 };
-                }
-
-                const itemData = await this.extractItemData(element, false, -1);
-                return itemData || { ask: 0, bid: 0 };
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract catalyst:', error);
-                return { ask: 0, bid: 0 };
+        // Both panel consumers need only item identity and the input enhancement level.
+        // Resolve these independently of market data so XP is available to marketless characters.
+        _panelItems(section, readLevel) {
+            const items = [];
+            const elements = document.querySelectorAll(`[class*="${section}"] [class*="Item_itemContainer"]`);
+            for (const element of elements) {
+                const id = element.querySelector('svg use')?.getAttribute('href')?.split('#')[1];
+                if (!id) continue;
+                const badge = readLevel && element.querySelector('[class*="Item_enhancementLevel"]');
+                const level = badge && badge.textContent.match(/\+(\d+)/);
+                items.push({ itemHrid: `/items/${id}`, enhancementLevel: level ? parseInt(level[1], 10) : 0 });
             }
-        }
-
-        /**
-         * Extract consumables (tea/drinks) from the DOM
-         * @returns {Promise<Array>} Array of consumable objects
-         */
-        async extractConsumables() {
-            try {
-                const elements = document.querySelectorAll(
-                    '[class*="ActionTypeConsumableSlots_consumableSlots"] [class*="Item_itemContainer"]'
-                );
-                const consumables = [];
-
-                for (const el of elements) {
-                    const itemData = await this.extractItemData(el, false, -1);
-                    if (itemData && itemData.itemHrid !== '/items/coin') {
-                        consumables.push(itemData);
-                    }
-                }
-
-                return consumables;
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract consumables:', error);
-                return [];
-            }
-        }
-
-        /**
-         * Calculate the cost to create an enhanced item
-         * @param {string} itemHrid - Item HRID
-         * @param {number} targetLevel - Target enhancement level
-         * @param {string} priceType - 'ask' or 'bid'
-         * @returns {number} Total cost to create the enhanced item
-         */
-        calculateEnhancementCost(itemHrid, targetLevel, priceType) {
-            if (targetLevel === 0) {
-                const priceData = marketAPI.getPrice(itemHrid, 0);
-                return priceType === 'ask' ? priceData?.ask || 0 : priceData?.bid || 0;
-            }
-
-            const gameData = dataManager.getInitClientData();
-            if (!gameData) return 0;
-
-            const itemData = gameData.itemDetailMap?.[itemHrid];
-            if (!itemData) return 0;
-
-            // Start with base item cost
-            const basePriceData = marketAPI.getPrice(itemHrid, 0);
-            let totalCost = priceType === 'ask' ? basePriceData?.ask || 0 : basePriceData?.bid || 0;
-
-            // Add enhancement material costs for each level
-            const enhancementMaterials = itemData.enhancementCosts;
-            if (!enhancementMaterials || !Array.isArray(enhancementMaterials)) {
-                return totalCost;
-            }
-
-            // Enhance from level 0 to targetLevel
-            for (let level = 0; level < targetLevel; level++) {
-                for (const cost of enhancementMaterials) {
-                    const materialHrid = cost.itemHrid;
-                    const materialCount = cost.count || 0;
-
-                    if (materialHrid === '/items/coin') {
-                        totalCost += materialCount; // Coins are 1:1
-                    } else {
-                        const materialPrice = marketAPI.getPrice(materialHrid, 0);
-                        const price = priceType === 'ask' ? materialPrice?.ask || 0 : materialPrice?.bid || 0;
-                        totalCost += price * materialCount;
-                    }
-                }
-            }
-
-            return totalCost;
-        }
-
-        /**
-         * Calculate value recovered from decomposing an enhanced item
-         * @param {string} itemHrid - Item HRID
-         * @param {number} enhancementLevel - Enhancement level
-         * @param {string} priceType - 'ask' or 'bid'
-         * @returns {number} Total value recovered from decomposition
-         */
-        calculateDecompositionValue(itemHrid, enhancementLevel, priceType) {
-            if (enhancementLevel === 0) return 0;
-
-            const gameData = dataManager.getInitClientData();
-            if (!gameData) return 0;
-
-            const itemDetails = gameData.itemDetailMap?.[itemHrid];
-            if (!itemDetails) return 0;
-
-            let totalValue = 0;
-
-            // 1. Base item decomposition outputs
-            if (itemDetails.decompositionDetail?.results) {
-                for (const result of itemDetails.decompositionDetail.results) {
-                    const priceData = marketAPI.getPrice(result.itemHrid, 0);
-                    if (priceData) {
-                        const price = priceType === 'ask' ? priceData.ask : priceData.bid;
-                        totalValue += profitHelpers_js.calculatePriceAfterTax(price * result.amount); // market tax
-                    }
-                }
-            }
-
-            // 2. Enhancing Essence from enhancement level
-            // Formula: round(2 × (0.5 + 0.1 × (1.05^itemLevel)) × (2^enhancementLevel))
-            const itemLevel = itemDetails.itemLevel || 1;
-            const essenceAmount = Math.round(2 * (0.5 + 0.1 * Math.pow(1.05, itemLevel)) * Math.pow(2, enhancementLevel));
-
-            const essencePriceData = marketAPI.getPrice('/items/enhancing_essence', 0);
-            if (essencePriceData) {
-                const essencePrice = priceType === 'ask' ? essencePriceData.ask : essencePriceData.bid;
-                totalValue += profitHelpers_js.calculatePriceAfterTax(essencePrice * essenceAmount); // market tax
-            }
-
-            return totalValue;
-        }
-
-        /**
-         * Extract item data (HRID, prices, count, drop rate) from DOM element
-         * @param {HTMLElement} element - Item container element
-         * @param {boolean} isRequirement - True if this is a requirement (has count), false if drop (has drop rate)
-         * @param {number} index - Index in the list (for extracting count/rate text)
-         * @returns {Promise<Object|null>} Item data object or null
-         */
-        async extractItemData(element, isRequirement, index, actionDetail = null) {
-            try {
-                // Get item HRID from SVG use element
-                const use = element.querySelector('svg use');
-                if (!use) return null;
-
-                const href = use.getAttribute('href');
-                if (!href) return null;
-
-                const itemId = href.split('#')[1];
-                if (!itemId) return null;
-
-                const itemHrid = `/items/${itemId}`;
-
-                // Get enhancement level
-                let enhancementLevel = 0;
-                if (isRequirement) {
-                    const enhEl = element.querySelector('[class*="Item_enhancementLevel"]');
-                    if (enhEl) {
-                        const match = enhEl.textContent.match(/\+(\d+)/);
-                        enhancementLevel = match ? parseInt(match[1]) : 0;
-                    }
-                }
-
-                // Get market prices
-                let ask = 0,
-                    bid = 0;
-                if (itemHrid === '/items/coin') {
-                    ask = bid = 1;
-                } else {
-                    // Check if this is an openable container (loot crate)
-                    const itemDetails = dataManager.getItemDetails(itemHrid);
-                    if (itemDetails?.isOpenable) {
-                        // Use expected value calculator for openable containers
-                        const containerValue = expectedValueCalculator.getCachedValue(itemHrid);
-                        if (containerValue !== null && containerValue > 0) {
-                            ask = bid = containerValue;
-                        } else {
-                            // Fallback to marketplace if EV not available
-                            const priceData = marketAPI.getPrice(itemHrid, enhancementLevel);
-                            ask = priceData?.ask || 0;
-                            bid = priceData?.bid || 0;
-                        }
-                    } else {
-                        // Regular item - use marketplace price
-                        const priceData = marketAPI.getPrice(itemHrid, enhancementLevel);
-                        if (priceData && (priceData.ask > 0 || priceData.bid > 0)) {
-                            // Market data exists for this specific enhancement level
-                            ask = priceData.ask || 0;
-                            bid = priceData.bid || 0;
-                        } else {
-                            // No market data for this enhancement level - calculate cost
-                            ask = this.calculateEnhancementCost(itemHrid, enhancementLevel, 'ask');
-                            bid = this.calculateEnhancementCost(itemHrid, enhancementLevel, 'bid');
-                        }
-                    }
-                }
-
-                const result = { itemHrid, ask, bid, enhancementLevel };
-
-                // Get count or drop rate
-                if (isRequirement && index >= 0) {
-                    // Extract count from requirement
-                    const countElements = document.querySelectorAll(
-                        '[class*="SkillActionDetail_itemRequirements"] [class*="SkillActionDetail_inputCount"]'
-                    );
-
-                    if (countElements[index]) {
-                        const text = countElements[index].textContent.trim();
-                        // Extract number after the "/" character (format: "/ 2" or "/ 450")
-                        const match = normalizeGameNumbers(text).match(/\/\s*([\d.]+)/);
-                        let parsedCount = 1;
-
-                        if (match) {
-                            parsedCount = parseFloat(match[1]);
-                        }
-
-                        result.count = parsedCount || 1;
-                    } else {
-                        result.count = 1;
-                    }
-                } else if (!isRequirement) {
-                    // Extract count and drop rate from action detail (game data) or DOM fallback
-                    let dropRateFromGameData = null;
-
-                    // Try to get drop rate from game data first
-                    if (actionDetail && actionDetail.dropTable) {
-                        const dropEntry = actionDetail.dropTable.find((drop) => drop.itemHrid === itemHrid);
-                        if (dropEntry) {
-                            dropRateFromGameData = dropEntry.dropRate;
-                        }
-                    }
-
-                    // Extract count from DOM
-                    const dropElements = document.querySelectorAll(
-                        '[class*="SkillActionDetail_drop"], [class*="SkillActionDetail_essence"], [class*="SkillActionDetail_rare"]'
-                    );
-
-                    for (const dropElement of dropElements) {
-                        // Check if this drop element contains our item
-                        const dropItemElement = dropElement.querySelector('[class*="Item_itemContainer"] svg use');
-                        if (dropItemElement) {
-                            const dropHref = dropItemElement.getAttribute('href');
-                            const dropItemId = dropHref ? dropHref.split('#')[1] : null;
-                            const dropItemHrid = dropItemId ? `/items/${dropItemId}` : null;
-
-                            if (dropItemHrid === itemHrid) {
-                                // Found the matching drop element
-                                const text = normalizeGameNumbers(dropElement.textContent.trim());
-
-                                // Extract count (at start of text)
-                                const countMatch = text.match(/^([\d\s,.]+)/);
-                                if (countMatch) {
-                                    const cleaned = countMatch[1].replace(/,/g, '').trim();
-                                    result.count = parseFloat(cleaned) || 1;
-                                } else {
-                                    result.count = 1;
-                                }
-
-                                // Use drop rate from game data if available, otherwise try DOM
-                                if (dropRateFromGameData !== null) {
-                                    result.dropRate = dropRateFromGameData;
-                                } else {
-                                    // Extract drop rate percentage from DOM (handles both "7.29%" and "~7.29%")
-                                    const rateMatch = text.match(/~?([\d,.]+)%/);
-                                    if (rateMatch) {
-                                        const cleaned = rateMatch[1].replace(/,/g, '');
-                                        result.dropRate = parseFloat(cleaned) / 100 || 1;
-                                    } else {
-                                        result.dropRate = 1;
-                                    }
-                                }
-
-                                break; // Found it, stop searching
-                            }
-                        }
-                    }
-
-                    // If we didn't find a matching drop element, set defaults
-                    if (result.count === undefined) {
-                        result.count = 1;
-                    }
-                    if (result.dropRate === undefined) {
-                        // Use game data drop rate if available, otherwise default to 1
-                        result.dropRate = dropRateFromGameData !== null ? dropRateFromGameData : 1;
-                    }
-                }
-
-                return result;
-            } catch (error) {
-                console.error('[AlchemyProfit] Failed to extract item data:', error);
-                return null;
-            }
+            return items;
         }
 
         /**
@@ -23997,26 +19130,35 @@
     }
 
     /**
+     * Base XP before success rate and experience modifiers.
+     * @param {string} actionType
+     * @param {number} itemLevel
+     * @returns {number}
+     */
+    function getAlchemyBaseXP(actionType, itemLevel) {
+        switch (actionType) {
+            case 'coinify':
+                return itemLevel + 10;
+            case 'decompose':
+                return itemLevel * 1.4 + 14;
+            case 'transmute':
+                return itemLevel * 1.6 + 16;
+            default:
+                return 0;
+        }
+    }
+
+    /**
      * Tea Optimizer Utility
      * Calculates optimal tea combinations for XP or Gold optimization
      */
 
 
-    // Skill name to action type mapping
-    const SKILL_TO_ACTION_TYPE = {
-        milking: '/action_types/milking',
-        foraging: '/action_types/foraging',
-        woodcutting: '/action_types/woodcutting',
-        cheesesmithing: '/action_types/cheesesmithing',
-        crafting: '/action_types/crafting',
-        tailoring: '/action_types/tailoring',
-        cooking: '/action_types/cooking',
-        brewing: '/action_types/brewing',
-        alchemy: '/action_types/alchemy',
-    };
-
     const GATHERING_SKILLS$1 = ['milking', 'foraging', 'woodcutting'];
     const PRODUCTION_SKILLS = ['cheesesmithing', 'crafting', 'tailoring', 'cooking', 'brewing', 'alchemy'];
+    const SKILL_TO_ACTION_TYPE = Object.fromEntries(
+        [...GATHERING_SKILLS$1, ...PRODUCTION_SKILLS].map((skill) => [skill, '/action_types/' + skill])
+    );
 
     /**
      * Normalize a skill display name (the game-localized panel title, e.g. zh "伐木",
@@ -24054,39 +19196,16 @@
         // Skill-specific teas (mutually exclusive - can only equip ONE)
         const skillTeas = [`/items/${skill}_tea`, `/items/super_${skill}_tea`, `/items/ultra_${skill}_tea`];
 
-        // General teas (can equip any combination)
-        const generalTeas = new Set();
-
-        // Universal efficiency tea
-        generalTeas.add('/items/efficiency_tea');
-
-        // Artisan tea - action level helps everyone, artisan buff helps production gold (not alchemy)
-        if (skill !== 'alchemy') {
-            generalTeas.add('/items/artisan_tea');
+        const generalTeas = [
+            '/items/efficiency_tea',
+            skill === 'alchemy' ? '/items/catalytic_tea' : '/items/artisan_tea',
+            '/items/wisdom_tea',
+        ];
+        if (goal === 'gold' && isGathering) {
+            generalTeas.push('/items/gathering_tea', '/items/processing_tea');
         }
-
-        // Catalytic tea - alchemy success rate boost
-        if (skill === 'alchemy') {
-            generalTeas.add('/items/catalytic_tea');
-        }
-
-        // Wisdom tea - always shown so users can evaluate the XP/gold trade-off in any mode
-        generalTeas.add('/items/wisdom_tea');
-
-        if (goal === 'xp') {
-            if (skill === 'cooking' || skill === 'brewing') {
-                // Gourmet tea shown on XP tab too — users may want to run it alongside XP teas
-                generalTeas.add('/items/gourmet_tea');
-            }
-        } else if (goal === 'gold') {
-            if (isGathering) {
-                // Gathering-specific gold teas
-                generalTeas.add('/items/gathering_tea');
-                generalTeas.add('/items/processing_tea');
-            } else if (skill === 'cooking' || skill === 'brewing') {
-                // Gourmet tea only applies to cooking and brewing
-                generalTeas.add('/items/gourmet_tea');
-            }
+        if ((goal === 'xp' || goal === 'gold') && (skill === 'cooking' || skill === 'brewing')) {
+            generalTeas.push('/items/gourmet_tea');
         }
 
         // Filter to only teas that exist in game data
@@ -24097,7 +19216,7 @@
 
         return {
             skillTeas: skillTeas.filter((hrid) => gameData.itemDetailMap[hrid]),
-            generalTeas: Array.from(generalTeas).filter((hrid) => gameData.itemDetailMap[hrid]),
+            generalTeas: generalTeas.filter((hrid) => gameData.itemDetailMap[hrid]),
         };
     }
 
@@ -24113,15 +19232,12 @@
         const { skillTeas, generalTeas } = teaGroups;
         const combinations = [];
 
-        // Helper to add combination if valid
         const addCombo = (combo) => {
-            if (combo.length <= 3) {
-                if (constraints) {
-                    if ([...constraints.pinned].some((t) => !combo.includes(t))) return;
-                    if (combo.some((t) => constraints.banned.has(t))) return;
-                }
-                combinations.push(combo);
+            if (constraints) {
+                for (const tea of constraints.pinned) if (!combo.includes(tea)) return;
+                if (combo.some((tea) => constraints.banned.has(tea))) return;
             }
+            combinations.push(combo);
         };
 
         // No-tea is always a valid candidate (e.g. every paid tea can be a net loss for Gold after
@@ -24227,7 +19343,59 @@
 
         return buffs;
     }
+    function getActionRates(actionDetails, buffs, playerLevel, otherEfficiency, context, alchemyItemLevel = null) {
+        const { equipment, itemDetailMap } = context;
+        const isAlchemy = alchemyItemLevel !== null;
+        const requiredLevel = isAlchemy ? alchemyItemLevel : actionDetails.levelRequirement?.level || 1;
+        const skillName = isAlchemy ? 'alchemy' : actionDetails.type.split('/').pop();
+        const teaSkillLevelBonus = buffs.skillLevels[skillName] || 0;
+        const equipmentSpeedBonus = equipmentParser_js.parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
+        const equipmentEfficiencyBonus = equipmentParser_js.parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
 
+        const efficiencyData = efficiency_js.calculateEfficiencyBreakdown({
+            requiredLevel,
+            skillLevel: playerLevel,
+            teaSkillLevelBonus,
+            actionLevelBonus: buffs.actionLevel,
+            houseEfficiency: otherEfficiency.house || 0,
+            equipmentEfficiency: equipmentEfficiencyBonus,
+            teaEfficiency: buffs.efficiency,
+            communityEfficiency: otherEfficiency.community || 0,
+            achievementEfficiency: otherEfficiency.achievement || 0,
+            personalEfficiency: otherEfficiency.personal || 0,
+            guildEfficiency: otherEfficiency.guild || 0,
+        });
+        const efficiencyMultiplier = efficiency_js.calculateEfficiencyMultiplier(efficiencyData.totalEfficiency);
+        const baseTime = (actionDetails.baseTimeCost || (isAlchemy ? 20e9 : 3e9)) / 1e9;
+        const actionTime = baseTime / (1 + equipmentSpeedBonus + (otherEfficiency.speed || 0));
+        return { baseActionsPerHour: profitHelpers_js.calculateActionsPerHour(actionTime), efficiencyMultiplier };
+    }
+
+    // Candidate tea wisdom is already in buffs. Exclude drinks from the equipment lookup.
+    function getCandidateXpMultiplier(skillHrid, actionType, equipment, otherEfficiency, buffs) {
+        const xpData = experienceParser_js.calculateExperienceMultiplier(skillHrid, actionType, {
+            equipment,
+            drinks: [],
+            houseRoomLevelOverride: otherEfficiency.houseRoomLevelOverride,
+        });
+        return combineExperienceMultiplier(xpData.totalWisdom + buffs.wisdom, xpData.charmExperience || 0);
+    }
+
+    function getActionBonusRevenue(actionDetails, actionsPerHour, context, otherEfficiency) {
+        return bonusRevenueCalculator_js.calculateBonusRevenue(
+            actionDetails,
+            actionsPerHour,
+            context.equipment,
+            context.itemDetailMap,
+            otherEfficiency.houseRoomLevelOverride
+        );
+    }
+
+    function calculateGoldPerHour(action, buffs, playerLevel, otherEfficiency, gameData, calcContext, isGathering) {
+        return isGathering
+            ? calculateGatheringGoldPerHour(action, buffs, playerLevel, otherEfficiency, gameData, calcContext)
+            : calculateProductionGoldPerHour(action, buffs, playerLevel, otherEfficiency, calcContext);
+    }
     /**
      * Calculate XP/hour for an action with a specific tea combination
      * @param {Object} actionDetails - Action details from game data
@@ -24242,58 +19410,22 @@
             return 0;
         }
 
-        const { equipment, itemDetailMap } = context;
-        const requiredLevel = actionDetails.levelRequirement?.level || 1;
-        const skillName = actionDetails.type.split('/').pop();
-
-        // Calculate tea skill level bonus for this skill
-        const teaSkillLevelBonus = buffs.skillLevels[skillName] || 0;
-
-        // Get equipment speed bonus
-        const equipmentSpeedBonus = equipmentParser_js.parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-        // Get equipment efficiency bonus
-        const equipmentEfficiencyBonus = equipmentParser_js.parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-        // Calculate efficiency breakdown
-        const efficiencyData = efficiency_js.calculateEfficiencyBreakdown({
-            requiredLevel,
-            skillLevel: playerLevel,
-            teaSkillLevelBonus,
-            actionLevelBonus: buffs.actionLevel,
-            houseEfficiency: otherEfficiency.house || 0,
-            equipmentEfficiency: equipmentEfficiencyBonus,
-            teaEfficiency: buffs.efficiency,
-            communityEfficiency: otherEfficiency.community || 0,
-            achievementEfficiency: otherEfficiency.achievement || 0,
-            personalEfficiency: otherEfficiency.personal || 0,
-            guildEfficiency: otherEfficiency.guild || 0,
-        });
-
-        const totalEfficiency = efficiencyData.totalEfficiency;
-        const efficiencyMultiplier = efficiency_js.calculateEfficiencyMultiplier(totalEfficiency);
-
-        // Calculate actions per hour with equipment + personal + guild (Tempo) speed bonus
-        const baseTime = (actionDetails.baseTimeCost || 3e9) / 1e9;
-        const actionTime = baseTime / (1 + equipmentSpeedBonus + (otherEfficiency.speed || 0));
-        const baseActionsPerHour = profitHelpers_js.calculateActionsPerHour(actionTime);
+        const { baseActionsPerHour, efficiencyMultiplier } = getActionRates(
+            actionDetails,
+            buffs,
+            playerLevel,
+            otherEfficiency,
+            context
+        );
         const actionsPerHour = profitHelpers_js.calculateEffectiveActionsPerHour(baseActionsPerHour, efficiencyMultiplier);
 
-        // Get the FULL XP multiplier from all sources, scoped to this candidate's equipment - never
-        // the live/saved action context. Tea wisdom is excluded here (drinks: []) since this
-        // hypothetical combo's tea wisdom is already tracked separately in buffs.wisdom.
-        const skillHrid = actionDetails.experienceGain.skillHrid;
-        const xpData = experienceParser_js.calculateExperienceMultiplier(skillHrid, actionDetails.type, {
-            equipment,
-            drinks: [],
-            houseRoomLevelOverride: otherEfficiency.houseRoomLevelOverride,
-        });
-
-        const totalWisdomWithOurTea = xpData.totalWisdom + buffs.wisdom;
-        const charmExperience = xpData.charmExperience || 0;
-        const xpMultiplier = combineExperienceMultiplier(totalWisdomWithOurTea, charmExperience);
-
-        // XP per hour
+        const xpMultiplier = getCandidateXpMultiplier(
+            actionDetails.experienceGain.skillHrid,
+            actionDetails.type,
+            context.equipment,
+            otherEfficiency,
+            buffs
+        );
         const baseXp = actionDetails.experienceGain.value;
         return actionsPerHour * baseXp * xpMultiplier;
     }
@@ -24309,41 +19441,13 @@
      * @returns {number} Gold per hour (profit after market tax)
      */
     function calculateGatheringGoldPerHour(actionDetails, buffs, playerLevel, otherEfficiency, gameData, context) {
-        const { equipment, itemDetailMap } = context;
-        const requiredLevel = actionDetails.levelRequirement?.level || 1;
-        const skillName = actionDetails.type.split('/').pop();
-
-        // Calculate tea skill level bonus for this skill
-        const teaSkillLevelBonus = buffs.skillLevels[skillName] || 0;
-
-        // Get equipment speed bonus
-        const equipmentSpeedBonus = equipmentParser_js.parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-        // Get equipment efficiency bonus
-        const equipmentEfficiencyBonus = equipmentParser_js.parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-        // Calculate efficiency
-        const efficiencyData = efficiency_js.calculateEfficiencyBreakdown({
-            requiredLevel,
-            skillLevel: playerLevel,
-            teaSkillLevelBonus,
-            actionLevelBonus: buffs.actionLevel,
-            houseEfficiency: otherEfficiency.house || 0,
-            equipmentEfficiency: equipmentEfficiencyBonus,
-            teaEfficiency: buffs.efficiency,
-            communityEfficiency: otherEfficiency.community || 0,
-            achievementEfficiency: otherEfficiency.achievement || 0,
-            personalEfficiency: otherEfficiency.personal || 0,
-            guildEfficiency: otherEfficiency.guild || 0,
-        });
-
-        const totalEfficiency = efficiencyData.totalEfficiency;
-        const efficiencyMultiplier = efficiency_js.calculateEfficiencyMultiplier(totalEfficiency);
-
-        // Calculate actions per hour (with speed bonus, WITHOUT efficiency - efficiency applied to outputs)
-        const baseTime = (actionDetails.baseTimeCost || 3e9) / 1e9;
-        const actionTime = baseTime / (1 + equipmentSpeedBonus + (otherEfficiency.speed || 0));
-        const actionsPerHour = profitHelpers_js.calculateActionsPerHour(actionTime);
+        const { baseActionsPerHour: actionsPerHour, efficiencyMultiplier } = getActionRates(
+            actionDetails,
+            buffs,
+            playerLevel,
+            otherEfficiency,
+            context
+        );
 
         // Calculate revenue from drops
         let totalRevenue = 0;
@@ -24367,7 +19471,7 @@
             if (rawPriceInfo.value === null) hasMissingPrice = true;
             if (rawPriceInfo.isOutlier) isOutlier = true;
             const rawPrice = rawPriceInfo.value || 0;
-
+            const rawRevenue = actionsPerHour * dropRate * avgAmountPerAction * efficiencyMultiplier * rawPrice;
             // Check for processing conversion
             if (processingChance > 0) {
                 const processedData = getActionIndex(gameData.actionDetailMap).processingByInput.get(drop.itemHrid);
@@ -24392,26 +19496,15 @@
                         efficiencyMultiplier *
                         (processedPerAction * (processedPrice - conversionRatio * rawPrice));
 
-                    // Total = base raw revenue + processing net gain
-                    const baseRawItemsPerHour = actionsPerHour * dropRate * avgAmountPerAction * efficiencyMultiplier;
-                    totalRevenue += baseRawItemsPerHour * rawPrice + processingNetValue;
+                    totalRevenue += rawRevenue + processingNetValue;
                     continue;
                 }
             }
 
-            // No processing - simple calculation
-            const itemsPerHour = actionsPerHour * dropRate * avgAmountPerAction * efficiencyMultiplier;
-            totalRevenue += itemsPerHour * rawPrice;
+            totalRevenue += rawRevenue;
         }
 
-        // Add bonus revenue from essence and rare find drops
-        const bonusRevenue = bonusRevenueCalculator_js.calculateBonusRevenue(
-            actionDetails,
-            actionsPerHour,
-            equipment,
-            itemDetailMap,
-            otherEfficiency.houseRoomLevelOverride
-        );
+        const bonusRevenue = getActionBonusRevenue(actionDetails, actionsPerHour, context, otherEfficiency);
         if (bonusRevenue?.hasMissingPrices) hasMissingPrice = true;
         const efficiencyBoostedBonusRevenue = bonusRevenue.totalBonusRevenue * efficiencyMultiplier;
         totalRevenue += efficiencyBoostedBonusRevenue;
@@ -24428,46 +19521,17 @@
      * @param {Object} buffs - Parsed tea buffs
      * @param {number} playerLevel - Player's skill level
      * @param {Object} otherEfficiency - Other efficiency sources
-     * @param {Object} gameData - Full game data
      * @param {Object} context - Additional context (equipment, itemDetailMap)
      * @returns {number} Gold per hour (profit after market tax)
      */
-    function calculateProductionGoldPerHour(actionDetails, buffs, playerLevel, otherEfficiency, gameData, context) {
-        const { equipment, itemDetailMap } = context;
-        const requiredLevel = actionDetails.levelRequirement?.level || 1;
-        const skillName = actionDetails.type.split('/').pop();
-
-        // Calculate tea skill level bonus for this skill
-        const teaSkillLevelBonus = buffs.skillLevels[skillName] || 0;
-
-        // Get equipment speed bonus
-        const equipmentSpeedBonus = equipmentParser_js.parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-        // Get equipment efficiency bonus
-        const equipmentEfficiencyBonus = equipmentParser_js.parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-        // Calculate efficiency
-        const efficiencyData = efficiency_js.calculateEfficiencyBreakdown({
-            requiredLevel,
-            skillLevel: playerLevel,
-            teaSkillLevelBonus,
-            actionLevelBonus: buffs.actionLevel,
-            houseEfficiency: otherEfficiency.house || 0,
-            equipmentEfficiency: equipmentEfficiencyBonus,
-            teaEfficiency: buffs.efficiency,
-            communityEfficiency: otherEfficiency.community || 0,
-            achievementEfficiency: otherEfficiency.achievement || 0,
-            personalEfficiency: otherEfficiency.personal || 0,
-            guildEfficiency: otherEfficiency.guild || 0,
-        });
-
-        const totalEfficiency = efficiencyData.totalEfficiency;
-        const efficiencyMultiplier = efficiency_js.calculateEfficiencyMultiplier(totalEfficiency);
-
-        // Calculate actions per hour (with speed bonus, WITHOUT efficiency - efficiency applied to outputs)
-        const baseTime = (actionDetails.baseTimeCost || 3e9) / 1e9;
-        const actionTime = baseTime / (1 + equipmentSpeedBonus + (otherEfficiency.speed || 0));
-        const actionsPerHour = profitHelpers_js.calculateActionsPerHour(actionTime);
+    function calculateProductionGoldPerHour(actionDetails, buffs, playerLevel, otherEfficiency, context) {
+        const { baseActionsPerHour: actionsPerHour, efficiencyMultiplier } = getActionRates(
+            actionDetails,
+            buffs,
+            playerLevel,
+            otherEfficiency,
+            context
+        );
 
         // Calculate input costs (with artisan reduction for regular inputs)
         // Use 'buy' side for inputs to match tile calculation
@@ -24476,34 +19540,18 @@
         let isOutlier = false;
         const artisanReduction = 1 - buffs.artisan;
 
-        // Add upgrade item cost (NOT affected by Artisan Tea)
-        if (actionDetails.upgradeItemHrid) {
-            const upgradePriceInfo = marketData_js.getItemPriceOutlierInfo(actionDetails.upgradeItemHrid, {
-                context: 'profit',
-                side: 'buy',
-            });
-            let upgradePrice = upgradePriceInfo.value || 0;
-            // Special case: Coins have no market price but have face value of 1
-            if (actionDetails.upgradeItemHrid === '/items/coin') {
-                if (upgradePrice === 0) upgradePrice = 1;
-            } else if (upgradePriceInfo.value === null) {
-                hasMissingPrice = true;
-            }
-            if (upgradePriceInfo.isOutlier) isOutlier = true;
-            inputCost += upgradePrice; // Always 1 upgrade item, no artisan reduction
+        function inputPrice(itemHrid) {
+            const quote = marketData_js.getItemPriceOutlierInfo(itemHrid, { context: 'profit', side: 'buy' });
+            if (quote.isOutlier) isOutlier = true;
+            if (itemHrid === '/items/coin') return quote.value || 1;
+            if (quote.value === null) hasMissingPrice = true;
+            return quote.value || 0;
         }
 
-        // Add regular input item costs (affected by Artisan Tea)
+        // Artisan only discounts regular materials.
+        if (actionDetails.upgradeItemHrid) inputCost += inputPrice(actionDetails.upgradeItemHrid);
         for (const input of actionDetails.inputItems || []) {
-            const priceInfo = marketData_js.getItemPriceOutlierInfo(input.itemHrid, { context: 'profit', side: 'buy' });
-            let price = priceInfo.value || 0;
-            // Special case: Coins have no market price but have face value of 1
-            if (input.itemHrid === '/items/coin') {
-                if (price === 0) price = 1;
-            } else if (priceInfo.value === null) {
-                hasMissingPrice = true;
-            }
-            if (priceInfo.isOutlier) isOutlier = true;
+            const price = inputPrice(input.itemHrid);
             const effectiveCount = input.count * artisanReduction;
             inputCost += price * effectiveCount;
         }
@@ -24529,14 +19577,7 @@
         // Profit per hour (with efficiency applied once)
         const grossProfitPerHour = actionsPerHour * profitPerAction * efficiencyMultiplier;
 
-        // Add bonus revenue from essence and rare find drops (same as tile calculation)
-        const bonusRevenue = bonusRevenueCalculator_js.calculateBonusRevenue(
-            actionDetails,
-            actionsPerHour,
-            equipment,
-            itemDetailMap,
-            otherEfficiency.houseRoomLevelOverride
-        );
+        const bonusRevenue = getActionBonusRevenue(actionDetails, actionsPerHour, context, otherEfficiency);
         if (bonusRevenue?.hasMissingPrices) hasMissingPrice = true;
         const efficiencyBoostedBonusRevenue = (bonusRevenue?.totalBonusRevenue || 0) * efficiencyMultiplier;
 
@@ -24550,14 +19591,14 @@
 
     /**
      * Calculate Gold/hour for an alchemy action with a specific tea combination
-     * @param {Object} alchemyContext - { actionType: 'coinify'|'decompose'|'transmute', itemHrid, enhancementLevel }
+     * @param {Object} alchemyContext - { actionType: 'coinify'|'decompose'|'transmute'|'unrefine', itemHrid, enhancementLevel }
      * @param {Object} buffs - Parsed tea buffs (includes alchemySuccess)
      * @param {Object} calcContext - { equipment, itemDetailMap } - the hypothetical equipment being
      *   scored (candidate or baseline), never the player's live gear
      * @param {string[]} teaHrids - The exact tea combination being scored (never the player's live
      *   drinks) - besides alchemy_success (carried separately via buffs/teaBonusOverride), this
      *   combo's own efficiency/wisdom/etc. contribution and its own tea cost both come from here.
-     * @returns {{profitPerHour: number, hasMissingPrice: boolean}} Profit after all costs, and whether
+     * @returns {{profitPerHour: number, hasMissingPrice: boolean, isOutlier: boolean}} Profit after all costs, and whether
      *   the underlying calculator had to bail for lack of market data (e.g. no price for the item) -
      *   distinct from a genuine, priced 0/negative profit.
      */
@@ -24565,38 +19606,15 @@
         const { actionType, itemHrid, enhancementLevel = 0 } = alchemyContext;
         const teaBonusOverride = buffs.alchemySuccess || 0;
 
-        // Speed/efficiency must reflect the hypothetical equipment actually being scored (this
-        // candidate/baseline), never the player's live-equipped gear - and drinks must be exactly the
-        // combo under test, never whatever the player happens to be drinking live right now. Passing
-        // this combo's own real drinks (not an empty array) lets the underlying calculator credit its
-        // real efficiency/wisdom contribution and charge its real tea cost - both derived from the
-        // SAME activeDrinks internally, so a combo can't get efficiency credit for a tea it wasn't
-        // actually charged for, or vice versa. teaBonusOverride still separately carries this combo's
-        // alchemy_success bonus for the success-rate search, which the calculator can't derive from
-        // the drink list alone (that's a `ratioBoost`, not a flat/efficiency buff).
+        // Candidate drinks supply both bonuses and costs. The separate ratioBoost
+        // override is needed for the calculator's success-rate search.
         const actionContext = {
             equipment: calcContext.equipment,
             drinks: (teaHrids || []).filter(Boolean).map((hrid) => ({ itemHrid: hrid })),
         };
 
-        let profitData = null;
-        if (actionType === 'coinify') {
-            profitData = alchemyProfitCalculator.calculateCoinifyProfit(
-                itemHrid,
-                enhancementLevel,
-                false,
-                teaBonusOverride,
-                actionContext
-            );
-        } else if (actionType === 'decompose') {
-            profitData = alchemyProfitCalculator.calculateDecomposeProfit(
-                itemHrid,
-                enhancementLevel,
-                false,
-                teaBonusOverride,
-                actionContext
-            );
-        } else if (actionType === 'transmute') {
+        let profitData;
+        if (actionType === 'transmute') {
             profitData = alchemyProfitCalculator.calculateTransmuteProfit(
                 itemHrid,
                 false,
@@ -24604,14 +19622,11 @@
                 null,
                 actionContext
             );
-        } else if (actionType === 'unrefine') {
-            profitData = alchemyProfitCalculator.calculateUnrefineProfit(
-                itemHrid,
-                enhancementLevel,
-                false,
-                teaBonusOverride,
-                actionContext
-            );
+        } else {
+            const args = [itemHrid, enhancementLevel, false, teaBonusOverride, actionContext];
+            if (actionType === 'coinify') profitData = alchemyProfitCalculator.calculateCoinifyProfit(...args);
+            else if (actionType === 'decompose') profitData = alchemyProfitCalculator.calculateDecomposeProfit(...args);
+            else if (actionType === 'unrefine') profitData = alchemyProfitCalculator.calculateUnrefineProfit(...args);
         }
 
         if (!profitData) return { profitPerHour: 0, hasMissingPrice: true, isOutlier: false };
@@ -24691,21 +19706,9 @@
 
         // Base XP from alchemy formula (depends on action type + item level)
         const itemLevel = itemDetails.itemLevel;
-        let baseXP;
-        switch (actionType) {
-            case 'coinify':
-                baseXP = itemLevel + 10;
-                break;
-            case 'decompose':
-            case 'unrefine': // Same XP multiplier as decompose (AlchemyExpMultiplierMap: 1.4 for both)
-                baseXP = itemLevel * 1.4 + 14;
-                break;
-            case 'transmute':
-                baseXP = itemLevel * 1.6 + 16;
-                break;
-            default:
-                return 0;
-        }
+        // Unrefine has Decompose's XP formula and its own guaranteed success rate.
+        const baseXP = getAlchemyBaseXP(actionType === 'unrefine' ? 'decompose' : actionType, itemLevel);
+        if (!baseXP) return 0;
 
         // Success rate with this tea's alchemy bonus (affects XP: failures give 10%)
         const teaBonusOverride = buffs.alchemySuccess || 0;
@@ -24723,45 +19726,26 @@
         const successRate = Math.max(0, Math.min(1.0, baseSuccessRate * (1 + levelPenalty) * (1 + teaBonusOverride)));
 
         // XP per action: success gives full XP, failure gives 10%
-        // Wisdom multiplier, scoped to this scenario's equipment — never the live/saved context.
-        // Tea wisdom is excluded here (drinks: []) since buffs.wisdom already tracks this combo's tea.
-        const { equipment, itemDetailMap } = calcContext;
-        const xpData = experienceParser_js.calculateExperienceMultiplier('/skills/alchemy', '/action_types/alchemy', {
-            equipment,
-            drinks: [],
-            houseRoomLevelOverride: otherEfficiency.houseRoomLevelOverride,
-        });
-        const totalWisdomWithOurTea = xpData.totalWisdom + buffs.wisdom;
-        const charmExperience = xpData.charmExperience || 0;
-        const wisdomMultiplier = combineExperienceMultiplier(totalWisdomWithOurTea, charmExperience);
+        const wisdomMultiplier = getCandidateXpMultiplier(
+            '/skills/alchemy',
+            '/action_types/alchemy',
+            calcContext.equipment,
+            otherEfficiency,
+            buffs
+        );
 
         const fullXP = baseXP * wisdomMultiplier;
         const xpPerAction = successRate * fullXP + (1 - successRate) * fullXP * 0.1;
 
         // Actions per hour (uses item level for efficiency, not action level requirement)
-        const requiredLevel = itemLevel;
-        const teaSkillLevelBonus = buffs.skillLevels['alchemy'] || 0;
-        const equipmentSpeedBonus = equipmentParser_js.parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-        const equipmentEfficiencyBonus = equipmentParser_js.parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap) || 0;
-
-        const efficiencyData = efficiency_js.calculateEfficiencyBreakdown({
-            requiredLevel,
-            skillLevel: playerLevel,
-            teaSkillLevelBonus,
-            actionLevelBonus: buffs.actionLevel,
-            houseEfficiency: otherEfficiency.house || 0,
-            equipmentEfficiency: equipmentEfficiencyBonus,
-            teaEfficiency: buffs.efficiency,
-            communityEfficiency: otherEfficiency.community || 0,
-            achievementEfficiency: otherEfficiency.achievement || 0,
-            personalEfficiency: otherEfficiency.personal || 0,
-            guildEfficiency: otherEfficiency.guild || 0,
-        });
-
-        const efficiencyMultiplier = efficiency_js.calculateEfficiencyMultiplier(efficiencyData.totalEfficiency);
-        const baseTime = (actionDetails.baseTimeCost || 20e9) / 1e9;
-        const actionTime = baseTime / (1 + equipmentSpeedBonus + (otherEfficiency.speed || 0));
-        const baseActionsPerHour = profitHelpers_js.calculateActionsPerHour(actionTime);
+        const { baseActionsPerHour, efficiencyMultiplier } = getActionRates(
+            actionDetails,
+            buffs,
+            playerLevel,
+            otherEfficiency,
+            calcContext,
+            itemLevel
+        );
         const actionsPerHour = profitHelpers_js.calculateEffectiveActionsPerHour(baseActionsPerHour, efficiencyMultiplier);
 
         return actionsPerHour * xpPerAction;
@@ -24817,13 +19801,8 @@
             if (selectedActionHrids && !selectedActionHrids.has(hrid)) continue;
 
             const requiredLevel = action.levelRequirement?.level || 1;
-            if (playerLevel >= requiredLevel) {
-                available.push(action);
-            } else if (selectedActionHrids) {
-                // An explicitly selected action keeps its exact identity in the fixed cohort even
-                // when locked at base level - a tea combination may unlock it (see
-                // isActionExecutable). Only the ordinary "All" listing (selectedActionHrids === null)
-                // pre-filters by base level for display purposes.
+            // Explicit selections stay in the cohort because a tea may unlock them.
+            if (selectedActionHrids || playerLevel >= requiredLevel) {
                 available.push(action);
             } else {
                 excluded.push({ action, reason: 'level', requiredLevel });
@@ -24947,13 +19926,8 @@
      * Get other (non-tea) efficiency sources for an action type - house, community, achievement,
      * personal, guild (Force/Tempo), and the non-tea share of gathering/processing/gourmet.
      *
-     * FAIL D / OPT-28: previously this independently re-collected all of these from dataManager
-     * itself, duplicating the exact same house/achievement/personal/guild logic
-     * getActionEfficiencyContext() already owns for profit-calculator.js and gathering-profit.js -
-     * two independent implementations of the same math that could silently drift apart. Now sourced
-     * from that one shared function instead, with drinksOverride: [] so its own tea-derived fields
-     * stay at zero - tea-optimizer tracks the searched/hypothetical tea combo's contribution
-     * separately via parseTeaBuffs(), which is what makes it a tea *search*.
+     * Exclude drinks from getActionEfficiencyContext because parseTeaBuffs scores
+     * each candidate's drinks separately (OPT-28).
      *
      * None of these values depend on equipment, skill level, or the specific action beyond its
      * actionType, so a minimal synthetic action is sufficient - this keeps the call decoupled from
@@ -25015,7 +19989,8 @@
      * @param {string} goal - 'xp' or 'gold'
      * @param {string|null} locationName - Optional location name to filter actions (e.g., "Silly Cow Valley")
      * @param {string|null} actionNameFilter - Optional action name to restrict optimization to a single action
-     * @returns {Object} Optimization result
+     * @returns {Object} Ranked alternatives, cohort counts and diagnostics including
+     *   per-action scores, candidate buffs and tea cost, or an error for invalid input.
      */
     function findOptimalTeas(
         skillName,
@@ -25059,15 +20034,12 @@
             }
         }
 
-        // Get drink concentration
         const equipment = equipmentOverride ?? dataManager.getEquipment();
         const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, gameData.itemDetailMap);
 
-        // Get relevant teas and generate combinations
         const relevantTeas = getRelevantTeas(normalizedSkill, goal);
         const combinations = generateCombinations(relevantTeas, constraints);
 
-        // Get actions for this skill (available and excluded)
         const actionData = getActionsForSkill(normalizedSkill, playerLevel, selectedActionHrids);
         let actions = actionData.available;
         let excludedActions = actionData.excluded;
@@ -25139,11 +20111,7 @@
         for (const combo of combinations) {
             const buffs = parseTeaBuffs(combo, gameData.itemDetailMap, drinkConcentration);
 
-            // FAIL A / OPT-22/23: an explicitly selected action that's locked at base level stays in
-            // `actions` (see getActionsForSkill) so its exact identity survives in the fixed cohort,
-            // but a combo that doesn't actually unlock it can't legitimately run this scenario at all
-            // - exclude the whole combo rather than silently scoring around the locked action (which
-            // would either shrink the fixed cohort or credit an action that can't be performed).
+            // OPT-22/23: reject combinations that cannot run the entire selected cohort.
             const comboSkillLevelBonus = buffs.skillLevels[normalizedSkill] || 0;
             if (actions.some((action) => !isActionExecutable(action, playerLevel, comboSkillLevelBonus))) continue;
 
@@ -25164,11 +20132,7 @@
                 if (goal === 'xp') {
                     score = calculateAlchemyXpPerHour(alchemyContext, buffs, playerLevel, otherEfficiency, calcContext);
                 } else {
-                    // Tea cost for this combo is already charged internally (calculateAlchemyGoldPerHour
-                    // now passes the combo's own real drinks through, so the underlying calculator
-                    // both credits its efficiency/wisdom contribution AND charges its real cost) -
-                    // teaCostPerHour here must NOT also be subtracted, or this combo's tea cost would
-                    // be double-counted.
+                    // Alchemy already charges this combination through its drinks.
                     const goldResult = calculateAlchemyGoldPerHour(alchemyContext, buffs, calcContext, combo);
                     score = goldResult.profitPerHour;
                     if (goldResult.hasMissingPrice) hasMissingPrice = true;
@@ -25182,26 +20146,15 @@
                     let score;
                     if (goal === 'xp') {
                         score = calculateXpPerHour(action, buffs, playerLevel, otherEfficiency, calcContext);
-                    } else if (isGathering) {
-                        const goldResult = calculateGatheringGoldPerHour(
-                            action,
-                            buffs,
-                            playerLevel,
-                            otherEfficiency,
-                            gameData,
-                            calcContext
-                        );
-                        score = goldResult.profitPerHour - teaCostPerHour.total;
-                        if (goldResult.hasMissingPrice) hasMissingPrice = true;
-                        if (goldResult.isOutlier) hasOutlierPrice = true;
                     } else {
-                        const goldResult = calculateProductionGoldPerHour(
+                        const goldResult = calculateGoldPerHour(
                             action,
                             buffs,
                             playerLevel,
                             otherEfficiency,
                             gameData,
-                            calcContext
+                            calcContext,
+                            isGathering
                         );
                         score = goldResult.profitPerHour - teaCostPerHour.total;
                         if (goldResult.hasMissingPrice) hasMissingPrice = true;
@@ -25260,8 +20213,7 @@
             }))
             .sort((a, b) => a.requiredLevel - b.requiredLevel);
 
-        // Handle case where no actions are available (all excluded by level)
-        if (results.length === 0 || !results[0]) {
+        if (results.length === 0) {
             return {
                 optimal: null,
                 isConsistent: false,
@@ -25281,9 +20233,7 @@
 
         // Check if top result is consistent across all actions
         const topResult = results[0];
-        const isConsistent = topResult.actionScores.every((as, _i, _arr) => {
-            return as.score > 0;
-        });
+        const isConsistent = topResult.profitableCount === topResult.actionScores.length;
 
         return {
             optimal: {
@@ -25349,6 +20299,22 @@
         return bestHrid ?? fallbackHrid;
     }
 
+    function getFixedEquipmentEfficiency(
+        actionType,
+        isProduction,
+        isGathering,
+        equipment,
+        gameData,
+        houseRoomLevelOverride = null
+    ) {
+        const otherEfficiency = buildNonTeaEfficiencySources(actionType, isProduction, houseRoomLevelOverride);
+        if (isGathering) {
+            const equipGathering = equipmentParser_js.parseGatheringQuantityBonus(equipment, gameData.itemDetailMap);
+            if (equipGathering > 0) otherEfficiency.gathering = (otherEfficiency.gathering || 0) + equipGathering;
+        }
+        return otherEfficiency;
+    }
+
     /**
      * Score a hypothetical equipment setup (optionally with a specific tea combination) for a skill
      * and goal. Used both to rank equipment candidates independently (teaHrids=[], the default) and
@@ -25366,9 +20332,8 @@
      * @param {{hrid: string, level: number}|null} [houseRoomLevelOverride] - Hypothetical level for
      *   one specific house room (Skilling Optimizer house-room upgrade candidate scoring), applied on
      *   top of the character's real current levels for every other room - never mutates real state.
-     * @returns {{score: number, hasMissingPrice: boolean}} Average XP/hr or Gold/hr across the
-     *   selected action cohort, plus whether a required Gold price was unresolved (always false for
-     *   'xp' goal, which never touches market prices)
+     * @returns {{score: number, hasMissingPrice: boolean, isOutlier: boolean}} Average score
+     *   across the fixed cohort with price flags. XP ignores costs but can report a tea outlier.
      */
     function scoreEquipmentSetup(
         skillName,
@@ -25392,43 +20357,27 @@
         const actionType = SKILL_TO_ACTION_TYPE[normalizedSkill];
         if (!actionType) return { score: 0, hasMissingPrice: false, isOutlier: false };
 
-        const otherEfficiency = buildNonTeaEfficiencySources(actionType, isProduction, houseRoomLevelOverride);
-
-        // Add equipment gathering quantity bonus — not captured by the standard speed/efficiency parsers
-        if (isGathering) {
-            const equipGathering = equipmentParser_js.parseGatheringQuantityBonus(equipment, gameData.itemDetailMap);
-            if (equipGathering > 0) otherEfficiency.gathering = (otherEfficiency.gathering || 0) + equipGathering;
-        }
+        const otherEfficiency = getFixedEquipmentEfficiency(
+            actionType,
+            isProduction,
+            isGathering,
+            equipment,
+            gameData,
+            houseRoomLevelOverride
+        );
 
         const { available: actions } = getActionsForSkill(normalizedSkill, playerLevel, selectedActionHrids);
         if (!actions.length) return { score: 0, hasMissingPrice: false, isOutlier: false };
 
         const filteredTeas = (teaHrids || []).filter(Boolean);
         const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, gameData.itemDetailMap);
-        const buffs = filteredTeas.length
-            ? parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkConcentration)
-            : {
-                  efficiency: 0,
-                  wisdom: 0,
-                  gathering: 0,
-                  processing: 0,
-                  artisan: 0,
-                  gourmet: 0,
-                  actionLevel: 0,
-                  alchemySuccess: 0,
-                  skillLevels: {},
-              };
+        const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkConcentration);
         const teaCostData = filteredTeas.length ? calculateTeaCostPerHour(filteredTeas, drinkConcentration) : null;
         const teaCostPerHour = teaCostData?.total || 0;
 
         const calcContext = { equipment, itemDetailMap: gameData.itemDetailMap };
 
-        // Alchemy XP is derived from item level, not from action data — standard calculateXpPerHour
-        // always returns 0 for alchemy. Alchemy Gold needs a real item+action-type to price against
-        // (Coinify/Decompose/Transmute economics are entirely item-specific) - with a resolved
-        // alchemyContext (the player's active/queued action, or a manual override), score both goals
-        // against it directly. Without one, XP falls back to a representative-item estimate and Gold
-        // fails closed to 0 rather than mistakenly returning an XP value for a Gold request.
+        // Context-free Alchemy can estimate XP from a representative item but cannot price Gold.
         if (normalizedSkill === 'alchemy') {
             if (!alchemyContext) {
                 if (goal === 'gold') return { score: 0, hasMissingPrice: false, isOutlier: false };
@@ -25455,10 +20404,7 @@
                 };
             }
 
-            // Tea cost for this combo is already charged internally (calculateAlchemyGoldPerHour
-            // passes the combo's own real drinks through, so the underlying calculator both credits
-            // its efficiency/wisdom contribution AND charges its real cost) - teaCostPerHour here
-            // must NOT also be subtracted, or this combo's tea cost would be double-counted.
+            // The alchemy calculator charges the drinks internally.
             const goldResult = calculateAlchemyGoldPerHour(alchemyContext, buffs, calcContext, filteredTeas);
             return {
                 score: goldResult.profitPerHour,
@@ -25468,46 +20414,26 @@
         }
 
         let totalScore = 0;
-        let count = 0;
         let hasMissingPrice = false;
         let isOutlier = teaCostData?.hasOutlierPrice || false;
         const teaSkillLevelBonus = buffs.skillLevels[normalizedSkill] || 0;
 
         for (const action of actions) {
-            // FAIL A: an explicitly selected action that's locked at base level stays in `actions`
-            // (see getActionsForSkill). This fixed tea combination isn't being searched here, so if it
-            // doesn't unlock the action, that action simply can't run under this setup - score it as 0
-            // rather than crediting a reduced-but-nonzero rate for an action that couldn't execute at
-            // all, while still counting it in the fixed-cohort divisor below.
-            if (!isActionExecutable(action, playerLevel, teaSkillLevelBonus)) {
-                count++;
-                continue;
-            }
+            // Locked actions contribute zero but stay in the fixed divisor.
+            if (!isActionExecutable(action, playerLevel, teaSkillLevelBonus)) continue;
 
             let score;
             if (goal === 'xp') {
                 score = calculateXpPerHour(action, buffs, playerLevel, otherEfficiency, calcContext);
-            } else if (isGathering) {
-                const goldResult = calculateGatheringGoldPerHour(
-                    action,
-                    buffs,
-                    playerLevel,
-                    otherEfficiency,
-                    gameData,
-                    calcContext
-                );
-                score = goldResult.profitPerHour;
-                if (goldResult.hasMissingPrice) hasMissingPrice = true;
-                if (goldResult.isOutlier) isOutlier = true;
-                if (filteredTeas.length) score -= teaCostPerHour;
             } else {
-                const goldResult = calculateProductionGoldPerHour(
+                const goldResult = calculateGoldPerHour(
                     action,
                     buffs,
                     playerLevel,
                     otherEfficiency,
                     gameData,
-                    calcContext
+                    calcContext,
+                    isGathering
                 );
                 score = goldResult.profitPerHour;
                 if (goldResult.hasMissingPrice) hasMissingPrice = true;
@@ -25518,12 +20444,19 @@
             // Fixed cohort: every selected action contributes its signed score, whether profitable
             // or not, so the divisor never changes because an action becomes unprofitable.
             totalScore += score;
-            count++;
         }
 
-        return { score: count > 0 ? totalScore / count : 0, hasMissingPrice, isOutlier };
+        return { score: totalScore / actions.length, hasMissingPrice, isOutlier };
     }
 
+    const PERCENT_SUFFIXES = new Map([
+        ['/buff_types/efficiency', '% eff'],
+        ['/buff_types/wisdom', '% XP'],
+        ['/buff_types/gathering', '% gathering'],
+        ['/buff_types/processing', '% processing'],
+        ['/buff_types/artisan', '% mat savings'],
+        ['/buff_types/gourmet', '% extra output'],
+    ]);
     /**
      * Get buff description for a tea
      * @param {string} teaHrid - Tea item HRID
@@ -25544,35 +20477,16 @@
             const scaledValue = baseValue * dcMultiplier;
             const dcBonus = baseValue * drinkConcentration;
 
-            switch (buff.typeHrid) {
-                case '/buff_types/efficiency':
-                    descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% eff', true));
-                    break;
-                case '/buff_types/wisdom':
-                    descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% XP', true));
-                    break;
-                case '/buff_types/gathering':
-                    descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% gathering', true));
-                    break;
-                case '/buff_types/processing':
-                    descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% processing', true));
-                    break;
-                case '/buff_types/artisan':
-                    descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% mat savings', true));
-                    break;
-                case '/buff_types/gourmet':
-                    descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, '% extra output', true));
-                    break;
-                case '/buff_types/action_level':
-                    descriptions.push(formatBuffWithDC(scaledValue, dcBonus, ' action lvl', false));
-                    break;
-                default:
-                    if (buff.typeHrid.endsWith('_level')) {
-                        const skill = buff.typeHrid.match(/\/buff_types\/(\w+)_level/)?.[1];
-                        if (skill) {
-                            descriptions.push(formatBuffWithDC(scaledValue, dcBonus, ` ${skill}`, false));
-                        }
-                    }
+            const suffix = PERCENT_SUFFIXES.get(buff.typeHrid);
+            if (suffix) {
+                descriptions.push(formatBuffWithDC(scaledValue * 100, dcBonus * 100, suffix, true));
+            } else if (buff.typeHrid === '/buff_types/action_level') {
+                descriptions.push(formatBuffWithDC(scaledValue, dcBonus, ' action lvl', false));
+            } else if (buff.typeHrid.endsWith('_level')) {
+                const skill = buff.typeHrid.match(/\/buff_types\/(\w+)_level/)?.[1];
+                if (skill) {
+                    descriptions.push(formatBuffWithDC(scaledValue, dcBonus, ` ${skill}`, false));
+                }
             }
         }
 
@@ -25588,20 +20502,15 @@
      * @returns {string} Formatted string like "+8.8 tailoring (+.8)"
      */
     function formatBuffWithDC(scaledValue, dcBonus, suffix, isPercent) {
-        // Format the main value
-        const mainFormatted = isPercent
-            ? `+${Number.isInteger(scaledValue) ? scaledValue : formatters_js.formatFixed(scaledValue, 1)}${suffix}`
-            : `+${Number.isInteger(scaledValue) ? scaledValue : formatters_js.formatFixed(scaledValue, 1)}${suffix}`;
+        const mainFormatted = `+${Number.isInteger(scaledValue) ? scaledValue : formatters_js.formatFixed(scaledValue, 1)}${suffix}`;
 
         // If no DC bonus, just return the main value
         if (dcBonus === 0) {
             return mainFormatted;
         }
 
-        // Format the DC bonus (with % suffix if percentage)
-        const dcFormatted = isPercent
-            ? `(+${dcBonus < 1 ? formatters_js.formatFixed(dcBonus, 1) : dcBonus.toFixed(0)}%)`
-            : `(+${dcBonus < 1 ? formatters_js.formatFixed(dcBonus, 1) : dcBonus.toFixed(0)})`;
+        const bonus = dcBonus < 1 ? formatters_js.formatFixed(dcBonus, 1) : dcBonus.toFixed(0);
+        const dcFormatted = '(+' + bonus + (isPercent ? '%)' : ')');
 
         return `${mainFormatted} ${dcFormatted}`;
     }
@@ -25639,11 +20548,7 @@
         const drinkConcentration = teaParser_js.getDrinkConcentration(equipment, gameData.itemDetailMap);
         const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkConcentration);
 
-        const otherEfficiency = buildNonTeaEfficiencySources(actionType, isProduction);
-        if (isGathering) {
-            const equipGathering = equipmentParser_js.parseGatheringQuantityBonus(equipment, gameData.itemDetailMap);
-            if (equipGathering > 0) otherEfficiency.gathering = (otherEfficiency.gathering || 0) + equipGathering;
-        }
+        const otherEfficiency = getFixedEquipmentEfficiency(actionType, isProduction, isGathering, equipment, gameData);
 
         const teaCost = calculateTeaCostPerHour(filteredTeas, drinkConcentration);
         const calcContext = { equipment, itemDetailMap: gameData.itemDetailMap };
@@ -25655,16 +20560,20 @@
         const teaSkillLevelBonus = buffs.skillLevels[normalizedSkill] || 0;
 
         for (const action of actions) {
-            // FAIL A: this fixed drink selection isn't a search - if it doesn't unlock an explicitly
-            // selected but base-locked action, that action can't run at all under this setup. Credit
-            // it as 0 rather than a reduced-but-nonzero rate, but keep it in the fixed-cohort divisor.
+            // Locked actions contribute zero but stay in the fixed divisor.
             if (!isActionExecutable(action, playerLevel, teaSkillLevelBonus)) continue;
 
             totalXp += calculateXpPerHour(action, buffs, playerLevel, otherEfficiency, calcContext);
 
-            const goldResult = isGathering
-                ? calculateGatheringGoldPerHour(action, buffs, playerLevel, otherEfficiency, gameData, calcContext)
-                : calculateProductionGoldPerHour(action, buffs, playerLevel, otherEfficiency, gameData, calcContext);
+            const goldResult = calculateGoldPerHour(
+                action,
+                buffs,
+                playerLevel,
+                otherEfficiency,
+                gameData,
+                calcContext,
+                isGathering
+            );
             if (goldResult.hasMissingPrice) hasMissingPrice = true;
             if (goldResult.isOutlier) isOutlier = true;
             // Fixed cohort: every selected action contributes its signed Gold/hr, whether profitable
@@ -25683,7 +20592,7 @@
 
     /**
      * Tea Recommendation UI
-     * Adds XP and Gold buttons to skill pages that show optimal tea combinations
+     * Compares optimal teas for XP, gold, or both on skill pages.
      */
 
 
@@ -25831,34 +20740,20 @@
             // Wait for action filter to initialize (it tracks the title element)
             await actionFilter.initialize();
 
-            // Observe for skill panel labels (includes "Consumables" label)
-            const unregisterLabelObserver = domObserver.onClass(
-                'TeaRecommendation-Label',
-                'GatheringProductionSkillPanel_label',
-                (labelElement) => {
-                    this.checkAndInjectButtons(labelElement);
-                }
+            const checkLabel = (label) => this.checkAndInjectButtons(label);
+            this.unregisterHandlers.push(
+                domObserver.onClass(
+                    'TeaRecommendation-Label',
+                    ['GatheringProductionSkillPanel_label', 'AlchemyPanel_label'],
+                    checkLabel
+                )
             );
-
-            // Observe for alchemy panel labels (different class from other skills)
-            const unregisterAlchemyLabelObserver = domObserver.onClass(
-                'TeaRecommendation-AlchemyLabel',
-                'AlchemyPanel_label',
-                (labelElement) => {
-                    this.checkAndInjectButtons(labelElement);
-                }
-            );
-
-            this.unregisterHandlers.push(unregisterLabelObserver);
-            this.unregisterHandlers.push(unregisterAlchemyLabelObserver);
 
             // Check if consumables label already exists (both skill panel and alchemy panel variants)
             const existingLabels = document.querySelectorAll(
                 '[class*="GatheringProductionSkillPanel_label"], [class*="AlchemyPanel_label"]'
             );
-            existingLabels.forEach((label) => {
-                this.checkAndInjectButtons(label);
-            });
+            existingLabels.forEach(checkLabel);
         }
 
         /**
@@ -26002,7 +20897,14 @@
                 return;
             }
 
-            // Create popup container
+            const popup = this.createPopup(false);
+            this.buildPopupContent(popup, result, goal, skillName, locationTab, null, alchemyContext, skillKey);
+
+            this.mountPopup(popup, anchorButton);
+        }
+
+        /** Create a single result panel or the wider two-column comparison. */
+        createPopup(both) {
             const popup = document.createElement('div');
             popup.className = 'mwi-tea-recommendation-popup';
             popup.style.cssText = `
@@ -26012,15 +20914,16 @@
             border: 1px solid ${config.COLOR_BORDER};
             border-radius: 8px;
             padding: 16px;
-            min-width: 280px;
-            max-width: 350px;
+            min-width: ${both ? 320 : 280}px;
+            max-width: ${both ? 420 : 350}px;
             box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
             cursor: default;
         `;
+            return popup;
+        }
 
-            this.buildPopupContent(popup, result, goal, skillName, locationTab, null, alchemyContext, skillKey);
-
-            // Position popup relative to button
+        /** Place the panel near the button and ignore the click that opened it. */
+        mountPopup(popup, anchorButton) {
             document.body.appendChild(popup);
             const buttonRect = anchorButton.getBoundingClientRect();
             const popupRect = popup.getBoundingClientRect();
@@ -26040,18 +20943,15 @@
 
             this.currentPopup = popup;
 
-            // Close on click outside
-            const closeHandler = (e) => {
-                if (!popup.contains(e.target) && e.target !== anchorButton && e.target.isConnected) {
+            const closeHandler = (event) => {
+                // A drilldown can replace its own click target before the event reaches document.
+                if (event.target.isConnected && !popup.contains(event.target) && event.target !== anchorButton) {
                     this.closePopup();
-                    document.removeEventListener('click', closeHandler);
                 }
             };
-            // Delay to prevent immediate close
-            setTimeout(() => {
-                document.addEventListener('click', closeHandler);
-                this.closeHandlerCleanup = () => document.removeEventListener('click', closeHandler);
-            }, 100);
+            const timer = setTimeout(() => document.addEventListener('click', closeHandler), 100);
+            this.timerRegistry.registerTimeout(timer);
+            this.closeHandlerCleanup = () => document.removeEventListener('click', closeHandler);
         }
 
         /**
@@ -26076,6 +20976,7 @@
             alchemyContext = null,
             skillKey = null
         ) {
+            this.dragCleanup?.();
             popup.innerHTML = '';
             // `skillName` is the game-localized display name (kept for UI labels); optimizer calls
             // must use the normalized lowercase English key.
@@ -26083,39 +20984,11 @@
 
             const goalLabel = goal === 'xp' ? i18n_js.t('teaRecommendation.xpButtonLabel') : i18n_js.t('teaRecommendation.goldButtonLabel');
 
-            // Header (draggable)
-            const header = document.createElement('div');
-            header.style.cssText = `
-            font-size: 14px;
-            font-weight: 600;
-            color: #fff;
-            margin-bottom: 12px;
-            padding-bottom: 8px;
-            border-bottom: 1px solid ${config.COLOR_BORDER};
-            cursor: grab;
-            user-select: none;
-        `;
-            header.title = i18n_js.t('teaRecommendation.dragToMoveTooltip');
-            if (drilldownAction) {
-                header.textContent = i18n_js.t('teaRecommendation.headerTitle', {
-                    goalLabel,
-                    target: drilldownAction,
-                    dcPercent: 0,
-                });
-            } else if (alchemyContext) {
-                const dcPercent = result.drinkConcentration ? formatters_js.formatFixed(result.drinkConcentration * 100, 2) : 0;
-                header.textContent = i18n_js.t('teaRecommendation.headerTitle', {
-                    goalLabel,
-                    target: getAlchemyTargetLabel(alchemyContext),
-                    dcPercent,
-                });
-            } else {
-                const displayName = locationTab || skillName;
-                const dcPercent = result.drinkConcentration ? formatters_js.formatFixed(result.drinkConcentration * 100, 2) : 0;
-                header.textContent = i18n_js.t('teaRecommendation.headerTitle', { goalLabel, target: displayName, dcPercent });
-            }
-            popup.appendChild(header);
-            this.dragCleanup = this.makeDraggable(popup, header);
+            const target =
+                drilldownAction || (alchemyContext ? getAlchemyTargetLabel(alchemyContext) : locationTab || skillName);
+            const dcPercent =
+                !drilldownAction && result.drinkConcentration ? formatters_js.formatFixed(result.drinkConcentration * 100, 2) : 0;
+            this.appendHeader(popup, i18n_js.t('teaRecommendation.headerTitle', { goalLabel, target, dcPercent }));
 
             // Optimal teas list (or "no valid combinations" warning when constraints eliminate all combos)
             if (!result.optimal) {
@@ -26181,7 +21054,7 @@
 
             const avgValue = result.optimal ? formatters_js.formatKMB(result.optimal.avgScore) : '0';
             const avgValueOutlierIcon = result.optimal ? warningIcon_js.buildOutlierPriceWarningIcon(result.optimal.hasOutlierPrice) : '';
-            const profitableCount = result.profitableActionsCount || result.actionsEvaluated;
+            const profitableCount = result.profitableActionsCount ?? result.actionsEvaluated;
             const excludedCount = result.excludedActions?.length || 0;
 
             stats.innerHTML = `
@@ -26205,10 +21078,7 @@
             `;
                 backLink.textContent = i18n_js.t('teaRecommendation.backToAllActionsLabel', { skillName });
                 backLink.addEventListener('click', () => {
-                    const allResult = findOptimalTeas(key, goal, locationTab, null, null, alchemyContext);
-                    if (!allResult.error && allResult.optimal) {
-                        this.buildPopupContent(popup, allResult, goal, skillName, locationTab, null, alchemyContext, key);
-                    }
+                    this._rerunWithConstraints(popup, goal, skillName, locationTab, null, alchemyContext, key);
                 });
                 stats.querySelector('div:last-child').appendChild(backLink);
             } else {
@@ -26281,26 +21151,15 @@
                         actionRow.style.background = '';
                     });
                     actionRow.addEventListener('click', () => {
-                        const drillResult = findOptimalTeas(
-                            key,
+                        this._rerunWithConstraints(
+                            popup,
                             goal,
+                            skillName,
                             locationTab,
                             actionData.action,
-                            null,
-                            alchemyContext
+                            alchemyContext,
+                            key
                         );
-                        if (!drillResult.error && drillResult.optimal) {
-                            this.buildPopupContent(
-                                popup,
-                                drillResult,
-                                goal,
-                                skillName,
-                                locationTab,
-                                actionData.action,
-                                alchemyContext,
-                                key
-                            );
-                        }
                     });
                 }
 
@@ -26402,78 +21261,43 @@
                 border-radius: 4px;
             `;
 
-                // Header row
-                const headerRow = document.createElement('div');
-                headerRow.style.cssText = `
-                display: grid;
-                grid-template-columns: 1fr auto auto auto;
-                gap: 8px;
-                font-size: 10px;
-                color: rgba(255, 255, 255, 0.4);
-                padding-bottom: 4px;
-                border-bottom: 1px solid rgba(255, 255, 255, 0.15);
-                margin-bottom: 4px;
-            `;
-                [
-                    { text: i18n_js.t('teaRecommendation.costColTea'), align: 'left' },
-                    { text: i18n_js.t('teaRecommendation.costColUnitsPerHour'), align: 'right' },
-                    { text: i18n_js.t('teaRecommendation.costColUnitCost'), align: 'right' },
-                    { text: i18n_js.t('teaRecommendation.costColCostPerHour'), align: 'right' },
-                ].forEach(({ text, align }) => {
-                    const cell = document.createElement('span');
-                    cell.textContent = text;
-                    cell.style.textAlign = align;
-                    headerRow.appendChild(cell);
-                });
-                costDetail.appendChild(headerRow);
-
-                // Per-tea rows
-                for (const tea of costData.breakdown) {
+                const appendRow = (values, style, highlightCost = true) => {
                     const row = document.createElement('div');
-                    row.style.cssText = `
-                    display: grid;
-                    grid-template-columns: 1fr auto auto auto;
-                    gap: 8px;
-                    font-size: 11px;
-                    padding: 2px 0;
-                    color: rgba(255, 255, 255, 0.7);
-                `;
-                    const cells = [
-                        { text: getItemName(tea.hrid, tea.name), align: 'left' },
-                        { text: formatters_js.formatFixed(tea.unitsPerHour, 1), align: 'right' },
-                        { text: formatters_js.formatKMB(tea.unitPrice), align: 'right' },
-                        { text: formatters_js.formatKMB(tea.costPerHour), align: 'right', color: config.COLOR_GOLD },
-                    ];
-                    for (const { text, align, color } of cells) {
+                    row.style.cssText = `display:grid; grid-template-columns:1fr auto auto auto; gap:8px; font-size:11px; ${style}`;
+                    values.forEach((text, i) => {
                         const cell = document.createElement('span');
                         cell.textContent = text;
-                        cell.style.textAlign = align;
-                        if (color) cell.style.color = color;
+                        cell.style.textAlign = i === 0 ? 'left' : 'right';
+                        if (highlightCost && i === 3) cell.style.color = config.COLOR_GOLD;
                         row.appendChild(cell);
-                    }
+                    });
                     costDetail.appendChild(row);
+                };
+                appendRow(
+                    [
+                        i18n_js.t('teaRecommendation.costColTea'),
+                        i18n_js.t('teaRecommendation.costColUnitsPerHour'),
+                        i18n_js.t('teaRecommendation.costColUnitCost'),
+                        i18n_js.t('teaRecommendation.costColCostPerHour'),
+                    ],
+                    'font-size:10px; color:rgba(255,255,255,0.4); padding-bottom:4px; border-bottom:1px solid rgba(255,255,255,0.15); margin-bottom:4px;',
+                    false
+                );
+                for (const tea of costData.breakdown) {
+                    appendRow(
+                        [
+                            getItemName(tea.hrid, tea.name),
+                            formatters_js.formatFixed(tea.unitsPerHour, 1),
+                            formatters_js.formatKMB(tea.unitPrice),
+                            formatters_js.formatKMB(tea.costPerHour),
+                        ],
+                        'padding:2px 0; color:rgba(255,255,255,0.7);'
+                    );
                 }
-
-                // Total row
-                const totalRow = document.createElement('div');
-                totalRow.style.cssText = `
-                display: grid;
-                grid-template-columns: 1fr auto auto auto;
-                gap: 8px;
-                font-size: 11px;
-                padding-top: 4px;
-                margin-top: 4px;
-                border-top: 1px solid rgba(255, 255, 255, 0.15);
-                color: rgba(255, 255, 255, 0.5);
-            `;
-                [i18n_js.t('guildCreditValue.totalRowLabel'), '', '', formatters_js.formatKMB(costData.total)].forEach((text, i) => {
-                    const cell = document.createElement('span');
-                    cell.textContent = text;
-                    cell.style.textAlign = i === 0 ? 'left' : 'right';
-                    if (i === 3) cell.style.color = config.COLOR_GOLD;
-                    totalRow.appendChild(cell);
-                });
-                costDetail.appendChild(totalRow);
+                appendRow(
+                    [i18n_js.t('guildCreditValue.totalRowLabel'), '', '', formatters_js.formatKMB(costData.total)],
+                    'padding-top:4px; margin-top:4px; border-top:1px solid rgba(255,255,255,0.15); color:rgba(255,255,255,0.5);'
+                );
 
                 costToggle.addEventListener('click', () => {
                     const isHidden = costDetail.style.display === 'none';
@@ -26579,54 +21403,53 @@
                 const btnContainer = document.createElement('div');
                 btnContainer.style.cssText = 'display:flex; gap:4px;';
 
-                // Pin button ⊕
-                const pinBtn = document.createElement('button');
-                pinBtn.textContent = '⊕';
-                pinBtn.title = isPinned ? i18n_js.t('teaRecommendation.removePinTooltip') : i18n_js.t('teaRecommendation.pinTooltip');
-                pinBtn.style.cssText = `
-                background: transparent;
-                border: 1px solid ${isPinned ? config.COLOR_GOLD : 'rgba(255,255,255,0.2)'};
-                color: ${isPinned ? config.COLOR_GOLD : 'rgba(255,255,255,0.4)'};
-                border-radius: 3px;
-                padding: 1px 5px;
-                font-size: 11px;
-                cursor: pointer;
-            `;
-                pinBtn.addEventListener('click', () => {
-                    if (isPinned) {
-                        this.pinnedTeas.delete(hrid);
-                    } else {
-                        this.pinnedTeas.add(hrid);
-                        this.bannedTeas.delete(hrid);
-                    }
-                    this._rerunWithConstraints(popup, goal, skillName, locationTab, drilldownAction, alchemyContext, key);
-                });
-
-                // Ban button ⊘
-                const banBtn = document.createElement('button');
-                banBtn.textContent = '⊘';
-                banBtn.title = isBanned ? i18n_js.t('teaRecommendation.removeBanTooltip') : i18n_js.t('teaRecommendation.banTooltip');
-                banBtn.style.cssText = `
-                background: transparent;
-                border: 1px solid ${isBanned ? config.COLOR_LOSS : 'rgba(255,255,255,0.2)'};
-                color: ${isBanned ? config.COLOR_LOSS : 'rgba(255,255,255,0.4)'};
-                border-radius: 3px;
-                padding: 1px 5px;
-                font-size: 11px;
-                cursor: pointer;
-            `;
-                banBtn.addEventListener('click', () => {
-                    if (isBanned) {
-                        this.bannedTeas.delete(hrid);
-                    } else {
-                        this.bannedTeas.add(hrid);
-                        this.pinnedTeas.delete(hrid);
-                    }
-                    this._rerunWithConstraints(popup, goal, skillName, locationTab, drilldownAction, alchemyContext, key);
-                });
-
-                btnContainer.appendChild(pinBtn);
-                btnContainer.appendChild(banBtn);
+                const addToggle = (symbol, title, color, selected, opposite) => {
+                    const active = selected.has(hrid);
+                    const button = document.createElement('button');
+                    button.textContent = symbol;
+                    button.title = title;
+                    button.style.cssText = `
+                    background: transparent;
+                    border: 1px solid ${active ? color : 'rgba(255,255,255,0.2)'};
+                    color: ${active ? color : 'rgba(255,255,255,0.4)'};
+                    border-radius: 3px;
+                    padding: 1px 5px;
+                    font-size: 11px;
+                    cursor: pointer;
+                `;
+                    button.addEventListener('click', () => {
+                        if (active) {
+                            selected.delete(hrid);
+                        } else {
+                            selected.add(hrid);
+                            opposite.delete(hrid);
+                        }
+                        this._rerunWithConstraints(
+                            popup,
+                            goal,
+                            skillName,
+                            locationTab,
+                            drilldownAction,
+                            alchemyContext,
+                            key
+                        );
+                    });
+                    btnContainer.appendChild(button);
+                };
+                addToggle(
+                    '⊕',
+                    isPinned ? i18n_js.t('teaRecommendation.removePinTooltip') : i18n_js.t('teaRecommendation.pinTooltip'),
+                    config.COLOR_GOLD,
+                    this.pinnedTeas,
+                    this.bannedTeas
+                );
+                addToggle(
+                    '⊘',
+                    isBanned ? i18n_js.t('teaRecommendation.removeBanTooltip') : i18n_js.t('teaRecommendation.banTooltip'),
+                    config.COLOR_LOSS,
+                    this.bannedTeas,
+                    this.pinnedTeas
+                );
                 row.appendChild(teaLabel);
                 row.appendChild(btnContainer);
                 constraintSection.appendChild(row);
@@ -26634,7 +21457,30 @@
 
             popup.appendChild(constraintSection);
 
-            // Close button
+            this.appendCloseButton(popup);
+        }
+
+        /** The draggable header is replaced when switching between actions. */
+        appendHeader(popup, title) {
+            const header = document.createElement('div');
+            header.style.cssText = `
+            font-size: 14px;
+            font-weight: 600;
+            color: #fff;
+            margin-bottom: 12px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid ${config.COLOR_BORDER};
+            cursor: grab;
+            user-select: none;
+        `;
+            header.title = i18n_js.t('teaRecommendation.dragToMoveTooltip');
+            header.textContent = title;
+            popup.appendChild(header);
+            this.dragCleanup = this.makeDraggable(popup, header);
+        }
+
+        /** Add the close control after each content rebuild. */
+        appendCloseButton(popup) {
             const closeBtn = document.createElement('button');
             closeBtn.style.cssText = `
             position: absolute;
@@ -26671,40 +21517,10 @@
                 return;
             }
 
-            // Create popup
-            const popup = document.createElement('div');
-            popup.className = 'mwi-tea-recommendation-popup';
-            popup.style.cssText = `
-            position: absolute;
-            z-index: 10000;
-            background: #1a1a1a;
-            border: 1px solid ${config.COLOR_BORDER};
-            border-radius: 8px;
-            padding: 16px;
-            min-width: 320px;
-            max-width: 420px;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
-            cursor: default;
-        `;
-
+            const popup = this.createPopup(true);
             // Header
             const displayName = alchemyContext ? getAlchemyTargetLabel(alchemyContext) : locationTab || skillName;
-            const header = document.createElement('div');
-            header.style.cssText = `
-            font-size: 14px;
-            font-weight: 600;
-            color: #fff;
-            margin-bottom: 12px;
-            padding-bottom: 8px;
-            border-bottom: 1px solid ${config.COLOR_BORDER};
-            cursor: grab;
-            user-select: none;
-        `;
-            header.textContent = i18n_js.t('teaRecommendation.optimalTeasForHeader', { target: displayName });
-            header.title = i18n_js.t('teaRecommendation.dragToMoveTooltip');
-            popup.appendChild(header);
-
-            this.dragCleanup = this.makeDraggable(popup, header);
+            this.appendHeader(popup, i18n_js.t('teaRecommendation.optimalTeasForHeader', { target: displayName }));
 
             // Two-column container
             const columns = document.createElement('div');
@@ -26713,124 +21529,38 @@
             gap: 16px;
         `;
 
-            // XP Column
-            if (!xpResult.error && xpResult.optimal) {
-                const xpCol = document.createElement('div');
-                xpCol.style.cssText = 'flex: 1;';
-
-                const xpHeader = document.createElement('div');
-                xpHeader.style.cssText = `
-                font-size: 12px;
-                font-weight: 600;
-                color: ${config.COLOR_INFO};
-                margin-bottom: 8px;
-            `;
-                xpHeader.textContent = i18n_js.t('teaRecommendation.ratePerHourLabel', {
-                    goalLabel: i18n_js.t('teaRecommendation.xpButtonLabel'),
-                    value: formatters_js.formatKMB(xpResult.optimal.avgScore),
+            for (const [goal, result, goalLabel, color] of [
+                ['xp', xpResult, i18n_js.t('teaRecommendation.xpButtonLabel'), config.COLOR_INFO],
+                ['gold', goldResult, i18n_js.t('teaRecommendation.goldButtonLabel'), config.COLOR_PROFIT],
+            ]) {
+                if (result.error || !result.optimal) continue;
+                const column = document.createElement('div');
+                column.style.flex = '1';
+                const header = document.createElement('div');
+                header.style.cssText = `font-size: 12px; font-weight: 600; color: ${color}; margin-bottom: 8px;`;
+                header.textContent = i18n_js.t('teaRecommendation.ratePerHourLabel', {
+                    goalLabel,
+                    value: formatters_js.formatKMB(result.optimal.avgScore),
                 });
-                xpCol.appendChild(xpHeader);
-
-                for (const tea of xpResult.optimal.teas) {
-                    const teaRow = document.createElement('div');
-                    teaRow.style.cssText = `
-                    font-size: 11px;
-                    color: rgba(255, 255, 255, 0.8);
-                    padding: 2px 0;
-                `;
-                    teaRow.textContent = getItemName(tea.hrid, tea.name);
-                    xpCol.appendChild(teaRow);
+                if (goal === 'gold' && result.optimal.hasOutlierPrice) {
+                    header.textContent += ' ⚠';
+                    header.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
                 }
+                column.appendChild(header);
 
-                columns.appendChild(xpCol);
-            }
-
-            // Gold Column
-            if (!goldResult.error && goldResult.optimal) {
-                const goldCol = document.createElement('div');
-                goldCol.style.cssText = 'flex: 1;';
-
-                const goldHeader = document.createElement('div');
-                goldHeader.style.cssText = `
-                font-size: 12px;
-                font-weight: 600;
-                color: ${config.COLOR_PROFIT};
-                margin-bottom: 8px;
-            `;
-                goldHeader.textContent =
-                    i18n_js.t('teaRecommendation.ratePerHourLabel', {
-                        goalLabel: i18n_js.t('teaRecommendation.goldButtonLabel'),
-                        value: formatters_js.formatKMB(goldResult.optimal.avgScore),
-                    }) + (goldResult.optimal.hasOutlierPrice ? ' ⚠' : '');
-                if (goldResult.optimal.hasOutlierPrice) {
-                    goldHeader.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
+                for (const tea of result.optimal.teas) {
+                    const row = document.createElement('div');
+                    row.style.cssText = 'font-size: 11px; color: rgba(255, 255, 255, 0.8); padding: 2px 0;';
+                    row.textContent = getItemName(tea.hrid, tea.name);
+                    column.appendChild(row);
                 }
-                goldCol.appendChild(goldHeader);
-
-                for (const tea of goldResult.optimal.teas) {
-                    const teaRow = document.createElement('div');
-                    teaRow.style.cssText = `
-                    font-size: 11px;
-                    color: rgba(255, 255, 255, 0.8);
-                    padding: 2px 0;
-                `;
-                    teaRow.textContent = getItemName(tea.hrid, tea.name);
-                    goldCol.appendChild(teaRow);
-                }
-
-                columns.appendChild(goldCol);
+                columns.appendChild(column);
             }
 
             popup.appendChild(columns);
 
-            // Close button
-            const closeBtn = document.createElement('button');
-            closeBtn.style.cssText = `
-            position: absolute;
-            top: 8px;
-            right: 8px;
-            background: transparent;
-            border: none;
-            color: rgba(255, 255, 255, 0.5);
-            font-size: 16px;
-            cursor: pointer;
-            padding: 4px;
-            line-height: 1;
-        `;
-            closeBtn.innerHTML = '&times;';
-            closeBtn.addEventListener('click', () => this.closePopup());
-            popup.appendChild(closeBtn);
-
-            // Position popup
-            document.body.appendChild(popup);
-            const buttonRect = anchorButton.getBoundingClientRect();
-            const popupRect = popup.getBoundingClientRect();
-
-            let top = buttonRect.bottom + 8;
-            let left = buttonRect.left;
-
-            if (left + popupRect.width > window.innerWidth - 16) {
-                left = window.innerWidth - popupRect.width - 16;
-            }
-            if (top + popupRect.height > window.innerHeight - 16) {
-                top = buttonRect.top - popupRect.height - 8;
-            }
-
-            popup.style.top = `${top}px`;
-            popup.style.left = `${left}px`;
-
-            this.currentPopup = popup;
-
-            // Close on click outside
-            const closeHandler = (e) => {
-                if (!popup.contains(e.target) && e.target !== anchorButton) {
-                    this.closePopup();
-                    document.removeEventListener('click', closeHandler);
-                }
-            };
-            setTimeout(() => {
-                document.addEventListener('click', closeHandler);
-            }, 100);
+            this.appendCloseButton(popup);
+            this.mountPopup(popup, anchorButton);
         }
 
         /**
@@ -26898,6 +21628,7 @@
          * Close the current popup
          */
         closePopup() {
+            this.timerRegistry.clearAll();
             if (this.closeHandlerCleanup) {
                 this.closeHandlerCleanup();
                 this.closeHandlerCleanup = null;
@@ -26946,17 +21677,14 @@
                 element.style.top = `${initialY + dy}px`;
             };
 
+            const suppressClick = (event) => event.stopPropagation();
             const onMouseUp = () => {
                 if (isDragging) {
                     isDragging = false;
                     handle.style.cursor = 'grab';
                     // Suppress the click event that follows drag
                     if (hasDragged) {
-                        const suppressClick = (e) => {
-                            e.stopPropagation();
-                            document.removeEventListener('click', suppressClick, true);
-                        };
-                        document.addEventListener('click', suppressClick, true);
+                        document.addEventListener('click', suppressClick, { capture: true, once: true });
                     }
                 }
             };
@@ -26965,6 +21693,7 @@
             document.addEventListener('mouseup', onMouseUp);
 
             return () => {
+                document.removeEventListener('click', suppressClick, true);
                 document.removeEventListener('mousemove', onMouseMove);
                 document.removeEventListener('mouseup', onMouseUp);
             };
@@ -26975,7 +21704,6 @@
          */
         disable() {
             this.closePopup();
-            this.timerRegistry.clearAll();
 
             this.unregisterHandlers.forEach((unregister) => unregister());
             this.unregisterHandlers = [];
@@ -26998,16 +21726,6 @@
      *  - Action detail panels (SkillActionDetail_regularComponent) — inline after the action name heading
      */
 
-
-    const GATHERING_TYPES$1 = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-    const PRODUCTION_TYPES = [
-        '/action_types/brewing',
-        '/action_types/cooking',
-        '/action_types/cheesesmithing',
-        '/action_types/crafting',
-        '/action_types/tailoring',
-        '/action_types/alchemy',
-    ];
 
     /**
      * Build an itemHrid → count map from the current inventory.
@@ -27038,7 +21756,7 @@
     function getPrimaryOutputHrid(actionDetails) {
         if (!actionDetails) return null;
 
-        if (GATHERING_TYPES$1.includes(actionDetails.type)) {
+        if (profitConstants_js.GATHERING_TYPES.includes(actionDetails.type)) {
             // Only show count for solo gathering actions (100% drop rate = single primary item).
             // Zone actions have multiple items at partial drop rates — showing just the first is misleading.
             const firstDrop = actionDetails.dropTable?.[0];
@@ -27048,19 +21766,19 @@
             return actionDetails.dropTable[1]?.itemHrid ?? firstDrop.itemHrid;
         }
 
-        if (PRODUCTION_TYPES.includes(actionDetails.type)) {
+        if (profitConstants_js.PRODUCTION_TYPES.includes(actionDetails.type) || actionDetails.type === '/action_types/alchemy') {
             return actionDetails.outputItems?.[0]?.itemHrid ?? null;
         }
 
         return null;
     }
 
-    /**
-     * @param {number} count
-     * @returns {string}
-     */
-    function formatCount(count) {
-        return formatters_js.formatKMB(count);
+    function detailCount(count) {
+        return count > 0 ? i18n_js.t('inventoryCountDisplay.inInventorySuffix', { count: formatters_js.formatKMB(count) }) : '';
+    }
+
+    function detailContainer(name, panel) {
+        return name?.closest('[class*="SkillActionDetail_info"]') ?? name?.parentElement ?? panel;
     }
 
     class InventoryCountDisplay {
@@ -27090,7 +21808,7 @@
             };
             config.onSettingChange('inventoryCountDisplay', this.settingChangeHandler);
 
-            if (config.getSetting('inventoryCountDisplay', true)) {
+            if (config.getSetting('inventoryCountDisplay')) {
                 this._enable();
             }
         }
@@ -27132,8 +21850,6 @@
             this.detailPanels.clear();
         }
 
-        // ─── Tile observer ────────────────────────────────────────────────────────
-
         // The shared observer injects all tiles from a new panel synchronously.
         // Limit reuse to that turn, as inventory data can change between deliveries.
         _getBatchCounts() {
@@ -27158,9 +21874,7 @@
         }
 
         /**
-         * Inject a count strip just below the tile using the same pattern as
-         * gathering-stats / max-produceable: position absolute at top:100% with
-         * marginBottom on the panel so the grid row makes room for it.
+         * Position an inventory count at the bottom of a skill tile.
          * @param {HTMLElement} actionPanel
          */
         _injectTile(actionPanel) {
@@ -27223,12 +21937,10 @@
 
         _updateTileSpan(span, outputHrid, countMap) {
             const count = countMap.get(outputHrid) || 0;
-            const text = count > 0 ? formatCount(count) : '';
+            const text = count > 0 ? formatters_js.formatKMB(count) : '';
             if (span.textContent !== text) span.textContent = text;
             span.style.color = config.COLOR_INV_COUNT;
         }
-
-        // ─── Detail panel observer ────────────────────────────────────────────────
 
         _setupDetailObserver() {
             const unregister = domObserver.onClass(
@@ -27265,7 +21977,7 @@
             // The span is inserted as a sibling of infoContainer (outside panel's subtree
             // in that case), so we must scope the guard to infoContainer.parentElement
             // rather than panel to reliably find and remove any previously inserted span.
-            const infoContainer = nameEl.closest('[class*="SkillActionDetail_info"]') ?? nameEl.parentElement;
+            const infoContainer = detailContainer(nameEl, panel);
             const scopeEl = infoContainer.parentElement ?? infoContainer;
             scopeEl.querySelector('.mwi-inv-count-detail')?.remove();
 
@@ -27282,7 +21994,7 @@
             margin-top: 2px;
             pointer-events: none;
         `;
-            span.textContent = count > 0 ? i18n_js.t('inventoryCountDisplay.inInventorySuffix', { count: formatCount(count) }) : '';
+            span.textContent = detailCount(count);
 
             // Insert after the info container (nameEl's parent) so it sits on its own
             // line below the action name row. Inserting after nameEl itself puts the span
@@ -27290,8 +22002,6 @@
             infoContainer.after(span);
             this.detailPanels.add(panel);
         }
-
-        // ─── Refresh ──────────────────────────────────────────────────────────────
 
         _refreshAll() {
             const countMap = buildCountMap();
@@ -27310,20 +22020,16 @@
                     continue;
                 }
                 const nameEl = panel.querySelector('[class*="SkillActionDetail_name"]');
-                const infoContainer = nameEl
-                    ? (nameEl.closest('[class*="SkillActionDetail_info"]') ?? nameEl.parentElement)
-                    : panel;
+                const infoContainer = detailContainer(nameEl, panel);
                 const scopeEl = infoContainer.parentElement ?? infoContainer;
                 const span = scopeEl.querySelector('.mwi-inv-count-detail');
                 if (!span || !span.dataset.outputHrid) continue;
                 const count = countMap.get(span.dataset.outputHrid) || 0;
                 span.style.color = config.COLOR_INV_COUNT;
-                const text = count > 0 ? i18n_js.t('inventoryCountDisplay.inInventorySuffix', { count: formatCount(count) }) : '';
+                const text = detailCount(count);
                 if (span.textContent !== text) span.textContent = text;
             }
         }
-
-        // ─── Helpers ──────────────────────────────────────────────────────────────
 
         _getActionHridFromTile(actionPanel) {
             // Resolve via the tile's icon sprite href first - locale-independent, unlike the
@@ -27405,7 +22111,6 @@
     };
 
     let manifestPromise = null;
-    let cachedUrls = null;
 
     /**
      * Sprite URLs named by the main bundle this page loaded.
@@ -27470,7 +22175,6 @@
      * @returns {Promise<Object>} Map of sprite key → full URL
      */
     async function fetchManifest() {
-        if (cachedUrls) return cachedUrls;
         if (manifestPromise) return manifestPromise;
 
         manifestPromise = (async () => {
@@ -27478,8 +22182,7 @@
             const complete = Object.keys(SPRITE_KEYS).every((key) => urls[key]);
             if (!complete) urls = { ...(await readManifestSprites()), ...urls };
 
-            if (Object.keys(urls).length > 0) cachedUrls = urls;
-            else manifestPromise = null;
+            if (Object.keys(urls).length === 0) manifestPromise = null;
             return urls;
         })();
 
@@ -27509,8 +22212,6 @@
      */
 
 
-    const GATHERING_TYPES = ['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking'];
-
     /**
      * Build the column definitions (translated at call time so the current locale is always used)
      * @returns {Array} Column definitions
@@ -27526,24 +22227,6 @@
     }
 
     const GRID_COLUMNS = '28px 1fr 120px 50px 90px 90px';
-
-    /**
-     * Get game object via React fiber tree traversal
-     * @returns {Object|null} Game component instance
-     */
-    function getGameObject() {
-        const rootEl = document.getElementById('root');
-        const rootFiber = rootEl?._reactRootContainer?.current || rootEl?._reactRootContainer?._internalRoot?.current;
-        if (!rootFiber) return null;
-
-        function find(fiber) {
-            if (!fiber) return null;
-            if (fiber.stateNode?.handleGoToAction) return fiber.stateNode;
-            return find(fiber.child) || find(fiber.sibling);
-        }
-
-        return find(rootFiber);
-    }
 
     /**
      * Format skill name from action type HRID
@@ -27563,18 +22246,7 @@
      */
     function formatCompact(value) {
         if (value === null || value === undefined) return '-';
-        const abs = Math.abs(value);
-        let formatted;
-        if (abs >= 1e9) {
-            formatted = formatters_js.formatFixed(value / 1e9, 1) + 'B';
-        } else if (abs >= 1e6) {
-            formatted = formatters_js.formatFixed(value / 1e6, 1) + 'M';
-        } else if (abs >= 1e3) {
-            formatted = formatters_js.formatFixed(value / 1e3, 1) + 'K';
-        } else {
-            formatted = formatters_js.numberFormatter(value);
-        }
-        return formatted;
+        return Math.abs(value) >= 1000 ? formatters_js.formatKMB(value, 1) : formatters_js.numberFormatter(value);
     }
 
     class PinnedActionsPage {
@@ -27734,13 +22406,7 @@
             this.allActions = [];
 
             for (const pinnedKey of pinnedActions) {
-                let actionHrid = pinnedKey;
-                let pinnedItemHrid = null;
-                if (pinnedKey.includes('|')) {
-                    const parts = pinnedKey.split('|');
-                    actionHrid = parts[0];
-                    pinnedItemHrid = parts[1];
-                }
+                const [actionHrid, pinnedItemHrid] = pinnedKey.split('|');
 
                 const details = dataManager.getActionDetails(actionHrid);
                 if (!details) continue;
@@ -27749,7 +22415,7 @@
                 if (pinnedItemHrid) {
                     const itemDetails = dataManager.getItemDetails(pinnedItemHrid);
                     if (itemDetails) {
-                        displayName = `${getActionName(actionHrid, details.name)} ${getItemName(pinnedItemHrid, itemDetails.name)}`;
+                        displayName = `${displayName} ${getItemName(pinnedItemHrid, itemDetails.name)}`;
                     }
                 }
 
@@ -27779,19 +22445,17 @@
         }
 
         /**
-         * Get filtered and sorted actions based on current state
+         * Filter and sort a copy of the current actions.
          * @returns {Array} Filtered and sorted action array
          */
         getFilteredSorted() {
             let actions = [...this.allActions];
 
-            // Apply skill filter
             if (this.selectedSkills.length > 0) {
                 const skillSet = new Set(this.selectedSkills);
                 actions = actions.filter((a) => skillSet.has(a.skill));
             }
 
-            // Apply sort
             const col = this.sortColumn;
             const dir = this.sortDirection === 'asc' ? 1 : -1;
 
@@ -27823,7 +22487,6 @@
 
             const actions = this.getFilteredSorted();
 
-            // Clear container
             while (this.pageContainer.firstChild) {
                 this.pageContainer.removeChild(this.pageContainer.firstChild);
             }
@@ -27876,7 +22539,6 @@
                 btn.addEventListener('click', () => {
                     if (this.activeTab === tab) return;
                     this.activeTab = tab;
-                    // Update tab button styles
                     tabBar.querySelectorAll('button').forEach((b) => {
                         const active = b.dataset.tab === tab;
                         b.style.borderBottomColor = active ? config.COLOR_ACCENT : 'transparent';
@@ -27889,34 +22551,31 @@
             }
             this.pageContainer.appendChild(tabBar);
 
-            // Content area
             this.contentArea = document.createElement('div');
             this.pageContainer.appendChild(this.contentArea);
 
-            this.renderContent();
+            this.renderContent(actions);
         }
 
         /**
          * Render only the content area (tab switch — no header/tab bar rebuild)
          */
-        renderContent() {
+        renderContent(actions = this.getFilteredSorted()) {
             if (!this.contentArea) return;
             while (this.contentArea.firstChild) {
                 this.contentArea.removeChild(this.contentArea.firstChild);
             }
             if (this.activeTab === 'materials') {
-                this.renderMaterialsTab();
+                this.renderMaterialsTab(actions);
             } else {
-                this.renderOverviewTab();
+                this.renderOverviewTab(actions);
             }
         }
 
         /**
          * Render the overview tab (profit/hr, XP/hr table)
          */
-        renderOverviewTab() {
-            const actions = this.getFilteredSorted();
-
+        renderOverviewTab(actions = this.getFilteredSorted()) {
             if (this.allActions.length === 0) {
                 const empty = document.createElement('div');
                 empty.style.cssText = 'text-align: center; padding: 40px 20px; color: #999;';
@@ -28017,13 +22676,12 @@
                         : action.profitPerHour >= 0
                           ? config.COLOR_PROFIT || '#5fda5f'
                           : config.COLOR_LOSS || '#ff6b6b';
-                const profitPrefix = action.profitPerHour !== null && action.profitPerHour > 0 ? '+' : '';
+                const profitPrefix = action.profitPerHour > 0 ? '+' : '';
                 const rowBg = ri % 2 === 1 ? 'rgba(255, 255, 255, 0.03)' : 'transparent';
 
                 const row = document.createElement('div');
                 row.className = 'mwi-pinned-row';
                 row.dataset.actionHrid = action.actionHrid;
-                row.dataset.rowBg = rowBg;
                 row.style.cssText = `
                 display: grid;
                 grid-template-columns: ${GRID_COLUMNS};
@@ -28059,10 +22717,10 @@
                     row.style.background = 'rgba(255, 255, 255, 0.08)';
                 });
                 row.addEventListener('mouseleave', () => {
-                    row.style.background = row.dataset.rowBg || 'transparent';
+                    row.style.background = rowBg;
                 });
                 row.addEventListener('click', () => {
-                    const game = getGameObject();
+                    const game = findActionNavigator();
                     if (game?.handleGoToAction) {
                         this.hidePage(true);
                         game.handleGoToAction(action.baseActionHrid);
@@ -28072,8 +22730,7 @@
                 this.contentArea.appendChild(row);
             }
 
-            // No results after filtering
-            if (actions.length === 0 && this.allActions.length > 0) {
+            if (actions.length === 0) {
                 const noResults = document.createElement('div');
                 noResults.style.cssText = 'text-align: center; padding: 20px; color: #888;';
                 noResults.textContent = i18n_js.t('pinnedActionsPage.noFilterMatches');
@@ -28084,19 +22741,17 @@
         /**
          * Render the materials tab (per-production-action material breakdown)
          */
-        async renderMaterialsTab() {
+        async renderMaterialsTab(actions = this.getFilteredSorted()) {
             const contentArea = this.contentArea;
             if (!contentArea) return;
 
-            // Fetch/use cached sprite URL
             if (!this.itemsSpriteUrl) {
                 this.itemsSpriteUrl = await assetManifest.getSpriteUrl('items');
                 // Guard: content area may have changed while awaiting
                 if (contentArea !== this.contentArea) return;
             }
 
-            const actions = this.getFilteredSorted();
-            const productionActions = actions.filter((a) => !GATHERING_TYPES.includes(a.type));
+            const productionActions = actions.filter((a) => !profitConstants_js.GATHERING_TYPES.includes(a.type));
 
             if (productionActions.length === 0) {
                 const empty = document.createElement('div');
@@ -28190,7 +22845,6 @@
         showSkillFilterPopup(buttonElement) {
             // Toggle close if same button
             if (this.activeFilterPopup && this.activeFilterButton === buttonElement) {
-                this.closeFilterPopup();
                 return;
             }
 
@@ -28248,12 +22902,9 @@
             const btnRow = document.createElement('div');
             btnRow.style.cssText = 'display: flex; gap: 8px;';
 
-            const applyBtn = document.createElement('button');
-            applyBtn.textContent = i18n_js.t('pinnedActionsPage.applyButton');
-            applyBtn.style.cssText = `
+            const buttonStyle = `
             flex: 1;
             padding: 6px;
-            background: #4a90e2;
             color: white;
             border: none;
             border-radius: 3px;
@@ -28261,18 +22912,12 @@
             font-size: 0.8em;
         `;
 
+            const applyBtn = document.createElement('button');
+            applyBtn.textContent = i18n_js.t('pinnedActionsPage.applyButton');
+            applyBtn.style.cssText = buttonStyle + 'background: #4a90e2;';
             const clearBtn = document.createElement('button');
             clearBtn.textContent = i18n_js.t('pinnedActionsPage.clearButton');
-            clearBtn.style.cssText = `
-            flex: 1;
-            padding: 6px;
-            background: #666;
-            color: white;
-            border: none;
-            border-radius: 3px;
-            cursor: pointer;
-            font-size: 0.8em;
-        `;
+            clearBtn.style.cssText = buttonStyle + 'background: #666;';
 
             applyBtn.addEventListener('click', () => {
                 const checked = [];
@@ -28281,7 +22926,6 @@
                 });
                 // If all are checked, treat as no filter
                 this.selectedSkills = checked.length === skills.length ? [] : checked;
-                this.closeFilterPopup();
                 this.renderTable();
             });
 
@@ -28308,6 +22952,7 @@
 
             // Close on outside click (delayed to avoid immediate close)
             const closeTimeout = setTimeout(() => {
+                if (this.activeFilterPopup !== popup) return;
                 this.popupCloseHandler = (e) => {
                     if (!popup.contains(e.target) && e.target !== buttonElement) {
                         this.closeFilterPopup();
@@ -28337,12 +22982,13 @@
          * Compute profit/hr and XP/hr for an action on demand
          * @param {string} actionHrid - Action HRID
          * @param {Object} details - Action details from dataManager
-         * @returns {Object|null} { profitPerHour, expPerHour }
+         * @param {string|null} [pinnedItemHrid] Selected Alchemy item
+         * @returns {Promise<Object|null>} Calculated profit and experience rates
          */
         async computeStats(actionHrid, details, pinnedItemHrid = null) {
             try {
-                let profitPerHour = null;
-                let expPerHour = null;
+                let profitPerHour;
+                let expPerHour;
 
                 if (pinnedItemHrid && actionHrid.startsWith('/actions/alchemy/')) {
                     const alchemyType = actionHrid.replace('/actions/alchemy/', '');
@@ -28350,7 +22996,7 @@
                     profitPerHour = profitData?.profitPerHour ?? null;
                     expPerHour = profitData?.expPerHour ?? null;
                 } else {
-                    const isGathering = GATHERING_TYPES.includes(details.type);
+                    const isGathering = profitConstants_js.GATHERING_TYPES.includes(details.type);
                     if (isGathering) {
                         const profitData = await calculateGatheringProfit(actionHrid);
                         profitPerHour = profitData?.profitPerHour ?? null;
@@ -28364,7 +23010,6 @@
                 }
 
                 const stats = { profitPerHour, expPerHour };
-                if (!actionPanelSort.cachedStats) actionPanelSort.cachedStats = {};
                 const cacheKey = pinnedItemHrid ? `${actionHrid}|${pinnedItemHrid}` : actionHrid;
                 actionPanelSort.cachedStats[cacheKey] = stats;
 
@@ -28419,16 +23064,7 @@
         }
 
         _getAlchemyBaseXP(actionType, itemLevel) {
-            switch (actionType) {
-                case 'coinify':
-                    return itemLevel + 10;
-                case 'decompose':
-                    return itemLevel * 1.4 + 14;
-                case 'transmute':
-                    return itemLevel * 1.6 + 16;
-                default:
-                    return 0;
-            }
+            return getAlchemyBaseXP(actionType, itemLevel);
         }
 
         /**
@@ -28439,6 +23075,7 @@
             if (!this.isActive) return;
 
             this.closeFilterPopup();
+            this.contentArea = null;
 
             if (this._onPinChange) {
                 actionPanelSort.offPinChange(this._onPinChange);
@@ -28529,28 +23166,7 @@
                 const clickedNav = e.target.closest('[class*="NavigationBar_nav"]');
                 if (!clickedNav) return;
 
-                // Unhide the game content first so React can render into it
-                for (const { el, prevDisplay } of this.hiddenElements) {
-                    el.style.display = prevDisplay;
-                }
-                this.hiddenElements = [];
-
-                // Remove our page container
-                if (this.pageContainer) {
-                    this.pageContainer.remove();
-                    this.pageContainer = null;
-                }
-
-                // Disconnect the mutation observer
-                if (this.navigationObserver) {
-                    this.navigationObserver.disconnect();
-                    this.navigationObserver = null;
-                }
-
-                this.isActive = false;
-                this.updateNavButtonState(false);
-                this.deactivatedNavItem = null;
-                this.stopNavClickInterceptor();
+                this.hidePage(true);
             };
 
             navParent.addEventListener('click', this.navClickInterceptor);
@@ -28711,8 +23327,8 @@
         if (!gameData) return 0;
 
         const skills = dataManager.getSkills();
-        const { equipment } = resolveActionContext(actionTypeHrid);
-        if (!skills || !equipment) return 0;
+        const actionContext = resolveActionContext(actionTypeHrid);
+        if (!skills || !actionContext.equipment) return 0;
 
         const queuedActions = dataManager.getCurrentActions();
         let totalSeconds = 0;
@@ -28728,7 +23344,7 @@
 
             const stats = actionCalculator_js.calculateActionStats(actionDetails, {
                 skills,
-                equipment,
+                actionContext,
                 itemDetailMap: gameData.itemDetailMap,
                 includeCommunityBuff: true,
                 includeBreakdown: false,
@@ -28967,6 +23583,17 @@
     };
     const PRIME_CATALYST_HRID = '/items/prime_catalyst';
 
+    const BASE_ACTION_TIME = 20; // Seconds for all alchemy actions
+
+    function formatCostQuantity(amount) {
+        return amount >= 10000 ? formatters_js.formatLargeNumber(amount) : formatters_js.formatWithSeparator(amount.toFixed(2));
+    }
+
+    function markOutlier(line) {
+        line.textContent += ' ⚠';
+        line.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
+    }
+
     class AlchemyProfitDisplay {
         constructor() {
             this.isActive = false;
@@ -29011,7 +23638,11 @@
                 this.lastFingerprint = null;
                 this.checkAndUpdateDisplay();
             });
-
+            const refresh = () => {
+                if (!this.isActive) return;
+                this.lastFingerprint = null;
+                this.checkAndUpdateDisplay();
+            };
             // Listen for equipment changes (alchemy allows equipment changes while panel is open)
             this.equipmentChangeHandler = () => {
                 // This event also fires for every inventory change outside Alchemy.
@@ -29019,27 +23650,15 @@
                     if (this.observedComponent) this.disconnectPanel();
                     return;
                 }
-                // Debounce to avoid excessive updates
                 clearTimeout(this.equipmentChangeTimeout);
-                this.equipmentChangeTimeout = setTimeout(() => {
-                    if (this.isActive) {
-                        // Clear fingerprint to force update since equipment affects calculations
-                        this.lastFingerprint = null;
-                        this.checkAndUpdateDisplay();
-                    }
-                }, 100);
+                this.equipmentChangeTimeout = setTimeout(refresh, 100);
             };
             dataManager.on('items_updated', this.equipmentChangeHandler);
 
             // Listen for tea/drink slot changes
             this.consumablesChangeHandler = () => {
                 clearTimeout(this.consumablesChangeTimeout);
-                this.consumablesChangeTimeout = setTimeout(() => {
-                    if (this.isActive) {
-                        this.lastFingerprint = null;
-                        this.checkAndUpdateDisplay();
-                    }
-                }, 300);
+                this.consumablesChangeTimeout = setTimeout(refresh, 300);
             };
             dataManager.on('consumables_updated', this.consumablesChangeHandler);
 
@@ -29048,12 +23667,7 @@
             // rare/essence find and profit all depend on this state while the panel stays mounted.
             this.buffsChangeHandler = () => {
                 clearTimeout(this.equipmentChangeTimeout);
-                this.equipmentChangeTimeout = setTimeout(() => {
-                    if (this.isActive) {
-                        this.lastFingerprint = null;
-                        this.checkAndUpdateDisplay();
-                    }
-                }, 100);
+                this.equipmentChangeTimeout = setTimeout(refresh, 100);
             };
             dataManager.on('buffs_updated', this.buffsChangeHandler);
 
@@ -29120,11 +23734,9 @@
             if (tabContainer) {
                 this.tabObserver = new MutationObserver((mutations) => {
                     for (const mutation of mutations) {
-                        if (mutation.type === 'attributes' && mutation.attributeName === 'aria-selected') {
-                            if (mutation.target.getAttribute('aria-selected') === 'true') {
-                                triggerUpdate();
-                                return;
-                            }
+                        if (mutation.target.getAttribute('aria-selected') === 'true') {
+                            triggerUpdate();
+                            return;
                         }
                     }
                 });
@@ -29147,7 +23759,7 @@
                         while (el && el !== alchemyComponent) {
                             if (typeof el.className === 'string' && el.className.includes('catalystItemInputContainer')) {
                                 triggerUpdate();
-                                break;
+                                return;
                             }
                             el = el.parentElement;
                         }
@@ -29173,10 +23785,7 @@
                     // Watch for attribute changes (SVG href changes when item selected)
                     if (mutation.type === 'attributes') {
                         const target = mutation.target;
-                        if (
-                            target.tagName === 'use' &&
-                            (mutation.attributeName === 'href' || mutation.attributeName === 'xlink:href')
-                        ) {
+                        if (target.tagName === 'use') {
                             triggerUpdate();
                             return;
                         }
@@ -29184,7 +23793,6 @@
                 }
             });
 
-            // Observe the alchemy component for content changes
             this.contentObserver.observe(alchemyComponent, {
                 childList: true,
                 subtree: true,
@@ -29207,21 +23815,16 @@
             const instructionsEl = document.querySelector('[class*="SkillActionDetail_instructions"]');
             const infoContainer = document.querySelector('[class*="SkillActionDetail_info"]');
 
-            // Determine if display should be shown
-            // Show if: alchemy component exists AND instructions NOT present AND info container exists
-            const shouldShow = alchemyComponent && !instructionsEl && infoContainer;
+            const shouldShow = !instructionsEl && infoContainer;
 
             if (shouldShow && (!this.displayElement || !this.displayElement.parentNode)) {
-                // Should show but doesn't exist - create it
                 this.handleAlchemyPanelUpdate(alchemyComponent);
             } else if (!shouldShow && this.displayElement?.parentNode) {
-                // Shouldn't show but exists - remove it
                 this.removeDisplay();
             } else if (shouldShow && this.displayElement?.parentNode) {
-                // Should show and exists - check if state changed
                 const fingerprint = alchemyProfit.getStateFingerprint();
                 if (fingerprint !== this.lastFingerprint) {
-                    this.handleAlchemyPanelUpdate(alchemyComponent);
+                    this.handleAlchemyPanelUpdate(alchemyComponent, fingerprint);
                 } else if (this.inlineXpPerHour > 0) {
                     // React can replace only the native Experience row while leaving
                     // Toolasha's collapsible sections mounted. Reattach the cached
@@ -29234,17 +23837,16 @@
         /**
          * Handle alchemy panel update
          * @param {HTMLElement} alchemyComponent - Alchemy component container
+         * @param {string} [currentFingerprint] - Fingerprint already read from the mounted panel
          */
-        handleAlchemyPanelUpdate(alchemyComponent) {
-            // Get info container
+        handleAlchemyPanelUpdate(alchemyComponent, currentFingerprint) {
             const infoContainer = alchemyComponent.querySelector('[class*="SkillActionDetail_info"]');
             if (!infoContainer) {
                 this.removeDisplay();
                 return;
             }
 
-            // Check if state has changed
-            const fingerprint = alchemyProfit.getStateFingerprint();
+            const fingerprint = currentFingerprint ?? alchemyProfit.getStateFingerprint();
             if (fingerprint === this.lastFingerprint && this.displayElement?.parentNode) {
                 return; // No change, display still valid
             }
@@ -29273,7 +23875,7 @@
                 let profitData = null;
 
                 // Check alchemy action type by examining the drops and requirements
-                const drops = await alchemyProfit.extractDrops(actionHrid);
+                const drops = await alchemyProfit.extractDrops();
                 const requirements = await alchemyProfit.extractRequirements();
 
                 // Determine action type from DOM tab state (primary) or the true front/current
@@ -29307,50 +23909,29 @@
                             Array.isArray(reqItemDetails?.alchemyDetail?.decomposeItems) &&
                             reqItemDetails.alchemyDetail.decomposeItems.length > 0;
                         const hasTransmute = !!reqItemDetails?.alchemyDetail?.transmuteDropTable;
-                        if (hasDecompose && !hasTransmute) {
-                            isDecompose = true;
-                        } else if (hasTransmute) {
-                            isTransmute = true;
-                        } else if (hasDecompose) {
-                            isDecompose = true;
-                        }
+                        isTransmute = hasTransmute;
+                        isDecompose = !hasTransmute && hasDecompose;
                     }
                 }
 
-                if (isCoinify) {
-                    // Use unified calculator for coinify
-                    if (requirements && requirements.length > 0) {
-                        const itemHrid = requirements[0].itemHrid;
-                        const enhancementLevel = requirements[0].enhancementLevel || 0;
-
-                        // Call unified calculator
+                const requirement = requirements?.[0];
+                const itemHrid = requirement?.itemHrid ?? null;
+                const enhancementLevel = requirement?.enhancementLevel || 0;
+                if (requirement) {
+                    if (isCoinify) {
                         profitData = alchemyProfitCalculator.calculateCoinifyProfit(itemHrid, enhancementLevel, true);
-                    }
-                } else if (isTransmute) {
-                    // Use unified calculator for transmute
-                    if (requirements && requirements.length > 0) {
-                        const itemHrid = requirements[0].itemHrid;
-
-                        // Call unified calculator
+                    } else if (isTransmute) {
                         profitData = alchemyProfitCalculator.calculateTransmuteProfit(itemHrid, true);
+                    } else {
+                        // Preserve the decompose fallback when no action type could be inferred.
+                        profitData = alchemyProfitCalculator.calculateDecomposeProfit(itemHrid, enhancementLevel, true);
                     }
-                } else if ((isDecompose || (!isCoinify && !isTransmute)) && requirements && requirements.length > 0) {
-                    // Use unified calculator for decompose
-                    const itemHrid = requirements[0].itemHrid;
-                    const enhancementLevel = requirements[0].enhancementLevel || 0;
-
-                    // Call unified calculator
-                    profitData = alchemyProfitCalculator.calculateDecomposeProfit(itemHrid, enhancementLevel, true);
                 }
-
                 // Determine action type string for XP calculation
                 let actionType = null;
                 if (isCoinify) actionType = 'coinify';
                 else if (isDecompose) actionType = 'decompose';
                 else if (isTransmute) actionType = 'transmute';
-
-                // Get item HRID from requirements
-                const itemHrid = requirements && requirements.length > 0 ? requirements[0].itemHrid : null;
 
                 // profitData carries Profitability plus the non-market metrics together. When market
                 // prices are unavailable (a missing price, or a marketless Iron Cow character),
@@ -29375,7 +23956,6 @@
                 this.renderedCatalystChoice = catalystChoice;
                 let whatIf = null;
                 if (catalystChoice !== 'equipped' && hasProfitData && actionType && itemHrid) {
-                    const enhancementLevel = requirements?.[0]?.enhancementLevel || 0;
                     const whatIfData = this.calculateWhatIfProfit(actionType, itemHrid, enhancementLevel, catalystChoice);
                     if (whatIfData) whatIf = { choice: catalystChoice, data: whatIfData };
                 }
@@ -29555,8 +24135,7 @@
                 this.cachedInputField = inputField;
             }
 
-            // Use cached input field if current one is not available
-            const effectiveInputField = inputField || this.cachedInputField;
+            const effectiveInputField = this.cachedInputField;
 
             // Create Action Speed & Time section - price-independent, gated only on its action-panel setting
             let speedTimeSection = null;
@@ -29648,7 +24227,7 @@
 
             // Revenue Section
             const revenueDiv = document.createElement('div');
-            const revenueOutlier = (profitData.dropRevenues || []).some((drop) => drop.isOutlier);
+            const revenueOutlier = profitData.dropRevenues.some((drop) => drop.isOutlier);
             revenueDiv.innerHTML = `<div style="font-weight: 500; color: var(--text-color-primary, #fff); margin-bottom: 4px;">${i18n_js.t('alchemyProfitDisplay.revenueHeader', { revenue: formatters_js.formatLargeNumber(revenue) })}${warningIcon_js.buildOutlierPriceWarningIcon(revenueOutlier)}</div>`;
 
             // Split drops into normal, essence, and rare
@@ -29791,10 +24370,7 @@
                             revenue: formatters_js.formatLargeNumber(Math.round(drop.revenuePerHour)),
                         });
                     }
-                    if (drop.isOutlier) {
-                        line.textContent += ' ⚠';
-                        line.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
-                    }
+                    if (drop.isOutlier) markOutlier(line);
 
                     rareContent.appendChild(line);
 
@@ -29818,13 +24394,13 @@
             // Costs Section
             const costsDiv = document.createElement('div');
             const costsOutlier =
-                (profitData.requirementCosts || []).some((r) => r.isOutlier) ||
-                profitData.catalystCost?.isOutlier ||
-                (profitData.consumableCosts || []).some((c) => c.isOutlier);
+                profitData.requirementCosts.some((r) => r.isOutlier) ||
+                profitData.catalystCost.isOutlier ||
+                profitData.consumableCosts.some((c) => c.isOutlier);
             costsDiv.innerHTML = `<div style="font-weight: 500; color: var(--text-color-primary, #fff); margin-top: 12px; margin-bottom: 4px;">${i18n_js.t('alchemyProfitDisplay.costsHeader', { costs: formatters_js.formatLargeNumber(costs) })}${warningIcon_js.buildOutlierPriceWarningIcon(costsOutlier)}</div>`;
 
             // Material Costs subsection (consumed on ALL attempts)
-            if (profitData.requirementCosts && profitData.requirementCosts.length > 0) {
+            if (profitData.requirementCosts.length > 0) {
                 const materialCostsContent = document.createElement('div');
                 for (const material of profitData.requirementCosts) {
                     const itemDetails = dataManager.getItemDetails(material.itemHrid);
@@ -29838,10 +24414,7 @@
                     const enhText = material.enhancementLevel > 0 ? ` +${material.enhancementLevel}` : '';
 
                     // Format amount per hour
-                    const formattedAmount =
-                        amountPerHour >= 10000
-                            ? formatters_js.formatLargeNumber(amountPerHour)
-                            : formatters_js.formatWithSeparator(amountPerHour.toFixed(2));
+                    const formattedAmount = formatCostQuantity(amountPerHour);
 
                     // Show decomposition value if enhanced
                     if (material.enhancementLevel > 0 && material.decompositionValuePerHour > 0) {
@@ -29864,10 +24437,7 @@
                             cost: formatters_js.formatLargeNumber(Math.round(material.costPerHour)),
                         });
                     }
-                    if (material.isOutlier) {
-                        line.textContent += ' ⚠';
-                        line.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
-                    }
+                    if (material.isOutlier) markOutlier(line);
 
                     materialCostsContent.appendChild(line);
                 }
@@ -29887,7 +24457,7 @@
             }
 
             // Catalyst Cost subsection (consumed only on success)
-            if (profitData.catalystCost && profitData.catalystCost.itemHrid) {
+            if (profitData.catalystCost.itemHrid) {
                 const catalystContent = document.createElement('div');
                 const itemDetails = dataManager.getItemDetails(profitData.catalystCost.itemHrid);
                 const itemName = getItemName(
@@ -29899,10 +24469,7 @@
                 const catalystsPerHour = profitData.actionsPerHour * profitData.successRate;
 
                 // Format catalyst amount
-                const formattedCatalystAmount =
-                    catalystsPerHour >= 10000
-                        ? formatters_js.formatLargeNumber(catalystsPerHour)
-                        : formatters_js.formatWithSeparator(catalystsPerHour.toFixed(2));
+                const formattedCatalystAmount = formatCostQuantity(catalystsPerHour);
 
                 const line = document.createElement('div');
                 line.style.marginLeft = '8px';
@@ -29913,10 +24480,7 @@
                     price: formatters_js.formatWithSeparator(Math.round(profitData.catalystCost.price)),
                     cost: formatters_js.formatLargeNumber(Math.round(profitData.catalystCost.costPerHour)),
                 });
-                if (profitData.catalystCost.isOutlier) {
-                    line.textContent += ' ⚠';
-                    line.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
-                }
+                if (profitData.catalystCost.isOutlier) markOutlier(line);
                 catalystContent.appendChild(line);
 
                 const catalystSection = this.createTrackedCollapsible(
@@ -29933,17 +24497,14 @@
             }
 
             // Drink Costs subsection
-            if (profitData.consumableCosts && profitData.consumableCosts.length > 0) {
+            if (profitData.consumableCosts.length > 0) {
                 const drinkCostsContent = document.createElement('div');
                 for (const drink of profitData.consumableCosts) {
                     const itemDetails = dataManager.getItemDetails(drink.itemHrid);
                     const itemName = getItemName(drink.itemHrid, itemDetails?.name || drink.itemHrid);
 
                     // Format drinks per hour
-                    const formattedDrinkAmount =
-                        drink.drinksPerHour >= 10000
-                            ? formatters_js.formatLargeNumber(drink.drinksPerHour)
-                            : formatters_js.formatWithSeparator(drink.drinksPerHour.toFixed(2));
+                    const formattedDrinkAmount = formatCostQuantity(drink.drinksPerHour);
 
                     const line = document.createElement('div');
                     line.style.marginLeft = '8px';
@@ -29953,10 +24514,7 @@
                         price: formatters_js.formatWithSeparator(Math.round(drink.price)),
                         cost: formatters_js.formatLargeNumber(Math.round(drink.costPerHour)),
                     });
-                    if (drink.isOutlier) {
-                        line.textContent += ' ⚠';
-                        line.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
-                    }
+                    if (drink.isOutlier) markOutlier(line);
                     drinkCostsContent.appendChild(line);
                 }
 
@@ -30036,58 +24594,20 @@
                 const effBreakdown = profitData.efficiencyBreakdown;
                 const effContent = document.createElement('div');
 
-                if (effBreakdown.levelEfficiency > 0) {
-                    const line = document.createElement('div');
-                    line.style.marginLeft = '8px';
-                    line.textContent = i18n_js.t('alchemyProfitDisplay.levelBonusLine', {
-                        value: `${formatters_js.formatFixed(effBreakdown.levelEfficiency, 2)}%`,
-                    });
-                    effContent.appendChild(line);
-                }
-
-                if (effBreakdown.houseEfficiency > 0) {
-                    const line = document.createElement('div');
-                    line.style.marginLeft = '8px';
-                    line.textContent = i18n_js.t('alchemyProfitDisplay.houseBonusLine', {
-                        value: `${formatters_js.formatFixed(effBreakdown.houseEfficiency, 2)}%`,
-                    });
-                    effContent.appendChild(line);
-                }
-
-                if (effBreakdown.teaEfficiency > 0) {
-                    const line = document.createElement('div');
-                    line.style.marginLeft = '8px';
-                    line.textContent = i18n_js.t('alchemyProfitDisplay.teaBonusLine', {
-                        value: `${formatters_js.formatFixed(effBreakdown.teaEfficiency, 2)}%`,
-                    });
-                    effContent.appendChild(line);
-                }
-
-                if (effBreakdown.equipmentEfficiency > 0) {
-                    const line = document.createElement('div');
-                    line.style.marginLeft = '8px';
-                    line.textContent = i18n_js.t('alchemyProfitDisplay.equipmentBonusLine', {
-                        value: `${formatters_js.formatFixed(effBreakdown.equipmentEfficiency, 2)}%`,
-                    });
-                    effContent.appendChild(line);
-                }
-
-                if (effBreakdown.communityEfficiency > 0) {
-                    const line = document.createElement('div');
-                    line.style.marginLeft = '8px';
-                    line.textContent = i18n_js.t('alchemyProfitDisplay.communityBuffLine', {
-                        value: `${formatters_js.formatFixed(effBreakdown.communityEfficiency, 2)}%`,
-                    });
-                    effContent.appendChild(line);
-                }
-
-                if (effBreakdown.achievementEfficiency > 0) {
-                    const line = document.createElement('div');
-                    line.style.marginLeft = '8px';
-                    line.textContent = i18n_js.t('alchemyProfitDisplay.achievementBonusLine', {
-                        value: `${formatters_js.formatFixed(effBreakdown.achievementEfficiency, 2)}%`,
-                    });
-                    effContent.appendChild(line);
+                for (const [bonus, label] of [
+                    [effBreakdown.levelEfficiency, 'alchemyProfitDisplay.levelBonusLine'],
+                    [effBreakdown.houseEfficiency, 'alchemyProfitDisplay.houseBonusLine'],
+                    [effBreakdown.teaEfficiency, 'alchemyProfitDisplay.teaBonusLine'],
+                    [effBreakdown.equipmentEfficiency, 'alchemyProfitDisplay.equipmentBonusLine'],
+                    [effBreakdown.communityEfficiency, 'alchemyProfitDisplay.communityBuffLine'],
+                    [effBreakdown.achievementEfficiency, 'alchemyProfitDisplay.achievementBonusLine'],
+                ]) {
+                    if (bonus > 0) {
+                        const line = document.createElement('div');
+                        line.style.marginLeft = '8px';
+                        line.textContent = i18n_js.t(label, { value: formatters_js.formatFixed(bonus, 2) + '%' });
+                        effContent.appendChild(line);
+                    }
                 }
 
                 const effSection = this.createTrackedCollapsible(
@@ -30106,8 +24626,7 @@
             // Action Speed breakdown
             if (profitData.actionSpeedBreakdown) {
                 const speedBreakdown = profitData.actionSpeedBreakdown;
-                const baseActionTime = 20; // Alchemy base time is 20 seconds
-                const actionSpeed = baseActionTime / profitData.actionTime - 1;
+                const actionSpeed = BASE_ACTION_TIME / profitData.actionTime - 1;
 
                 if (actionSpeed > 0) {
                     const speedContent = document.createElement('div');
@@ -30234,7 +24753,7 @@
                 if (catalystOptions.whatIfActive) {
                     const warning = document.createElement('div');
                     warning.style.cssText = 'color: #fbbf24; font-size: 0.85em; margin-bottom: 6px;';
-                    const catalystHrid = profitData.catalystCost?.itemHrid;
+                    const catalystHrid = profitData.catalystCost.itemHrid;
                     warning.textContent = catalystHrid
                         ? i18n_js.t('alchemyProfitDisplay.catalystWhatIfWarning', {
                               catalyst: getItemName(
@@ -30263,14 +24782,11 @@
             color: ${profitColor};
             margin-bottom: 8px;
         `;
-            netProfitLine.textContent =
-                i18n_js.t('alchemyProfitDisplay.netProfitLine', {
-                    profit: formatters_js.formatLargeNumber(profit),
-                    profitPerDay: formatters_js.formatLargeNumber(profitPerDay),
-                }) + (profitData.hasOutlierPrices ? ' ⚠' : '');
-            if (profitData.hasOutlierPrices) {
-                netProfitLine.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
-            }
+            netProfitLine.textContent = i18n_js.t('alchemyProfitDisplay.netProfitLine', {
+                profit: formatters_js.formatLargeNumber(profit),
+                profitPerDay: formatters_js.formatLargeNumber(profitPerDay),
+            });
+            if (profitData.hasOutlierPrices) markOutlier(netProfitLine);
             topLevelContent.appendChild(netProfitLine);
 
             // Add pricing mode label
@@ -30321,16 +24837,7 @@
          * @returns {number} Base XP before wisdom multiplier
          */
         getAlchemyBaseXP(actionType, itemLevel) {
-            switch (actionType) {
-                case 'coinify':
-                    return itemLevel + 10;
-                case 'decompose':
-                    return itemLevel * 1.4 + 14;
-                case 'transmute':
-                    return itemLevel * 1.6 + 16;
-                default:
-                    return 0;
-            }
+            return getAlchemyBaseXP(actionType, itemLevel);
         }
 
         /**
@@ -30408,18 +24915,14 @@
                 const lines = [];
 
                 // Base time and speed
-                const baseTime = 20;
                 lines.push(
                     i18n_js.t('alchemyProfitDisplay.baseTimeLine', {
-                        base: formatters_js.formatFixed(baseTime, 2),
+                        base: formatters_js.formatFixed(BASE_ACTION_TIME, 2),
                         time: formatters_js.formatFixed(actionTime, 2),
                     })
                 );
 
-                // Always show actions/hr
-                lines.push(
-                    i18n_js.t('alchemyProfitDisplay.actionsPerHourLine', { value: profitHelpers_js.calculateActionsPerHour(actionTime).toFixed(0) })
-                );
+                lines.push(i18n_js.t('alchemyProfitDisplay.actionsPerHourLine', { value: actionsPerHourBase.toFixed(0) }));
 
                 // Speed breakdown (if any bonuses exist)
                 if (profitData.actionSpeedBreakdown && profitData.actionSpeedBreakdown.total > 0) {
@@ -30483,45 +24986,15 @@
                 );
 
                 const effBreakdown = profitData.efficiencyBreakdown;
-                if (effBreakdown.levelEfficiency > 0) {
-                    lines.push(
-                        i18n_js.t('alchemyProfitDisplay.effLevelDetailLine', {
-                            value: formatters_js.formatFixed(effBreakdown.levelEfficiency, 2),
-                        })
-                    );
-                }
-                if (effBreakdown.houseEfficiency > 0) {
-                    lines.push(
-                        i18n_js.t('alchemyProfitDisplay.effHouseDetailLine', {
-                            value: formatters_js.formatFixed(effBreakdown.houseEfficiency, 2),
-                        })
-                    );
-                }
-                if (effBreakdown.equipmentEfficiency > 0) {
-                    lines.push(
-                        i18n_js.t('alchemyProfitDisplay.effEquipmentDetailLine', {
-                            value: formatters_js.formatFixed(effBreakdown.equipmentEfficiency, 2),
-                        })
-                    );
-                }
-                if (effBreakdown.teaEfficiency > 0) {
-                    lines.push(
-                        i18n_js.t('alchemyProfitDisplay.effTeaDetailLine', { value: formatters_js.formatFixed(effBreakdown.teaEfficiency, 2) })
-                    );
-                }
-                if (effBreakdown.achievementEfficiency > 0) {
-                    lines.push(
-                        i18n_js.t('alchemyProfitDisplay.effAchievementDetailLine', {
-                            value: formatters_js.formatFixed(effBreakdown.achievementEfficiency, 2),
-                        })
-                    );
-                }
-                if (effBreakdown.communityEfficiency > 0) {
-                    lines.push(
-                        i18n_js.t('alchemyProfitDisplay.effCommunityDetailLine', {
-                            value: formatters_js.formatFixed(effBreakdown.communityEfficiency, 2),
-                        })
-                    );
+                for (const [bonus, label] of [
+                    [effBreakdown.levelEfficiency, 'alchemyProfitDisplay.effLevelDetailLine'],
+                    [effBreakdown.houseEfficiency, 'alchemyProfitDisplay.effHouseDetailLine'],
+                    [effBreakdown.equipmentEfficiency, 'alchemyProfitDisplay.effEquipmentDetailLine'],
+                    [effBreakdown.teaEfficiency, 'alchemyProfitDisplay.effTeaDetailLine'],
+                    [effBreakdown.achievementEfficiency, 'alchemyProfitDisplay.effAchievementDetailLine'],
+                    [effBreakdown.communityEfficiency, 'alchemyProfitDisplay.effCommunityDetailLine'],
+                ]) {
+                    if (bonus > 0) lines.push(i18n_js.t(label, { value: formatters_js.formatFixed(bonus, 2) }));
                 }
 
                 // Total time (dynamic)
@@ -30532,31 +25005,21 @@
                 margin-top: 4px;
             `;
 
+                const getDuration = () => {
+                    if (inputField.value === '∞') return '∞';
+                    const repeatCount = parseInt(inputField.value, 10);
+                    return repeatCount > 0
+                        ? formatters_js.timeReadable(Math.ceil(repeatCount / efficiencyMultiplier) * actionTime)
+                        : '0s';
+                };
                 const updateTotalTime = () => {
-                    const inputValue = inputField.value;
-
-                    if (inputValue === '∞') {
-                        totalTimeLine.textContent = i18n_js.t('alchemyProfitDisplay.totalTimeLine', { time: '∞' });
-                        return;
-                    }
-
-                    const repeatCount = parseInt(inputValue) || 0;
-                    if (repeatCount > 0) {
-                        const baseActionsNeeded = Math.ceil(repeatCount / efficiencyMultiplier);
-                        const totalSeconds = baseActionsNeeded * actionTime;
-                        totalTimeLine.textContent = i18n_js.t('alchemyProfitDisplay.totalTimeLine', {
-                            time: formatters_js.timeReadable(totalSeconds),
-                        });
-                    } else {
-                        totalTimeLine.textContent = i18n_js.t('alchemyProfitDisplay.totalTimeLine', { time: '0s' });
-                    }
+                    totalTimeLine.textContent = i18n_js.t('alchemyProfitDisplay.totalTimeLine', { time: getDuration() });
                 };
 
                 lines.push('');
                 content.innerHTML = lines.join('<br>');
                 content.appendChild(totalTimeLine);
 
-                // Initial update
                 updateTotalTime();
 
                 // Watch for input changes
@@ -30568,31 +25031,10 @@
                     inputField.removeEventListener('change', updateTotalTime);
                 };
 
-                // Create summary for collapsed view (dynamic based on input)
-                const getSummary = () => {
-                    const inputValue = inputField.value;
-                    if (inputValue === '∞') {
-                        return i18n_js.t('alchemyProfitDisplay.speedTimeSummary', {
-                            actionsPerHour: effectiveActionsPerHour,
-                            time: '∞',
-                        });
-                    }
-                    const repeatCount = parseInt(inputValue) || 0;
-                    if (repeatCount > 0) {
-                        const baseActionsNeeded = Math.ceil(repeatCount / efficiencyMultiplier);
-                        const totalSeconds = baseActionsNeeded * actionTime;
-                        return i18n_js.t('alchemyProfitDisplay.speedTimeSummary', {
-                            actionsPerHour: effectiveActionsPerHour,
-                            time: formatters_js.timeReadable(totalSeconds),
-                        });
-                    }
-                    return i18n_js.t('alchemyProfitDisplay.speedTimeSummary', {
-                        actionsPerHour: effectiveActionsPerHour,
-                        time: '0s',
-                    });
-                };
-
-                const summary = getSummary();
+                const summary = i18n_js.t('alchemyProfitDisplay.speedTimeSummary', {
+                    actionsPerHour: effectiveActionsPerHour,
+                    time: getDuration(),
+                });
 
                 return this.createTrackedCollapsible(
                     '⏱',
@@ -30712,23 +25154,8 @@
                     const totalXPBonus = (xpData.totalMultiplier - 1) * 100;
                     lines.push(i18n_js.t('alchemyProfitDisplay.totalXpBonusLine', { value: formatters_js.formatFixed(totalXPBonus, 2) }));
 
-                    // Equipment skill-specific XP (e.g., alchemy-specific equipment)
-                    if (xpData.charmBreakdown && xpData.charmBreakdown.length > 0) {
-                        for (const item of xpData.charmBreakdown) {
-                            const enhText = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
-                            lines.push(
-                                i18n_js.t('alchemyProfitDisplay.xpItemBonusLine', {
-                                    name: getItemName(item.itemHrid, item.name),
-                                    enh: enhText,
-                                    value: formatters_js.formatFixed(item.value, 2),
-                                })
-                            );
-                        }
-                    }
-
-                    // Equipment wisdom (e.g., Necklace Of Wisdom, Philosopher's Necklace)
-                    if (xpData.wisdomBreakdown && xpData.wisdomBreakdown.length > 0) {
-                        for (const item of xpData.wisdomBreakdown) {
+                    for (const group of [xpData.charmBreakdown, xpData.wisdomBreakdown]) {
+                        for (const item of group || []) {
                             const enhText = item.enhancementLevel > 0 ? ` +${item.enhancementLevel}` : '';
                             lines.push(
                                 i18n_js.t('alchemyProfitDisplay.xpItemBonusLine', {
@@ -30919,25 +25346,10 @@
             removeInlineXpRate(document, 'alchemy');
             this.inlineXpPerHour = 0;
 
-            // Remove Profitability section
-            const profitSection = document.getElementById('mwi-alchemy-profit');
-            if (profitSection && profitSection.parentNode) {
-                profitSection.remove();
-            }
+            document.getElementById('mwi-alchemy-profit')?.remove();
             this.displayElement = null;
-
-            // Remove Action Speed & Time section
-            const speedTimeSection = document.getElementById('mwi-alchemy-speed-time');
-            if (speedTimeSection && speedTimeSection.parentNode) {
-                speedTimeSection.remove();
-            }
-
-            // Remove Level Progress section
-            const levelProgressSection = document.getElementById('mwi-alchemy-level-progress');
-            if (levelProgressSection && levelProgressSection.parentNode) {
-                levelProgressSection.remove();
-            }
-
+            document.getElementById('mwi-alchemy-speed-time')?.remove();
+            document.getElementById('mwi-alchemy-level-progress')?.remove();
             document.getElementById('mwi-alchemy-display-anchor')?.remove();
 
             // Don't clear lastFingerprint here - we need to track state across recreations
@@ -30950,11 +25362,6 @@
             if (this.catalystWhatIfUnsubscribe) {
                 this.catalystWhatIfUnsubscribe();
                 this.catalystWhatIfUnsubscribe = null;
-            }
-
-            if (this.updateTimeout) {
-                clearTimeout(this.updateTimeout);
-                this.updateTimeout = null;
             }
 
             if (this.equipmentChangeTimeout) {
@@ -31017,7 +25424,14 @@
     // the cape setting and custom prices, which are part of the key, and on market prices, which clear it.
     const _pathCostCache = new Map();
 
-    marketAPI.on(() => _pathCostCache.clear());
+    marketAPI.on(clearUntradableCapeValueCache);
+
+    /**
+     * Drop every remembered cape enhancement cost.
+     */
+    function clearUntradableCapeValueCache() {
+        _pathCostCache.clear();
+    }
 
     /**
      * Average enhancement cost of a cape, or null when the path cannot be worked out.
@@ -31049,20 +25463,43 @@
             return null;
         }
 
-        const levelZeroValue = isRefinedCape(itemHrid) ? getRealisticBaseItemPrice(itemHrid) : getCapeBaseValue();
-        if (!(enhancementLevel > 0)) {
-            return levelZeroValue;
-        }
-
-        try {
-            const totalCost = getEnhancementPathCost(itemHrid, enhancementLevel);
-            if (totalCost !== null) {
-                return totalCost;
+        if (enhancementLevel > 0) {
+            try {
+                const totalCost = getEnhancementPathCost(itemHrid, enhancementLevel);
+                if (totalCost !== null) {
+                    return totalCost;
+                }
+            } catch (error) {
+                console.error('[UntradableCapeValue] Enhancement path failed for', itemHrid, enhancementLevel, error);
             }
-        } catch (error) {
-            console.error('[UntradableCapeValue] Enhancement path failed for', itemHrid, enhancementLevel, error);
         }
-        return levelZeroValue;
+        return isRefinedCape(itemHrid) ? getRealisticBaseItemPrice(itemHrid) : getCapeBaseValue();
+    }
+
+    /**
+     * Clone a native alchemy tab and keep its badge while replacing the label.
+     * @param {HTMLElement} referenceTab
+     * @param {string} marker
+     * @param {string} label
+     * @param {Function} open
+     * @returns {HTMLElement}
+     */
+    function createAlchemyTab(referenceTab, marker, label, open) {
+        const tab = referenceTab.cloneNode(true);
+        tab.setAttribute(marker, 'true');
+        tab.classList.remove('Mui-selected');
+        tab.setAttribute('aria-selected', 'false');
+        tab.setAttribute('tabindex', '-1');
+        const badge = tab.querySelector('.TabsComponent_badge__1Du26');
+        const badgeSpan = badge?.querySelector('.MuiBadge-badge');
+        (badge || tab).textContent = label;
+        if (badgeSpan) badge.appendChild(badgeSpan);
+        tab.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            open();
+        });
+        return tab;
     }
 
     /**
@@ -31145,31 +25582,13 @@
     }
 
     /**
-     * Get base XP for an alchemy action type and item level
-     * (mirrors alchemy-profit-display.js getAlchemyBaseXP)
-     */
-    function getAlchemyBaseXP(actionType, itemLevel) {
-        switch (actionType) {
-            case 'coinify':
-                return itemLevel + 10;
-            case 'decompose':
-                return itemLevel * 1.4 + 14;
-            case 'transmute':
-                return itemLevel * 1.6 + 16;
-            default:
-                return 0;
-        }
-    }
-
-    /**
      * Calculate expected XP per action for an item
      */
-    function calcXpPerAction(actionType, itemLevel, successRate) {
+    function calcXpPerAction(actionType, itemLevel, successRate, multiplier) {
         const baseXP = getAlchemyBaseXP(actionType, itemLevel);
         if (baseXP === 0) return 0;
 
-        const xpData = experienceParser_js.calculateExperienceMultiplier('/skills/alchemy', '/action_types/alchemy');
-        const fullXP = baseXP * xpData.totalMultiplier;
+        const fullXP = baseXP * multiplier;
 
         // Expected value: success gives full XP, failure gives 10%
         return successRate * fullXP + (1 - successRate) * fullXP * 0.1;
@@ -31239,38 +25658,15 @@
 
                 // Verify this is the alchemy tablist via the game-translated Coinify action label
                 const tabButtons = Array.from(tablist.children);
-                const hasCoinify = tabButtons.some((btn) => isAlchemyActionTab(btn, 'coinify'));
-                if (!hasCoinify) return;
-
-                // Already injected?
                 if (tablist.querySelector('[data-mwi-best-items-tab="true"]')) return;
 
                 // Clone an existing tab for structure
                 const referenceTab = tabButtons.find((btn) => isAlchemyActionTab(btn, 'coinify'));
                 if (!referenceTab) return;
 
-                const tab = referenceTab.cloneNode(true);
-                tab.setAttribute('data-mwi-best-items-tab', 'true');
-                tab.classList.remove('Mui-selected');
-                tab.setAttribute('aria-selected', 'false');
-                tab.setAttribute('tabindex', '-1');
-
-                // Set label
-                const badge = tab.querySelector('.TabsComponent_badge__1Du26');
-                if (badge) {
-                    const badgeSpan = badge.querySelector('.MuiBadge-badge');
-                    badge.textContent = '';
-                    badge.appendChild(document.createTextNode(i18n_js.t('alchemyBestItems.tabLabel')));
-                    if (badgeSpan) badge.appendChild(badgeSpan);
-                } else {
-                    tab.textContent = i18n_js.t('alchemyBestItems.tabLabel');
-                }
-
-                tab.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    this.openModal();
-                });
+                const tab = createAlchemyTab(referenceTab, 'data-mwi-best-items-tab', i18n_js.t('alchemyBestItems.tabLabel'), () =>
+                    this.openModal()
+                );
 
                 tablist.appendChild(tab);
                 this.alchemyTab = tab;
@@ -31320,13 +25716,14 @@
         /**
          * Calculate rankings for a given alchemy type
          * @param {string} alchemyType - 'coinify', 'decompose', or 'transmute'
-         * @returns {Array} Sorted array of item results
+         * @returns {Array} Item results in source order, sorted later by renderTable
          */
         calculateRankings(alchemyType) {
             const gameData = dataManager.getInitClientData();
             if (!gameData?.itemDetailMap) return [];
 
             const results = [];
+            let xpMultiplier;
             // Rank with the saved alchemy loadout when "Use saved loadouts" is on (current gear otherwise),
             // the same as the item tooltips
             const actionContext = resolveActionContext('/action_types/alchemy');
@@ -31359,7 +25756,8 @@
                 if (!profitData) continue;
 
                 const itemLevel = itemDetails.itemLevel || 1;
-                const xpPerAction = calcXpPerAction(alchemyType, itemLevel, profitData.successRate);
+                xpMultiplier ??= experienceParser_js.calculateExperienceMultiplier('/skills/alchemy', '/action_types/alchemy').totalMultiplier;
+                const xpPerAction = calcXpPerAction(alchemyType, itemLevel, profitData.successRate, xpMultiplier);
                 const xpPerHour = profitData.actionsPerHour * xpPerAction;
 
                 results.push({
@@ -31484,7 +25882,6 @@
                 controls.appendChild(tab);
             }
 
-            // Spacer
             const spacer = document.createElement('div');
             spacer.style.flex = '1';
             controls.appendChild(spacer);
@@ -31558,19 +25955,6 @@
             font-size: 0.75rem; outline: none;
         `;
 
-            // Profit/hr filter
-            const profitFilter = document.createElement('span');
-            profitFilter.style.cssText = 'display: flex; align-items: center; gap: 4px;';
-            profitFilter.innerHTML = i18n_js.t('alchemyBestItems.profitFilterLabel');
-            const profitMin = document.createElement('input');
-            profitMin.type = 'text';
-            profitMin.placeholder = i18n_js.t('alchemyBestItems.minPlaceholder');
-            profitMin.style.cssText = filterInputStyle;
-            const profitMax = document.createElement('input');
-            profitMax.type = 'text';
-            profitMax.placeholder = i18n_js.t('alchemyBestItems.maxPlaceholder');
-            profitMax.style.cssText = filterInputStyle;
-
             const parseFilterValue = (val) => {
                 if (!val) return null;
                 val = normalizeGameNumbers(val).trim().toLowerCase().replace(',', '.');
@@ -31597,31 +25981,26 @@
                 this.renderTable();
             };
 
-            profitMin.addEventListener('change', onFilterChange);
-            profitMax.addEventListener('change', onFilterChange);
-            profitFilter.appendChild(profitMin);
-            profitFilter.appendChild(document.createTextNode('–'));
-            profitFilter.appendChild(profitMax);
-            filterRow.appendChild(profitFilter);
-
-            // Item price filter
-            const priceFilter = document.createElement('span');
-            priceFilter.style.cssText = 'display: flex; align-items: center; gap: 4px;';
-            priceFilter.innerHTML = i18n_js.t('alchemyBestItems.itemPriceFilterLabel');
-            const priceMin = document.createElement('input');
-            priceMin.type = 'text';
-            priceMin.placeholder = i18n_js.t('alchemyBestItems.minPlaceholder');
-            priceMin.style.cssText = filterInputStyle;
-            const priceMax = document.createElement('input');
-            priceMax.type = 'text';
-            priceMax.placeholder = i18n_js.t('alchemyBestItems.maxPlaceholder');
-            priceMax.style.cssText = filterInputStyle;
-            priceMin.addEventListener('change', onFilterChange);
-            priceMax.addEventListener('change', onFilterChange);
-            priceFilter.appendChild(priceMin);
-            priceFilter.appendChild(document.createTextNode('–'));
-            priceFilter.appendChild(priceMax);
-            filterRow.appendChild(priceFilter);
+            const addRange = (label) => {
+                const filter = document.createElement('span');
+                filter.style.cssText = 'display: flex; align-items: center; gap: 4px;';
+                filter.innerHTML = label;
+                const inputs = [i18n_js.t('alchemyBestItems.minPlaceholder'), i18n_js.t('alchemyBestItems.maxPlaceholder')].map(
+                    (placeholder) => {
+                        const input = document.createElement('input');
+                        input.type = 'text';
+                        input.placeholder = placeholder;
+                        input.style.cssText = filterInputStyle;
+                        input.addEventListener('change', onFilterChange);
+                        return input;
+                    }
+                );
+                filter.append(inputs[0], '–', inputs[1]);
+                filterRow.appendChild(filter);
+                return inputs;
+            };
+            const [profitMin, profitMax] = addRange(i18n_js.t('alchemyBestItems.profitFilterLabel'));
+            const [priceMin, priceMax] = addRange(i18n_js.t('alchemyBestItems.itemPriceFilterLabel'));
 
             // Max level filter - pre-filled from the player's current Alchemy skill level when the
             // setting is on, so results default to recipes the player can actually perform today.
@@ -31666,7 +26045,6 @@
 
             content.appendChild(filterRow);
 
-            // Table container
             const tableContainer = document.createElement('div');
             tableContainer.setAttribute('data-mwi-best-table', 'true');
             content.appendChild(tableContainer);
@@ -31715,38 +26093,32 @@
                 return primary !== 0 ? primary : b.xpPerHour - a.xpPerHour;
             });
 
-            // Update title
             const title = this.modal.querySelector('[data-mwi-best-title]');
             if (title) {
                 title.textContent = i18n_js.t('alchemyBestItems.modalTitle', { type: getAlchemyTypeLabel(this.currentType) });
             }
 
-            // Update tab styling
             this.modal.querySelectorAll('[data-mwi-type-tab]').forEach((tab) => {
                 const isActive = tab.getAttribute('data-mwi-type-tab') === this.currentType;
                 tab.style.background = isActive ? config.COLOR_ACCENT : 'transparent';
             });
 
-            // Update sort button styling
             this.modal.querySelectorAll('[data-mwi-sort-btn]').forEach((btn) => {
                 const isActive = btn.getAttribute('data-mwi-sort-btn') === this.sortMode;
                 btn.style.background = isActive ? '#555' : 'transparent';
             });
 
-            // Update profitable toggle styling
             const profitToggle = this.modal.querySelector('[data-mwi-profit-toggle]');
             if (profitToggle) {
                 profitToggle.style.background = this.profitableOnly ? '#555' : 'transparent';
             }
 
-            // Build table
             const container = this.modal.querySelector('[data-mwi-best-table]');
             if (!container) return;
 
             const table = document.createElement('table');
             table.style.cssText = 'width: 100%; border-collapse: collapse; font-size: 0.8rem;';
 
-            // Header row
             const thead = document.createElement('thead');
             const headerRow = document.createElement('tr');
             headerRow.style.cssText = 'border-bottom: 1px solid #555;';
@@ -31761,14 +26133,12 @@
             ]) {
                 const th = document.createElement('th');
                 th.textContent = col.label;
-                th.style.cssText = 'padding: 6px 8px; text-align: left; color: #aaa; font-weight: 500;';
-                th.style.textAlign = col.align;
+                th.style.cssText = `padding: 6px 8px; text-align: ${col.align}; color: #aaa; font-weight: 500;`;
                 headerRow.appendChild(th);
             }
             thead.appendChild(headerRow);
             table.appendChild(thead);
 
-            // Body rows
             const tbody = document.createElement('tbody');
             const maxRows = 100;
             const playerAlchemyLevel = getPlayerAlchemyLevel();
@@ -31778,7 +26148,6 @@
                 const row = document.createElement('tr');
                 row.style.cssText = 'border-bottom: 1px solid #333;';
 
-                // Rank
                 const rankTd = document.createElement('td');
                 rankTd.textContent = i + 1;
                 rankTd.style.cssText = 'padding: 4px 8px; text-align: center; color: #888;';
@@ -31787,14 +26156,7 @@
                 // Name (clickable → marketplace)
                 const nameTd = document.createElement('td');
                 nameTd.style.cssText = 'padding: 4px 8px;';
-                const nameLink = document.createElement('span');
-                nameLink.textContent = getItemName(item.itemHrid, item.name);
-                nameLink.style.cssText = 'color: #93c5fd; cursor: pointer; text-decoration: underline;';
-                nameLink.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    navigateToMarketplace(item.itemHrid);
-                });
-                nameTd.appendChild(nameLink);
+                nameTd.appendChild(this._makeItemLink(getItemName(item.itemHrid, item.name), item.itemHrid));
                 // Untradable items have no market price, so their value here is an assumption
                 if (isUntradableCape(item.itemHrid)) {
                     const assumedMarker = document.createElement('span');
@@ -32063,6 +26425,12 @@
 
     const alchemyBestItems = new AlchemyBestItems();
 
+    /** Ascending enhancement targets shared by the combat and skilling upgrade searches. */
+    const BREAKPOINTS_REFINED = Object.freeze([10, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+    const BREAKPOINTS_DEFAULT = Object.freeze([7, ...BREAKPOINTS_REFINED]);
+    const BREAKPOINTS_JEWELRY = Object.freeze([5, ...BREAKPOINTS_DEFAULT]);
+    const BREAKPOINTS_BACK = Object.freeze([3, ...BREAKPOINTS_JEWELRY]);
+
     /**
      * Skilling Optimizer Engine
      * Per-slot independent optimization: for each equipment slot, finds the best item
@@ -32070,6 +26438,23 @@
      * upgrade advisor.
      */
 
+
+    const SKILL_NAMES = [
+        'Milking',
+        'Foraging',
+        'Woodcutting',
+        'Cheesesmithing',
+        'Crafting',
+        'Tailoring',
+        'Cooking',
+        'Brewing',
+        'Alchemy',
+    ];
+
+    const SKILL_TOOL_LOCATION = Object.fromEntries(
+        SKILL_NAMES.map((name) => [name, `/item_locations/${name.toLowerCase()}_tool`])
+    );
+    const toolSlots = Object.entries(SKILL_TOOL_LOCATION);
 
     // Equipment type → item location mapping (two_hand maps to main_hand slot)
     const EQUIPMENT_TYPE_TO_LOCATION = {
@@ -32088,37 +26473,16 @@
         '/equipment_types/earrings': '/item_locations/earrings',
         '/equipment_types/ring': '/item_locations/ring',
         '/equipment_types/charm': '/item_locations/charm',
-        // Skill-specific tool slots
-        '/equipment_types/milking_tool': '/item_locations/milking_tool',
-        '/equipment_types/foraging_tool': '/item_locations/foraging_tool',
-        '/equipment_types/woodcutting_tool': '/item_locations/woodcutting_tool',
-        '/equipment_types/cheesesmithing_tool': '/item_locations/cheesesmithing_tool',
-        '/equipment_types/crafting_tool': '/item_locations/crafting_tool',
-        '/equipment_types/tailoring_tool': '/item_locations/tailoring_tool',
-        '/equipment_types/cooking_tool': '/item_locations/cooking_tool',
-        '/equipment_types/brewing_tool': '/item_locations/brewing_tool',
-        '/equipment_types/alchemy_tool': '/item_locations/alchemy_tool',
+        ...Object.fromEntries(
+            toolSlots.map(([name, location]) => [`/equipment_types/${name.toLowerCase()}_tool`, location])
+        ),
     };
-
-    // Enhancement breakpoints — same as combat upgrade advisor
-    const BREAKPOINTS_DEFAULT = [7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-    const BREAKPOINTS_JEWELRY = [5, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-    const BREAKPOINTS_BACK = [3, 5, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-    const BREAKPOINTS_REFINED = [10, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 
     const JEWELRY_LOCATIONS = new Set(['/item_locations/neck', '/item_locations/ring', '/item_locations/earrings']);
 
     const SKILLING_LOCATIONS = [
         // Skill-specific tools (shown first)
-        '/item_locations/milking_tool',
-        '/item_locations/foraging_tool',
-        '/item_locations/woodcutting_tool',
-        '/item_locations/cheesesmithing_tool',
-        '/item_locations/crafting_tool',
-        '/item_locations/tailoring_tool',
-        '/item_locations/cooking_tool',
-        '/item_locations/brewing_tool',
-        '/item_locations/alchemy_tool',
+        ...Object.values(SKILL_TOOL_LOCATION),
         // General equipment slots
         '/item_locations/main_hand',
         '/item_locations/off_hand',
@@ -32137,15 +26501,7 @@
     ];
 
     const SLOT_DISPLAY_NAMES = {
-        '/item_locations/milking_tool': 'Milking Tool',
-        '/item_locations/foraging_tool': 'Foraging Tool',
-        '/item_locations/woodcutting_tool': 'Woodcutting Tool',
-        '/item_locations/cheesesmithing_tool': 'Cheesesmithing Tool',
-        '/item_locations/crafting_tool': 'Crafting Tool',
-        '/item_locations/tailoring_tool': 'Tailoring Tool',
-        '/item_locations/cooking_tool': 'Cooking Tool',
-        '/item_locations/brewing_tool': 'Brewing Tool',
-        '/item_locations/alchemy_tool': 'Alchemy Tool',
+        ...Object.fromEntries(toolSlots.map(([name, location]) => [location, `${name} Tool`])),
         '/item_locations/main_hand': 'Main Hand',
         '/item_locations/off_hand': 'Off Hand',
         '/item_locations/head': 'Head',
@@ -32162,31 +26518,7 @@
         '/item_locations/charm': 'Charm',
     };
 
-    const SKILL_TOOL_LOCATION = {
-        Milking: '/item_locations/milking_tool',
-        Foraging: '/item_locations/foraging_tool',
-        Woodcutting: '/item_locations/woodcutting_tool',
-        Cheesesmithing: '/item_locations/cheesesmithing_tool',
-        Crafting: '/item_locations/crafting_tool',
-        Tailoring: '/item_locations/tailoring_tool',
-        Cooking: '/item_locations/cooking_tool',
-        Brewing: '/item_locations/brewing_tool',
-        Alchemy: '/item_locations/alchemy_tool',
-    };
-
     const GATHERING_SKILLS = new Set(['milking', 'foraging', 'woodcutting']);
-
-    const SKILL_NAMES = [
-        'Milking',
-        'Foraging',
-        'Woodcutting',
-        'Cheesesmithing',
-        'Crafting',
-        'Tailoring',
-        'Cooking',
-        'Brewing',
-        'Alchemy',
-    ];
 
     /**
      * Get the player's current level for a skill.
@@ -32213,15 +26545,15 @@
     }
 
     /**
-     * Build a map of all player skill levels, with the target skill overridden.
-     * @param {string} skillName
-     * @param {number} overrideLevel
+     * Build a map of player skill levels, optionally overriding the target skill.
+     * @param {string} [skillName]
+     * @param {number} [overrideLevel]
      * @returns {Map<string, number>}
      */
     function buildPlayerLevelMap(skillName, overrideLevel) {
         const skills = dataManager.getSkills() || [];
         const map = new Map(skills.map((s) => [s.skillHrid, s.level]));
-        map.set(`/skills/${skillName.toLowerCase()}`, overrideLevel);
+        if (skillName !== undefined) map.set(`/skills/${skillName.toLowerCase()}`, overrideLevel);
         return map;
     }
 
@@ -32241,7 +26573,7 @@
     }
 
     /**
-     * FAIL C / OPT-27: a candidate with an unresolved required price (hasMissingPrice) is an
+     * OPT-27: a candidate with an unresolved required price (hasMissingPrice) is an
      * incomplete Gold number, not a verified exact one - it must never beat a complete candidate no
      * matter how favorable its raw score looks. Only when every candidate seen so far is incomplete
      * does a higher incomplete score still win (there's no complete alternative to prefer instead).
@@ -32380,8 +26712,7 @@
         const gameData = dataManager.getInitClientData();
         if (!gameData?.itemDetailMap) return [];
 
-        const skills = dataManager.getSkills() || [];
-        const playerLevels = new Map(skills.map((s) => [s.skillHrid, s.level]));
+        const playerLevels = buildPlayerLevelMap();
         const relevantStats = getRelevantStatsForSkill(skillName);
 
         const result = [];
@@ -32404,6 +26735,18 @@
         return result.sort((a, b) => b.itemLevel - a.itemLevel || a.name.localeCompare(b.name));
     }
 
+    function sortedItemOptions(include) {
+        const gameData = dataManager.getInitClientData();
+        if (!gameData?.itemDetailMap) return [];
+
+        const result = [];
+        for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
+            if (!include(detail)) continue;
+            result.push({ hrid, name: detail.name });
+        }
+        return result.sort((a, b) => a.name.localeCompare(b.name));
+    }
+
     /**
      * Every item the player can run through Alchemy, for the Optimizer's manual item-basis picker.
      * Unlike getRepresentativeAlchemyItemHrid (tea-optimizer.js, an internal scoring fallback), this
@@ -32413,15 +26756,7 @@
      * @returns {Array<{hrid: string, name: string}>} Sorted by name
      */
     function getAlchemyItemOptions() {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.itemDetailMap) return [];
-
-        const result = [];
-        for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-            if (!detail.alchemyDetail) continue;
-            result.push({ hrid, name: detail.name });
-        }
-        return result.sort((a, b) => a.name.localeCompare(b.name));
+        return sortedItemOptions((detail) => detail.alchemyDetail);
     }
 
     /**
@@ -32458,7 +26793,6 @@
         '/buff_types/processing',
         '/buff_types/artisan',
         '/buff_types/gourmet',
-        '/buff_types/action_level',
         '/buff_types/alchemy_success',
     ]);
 
@@ -32467,47 +26801,21 @@
      * @returns {Array<{ hrid, name }>} Sorted by name
      */
     function getSkillDrinkItems() {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.itemDetailMap) return [];
-
-        const result = [];
-        for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-            if (!detail.consumableDetail?.buffs?.length) continue;
-            const hasSkillBuff = detail.consumableDetail.buffs.some(
-                (b) => SKILLING_BUFF_TYPES.has(b.typeHrid) || b.typeHrid?.endsWith('_level')
+        return sortedItemOptions((detail) => {
+            const buffs = detail.consumableDetail?.buffs;
+            return (
+                buffs?.length && buffs.some((b) => SKILLING_BUFF_TYPES.has(b.typeHrid) || b.typeHrid?.endsWith('_level'))
             );
-            if (!hasSkillBuff) continue;
-            result.push({ hrid, name: detail.name });
-        }
-
-        return result.sort((a, b) => a.name.localeCompare(b.name));
+        });
     }
 
-    /**
-     * Optimize a skill for the given player level and selected actions.
-     * Equipment is always scored for XP (efficiency/speed benefit both goals equally).
-     * Returns per-slot progression plus tea results for both XP and Gold goals.
-     *
-     * @param {string} skillName
-     * @param {number} playerLevel
-     * @param {Set<string>|null} selectedActionHrids - HRIDs of actions to score against, or null for all
-     * @param {{equipment: Map, drinks: string[]}|null} [compareLoadout] - When provided, BASELINE is
-     *   the full loadout (equipment + its drinks) and every CANDIDATE is an exact copy of that same
-     *   loadout with only the one slot under test replaced - never an otherwise-empty Map. When null
-     *   (no Compare loadout selected), preserves the original empty-baseline/no-drinks behavior.
-     * @param {{actionType: string, itemHrid: string, enhancementLevel: number}|null} [alchemyItemOverride] -
-     *   Alchemy only: a manually chosen item/action-type to price Gold/XP against, overriding
-     *   auto-detection of the player's live queued action (see resolveActiveAlchemyItemContext).
-     *   Ignored for every other skill.
-     * @returns {Object|null}
-     */
     /**
      * Cost to move into a recommended item at a given enhancement level, netted against selling
      * whatever currently occupies that slot (mirrors the Combat Sim Upgrade Advisor's tier-upgrade
      * cost convention: buy target - sell current). With no current item (empty-baseline mode), this
      * is simply the full buy price.
      *
-     * Two refinements over a plain market-only lookup:
+     * Refinements over a plain market-only lookup:
      * - An enhancement-level upgrade of the SAME item, when there's no market listing at the target
      *   level, falls back to a real materials-cost estimate (calculateDirectEnhancementCost - the
      *   same primitive Combat Sim's own Upgrade Advisor already uses for this) instead of reporting
@@ -32545,7 +26853,7 @@
             return { cost: 0, costIsIncomplete: true, isOutlier: false };
         }
 
-        if (buyResolved.missing && currentEquipped?.itemHrid !== itemHrid) {
+        if (buyResolved.missing) {
             const baseResolved = profitHelpers_js.resolveItemPrice(itemHrid, { side: 'buy', enhancementLevel: 0 });
             if (!baseResolved.missing) {
                 const enhancementResult = calculateDirectEnhancementCost(
@@ -32662,19 +26970,8 @@
         } = calculateHouseRoomUpgradeCost(houseRoomHrid, targetLevel, gameData);
         const roomLevelOverride = { hrid: houseRoomHrid, level: targetLevel };
 
-        const xpResult = scoreEquipmentSetup(
+        const { xp: xpResult, gold: goldResult } = scoreBothGoals(
             skillName,
-            'xp',
-            compareEquipment,
-            playerLevel,
-            selectedActionHrids,
-            teaHridsForRound,
-            alchemyContext,
-            roomLevelOverride
-        );
-        const goldResult = scoreEquipmentSetup(
-            skillName,
-            'gold',
             compareEquipment,
             playerLevel,
             selectedActionHrids,
@@ -32700,7 +26997,7 @@
     /**
      * Run one full per-slot equipment optimization pass, holding the given tea combination fixed for
      * every candidate score. With no Compare loadout, a narrow Drink-Concentration joint re-check
-     * (see FAIL B below) may still raise a candidate's score via its own best tea search - but with a
+     * (see OPT-25 below) may still raise a candidate's score via its own best tea search - but with a
      * Compare loadout active, that joint re-check is disabled entirely (see allowJointTeaRecheck):
      * the TLA-024 one-slot-replacement invariant ("holding everything else - including its own real
      * drinks - constant") must hold for every candidate, not just non-DC ones.
@@ -32767,7 +27064,7 @@
                     let candidateIsOutlier = candidateResult.isOutlier || false;
                     let candidateTeaHrids = teaHridsForRound;
 
-                    // FAIL B / OPT-25: Drink Concentration only pays off once a DC-amplified tea is
+                    // OPT-25: Drink Concentration only pays off once a DC-amplified tea is
                     // actually active, so scoring this candidate against the round's fixed tea
                     // assumption can systematically undervalue it (e.g. it loses under no-tea/an
                     // unrelated tea, but a jointly-chosen tea would make it win). Narrowly re-check
@@ -32788,12 +27085,9 @@
                         if (!cache.has(effectiveLevel)) {
                             const equipment = new Map(compareEquipment);
                             equipment.set(locationHrid, { itemHrid: candidate.hrid, enhancementLevel: effectiveLevel });
-                            const result = findOptimalTeas(
+                            const result = searchTeas(
                                 skillName,
                                 goal,
-                                null,
-                                null,
-                                null,
                                 alchemyContext,
                                 equipment,
                                 selectedActionHrids,
@@ -32830,11 +27124,11 @@
 
                 progression.push({
                     breakpoint: bp,
-                    enhancementLevel: bestItem ? bestEffectiveLevel : bp,
+                    enhancementLevel: bestEffectiveLevel,
                     itemHrid: bestItem?.hrid ?? null,
                     itemName: bestItem?.name ?? null,
                     score: bestScore,
-                    // FAIL C / OPT-27: whether this breakpoint's winning score rests on an unresolved
+                    // OPT-27: whether this breakpoint's winning score rests on an unresolved
                     // required price - an incomplete number, not a verified exact one. Always false
                     // for XP-goal skills (XP never touches market prices).
                     hasMissingPrice: bestHasMissingPrice,
@@ -32866,6 +27160,61 @@
         return { slots, optimalEquipmentAtMax };
     }
 
+    function scoreBothGoals(
+        skillName,
+        equipment,
+        playerLevel,
+        selectedActionHrids,
+        drinks,
+        alchemyContext,
+        roomLevelOverride
+    ) {
+        const score = (goal) =>
+            scoreEquipmentSetup(
+                skillName,
+                goal,
+                equipment,
+                playerLevel,
+                selectedActionHrids,
+                drinks,
+                alchemyContext,
+                roomLevelOverride
+            );
+        return { xp: score('xp'), gold: score('gold') };
+    }
+
+    function searchTeas(skillName, goal, alchemyContext, equipment, selectedActionHrids, playerLevel) {
+        return findOptimalTeas(
+            skillName,
+            goal,
+            null,
+            null,
+            null,
+            alchemyContext,
+            equipment,
+            selectedActionHrids,
+            playerLevel
+        );
+    }
+
+    /**
+     * Optimize a skill for the given player level and selected actions.
+     * Equipment is scored for Gold when gathering and XP for production.
+     * Returns per-slot progression plus tea results for both XP and Gold goals.
+     *
+     * @param {string} skillName
+     * @param {number} playerLevel
+     * @param {Set<string>|null} selectedActionHrids - HRIDs of actions to score against, or null for all
+     * @param {{equipment: Map, drinks: string[]}|null} [compareLoadout] - When provided, BASELINE is
+     *   the full loadout (equipment + its drinks) and every CANDIDATE is an exact copy of that same
+     *   loadout with only the one slot under test replaced - never an otherwise-empty Map. When null
+     *   (no Compare loadout selected), preserves the original empty-baseline/no-drinks behavior.
+     * @param {{actionType: string, itemHrid: string, enhancementLevel: number}|null} [alchemyItemOverride] -
+     *   Alchemy only: a manually chosen item/action-type to price Gold/XP against, overriding
+     *   auto-detection of the player's live queued action (see resolveActiveAlchemyItemContext).
+     *   Ignored for every other skill.
+     * @returns {Object|null}
+     */
     function optimizeSkill(
         skillName,
         playerLevel,
@@ -32892,18 +27241,8 @@
         const alchemyContext =
             skillName.toLowerCase() === 'alchemy' ? alchemyItemOverride || resolveActiveAlchemyItemContext() : null;
 
-        const xpBaselineResult = scoreEquipmentSetup(
+        const { xp: xpBaselineResult, gold: goldBaselineResult } = scoreBothGoals(
             skillName,
-            'xp',
-            compareEquipment,
-            playerLevel,
-            selectedActionHrids,
-            compareDrinks,
-            alchemyContext
-        );
-        const goldBaselineResult = scoreEquipmentSetup(
-            skillName,
-            'gold',
             compareEquipment,
             playerLevel,
             selectedActionHrids,
@@ -32916,17 +27255,13 @@
         const baselineHasMissingPrice =
             goal === 'xp' ? xpBaselineResult.hasMissingPrice : goldBaselineResult.hasMissingPrice;
 
-        // FAIL B / OPT-25: equipment and tea choices can interact - e.g. Guzzling Pouch's Drink
+        // OPT-25: equipment and tea choices can interact - e.g. Guzzling Pouch's Drink
         // Concentration stat only pays off once the tea combo that benefits from it is actually in
         // play, so a single equipment-then-tea pass can permanently miss it (the pouch loses when
         // scored with no tea, and equipment is never revisited after tea search runs). This alternates
         // a full per-slot equipment pass (holding tea fixed) with a full tea search (holding equipment
         // fixed) for a few rounds, feeding each round's tea winner into the next equipment pass. This
-        // is coordinate ascent, not exhaustive search: each pass fully re-optimizes its own dimension
-        // against the other's current fixed choice, which can surface genuine equipment<->tea
-        // interactions, but it proves only a local joint equilibrium (neither side can unilaterally
-        // improve further) - never a certified global optimum over the full equipment x tea
-        // combination space, which is combinatorially far too large to search exhaustively here.
+        // can expose interactions but the round limit does not guarantee convergence.
         // (runEquipmentSlotRound additionally jointly re-checks Drink-Concentration candidates
         // specifically against their own best tea when there's no Compare loadout - see
         // allowJointTeaRecheck below - so this loop isn't the only defense against a pouch-style
@@ -32981,12 +27316,9 @@
                 break;
             }
 
-            teaResult = findOptimalTeas(
+            teaResult = searchTeas(
                 skillName,
                 goal,
-                null,
-                null,
-                null,
                 alchemyContext,
                 optimalEquipmentAtMax,
                 selectedActionHrids,
@@ -33042,12 +27374,9 @@
             });
         }
 
-        const otherTeaResult = findOptimalTeas(
+        const otherTeaResult = searchTeas(
             skillName,
             otherGoal,
-            null,
-            null,
-            null,
             alchemyContext,
             optimalEquipmentAtMax,
             selectedActionHrids,
@@ -33056,8 +27385,8 @@
         const xpTeaResult = goal === 'xp' ? teaResult : otherTeaResult;
         const goldTeaResult = goal === 'gold' ? teaResult : otherTeaResult;
 
-        // Same equipment + final winning tea combo every equipment slot above was scored against -
-        // only the house room's level differs for this one extra recommendation.
+        // Price the room against the comparison equipment and the final tea recommendation.
+        // The last equipment pass may have used different drinks.
         const houseRoomCandidate = getHouseRoomCandidate(
             skillName,
             playerLevel,
@@ -33155,6 +27484,37 @@
     }
 
     /**
+     * Keep enough of the popup visible to grab its header on the next drag.
+     * @param {HTMLElement} popup
+     * @param {MouseEvent} event
+     * @param {{x: number, y: number}} offset
+     */
+
+    /**
+     * Follow the current panel until mouseup. Panels can be replaced while open.
+     * @param {{panel: HTMLElement, isDragging: boolean, dragOffset: {x: number, y: number}}} owner
+     * @param {HTMLElement} header
+     * @returns {() => void} Stop tracking if the panel closes before mouseup.
+     */
+    function trackPanelDrag(owner, header) {
+        const onMove = (ev) => {
+            if (!owner.isDragging) return;
+            owner.panel.style.left = `${ev.clientX - owner.dragOffset.x}px`;
+            owner.panel.style.top = `${ev.clientY - owner.dragOffset.y}px`;
+            owner.panel.style.right = 'auto';
+        };
+        const onUp = () => {
+            owner.isDragging = false;
+            header.style.cursor = 'grab';
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+        };
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+        return onUp;
+    }
+
+    /**
      * Skilling Simulator UI
      * Injects a "Skilling Sim" tab next to Loadouts in the character panel, with a Simulator mode
      * and an Upgrade mode. Lets the user configure equipment + teas (optionally loading from a saved
@@ -33190,6 +27550,75 @@
         ];
     }
 
+    const ALCHEMY_TYPE_KEYS = {
+        decompose: 'skillingOptimizer.alchemyTypeDecompose',
+        coinify: 'skillingOptimizer.alchemyTypeCoinify',
+        transmute: 'skillingOptimizer.alchemyTypeTransmute',
+        unrefine: 'skillingOptimizer.alchemyTypeUnrefine',
+    };
+
+    function selectedEquipment(snapshot) {
+        const equipment = new Map();
+        for (const eq of snapshot.equipment || []) {
+            if (!eq.itemHrid || !eq.itemLocationHrid || !Number.isFinite(eq.enhancementLevel)) {
+                return null;
+            }
+            equipment.set(eq.itemLocationHrid, { itemHrid: eq.itemHrid, enhancementLevel: eq.enhancementLevel });
+        }
+        return equipment;
+    }
+
+    function simulatorDrinks(snapshot) {
+        return [0, 1, 2].map((index) => snapshot.drinks?.[index]?.itemHrid || null);
+    }
+
+    function firstImprovement(slotData, xpBaseline, goldBaseline) {
+        return slotData.progression.find(
+            (entry) => entry.itemHrid && (entry.xpScore > xpBaseline || entry.goldScore > goldBaseline)
+        );
+    }
+
+    function makeControlRow(labelText) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display: flex; align-items: center; gap: 8px;';
+        const label = document.createElement('span');
+        label.textContent = labelText;
+        label.style.cssText = 'color: rgba(255,255,255,0.5); font-size: 12px; width: 56px; flex-shrink: 0;';
+        row.appendChild(label);
+        return row;
+    }
+
+    const SELECT_CSS =
+        'background: #2a2a2a; color: #fff; border: 1px solid rgba(255,255,255,0.2); border-radius: 4px; padding: 4px 8px; font-size: 12px; cursor: pointer;';
+
+    function makeRunButton(labelKey, busyKey, run) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = i18n_js.t(labelKey);
+        button.style.cssText = `
+                padding: 6px 20px;
+                background: ${config.COLOR_ACCENT}; color: #000;
+                border: none; border-radius: 4px;
+                font-size: 12px; font-weight: 700; cursor: pointer;
+            `;
+
+        button.addEventListener('click', () => {
+            button.textContent = i18n_js.t(busyKey);
+            button.disabled = true;
+            requestAnimationFrame(() =>
+                setTimeout(() => {
+                    try {
+                        if (button.isConnected) run();
+                    } finally {
+                        button.textContent = i18n_js.t(labelKey);
+                        button.disabled = false;
+                    }
+                }, 0)
+            );
+        });
+        return button;
+    }
+
     class SkillingSimulatorUI {
         constructor() {
             this.tabBtn = null;
@@ -33198,6 +27627,7 @@
             this._innerPanel = null; // Rebuilt on every mode/skill/result change
             this.isActive = false;
             this.isDragging = false;
+            this.stopGesture = null;
             this.dragOffset = { x: 0, y: 0 };
             this.watcher = null;
 
@@ -33231,8 +27661,6 @@
             // UI element refs (updated in place without rebuilding panel)
             this._slotBtns = new Map(); // locationHrid → { nameBtn, enhInput, clearBtn }
             this._teaBtns = []; // [{ nameBtn, clearBtn }, ...]
-            this._actionBtn = null;
-            this._actionBtnGetLabel = null;
             this._resultsArea = null;
             this._picker = null;
             this._pickerCleanup = null;
@@ -33271,7 +27699,7 @@
                 const panelsContainer = loadoutsPanel.closest('[class*="TabsComponent_tabPanelsContainer"]');
                 const tabsRoot = panelsContainer?.parentElement;
                 const tabList = tabsRoot?.querySelector('[role="tablist"]');
-                if (panelsContainer && tabsRoot && tabList) {
+                if (tabList) {
                     const panelIndex = Array.from(panelsContainer.children).findIndex((panel) =>
                         panel.contains?.(loadoutsPanel)
                     );
@@ -33293,14 +27721,10 @@
             return null;
         }
 
-        _findTabList() {
-            return this._findLoadoutsTab()?.closest('[role="tablist"]') || null;
-        }
-
         _tryInjectTabButton() {
             const loadoutsTab = this._findLoadoutsTab();
             const tabList = loadoutsTab?.closest('[role="tablist"]');
-            if (!tabList || !loadoutsTab) return;
+            if (!tabList) return;
             if (tabList.querySelector(`.${TAB_CLASS}`)) return;
 
             const existingTab = tabList.querySelector('[role="tab"]');
@@ -33425,26 +27849,13 @@
         _setupDrag(header, closeBtn) {
             header.addEventListener('mousedown', (e) => {
                 if (e.target === closeBtn) return;
+                this.stopGesture?.();
                 this.isDragging = true;
                 header.style.cursor = 'grabbing';
                 const rect = this.panel.getBoundingClientRect();
                 this.dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-                bringPanelToFront(this.panel);
 
-                const onMove = (ev) => {
-                    if (!this.isDragging) return;
-                    this.panel.style.left = `${ev.clientX - this.dragOffset.x}px`;
-                    this.panel.style.top = `${ev.clientY - this.dragOffset.y}px`;
-                    this.panel.style.right = 'auto';
-                };
-                const onUp = () => {
-                    this.isDragging = false;
-                    header.style.cursor = 'grab';
-                    document.removeEventListener('mousemove', onMove);
-                    document.removeEventListener('mouseup', onUp);
-                };
-                document.addEventListener('mousemove', onMove);
-                document.addEventListener('mouseup', onUp);
+                this.stopGesture = trackPanelDrag(this, header);
             });
         }
 
@@ -33452,6 +27863,7 @@
             handle.addEventListener('mousedown', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                this.stopGesture?.();
                 const startX = e.clientX;
                 const startY = e.clientY;
                 const startWidth = this.panel.offsetWidth;
@@ -33470,11 +27882,11 @@
                 };
                 document.addEventListener('mousemove', onMove);
                 document.addEventListener('mouseup', onUp);
+                this.stopGesture = onUp;
             });
         }
 
         _toggleFloatingPanel() {
-            this._ensureFloatingPanel();
             if (this.isActive) this._deactivatePanel();
             else this._activatePanel();
         }
@@ -33563,26 +27975,12 @@
                 panel.appendChild(this._buildEquipmentSection());
                 panel.appendChild(this._buildTeasSection());
 
-                const simulateBtn = document.createElement('button');
-                simulateBtn.type = 'button';
-                simulateBtn.textContent = i18n_js.t('skillingOptimizer.simulateButton');
-                simulateBtn.style.cssText = `
-                margin-top: 12px; padding: 6px 20px;
-                background: ${config.COLOR_ACCENT}; color: #000;
-                border: none; border-radius: 4px;
-                font-size: 12px; font-weight: 700; cursor: pointer;
-            `;
-                simulateBtn.addEventListener('click', () => {
-                    simulateBtn.textContent = i18n_js.t('skillingOptimizer.simulatingButton');
-                    simulateBtn.disabled = true;
-                    requestAnimationFrame(() =>
-                        setTimeout(() => {
-                            this._runSimulation();
-                            simulateBtn.textContent = i18n_js.t('skillingOptimizer.simulateButton');
-                            simulateBtn.disabled = false;
-                        }, 0)
-                    );
-                });
+                const simulateBtn = makeRunButton(
+                    'skillingOptimizer.simulateButton',
+                    'skillingOptimizer.simulatingButton',
+                    () => this._runSimulation()
+                );
+                simulateBtn.style.marginTop = '12px';
                 panel.appendChild(simulateBtn);
 
                 const resultsArea = document.createElement('div');
@@ -33591,14 +27989,10 @@
                 this._resultsArea = resultsArea;
             } else {
                 // Loadout comparison selector
-                const compareRow = document.createElement('div');
-                compareRow.style.cssText = 'display: flex; align-items: center; gap: 8px; margin-bottom: 8px;';
-                const compareLabel = document.createElement('span');
-                compareLabel.textContent = i18n_js.t('skillingOptimizer.compareLabel');
-                compareLabel.style.cssText = 'color: rgba(255,255,255,0.5); font-size: 12px; width: 56px; flex-shrink: 0;';
+                const compareRow = makeControlRow(i18n_js.t('skillingOptimizer.compareLabel'));
+                compareRow.style.marginBottom = '8px';
                 const compareSelect = document.createElement('select');
-                compareSelect.style.cssText =
-                    'background: #2a2a2a; color: #fff; border: 1px solid rgba(255,255,255,0.2); border-radius: 4px; padding: 4px 8px; font-size: 12px; flex: 1; cursor: pointer;';
+                compareSelect.style.cssText = SELECT_CSS + ' flex: 1;';
                 const noneOpt = document.createElement('option');
                 noneOpt.value = '';
                 noneOpt.textContent = i18n_js.t('skillingOptimizer.compareNoneOption');
@@ -33632,154 +28026,108 @@
                     const name = compareSelect.value;
                     this.optimizerLoadout = name ? loadoutState.getUsableSnapshotByName(name) : null;
                 });
-                compareRow.appendChild(compareLabel);
                 compareRow.appendChild(compareSelect);
                 panel.appendChild(compareRow);
 
                 // Alchemy Gold/XP are priced against one real item (Coinify/Decompose/Transmute
-                // economics are entirely item-specific), so this Optimizer needs to know which one -
-                // it can't average across "all Alchemy actions" the way every other skill does (game
-                // data only defines 3 generic action templates for Alchemy, with no item baked in).
+                // economics are item-specific). The generic action templates contain no item.
                 // Default to whatever the player's live queue is running (see
                 // resolveActiveAlchemyItemContext); this picker lets them override it to plan ahead.
                 if (this.currentSkill === 'Alchemy') {
                     panel.appendChild(this._buildAlchemyItemOverrideRow());
                 }
 
-                const optimizeBtn = document.createElement('button');
-                optimizeBtn.type = 'button';
-                optimizeBtn.textContent = i18n_js.t('skillingOptimizer.optimizeButton');
-                optimizeBtn.style.cssText = `
-                padding: 6px 20px;
-                background: ${config.COLOR_ACCENT}; color: #000;
-                border: none; border-radius: 4px;
-                font-size: 12px; font-weight: 700; cursor: pointer;
-            `;
-
                 const resultsArea = document.createElement('div');
                 resultsArea.style.marginTop = '16px';
 
-                optimizeBtn.addEventListener('click', () => {
-                    optimizeBtn.textContent = i18n_js.t('skillingOptimizer.optimizingButton');
-                    optimizeBtn.disabled = true;
-                    requestAnimationFrame(() =>
-                        setTimeout(() => {
-                            // Build loadout item map for comparison. Keep an intentionally empty
-                            // loadout distinct from "no comparison", and never silently replace an
-                            // unavailable manual comparison with an empty/current-gear baseline.
-                            // Resolved before optimizeSkill() so BASELINE and every slot's CANDIDATE
-                            // score the exact same full loadout + drinks + selected actions.
-                            const loadoutItemMap = new Map();
-                            let compareDrinks = [];
-                            let hasUsableComparison = false;
-                            let unavailableComparisonName = null;
-                            if (this.optimizerLoadout) {
-                                const refreshedLoadout = loadoutState.resolveSnapshot(this.optimizerLoadout);
-                                if (refreshedLoadout?.isUsableForCalculation) {
-                                    this.optimizerLoadout = refreshedLoadout;
-                                    hasUsableComparison = true;
-                                    for (const eq of refreshedLoadout.equipment || []) {
-                                        if (!eq.itemHrid || !eq.itemLocationHrid || !Number.isFinite(eq.enhancementLevel)) {
-                                            hasUsableComparison = false;
-                                            unavailableComparisonName = refreshedLoadout.name;
-                                            loadoutItemMap.clear();
-                                            break;
-                                        }
-                                        loadoutItemMap.set(eq.itemLocationHrid, {
-                                            itemHrid: eq.itemHrid,
-                                            enhancementLevel: eq.enhancementLevel,
-                                        });
-                                    }
-                                    if (hasUsableComparison) {
-                                        compareDrinks = (refreshedLoadout.drinks || [])
-                                            .map((d) => d.itemHrid)
-                                            .filter(Boolean);
-                                    }
+                const optimizeBtn = makeRunButton(
+                    'skillingOptimizer.optimizeButton',
+                    'skillingOptimizer.optimizingButton',
+                    () => {
+                        // Build loadout item map for comparison. Keep an intentionally empty
+                        // loadout distinct from "no comparison", and never silently replace an
+                        // unavailable manual comparison with an empty/current-gear baseline.
+                        // Resolved before optimizeSkill() so BASELINE and every slot's CANDIDATE
+                        // score the exact same full loadout + drinks + selected actions.
+                        let loadoutItemMap = null;
+                        let compareDrinks = [];
+
+                        let unavailableComparisonName = null;
+                        if (this.optimizerLoadout) {
+                            const refreshedLoadout = loadoutState.resolveSnapshot(this.optimizerLoadout);
+                            if (refreshedLoadout?.isUsableForCalculation) {
+                                this.optimizerLoadout = refreshedLoadout;
+                                loadoutItemMap = selectedEquipment(refreshedLoadout);
+                                if (loadoutItemMap) {
+                                    compareDrinks = (refreshedLoadout.drinks || []).map((d) => d.itemHrid).filter(Boolean);
                                 } else {
-                                    unavailableComparisonName =
-                                        refreshedLoadout?.name ||
-                                        this.optimizerLoadout?.name ||
-                                        i18n_js.t('skillingOptimizer.selectedLoadoutFallbackName');
-                                    if (refreshedLoadout) this.optimizerLoadout = refreshedLoadout;
+                                    unavailableComparisonName = refreshedLoadout.name;
                                 }
+                            } else {
+                                unavailableComparisonName =
+                                    refreshedLoadout?.name ||
+                                    this.optimizerLoadout?.name ||
+                                    i18n_js.t('skillingOptimizer.selectedLoadoutFallbackName');
+                                if (refreshedLoadout) this.optimizerLoadout = refreshedLoadout;
                             }
+                        }
 
-                            const result = optimizeSkill(
+                        const result = optimizeSkill(
+                            this.currentSkill,
+                            this.currentLevel,
+                            this.selectedActionHrids,
+                            loadoutItemMap ? { equipment: loadoutItemMap, drinks: compareDrinks } : null,
+                            this.alchemyItemOverride
+                        );
+                        this.lastOptimizerResult = result;
+                        resultsArea.replaceChildren();
+                        if (!result) return;
+
+                        // Build equipment map using player's actual owned enhancement levels,
+                        // starting from the Compare loadout (when selected) rather than an empty
+                        // Map - otherwise any slot without an owned upgrade silently drops out of
+                        // this scenario entirely (no item at all), instead of keeping whatever the
+                        // compared loadout actually has equipped there. A recommended item the
+                        // player doesn't own at all is still unavailable, never a fictitious
+                        // achievable +0 - it's excluded from the *upgrade*, not from the baseline.
+                        const enhMap = buildOwnedEnhancementLevelMap();
+                        const achievableEquipment = buildAchievableEquipment(result.slots, enhMap, loadoutItemMap);
+
+                        // Performance with achievable equipment and optimal teas for each goal.
+                        // result.alchemyContext (resolved once inside optimizeSkill, from the
+                        // manual override or the player's live queue) must be reused here too, or
+                        // this second pass would silently fall back to the item-agnostic estimate.
+                        const search = (goal) =>
+                            findOptimalTeas(
                                 this.currentSkill,
-                                this.currentLevel,
+                                goal,
+                                null,
+                                null,
+                                null,
+                                result.alchemyContext,
+                                achievableEquipment,
                                 this.selectedActionHrids,
-                                hasUsableComparison ? { equipment: loadoutItemMap, drinks: compareDrinks } : null,
-                                this.alchemyItemOverride
+                                this.currentLevel
                             );
-                            this.lastOptimizerResult = result;
+                        const xpAchievable = search('xp');
+                        const goldAchievable = search('gold');
 
-                            // Build equipment map using player's actual owned enhancement levels,
-                            // starting from the Compare loadout (when selected) rather than an empty
-                            // Map - otherwise any slot without an owned upgrade silently drops out of
-                            // this scenario entirely (no item at all), instead of keeping whatever the
-                            // compared loadout actually has equipped there. A recommended item the
-                            // player doesn't own at all is still unavailable, never a fictitious
-                            // achievable +0 - it's excluded from the *upgrade*, not from the baseline.
-                            const enhMap = buildOwnedEnhancementLevelMap();
-                            const achievableEquipment = buildAchievableEquipment(
-                                result?.slots,
-                                enhMap,
-                                hasUsableComparison ? loadoutItemMap : null
-                            );
-
-                            // Performance with achievable equipment and optimal teas for each goal.
-                            // result.alchemyContext (resolved once inside optimizeSkill, from the
-                            // manual override or the player's live queue) must be reused here too, or
-                            // this second pass would silently fall back to the item-agnostic estimate.
-                            const xpAchievable = result
-                                ? findOptimalTeas(
-                                      this.currentSkill,
-                                      'xp',
-                                      null,
-                                      null,
-                                      null,
-                                      result.alchemyContext,
-                                      achievableEquipment,
-                                      this.selectedActionHrids,
-                                      this.currentLevel
-                                  )
-                                : null;
-                            const goldAchievable = result
-                                ? findOptimalTeas(
-                                      this.currentSkill,
-                                      'gold',
-                                      null,
-                                      null,
-                                      null,
-                                      result.alchemyContext,
-                                      achievableEquipment,
-                                      this.selectedActionHrids,
-                                      this.currentLevel
-                                  )
-                                : null;
-
-                            optimizeBtn.textContent = i18n_js.t('skillingOptimizer.optimizeButton');
-                            optimizeBtn.disabled = false;
-                            resultsArea.innerHTML = '';
-                            if (result) {
-                                this._renderOptimizerResults(
-                                    resultsArea,
-                                    result,
-                                    { xpResult: xpAchievable, goldResult: goldAchievable },
-                                    hasUsableComparison ? loadoutItemMap : null
-                                );
-                                if (unavailableComparisonName) {
-                                    const warning = document.createElement('div');
-                                    warning.textContent = i18n_js.t('skillingOptimizer.compareLoadoutUnavailableWarning', {
-                                        name: unavailableComparisonName,
-                                    });
-                                    warning.style.cssText = 'color:#f87171; font-size:11px; margin-bottom:8px;';
-                                    resultsArea.prepend(warning);
-                                }
-                            }
-                        }, 0)
-                    );
-                });
+                        this._renderOptimizerResults(
+                            resultsArea,
+                            result,
+                            { xpResult: xpAchievable, goldResult: goldAchievable },
+                            loadoutItemMap
+                        );
+                        if (unavailableComparisonName) {
+                            const warning = document.createElement('div');
+                            warning.textContent = i18n_js.t('skillingOptimizer.compareLoadoutUnavailableWarning', {
+                                name: unavailableComparisonName,
+                            });
+                            warning.style.cssText = 'color:#f87171; font-size:11px; margin-bottom:8px;';
+                            resultsArea.prepend(warning);
+                        }
+                    }
+                );
 
                 panel.appendChild(optimizeBtn);
                 panel.appendChild(resultsArea);
@@ -33803,15 +28151,7 @@
             const wrap = document.createElement('div');
             wrap.style.cssText = 'display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px;';
 
-            const row = document.createElement('div');
-            row.style.cssText = 'display: flex; align-items: center; gap: 8px;';
-            const label = document.createElement('span');
-            label.textContent = i18n_js.t('skillingOptimizer.alchemyItemLabel');
-            label.style.cssText = 'color: rgba(255,255,255,0.5); font-size: 12px; width: 56px; flex-shrink: 0;';
-            row.appendChild(label);
-
-            const selectCss =
-                'background: #2a2a2a; color: #fff; border: 1px solid rgba(255,255,255,0.2); border-radius: 4px; padding: 4px 8px; font-size: 12px; cursor: pointer;';
+            const row = makeControlRow(i18n_js.t('skillingOptimizer.alchemyItemLabel'));
 
             // A plain native <select> with ~900 alphabetically-sorted items (every alchemyDetail item
             // in the game) is unusable to scroll through - reuses the same searchable single-select
@@ -33832,10 +28172,7 @@
             itemBtn.style.color = this.alchemyItemOverride?.itemHrid ? '#fff' : 'rgba(255,255,255,0.5)';
             itemBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                if (this._picker) {
-                    this._closePicker();
-                    return;
-                }
+                if (this._picker) return this._closePicker();
                 items ??= getAlchemyItemOptions();
                 this._openItemPicker(
                     itemBtn,
@@ -33852,13 +28189,9 @@
             row.appendChild(itemBtn);
 
             const typeSelect = document.createElement('select');
-            typeSelect.style.cssText = selectCss + ' width: 100px; flex-shrink: 0;';
-            for (const [value, name] of [
-                ['decompose', i18n_js.t('skillingOptimizer.alchemyTypeDecompose')],
-                ['coinify', i18n_js.t('skillingOptimizer.alchemyTypeCoinify')],
-                ['transmute', i18n_js.t('skillingOptimizer.alchemyTypeTransmute')],
-                ['unrefine', i18n_js.t('skillingOptimizer.alchemyTypeUnrefine')],
-            ]) {
+            typeSelect.style.cssText = SELECT_CSS + ' width: 100px; flex-shrink: 0;';
+            for (const [value, key] of Object.entries(ALCHEMY_TYPE_KEYS)) {
+                const name = i18n_js.t(key);
                 const opt = document.createElement('option');
                 opt.value = value;
                 opt.textContent = name;
@@ -33873,7 +28206,7 @@
             levelInput.max = '20';
             levelInput.value = String(this.alchemyItemOverride?.enhancementLevel || 0);
             levelInput.title = i18n_js.t('skillingOptimizer.alchemyEnhancementLevelTooltip');
-            levelInput.style.cssText = selectCss + ' width: 44px; flex-shrink: 0; cursor: text;';
+            levelInput.style.cssText = SELECT_CSS + ' width: 44px; flex-shrink: 0; cursor: text;';
             row.appendChild(levelInput);
             wrap.appendChild(row);
 
@@ -33903,16 +28236,6 @@
             const wrap = document.createElement('div');
             wrap.style.cssText = 'display: flex; flex-direction: column; gap: 7px;';
 
-            const makeRow = (labelText) => {
-                const row = document.createElement('div');
-                row.style.cssText = 'display: flex; align-items: center; gap: 8px;';
-                const label = document.createElement('span');
-                label.textContent = labelText;
-                label.style.cssText = 'color: rgba(255,255,255,0.5); font-size: 12px; width: 56px; flex-shrink: 0;';
-                row.appendChild(label);
-                return row;
-            };
-
             const inputCss = `
             background: #2a2a2a; color: #fff;
             border: 1px solid rgba(255,255,255,0.2); border-radius: 4px;
@@ -33920,7 +28243,7 @@
         `;
 
             // Skill
-            const skillRow = makeRow(i18n_js.t('skillingOptimizer.skillLabel'));
+            const skillRow = makeControlRow(i18n_js.t('skillingOptimizer.skillLabel'));
             const skillSelect = document.createElement('select');
             skillSelect.style.cssText = inputCss + ' flex: 1; cursor: pointer;';
             for (const s of SKILL_NAMES) {
@@ -33934,7 +28257,7 @@
             wrap.appendChild(skillRow);
 
             // Level
-            const levelRow = makeRow(i18n_js.t('skillingOptimizer.levelLabel'));
+            const levelRow = makeControlRow(i18n_js.t('skillingOptimizer.levelLabel'));
             const levelInput = document.createElement('input');
             levelInput.type = 'number';
             levelInput.min = '1';
@@ -33946,7 +28269,7 @@
 
             // Loadout (simulator only)
             if (this.currentMode === 'simulator') {
-                const loadoutRow = makeRow(i18n_js.t('skillingOptimizer.loadoutLabel'));
+                const loadoutRow = makeControlRow(i18n_js.t('skillingOptimizer.loadoutLabel'));
                 const loadoutSelect = document.createElement('select');
                 loadoutSelect.style.cssText = inputCss + ' flex: 1; cursor: pointer;';
                 this._populateLoadoutSelect(loadoutSelect);
@@ -33974,12 +28297,10 @@
                     }
                 });
             }
-            // Actions - meaningless for Alchemy: its "actions" are just 4 generic action-type
-            // templates with no item baked in (see getAlchemyItemOptions's doc), so this selector
-            // can't narrow anything the Alchemy Item row above doesn't already cover, and having both
-            // visible reads as two competing controls for the same thing.
+            // Alchemy uses generic action templates. The item selector already chooses the action type.
+            let refreshActionLabel;
             if (this.currentSkill !== 'Alchemy') {
-                const actionsRow = makeRow(i18n_js.t('skillingOptimizer.actionsLabel'));
+                const actionsRow = makeControlRow(i18n_js.t('skillingOptimizer.actionsLabel'));
                 actionsRow.style.position = 'relative';
                 const actionBtn = document.createElement('button');
                 actionBtn.type = 'button';
@@ -33996,29 +28317,24 @@
                     const n = [...this.selectedActionHrids].filter((hrid) => known.has(hrid)).length;
                     return `${n} / ${all.length}`;
                 };
-                actionBtn.textContent = getActionLabel();
-                this._actionBtn = actionBtn;
-                this._actionBtnGetLabel = getActionLabel;
+                refreshActionLabel = () => {
+                    actionBtn.textContent = getActionLabel();
+                };
+                refreshActionLabel();
 
                 actionBtn.addEventListener('click', (e) => {
                     e.stopPropagation();
-                    if (this._picker) {
-                        this._closePicker();
-                        return;
-                    }
+                    if (this._picker) return this._closePicker();
                     this._openActionPicker(actionBtn, getActionLabel);
                 });
                 actionsRow.appendChild(actionBtn);
                 wrap.appendChild(actionsRow);
-            } else {
-                this._actionBtn = null;
-                this._actionBtnGetLabel = null;
             }
 
             // Wire up skill/level changes
             const resetActions = () => {
                 this.selectedActionHrids = null;
-                if (this._actionBtn) this._actionBtn.textContent = this._actionBtnGetLabel();
+                refreshActionLabel?.();
                 this._closePicker();
             };
 
@@ -34026,10 +28342,6 @@
                 this.currentSkill = skillSelect.value;
                 this.currentLevel = getPlayerSkillLevel(this.currentSkill);
                 this.selectedActionHrids = null;
-                // Retargets equipment/teas/Compare for the new Skill (never carries the previous
-                // Skill's gear/drinks/Compare forward) - _retargetedForSkill still holds the old
-                // Skill name here, so this always fires on a real change.
-                this._ensureRetargetedForCurrentSkill();
                 this._rebuildPanel();
             });
 
@@ -34086,28 +28398,18 @@
 
             // Build the imported equipment transactionally so a broken/unresolved numeric value
             // can never partially replace the simulator with a plausible +0 setup.
-            const nextEquipment = new Map();
-            for (const eq of snap.equipment || []) {
-                if (!eq.itemHrid || !eq.itemLocationHrid || !Number.isFinite(eq.enhancementLevel)) return false;
-                nextEquipment.set(eq.itemLocationHrid, {
-                    itemHrid: eq.itemHrid,
-                    enhancementLevel: eq.enhancementLevel,
-                });
-            }
+            const nextEquipment = selectedEquipment(snap);
+            if (!nextEquipment) return false;
 
             this.equipment = nextEquipment;
 
             // Loading a snapshot is an explicit one-time import into the editable simulator.
-            this.teas = [
-                snap.drinks?.[0]?.itemHrid || null,
-                snap.drinks?.[1]?.itemHrid || null,
-                snap.drinks?.[2]?.itemHrid || null,
-            ];
+            this.teas = simulatorDrinks(snap);
 
             // Update slot UI
             for (const [locationHrid, refs] of this._slotBtns) {
                 const eq = this.equipment.get(locationHrid);
-                this._updateSlotUI(locationHrid, refs, eq?.itemHrid || null, eq?.enhancementLevel ?? 0);
+                this._updateSlotUI(refs, eq?.itemHrid || null, eq?.enhancementLevel ?? 0);
             }
 
             // Update tea UI
@@ -34115,7 +28417,7 @@
                 const refs = this._teaBtns[i];
                 if (!refs) continue;
                 const hrid = this.teas[i];
-                this._updateTeaUI(i, refs, hrid);
+                this._updateSlotUI(refs, hrid);
             }
             this._simulatorLoadoutName = name;
             this._simulatorLoadoutUnavailableName = null;
@@ -34139,18 +28441,9 @@
             }
 
             const snap = selection.snapshot;
-            const equipment = new Map();
-            for (const eq of snap.equipment || []) {
-                if (!eq.itemHrid || !eq.itemLocationHrid || !Number.isFinite(eq.enhancementLevel)) {
-                    return { status: 'unavailable', name: snap.name };
-                }
-                equipment.set(eq.itemLocationHrid, { itemHrid: eq.itemHrid, enhancementLevel: eq.enhancementLevel });
-            }
-            const drinks = [
-                snap.drinks?.[0]?.itemHrid || null,
-                snap.drinks?.[1]?.itemHrid || null,
-                snap.drinks?.[2]?.itemHrid || null,
-            ];
+            const equipment = selectedEquipment(snap);
+            if (!equipment) return { status: 'unavailable', name: snap.name };
+            const drinks = simulatorDrinks(snap);
             return { status: 'usable', name: snap.name, equipment, drinks };
         }
 
@@ -34215,24 +28508,10 @@
             const currentHrid = eq?.itemHrid || null;
             const currentEnh = eq?.enhancementLevel ?? 0;
 
-            const row = document.createElement('div');
-            row.style.cssText = 'display: flex; align-items: center; gap: 6px; padding: 2px 0;';
-
-            const label = document.createElement('span');
-            label.textContent = getItemLocationName(locationHrid, SLOT_DISPLAY_NAMES[locationHrid] || locationHrid);
-            label.style.cssText =
-                'font-size: 10px; color: rgba(255,255,255,0.35); width: 58px; flex-shrink: 0; text-transform: uppercase; letter-spacing: 0.04em;';
-            row.appendChild(label);
-
-            const nameBtn = document.createElement('button');
-            nameBtn.type = 'button';
-            nameBtn.style.cssText = `
-            flex: 1; padding: 3px 6px; font-size: 11px; text-align: left;
-            background: #2a2a2a; color: ${currentHrid ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.25)'};
-            border: 1px solid rgba(255,255,255,0.15); border-radius: 3px;
-            cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-        `;
-            nameBtn.textContent = currentHrid ? this._getItemName(currentHrid) || currentHrid : '—';
+            const { row, nameBtn, clearBtn } = this._makeSlotControls(
+                getItemLocationName(locationHrid, SLOT_DISPLAY_NAMES[locationHrid] || locationHrid),
+                currentHrid
+            );
 
             const enhInput = document.createElement('input');
             enhInput.type = 'number';
@@ -34252,26 +28531,14 @@
                 if (existing) existing.enhancementLevel = level;
             });
 
-            const clearBtn = document.createElement('button');
-            clearBtn.type = 'button';
-            clearBtn.textContent = '✕';
-            clearBtn.style.cssText = `
-            padding: 2px 5px; font-size: 10px; cursor: pointer;
-            background: transparent; color: rgba(255,255,255,0.3);
-            border: 1px solid rgba(255,255,255,0.15); border-radius: 3px;
-            display: ${currentHrid ? 'block' : 'none'};
-        `;
             clearBtn.addEventListener('click', () => {
                 this.equipment.delete(locationHrid);
-                this._updateSlotUI(locationHrid, { nameBtn, enhInput, clearBtn }, null, 0);
+                this._updateSlotUI({ nameBtn, enhInput, clearBtn }, null, 0);
             });
 
             nameBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                if (this._picker) {
-                    this._closePicker();
-                    return;
-                }
+                if (this._picker) return this._closePicker();
                 const items = getItemsForSlot(locationHrid, this.currentSkill);
                 this._openItemPicker(nameBtn, items, this.equipment.get(locationHrid)?.itemHrid || null, (hrid) => {
                     if (hrid) {
@@ -34279,7 +28546,7 @@
                     } else {
                         this.equipment.delete(locationHrid);
                     }
-                    this._updateSlotUI(locationHrid, { nameBtn, enhInput, clearBtn }, hrid, 0);
+                    this._updateSlotUI({ nameBtn, enhInput, clearBtn }, hrid, 0);
                 });
             });
 
@@ -34291,13 +28558,45 @@
             return row;
         }
 
-        _updateSlotUI(locationHrid, refs, itemHrid, enhLevel) {
+        _makeSlotControls(labelText, currentHrid) {
+            const row = document.createElement('div');
+            row.style.cssText = 'display: flex; align-items: center; gap: 6px; padding: 2px 0;';
+
+            const label = document.createElement('span');
+            label.textContent = labelText;
+            label.style.cssText =
+                'font-size: 10px; color: rgba(255,255,255,0.35); width: 58px; flex-shrink: 0; text-transform: uppercase; letter-spacing: 0.04em;';
+            row.appendChild(label);
+
+            const nameBtn = document.createElement('button');
+            nameBtn.type = 'button';
+            nameBtn.style.cssText = `
+            flex: 1; padding: 3px 6px; font-size: 11px; text-align: left;
+            background: #2a2a2a;
+            border: 1px solid rgba(255,255,255,0.15); border-radius: 3px;
+            cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        `;
+            const clearBtn = document.createElement('button');
+            clearBtn.type = 'button';
+            clearBtn.textContent = '✕';
+            clearBtn.style.cssText = `
+            padding: 2px 5px; font-size: 10px; cursor: pointer;
+            background: transparent; color: rgba(255,255,255,0.3);
+            border: 1px solid rgba(255,255,255,0.15); border-radius: 3px;
+        `;
+            this._updateSlotUI({ nameBtn, clearBtn }, currentHrid);
+            return { row, nameBtn, clearBtn };
+        }
+
+        _updateSlotUI(refs, itemHrid, enhLevel) {
             const { nameBtn, enhInput, clearBtn } = refs;
             const name = itemHrid ? this._getItemName(itemHrid) || itemHrid : null;
             nameBtn.textContent = name || '—';
             nameBtn.style.color = itemHrid ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.25)';
-            enhInput.value = String(enhLevel);
-            enhInput.style.display = itemHrid ? 'block' : 'none';
+            if (enhInput) {
+                enhInput.value = String(enhLevel);
+                enhInput.style.display = itemHrid ? 'block' : 'none';
+            }
             clearBtn.style.display = itemHrid ? 'block' : 'none';
         }
 
@@ -34321,49 +28620,22 @@
         _buildTeaRow(index) {
             const currentHrid = this.teas[index];
 
-            const row = document.createElement('div');
-            row.style.cssText = 'display: flex; align-items: center; gap: 6px; padding: 2px 0;';
-
-            const label = document.createElement('span');
-            label.textContent = i18n_js.t('skillingOptimizer.teaSlotLabel', { index: index + 1 });
-            label.style.cssText =
-                'font-size: 10px; color: rgba(255,255,255,0.35); width: 58px; flex-shrink: 0; text-transform: uppercase; letter-spacing: 0.04em;';
-            row.appendChild(label);
-
-            const nameBtn = document.createElement('button');
-            nameBtn.type = 'button';
-            nameBtn.style.cssText = `
-            flex: 1; padding: 3px 6px; font-size: 11px; text-align: left;
-            background: #2a2a2a; color: ${currentHrid ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.25)'};
-            border: 1px solid rgba(255,255,255,0.15); border-radius: 3px;
-            cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-        `;
-            nameBtn.textContent = currentHrid ? this._getItemName(currentHrid) || currentHrid : '—';
-
-            const clearBtn = document.createElement('button');
-            clearBtn.type = 'button';
-            clearBtn.textContent = '✕';
-            clearBtn.style.cssText = `
-            padding: 2px 5px; font-size: 10px; cursor: pointer;
-            background: transparent; color: rgba(255,255,255,0.3);
-            border: 1px solid rgba(255,255,255,0.15); border-radius: 3px;
-            display: ${currentHrid ? 'block' : 'none'};
-        `;
+            const { row, nameBtn, clearBtn } = this._makeSlotControls(
+                i18n_js.t('skillingOptimizer.teaSlotLabel', { index: index + 1 }),
+                currentHrid
+            );
             clearBtn.addEventListener('click', () => {
                 this.teas[index] = null;
-                this._updateTeaUI(index, { nameBtn, clearBtn }, null);
+                this._updateSlotUI({ nameBtn, clearBtn }, null);
             });
 
             nameBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                if (this._picker) {
-                    this._closePicker();
-                    return;
-                }
+                if (this._picker) return this._closePicker();
                 const drinks = getSkillDrinkItems();
                 this._openItemPicker(nameBtn, drinks, this.teas[index], (hrid) => {
                     this.teas[index] = hrid;
-                    this._updateTeaUI(index, { nameBtn, clearBtn }, hrid);
+                    this._updateSlotUI({ nameBtn, clearBtn }, hrid);
                 });
             });
 
@@ -34372,14 +28644,6 @@
 
             this._teaBtns[index] = { nameBtn, clearBtn };
             return row;
-        }
-
-        _updateTeaUI(index, refs, hrid) {
-            const { nameBtn, clearBtn } = refs;
-            const name = hrid ? this._getItemName(hrid) || hrid : null;
-            nameBtn.textContent = name || '—';
-            nameBtn.style.color = hrid ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.25)';
-            clearBtn.style.display = hrid ? 'block' : 'none';
         }
 
         // -------------------------------------------------------------------------
@@ -34475,17 +28739,7 @@
             document.body.appendChild(popup);
             this._picker = popup;
 
-            const closeHandler = (e) => {
-                if (!popup.contains(e.target) && e.target !== anchorEl) {
-                    this._closePicker();
-                    document.removeEventListener('click', closeHandler, true);
-                }
-            };
-            const timer = setTimeout(() => document.addEventListener('click', closeHandler, true), 100);
-            this._pickerCleanup = () => {
-                clearTimeout(timer);
-                document.removeEventListener('click', closeHandler, true);
-            };
+            this._watchPicker(popup, anchorEl);
 
             search.focus();
         }
@@ -34530,6 +28784,19 @@
             return row;
         }
 
+        _watchPicker(popup, anchorEl) {
+            const closeHandler = (e) => {
+                if (!popup.contains(e.target) && e.target !== anchorEl) {
+                    this._closePicker();
+                }
+            };
+            const timer = setTimeout(() => document.addEventListener('click', closeHandler, true), 100);
+            this._pickerCleanup = () => {
+                clearTimeout(timer);
+                document.removeEventListener('click', closeHandler, true);
+            };
+        }
+
         _closePicker() {
             if (this._pickerCleanup) {
                 this._pickerCleanup();
@@ -34557,23 +28824,19 @@
             box-shadow: 0 4px 16px rgba(0,0,0,0.5); font-size: 12px;
         `;
 
-            const makeRow = (label, checked, disabled, onToggle) => {
+            const makeRow = (label, checked, onToggle) => {
                 const row = document.createElement('label');
                 row.style.cssText = `
                 display: flex !important; width: 100% !important; box-sizing: border-box;
                 align-items: center; gap: 8px; padding: 5px 10px;
-                cursor: ${'pointer'};
-                color: ${'rgba(255,255,255,0.85)'};
-                ${''}
+                cursor: pointer;
+                color: rgba(255,255,255,0.85);
             `;
-                {
-                    row.addEventListener('mouseenter', () => (row.style.background = 'rgba(255,255,255,0.06)'));
-                    row.addEventListener('mouseleave', () => (row.style.background = ''));
-                }
+                row.addEventListener('mouseenter', () => (row.style.background = 'rgba(255,255,255,0.06)'));
+                row.addEventListener('mouseleave', () => (row.style.background = ''));
                 const cb = document.createElement('input');
                 cb.type = 'checkbox';
                 cb.checked = checked;
-                cb.disabled = disabled;
                 cb.addEventListener('change', () => onToggle(cb.checked));
                 row.appendChild(cb);
                 const text = document.createElement('span');
@@ -34585,25 +28848,11 @@
             const allChecked = this.selectedActionHrids === null;
             const itemRows = [];
 
-            const { row: allRow, cb: allCb } = makeRow(
-                i18n_js.t('skillingOptimizer.allActionsOption'),
-                allChecked,
-                false,
-                (checked) => {
-                    if (checked) {
-                        this.selectedActionHrids = null;
-                        itemRows.forEach(({ cb }) => {
-                            cb.checked = true;
-                        });
-                    } else {
-                        this.selectedActionHrids = new Set();
-                        itemRows.forEach(({ cb }) => {
-                            cb.checked = false;
-                        });
-                    }
-                    anchorBtn.textContent = getBtnLabel();
-                }
-            );
+            const { row: allRow, cb: allCb } = makeRow(i18n_js.t('skillingOptimizer.allActionsOption'), allChecked, (checked) => {
+                this.selectedActionHrids = checked ? null : new Set();
+                for (const { cb, available } of itemRows) cb.checked = checked && available;
+                anchorBtn.textContent = getBtnLabel();
+            });
             allRow.style.cssText += ' font-weight: 600; border-bottom: 1px solid rgba(255,255,255,0.1);';
             popup.appendChild(allRow);
 
@@ -34645,7 +28894,7 @@
                           name: localizedActionName,
                           level: action.requiredLevel,
                       });
-                const { row, cb } = makeRow(label, isChecked, false, (checked) => {
+                const { row, cb } = makeRow(label, isChecked, (checked) => {
                     if (this.selectedActionHrids === null) {
                         this.selectedActionHrids = new Set(available.map((a) => a.hrid));
                     }
@@ -34665,7 +28914,12 @@
                     }
                     anchorBtn.textContent = getBtnLabel();
                 });
-                itemRows.push({ cb, row, name: `${action.name} ${localizedActionName}`.toLowerCase() });
+                itemRows.push({
+                    cb,
+                    row,
+                    available: action.available,
+                    name: `${action.name} ${localizedActionName}`.toLowerCase(),
+                });
                 popup.appendChild(row);
             }
 
@@ -34674,17 +28928,7 @@
             this._picker = popup;
             searchInput.focus();
 
-            const closeHandler = (e) => {
-                if (!popup.contains(e.target) && e.target !== anchorBtn) {
-                    this._closePicker();
-                    document.removeEventListener('click', closeHandler, true);
-                }
-            };
-            const timer = setTimeout(() => document.addEventListener('click', closeHandler, true), 100);
-            this._pickerCleanup = () => {
-                clearTimeout(timer);
-                document.removeEventListener('click', closeHandler, true);
-            };
+            this._watchPicker(popup, anchorBtn);
         }
 
         // -------------------------------------------------------------------------
@@ -34722,18 +28966,6 @@
             const stats = document.createElement('div');
             stats.style.cssText = 'display: flex; gap: 20px; margin-bottom: 8px;';
 
-            const makeStat = (label, value, color, isIncomplete = false, isOutlier = false) => {
-                const el = document.createElement('div');
-                const valueText = isIncomplete
-                    ? i18n_js.t('skillingOptimizer.incompleteValueSuffix', { value: formatters_js.formatKMB(value) })
-                    : formatters_js.formatKMB(value);
-                el.innerHTML = `
-                <div style="font-size:10px;color:rgba(255,255,255,0.4);text-transform:uppercase;letter-spacing:.05em;margin-bottom:2px;">${label}</div>
-                <div style="font-size:15px;font-weight:700;color:${color};">${valueText}${warningIcon_js.buildOutlierPriceWarningIcon(isOutlier)}</div>
-            `;
-                return el;
-            };
-
             // Multi-action Results are an equal-weight arithmetic average across the fixed selected
             // cohort - label it as such so it is never mistaken for one real action's exact rate.
             const selectedCount =
@@ -34742,14 +28974,14 @@
             const isMultiAction = selectedCount > 1;
 
             stats.appendChild(
-                makeStat(
+                this._makeStat(
                     isMultiAction ? i18n_js.t('skillingOptimizer.avgXpPerHourStat') : i18n_js.t('skillingOptimizer.xpPerHourStat'),
                     result.xpPerHour,
                     config.COLOR_INFO
                 )
             );
             stats.appendChild(
-                makeStat(
+                this._makeStat(
                     isMultiAction ? i18n_js.t('skillingOptimizer.avgGoldPerHourStat') : i18n_js.t('skillingOptimizer.goldPerHourStat'),
                     result.goldPerHour,
                     config.COLOR_PROFIT,
@@ -34807,13 +29039,7 @@
          * @returns {string}
          */
         _getAlchemyTypeName(actionType) {
-            const keys = {
-                decompose: 'skillingOptimizer.alchemyTypeDecompose',
-                coinify: 'skillingOptimizer.alchemyTypeCoinify',
-                transmute: 'skillingOptimizer.alchemyTypeTransmute',
-                unrefine: 'skillingOptimizer.alchemyTypeUnrefine',
-            };
-            const key = keys[actionType];
+            const key = ALCHEMY_TYPE_KEYS[actionType];
             return key ? i18n_js.t(key) : actionType;
         }
 
@@ -34834,7 +29060,7 @@
             }
 
             // Ranked by the same "first breakpoint that beats baseline" upgrade the row itself
-            // displays (see _renderSlotRow's Compare-mode suggestedEntry search), so "value" always
+            // displays (see _appendSlotTableRows), so the sort value always
             // describes the exact upgrade shown, not a different aggregate number.
             const metricsByLocation = new Map(
                 slotEntries.map(([locationHrid, slotData]) => [
@@ -34843,14 +29069,10 @@
                 ])
             );
 
-            const sortRow = document.createElement('div');
-            sortRow.style.cssText = 'display: flex; align-items: center; gap: 8px; margin-bottom: 10px;';
-            const sortLabel = document.createElement('span');
-            sortLabel.textContent = i18n_js.t('skillingOptimizer.sortLabel');
-            sortLabel.style.cssText = 'color: rgba(255,255,255,0.5); font-size: 12px; width: 56px; flex-shrink: 0;';
+            const sortRow = makeControlRow(i18n_js.t('skillingOptimizer.sortLabel'));
+            sortRow.style.marginBottom = '10px';
             const sortSelect = document.createElement('select');
-            sortSelect.style.cssText =
-                'background: #2a2a2a; color: #fff; border: 1px solid rgba(255,255,255,0.2); border-radius: 4px; padding: 4px 8px; font-size: 12px; flex: 1; cursor: pointer;';
+            sortSelect.style.cssText = SELECT_CSS + ' flex: 1;';
             for (const mode of getSortModes()) {
                 const opt = document.createElement('option');
                 opt.value = mode.value;
@@ -34858,7 +29080,6 @@
                 if (mode.value === this.optimizerSortMode) opt.selected = true;
                 sortSelect.appendChild(opt);
             }
-            sortRow.appendChild(sortLabel);
             sortRow.appendChild(sortSelect);
             container.appendChild(sortRow);
 
@@ -34919,9 +29140,6 @@
                         )
                     );
                 container.appendChild(statsRow);
-            }
-
-            if (hasXp || hasGold) {
                 const teasSection = document.createElement('div');
                 teasSection.style.marginTop = '14px';
                 teasSection.appendChild(this._makeSectionHeader(i18n_js.t('skillingOptimizer.optimalTeasHeader')));
@@ -34950,7 +29168,7 @@
         /**
          * Per-slot metrics for the Equipment Progression sort control, derived from the same first
          * breakpoint that beats baseline already used for the Compare-mode single-suggestion line
-         * (see _renderSlotRow) - so every sort mode ranks the exact upgrade the row displays, not a
+         * (see _appendSlotTableRows), so every sort mode ranks the upgrade displayed, not a
          * separately-derived number. `entry: null` means every breakpoint failed the safety filter
          * below (guarded against by construction today, see engine.js's own-slot inclusion check),
          * and is treated as unranked (see _sortValueFor).
@@ -34960,10 +29178,7 @@
          * @returns {{entry: Object|null, xpDelta: number, goldDelta: number, cost: number, xpPct: number, goldPct: number, xpPerMillion: number|null, paybackHours: number|null, xpRatio: number|null, profitRatio: number|null}}
          */
         _computeSlotMetrics(slotData, xpBaseline, goldBaseline) {
-            const entry = slotData.progression.find((e) => {
-                if (!e.itemHrid) return false;
-                return e.xpScore - xpBaseline > 0 || e.goldScore - goldBaseline > 0;
-            });
+            const entry = firstImprovement(slotData, xpBaseline, goldBaseline);
             if (!entry) {
                 return {
                     entry: null,
@@ -34983,9 +29198,8 @@
             const goldDelta = entry.goldScore - goldBaseline;
             const xpPct = xpBaseline > 0 && xpDelta > 0 ? (xpDelta / xpBaseline) * 100 : 0;
             const goldPct = goldBaseline > 0 && goldDelta > 0 ? (goldDelta / goldBaseline) * 100 : 0;
-            // Mirrors _makeCostPaybackEl's own gating (incomplete price / non-positive delta never
-            // backs a ratio) - a zero net cost with a real gain is the best possible ratio (Infinity
-            // / instant payback), not "no ratio".
+            // A missing cost or non-positive gain cannot back payback or XP per million.
+            // A known free gain has instant payback and infinite XP per million.
             const xpPerMillion =
                 entry.costIsIncomplete || xpDelta <= 0
                     ? null
@@ -34994,7 +29208,7 @@
                       : Infinity;
             const paybackHours =
                 entry.costIsIncomplete || goldDelta <= 0 ? null : entry.cost > 0 ? entry.cost / goldDelta : 0;
-            // Same gating and formula as _makeXpRatioCell/_makeProfitRatioCell (the table's own
+            // Same gating and formula as _makeRatioCell (the table's own
             // displayed columns) - cost must be strictly positive since the gold-per-fixed-gain ratio
             // is meaningless at zero cost, unlike xpPerMillion/paybackHours above which treat a free
             // gain as the best case.
@@ -35055,13 +29269,6 @@
          * pushing its own numbers out of alignment.
          * @param {Array<[string, Object]>} orderedEntries - [locationHrid, slotData] pairs, already sorted
          * @param {Map|null} loadoutItemMap - Compare loadout equipment, or null with none selected
-         * @param {number} xpBaseline
-         * @param {number} goldBaseline
-         * @returns {HTMLTableElement}
-         */
-        /**
-         * @param {Array<[string, Object]>} orderedEntries
-         * @param {Map|null} loadoutItemMap
          * @param {number} xpBaseline
          * @param {number} goldBaseline
          * @param {Object|null} [houseRoomCandidate] - optimizeSkill()'s one-off house-room upgrade
@@ -35154,11 +29361,11 @@
         }
 
         /**
-         * Slot label + ✓/≠ Compare-loadout diff indicator, shared by both the Compare-mode single row
-         * and the first tier row of the no-compare grouped view.
+         * Slot label and diff indicator for Compare mode.
          * @param {HTMLElement} nameTd
          */
-        _appendSlotLabelWithDiff(nameTd, slotName, loadoutItemHrid, optimalItemHrid, loadoutEntry) {
+        _appendSlotLabelWithDiff(nameTd, slotName, optimalItemHrid, loadoutEntry) {
+            const loadoutItemHrid = loadoutEntry?.itemHrid ?? null;
             const slotLabel = document.createElement('span');
             slotLabel.style.cssText =
                 'font-size: 10px; color: rgba(255,255,255,0.38); text-transform: uppercase; letter-spacing: 0.04em;';
@@ -35195,10 +29402,7 @@
             if (loadoutEntry) {
                 // Single-line "current → suggested" comparison, matching the Combat Sim Upgrade
                 // Advisor's convention - find the first breakpoint where switching has a real gain.
-                const suggestedEntry = slotData.progression.find((entry) => {
-                    if (!entry.itemHrid) return false;
-                    return entry.xpScore - xpBaseline > 0 || entry.goldScore - goldBaseline > 0;
-                });
+                const suggestedEntry = firstImprovement(slotData, xpBaseline, goldBaseline);
 
                 const tr = document.createElement('tr');
                 tr.style.cssText = topBorder;
@@ -35207,7 +29411,6 @@
                 this._appendSlotLabelWithDiff(
                     nameTd,
                     getItemLocationName(slotData.locationHrid, slotData.name),
-                    loadoutItemHrid,
                     optimalItemHrid,
                     loadoutEntry
                 );
@@ -35273,7 +29476,7 @@
                         nameTd.appendChild(slotLabel);
                     }
 
-                    const isLast = i === tiers.length - 1;
+                    const isLast = i === tiers.length - 1 && slotData.progression.at(-1)?.itemHrid;
                     const range = document.createElement('span');
                     range.style.cssText = 'color: rgba(255,255,255,0.35); margin-right: 6px;';
                     range.textContent = isLast ? `+${tier.fromLevel}+` : `+${tier.fromLevel}–+${tier.toLevel}`;
@@ -35308,7 +29511,7 @@
         }
 
         /**
-         * FAIL C / OPT-27: a required market price for this recommendation is unresolved, so its score
+         * OPT-27: a required market price for this recommendation is unresolved, so its score
          * is incomplete - not a verified exact ranking. Mirrors the existing Results "(incomplete)"
          * wording (_makeStat) rather than silently presenting an unresolved-price score as exact.
          * Also flags when a resolved price was substituted by the market-data outlier guard -
@@ -35348,9 +29551,9 @@
 
             tr.appendChild(this._makeCostCell(cost, costIsIncomplete, spriteUrl));
             tr.appendChild(this._makeDeltaCell(goldDelta, goldBaseline, spriteUrl));
-            tr.appendChild(this._makeProfitRatioCell(goldDelta, goldBaseline, cost, costIsIncomplete));
+            tr.appendChild(this._makeRatioCell(goldDelta, goldBaseline, cost, costIsIncomplete));
             tr.appendChild(this._makeDeltaCell(xpDelta, xpBaseline, null));
-            tr.appendChild(this._makeXpRatioCell(xpDelta, xpBaseline, cost, costIsIncomplete));
+            tr.appendChild(this._makeRatioCell(xpDelta, xpBaseline, cost, costIsIncomplete));
             tr.appendChild(this._makePaybackCell(cost, costIsIncomplete, goldDelta));
         }
 
@@ -35446,38 +29649,16 @@
         }
 
         /**
-         * "G/0.01% Exp/Hr" cell - how much gold this recommendation costs per 0.01 percentage point
-         * of XP/hr gain over baseline (lower is better). Mirrors "G/0.01% Profit" below exactly -
-         * previously this column showed XP/hr gained per fixed 1M gold spent, which reads as ~0-1
-         * for most upgrades once XP/hr baselines are large, losing precision exactly where it
-         * mattered; this fixed-percentage-of-gain framing stays meaningful regardless of scale.
-         * @param {number} xpDelta
-         * @param {number} xpBaseline
+         * Gold cost per 0.01 percentage point of XP/hr or Gold/hr gain over baseline.
+         * @param {number} delta
+         * @param {number} baseline
          * @param {number} cost
          * @param {boolean} costIsIncomplete
          * @returns {HTMLElement}
          */
-        _makeXpRatioCell(xpDelta, xpBaseline, cost, costIsIncomplete) {
-            if (!(cost > 0 && xpDelta > 0 && xpBaseline > 0)) return this._dashCell();
-            const pctPoints = (xpDelta / xpBaseline) * 100;
-            const goldPer001Pct = cost / (pctPoints / 0.01);
-            const approxPrefix = costIsIncomplete ? '~' : '';
-            return this._tdText(`${approxPrefix}${formatters_js.formatKMB(goldPer001Pct)}`, 'color: rgba(255,255,255,0.6);');
-        }
-
-        /**
-         * "G/0.01% Profit" cell - how much gold this recommendation costs per 0.01 percentage point
-         * of Gold/hr gain over baseline (lower is better). Same cost-per-fixed-gain formula as the
-         * XP ratio column above, just against the Gold/hr baseline instead of XP/hr.
-         * @param {number} goldDelta
-         * @param {number} goldBaseline
-         * @param {number} cost
-         * @param {boolean} costIsIncomplete
-         * @returns {HTMLElement}
-         */
-        _makeProfitRatioCell(goldDelta, goldBaseline, cost, costIsIncomplete) {
-            if (!(cost > 0 && goldDelta > 0 && goldBaseline > 0)) return this._dashCell();
-            const pctPoints = (goldDelta / goldBaseline) * 100;
+        _makeRatioCell(delta, baseline, cost, costIsIncomplete) {
+            if (!(cost > 0 && delta > 0 && baseline > 0)) return this._dashCell();
+            const pctPoints = (delta / baseline) * 100;
             const goldPer001Pct = cost / (pctPoints / 0.01);
             const approxPrefix = costIsIncomplete ? '~' : '';
             return this._tdText(`${approxPrefix}${formatters_js.formatKMB(goldPer001Pct)}`, 'color: rgba(255,255,255,0.6);');
@@ -35507,6 +29688,7 @@
             let current = null;
             for (const entry of progression) {
                 if (!entry.itemHrid) {
+                    if (current) tiers.push(current);
                     current = null;
                     continue;
                 }
@@ -35517,7 +29699,6 @@
                         itemName: entry.itemName,
                         fromLevel: entry.enhancementLevel,
                         toLevel: entry.enhancementLevel,
-                        score: entry.score,
                         hasMissingPrice: entry.hasMissingPrice,
                         isOutlier: entry.isOutlier,
                         xpScore: entry.xpScore,
@@ -35595,6 +29776,8 @@
                 this.watcher();
                 this.watcher = null;
             }
+            this.stopGesture?.();
+            this.stopGesture = null;
             this._closePicker();
             this.tabBtn?.remove();
             if (this.panel) {
@@ -35656,4 +29839,4 @@
 
     console.log('[Toolasha] Actions library loaded');
 
-})(Toolasha.Core.dataManager, Toolasha.Core.config, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.enhancementConfig, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.profitConstants, Toolasha.Utils.formatters, Toolasha.Utils.marketData, Toolasha.Utils.warningIcon, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.efficiency, Toolasha.Utils.profitHelpers, Toolasha.Market.profitCalculator, Toolasha.Utils.uiComponents, Toolasha.Utils.actionPanelHelper, Toolasha.Core.loadoutState, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Utils.timerRegistry, Toolasha.Core, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Core.marketAPI, Toolasha.Core.marketValuesAPI, Toolasha.Core.tooltipObserver, Toolasha.Market.alchemyProfitCalculator, Toolasha.Utils.actionCalculator, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.buffParser, Toolasha.Utils.equipmentParser, Toolasha.Utils.experienceParser, Toolasha.Utils.reactInput, Toolasha.Utils.experienceCalculator, Toolasha.Utils.materialCalculator, Toolasha.Market.expectedValueCalculator, Toolasha.Utils.houseEfficiency);
+})(Toolasha.Core.dataManager, Toolasha.Core.config, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.enhancementConfig, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.profitConstants, Toolasha.Utils.formatters, Toolasha.Utils.marketData, Toolasha.Utils.warningIcon, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.efficiency, Toolasha.Utils.profitHelpers, Toolasha.Market.profitCalculator, Toolasha.Utils.uiComponents, Toolasha.Utils.actionPanelHelper, Toolasha.Core.loadoutState, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Utils.timerRegistry, Toolasha.Core, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Core.marketAPI, Toolasha.Core.marketValuesAPI, Toolasha.Core.tooltipObserver, Toolasha.Market.alchemyProfitCalculator, Toolasha.Utils.actionCalculator, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.buffParser, Toolasha.Utils.equipmentParser, Toolasha.Utils.experienceParser, Toolasha.Utils.reactInput, Toolasha.Utils.experienceCalculator, Toolasha.Utils.houseEfficiency, Toolasha.Utils.materialCalculator);

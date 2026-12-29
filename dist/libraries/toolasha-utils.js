@@ -1,7 +1,7 @@
 /**
  * Toolasha Utils Library
  * All utility modules
- * Version: 3.43.0
+ * Version: 3.43.1
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -45,7 +45,7 @@
 
     /**
      * Formatting Utilities
-     * Pure functions for formatting numbers and time
+     * Format numbers and time using locale and display preferences.
      */
 
 
@@ -100,10 +100,8 @@
             return null;
         }
 
-        // Round to specified decimal places
         const rounded = digits > 0 ? num.toFixed(digits) : Math.round(num);
 
-        // Format with thousand separators
         return formatWithSeparator(rounded);
     }
 
@@ -114,9 +112,9 @@
      *
      * @example
      * timeReadable(3661) // "1h 01m 01s"
-     * timeReadable(90000) // "1 day"
+     * timeReadable(90000) // "1 day 1h"
      * timeReadable(31536000) // "1 year"
-     * timeReadable(100000000) // "3 years 2 months 3 days"
+     * timeReadable(100000000) // "3 years 2 months 2 days"
      */
     function timeReadable(sec) {
         // For times >= 1 year, show in years/months/days
@@ -128,8 +126,7 @@
             const remainingAfterMonths = remainingAfterYears - months * 2592000;
             const days = Math.floor(remainingAfterMonths / 86400);
 
-            const parts = [];
-            if (years > 0) parts.push(i18n.t('timeUnits.years', { n: years }));
+            const parts = [i18n.t('timeUnits.years', { n: years })];
             if (months > 0) parts.push(i18n.t('timeUnits.months', { n: months }));
             if (days > 0) parts.push(i18n.t('timeUnits.days', { n: days }));
 
@@ -144,15 +141,13 @@
             const remainingAfterHours = remainingAfterDays - hours * 3600;
             const minutes = Math.floor(remainingAfterHours / 60);
 
-            const parts = [];
-            if (days > 0) parts.push(i18n.t('timeUnits.days', { n: days }));
+            const parts = [i18n.t('timeUnits.days', { n: days })];
             if (hours > 0) parts.push(i18n.t('timeUnits.hoursShort', { n: hours }));
             if (minutes > 0) parts.push(i18n.t('timeUnits.minutesShort', { n: minutes }));
 
             return parts.join(i18n.t('timeUnits.separator'));
         }
 
-        // For times < 1 day, show as HH:MM:SS
         const d = new Date(Math.round(sec * 1000));
         function pad(i) {
             return ('0' + i).slice(-2);
@@ -213,7 +208,7 @@
     /**
      * Format a number with thousand separators based on locale
      * @param {number} num - The number to format
-     * @param {number} [decimals] - Fixed number of decimal places (omit for locale default, integers)
+     * @param {number} [decimals] - Fixed decimal places, or the locale default when omitted
      * @returns {string} Formatted number with separators
      *
      * @example
@@ -251,15 +246,13 @@
         const absNum = Math.abs(num);
         const sign = num < 0 ? '-' : '';
 
-        if (absNum >= 1e9) {
-            return sign + formatFixed(absNum / 1e9, decimals) + 'B';
-        } else if (absNum >= 1e6) {
-            return sign + formatFixed(absNum / 1e6, decimals) + 'M';
-        } else if (absNum >= 1e3) {
-            return sign + formatFixed(absNum / 1e3, decimals) + 'K';
-        } else {
-            return sign + absNum.toFixed(0);
-        }
+        return sign + (absNum >= 1000 ? formatScaledKMB(absNum, decimals) : absNum.toFixed(0));
+    }
+
+    function formatScaledKMB(absNum, decimals) {
+        if (absNum < 1e6) return formatFixed(absNum / 1e3, decimals) + 'K';
+        if (absNum < 1e9) return formatFixed(absNum / 1e6, decimals) + 'M';
+        return formatFixed(absNum / 1e9, decimals) + 'B';
     }
 
     /**
@@ -304,56 +297,34 @@
         const absNum = Math.abs(num);
         const sign = num < 0 ? '-' : '';
 
-        if (absNum >= 1e9) {
-            const value = absNum / 1e9;
-            // Round to 2 decimals first to check actual display value
-            const rounded = parseFloat(value.toFixed(2));
-            let decimals = 2;
-            if (rounded >= 100) decimals = 0;
-            else if (rounded >= 10) decimals = 1;
-            return sign + formatFixed(value, decimals) + 'B';
-        } else if (absNum >= 1e6) {
-            const value = absNum / 1e6;
-            const rounded = parseFloat(value.toFixed(2));
-            if (rounded >= 1000) {
-                // Promote to B (e.g., 999999999 -> 1.00B not 1000M)
-                return sign + formatFixed(value / 1000, 2) + 'B';
-            }
-            let decimals = 2;
-            if (rounded >= 100) decimals = 0;
-            else if (rounded >= 10) decimals = 1;
-            return sign + formatFixed(value, decimals) + 'M';
-        } else if (absNum >= 1e3) {
-            const value = absNum / 1e3;
-            const rounded = parseFloat(value.toFixed(2));
-            if (rounded >= 1000) {
-                // Promote to M (e.g., 999999 -> 1.00M not 1000K)
-                return sign + formatFixed(value / 1000, 2) + 'M';
-            }
-            let decimals = 2;
-            if (rounded >= 100) decimals = 0;
-            else if (rounded >= 10) decimals = 1;
-            return sign + formatFixed(value, decimals) + 'K';
-        } else {
-            return sign + Math.floor(absNum).toString();
-        }
+        if (absNum >= 1e9) return sign + formatThreeDigits(absNum / 1e9, 'B');
+        if (absNum >= 1e6) return sign + formatThreeDigits(absNum / 1e6, 'M', 'B');
+        if (absNum >= 1e3) return sign + formatThreeDigits(absNum / 1e3, 'K', 'M');
+        return sign + Math.floor(absNum).toString();
+    }
+
+    function formatThreeDigits(value, suffix, nextSuffix) {
+        // Use the rounded display value for precision and promotion. Billions are the last unit.
+        const rounded = parseFloat(value.toFixed(2));
+        if (nextSuffix && rounded >= 1000) return formatFixed(value / 1000, 2) + nextSuffix;
+        const decimals = rounded >= 100 ? 0 : rounded >= 10 ? 1 : 2;
+        return formatFixed(value, decimals) + suffix;
     }
 
     /**
-     * Format numbers using game-style coin notation (4-digit maximum display)
+     * Format game-style coins with up to four digits before each unit promotion.
      * @param {number} num - The number to format
      * @returns {string} Formatted number (e.g., "999", "1,000", "10K", "9,999K", "10M")
      *
      * Game formatting rules (4-digit bounded notation):
      * - 0-999: Raw number (no formatting)
-     * - 1,000-9,999: Comma format
+     * - 1,000-9,999: Locale grouping
      * - 10,000-9,999,999: K suffix (10K to 9,999K)
      * - 10,000,000-9,999,999,999: M suffix (10M to 9,999M)
      * - 10,000,000,000-9,999,999,999,999: B suffix (10B to 9,999B)
      * - 10,000,000,000,000+: T suffix (10T+)
      *
-     * Key rule: Display never exceeds 4 numeric digits. When a 5th digit is needed,
-     * promote to the next unit (K→M→B→T).
+     * Trillions are the last unit and may have more than four digits.
      *
      * @example
      * coinFormatter(999) // "999"
@@ -377,32 +348,16 @@
         if (absNum < 1000) {
             return sign + Math.floor(absNum).toString();
         }
-        // 1,000-9,999: comma format
-        if (absNum < 10000) {
-            return sign + formatWithSeparator(Math.floor(absNum));
-        }
-        // 10K-9,999K (10,000 to 9,999,999)
-        if (absNum < 10000000) {
-            const val = Math.floor(absNum / 1000);
-            const formatted = val >= 1000 ? formatWithSeparator(val) : val;
-            return sign + formatted + 'K';
-        }
-        // 10M-9,999M (10,000,000 to 9,999,999,999)
-        if (absNum < 10000000000) {
-            const val = Math.floor(absNum / 1000000);
-            const formatted = val >= 1000 ? formatWithSeparator(val) : val;
-            return sign + formatted + 'M';
-        }
-        // 10B-9,999B (10,000,000,000 to 9,999,999,999,999)
-        if (absNum < 10000000000000) {
-            const val = Math.floor(absNum / 1000000000);
-            const formatted = val >= 1000 ? formatWithSeparator(val) : val;
-            return sign + formatted + 'B';
-        }
-        // 10T+ (10,000,000,000,000+)
-        const val = Math.floor(absNum / 1000000000000);
-        const formatted = val >= 1000 ? formatWithSeparator(val) : val;
-        return sign + formatted + 'T';
+        if (absNum < 1e4) return sign + formatWithSeparator(Math.floor(absNum));
+        if (absNum < 1e7) return sign + scaledCoins(absNum / 1e3, 'K');
+        if (absNum < 1e10) return sign + scaledCoins(absNum / 1e6, 'M');
+        if (absNum < 1e13) return sign + scaledCoins(absNum / 1e9, 'B');
+        return sign + scaledCoins(absNum / 1e12, 'T');
+    }
+
+    function scaledCoins(amount, suffix) {
+        const whole = Math.floor(amount);
+        return (whole >= 1000 ? formatWithSeparator(whole) : whole) + suffix;
     }
 
     /**
@@ -459,16 +414,7 @@
         if (absNum < 1000) {
             return sign + Math.floor(absNum).toString();
         }
-        // 1,000-999,999: K with 2 decimals
-        if (absNum < 1000000) {
-            return sign + formatFixed(absNum / 1000, 2) + 'K';
-        }
-        // 1M-999,999,999: M with 2 decimals
-        if (absNum < 1000000000) {
-            return sign + formatFixed(absNum / 1000000, 2) + 'M';
-        }
-        // 1B+: B with 2 decimals
-        return sign + formatFixed(absNum / 1000000000, 2) + 'B';
+        return sign + formatScaledKMB(absNum, 2);
     }
 
     /**
@@ -510,14 +456,9 @@
      * formatCurrency(1234, {style: 'networth'}) // "1.23K"
      */
     function formatCurrency(amount, options = {}) {
-        const style = options.style || 'game';
-        const decimals = options.decimals !== undefined ? options.decimals : 1;
-
-        switch (style) {
-            case 'game':
-                return coinFormatter(amount);
+        switch (options.style) {
             case 'compact':
-                return formatKMB(amount, decimals);
+                return formatKMB(amount, options.decimals);
             case 'networth':
                 return networthFormatter(amount);
             case 'full':
@@ -528,27 +469,11 @@
     }
 
     /**
-     * Format numbers in compact notation (K/M/B)
-     * Alias for formatKMB for clearer naming
-     * @param {number} value - The number to format
-     * @param {number} decimals - Number of decimal places (default: 1)
-     * @returns {string} Formatted number (e.g., "1.5K", "2.3M", "1.2B")
-     *
-     * @example
-     * formatCompactNumber(1500) // "1.5K"
-     * formatCompactNumber(2300000) // "2.3M"
-     * formatCompactNumber(1234567890) // "1.2B"
-     */
-    function formatCompactNumber(value, decimals = 1) {
-        return formatKMB(value, decimals);
-    }
-
-    /**
      * Format large numbers with threshold-based abbreviation.
      * Keeps full comma-separated digits until the number exceeds 4 display digits,
      * then abbreviates with the configured precision.
      * @param {number} num - The number to format
-     * @param {number} decimals - Number of decimal places (default: user setting)
+     * @param {number} [decimals=1] - Decimal places for abbreviated amounts
      * @returns {string} Formatted number (e.g., "9,999" or "10.0K" or "1.25M")
      *
      * @example
@@ -568,22 +493,7 @@
             return sign + formatWithSeparator(Math.round(absNum));
         }
 
-        return sign + _abbreviate(absNum, decimals);
-    }
-
-    /**
-     * Internal: abbreviate a positive number with K/M/B suffix.
-     * @private
-     */
-    function _abbreviate(absNum, decimals) {
-        if (absNum >= 1e9) {
-            return formatFixed(absNum / 1e9, decimals) + 'B';
-        } else if (absNum >= 1e6) {
-            return formatFixed(absNum / 1e6, decimals) + 'M';
-        } else if (absNum >= 1e3) {
-            return formatFixed(absNum / 1e3, decimals) + 'K';
-        }
-        return absNum.toFixed(0);
+        return formatKMB(num, decimals);
     }
 
     /**
@@ -763,7 +673,7 @@
         coinFormatter: coinFormatter,
         createDateTimeFormatter: createDateTimeFormatter,
         formatActivityStatusTime: formatActivityStatusTime,
-        formatCompactNumber: formatCompactNumber,
+        formatCompactNumber: formatKMB,
         formatCurrency: formatCurrency,
         formatDateTime: formatDateTime,
         formatFixed: formatFixed,
@@ -793,7 +703,7 @@
      * enabled and a saved loadout matches the action type, the canonical Core
      * loadout state is resolved against current ownership at read time.
      *
-     * Resolution priority (handled inside loadoutState.findSnapshotForActionType):
+     * Resolution priority (handled inside loadoutState.findCalculationSelectionForActionType):
      *   1. Skill-specific default loadout
      *   2. All-skills default loadout
      *   3. Skill-specific non-default
@@ -813,28 +723,12 @@
      */
 
 
-    /**
-     * Resolve the character's proven current live setup, ignoring saved-loadout prediction settings.
-     * Equipment and drinks are returned as one atomic context so callers cannot accidentally mix
-     * current equipment with saved-loadout consumables (or vice versa). Used by live-state surfaces
-     * (e.g. the Current Action Bar) that describe the action actually running now, as opposed to
-     * predictive action cards/future queue entries which use resolveActionContext().
-     * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
-     * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: null}}
-     */
-    function resolveCurrentActionContext(actionTypeHrid) {
+    function getCurrentDrinks(actionTypeHrid) {
         const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
         const inventory = dataManager.getInventory();
-        const drinks = (rawDrinks || []).filter(
+        return (rawDrinks || []).filter(
             (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
         );
-
-        return {
-            equipment: dataManager.getEquipment(),
-            drinks,
-            source: 'current',
-            loadoutSelection: null,
-        };
     }
 
     /**
@@ -857,7 +751,7 @@
             // slots. Do not rescan the full inventory again on every action calculation.
             drinks = (snapshot.drinks || []).filter((entry) => entry.itemHrid);
         } else {
-            drinks = resolveCurrentActionContext(actionTypeHrid).drinks;
+            drinks = getCurrentDrinks(actionTypeHrid);
         }
 
         return {
@@ -871,18 +765,85 @@
     }
 
     /**
+     * Enhancement Multiplier System
+     *
+     * Handles enhancement bonus calculations for equipment.
+     * Different equipment slots have different multipliers:
+     * - Accessories (neck/ring/earring), Back, Trinket, Charm: 5× multiplier
+     * - All other slots (weapons, armor, pouch): 1× multiplier
+     */
+
+    /**
+     * Enhancement multiplier by equipment slot type
+     */
+    const ENHANCEMENT_MULTIPLIERS = {
+        '/equipment_types/neck': 5,
+        '/equipment_types/ring': 5,
+        '/equipment_types/earring': 5,
+        '/equipment_types/back': 5,
+        '/equipment_types/trinket': 5,
+        '/equipment_types/charm': 5,
+        // All other slots: 1× (default)
+    };
+
+    /**
+     * Enhancement bonus table
+     * Maps enhancement level to percentage bonus
+     */
+    const ENHANCEMENT_BONUSES = {
+        1: 0.02,
+        2: 0.042,
+        3: 0.066,
+        4: 0.092,
+        5: 0.12,
+        6: 0.15,
+        7: 0.182,
+        8: 0.216,
+        9: 0.252,
+        10: 0.29,
+        11: 0.334,
+        12: 0.384,
+        13: 0.44,
+        14: 0.502,
+        15: 0.57,
+        16: 0.644,
+        17: 0.724,
+        18: 0.81,
+        19: 0.902,
+        20: 1.0,
+    };
+
+    /**
+     * Get enhancement multiplier for an item
+     * @param {Object} itemDetails - Item details from itemDetailMap
+     * @param {number} enhancementLevel - Current enhancement level of item
+     * @returns {number} Multiplier to apply to bonuses
+     */
+    function getEnhancementMultiplier(itemDetails, enhancementLevel) {
+        if (enhancementLevel === 0) {
+            return 1;
+        }
+
+        const equipmentType = itemDetails?.equipmentDetail?.type;
+        const slotMultiplier = ENHANCEMENT_MULTIPLIERS[equipmentType] || 1;
+        const enhancementBonus = ENHANCEMENT_BONUSES[enhancementLevel] || 0;
+
+        return 1 + enhancementBonus * slotMultiplier;
+    }
+
+    var enhancementMultipliers = /*#__PURE__*/Object.freeze({
+        __proto__: null,
+        ENHANCEMENT_BONUSES: ENHANCEMENT_BONUSES,
+        ENHANCEMENT_MULTIPLIERS: ENHANCEMENT_MULTIPLIERS,
+        getEnhancementMultiplier: getEnhancementMultiplier
+    });
+
+    /**
      * Equipment Parser Utility
      * Parses equipment bonuses for action calculations
      *
-     * PART OF EFFICIENCY SYSTEM (Phase 1 of 3):
-     * - Phase 1 ✅: Equipment speed bonuses (this module) + level advantage
-     * - Phase 2 ✅: Community buffs + house rooms (WebSocket integration)
-     * - Phase 3 ✅: Consumable buffs (tea parser integration)
-     *
-     * Speed bonuses are MULTIPLICATIVE with time (reduce duration).
-     * Efficiency bonuses are ADDITIVE with each other, then MULTIPLICATIVE with time.
-     *
-     * Formula: actionTime = baseTime / (1 + totalEfficiency + totalSpeed)
+     * Speed divides action time by 1 + total speed. Efficiency independently
+     * increases completions per timed action.
      */
 
     /**
@@ -912,29 +873,7 @@
      * Enhancement percentage table (based on game mechanics)
      * Each enhancement level provides a percentage boost to base stats
      */
-    const ENHANCEMENT_PERCENTAGES = {
-        0: 0.0,
-        1: 0.02, // 2.0%
-        2: 0.042, // 4.2%
-        3: 0.066, // 6.6%
-        4: 0.092, // 9.2%
-        5: 0.12, // 12.0%
-        6: 0.15, // 15.0%
-        7: 0.182, // 18.2%
-        8: 0.216, // 21.6%
-        9: 0.252, // 25.2%
-        10: 0.29, // 29.0%
-        11: 0.334, // 33.4%
-        12: 0.384, // 38.4%
-        13: 0.44, // 44.0%
-        14: 0.502, // 50.2%
-        15: 0.57, // 57.0%
-        16: 0.644, // 64.4%
-        17: 0.724, // 72.4%
-        18: 0.81, // 81.0%
-        19: 0.902, // 90.2%
-        20: 1.0, // 100.0%
-    };
+    const ENHANCEMENT_PERCENTAGES = { 0: 0, ...ENHANCEMENT_BONUSES };
 
     /**
      * Slot multipliers for enhancement bonuses
@@ -948,15 +887,6 @@
         '/item_locations/back': 5, // Back/Cape
         '/item_locations/trinket': 5, // Trinket
         '/item_locations/charm': 5, // Charm
-        '/item_locations/main_hand': 1, // Main hand weapon
-        '/item_locations/two_hand': 1, // Two-handed weapon
-        '/item_locations/off_hand': 1, // Off-hand/shield
-        '/item_locations/head': 1, // Head armor
-        '/item_locations/body': 1, // Body armor
-        '/item_locations/legs': 1, // Leg armor
-        '/item_locations/hands': 1, // Hand armor
-        '/item_locations/feet': 1, // Feet armor
-        '/item_locations/pouch': 1, // Pouch
     };
 
     /**
@@ -967,16 +897,16 @@
      *
      * @param {number} baseValue - Base stat value from item data
      * @param {number} enhancementLevel - Enhancement level (0-20)
-     * @param {string} slotHrid - Equipment slot HRID (e.g., "/equipment_types/neck")
+     * @param {string} slotHrid - Equipment slot HRID (e.g., "/item_locations/neck")
      * @returns {number} Scaled stat value
      *
      * @example
      * // Philosopher's Necklace +4 (4% base speed, neck slot 5×)
-     * calculateEnhancementScaling(0.04, 4, '/equipment_types/neck')
+     * calculateEnhancementScaling(0.04, 4, '/item_locations/neck')
      * // = 0.04 × (1 + 0.092 × 5) = 0.04 × 1.46 = 0.0584 (5.84%)
      *
      * // Lumberjack's Top +10 (10% base efficiency, body slot 1×)
-     * calculateEnhancementScaling(0.10, 10, '/equipment_types/body')
+     * calculateEnhancementScaling(0.10, 10, '/item_locations/body')
      * // = 0.10 × (1 + 0.290 × 1) = 0.10 × 1.29 = 0.129 (12.9%)
      */
     function calculateEnhancementScaling(baseValue, enhancementLevel, slotHrid) {
@@ -984,13 +914,10 @@
             return baseValue;
         }
 
-        // Get enhancement percentage from table
         const enhancementPercentage = ENHANCEMENT_PERCENTAGES[enhancementLevel] || 0;
 
-        // Get slot multiplier (default to 1× if slot not found)
         const slotMultiplier = SLOT_MULTIPLIERS[slotHrid] || 1;
 
-        // Apply formula: base × (1 + percentage × multiplier)
         return baseValue * (1 + enhancementPercentage * slotMultiplier);
     }
 
@@ -1002,6 +929,7 @@
      * @param {string|null} config.skillSpecificField - Skill-specific field (e.g., "brewingSpeed")
      * @param {string|null} config.genericField - Generic skilling field (e.g., "skillingSpeed")
      * @param {boolean} config.returnAsPercentage - Whether to convert to percentage (multiply by 100)
+     * @param {Array} [items] - Optional per-item breakdown in percentage points
      * @returns {number} Total stat bonus
      *
      * @example
@@ -1012,56 +940,31 @@
      *   returnAsPercentage: false
      * })
      */
-    function parseEquipmentStat(characterEquipment, itemDetailMap, config) {
-        if (!characterEquipment || characterEquipment.size === 0) {
-            return 0; // No equipment
-        }
-
-        if (!itemDetailMap) {
-            return 0; // Missing item data
-        }
-
+    function parseEquipmentStat(characterEquipment, itemDetailMap, config, items) {
+        if (!characterEquipment || characterEquipment.size === 0 || !itemDetailMap) return 0;
         const { skillSpecificField, genericField, returnAsPercentage } = config;
-
+        const fields = [skillSpecificField, genericField];
         let totalBonus = 0;
-
-        // Iterate through all equipped items
         for (const [slotHrid, equippedItem] of characterEquipment) {
-            // Get item details from game data
             const itemDetails = itemDetailMap[equippedItem.itemHrid];
+            const stats = itemDetails?.equipmentDetail?.noncombatStats;
+            if (!stats) continue;
 
-            if (!itemDetails || !itemDetails.equipmentDetail) {
-                continue; // Not an equipment item
-            }
-
-            // Check if item has noncombat stats
-            const noncombatStats = itemDetails.equipmentDetail.noncombatStats;
-
-            if (!noncombatStats) {
-                continue; // No noncombat stats
-            }
-
-            // Get enhancement level from equipped item
             const enhancementLevel = equippedItem.enhancementLevel || 0;
-
-            // Check for skill-specific stat (e.g., brewingSpeed, brewingEfficiency, brewingRareFind)
-            if (skillSpecificField) {
-                const baseValue = noncombatStats[skillSpecificField];
-
-                if (baseValue && baseValue > 0) {
-                    const scaledValue = calculateEnhancementScaling(baseValue, enhancementLevel, slotHrid);
-                    totalBonus += scaledValue;
-                }
+            let value = 0;
+            for (const field of fields) {
+                if (!field || !(stats[field] > 0)) continue;
+                const scaled = calculateEnhancementScaling(stats[field], enhancementLevel, slotHrid);
+                totalBonus += scaled;
+                if (items) value += scaled;
             }
-
-            // Check for generic skilling stat (e.g., skillingSpeed, skillingEfficiency, skillingRareFind, skillingEssenceFind)
-            if (genericField) {
-                const baseValue = noncombatStats[genericField];
-
-                if (baseValue && baseValue > 0) {
-                    const scaledValue = calculateEnhancementScaling(baseValue, enhancementLevel, slotHrid);
-                    totalBonus += scaledValue;
-                }
+            if (items && value > 0) {
+                items.push({
+                    itemHrid: equippedItem.itemHrid,
+                    name: itemDetails.name,
+                    enhancementLevel,
+                    value: value * 100,
+                });
             }
         }
 
@@ -1095,9 +998,7 @@
      *
      * @example
      * parseEquipmentSpeedBonuses(equipment, "/action_types/brewing", items)
-     * // Cheese Pot (base 0.15, bonus 0.003) +0: 0.15 (15%)
-     * // Cheese Pot (base 0.15, bonus 0.003) +10: 0.18 (18%)
-     * // Azure Pot (base 0.3, bonus 0.006) +10: 0.36 (36%)
+     * // A 15% base speed stat at +10 in a 1× slot contributes 0.1935 (19.35%).
      */
     function parseEquipmentSpeedBonuses(characterEquipment, actionTypeHrid, itemDetailMap) {
         const skillSpecificField = getFieldForActionType(actionTypeHrid, 'Speed', VALID_SPEED_FIELDS);
@@ -1133,10 +1034,7 @@
      *
      * @example
      * parseEquipmentEfficiencyBonuses(equipment, "/action_types/brewing", items)
-     * // Brewer's Top (base 0.1, bonus 0.002) +0: 10%
-     * // Brewer's Top (base 0.1, bonus 0.002) +10: 12%
-     * // Philosopher's Necklace (skillingEfficiency 0.02, bonus 0.002) +10: 4%
-     * // Total: 16%
+     * // 10% on body and 2% on neck, both +10, contribute 12.9 + 4.9 = 17.8.
      */
     function parseEquipmentEfficiencyBonuses(characterEquipment, actionTypeHrid, itemDetailMap) {
         const skillSpecificField = getFieldForActionType(actionTypeHrid, 'Efficiency', VALID_EFFICIENCY_FIELDS);
@@ -1207,8 +1105,7 @@
      *
      * @example
      * parseEssenceFindBonus(equipment, items)
-     * // Ring of Essence Find (base 0.15, bonus 0.015) +0: 15%
-     * // Ring of Essence Find (base 0.15, bonus 0.015) +10: 30%
+     * // 15% on a +10 ring contributes 36.75 percentage points.
      */
     function parseEssenceFindBonus(characterEquipment, itemDetailMap) {
         return parseEquipmentStat(characterEquipment, itemDetailMap, {
@@ -1257,10 +1154,7 @@
      *
      * @example
      * parseRareFindBonus(equipment, "/action_types/brewing", items)
-     * // Brewer's Top (base 0.15, bonus 0.003) +0: 15%
-     * // Brewer's Top (base 0.15, bonus 0.003) +10: 18%
-     * // Earrings of Rare Find (base 0.08, bonus 0.002) +0: 8%
-     * // Total: 26%
+     * // 15% on a +10 top and 8% on +0 earrings contribute 19.35 + 8 = 27.35.
      */
     function parseRareFindBonus(characterEquipment, actionTypeHrid, itemDetailMap) {
         const skillSpecificField = getFieldForActionType(actionTypeHrid, 'RareFind', VALID_RARE_FIND_FIELDS);
@@ -1272,54 +1166,9 @@
         });
     }
 
-    /**
-     * Generic per-item equipment stat breakdown
-     * @param {Map} characterEquipment - Equipment map
-     * @param {Object} itemDetailMap - Item details
-     * @param {string|null} skillSpecificField - e.g. "foragingEfficiency"
-     * @param {string|null} genericField - e.g. "skillingEfficiency"
-     * @param {boolean} returnAsPercentage - Multiply by 100
-     * @returns {Array<{name, enhancementLevel, value}>}
-     */
-    function parseEquipmentStatBreakdown(
-        characterEquipment,
-        itemDetailMap,
-        skillSpecificField,
-        genericField,
-        returnAsPercentage
-    ) {
-        if (!characterEquipment || characterEquipment.size === 0) return [];
-        if (!itemDetailMap) return [];
-
+    function parseEquipmentStatBreakdown(characterEquipment, itemDetailMap, skillSpecificField, genericField) {
         const items = [];
-
-        for (const [slotHrid, equippedItem] of characterEquipment) {
-            const itemDetails = itemDetailMap[equippedItem.itemHrid];
-            if (!itemDetails?.equipmentDetail?.noncombatStats) continue;
-
-            const noncombatStats = itemDetails.equipmentDetail.noncombatStats;
-            const enhancementLevel = equippedItem.enhancementLevel || 0;
-            let value = 0;
-
-            if (skillSpecificField) {
-                const base = noncombatStats[skillSpecificField];
-                if (base > 0) value += calculateEnhancementScaling(base, enhancementLevel, slotHrid);
-            }
-            if (genericField) {
-                const base = noncombatStats[genericField];
-                if (base > 0) value += calculateEnhancementScaling(base, enhancementLevel, slotHrid);
-            }
-
-            if (value > 0) {
-                items.push({
-                    itemHrid: equippedItem.itemHrid,
-                    name: itemDetails.name,
-                    enhancementLevel,
-                    value: value * 100 ,
-                });
-            }
-        }
-
+        parseEquipmentStat(characterEquipment, itemDetailMap, { skillSpecificField, genericField }, items);
         return items;
     }
 
@@ -1332,11 +1181,7 @@
      */
     function parseEquipmentEfficiencyBreakdown(characterEquipment, actionTypeHrid, itemDetailMap) {
         const skillSpecificField = getFieldForActionType(actionTypeHrid, 'Efficiency', VALID_EFFICIENCY_FIELDS);
-        return parseEquipmentStatBreakdown(
-            characterEquipment,
-            itemDetailMap,
-            skillSpecificField,
-            'skillingEfficiency');
+        return parseEquipmentStatBreakdown(characterEquipment, itemDetailMap, skillSpecificField, 'skillingEfficiency');
     }
 
     /**
@@ -1414,78 +1259,32 @@
     });
 
     /**
-     * Enhancement Multiplier System
-     *
-     * Handles enhancement bonus calculations for equipment.
-     * Different equipment slots have different multipliers:
-     * - Accessories (neck/ring/earring), Back, Trinket, Charm: 5× multiplier
-     * - All other slots (weapons, armor, pouch): 1× multiplier
+     * Common timing and guild modifiers before any task bonus or minimum-duration clamp.
+     * @param {Object} actionDetails
+     * @param {Map} equipment
+     * @param {Object} itemDetailMap
+     * @returns {Object} Seconds per action, speed fractions and guild efficiency percentage
      */
+    function calculateActionSpeed(actionDetails, equipment, itemDetailMap) {
+        // Action time (nanoseconds → seconds)
+        const baseTimePerActionSec = actionDetails.baseTimeCost / 1e9;
+        const speedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap);
+        const personalSpeedBonus = dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/action_speed');
 
-    /**
-     * Enhancement multiplier by equipment slot type
-     */
-    const ENHANCEMENT_MULTIPLIERS = {
-        '/equipment_types/neck': 5,
-        '/equipment_types/ring': 5,
-        '/equipment_types/earring': 5,
-        '/equipment_types/back': 5,
-        '/equipment_types/trinket': 5,
-        '/equipment_types/charm': 5,
-        // All other slots: 1× (default)
-    };
+        const guildBuffs = dataManager.characterData?.guildActionTypeBuffsMap?.[actionDetails.type] || [];
+        const guildSpeedBonus = guildBuffs.reduce(
+            (sum, b) => (b.typeHrid === '/buff_types/action_speed' ? sum + (b.flatBoost || 0) + (b.ratioBoost || 0) : sum),
+            0
+        );
+        const guildEfficiency = guildBuffs.reduce(
+            (sum, b) =>
+                b.typeHrid === '/buff_types/efficiency' ? sum + ((b.flatBoost || 0) + (b.ratioBoost || 0)) * 100 : sum,
+            0
+        );
 
-    /**
-     * Enhancement bonus table
-     * Maps enhancement level to percentage bonus
-     */
-    const ENHANCEMENT_BONUSES = {
-        1: 0.02,
-        2: 0.042,
-        3: 0.066,
-        4: 0.092,
-        5: 0.12,
-        6: 0.15,
-        7: 0.182,
-        8: 0.216,
-        9: 0.252,
-        10: 0.29,
-        11: 0.334,
-        12: 0.384,
-        13: 0.44,
-        14: 0.502,
-        15: 0.57,
-        16: 0.644,
-        17: 0.724,
-        18: 0.81,
-        19: 0.902,
-        20: 1.0,
-    };
-
-    /**
-     * Get enhancement multiplier for an item
-     * @param {Object} itemDetails - Item details from itemDetailMap
-     * @param {number} enhancementLevel - Current enhancement level of item
-     * @returns {number} Multiplier to apply to bonuses
-     */
-    function getEnhancementMultiplier(itemDetails, enhancementLevel) {
-        if (enhancementLevel === 0) {
-            return 1;
-        }
-
-        const equipmentType = itemDetails?.equipmentDetail?.type;
-        const slotMultiplier = ENHANCEMENT_MULTIPLIERS[equipmentType] || 1;
-        const enhancementBonus = ENHANCEMENT_BONUSES[enhancementLevel] || 0;
-
-        return 1 + enhancementBonus * slotMultiplier;
+        const actionTime = baseTimePerActionSec / (1 + speedBonus + personalSpeedBonus + guildSpeedBonus);
+        return { actionTime, baseTimePerActionSec, speedBonus, personalSpeedBonus, guildSpeedBonus, guildEfficiency };
     }
-
-    var enhancementMultipliers = /*#__PURE__*/Object.freeze({
-        __proto__: null,
-        ENHANCEMENT_BONUSES: ENHANCEMENT_BONUSES,
-        ENHANCEMENT_MULTIPLIERS: ENHANCEMENT_MULTIPLIERS,
-        getEnhancementMultiplier: getEnhancementMultiplier
-    });
 
     /**
      * Tea Buff Parser Utility
@@ -1499,54 +1298,51 @@
      */
 
 
-    /**
-     * Generic tea buff parser - handles all tea buff types with consistent logic
-     * @param {Array} activeDrinks - Array of active drink items from actionTypeDrinkSlotsMap
-     * @param {Object} itemDetailMap - Item details from init_client_data
-     * @param {number} drinkConcentration - Drink Concentration stat (as decimal, e.g., 0.12 for 12%)
-     * @param {Object} config - Parser configuration
-     * @param {Array<string>} config.buffTypeHrids - Buff type HRIDs to check (e.g., ['/buff_types/artisan'])
-     * @returns {number} Total buff bonus
-     *
-     * @example
-     * // Parse artisan bonus
-     * parseTeaBuff(drinks, items, 0.12, { buffTypeHrids: ['/buff_types/artisan'] })
-     */
-    function parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, config) {
-        if (!activeDrinks || activeDrinks.length === 0) {
-            return 0; // No active teas
-        }
-
-        if (!itemDetailMap) {
-            return 0; // Missing required data
-        }
-
-        const { buffTypeHrids } = config;
-        let totalBonus = 0;
-
-        // Process each active tea/drink
+    // Level buffs and efficiency are separate inputs. Only efficiency is reported in percentage points.
+    function parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, typeHrid) {
+        if (!activeDrinks?.length || !itemDetailMap) return 0;
+        let total = 0;
         for (const drink of activeDrinks) {
-            if (!drink || !drink.itemHrid) {
-                continue; // Empty slot
-            }
-
-            const itemDetails = itemDetailMap[drink.itemHrid];
-            if (!itemDetails || !itemDetails.consumableDetail || !itemDetails.consumableDetail.buffs) {
-                continue; // Not a consumable or has no buffs
-            }
-
-            // Check each buff on this tea
-            for (const buff of itemDetails.consumableDetail.buffs) {
-                // Check if this buff matches any of the target types
-                if (buffTypeHrids.includes(buff.typeHrid)) {
-                    const baseValue = buff.flatBoost;
-                    const scaledValue = baseValue * (1 + drinkConcentration);
-                    totalBonus += scaledValue;
-                }
+            if (!drink?.itemHrid) continue;
+            const buffs = itemDetailMap[drink.itemHrid]?.consumableDetail?.buffs;
+            if (!buffs) continue;
+            for (const buff of buffs) {
+                if (buff.typeHrid !== typeHrid) continue;
+                const base = typeHrid === '/buff_types/efficiency' ? buff.flatBoost * 100 : buff.flatBoost;
+                total += base * (1 + drinkConcentration);
             }
         }
+        return total;
+    }
 
-        return totalBonus;
+    function teaBreakdown(activeDrinks, itemDetailMap, drinkConcentration, typeHrid) {
+        if (!activeDrinks?.length || !itemDetailMap) return [];
+        const rows = [];
+        const isEfficiency = typeHrid === '/buff_types/efficiency';
+        for (const drink of activeDrinks) {
+            if (!drink?.itemHrid) continue;
+            const item = itemDetailMap[drink.itemHrid];
+            const buffs = item?.consumableDetail?.buffs;
+            if (!buffs) continue;
+            let base = 0;
+            let total = 0;
+            for (const buff of buffs) {
+                if (buff.typeHrid !== typeHrid) continue;
+                const value = isEfficiency ? buff.flatBoost * 100 : buff.flatBoost;
+                base += value;
+                total += value * (1 + drinkConcentration);
+            }
+            if (total > 0) {
+                rows.push({
+                    itemHrid: drink.itemHrid,
+                    name: item.name,
+                    [isEfficiency ? 'efficiency' : 'actionLevel']: total,
+                    [isEfficiency ? 'baseEfficiency' : 'baseActionLevel']: base,
+                    dcContribution: total - base,
+                });
+            }
+        }
+        return rows;
     }
 
     /**
@@ -1563,41 +1359,8 @@
      * // Returns: 11.2 (10% × 1.12 = 11.2%)
      */
     function parseTeaEfficiency(actionTypeHrid, activeDrinks, itemDetailMap, drinkConcentration = 0) {
-        if (!activeDrinks || activeDrinks.length === 0) {
-            return 0; // No active teas
-        }
-
-        if (!actionTypeHrid || !itemDetailMap) {
-            return 0; // Missing required data
-        }
-
-        let totalEfficiency = 0;
-
-        // Process each active tea/drink
-        for (const drink of activeDrinks) {
-            if (!drink || !drink.itemHrid) {
-                continue; // Empty slot
-            }
-
-            const itemDetails = itemDetailMap[drink.itemHrid];
-            if (!itemDetails || !itemDetails.consumableDetail || !itemDetails.consumableDetail.buffs) {
-                continue; // Not a consumable or has no buffs
-            }
-
-            // Check each buff on this tea
-            for (const buff of itemDetails.consumableDetail.buffs) {
-                // Generic efficiency buff (e.g., Efficiency Tea)
-                if (buff.typeHrid === '/buff_types/efficiency') {
-                    const baseEfficiency = buff.flatBoost * 100; // Convert to percentage
-                    const scaledEfficiency = baseEfficiency * (1 + drinkConcentration);
-                    totalEfficiency += scaledEfficiency;
-                }
-                // Note: Skill-specific level buffs are NOT counted here
-                // They affect Level Bonus calculation, not Tea Bonus
-            }
-        }
-
-        return totalEfficiency;
+        if (!actionTypeHrid) return 0;
+        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, '/buff_types/efficiency');
     }
 
     /**
@@ -1617,56 +1380,8 @@
      * // ]
      */
     function parseTeaEfficiencyBreakdown(actionTypeHrid, activeDrinks, itemDetailMap, drinkConcentration = 0) {
-        if (!activeDrinks || activeDrinks.length === 0) {
-            return []; // No active teas
-        }
-
-        if (!actionTypeHrid || !itemDetailMap) {
-            return []; // Missing required data
-        }
-
-        const teaBreakdown = [];
-
-        // Process each active tea/drink
-        for (const drink of activeDrinks) {
-            if (!drink || !drink.itemHrid) {
-                continue; // Empty slot
-            }
-
-            const itemDetails = itemDetailMap[drink.itemHrid];
-            if (!itemDetails || !itemDetails.consumableDetail || !itemDetails.consumableDetail.buffs) {
-                continue; // Not a consumable or has no buffs
-            }
-
-            let baseEfficiency = 0;
-            let totalEfficiency = 0;
-
-            // Check each buff on this tea
-            for (const buff of itemDetails.consumableDetail.buffs) {
-                // Generic efficiency buff (e.g., Efficiency Tea)
-                if (buff.typeHrid === '/buff_types/efficiency') {
-                    const baseValue = buff.flatBoost * 100; // Convert to percentage
-                    const scaledValue = baseValue * (1 + drinkConcentration);
-                    baseEfficiency += baseValue;
-                    totalEfficiency += scaledValue;
-                }
-                // Note: Skill-specific level buffs are NOT counted here
-                // They affect Level Bonus calculation, not Tea Bonus
-            }
-
-            // Only add to breakdown if this tea contributes efficiency
-            if (totalEfficiency > 0) {
-                teaBreakdown.push({
-                    itemHrid: drink.itemHrid,
-                    name: itemDetails.name,
-                    efficiency: totalEfficiency,
-                    baseEfficiency: baseEfficiency,
-                    dcContribution: totalEfficiency - baseEfficiency,
-                });
-            }
-        }
-
-        return teaBreakdown;
+        if (!actionTypeHrid) return [];
+        return teaBreakdown(activeDrinks, itemDetailMap, drinkConcentration, '/buff_types/efficiency');
     }
 
     /**
@@ -1736,9 +1451,7 @@
      * // Returns: 0.112 (10% × 1.12 = 11.2% reduction)
      */
     function parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration = 0) {
-        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, {
-            buffTypeHrids: ['/buff_types/artisan'],
-        });
+        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, '/buff_types/artisan');
     }
 
     /**
@@ -1754,9 +1467,7 @@
      * // Returns: 0.1344 (12% × 1.12 = 13.44% bonus items)
      */
     function parseGourmetBonus(activeDrinks, itemDetailMap, drinkConcentration = 0) {
-        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, {
-            buffTypeHrids: ['/buff_types/gourmet'],
-        });
+        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, '/buff_types/gourmet');
     }
 
     /**
@@ -1772,9 +1483,7 @@
      * // Returns: 0.168 (15% × 1.12 = 16.8% conversion chance)
      */
     function parseProcessingBonus(activeDrinks, itemDetailMap, drinkConcentration = 0) {
-        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, {
-            buffTypeHrids: ['/buff_types/processing'],
-        });
+        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, '/buff_types/processing');
     }
 
     /**
@@ -1782,19 +1491,15 @@
      * @param {Array} activeDrinks - Array of active drink items from actionTypeDrinkSlotsMap
      * @param {Object} itemDetailMap - Item details from init_client_data
      * @param {number} drinkConcentration - Drink Concentration stat (as decimal, e.g., 0.12 for 12%)
-     * @returns {number} Action Level bonus as flat number (e.g., 5.645 for +5.645 levels, floored to 5 when used)
+     * @returns {number} Action Level bonus as flat number (e.g., 5.645 for +5.645 levels)
      *
      * @example
-     * // With Artisan Tea (+5 Action Level base) and 12% Drink Concentration:
+     * // With Artisan Tea (+5 Action Level base) and 12.9% Drink Concentration:
      * parseActionLevelBonus(activeDrinks, items, 0.129)
-     * // Returns: 5.645 (scales with DC, but game floors this to 5 when calculating requirement)
+     * // Returns: 5.645 (keep fractional levels for efficiency)
      */
     function parseActionLevelBonus(activeDrinks, itemDetailMap, drinkConcentration = 0) {
-        // Action Level DOES scale with DC (like all other buffs)
-        // However, the game floors the result when calculating effective requirement
-        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, {
-            buffTypeHrids: ['/buff_types/action_level'],
-        });
+        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, '/buff_types/action_level');
     }
 
     /**
@@ -1808,58 +1513,9 @@
      * // With Artisan Tea (+5 Action Level base) and 12.9% Drink Concentration:
      * parseActionLevelBonusBreakdown(activeDrinks, items, 0.129)
      * // Returns: [{ name: "Artisan Tea", actionLevel: 5.645, baseActionLevel: 5.0, dcContribution: 0.645 }]
-     * // Note: Game floors actionLevel to 5 when calculating requirement, but we show full precision
      */
     function parseActionLevelBonusBreakdown(activeDrinks, itemDetailMap, drinkConcentration = 0) {
-        if (!activeDrinks || activeDrinks.length === 0) {
-            return []; // No active teas
-        }
-
-        if (!itemDetailMap) {
-            return []; // Missing required data
-        }
-
-        const teaBreakdown = [];
-
-        // Process each active tea/drink
-        for (const drink of activeDrinks) {
-            if (!drink || !drink.itemHrid) {
-                continue; // Empty slot
-            }
-
-            const itemDetails = itemDetailMap[drink.itemHrid];
-            if (!itemDetails || !itemDetails.consumableDetail || !itemDetails.consumableDetail.buffs) {
-                continue; // Not a consumable or has no buffs
-            }
-
-            let baseActionLevel = 0;
-            let totalActionLevel = 0;
-
-            // Check each buff on this tea
-            for (const buff of itemDetails.consumableDetail.buffs) {
-                // Action Level buff (e.g., Artisan Tea: +5 Action Level)
-                if (buff.typeHrid === '/buff_types/action_level') {
-                    const baseValue = buff.flatBoost;
-                    // Action Level DOES scale with DC (like all other buffs)
-                    const scaledValue = baseValue * (1 + drinkConcentration);
-                    baseActionLevel += baseValue;
-                    totalActionLevel += scaledValue;
-                }
-            }
-
-            // Only add to breakdown if this tea contributes action level
-            if (totalActionLevel > 0) {
-                teaBreakdown.push({
-                    itemHrid: drink.itemHrid,
-                    name: itemDetails.name,
-                    actionLevel: totalActionLevel,
-                    baseActionLevel: baseActionLevel,
-                    dcContribution: totalActionLevel - baseActionLevel,
-                });
-            }
-        }
-
-        return teaBreakdown;
+        return teaBreakdown(activeDrinks, itemDetailMap, drinkConcentration, '/buff_types/action_level');
     }
 
     /**
@@ -1875,9 +1531,7 @@
      * // Returns: 0.168 (15% × 1.12 = 16.8% gathering quantity)
      */
     function parseGatheringBonus(activeDrinks, itemDetailMap, drinkConcentration = 0) {
-        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, {
-            buffTypeHrids: ['/buff_types/gathering'],
-        });
+        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, '/buff_types/gathering');
     }
 
     /**
@@ -1894,44 +1548,10 @@
      * // Returns: 9.032 (8 × 1.129 = 9.032 levels)
      */
     function parseTeaSkillLevelBonus(actionTypeHrid, activeDrinks, itemDetailMap, drinkConcentration = 0) {
-        if (!activeDrinks || activeDrinks.length === 0) {
-            return 0; // No active teas
-        }
-
-        if (!actionTypeHrid || !itemDetailMap) {
-            return 0; // Missing required data
-        }
-
-        // Extract skill name from action type HRID
-        // "/action_types/cheesesmithing" -> "cheesesmithing"
+        if (!actionTypeHrid || !activeDrinks?.length || !itemDetailMap) return 0;
         const skillName = actionTypeHrid.split('/').pop();
         const skillLevelBuffType = `/buff_types/${skillName}_level`;
-
-        let totalLevelBonus = 0;
-
-        // Process each active tea/drink
-        for (const drink of activeDrinks) {
-            if (!drink || !drink.itemHrid) {
-                continue; // Empty slot
-            }
-
-            const itemDetails = itemDetailMap[drink.itemHrid];
-            if (!itemDetails || !itemDetails.consumableDetail || !itemDetails.consumableDetail.buffs) {
-                continue; // Not a consumable or has no buffs
-            }
-
-            // Check each buff on this tea
-            for (const buff of itemDetails.consumableDetail.buffs) {
-                // Skill-specific level buff (e.g., "/buff_types/cheesesmithing_level")
-                if (buff.typeHrid === skillLevelBuffType) {
-                    const baseValue = buff.flatBoost;
-                    const scaledValue = baseValue * (1 + drinkConcentration);
-                    totalLevelBonus += scaledValue;
-                }
-            }
-        }
-
-        return totalLevelBonus;
+        return parseTeaBuff(activeDrinks, itemDetailMap, drinkConcentration, skillLevelBuffType);
     }
 
     var teaParser = {
@@ -1959,6 +1579,29 @@
         parseTeaEfficiencyBreakdown: parseTeaEfficiencyBreakdown,
         parseTeaSkillLevelBonus: parseTeaSkillLevelBonus
     });
+
+    /**
+     * Sum room levels, substituting a hypothetical room even when absent.
+     * @param {Map} houseRooms
+     * @param {{hrid: string, level: number}|null} roomLevelOverride
+     * @returns {number}
+     */
+    function sumHouseLevels(houseRooms, roomLevelOverride) {
+        let totalLevels = 0;
+        let overrideApplied = false;
+        if (houseRooms) {
+            for (const [hrid, room] of houseRooms) {
+                if (roomLevelOverride?.hrid === hrid) {
+                    totalLevels += roomLevelOverride.level;
+                    overrideApplied = true;
+                } else {
+                    totalLevels += room.level || 0;
+                }
+            }
+        }
+        if (roomLevelOverride && !overrideApplied) totalLevels += roomLevelOverride.level;
+        return totalLevels;
+    }
 
     /**
      * House Efficiency Utility
@@ -2060,32 +1703,9 @@
      * Formula from game data:
      * - flatBoostLevelBonus: 0.2% per level
      * - Total: totalLevels × 0.2%
-     * - Max: 8 rooms × 8 levels = 64 × 0.2% = 12.8%
      */
     function calculateHouseRareFind(roomLevelOverride = null) {
-        // Get all house rooms
-        const houseRooms = dataManager.getHouseRooms();
-
-        // Sum all house room levels, substituting the override's level for its one matching room.
-        let totalLevels = 0;
-        let overrideApplied = false;
-        if (houseRooms) {
-            for (const [hrid, room] of houseRooms) {
-                if (roomLevelOverride?.hrid === hrid) {
-                    totalLevels += roomLevelOverride.level;
-                    overrideApplied = true;
-                } else {
-                    totalLevels += room.level || 0;
-                }
-            }
-        }
-        if (roomLevelOverride && !overrideApplied) totalLevels += roomLevelOverride.level;
-
-        // Formula: totalLevels × flatBoostLevelBonus
-        // flatBoostLevelBonus: 0.2% per level (no base bonus)
-        const flatBoostLevelBonus = 0.2;
-
-        return totalLevels * flatBoostLevelBonus;
+        return sumHouseLevels(dataManager.getHouseRooms(), roomLevelOverride) * 0.2;
     }
 
     var houseEfficiency = {
@@ -2163,7 +1783,7 @@
     ];
 
     /**
-     * All non-combat skill action types
+     * Gathering and production action types
      */
     const ALL_SKILL_TYPES = [...GATHERING_TYPES, ...PRODUCTION_TYPES];
 
@@ -2203,11 +1823,11 @@
 
     /**
      * Stack additive bonuses (most game bonuses)
-     * @param {number[]} bonuses - Array of bonus percentages
+     * @param {...number} bonuses - Bonus percentages
      * @returns {number} Total stacked bonus percentage
      *
      * @example
-     * stackAdditive([10, 20, 5])
+     * stackAdditive(10, 20, 5)
      * // Returns: 35
      * // Because: 10% + 20% + 5% = 35%
      */
@@ -2244,6 +1864,7 @@
      * @param {number} [params.communityEfficiency=0] - Community buff efficiency bonus
      * @param {number} [params.achievementEfficiency=0] - Achievement efficiency bonus
      * @param {number} [params.personalEfficiency=0] - Personal buff (seal) efficiency bonus
+     * @param {number} [params.guildEfficiency=0] - Guild efficiency bonus
      * @returns {Object} Efficiency breakdown
      */
     function calculateEfficiencyBreakdown({
@@ -2309,21 +1930,17 @@
      * @param {boolean} [options.isProduction=false] - True for production actions.
      *   When true: includes artisanBonus, actionLevelBonus, uses calculateHouseEfficiency.
      *   When false (gathering): uses inline houseRooms loop, includes gatheringQuantity.
-     * @param {Object} [options.gameData=null] - Pre-fetched gameData (required for gathering path).
+     * @param {Object} [options.gameData=null] - Optional client data, defaults to live game data.
      * @param {number} [options.communityEfficiency=0] - Community buff efficiency (production only).
      *   Caller computes this via their own method (e.g. calculateCommunityBuffBonus) and passes it in.
      * @param {{equipment: Map, drinks: Array}|null} [options.actionContextOverride=null] - Exact proven
      *   live context supplied by a caller such as the Current Action Bar (see resolveCurrentActionContext).
      *   Takes priority over equipmentOverride/drinksOverride and the live/saved resolveActionContext()
      *   path - keeps a caller's atomic current-equipment+current-drinks pairing intact.
-     * @param {Map|null} [options.equipmentOverride=null] - When provided (together with
-     *   drinksOverride), scores this exact hypothetical equipment instead of resolving the
-     *   live/saved action context - for a what-if scenario (e.g. the Skilling Optimizer/Simulator),
-     *   never for live play. All current/global modifiers below (house, community, achievement,
-     *   personal, guild) still apply as-is; only equipment/drinks/skill level become hypothetical.
-     * @param {Array|null} [options.drinksOverride=null] - Hypothetical drink slots
-     *   (`[{itemHrid}, ...]`) to use instead of the live/saved action context's drinks. Only takes
-     *   effect together with equipmentOverride.
+     * @param {Map|null} [options.equipmentOverride=null] - Hypothetical gear. Providing either gear
+     *   or drinks bypasses saved and live gear and drinks. The omitted half defaults to empty.
+     *   Global buffs still apply.
+     * @param {Array|null} [options.drinksOverride=null] - Hypothetical drink slots ([{itemHrid}, ...]).
      * @param {number|null} [options.skillLevelOverride=null] - Hypothetical skill level (e.g. a
      *   Simulator "Level" field) instead of the character's real current level for this skill.
      * @param {{hrid: string, level: number}|null} [options.houseRoomLevelOverride=null] - Hypothetical
@@ -2344,7 +1961,6 @@
             houseRoomLevelOverride = null,
         } = options;
 
-        const skills = dataManager.getSkills();
         // A hypothetical scenario (Optimizer/Simulator) supplies its own equipment+drinks and must
         // never fall through to resolveActionContext()'s live/saved resolution - that would silently
         // mix real character state into a what-if calculation.
@@ -2356,35 +1972,18 @@
               : resolveActionContext(actionDetails.type);
         const itemDetailMap = gameData?.itemDetailMap ?? dataManager.getInitClientData()?.itemDetailMap ?? {};
 
-        // Drink concentration
         const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
 
-        // Action time (nanoseconds → seconds)
-        const baseTimePerActionSec = actionDetails.baseTimeCost / 1e9;
-        const speedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap);
-        const personalSpeedBonus = dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/action_speed');
+        const { actionTime, baseTimePerActionSec, speedBonus, personalSpeedBonus, guildSpeedBonus, guildEfficiency } =
+            calculateActionSpeed(actionDetails, equipment, itemDetailMap);
 
-        const guildBuffs = dataManager.characterData?.guildActionTypeBuffsMap?.[actionDetails.type] || [];
-        const guildSpeedBonus = guildBuffs.reduce(
-            (sum, b) => (b.typeHrid === '/buff_types/action_speed' ? sum + (b.flatBoost || 0) + (b.ratioBoost || 0) : sum),
-            0
-        );
-        const guildEfficiency = guildBuffs.reduce(
-            (sum, b) =>
-                b.typeHrid === '/buff_types/efficiency' ? sum + ((b.flatBoost || 0) + (b.ratioBoost || 0)) * 100 : sum,
-            0
-        );
-
-        const actionTime = baseTimePerActionSec / (1 + speedBonus + personalSpeedBonus + guildSpeedBonus);
-
-        // Skill level
         const baseRequirement = actionDetails.levelRequirement?.level || 1;
         const skillHrid = actionDetails.levelRequirement?.skillHrid;
         let skillLevel = baseRequirement;
         if (skillLevelOverride != null) {
             skillLevel = skillLevelOverride;
-        } else if (skills) {
-            for (const skill of skills) {
+        } else {
+            for (const skill of dataManager.getSkills() || []) {
                 if (skill.skillHrid === skillHrid) {
                     skillLevel = skill.level;
                     break;
@@ -2409,7 +2008,6 @@
               dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/gourmet')
             : 0;
 
-        // Equipment efficiency
         const equipmentEfficiency = parseEquipmentEfficiencyBonuses(equipment, actionDetails.type, itemDetailMap);
         const equipmentEfficiencyItems = parseEquipmentEfficiencyBreakdown(equipment, actionDetails.type, itemDetailMap);
         const achievementEfficiency =
@@ -2428,7 +2026,7 @@
             houseEfficiency = calculateHouseEfficiency(actionDetails.type, houseRoomLevelOverride);
         } else {
             // Gathering: compute house efficiency from houseRooms + houseRoomDetailMap
-            const houseRooms = Array.from(dataManager.getHouseRooms().values());
+            const houseRooms = dataManager.getHouseRooms().values();
             const initData = gameData ?? dataManager.getInitClientData();
             let overrideApplied = false;
             for (const room of houseRooms) {
@@ -2467,7 +2065,6 @@
             gatheringDetails = { gatheringTea, communityGathering, achievementGathering, personalGathering };
         }
 
-        // Build efficiency breakdown
         const efficiencyBreakdown = calculateEfficiencyBreakdown({
             requiredLevel: baseRequirement,
             skillLevel,
@@ -2485,32 +2082,27 @@
         const efficiencyMultiplier = calculateEfficiencyMultiplier(efficiencyBreakdown.totalEfficiency);
 
         return {
-            // Equipment / drinks
             equipment,
             drinkSlots,
             drinkConcentration,
             itemDetailMap,
-            // Timing
             actionTime,
             speedBonus,
             personalSpeedBonus,
             guildSpeedBonus,
             baseTimePerActionSec,
-            // Skill
             skillLevel,
             baseRequirement,
-            // Tea bonuses
             teaSkillLevelBonus,
             teaEfficiency,
             processingBonus,
             gourmetBonus,
-            // Equipment efficiency
             equipmentEfficiency,
             equipmentEfficiencyItems,
             achievementEfficiency,
             personalEfficiency,
             guildEfficiency,
-            // Production-only (zero for gathering)
+            // Artisan and action level bonuses apply only in production.
             artisanBonus,
             actionLevelBonus,
             houseEfficiency,
@@ -2518,7 +2110,6 @@
             // Gathering-only (zero/null for production)
             totalGathering,
             gatheringDetails,
-            // Final efficiency results
             efficiencyBreakdown,
             efficiencyMultiplier,
         };
@@ -2546,7 +2137,7 @@
      * Prices, equipment, buffs and localized names are resolved by each caller.
      */
     const indexes = new WeakMap();
-    const gatheringTypes = new Set(['/action_types/foraging', '/action_types/woodcutting', '/action_types/milking']);
+    const gatheringTypes = new Set(GATHERING_TYPES);
 
     function getIndex(actions) {
         if (!actions || typeof actions !== 'object') return null;
@@ -2636,7 +2227,7 @@
      * Load overrides from storage into cache
      * @returns {Promise<Object>} The overrides object
      */
-    async function loadOverrides() {
+    async function getCustomPriceOverridesAsync() {
         if (overridesCache !== null) return overridesCache;
 
         loadingOverrides ??= readOverrides();
@@ -2659,18 +2250,10 @@
     function getCustomPriceOverrides() {
         if (overridesCache === null) {
             // Trigger async load but return empty for now
-            loadOverrides();
+            getCustomPriceOverridesAsync();
             return EMPTY_OVERRIDES;
         }
         return overridesCache;
-    }
-
-    /**
-     * Get all custom price overrides (async version, guaranteed loaded)
-     * @returns {Promise<Object>} The overrides object
-     */
-    async function getCustomPriceOverridesAsync() {
-        return loadOverrides();
     }
 
     /**
@@ -2702,7 +2285,7 @@
      * @param {number|null} sell - Sell price override (null to clear)
      */
     async function setCustomPriceOverride(itemHrid, enhancementLevel, buy, sell) {
-        await loadOverrides();
+        await getCustomPriceOverridesAsync();
         const overrides = { ...overridesCache };
         const key = `${itemHrid}:${enhancementLevel}`;
 
@@ -2731,19 +2314,14 @@
      * @param {number} enhancementLevel - Enhancement level
      */
     async function removeCustomPriceOverride(itemHrid, enhancementLevel) {
-        await loadOverrides();
-        const overrides = { ...overridesCache };
-        const key = `${itemHrid}:${enhancementLevel}`;
-        delete overrides[key];
-        overridesCache = overrides;
-        await storage.setJSON(STORAGE_KEY, overrides, 'settings', true);
+        await setCustomPriceOverride(itemHrid, enhancementLevel, null, null);
     }
 
     /**
      * Initialize the module by loading overrides from storage
      */
     async function initCustomPriceOverrides() {
-        await loadOverrides();
+        await getCustomPriceOverridesAsync();
     }
 
     /**
@@ -2780,7 +2358,7 @@
      * @returns {number|null} Price in gold, or null if no market data
      */
     function getItemPrice(itemHrid, options = {}) {
-        return resolveItemPrice$1(itemHrid, options).value;
+        return getItemPriceOutlierInfo(itemHrid, options).value;
     }
 
     /**
@@ -2792,11 +2370,6 @@
      * @returns {{value: number|null, isOutlier: boolean}}
      */
     function getItemPriceOutlierInfo(itemHrid, options = {}) {
-        return resolveItemPrice$1(itemHrid, options);
-    }
-
-    function resolveItemPrice$1(itemHrid, options = {}) {
-        // Validate inputs
         if (!itemHrid || typeof itemHrid !== 'string') {
             return { value: null, isOutlier: false };
         }
@@ -2806,7 +2379,6 @@
             options = { enhancementLevel: options };
         }
 
-        // Ensure options is an object
         if (typeof options !== 'object' || options === null) {
             options = {};
         }
@@ -2819,14 +2391,12 @@
             return { value: customPrice, isOutlier: false };
         }
 
-        // Get raw price data from API
         const priceData = marketAPI.getPrice(itemHrid, enhancementLevel);
 
         if (!priceData) {
             return { value: null, isOutlier: false };
         }
 
-        // Determine pricing mode
         const pricingMode = mode || getPricingMode(context, side);
 
         const resolveSide = (value) => {
@@ -2837,18 +2407,6 @@
             return marketValuesAPI.checkOutlier(itemHrid, enhancementLevel, value);
         };
 
-        // Validate pricing mode
-        const validModes = ['ask', 'bid', 'average'];
-        if (!validModes.includes(pricingMode)) {
-            const warningKey = `mode:${pricingMode}`;
-            if (!loggedWarnings.has(warningKey)) {
-                console.warn(`[Market Data] Unknown pricing mode: ${pricingMode}, defaulting to ask`);
-                loggedWarnings.add(warningKey);
-            }
-            return marketValuesAPI.checkOutlier(itemHrid, enhancementLevel, priceData.ask || 0);
-        }
-
-        // Return price based on mode
         switch (pricingMode) {
             case 'ask':
                 return resolveSide(priceData.ask);
@@ -2870,8 +2428,14 @@
                     isOutlier: askResult.isOutlier || bidResult.isOutlier,
                 };
             }
-            default:
-                return resolveSide(priceData.ask);
+            default: {
+                const warningKey = `mode:${pricingMode}`;
+                if (!loggedWarnings.has(warningKey)) {
+                    console.warn(`[Market Data] Unknown pricing mode: ${pricingMode}, defaulting to ask`);
+                    loggedWarnings.add(warningKey);
+                }
+                return marketValuesAPI.checkOutlier(itemHrid, enhancementLevel, priceData.ask || 0);
+            }
         }
     }
 
@@ -2922,15 +2486,8 @@
         const absAmount = Math.abs(amount);
         const sign = amount < 0 ? '-' : '';
 
-        if (absAmount >= 1_000_000_000) {
-            return `${sign}${formatFixed(absAmount / 1_000_000_000, decimals)}B`;
-        } else if (absAmount >= 1_000_000) {
-            return `${sign}${formatFixed(absAmount / 1_000_000, decimals)}M`;
-        } else if (absAmount >= 1_000) {
-            return `${sign}${formatFixed(absAmount / 1_000, decimals)}K`;
-        } else {
-            return `${sign}${formatFixed(absAmount, decimals)}`;
-        }
+        if (absAmount >= 1_000) return formatKMB(amount, decimals);
+        return sign + formatFixed(absAmount, decimals);
     }
 
     /**
@@ -2940,17 +2497,14 @@
      * @returns {string} Pricing mode ('ask'|'bid'|'average')
      */
     function getPricingMode(context, side = 'sell') {
-        // If no context, default to 'ask'
         if (!context) {
             return 'ask';
         }
 
-        // Validate context is a string
         if (typeof context !== 'string') {
             return 'ask';
         }
 
-        // Get pricing mode from settings based on context
         switch (context) {
             case 'profit': {
                 const profitMode = config.getSettingValue('profitCalc_pricingMode');
@@ -3076,7 +2630,6 @@
         const stack = [fiber];
         while (stack.length > 0) {
             const f = stack.pop();
-            if (!f) continue;
             try {
                 const props = f.memoizedProps || {};
                 if (props.i18n && typeof props.i18n.t === 'function') {
@@ -3134,9 +2687,8 @@
      *
      * Centralized functions for resolving display names to HRIDs, plus locale-independent
      * resolution via icon sprite references (see below) - prefer the sprite-based functions
-     * over the name-based ones wherever a `<use>` element is reachable, since display names are
-     * translated client-side and the name-based functions below only ever match the client's
-     * English-language data, silently failing on any other game locale.
+     * over name-based matching where possible. Name lookups try translated and English
+     * display names before refined variants.
      */
 
 
@@ -3303,9 +2855,8 @@
      * Calculate enhancement statistics using Markov Chain matrix inversion
      * @param {Object} params - Enhancement parameters
      * @param {number} params.enhancingLevel - Effective enhancing level (includes tea bonus)
-     * @param {number} params.houseLevel - Observatory house room level (used for speed calculation only)
      * @param {number} params.toolBonus - Tool success bonus % (already includes equipment + house success bonus from config)
-     * @param {number} params.speedBonus - Speed bonus % (for action time calculation)
+     * @param {number} params.speedBonus - Speed bonus % including the house contribution
      * @param {number} params.itemLevel - Item level being enhanced
      * @param {number} params.targetLevel - Target enhancement level (1-20)
      * @param {number} params.startLevel - Starting enhancement level (0-19, default 0)
@@ -3317,7 +2868,6 @@
     function calculateEnhancement(params) {
         const {
             enhancingLevel,
-            _houseLevel,
             toolBonus,
             speedBonus = 0,
             itemLevel,
@@ -3357,6 +2907,7 @@
         // its bounds at the top level.
         const markov = math.zeros(targetLevel + 1, targetLevel + 1);
 
+        const skipRatio = blessedTea ? Math.max(0, Math.min(1, 0.01 * guzzlingBonus)) : 0;
         for (let i = 0; i < targetLevel; i++) {
             const baseSuccessRate = BASE_SUCCESS_RATES[i] / 100.0;
             const successChance = Math.max(0, Math.min(1, baseSuccessRate * successMultiplier));
@@ -3369,7 +2920,6 @@
                 // Blessed Tea: 1% base chance to jump +2, scaled by guzzling bonus.
                 // Reaching or overshooting the requested target is the same absorbing
                 // completion. At target - 1 both success branches therefore merge.
-                const skipRatio = Math.max(0, Math.min(1, 0.01 * guzzlingBonus));
                 const skipChance = successChance * skipRatio;
                 const remainingSuccess = successChance - skipChance;
                 const normalDestination = Math.min(targetLevel, i + 1);
@@ -3381,12 +2931,11 @@
                     markov.set([i, skipDestination], skipChance);
                     markov.set([i, normalDestination], remainingSuccess);
                 }
-                markov.set([i, failureDestination], 1 - successChance);
             } else {
                 // Normal: Success goes to +1, failure goes to destination.
                 markov.set([i, Math.min(targetLevel, i + 1)], successChance);
-                markov.set([i, failureDestination], 1.0 - successChance);
             }
+            markov.set([i, failureDestination], 1 - successChance);
         }
 
         // Absorbing state at target level
@@ -3402,36 +2951,20 @@
         // Expected attempts from startLevel to target. A failure can send an
         // already-enhanced item below its starting level (usually back to +0), so
         // every transient state must be counted, not only startLevel..targetLevel.
-        let attempts = 0;
-        for (let i = 0; i < targetLevel; i++) {
-            attempts += M.get([startLevel, i]);
-        }
+        const visitCounts = Array.from({ length: targetLevel }, (_, i) => M.get([startLevel, i]));
+        const attempts = visitCounts.reduce((sum, visits) => sum + visits, 0);
 
         // Expected protection item uses
         let protects = 0;
         if (protectFrom > 0 && protectFrom < targetLevel) {
             for (let i = protectFrom; i < targetLevel; i++) {
-                const timesAtLevel = M.get([startLevel, i]);
+                const timesAtLevel = visitCounts[i];
                 const failureChance = markov.get([i, i - 1]);
                 protects += timesAtLevel * failureChance;
             }
         }
 
-        // Action time calculation
-        const baseActionTime = 12; // seconds
-        let speedMultiplier;
-
-        if (enhancingLevel > itemLevel) {
-            // Above item level: Get speed bonus from level advantage + equipment + house
-            // Note: speedBonus already includes house level bonus (1% per level)
-            speedMultiplier = 1 + (enhancingLevel - itemLevel + speedBonus) / 100;
-        } else {
-            // Below item level: Only equipment + house speed bonus
-            // Note: speedBonus already includes house level bonus (1% per level)
-            speedMultiplier = 1 + speedBonus / 100;
-        }
-
-        const perActionTime = Math.max(MIN_ACTION_TIME_SECONDS, baseActionTime / speedMultiplier);
+        const perActionTime = calculatePerActionTime(enhancingLevel, itemLevel, speedBonus);
         const totalTime = perActionTime * attempts;
 
         return {
@@ -3451,8 +2984,7 @@
                 };
             }),
 
-            // Expected number of times each state is visited (from fundamental matrix M)
-            visitCounts: Array.from({ length: targetLevel }, (_, i) => M.get([startLevel, i])),
+            visitCounts,
         };
     }
 
@@ -3550,7 +3082,7 @@
      * @returns {number} 0, or the Mirror of Protection price when the setting is on "mirror"
      */
     function getCapeBaseValue(side = 'buy') {
-        if (config.getSettingValue(CAPE_BASE_VALUE_SETTING, CAPE_BASE_VALUE_ZERO) !== CAPE_BASE_VALUE_MIRROR) {
+        if (getCapeBaseValueMode() !== CAPE_BASE_VALUE_MIRROR) {
             return 0;
         }
         return getItemPrice(MIRROR_OF_PROTECTION_HRID, { context: 'profit', side }) || 0;
@@ -3571,10 +3103,6 @@
      *
      * Provides enhancement analysis for item tooltips.
      * Calculates optimal enhancement path and total costs for reaching current enhancement level.
-     *
-     * This module is part of Phase 2 of Option D (Hybrid Approach):
-     * - Enhancement panel: Shows 20-level enhancement table
-     * - Item tooltips: Shows optimal path to reach current enhancement level
      */
 
 
@@ -3713,30 +3241,29 @@
 
             // Best items per slot for display
             toolSlot: null, // main_hand or two_hand
-            bodySlot: null, // body
-            legsSlot: null, // legs
-            handsSlot: null, // hands
+            bodySlot: null,
+            legsSlot: null,
+            handsSlot: null,
         };
 
         // Get items to scan - only use equipment map (already filtered to equipped items only)
         let itemsToScan = [];
 
         if (equipment) {
-            // Scan only equipped items from equipment map
             itemsToScan = Array.from(equipment.values()).filter((item) => item && item.itemHrid);
         }
 
         // Track best item per slot (by item level, then enhancement level)
         const slotCandidates = {
             tool: [], // main_hand or two_hand or skill-specific tool
-            body: [], // body
-            legs: [], // legs
-            hands: [], // hands
-            neck: [], // neck (accessories have 5× multiplier)
-            ring: [], // ring (accessories have 5× multiplier)
-            earrings: [], // earrings (accessories have 5× multiplier)
-            back: [], // back (capes)
-            charm: [], // charm (5× multiplier)
+            body: [],
+            legs: [],
+            hands: [],
+            neck: [],
+            ring: [],
+            earrings: [],
+            back: [],
+            charm: [],
         };
 
         // Dynamic stat names based on skill
@@ -3803,22 +3330,9 @@
                 equipmentType === '/equipment_types/two_hand'
             ) {
                 slotCandidates.tool.push(itemBonuses);
-            } else if (equipmentType === '/equipment_types/body') {
-                slotCandidates.body.push(itemBonuses);
-            } else if (equipmentType === '/equipment_types/legs') {
-                slotCandidates.legs.push(itemBonuses);
-            } else if (equipmentType === '/equipment_types/hands') {
-                slotCandidates.hands.push(itemBonuses);
-            } else if (equipmentType === '/equipment_types/neck') {
-                slotCandidates.neck.push(itemBonuses);
-            } else if (equipmentType === '/equipment_types/ring') {
-                slotCandidates.ring.push(itemBonuses);
-            } else if (equipmentType === '/equipment_types/earrings') {
-                slotCandidates.earrings.push(itemBonuses);
-            } else if (equipmentType === '/equipment_types/back') {
-                slotCandidates.back.push(itemBonuses);
-            } else if (equipmentType === '/equipment_types/charm') {
-                slotCandidates.charm.push(itemBonuses);
+            } else if (typeof equipmentType === 'string' && equipmentType.startsWith('/equipment_types/')) {
+                const slot = equipmentType.slice('/equipment_types/'.length);
+                if (slot !== 'tool' && Object.hasOwn(slotCandidates, slot)) slotCandidates[slot].push(itemBonuses);
             }
         }
 
@@ -3837,49 +3351,28 @@
             });
         };
 
-        const bestTool = selectBest(slotCandidates.tool);
-        const bestBody = selectBest(slotCandidates.body);
-        const bestLegs = selectBest(slotCandidates.legs);
-        const bestHands = selectBest(slotCandidates.hands);
-        const bestNeck = selectBest(slotCandidates.neck);
-        const bestRing = selectBest(slotCandidates.ring);
-        const bestEarrings = selectBest(slotCandidates.earrings);
-        const bestBack = selectBest(slotCandidates.back);
-        const bestCharm = selectBest(slotCandidates.charm);
-
-        // Add bonuses from best items in each slot
-        const addSlot = (best) => {
-            if (!best) return;
+        for (const [slot, candidates] of Object.entries(slotCandidates)) {
+            const best = selectBest(candidates);
+            if (!best) continue;
+            const identity = {
+                itemHrid: best.item.itemHrid,
+                name: best.itemDetails.name,
+                enhancementLevel: best.enhancementLevel,
+            };
+            if (Object.hasOwn(gear, slot + 'Slot')) gear[slot + 'Slot'] = identity;
             gear.toolBonus += best.toolBonus;
             gear.speedBonus += best.speedBonus;
             gear.rareFindBonus += best.rareFindBonus;
             gear.experienceBonus += best.experienceBonus;
             gear.actionExperienceBonus += best.actionExperienceBonus;
             gear.slotBreakdown.push({
-                itemHrid: best.item?.itemHrid || best.itemDetails?.hrid || '',
-                name: best.itemDetails.name,
-                enhancementLevel: best.enhancementLevel,
+                ...identity,
                 success: best.toolBonus,
                 speed: best.speedBonus,
                 rareFind: best.rareFindBonus,
                 experience: best.experienceBonus,
             });
-            return {
-                itemHrid: best.item?.itemHrid || best.itemDetails?.hrid || '',
-                name: best.itemDetails.name,
-                enhancementLevel: best.enhancementLevel,
-            };
-        };
-
-        gear.toolSlot = addSlot(bestTool) || null;
-        gear.bodySlot = addSlot(bestBody) || null;
-        gear.legsSlot = addSlot(bestLegs) || null;
-        gear.handsSlot = addSlot(bestHands) || null;
-        addSlot(bestNeck);
-        addSlot(bestRing);
-        addSlot(bestEarrings);
-        addSlot(bestBack);
-        addSlot(bestCharm);
+        }
 
         return gear;
     }
@@ -3944,9 +3437,9 @@
     function getEnhancingTeaSpeedBonus(teas) {
         // Teas don't stack - highest one wins
         // Base speed bonuses (before drink concentration):
-        if (teas.ultraEnhancing) return 6; // +6% base
-        if (teas.superEnhancing) return 4; // +4% base
-        if (teas.enhancing) return 2; // +2% base
+        if (teas.ultraEnhancing) return 6;
+        if (teas.superEnhancing) return 4;
+        if (teas.enhancing) return 2;
 
         return 0;
     }
@@ -3989,6 +3482,85 @@
      */
 
 
+    const ENHANCER_TIERS = {
+        cheese: '/items/cheese_enhancer',
+        verdant: '/items/verdant_enhancer',
+        azure: '/items/azure_enhancer',
+        burble: '/items/burble_enhancer',
+        crimson: '/items/crimson_enhancer',
+        rainbow: '/items/rainbow_enhancer',
+        holy: '/items/holy_enhancer',
+        celestial: '/items/celestial_enhancer',
+    };
+    const CAPE_TIERS = {
+        normal: '/items/chance_cape',
+        refined: '/items/chance_cape_refined',
+    };
+    const CHARM_TIERS = {
+        trainee: '/items/trainee_enhancing_charm',
+        basic: '/items/basic_enhancing_charm',
+        advanced: '/items/advanced_enhancing_charm',
+        expert: '/items/expert_enhancing_charm',
+        master: '/items/master_enhancing_charm',
+        grandmaster: '/items/grandmaster_enhancing_charm',
+    };
+    const FIXED_GEAR = {
+        gloves: '/items/enchanted_gloves',
+        top: '/items/enhancers_top',
+        bottoms: '/items/enhancers_bottoms',
+        guzzling: '/items/guzzling_pouch',
+    };
+    const NECK_TIERS = {
+        philo: '/items/philosophers_necklace',
+        speed: '/items/necklace_of_speed',
+    };
+    const RING_TIERS = {
+        philo: '/items/philosophers_ring',
+        rarefind: '/items/ring_of_rare_find',
+    };
+    const EARRING_TIERS = {
+        philo: '/items/philosophers_earrings',
+        rarefind: '/items/earrings_of_rare_find',
+    };
+
+    const TIERED_GEAR = {
+        enhancer: ENHANCER_TIERS,
+        neck: NECK_TIERS,
+        ring: RING_TIERS,
+        earring: EARRING_TIERS,
+        cape: CAPE_TIERS,
+        charm: CHARM_TIERS,
+    };
+
+    const GEAR_BY_HRID = new Map();
+    for (const [slot, tiers] of Object.entries(TIERED_GEAR)) {
+        for (const [tier, hrid] of Object.entries(tiers)) GEAR_BY_HRID.set(hrid, { slot, tier });
+    }
+    for (const [slot, hrid] of Object.entries(FIXED_GEAR)) GEAR_BY_HRID.set(hrid, { slot });
+
+    function getTeaWisdom(drinkSlots, itemDetailMap, drinkConcentration) {
+        let baseTeaWisdom = 0;
+        for (const drink of drinkSlots || []) {
+            if (!drink?.itemHrid) continue;
+            const buffs = itemDetailMap[drink.itemHrid]?.consumableDetail?.buffs;
+            const wisdomBuff = buffs?.find((buff) => buff.typeHrid === '/buff_types/wisdom');
+            if (wisdomBuff?.flatBoost) baseTeaWisdom += wisdomBuff.flatBoost * 100;
+        }
+        return baseTeaWisdom > 0 ? baseTeaWisdom * (1 + drinkConcentration / 100) : 0;
+    }
+
+    function getHouseBonuses() {
+        let houseRareFindBonus = 0;
+        let houseWisdomBonus = 0;
+        for (const room of dataManager.getHouseRooms().values()) {
+            const level = room.level || 0;
+            if (level >= 1) {
+                houseRareFindBonus += 0.2 * level;
+                houseWisdomBonus += 0.05 * level;
+            }
+        }
+        return { houseRareFindBonus, houseWisdomBonus };
+    }
     /**
      * Get enhancing parameters (auto-detected or manual)
      * @returns {Object} Enhancement parameters for simulator
@@ -4048,25 +3620,7 @@
         const baseTeaSpeed = getEnhancingTeaSpeedBonus(teas);
         const teaSpeedBonus = baseTeaSpeed > 0 ? baseTeaSpeed * (1 + drinkConcentration / 100) : 0;
 
-        // Get tea wisdom bonus (base, then scale with concentration)
-        // Wisdom Tea/Coffee provide 12% wisdom, scales with drink concentration
-        let baseTeaWisdom = 0;
-        if (drinkSlots && drinkSlots.length > 0) {
-            for (const drink of drinkSlots) {
-                if (!drink || !drink.itemHrid) continue;
-                const drinkDetails = itemDetailMap[drink.itemHrid];
-                if (!drinkDetails?.consumableDetail?.buffs) continue;
-
-                const wisdomBuff = drinkDetails.consumableDetail.buffs.find(
-                    (buff) => buff.typeHrid === '/buff_types/wisdom'
-                );
-
-                if (wisdomBuff && wisdomBuff.flatBoost) {
-                    baseTeaWisdom += wisdomBuff.flatBoost * 100; // Convert to percentage
-                }
-            }
-        }
-        const teaWisdomBonus = baseTeaWisdom > 0 ? baseTeaWisdom * (1 + drinkConcentration / 100) : 0;
+        const teaWisdomBonus = getTeaWisdom(drinkSlots, itemDetailMap, drinkConcentration);
 
         // Get Enhancing skill level
         const enhancingSkill = skills?.find((s) => s.skillHrid === '/skills/enhancing');
@@ -4078,22 +3632,7 @@
         // Get Observatory house room level (enhancing uses observatory, NOT laboratory!)
         const houseLevel = dataManager.getHouseRoomLevel('/house_rooms/observatory');
 
-        // Calculate global house buffs from ALL house rooms
-        // Rare Find: 0.2% base + 0.2% per level (per room, only if level >= 1)
-        // Wisdom: 0.05% base + 0.05% per level (per room, only if level >= 1)
-        const houseRooms = dataManager.getHouseRooms();
-        let houseRareFindBonus = 0;
-        let houseWisdomBonus = 0;
-
-        for (const [_hrid, room] of houseRooms) {
-            const level = room.level || 0;
-            if (level >= 1) {
-                // Each room: 0.2% per level (NOT 0.2% base + 0.2% per level)
-                houseRareFindBonus += 0.2 * level;
-                // Each room: 0.05% per level (NOT 0.05% base + 0.05% per level)
-                houseWisdomBonus += 0.05 * level;
-            }
-        }
+        const { houseRareFindBonus, houseWisdomBonus } = getHouseBonuses();
 
         // Get Enhancing Speed community buff level
         const communityBuffLevel = dataManager.getCommunityBuffLevel('/community_buff_types/enhancing_speed');
@@ -4141,13 +3680,13 @@
         return {
             // Core values for calculations
             enhancingLevel: enhancingLevel + teaLevelBonus, // Base level + tea bonus
-            houseLevel: houseLevel,
-            toolBonus: totalSuccessBonus, // Tool + house combined
+            houseLevel,
+            toolBonus: totalSuccessBonus,
             speedBonus: totalSpeedBonus, // Speed + house + community + tea combined
             rareFindBonus: gear.rareFindBonus + houseRareFindBonus + achievementRareFindBonus, // Rare find (equipment + house rooms + achievements)
-            experienceBonus: totalExperienceBonus, // Experience (equipment + house + tea + community wisdom)
-            guzzlingBonus: guzzlingBonus, // Drink concentration multiplier for blessed tea
-            teas: teas,
+            experienceBonus: totalExperienceBonus,
+            guzzlingBonus, // Drink concentration multiplier for blessed tea
+            teas,
 
             // Display info (for UI) - show best item per slot
             toolSlot: gear.toolSlot,
@@ -4155,24 +3694,24 @@
             legsSlot: gear.legsSlot,
             handsSlot: gear.handsSlot,
             detectedTeaBonus: teaLevelBonus,
-            communityBuffLevel: communityBuffLevel, // For display (speed)
-            communitySpeedBonus: communitySpeedBonus, // For display
-            communityWisdomLevel: communityWisdomLevel, // For display
-            communityWisdomBonus: communityWisdomBonus, // For display
-            achievementWisdomBonus: achievementWisdomBonus, // For display
-            teaSpeedBonus: teaSpeedBonus, // For display
-            teaWisdomBonus: teaWisdomBonus, // For display
-            drinkConcentration: drinkConcentration, // For display
-            houseRareFindBonus: houseRareFindBonus, // For display
-            achievementRareFindBonus: achievementRareFindBonus, // For display
-            houseWisdomBonus: houseWisdomBonus, // For display
-            equipmentRareFind: gear.rareFindBonus, // For display
-            equipmentExperience: gear.experienceBonus, // For display
-            equipmentSuccessBonus: equipmentSuccessBonus, // For display
-            houseSuccessBonus: houseSuccessBonus, // For display
-            achievementSuccessBonus: achievementSuccessBonus, // For display
-            equipmentSpeedBonus: gear.speedBonus, // For display
-            houseSpeedBonus: houseSpeedBonus, // For display
+            communityBuffLevel,
+            communitySpeedBonus,
+            communityWisdomLevel,
+            communityWisdomBonus,
+            achievementWisdomBonus,
+            teaSpeedBonus,
+            teaWisdomBonus,
+            drinkConcentration,
+            houseRareFindBonus,
+            achievementRareFindBonus,
+            houseWisdomBonus,
+            equipmentRareFind: gear.rareFindBonus,
+            equipmentExperience: gear.experienceBonus,
+            equipmentSuccessBonus,
+            houseSuccessBonus,
+            achievementSuccessBonus,
+            equipmentSpeedBonus: gear.speedBonus,
+            houseSpeedBonus,
             slotBreakdown: gear.slotBreakdown || [], // Per-item breakdown for display
         };
     }
@@ -4225,48 +3764,6 @@
         result.enhanceSim_tea = detectedTea;
         result.enhanceSim_blessedTea = hasBlessed;
 
-        // Gear detection — match equipped items to known gear HRIDs
-        const ENHANCER_HRIDS = {
-            '/items/cheese_enhancer': 'cheese',
-            '/items/verdant_enhancer': 'verdant',
-            '/items/azure_enhancer': 'azure',
-            '/items/burble_enhancer': 'burble',
-            '/items/crimson_enhancer': 'crimson',
-            '/items/rainbow_enhancer': 'rainbow',
-            '/items/holy_enhancer': 'holy',
-            '/items/celestial_enhancer': 'celestial',
-        };
-        const CAPE_HRIDS = {
-            '/items/chance_cape': 'normal',
-            '/items/chance_cape_refined': 'refined',
-        };
-        const CHARM_HRIDS = {
-            '/items/trainee_enhancing_charm': 'trainee',
-            '/items/basic_enhancing_charm': 'basic',
-            '/items/advanced_enhancing_charm': 'advanced',
-            '/items/expert_enhancing_charm': 'expert',
-            '/items/master_enhancing_charm': 'master',
-            '/items/grandmaster_enhancing_charm': 'grandmaster',
-        };
-        const FIXED_HRIDS = {
-            '/items/enchanted_gloves': 'gloves',
-            '/items/enhancers_top': 'top',
-            '/items/enhancers_bottoms': 'bottoms',
-            '/items/guzzling_pouch': 'guzzling',
-        };
-        const NECK_HRIDS = {
-            '/items/philosophers_necklace': 'philo',
-            '/items/necklace_of_speed': 'speed',
-        };
-        const RING_HRIDS = {
-            '/items/philosophers_ring': 'philo',
-            '/items/ring_of_rare_find': 'rarefind',
-        };
-        const EARRING_HRIDS = {
-            '/items/philosophers_earrings': 'philo',
-            '/items/earrings_of_rare_find': 'rarefind',
-        };
-
         // Default all gear to disabled (not detected)
         result.enhanceSim_gear_enhancer = { enabled: false, tier: 'celestial', level: 0 };
         result.enhanceSim_gear_gloves = { enabled: false, level: 0 };
@@ -4282,25 +3779,12 @@
         if (equipment) {
             for (const item of equipment.values()) {
                 if (!item?.itemHrid) continue;
-                const hrid = item.itemHrid;
-                const enhLevel = item.enhancementLevel || 0;
-
-                if (ENHANCER_HRIDS[hrid]) {
-                    result.enhanceSim_gear_enhancer = { enabled: true, tier: ENHANCER_HRIDS[hrid], level: enhLevel };
-                } else if (CAPE_HRIDS[hrid]) {
-                    result.enhanceSim_gear_cape = { enabled: true, tier: CAPE_HRIDS[hrid], level: enhLevel };
-                } else if (CHARM_HRIDS[hrid]) {
-                    result.enhanceSim_gear_charm = { enabled: true, tier: CHARM_HRIDS[hrid], level: enhLevel };
-                } else if (NECK_HRIDS[hrid]) {
-                    result.enhanceSim_gear_neck = { enabled: true, tier: NECK_HRIDS[hrid], level: enhLevel };
-                } else if (RING_HRIDS[hrid]) {
-                    result.enhanceSim_gear_ring = { enabled: true, tier: RING_HRIDS[hrid], level: enhLevel };
-                } else if (EARRING_HRIDS[hrid]) {
-                    result.enhanceSim_gear_earring = { enabled: true, tier: EARRING_HRIDS[hrid], level: enhLevel };
-                } else if (FIXED_HRIDS[hrid]) {
-                    const slot = FIXED_HRIDS[hrid];
-                    result[`enhanceSim_gear_${slot}`] = { enabled: true, level: enhLevel };
-                }
+                const match = GEAR_BY_HRID.get(item.itemHrid);
+                if (!match) continue;
+                const { slot, tier } = match;
+                const value = { enabled: true, level: item.enhancementLevel || 0 };
+                if (tier) value.tier = tier;
+                result['enhanceSim_gear_' + slot] = value;
             }
         }
 
@@ -4312,74 +3796,25 @@
      * @returns {Object} Manual parameters
      */
     function getManualParams() {
-        const getValue = (key, defaultValue) => {
-            return config.getSettingValue(key, defaultValue);
-        };
-
         const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
 
         // --- ENHANCING ---
-        const houseLevel = getValue('enhanceSim_houseLevel', 8);
-        const baseEnhancingLevel = getValue('enhanceSim_enhancingLevel', 140);
+        const houseLevel = config.getSettingValue('enhanceSim_houseLevel', 8);
+        const baseEnhancingLevel = config.getSettingValue('enhanceSim_enhancingLevel', 140);
 
         // --- TEA ---
-        const teaSelection = getValue('enhanceSim_tea', 'ultra');
+        const teaSelection = config.getSettingValue('enhanceSim_tea', 'ultra');
         const teas = {
             enhancing: teaSelection === 'basic',
             superEnhancing: teaSelection === 'super',
             ultraEnhancing: teaSelection === 'ultra',
-            blessed: getValue('enhanceSim_blessedTea', true),
+            blessed: config.getSettingValue('enhanceSim_blessedTea', true),
         };
-        const teaLevelBonus =
-            teaSelection === 'ultra' ? 8 : teaSelection === 'super' ? 6 : teaSelection === 'basic' ? 3 : 0;
-        const teaSpeedBonus =
-            teaSelection === 'ultra' ? 6 : teaSelection === 'super' ? 4 : teaSelection === 'basic' ? 2 : 0;
-
-        // --- GEAR ---
-        const ENHANCER_TIERS = {
-            cheese: '/items/cheese_enhancer',
-            verdant: '/items/verdant_enhancer',
-            azure: '/items/azure_enhancer',
-            burble: '/items/burble_enhancer',
-            crimson: '/items/crimson_enhancer',
-            rainbow: '/items/rainbow_enhancer',
-            holy: '/items/holy_enhancer',
-            celestial: '/items/celestial_enhancer',
-        };
-        const CAPE_TIERS = {
-            normal: '/items/chance_cape',
-            refined: '/items/chance_cape_refined',
-        };
-        const CHARM_TIERS = {
-            trainee: '/items/trainee_enhancing_charm',
-            basic: '/items/basic_enhancing_charm',
-            advanced: '/items/advanced_enhancing_charm',
-            expert: '/items/expert_enhancing_charm',
-            master: '/items/master_enhancing_charm',
-            grandmaster: '/items/grandmaster_enhancing_charm',
-        };
-        const FIXED_GEAR = {
-            gloves: '/items/enchanted_gloves',
-            top: '/items/enhancers_top',
-            bottoms: '/items/enhancers_bottoms',
-            guzzling: '/items/guzzling_pouch',
-        };
-        const NECK_TIERS = {
-            philo: '/items/philosophers_necklace',
-            speed: '/items/necklace_of_speed',
-        };
-        const RING_TIERS = {
-            philo: '/items/philosophers_ring',
-            rarefind: '/items/ring_of_rare_find',
-        };
-        const EARRING_TIERS = {
-            philo: '/items/philosophers_earrings',
-            rarefind: '/items/earrings_of_rare_find',
-        };
-
+        const teaLevelBonus = getEnhancingTeaLevelBonus(teas);
+        const teaSpeedBonus = getEnhancingTeaSpeedBonus(teas);
         // Helper to read compound gear setting
         const getGear = (key, defaults) => {
-            const val = getValue(key, defaults);
+            const val = config.getSettingValue(key, defaults);
             // Handle both object (new format) and missing/null
             if (val && typeof val === 'object') return val;
             return defaults;
@@ -4394,186 +3829,42 @@
         let drinkConcentration = 0;
         const slotBreakdown = [];
 
-        // Enhancer
-        const enhancer = getGear('enhanceSim_gear_enhancer', { enabled: true, tier: 'celestial', level: 13 });
-        if (enhancer.enabled) {
-            const hrid = ENHANCER_TIERS[enhancer.tier] || ENHANCER_TIERS.celestial;
-            const bonus = getGearSlotBonus(hrid, enhancer.level, itemDetailMap);
-            equipmentSuccessBonus += bonus.success;
-            equipmentSpeedBonus += bonus.speed;
-            equipmentRareFind += bonus.rareFind;
+        // Preserve display order and the stats each slot contributes in manual mode.
+        function addGear(slot, name, defaults, { success = false, rareFind = false, speed = true } = {}) {
+            const gear = getGear('enhanceSim_gear_' + slot, { enabled: true, ...defaults });
+            if (!gear.enabled) return;
+            const tiers = TIERED_GEAR[slot];
+            const hrid = tiers ? tiers[gear.tier] || tiers[defaults.tier] : FIXED_GEAR[slot];
+            const bonus = getGearSlotBonus(hrid, gear.level, itemDetailMap);
+            if (success) equipmentSuccessBonus += bonus.success;
+            if (speed) equipmentSpeedBonus += bonus.speed;
+            if (rareFind) equipmentRareFind += bonus.rareFind;
             equipmentExperience += bonus.experience;
             equipmentActionExperience += bonus.actionExperience;
-            const details = itemDetailMap[hrid];
             slotBreakdown.push({
-                name: details?.name || 'Enhancer',
-                enhancementLevel: enhancer.level,
-                success: bonus.success,
-                speed: bonus.speed,
-                rareFind: bonus.rareFind,
+                name: itemDetailMap[hrid]?.name || name,
+                enhancementLevel: gear.level,
+                success: success ? bonus.success : 0,
+                speed: speed ? bonus.speed : 0,
+                rareFind: rareFind ? bonus.rareFind : 0,
                 experience: bonus.experience,
             });
         }
 
-        // Gloves
-        const gloves = getGear('enhanceSim_gear_gloves', { enabled: true, level: 10 });
-        if (gloves.enabled) {
-            const bonus = getGearSlotBonus(FIXED_GEAR.gloves, gloves.level, itemDetailMap);
-            equipmentSpeedBonus += bonus.speed;
-            equipmentExperience += bonus.experience;
-            equipmentActionExperience += bonus.actionExperience;
-            const details = itemDetailMap[FIXED_GEAR.gloves];
-            slotBreakdown.push({
-                name: details?.name || 'Gloves',
-                enhancementLevel: gloves.level,
-                success: 0,
-                speed: bonus.speed,
-                rareFind: 0,
-                experience: bonus.experience,
-            });
-        }
+        addGear('enhancer', 'Enhancer', { tier: 'celestial', level: 13 }, { success: true, rareFind: true });
+        addGear('gloves', 'Gloves', { level: 10 });
+        addGear('top', 'Top', { level: 10 }, { rareFind: true });
+        addGear('bottoms', 'Bottoms', { level: 10 });
+        addGear('neck', 'Necklace', { tier: 'philo', level: 10 }, { rareFind: true });
+        addGear('ring', 'Ring', { tier: 'philo', level: 10 }, { rareFind: true });
+        addGear('earring', 'Earrings', { tier: 'philo', level: 10 }, { rareFind: true });
+        addGear('cape', 'Cape', { tier: 'normal', level: 5 });
 
-        // Top
-        const top = getGear('enhanceSim_gear_top', { enabled: true, level: 10 });
-        if (top.enabled) {
-            const bonus = getGearSlotBonus(FIXED_GEAR.top, top.level, itemDetailMap);
-            equipmentSpeedBonus += bonus.speed;
-            equipmentRareFind += bonus.rareFind;
-            equipmentExperience += bonus.experience;
-            equipmentActionExperience += bonus.actionExperience;
-            const details = itemDetailMap[FIXED_GEAR.top];
-            slotBreakdown.push({
-                name: details?.name || 'Top',
-                enhancementLevel: top.level,
-                success: 0,
-                speed: bonus.speed,
-                rareFind: bonus.rareFind,
-                experience: bonus.experience,
-            });
-        }
-
-        // Bottoms
-        const bottoms = getGear('enhanceSim_gear_bottoms', { enabled: true, level: 10 });
-        if (bottoms.enabled) {
-            const bonus = getGearSlotBonus(FIXED_GEAR.bottoms, bottoms.level, itemDetailMap);
-            equipmentSpeedBonus += bonus.speed;
-            equipmentExperience += bonus.experience;
-            equipmentActionExperience += bonus.actionExperience;
-            const details = itemDetailMap[FIXED_GEAR.bottoms];
-            slotBreakdown.push({
-                name: details?.name || 'Bottoms',
-                enhancementLevel: bottoms.level,
-                success: 0,
-                speed: bonus.speed,
-                rareFind: 0,
-                experience: bonus.experience,
-            });
-        }
-
-        // Neck
-        const neck = getGear('enhanceSim_gear_neck', { enabled: true, tier: 'philo', level: 10 });
-        if (neck.enabled) {
-            const hrid = NECK_TIERS[neck.tier] || NECK_TIERS.philo;
-            const bonus = getGearSlotBonus(hrid, neck.level, itemDetailMap);
-            equipmentSpeedBonus += bonus.speed;
-            equipmentRareFind += bonus.rareFind;
-            equipmentExperience += bonus.experience;
-            equipmentActionExperience += bonus.actionExperience;
-            const details = itemDetailMap[hrid];
-            slotBreakdown.push({
-                name: details?.name || 'Necklace',
-                enhancementLevel: neck.level,
-                success: 0,
-                speed: bonus.speed,
-                rareFind: bonus.rareFind,
-                experience: bonus.experience,
-            });
-        }
-
-        // Ring
-        const ring = getGear('enhanceSim_gear_ring', { enabled: true, tier: 'philo', level: 10 });
-        if (ring.enabled) {
-            const hrid = RING_TIERS[ring.tier] || RING_TIERS.philo;
-            const bonus = getGearSlotBonus(hrid, ring.level, itemDetailMap);
-            equipmentSpeedBonus += bonus.speed;
-            equipmentRareFind += bonus.rareFind;
-            equipmentExperience += bonus.experience;
-            equipmentActionExperience += bonus.actionExperience;
-            const details = itemDetailMap[hrid];
-            slotBreakdown.push({
-                name: details?.name || 'Ring',
-                enhancementLevel: ring.level,
-                success: 0,
-                speed: bonus.speed,
-                rareFind: bonus.rareFind,
-                experience: bonus.experience,
-            });
-        }
-
-        // Earring
-        const earring = getGear('enhanceSim_gear_earring', { enabled: true, tier: 'philo', level: 10 });
-        if (earring.enabled) {
-            const hrid = EARRING_TIERS[earring.tier] || EARRING_TIERS.philo;
-            const bonus = getGearSlotBonus(hrid, earring.level, itemDetailMap);
-            equipmentSpeedBonus += bonus.speed;
-            equipmentRareFind += bonus.rareFind;
-            equipmentExperience += bonus.experience;
-            equipmentActionExperience += bonus.actionExperience;
-            const details = itemDetailMap[hrid];
-            slotBreakdown.push({
-                name: details?.name || 'Earrings',
-                enhancementLevel: earring.level,
-                success: 0,
-                speed: bonus.speed,
-                rareFind: bonus.rareFind,
-                experience: bonus.experience,
-            });
-        }
-
-        // Cape
-        const cape = getGear('enhanceSim_gear_cape', { enabled: true, tier: 'normal', level: 5 });
-        if (cape.enabled) {
-            const hrid = CAPE_TIERS[cape.tier] || CAPE_TIERS.normal;
-            const bonus = getGearSlotBonus(hrid, cape.level, itemDetailMap);
-            equipmentSpeedBonus += bonus.speed;
-            equipmentExperience += bonus.experience;
-            equipmentActionExperience += bonus.actionExperience;
-            const details = itemDetailMap[hrid];
-            slotBreakdown.push({
-                name: details?.name || 'Cape',
-                enhancementLevel: cape.level,
-                success: 0,
-                speed: bonus.speed,
-                rareFind: 0,
-                experience: bonus.experience,
-            });
-        }
-
-        // Guzzling Pouch (provides drink concentration)
         const guzzling = getGear('enhanceSim_gear_guzzling', { enabled: true, level: 10 });
         if (guzzling.enabled) {
-            const bonus = getGearSlotBonus(FIXED_GEAR.guzzling, guzzling.level, itemDetailMap);
-            drinkConcentration = bonus.drinkConc;
+            drinkConcentration = getGearSlotBonus(FIXED_GEAR.guzzling, guzzling.level, itemDetailMap).drinkConc;
         }
-
-        // Charm (provides experience/wisdom bonus)
-        const charm = getGear('enhanceSim_gear_charm', { enabled: true, tier: 'grandmaster', level: 0 });
-        if (charm.enabled) {
-            const hrid = CHARM_TIERS[charm.tier] || CHARM_TIERS.grandmaster;
-            const bonus = getGearSlotBonus(hrid, charm.level, itemDetailMap);
-            equipmentExperience += bonus.experience;
-            equipmentActionExperience += bonus.actionExperience;
-            const details = itemDetailMap[hrid];
-            slotBreakdown.push({
-                name: details?.name || 'Charm',
-                enhancementLevel: charm.level,
-                success: 0,
-                speed: 0,
-                rareFind: 0,
-                experience: bonus.experience,
-            });
-        }
-
+        addGear('charm', 'Charm', { tier: 'grandmaster', level: 0 }, { speed: false });
         // --- COMMUNITY BUFF ---
         const communityBuff = getGear('enhanceSim_communityBuff', { enabled: true, level: 1 });
         let communityBuffLevel;
@@ -4586,44 +3877,21 @@
         const communitySpeedBonus = communityBuffLevel > 0 ? 20 + (communityBuffLevel - 1) * 0.5 : 0;
 
         // --- ACHIEVEMENT ---
-        const achievementEnabled = getValue('enhanceSim_achievement', false);
+        const achievementEnabled = config.getSettingValue('enhanceSim_achievement', false);
         const achievementSuccessBonus = achievementEnabled ? 0.2 : 0;
 
         // --- HOUSE BONUSES ---
         const houseSpeedBonus = houseLevel * 1.0;
         const houseSuccessBonus = houseLevel * 0.05;
 
-        // House wisdom: 0.05% per level per room (same as auto-detect)
-        const houseRooms = dataManager.getHouseRooms();
-        let houseWisdomBonus = 0;
-        for (const [_hrid, room] of houseRooms) {
-            const level = room.level || 0;
-            if (level >= 1) {
-                houseWisdomBonus += 0.05 * level;
-            }
-        }
+        const { houseWisdomBonus } = getHouseBonuses();
 
         // --- SCALE TEA BONUSES WITH DRINK CONCENTRATION ---
         const scaledTeaLevelBonus = teaLevelBonus > 0 ? teaLevelBonus * (1 + drinkConcentration / 100) : 0;
         const scaledTeaSpeedBonus = teaSpeedBonus > 0 ? teaSpeedBonus * (1 + drinkConcentration / 100) : 0;
 
-        // Tea wisdom bonus (Wisdom Tea/Coffee provide 12% wisdom, scales with drink concentration)
-        let baseTeaWisdom = 0;
         const drinkSlots = dataManager.getActionDrinkSlots('/action_types/enhancing');
-        if (drinkSlots && drinkSlots.length > 0) {
-            for (const drink of drinkSlots) {
-                if (!drink || !drink.itemHrid) continue;
-                const drinkDetails = itemDetailMap[drink.itemHrid];
-                if (!drinkDetails?.consumableDetail?.buffs) continue;
-                const wisdomBuff = drinkDetails.consumableDetail.buffs.find(
-                    (buff) => buff.typeHrid === '/buff_types/wisdom'
-                );
-                if (wisdomBuff && wisdomBuff.flatBoost) {
-                    baseTeaWisdom += wisdomBuff.flatBoost * 100;
-                }
-            }
-        }
-        const teaWisdomBonus = baseTeaWisdom > 0 ? baseTeaWisdom * (1 + drinkConcentration / 100) : 0;
+        const teaWisdomBonus = getTeaWisdom(drinkSlots, itemDetailMap, drinkConcentration);
 
         // Community wisdom buff
         const communityWisdomLevel = dataManager.getCommunityBuffLevel('/community_buff_types/experience');
@@ -4648,14 +3916,14 @@
 
         return {
             enhancingLevel: baseEnhancingLevel + scaledTeaLevelBonus,
-            houseLevel: houseLevel,
+            houseLevel,
             toolBonus: totalToolBonus,
             speedBonus: totalSpeedBonus,
             rareFindBonus: equipmentRareFind,
             experienceBonus: totalExperienceBonus,
-            equipmentExperience: equipmentExperience,
-            guzzlingBonus: guzzlingBonus,
-            teas: teas,
+            equipmentExperience,
+            guzzlingBonus,
+            teas,
 
             // Display info for manual mode
             toolSlot: null,
@@ -4663,15 +3931,15 @@
             legsSlot: null,
             handsSlot: null,
             detectedTeaBonus: scaledTeaLevelBonus,
-            communityBuffLevel: communityBuffLevel,
-            communitySpeedBonus: communitySpeedBonus,
+            communityBuffLevel,
+            communitySpeedBonus,
             teaSpeedBonus: scaledTeaSpeedBonus,
-            equipmentSpeedBonus: equipmentSpeedBonus,
-            houseSpeedBonus: houseSpeedBonus,
-            equipmentSuccessBonus: equipmentSuccessBonus,
-            houseSuccessBonus: houseSuccessBonus,
-            achievementSuccessBonus: achievementSuccessBonus,
-            slotBreakdown: slotBreakdown,
+            equipmentSpeedBonus,
+            houseSpeedBonus,
+            equipmentSuccessBonus,
+            houseSuccessBonus,
+            achievementSuccessBonus,
+            slotBreakdown,
         };
     }
 
@@ -4705,6 +3973,40 @@
         getDetectedGearSettings: getDetectedGearSettings,
         getEnhancingParams: getEnhancingParams
     });
+
+    /**
+     * Build a requirement from unenhanced stock. Enhanced copies cannot satisfy a crafting input.
+     * @param {Array} inventory
+     * @param {string} itemHrid
+     * @param {Object} details
+     * @param {number} required
+     * @param {Object} [options] Queue reservations and any earlier input sharing an upgrade item
+     * @returns {Object} Stock, shortfall and display fields for one material
+     */
+    function materialRow(
+        inventory,
+        itemHrid,
+        details,
+        required,
+        { queued, isUpgradeItem = false, usedByInputRow = 0 } = {}
+    ) {
+        const have = inventory
+            .filter((item) => item.itemHrid === itemHrid && !item.enhancementLevel)
+            .reduce((sum, item) => sum + (item.count || 0), 0);
+        const available = queued === undefined ? have : Math.max(0, have - queued);
+        const remaining = isUpgradeItem ? Math.max(0, available - usedByInputRow) : available;
+        return {
+            itemHrid,
+            itemName: details.name,
+            required,
+            have,
+            queued: queued ?? 0,
+            available,
+            missing: Math.max(0, required - remaining),
+            isTradeable: details.isTradable === true,
+            isUpgradeItem,
+        };
+    }
 
     /**
      * Material Calculator Utility
@@ -4767,7 +4069,6 @@
             return queuedMaterials;
         }
 
-        // Get all queued actions
         const queuedActions = dataManager.getCurrentActions();
 
         if (!queuedActions || queuedActions.length === 0) {
@@ -4776,9 +4077,7 @@
 
         const artisanMode = getArtisanMaterialMode();
 
-        // Process each queued action
         for (const queuedAction of queuedActions) {
-            // If actionHrid is specified, only process matching actions
             if (actionHrid && queuedAction.actionHrid !== actionHrid) {
                 continue;
             }
@@ -4788,46 +4087,30 @@
                 continue;
             }
 
-            // Calculate remaining actions for this queued action
-            // Finite actions: maxCount is target, currentCount is progress
-            // Infinite actions: Skip for now (would require material limit calculation which is complex)
-            let actionCount = 0;
-            if (queuedAction.hasMaxCount) {
-                actionCount = queuedAction.maxCount - queuedAction.currentCount;
-            } else {
-                // Infinite action - skip for now (materials for infinite actions are complex)
-                // User can use the "Ignore queue" setting if they queue many infinite actions
-                continue;
-            }
-
+            // Infinite actions have no fixed reservation.
+            if (!queuedAction.hasMaxCount) continue;
+            const actionCount = queuedAction.maxCount - queuedAction.currentCount;
             if (actionCount <= 0) {
                 continue;
             }
 
-            // Calculate artisan bonus for this action type
             const artisanBonus = calculateArtisanBonus(actionDetails);
 
-            // Process regular input items
             if (actionDetails.inputItems && actionDetails.inputItems.length > 0) {
                 for (const input of actionDetails.inputItems) {
                     const basePerAction = input.count || input.amount || 1;
 
-                    // Calculate total materials needed for this queued action
                     const totalForAction = calculateTotalRequired(basePerAction, artisanBonus, actionCount, artisanMode);
 
-                    // Add to queued total
                     const currentQueued = queuedMaterials.get(input.itemHrid) || 0;
                     queuedMaterials.set(input.itemHrid, currentQueued + totalForAction);
                 }
             }
 
-            // Process upgrade item (if exists)
             if (actionDetails.upgradeItemHrid) {
                 // Upgrade items always need exactly 1 per action, no artisan reduction
-                const totalForAction = actionCount;
-
                 const currentQueued = queuedMaterials.get(actionDetails.upgradeItemHrid) || 0;
-                queuedMaterials.set(actionDetails.upgradeItemHrid, currentQueued + totalForAction);
+                queuedMaterials.set(actionDetails.upgradeItemHrid, currentQueued + actionCount);
             }
         }
 
@@ -4855,62 +4138,28 @@
         // Calculate artisan bonus (material reduction from Artisan Tea)
         const artisanBonus = calculateArtisanBonus(actionDetails);
 
-        // Get queued materials if accounting for queue
         // Pass null to get materials for ALL queued actions (not just matching actionHrid)
         const queuedMaterialsMap = accountForQueue ? calculateQueuedMaterialsForAction(null) : new Map();
 
         const materials = [];
 
-        // Process regular input items first
         if (actionDetails.inputItems && actionDetails.inputItems.length > 0) {
             for (const input of actionDetails.inputItems) {
                 const basePerAction = input.count || input.amount || 1;
 
-                // Calculate total materials needed for requested actions
                 const totalRequired = calculateTotalRequired(basePerAction, artisanBonus, numActions, artisanMode);
 
-                // Only count unenhanced items — enhanced copies are distinct items the player
-                // would not want consumed as crafting materials
-                const have = inventory
-                    .filter((i) => i.itemHrid === input.itemHrid && !i.enhancementLevel)
-                    .reduce((sum, i) => sum + (i.count || 0), 0);
-
-                // Calculate queued and available amounts
-                const queued = queuedMaterialsMap.get(input.itemHrid) || 0;
-                const available = Math.max(0, have - queued);
-                const missingAmount = Math.max(0, totalRequired - available);
-
                 const itemDetails = gameData.itemDetailMap[input.itemHrid];
-                if (!itemDetails) {
-                    continue;
-                }
+                if (!itemDetails) continue;
 
-                materials.push({
-                    itemHrid: input.itemHrid,
-                    itemName: itemDetails.name,
-                    required: totalRequired,
-                    have: have,
-                    queued: queued,
-                    available: available,
-                    missing: missingAmount,
-                    isTradeable: itemDetails.isTradable === true, // British spelling
-                    isUpgradeItem: false,
-                });
+                const queued = queuedMaterialsMap.get(input.itemHrid) || 0;
+                materials.push(materialRow(inventory, input.itemHrid, itemDetails, totalRequired, { queued }));
             }
         }
 
-        // Process upgrade item at the end (if exists)
         if (actionDetails.upgradeItemHrid) {
             // Upgrade items always need exactly 1 per action, no artisan reduction
-            const totalRequired = numActions;
-
-            const have = inventory
-                .filter((i) => i.itemHrid === actionDetails.upgradeItemHrid && !i.enhancementLevel)
-                .reduce((sum, i) => sum + (i.count || 0), 0);
-
-            // Calculate queued and available amounts
             const queued = queuedMaterialsMap.get(actionDetails.upgradeItemHrid) || 0;
-            const available = Math.max(0, have - queued);
 
             // Charms need the previous tier both as an input and as the upgrade item. Both rows draw on
             // the same stock, so the input row's share is gone before the upgrade row looks at it;
@@ -4918,21 +4167,16 @@
             const usedByInputRow = materials
                 .filter((material) => material.itemHrid === actionDetails.upgradeItemHrid)
                 .reduce((sum, material) => sum + material.required, 0);
-            const missingAmount = Math.max(0, totalRequired - Math.max(0, available - usedByInputRow));
 
             const itemDetails = gameData.itemDetailMap[actionDetails.upgradeItemHrid];
             if (itemDetails) {
-                materials.push({
-                    itemHrid: actionDetails.upgradeItemHrid,
-                    itemName: itemDetails.name,
-                    required: totalRequired,
-                    have: have,
-                    queued: queued,
-                    available: available,
-                    missing: missingAmount,
-                    isTradeable: itemDetails.isTradable === true, // British spelling
-                    isUpgradeItem: true, // Flag to identify upgrade items
-                });
+                materials.push(
+                    materialRow(inventory, actionDetails.upgradeItemHrid, itemDetails, numActions, {
+                        queued,
+                        isUpgradeItem: true,
+                        usedByInputRow,
+                    })
+                );
             }
         }
 
@@ -5060,14 +4304,12 @@
             return [];
         }
 
-        // Get enhancing parameters (level, tool bonus, teas, etc.)
         const params = getEnhancingParams();
         const effectiveProtect = protectFromLevel >= 2 && protectFromLevel <= targetLevel ? protectFromLevel : 0;
 
         // Single Markov chain call for the full level range
         const calc = calculateEnhancement({
             enhancingLevel: params.enhancingLevel,
-            houseLevel: params.houseLevel,
             toolBonus: params.toolBonus,
             speedBonus: params.speedBonus,
             itemLevel: itemDetails.itemLevel || 1,
@@ -5081,7 +4323,6 @@
         const inventory = dataManager.getInventory();
         const materials = [];
 
-        // Process enhancement cost materials
         for (const cost of enhancementCosts) {
             // Skip coins — not tradeable, auto-deducted by the game
             if (cost.itemHrid === '/items/coin') {
@@ -5094,47 +4335,16 @@
             }
 
             const totalQuantity = Math.ceil(cost.count * (repeatCount ?? calc.attempts));
-            const have = inventory
-                .filter((i) => i.itemHrid === cost.itemHrid && !i.enhancementLevel)
-                .reduce((sum, i) => sum + (i.count || 0), 0);
-            const missing = Math.max(0, totalQuantity - have);
-
-            materials.push({
-                itemHrid: cost.itemHrid,
-                itemName: matDetails.name,
-                required: totalQuantity,
-                have: have,
-                queued: 0,
-                available: have,
-                missing: missing,
-                isTradeable: matDetails.isTradable === true,
-                isUpgradeItem: false,
-            });
+            materials.push(materialRow(inventory, cost.itemHrid, matDetails, totalQuantity));
         }
 
-        // Add protection item if applicable
         // Skip Philosopher's Mirror — special mechanic, not consumed as standard protection
         if (calc.protectionCount > 0 && protectionItemHrid && protectionItemHrid !== '/items/philosophers_mirror') {
             const totalProtection = Math.ceil(calc.protectionCount);
             const protDetails = gameData.itemDetailMap[protectionItemHrid];
 
             if (protDetails) {
-                const have = inventory
-                    .filter((i) => i.itemHrid === protectionItemHrid && !i.enhancementLevel)
-                    .reduce((sum, i) => sum + (i.count || 0), 0);
-                const missing = Math.max(0, totalProtection - have);
-
-                materials.push({
-                    itemHrid: protectionItemHrid,
-                    itemName: protDetails.name,
-                    required: totalProtection,
-                    have: have,
-                    queued: 0,
-                    available: have,
-                    missing: missing,
-                    isTradeable: protDetails.isTradable === true,
-                    isUpgradeItem: false,
-                });
+                materials.push(materialRow(inventory, protectionItemHrid, protDetails, totalProtection));
             }
         }
 
@@ -5191,27 +4401,9 @@
 
         try {
             const equipment = actionContext?.equipment ?? equipmentOption;
-            // Calculate base action time
-            const baseTime = actionDetails.baseTimeCost / 1e9; // nanoseconds to seconds
-
-            // Get equipment speed bonus
-            const speedBonus = parseEquipmentSpeedBonuses(equipment, actionDetails.type, itemDetailMap);
-            const personalSpeedBonus = dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/action_speed');
-
-            const guildBuffs = dataManager.characterData?.guildActionTypeBuffsMap?.[actionDetails.type] || [];
-            const guildSpeedBonus = guildBuffs.reduce(
-                (sum, b) =>
-                    b.typeHrid === '/buff_types/action_speed' ? sum + (b.flatBoost || 0) + (b.ratioBoost || 0) : sum,
-                0
-            );
-            const guildEfficiency = guildBuffs.reduce(
-                (sum, b) =>
-                    b.typeHrid === '/buff_types/efficiency' ? sum + ((b.flatBoost || 0) + (b.ratioBoost || 0)) * 100 : sum,
-                0
-            );
-
-            // Calculate action time with equipment speed
-            let actionTime = baseTime / (1 + speedBonus + personalSpeedBonus + guildSpeedBonus);
+            const speed = calculateActionSpeed(actionDetails, equipment, itemDetailMap);
+            const { guildEfficiency } = speed;
+            let actionTime = speed.actionTime;
 
             // Apply task speed multiplicatively (if action is an active task)
             if (actionHrid && dataManager.isTaskAction(actionHrid)) {
@@ -5436,7 +4628,7 @@
      * @param {boolean} [buyRawOnly=false] - When true, always craft items that have a recipe; only buy uncraftable items
      * @param {boolean} [forceRootCraft=false] - When true, forces the root item (depth 0) to be crafted
      * @param {number} [timeCostPerHour=0] - Gold value per hour of player time (0 = disabled)
-     * @param {boolean} [skipProcessing=false] - When true, forces buy for processing actions (single input, no upgrade)
+     * @param {boolean} [skipProcessing=false] - Buy materials and lumber identified by action category.
      * @param {Object} [run] - Scratch state shared only within a synchronous plan or fulfillment pass
      * @param {boolean} [run.strategyOnly] - Fulfillment probes may return the cached decision without a display tree
      * @returns {CraftingPlanNode|{strategy: string, actionHrid: string|null, unitCost: number}}
@@ -5459,28 +4651,6 @@
         // recipe unresolved until a shallower visit, so keep normal expansion in that case.
         if (run.strategyOnly && !run.hitGuard && memo.has(itemHrid)) return memo.get(itemHrid);
 
-        const itemDetails = dataManager.getItemDetails(itemHrid);
-        const itemName = itemDetails?.name || itemHrid.split('/').pop();
-        const isTradable = itemDetails?.isTradable ?? false;
-        const artisanMode = getArtisanMaterialMode();
-
-        // Get market buy price (min of market ask and shop cost)
-        let buyPrice = null;
-        let buyPriceOutlier = false;
-        if (isTradable) {
-            const marketPriceInfo = getItemPriceOutlierInfo(itemHrid, { mode, context: 'profit', side: 'buy' });
-            if (marketPriceInfo.value !== null && marketPriceInfo.value > 0) {
-                buyPrice = marketPriceInfo.value;
-                buyPriceOutlier = marketPriceInfo.isOutlier;
-            }
-        }
-        const shopCost = getShopCoinCost(itemHrid);
-        if (shopCost > 0 && (buyPrice === null || shopCost < buyPrice)) {
-            buyPrice = shopCost;
-            buyPriceOutlier = false; // Shop cost is a fixed vendor price, never a market outlier
-        }
-
-        // Coins always cost 1 each
         if (itemHrid === '/items/coin') {
             return {
                 itemHrid,
@@ -5496,6 +4666,27 @@
                 actionsNeeded: 0,
                 children: [],
             };
+        }
+
+        const itemDetails = dataManager.getItemDetails(itemHrid);
+        const itemName = itemDetails?.name || itemHrid.split('/').pop();
+        const isTradable = itemDetails?.isTradable ?? false;
+        const artisanMode = getArtisanMaterialMode();
+
+        // Get market buy price (min of market ask and shop cost)
+        let buyPrice = null;
+        let buyPriceOutlier = false;
+        if (isTradable) {
+            const marketPriceInfo = getItemPriceOutlierInfo(itemHrid, { mode, context: 'profit', side: 'buy' });
+            if (marketPriceInfo.value > 0) {
+                buyPrice = marketPriceInfo.value;
+                buyPriceOutlier = marketPriceInfo.isOutlier;
+            }
+        }
+        const shopCost = getShopCoinCost(itemHrid);
+        if (shopCost > 0 && (buyPrice === null || shopCost < buyPrice)) {
+            buyPrice = shopCost;
+            buyPriceOutlier = false; // Shop cost is a fixed vendor price, never a market outlier
         }
 
         const planChild = (hrid, count) =>
@@ -5514,8 +4705,9 @@
                 run
             );
 
-        const expandChildren = (decision, actions) =>
-            decision.childrenTemplate.map((child) =>
+        const expandChildren = (decision, actions) => {
+            visited.add(itemHrid);
+            const children = decision.childrenTemplate.map((child) =>
                 planChild(
                     child.itemHrid,
                     child.isUpgrade
@@ -5523,8 +4715,42 @@
                         : calculateTotalRequired(child.basePerAction, decision.artisanBonus, actions, artisanMode)
                 )
             );
+            visited.delete(itemHrid);
+            return children;
+        };
 
-        // Check memo for previously computed unit cost
+        const buyLeaf = (unitCost, cache) => {
+            if (cache) {
+                memo.set(itemHrid, {
+                    strategy: 'buy',
+                    unitCost,
+                    craftCost: null,
+                    actionHrid: null,
+                    outputCount: 1,
+                    childrenTemplate: [],
+                });
+            }
+            return {
+                itemHrid,
+                itemName,
+                quantity,
+                strategy: 'buy',
+                unitCost,
+                totalCost: unitCost * quantity,
+                buyPrice,
+                isOutlier: buyPriceOutlier,
+                craftCost: null,
+                actionHrid: null,
+                actionsNeeded: 0,
+                children: [],
+            };
+        };
+
+        // A memoized recipe can recurse back into itself while reconstructing guarded branches.
+        if (visited.has(itemHrid)) {
+            run.hitGuard = true;
+            return buyLeaf(buyPrice ?? Infinity, false);
+        }
         if (memo.has(itemHrid)) {
             const cachedUnitCost = memo.get(itemHrid);
             const actionsNeeded =
@@ -5545,91 +4771,29 @@
             };
         }
 
-        // Circular dependency or depth limit — must buy
-        if (visited.has(itemHrid) || depth >= maxDepth) {
+        if (depth >= maxDepth) {
             run.hitGuard = true;
-            return {
-                itemHrid,
-                itemName,
-                quantity,
-                strategy: 'buy',
-                unitCost: buyPrice ?? Infinity,
-                totalCost: (buyPrice ?? Infinity) * quantity,
-                buyPrice,
-                isOutlier: buyPriceOutlier,
-                craftCost: null,
-                actionHrid: null,
-                actionsNeeded: 0,
-                children: [],
-            };
+            return buyLeaf(buyPrice ?? Infinity, false);
         }
 
-        // Find production action
         run.productionByItem ??= indexProductionActions();
         const production = run.productionByItem.get(itemHrid);
         if (!production) {
-            // No recipe — must buy
-            const unitCost = buyPrice ?? 0;
-            memo.set(itemHrid, {
-                strategy: 'buy',
-                unitCost,
-                craftCost: null,
-                actionHrid: null,
-                outputCount: 1,
-                childrenTemplate: [],
-            });
-            return {
-                itemHrid,
-                itemName,
-                quantity,
-                strategy: 'buy',
-                unitCost,
-                totalCost: unitCost * quantity,
-                buyPrice,
-                isOutlier: buyPriceOutlier,
-                craftCost: null,
-                actionHrid: null,
-                actionsNeeded: 0,
-                children: [],
-            };
+            return buyLeaf(buyPrice ?? 0, true);
         }
 
-        // Skip processing actions if flag is set
         // Processing = material conversion actions (milk → cheese, fiber → fabric, log → lumber)
         // Identified by category ending in /material or /lumber (vs equipment crafting like /feet, /crossbow)
         const isProcessingAction =
             production.action.category?.endsWith('/material') || production.action.category?.endsWith('/lumber');
         if (skipProcessing && isProcessingAction) {
-            const unitCost = buyPrice ?? Infinity;
-            memo.set(itemHrid, {
-                strategy: 'buy',
-                unitCost,
-                craftCost: null,
-                actionHrid: null,
-                outputCount: 1,
-                childrenTemplate: [],
-            });
-            return {
-                itemHrid,
-                itemName,
-                quantity,
-                strategy: 'buy',
-                unitCost,
-                totalCost: unitCost * quantity,
-                buyPrice,
-                isOutlier: buyPriceOutlier,
-                craftCost: null,
-                actionHrid: null,
-                actionsNeeded: 0,
-                children: [],
-            };
+            return buyLeaf(buyPrice ?? Infinity, true);
         }
 
-        // Recurse into crafting
         visited.add(itemHrid);
         const { actionHrid, action, outputCount } = production;
         const artisanBonus = getArtisanBonus(action.type);
-        const actionsForOne = 1 / outputCount; // actions per 1 output item
+        const actionsForOne = 1 / outputCount;
         const actionsNeeded = Math.ceil(quantity / outputCount);
 
         let craftCostPerUnit = 0;
@@ -5661,12 +4825,10 @@
 
         visited.delete(itemHrid);
 
-        // Add time cost to craft cost if enabled
         if (timeCostPerHour > 0) {
             const gameData = dataManager.getInitClientData();
-            const actionDetails = gameData?.actionDetailMap?.[actionHrid];
-            if (actionDetails) {
-                const stats = calculateActionStats(actionDetails, {
+            if (gameData) {
+                const stats = calculateActionStats(action, {
                     skills: dataManager.getSkills(),
                     equipment: dataManager.getEquipment(),
                     itemDetailMap: gameData.itemDetailMap,
@@ -5677,7 +4839,6 @@
             }
         }
 
-        // Buy vs craft decision
         // When buyRawOnly is true, always craft (we only reach here if a recipe exists)
         // When forceRootCraft is true and depth === 0, always craft the root item
         const shouldBuy =
@@ -5685,7 +4846,6 @@
         const strategy = shouldBuy ? 'buy' : 'craft';
         const unitCost = shouldBuy ? buyPrice : craftCostPerUnit;
 
-        // Cache the decision
         const decision = {
             strategy,
             unitCost,
@@ -5720,14 +4880,7 @@
 
     /**
      * Profit Calculation Helpers
-     * Pure functions for profit/rate calculations used across features
-     *
-     * These functions consolidate duplicated calculations from:
-     * - profit-calculator.js
-     * - gathering-profit.js
-     * - task-profit-calculator.js
-     * - action-time-display.js
-     * - tooltip-prices.js
+     * Shared rate calculations, market quotes and production-cost fallbacks.
      */
 
 
@@ -5981,6 +5134,9 @@
         };
     }
 
+    function revenueForActions(drops, actionsCount) {
+        return drops.reduce((sum, drop) => sum + (drop.revenuePerAction || 0) * actionsCount, 0);
+    }
     /**
      * Calculate action-based totals for production actions
      * Uses per-action base inputs (efficiency only affects time)
@@ -6032,7 +5188,7 @@
         const totalGourmetItems = outputAmount * gourmetBonus * actionsCount;
         const totalBaseRevenue = totalBaseItems * outputPrice;
         const totalGourmetRevenue = totalGourmetItems * outputPrice;
-        const totalBonusRevenue = bonusDrops.reduce((sum, drop) => sum + (drop.revenuePerAction || 0) * actionsCount, 0);
+        const totalBonusRevenue = revenueForActions(bonusDrops, actionsCount);
         const totalRevenue = totalBaseRevenue + totalGourmetRevenue + totalBonusRevenue;
         const totalMarketTax = excludeSellTax ? 0 : totalRevenue * MARKET_TAX;
         const totalMaterialCost = materialCosts.reduce((sum, material) => sum + material.totalCost * actionsCount, 0);
@@ -6098,11 +5254,8 @@
                 hoursNeeded: 0,
             };
         }
-        const totalBaseRevenue = baseOutputs.reduce(
-            (sum, output) => sum + (output.revenuePerAction || 0) * actionsCount,
-            0
-        );
-        const totalBonusRevenue = bonusDrops.reduce((sum, drop) => sum + (drop.revenuePerAction || 0) * actionsCount, 0);
+        const totalBaseRevenue = revenueForActions(baseOutputs, actionsCount);
+        const totalBonusRevenue = revenueForActions(bonusDrops, actionsCount);
         const totalProcessingRevenue = (processingRevenueBonusPerAction || 0) * actionsCount;
         const totalGourmetRevenue = (gourmetRevenueBonusPerAction || 0) * actionsCount;
         const totalRevenue = totalBaseRevenue + totalGourmetRevenue + totalBonusRevenue + totalProcessingRevenue;
@@ -6127,8 +5280,8 @@
     }
 
     /**
-     * Resolve the best available price for an item through the full resolution chain:
-     * custom override → shop floor → market price → production cost fallback (+0 only - see below)
+     * Custom prices take priority. Shop prices cap buy-side market quotes.
+     * Missing quotes may fall back to a production cost at +0.
      *
      * @param {string} itemHrid - Item HRID
      * @param {Object} options - Configuration options
@@ -6138,23 +5291,19 @@
      * @param {string} [options.mode] - Pricing mode ('ask'|'bid'|'average')
      * @param {string} [options.context] - Context for pricing mode ('profit'|'networth')
      * @param {string} [options.side='sell'] - Transaction side ('buy'|'sell')
-     * @returns {{ price: number, custom: boolean, missing: boolean }}
+     * @returns {{ price: number, custom: boolean, missing: boolean, isOutlier: boolean }}
      */
     function resolveItemPrice(itemHrid, options = {}) {
         const { enhancementLevel = 0, mode, context, side = 'sell' } = options;
 
-        // 1. Custom override — absolute priority
         const customPrice = getCustomPrice(itemHrid, enhancementLevel, side);
         if (customPrice !== null) {
             return { price: customPrice, custom: true, missing: false, isOutlier: false };
         }
 
-        // 2. Market price (via getItemPriceOutlierInfo, which handles pricing mode and reports
-        // whether the market-data outlier guard substituted the reference value for this price)
         const marketResult = getItemPriceOutlierInfo(itemHrid, { enhancementLevel, mode, context, side });
         const marketPrice = marketResult.value;
 
-        // 3. Shop price floor (buy-side only)
         if (side === 'buy') {
             const shopCost = getShopCoinCost(itemHrid);
             if (shopCost > 0 && (marketPrice === null || shopCost < marketPrice)) {
@@ -6213,11 +5362,8 @@
      * @returns {Array<{itemName: string, amount: number, askPrice: number, bidPrice: number, depth: number}>}
      */
     function getUpgradeChainRows(itemHrid, depth) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.actionDetailMap) return [];
-
-        const action = findProductionRecipe(gameData.actionDetailMap, itemHrid, true)?.action;
-        if (!action || !action.upgradeItemHrid) return [];
+        const action = findProductionActionFor(itemHrid);
+        if (!action?.upgradeItemHrid) return [];
 
         const upgradeHrid = action.upgradeItemHrid;
         const upgradeDetails = dataManager.getItemDetails(upgradeHrid);
@@ -6439,7 +5585,6 @@
      */
 
 
-    // Compiled regex pattern (created once, reused for performance)
     // Popper.js writes translate3d(x, y, 0) when devicePixelRatio is above 1 and plain translate(x, y)
     // otherwise (e.g. 100% zoom on a standard display), so both forms must be handled.
     const REGEX_POPPER_TRANSFORM = /translate(3d)?\(\s*([^,]+),\s*([^,)]+)(?:,\s*([^)]+))?\)/;
@@ -6452,16 +5597,20 @@
      * @returns {Promise<Element|null>} The element or null if timeout
      */
     function waitForElement(selector, timeout = 10000, interval = 100) {
+        return poll(() => document.querySelector(selector), timeout, interval, '[DOM] Timeout waiting for: ' + selector);
+    }
+
+    function poll(query, timeout, interval, timeoutMessage) {
         return new Promise((resolve) => {
             const startTime = Date.now();
 
             const check = () => {
-                const element = document.querySelector(selector);
+                const element = query();
 
                 if (element) {
                     resolve(element);
                 } else if (Date.now() - startTime >= timeout) {
-                    console.warn(`[DOM] Timeout waiting for: ${selector}`);
+                    console.warn(timeoutMessage);
                     resolve(null);
                 } else {
                     setTimeout(check, interval);
@@ -6480,24 +5629,15 @@
      * @returns {Promise<NodeList|null>} The elements or null if timeout
      */
     function waitForElements(selector, minCount = 1, timeout = 10000) {
-        return new Promise((resolve) => {
-            const startTime = Date.now();
-
-            const check = () => {
+        return poll(
+            () => {
                 const elements = document.querySelectorAll(selector);
-
-                if (elements.length >= minCount) {
-                    resolve(elements);
-                } else if (Date.now() - startTime >= timeout) {
-                    console.warn(`[DOM] Timeout waiting for ${minCount}× ${selector}`);
-                    resolve(null);
-                } else {
-                    setTimeout(check, 100);
-                }
-            };
-
-            check();
-        });
+                return elements.length >= minCount ? elements : null;
+            },
+            timeout,
+            100,
+            '[DOM] Timeout waiting for ' + minCount + '× ' + selector
+        );
     }
 
     /**
@@ -6508,19 +5648,15 @@
      * @returns {HTMLDivElement} Created div
      */
     function createStyledDiv(styles = {}, text = '', className = '') {
-        const div = document.createElement('div');
+        return createStyledElement('div', styles, text, className);
+    }
 
-        if (className) {
-            div.className = className;
-        }
-
-        if (text) {
-            div.textContent = text;
-        }
-
-        Object.assign(div.style, styles);
-
-        return div;
+    function createStyledElement(tag, styles, text, className) {
+        const element = document.createElement(tag);
+        if (className) element.className = className;
+        if (text) element.textContent = text;
+        Object.assign(element.style, styles);
+        return element;
     }
 
     /**
@@ -6531,19 +5667,7 @@
      * @returns {HTMLSpanElement} Created span
      */
     function createStyledSpan(styles = {}, text = '', className = '') {
-        const span = document.createElement('span');
-
-        if (className) {
-            span.className = className;
-        }
-
-        if (text) {
-            span.textContent = text;
-        }
-
-        Object.assign(span.style, styles);
-
-        return span;
+        return createStyledElement('span', styles, text, className);
     }
 
     /**
@@ -6556,9 +5680,6 @@
         let color;
 
         switch (colorType) {
-            case 'main':
-                color = config.SCRIPT_COLOR_MAIN;
-                break;
             case 'tooltip':
                 color = config.SCRIPT_COLOR_TOOLTIP;
                 break;
@@ -6663,10 +5784,8 @@
     function dismissTooltips() {
         const tooltips = document.querySelectorAll('.MuiTooltip-popper');
         tooltips.forEach((tooltip) => {
-            // Find the element that triggered this tooltip and dispatch mouseleave
             // MUI tooltips listen for mouseleave on the trigger element
-            const triggerId = tooltip.id?.replace('-tooltip', '');
-            if (triggerId) {
+            if (tooltip.id && tooltip.id !== '-tooltip') {
                 const trigger = document.querySelector(`[aria-describedby="${tooltip.id}"]`);
                 if (trigger) {
                     if (trigger.matches(':hover')) {
@@ -6710,7 +5829,6 @@
                 return;
             }
 
-            // Early exit: skip if no tooltips are visible
             if (!document.querySelector('.MuiTooltip-popper')) {
                 return;
             }
@@ -6735,7 +5853,6 @@
         document.addEventListener('touchmove', markUserScroll, { capture: true, passive: true });
         document.addEventListener('keydown', handleUserKeyScroll, { capture: true });
 
-        // Return cleanup function
         return () => {
             document.removeEventListener('scroll', handleScroll, { capture: true });
             document.removeEventListener('wheel', markUserScroll, { capture: true });
@@ -6797,14 +5914,13 @@
             requestAnimationFrame(() => {
                 requestAnimationFrame(() => {
                     if (!tooltipElement.isConnected) {
-                        return; // Tooltip already removed
+                        return;
                     }
 
                     const bBox = tooltipElement.getBoundingClientRect();
                     const viewportHeight = window.innerHeight;
                     const viewportWidth = window.innerWidth;
 
-                    // Find the actual tooltip content element (child of popper)
                     const tooltipContent = tooltipElement.querySelector('.MuiTooltip-tooltip');
 
                     if (forceTop) {
@@ -6828,9 +5944,7 @@
                     const visibleHeight = bBox.height - contentHeight + contentHeight * scale;
                     const visibleBottom = bBox.top + visibleHeight;
 
-                    // Check if tooltip extends beyond viewport
                     if (bBox.top < 0 || visibleBottom > viewportHeight) {
-                        // Get current transform
                         const transformString = tooltipElement.style.transform;
 
                         if (transformString) {
@@ -6843,7 +5957,6 @@
                                 const currentY = parseFloat(match[3]);
                                 const z = (match[4] || '0').trim();
 
-                                // Calculate how much to adjust Y
                                 let newY;
 
                                 if (visibleHeight >= viewportHeight - 2 * TOOLTIP_VIEWPORT_MARGIN) {
@@ -6852,18 +5965,14 @@
                                 } else if (bBox.top < 0) {
                                     // Tooltip extends above viewport - move it down
                                     newY = currentY - bBox.top;
-                                } else if (visibleBottom > viewportHeight) {
-                                    // Tooltip extends below viewport - move it up
-                                    newY = currentY - (visibleBottom - viewportHeight) - 10;
+                                } else {
+                                    newY = currentY - (visibleBottom - viewportHeight) - TOOLTIP_VIEWPORT_MARGIN;
                                 }
 
-                                if (newY !== undefined) {
-                                    // Ensure tooltip never goes above viewport (minimum y=0)
-                                    newY = Math.max(0, newY);
-                                    tooltipElement.style.transform = is3d
-                                        ? `translate3d(${x}, ${newY}px, ${z})`
-                                        : `translate(${x}, ${newY}px)`;
-                                }
+                                newY = Math.max(0, newY);
+                                tooltipElement.style.transform = is3d
+                                    ? `translate3d(${x}, ${newY}px, ${z})`
+                                    : `translate(${x}, ${newY}px)`;
                             }
                         }
                     }
@@ -6889,6 +5998,12 @@
         fixTooltipOverflow,
     };
 
+    /** Read the current item sprite sheet URL after the game has mounted an item icon. */
+    function findItemsSpriteUrl() {
+        const href = document.querySelector('use[href*="items_sprite"]')?.getAttribute('href');
+        return href ? href.split('#')[0] : null;
+    }
+
     var dom$1 = /*#__PURE__*/Object.freeze({
         __proto__: null,
         addStyles: addStyles,
@@ -6897,6 +6012,7 @@
         createStyledSpan: createStyledSpan,
         default: dom,
         dismissTooltips: dismissTooltips,
+        findItemsSpriteUrl: findItemsSpriteUrl,
         fixTooltipOverflow: fixTooltipOverflow,
         getOriginalText: getOriginalText,
         insertAfter: insertAfter,
@@ -6927,15 +6043,6 @@
      * @returns {Function} Unregister function
      *
      * @example
-     * // Before (20 lines)
-     * this.processedDivs = new WeakSet();
-     * this.unregister = domObserver.onClass('MyFeature', 'selector', (elem) => {
-     *     if (this.processedDivs.has(elem)) return;
-     *     this.processedDivs.add(elem);
-     *     // do work
-     * });
-     *
-     * // After (5 lines)
      * this.unregister = createSingletonObserver('MyFeature', 'selector', (elem) => {
      *     // do work (processed flag automatic)
      * });
@@ -6951,10 +6058,8 @@
                     return;
                 }
 
-                // Mark as processed
                 processedElements.add(element);
 
-                // Call user handler
                 handler(element);
             },
             options
@@ -6975,15 +6080,6 @@
      * @returns {Function} Unregister function (also calls all cleanup functions)
      *
      * @example
-     * // Before (15 lines)
-     * this.trackedElements = new Map();
-     * this.unregister = domObserver.onClass('MyFeature', 'selector', (elem) => {
-     *     if (this.trackedElements.has(elem)) return;
-     *     const cleanup = attachListeners(...);
-     *     this.trackedElements.set(elem, cleanup);
-     * });
-     *
-     * // After (5 lines)
      * this.unregister = createTrackedObserver('MyFeature', 'selector', (elem) => {
      *     return attachListeners(...); // Return cleanup function
      * });
@@ -6995,37 +6091,26 @@
             name,
             classNames,
             (element) => {
-                // Skip if already tracked
                 if (trackedElements.has(element)) {
                     return;
                 }
 
-                // Call user handler and store cleanup function
                 const cleanup = handler(element);
-                if (cleanup && typeof cleanup === 'function') {
-                    trackedElements.set(element, cleanup);
-                } else {
-                    // Mark as tracked even if no cleanup function returned
-                    trackedElements.set(element, null);
-                }
+                // An element stays tracked even when the handler provides no cleanup.
+                trackedElements.set(element, typeof cleanup === 'function' ? cleanup : null);
             },
             options
         );
 
-        // Return enhanced unregister that also calls all cleanup functions
         return () => {
-            // Call all cleanup functions
-            for (const [_element, cleanup] of trackedElements.entries()) {
-                if (cleanup && typeof cleanup === 'function') {
-                    try {
-                        cleanup();
-                    } catch (error) {
-                        console.error(`[DOM Observer Helpers] Cleanup error for ${name}:`, error);
-                    }
+            for (const cleanup of trackedElements.values()) {
+                try {
+                    cleanup?.();
+                } catch (error) {
+                    console.error(`[DOM Observer Helpers] Cleanup error for ${name}:`, error);
                 }
             }
 
-            // Clear tracked elements
             trackedElements.clear();
 
             unregister();
@@ -7042,18 +6127,6 @@
      * @returns {Function} Unwatch function (disconnects observer)
      *
      * @example
-     * // Before (25 lines)
-     * let observer = null;
-     * const cleanup = () => {
-     *     if (observer) {
-     *         observer.disconnect();
-     *         observer = null;
-     *     }
-     * };
-     * observer = new MutationObserver(() => { ... });
-     * observer.observe(element, { childList: true });
-     *
-     * // After (5 lines)
      * const unwatch = createMutationWatcher(element, () => {
      *     // callback
      * }, { childList: true });
@@ -7064,7 +6137,6 @@
             return () => {}; // Return no-op unwatch function
         }
 
-        // Default options
         const observerOptions = options || {
             childList: true,
             subtree: true,
@@ -7076,15 +6148,14 @@
 
         observer.observe(element, observerOptions);
 
-        // Return unwatch function
         return () => {
             observer.disconnect();
         };
     }
 
     /**
-     * Create a persistent display helper
-     * Handles cleanup and re-creation of DOM elements on re-render
+     * Attempt display creation once per observed container, even if creation fails.
+     * The caller owns any display cleanup.
      *
      * @param {string} name - Helper name for debugging
      * @param {string|string[]} classNames - Class name(s) to watch for
@@ -7164,24 +6235,20 @@
             timeouts.push(timeoutId);
         };
 
-        const clearAll = () => {
-            intervals.forEach((intervalId) => {
+        const cancel = (ids, clear, name) => {
+            ids.forEach((id) => {
                 try {
-                    clearInterval(intervalId);
+                    clear(id);
                 } catch (error) {
-                    console.error('[TimerRegistry] Failed to clear interval:', error);
+                    console.error('[TimerRegistry] Failed to clear ' + name + ':', error);
                 }
             });
-            intervals.length = 0;
+            ids.length = 0;
+        };
 
-            timeouts.forEach((timeoutId) => {
-                try {
-                    clearTimeout(timeoutId);
-                } catch (error) {
-                    console.error('[TimerRegistry] Failed to clear timeout:', error);
-                }
-            });
-            timeouts.length = 0;
+        const clearAll = () => {
+            cancel(intervals, clearInterval, 'interval');
+            cancel(timeouts, clearTimeout, 'timeout');
         };
 
         return {
@@ -7202,24 +6269,24 @@
      */
 
 
+    const DUNGEON_ESSENCE = {
+        '/items/chimerical_token': '/items/chimerical_essence',
+        '/items/sinister_token': '/items/sinister_essence',
+        '/items/enchanted_token': '/items/enchanted_essence',
+        '/items/pirate_token': '/items/pirate_essence',
+        '/items/constellation_token': '/items/constellation_essence',
+    };
     /**
      * The dungeon currency tokens (Pirate Cove, Chimerical Dungeon, Sinister Dungeon, Enchanted
      * Dungeon, Constellation Temple) - none trade directly on the market, but each is spendable in its
      * own Token Shop for an item that does, so calculateDungeonTokenValue can derive a gold-per-token
      * rate for each.
      */
-    const DUNGEON_TOKEN_HRIDS = new Set([
-        '/items/chimerical_token',
-        '/items/sinister_token',
-        '/items/enchanted_token',
-        '/items/pirate_token',
-        '/items/constellation_token',
-    ]);
+    const DUNGEON_TOKEN_HRIDS = new Set(Object.keys(DUNGEON_ESSENCE));
 
     /**
-     * Resolve which market price side the current pricing-mode settings select: bid for
-     * Conservative/Patient Buy (buy-side-cheap convention), ask for Hybrid/Optimistic - or always
-     * bid when mode-respect is disabled.
+     * Use Bid for Conservative and Patient Buy, Ask for Hybrid and Optimistic.
+     * Disabling mode selection always uses Bid.
      * @param {string} pricingModeSetting - Config setting key for pricing mode
      * @param {string|null} respectModeSetting - Config setting key for the respect-mode flag (an unknown key or
      *     absent setting falls back to true, i.e. the pricing mode is respected)
@@ -7248,7 +6315,6 @@
         const gameData = dataManager.getInitClientData();
         if (!gameData) return null;
 
-        // Get all shop items for this token type
         const shopItems = Object.values(gameData.shopItemDetailMap || {}).filter(
             (item) => item.costs && item.costs[0]?.itemHrid === tokenHrid
         );
@@ -7258,39 +6324,27 @@
         let bestValuePerToken = 0;
         let bestIsOutlier = false;
 
-        // For each shop item, calculate market price / token cost
+        const mode = resolvePricingSide(pricingModeSetting, respectModeSetting);
         for (const shopItem of shopItems) {
             const itemHrid = shopItem.itemHrid;
             const tokenCost = shopItem.costs[0].count;
 
-            const mode = resolvePricingSide(pricingModeSetting, respectModeSetting);
             const priceInfo = getItemPriceOutlierInfo(itemHrid, { mode });
             const marketPrice = priceInfo.value || 0;
             if (marketPrice <= 0) continue;
 
-            // Calculate value per token
             const valuePerToken = marketPrice / tokenCost;
 
-            // Keep track of best value
             if (valuePerToken > bestValuePerToken) {
                 bestValuePerToken = valuePerToken;
                 bestIsOutlier = priceInfo.isOutlier;
             }
         }
 
-        // Fallback to essence price if no shop items found
+        // Fall back to essence only when the shop has entries but none can be priced.
         if (bestValuePerToken === 0) {
-            const essenceMap = {
-                '/items/chimerical_token': '/items/chimerical_essence',
-                '/items/sinister_token': '/items/sinister_essence',
-                '/items/enchanted_token': '/items/enchanted_essence',
-                '/items/pirate_token': '/items/pirate_essence',
-                '/items/constellation_token': '/items/constellation_essence',
-            };
-
-            const essenceHrid = essenceMap[tokenHrid];
+            const essenceHrid = DUNGEON_ESSENCE[tokenHrid];
             if (essenceHrid) {
-                const mode = resolvePricingSide(pricingModeSetting, respectModeSetting);
                 const essencePriceInfo = getItemPriceOutlierInfo(essenceHrid, { mode });
                 const marketPrice = essencePriceInfo.value || 0;
 
@@ -7369,32 +6423,11 @@
     }
 
     /**
-     * Calculate task token value based on best chest expected value
-     * @returns {number} Value per token, or 0 if no data
+     * @deprecated Legacy numeric placeholder. Feature callers use the task profit calculator.
+     * @returns {number} Always zero
      */
     function calculateTaskTokenValue() {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData) return 0;
-
-        // Get all chest items (Large Artisan's Crate, Large Meteorite Cache, Large Treasure Chest)
-        const chestHrids = ['/items/large_artisans_crate', '/items/large_meteorite_cache', '/items/large_treasure_chest'];
-
-        const bestChestValue = 0;
-
-        for (const chestHrid of chestHrids) {
-            const itemDetails = dataManager.getItemDetails(chestHrid);
-            if (!itemDetails || !itemDetails.isOpenable) continue;
-
-            // Calculate expected value for this chest
-            // Note: This would require expectedValueCalculator, but to avoid circular dependency,
-            // we'll let the caller handle this or import it locally where needed
-            // For now, return 0 as placeholder
-        }
-
-        // Task Token cost for chests is 30
-        const tokenCost = 30;
-
-        return bestChestValue / tokenCost;
+        return 0;
     }
 
     var tokenValuation = /*#__PURE__*/Object.freeze({
@@ -7426,18 +6459,16 @@
 
     /**
      * @param {Object} shopItem
-     * @param {string} costItemHrid
-     * @param {number} costCount
-     * @param {number} outputCount
+     * @param {Object} cost
      * @param {Object} itemDetailMap
      * @returns {{itemHrid: string, currencyHrid: string, tokenCost: number, outputCount: number, isOpenable: boolean}}
      */
-    function normalizeEntry(shopItem, costItemHrid, costCount, outputCount, itemDetailMap) {
+    function normalizeEntry(shopItem, cost, itemDetailMap) {
         return {
             itemHrid: shopItem.itemHrid,
-            currencyHrid: costItemHrid,
-            tokenCost: costCount,
-            outputCount: outputCount || 1,
+            currencyHrid: cost.itemHrid,
+            tokenCost: cost.count,
+            outputCount: shopItem.outputCount || 1,
             isOpenable: !!itemDetailMap?.[shopItem.itemHrid]?.isOpenable,
         };
     }
@@ -7453,19 +6484,15 @@
         for (const shopItem of Object.values(gameData.shopItemDetailMap || {})) {
             const cost = shopItem.costs?.[0];
             if (!cost || !cost.itemHrid || cost.itemHrid === '/items/coin' || !(cost.count > 0)) continue;
-            entries.push(normalizeEntry(shopItem, cost.itemHrid, cost.count, shopItem.outputCount, itemDetailMap));
+            entries.push(normalizeEntry(shopItem, cost, itemDetailMap));
         }
 
-        for (const shopItem of Object.values(gameData.taskShopItemDetailMap || {})) {
-            const cost = shopItem.cost;
-            if (!cost?.itemHrid || !(cost.count > 0)) continue;
-            entries.push(normalizeEntry(shopItem, cost.itemHrid, cost.count, shopItem.outputCount, itemDetailMap));
-        }
-
-        for (const shopItem of Object.values(gameData.labyrinthShopItemDetailMap || {})) {
-            const cost = shopItem.cost;
-            if (!cost?.itemHrid || !(cost.count > 0)) continue;
-            entries.push(normalizeEntry(shopItem, cost.itemHrid, cost.count, shopItem.outputCount, itemDetailMap));
+        for (const shop of [gameData.taskShopItemDetailMap, gameData.labyrinthShopItemDetailMap]) {
+            for (const shopItem of Object.values(shop || {})) {
+                const cost = shopItem.cost;
+                if (!cost?.itemHrid || !(cost.count > 0)) continue;
+                entries.push(normalizeEntry(shopItem, cost, itemDetailMap));
+            }
         }
 
         return entries;
@@ -7561,7 +6588,7 @@
                 }
             }
             if (!(outputValue > 0)) continue;
-            const valuePerToken = (outputValue * (entry.outputCount || 1)) / entry.tokenCost;
+            const valuePerToken = (outputValue * entry.outputCount) / entry.tokenCost;
             if (valuePerToken > bestValuePerToken) {
                 bestValuePerToken = valuePerToken;
                 bestIsOutlier = isOutlier;
@@ -7588,7 +6615,7 @@
         const currencyValue = resolveCurrencyValue(purchase.currencyHrid, opts);
         if (!currencyValue || !(currencyValue.value > 0)) return null;
 
-        const outputCount = purchase.outputCount || 1;
+        const outputCount = purchase.outputCount;
         return {
             value: (currencyValue.value * purchase.tokenCost) / outputCount,
             isOutlier: currencyValue.isOutlier || false,
@@ -7610,7 +6637,6 @@
             this.workerScript = workerScript;
             this.workers = [];
             this.taskQueue = [];
-            this.activeWorkers = new Set();
             this.nextTaskId = 0;
             this.initialized = false;
         }
@@ -7624,14 +6650,11 @@
             }
 
             try {
-                // Create workers
                 for (let i = 0; i < this.poolSize; i++) {
                     const worker = new Worker(URL.createObjectURL(this.workerScript));
                     this.workers.push({
-                        id: i,
                         worker,
                         busy: false,
-                        currentTask: null,
                     });
                 }
 
@@ -7659,16 +6682,13 @@
                     data: taskData,
                     resolve,
                     reject,
-                    timestamp: Date.now(),
                 };
 
-                // Try to assign to an available worker immediately
                 const availableWorker = this.workers.find((w) => !w.busy);
 
                 if (availableWorker) {
                     this.assignTask(availableWorker, task);
                 } else {
-                    // Queue the task if all workers are busy
                     this.taskQueue.push(task);
                 }
             });
@@ -7694,48 +6714,28 @@
          */
         assignTask(workerWrapper, task) {
             workerWrapper.busy = true;
-            workerWrapper.currentTask = task;
 
-            // Set up message handler for this specific task
-            const messageHandler = (e) => {
-                const { taskId, result, error } = e.data;
-
-                if (taskId === task.id) {
-                    // Clean up
-                    workerWrapper.worker.removeEventListener('message', messageHandler);
-                    workerWrapper.worker.removeEventListener('error', errorHandler);
-                    workerWrapper.busy = false;
-                    workerWrapper.currentTask = null;
-
-                    // Resolve or reject the promise
-                    if (error) {
-                        task.reject(new Error(error));
-                    } else {
-                        task.resolve(result);
-                    }
-
-                    // Process next task in queue
-                    this.processQueue();
-                }
-            };
-
-            const errorHandler = (error) => {
-                console.error('[WorkerPool] Worker error:', error);
+            const finish = (settle, value) => {
                 workerWrapper.worker.removeEventListener('message', messageHandler);
                 workerWrapper.worker.removeEventListener('error', errorHandler);
                 workerWrapper.busy = false;
-                workerWrapper.currentTask = null;
-
-                task.reject(error);
-
-                // Process next task in queue
+                settle(value);
                 this.processQueue();
+            };
+            const messageHandler = (e) => {
+                const { taskId, result, error } = e.data;
+                if (taskId !== task.id) return;
+                if (error) finish(task.reject, new Error(error));
+                else finish(task.resolve, result);
+            };
+            const errorHandler = (error) => {
+                console.error('[WorkerPool] Worker error:', error);
+                finish(task.reject, error);
             };
 
             workerWrapper.worker.addEventListener('message', messageHandler);
             workerWrapper.worker.addEventListener('error', errorHandler);
 
-            // Send task to worker
             workerWrapper.worker.postMessage({
                 taskId: task.id,
                 data: task.data,
@@ -7790,14 +6790,9 @@
      */
 
 
-    // Worker pool instance
     let workerPool = null;
 
-    // Worker script as inline string
     const WORKER_SCRIPT = `
-// Cache for EV calculation results
-const evCache = new Map();
-
 /**
  * Calculate expected value for a single container
  * @param {Object} data - Container calculation data
@@ -7812,22 +6807,18 @@ function calculateContainerEV(data) {
 
     let totalExpectedValue = 0;
 
-    // Calculate expected value for each drop
     for (const drop of dropTable) {
         const itemHrid = drop.itemHrid;
         const dropRate = drop.dropRate || 0;
         const minCount = drop.minCount || 0;
         const maxCount = drop.maxCount || 0;
 
-        // Skip invalid drops
         if (dropRate <= 0 || (minCount === 0 && maxCount === 0)) {
             continue;
         }
 
-        // Calculate average drop count
         const avgCount = (minCount + maxCount) / 2;
 
-        // Get price for this drop
         const priceData = priceMap[itemHrid];
         if (!priceData || priceData.price === null) {
             continue; // Skip drops with missing data
@@ -7848,24 +6839,6 @@ function calculateContainerEV(data) {
     return { containerHrid, ev: totalExpectedValue };
 }
 
-/**
- * Calculate EV for a batch of containers
- * @param {Array} containers - Array of container data objects
- * @returns {Array} Array of {containerHrid, ev} results
- */
-function calculateBatchEV(containers) {
-    const results = [];
-
-    for (const container of containers) {
-        const result = calculateContainerEV(container);
-        if (result.ev !== null) {
-            evCache.set(result.containerHrid, result.ev);
-        }
-        results.push(result);
-    }
-
-    return results;
-}
 
 self.onmessage = function (e) {
     const { taskId, data } = e.data;
@@ -7873,11 +6846,7 @@ self.onmessage = function (e) {
         const { action, params } = data;
 
         if (action === 'calculateBatch') {
-            const results = calculateBatchEV(params.containers);
-            self.postMessage({ taskId, result: results });
-        } else if (action === 'clearCache') {
-            evCache.clear();
-            self.postMessage({ taskId, result: { success: true, message: 'Cache cleared' } });
+            self.postMessage({ taskId, result: params.containers.map(calculateContainerEV) });
         } else {
             throw new Error(\`Unknown action: \${action}\`);
         }
@@ -7895,18 +6864,10 @@ self.onmessage = function (e) {
             return workerPool;
         }
 
-        try {
-            // Create worker blob from inline script
-            const blob = new Blob([WORKER_SCRIPT], { type: 'application/javascript' });
-
-            // Initialize worker pool with 2-4 workers
-            workerPool = new WorkerPool(blob);
-            await workerPool.initialize();
-
-            return workerPool;
-        } catch (error) {
-            throw error;
-        }
+        const blob = new Blob([WORKER_SCRIPT], { type: 'application/javascript' });
+        workerPool = new WorkerPool(blob);
+        await workerPool.initialize();
+        return workerPool;
     }
 
     /**
@@ -7917,7 +6878,6 @@ self.onmessage = function (e) {
     async function calculateEVBatch(containers) {
         const pool = await getWorkerPool();
 
-        // Split containers into chunks for parallel processing
         const chunkSize = Math.ceil(containers.length / pool.getStats().poolSize);
         const chunks = [];
 
@@ -7925,7 +6885,6 @@ self.onmessage = function (e) {
             chunks.push(containers.slice(i, i + chunkSize));
         }
 
-        // Process chunks in parallel
         const tasks = chunks.map((chunk) => ({
             action: 'calculateBatch',
             params: { containers: chunk },
@@ -7933,7 +6892,6 @@ self.onmessage = function (e) {
 
         const results = await pool.executeAll(tasks);
 
-        // Flatten results
         return results.flat();
     }
 
@@ -7943,33 +6901,26 @@ self.onmessage = function (e) {
      */
 
 
+    function getDropValue(avgCount, dropRate, { value, needsTax }, marketTax) {
+        const gross = avgCount * dropRate * value;
+        return needsTax ? calculatePriceAfterTax(gross, marketTax) : gross;
+    }
+
     /**
      * ExpectedValueCalculator class handles EV calculations for openable containers
      */
     class ExpectedValueCalculator {
         constructor() {
-            // Constants
             this.MARKET_TAX = MARKET_TAX;
             this.CONVERGENCE_ITERATIONS = 4; // Nested container convergence
 
-            // Cache for container EVs
             this.containerCache = new Map();
 
-            // Special item HRIDs
             this.COIN_HRID = '/items/coin';
             this.COWBELL_HRID = '/items/cowbell';
-            this.COWBELL_BAG_HRID = '/items/bag_of_10_cowbells';
+            this.COWBELL_BAG_HRID = COWBELL_BAG_HRID;
+            this.DUNGEON_TOKENS = [...DUNGEON_TOKEN_HRIDS];
 
-            // Dungeon token HRIDs
-            this.DUNGEON_TOKENS = [
-                '/items/chimerical_token',
-                '/items/sinister_token',
-                '/items/enchanted_token',
-                '/items/pirate_token',
-                '/items/constellation_token',
-            ];
-
-            // Flag to track if initialized
             this.isInitialized = false;
 
             // Retry handler reference for cleanup
@@ -8012,7 +6963,6 @@ self.onmessage = function (e) {
 
             this.isInitialized = true;
 
-            // Notify listeners that calculator is ready
             dataManager.emit('expected_value_initialized', { timestamp: Date.now() });
 
             return true;
@@ -8028,7 +6978,6 @@ self.onmessage = function (e) {
                 return;
             }
 
-            // Get all openable container HRIDs
             const containerHrids = Object.keys(initData.openableLootDropMap);
 
             // Iterate 4 times for convergence (handles nesting depth)
@@ -8036,7 +6985,6 @@ self.onmessage = function (e) {
                 // Build price map for all items (includes cached container EVs from previous iterations)
                 const priceMap = this.buildPriceMap(containerHrids, initData);
 
-                // Prepare container data for workers
                 const containerData = containerHrids.map((containerHrid) => ({
                     containerHrid,
                     dropTable: initData.openableLootDropMap[containerHrid],
@@ -8044,11 +6992,9 @@ self.onmessage = function (e) {
                     MARKET_TAX: this.MARKET_TAX,
                 }));
 
-                // Calculate all containers in parallel using workers
                 try {
                     const results = await calculateEVBatch(containerData);
 
-                    // Update cache with results
                     for (const result of results) {
                         if (result.ev !== null) {
                             this.containerCache.set(result.containerHrid, result.ev);
@@ -8119,7 +7065,6 @@ self.onmessage = function (e) {
                 return null;
             }
 
-            // Get drop table for this container
             const dropTable = initData.openableLootDropMap[containerHrid];
             if (!dropTable || dropTable.length === 0) {
                 return null;
@@ -8127,19 +7072,16 @@ self.onmessage = function (e) {
 
             let totalExpectedValue = 0;
 
-            // Calculate expected value for each drop
             for (const drop of dropTable) {
                 const itemHrid = drop.itemHrid;
                 const dropRate = drop.dropRate || 0;
                 const minCount = drop.minCount || 0;
                 const maxCount = drop.maxCount || 0;
 
-                // Skip invalid drops
                 if (dropRate <= 0 || (minCount === 0 && maxCount === 0)) {
                     continue;
                 }
 
-                // Calculate average drop count
                 const avgCount = (minCount + maxCount) / 2;
 
                 // Resolve price together with the tax contract - tax strictly follows needsTax,
@@ -8147,18 +7089,13 @@ self.onmessage = function (e) {
                 // allowIndirect: same resolver and formula as the worker path - the fallback pass
                 // (worker unavailable) must price identically, including tier-3 container-EV chains.
                 const resolved = this.resolveSellSideValue(itemHrid, 0, { allowIndirect: true });
-
                 if (!resolved) {
                     continue; // Skip drops with missing data
                 }
 
-                const dropValue = resolved.needsTax
-                    ? calculatePriceAfterTax(avgCount * dropRate * resolved.value, this.MARKET_TAX)
-                    : avgCount * dropRate * resolved.value;
-                totalExpectedValue += dropValue;
+                totalExpectedValue += getDropValue(avgCount, dropRate, resolved, this.MARKET_TAX);
             }
 
-            // Cache the result for future lookups
             if (totalExpectedValue > 0) {
                 this.containerCache.set(containerHrid, totalExpectedValue);
             }
@@ -8203,7 +7140,7 @@ self.onmessage = function (e) {
                 if (bagValue > 0) {
                     // Apply 18% market tax (Cowbell Bag only), then divide by 10
                     return {
-                        value: calculatePriceAfterTax(bagValue, 0.18) / 10,
+                        value: calculatePriceAfterTax(bagValue, COWBELL_BAG_TAX) / 10,
                         source: 'cowbell',
                         needsTax: false,
                         isOutlier: bagPriceInfo.isOutlier,
@@ -8392,13 +7329,11 @@ self.onmessage = function (e) {
                 return null;
             }
 
-            // Get item details
             const itemDetails = dataManager.getItemDetails(itemHrid);
             if (!itemDetails) {
                 return null;
             }
 
-            // Verify this is an openable container
             if (!itemDetails.isOpenable) {
                 return null; // Not an openable container
             }
@@ -8460,27 +7395,19 @@ self.onmessage = function (e) {
                     continue;
                 }
 
-                // Get item details
                 const itemDetails = dataManager.getItemDetails(itemHrid);
                 if (!itemDetails) {
                     continue;
                 }
 
-                // Calculate average count
                 const avgCount = (minCount + maxCount) / 2;
 
-                // Get price
                 const priceInfo = this.getDropPriceInfo(itemHrid, { allowIndirect, allowOtherSide });
                 const price = priceInfo.value;
 
                 // Tax strictly follows the resolver's needsTax contract - never item tradability,
                 // which real game data omits entirely for untradeable items.
-                const dropValue =
-                    price !== null
-                        ? priceInfo.needsTax
-                            ? calculatePriceAfterTax(avgCount * dropRate * price, this.MARKET_TAX)
-                            : avgCount * dropRate * price
-                        : 0;
+                const dropValue = price !== null ? getDropValue(avgCount, dropRate, priceInfo, this.MARKET_TAX) : 0;
 
                 drops.push({
                     itemHrid,
@@ -8494,7 +7421,6 @@ self.onmessage = function (e) {
                 });
             }
 
-            // Sort by expected value (highest first)
             drops.sort((a, b) => b.expectedValue - a.expectedValue);
 
             return drops;
@@ -8592,10 +7518,8 @@ self.onmessage = function (e) {
         itemDetailMap,
         houseRoomLevelOverride = null
     ) {
-        // Get Essence Find bonus from equipment
         const essenceFindBonus = parseEssenceFindBonus(characterEquipment, itemDetailMap);
 
-        // Get Rare Find bonus from BOTH equipment and house rooms
         const equipmentRareFindBonus = parseRareFindBonus(characterEquipment, actionDetails.type, itemDetailMap);
         const houseRareFindBonus = calculateHouseRareFind(houseRoomLevelOverride);
         const achievementRareFindBonus =
@@ -8637,19 +7561,16 @@ self.onmessage = function (e) {
         let totalBonusRevenue = 0;
         let hasMissingPrices = false;
 
-        // Process essence drops
-        if (actionDetails.essenceDropTable && actionDetails.essenceDropTable.length > 0) {
-            for (const drop of actionDetails.essenceDropTable) {
+        function addDrops(table, type, bonus) {
+            if (!table?.length) return;
+            for (const drop of table) {
                 const itemDetails = itemDetailMap[drop.itemHrid];
                 if (!itemDetails) continue;
 
-                // Calculate average drop count
                 const avgCount = (drop.minCount + drop.maxCount) / 2;
 
-                // Apply Essence Find multiplier to drop rate
-                const finalDropRate = drop.dropRate * (1 + totalEssenceFindBonus / 100);
+                const finalDropRate = drop.dropRate * (1 + bonus / 100);
 
-                // Expected drops per hour
                 const dropsPerHour = actionsPerHour * finalDropRate * avgCount;
 
                 // Get price: Check if openable container (use EV), otherwise market price
@@ -8667,14 +7588,12 @@ self.onmessage = function (e) {
                         isMissingPrice = true;
                     }
                 } else {
-                    // Use market price for regular items
                     const priceInfo = getItemPriceOutlierInfo(drop.itemHrid, { mode: 'bid' });
                     itemPrice = priceInfo.value ?? 0; // Use bid price (instant sell)
                     isMissingPrice = priceInfo.value === null || priceInfo.value === undefined;
                     isOutlier = isMissingPrice ? false : priceInfo.isOutlier;
                 }
 
-                // Revenue per hour from this drop
                 const revenuePerHour = dropsPerHour * itemPrice;
                 const dropsPerAction = actionsPerHour > 0 ? dropsPerHour / actionsPerHour : 0;
                 const revenuePerAction = actionsPerHour > 0 ? revenuePerHour / actionsPerHour : 0;
@@ -8688,7 +7607,7 @@ self.onmessage = function (e) {
                     priceEach: itemPrice,
                     revenuePerHour,
                     revenuePerAction,
-                    type: 'essence',
+                    type,
                     missingPrice: isMissingPrice,
                     isOutlier,
                 });
@@ -8700,74 +7619,14 @@ self.onmessage = function (e) {
             }
         }
 
-        // Process rare find drops
-        if (actionDetails.rareDropTable && actionDetails.rareDropTable.length > 0) {
-            for (const drop of actionDetails.rareDropTable) {
-                const itemDetails = itemDetailMap[drop.itemHrid];
-                if (!itemDetails) continue;
-
-                // Calculate average drop count
-                const avgCount = (drop.minCount + drop.maxCount) / 2;
-
-                // Apply Rare Find multiplier to drop rate
-                const finalDropRate = drop.dropRate * (1 + rareFindBonus / 100);
-
-                // Expected drops per hour
-                const dropsPerHour = actionsPerHour * finalDropRate * avgCount;
-
-                // Get price: Check if openable container (use EV), otherwise market price
-                let itemPrice = 0;
-                let isMissingPrice = false;
-                let isOutlier = false;
-                if (itemDetails.isOpenable) {
-                    // Use expected value for openable containers (with on-demand fallback)
-                    itemPrice =
-                        expectedValueCalculator.getCachedValue(drop.itemHrid) ||
-                        expectedValueCalculator.calculateSingleContainer(drop.itemHrid) ||
-                        0;
-                    if (itemPrice === 0) {
-                        console.warn(`[BonusRevenue] EV lookup returned 0 for openable container: ${drop.itemHrid}`);
-                        isMissingPrice = true;
-                    }
-                } else {
-                    // Use market price for regular items
-                    const priceInfo = getItemPriceOutlierInfo(drop.itemHrid, { mode: 'bid' });
-                    itemPrice = priceInfo.value ?? 0; // Use bid price (instant sell)
-                    isMissingPrice = priceInfo.value === null || priceInfo.value === undefined;
-                    isOutlier = isMissingPrice ? false : priceInfo.isOutlier;
-                }
-
-                // Revenue per hour from this drop
-                const revenuePerHour = dropsPerHour * itemPrice;
-                const dropsPerAction = actionsPerHour > 0 ? dropsPerHour / actionsPerHour : 0;
-                const revenuePerAction = actionsPerHour > 0 ? revenuePerHour / actionsPerHour : 0;
-
-                bonusDrops.push({
-                    itemHrid: drop.itemHrid,
-                    itemName: getItemName(drop.itemHrid, itemDetails.name),
-                    dropRate: finalDropRate,
-                    dropsPerHour,
-                    dropsPerAction,
-                    priceEach: itemPrice,
-                    revenuePerHour,
-                    revenuePerAction,
-                    type: 'rare_find',
-                    missingPrice: isMissingPrice,
-                    isOutlier,
-                });
-
-                totalBonusRevenue += revenuePerHour;
-                if (isMissingPrice) {
-                    hasMissingPrices = true;
-                }
-            }
-        }
+        addDrops(actionDetails.essenceDropTable, 'essence', totalEssenceFindBonus);
+        addDrops(actionDetails.rareDropTable, 'rare_find', rareFindBonus);
 
         return {
             essenceFindBonus: totalEssenceFindBonus, // Essence Find % from equipment + guild
-            rareFindBonus, // Rare Find % from equipment + house rooms + achievements (combined)
+            rareFindBonus,
             rareFindBreakdown,
-            bonusDrops, // Array of all bonus drops with details
+            bonusDrops,
             totalBonusRevenue, // Total revenue/hour from all bonus drops
             hasMissingPrices,
         };
@@ -8785,7 +7644,7 @@ self.onmessage = function (e) {
      * Experience Formula (Skilling):
      * Final XP = Base XP × (1 + Wisdom) × (1 + Charm Experience)
      *
-     * Where Wisdom and Charm Experience are ADDITIVE
+     * Contributions add within each group. The two groups multiply.
      */
 
 
@@ -8796,37 +7655,22 @@ self.onmessage = function (e) {
      * @returns {Object} {total: number, breakdown: Array} Total wisdom and item breakdown
      */
     function parseEquipmentWisdom(equipment, itemDetailMap) {
-        let totalWisdom = 0;
+        return equipmentExperience(equipment, itemDetailMap, 'skillingExperience');
+    }
+
+    function equipmentExperience(equipment, itemDetailMap, stat) {
+        let total = 0;
         const breakdown = [];
-
-        for (const [_slot, item] of equipment) {
-            const itemDetails = itemDetailMap[item.itemHrid];
-            if (!itemDetails?.equipmentDetail) continue;
-
-            const noncombatStats = itemDetails.equipmentDetail.noncombatStats || {};
-
-            // Get base skillingExperience
-            const baseWisdom = noncombatStats.skillingExperience || 0;
-            if (baseWisdom === 0) continue;
-
+        for (const [, item] of equipment) {
+            const details = itemDetailMap[item.itemHrid];
+            const base = details?.equipmentDetail?.noncombatStats?.[stat] || 0;
+            if (base === 0) continue;
             const enhancementLevel = item.enhancementLevel || 0;
-            const multiplier = getEnhancementMultiplier(itemDetails, enhancementLevel);
-            const itemWisdom = baseWisdom * multiplier * 100;
-            totalWisdom += itemWisdom;
-
-            // Add to breakdown
-            breakdown.push({
-                name: itemDetails.name,
-                itemHrid: item.itemHrid,
-                value: itemWisdom,
-                enhancementLevel: enhancementLevel,
-            });
+            const value = base * getEnhancementMultiplier(details, enhancementLevel) * 100;
+            total += value;
+            breakdown.push({ name: details.name, itemHrid: item.itemHrid, value, enhancementLevel });
         }
-
-        return {
-            total: totalWisdom,
-            breakdown: breakdown,
-        };
+        return { total, breakdown };
     }
 
     /**
@@ -8837,41 +7681,8 @@ self.onmessage = function (e) {
      * @returns {Object} {total: number, breakdown: Array} Total charm XP and item breakdown
      */
     function parseCharmExperience(equipment, skillHrid, itemDetailMap) {
-        let totalCharmXP = 0;
-        const breakdown = [];
-
-        // Convert skill HRID to stat name (e.g., "/skills/foraging" → "foragingExperience")
         const skillName = skillHrid.replace('/skills/', '');
-        const statName = `${skillName}Experience`;
-
-        for (const [_slot, item] of equipment) {
-            const itemDetails = itemDetailMap[item.itemHrid];
-            if (!itemDetails?.equipmentDetail) continue;
-
-            const noncombatStats = itemDetails.equipmentDetail.noncombatStats || {};
-
-            // Get base charm experience
-            const baseCharmXP = noncombatStats[statName] || 0;
-            if (baseCharmXP === 0) continue;
-
-            const enhancementLevel = item.enhancementLevel || 0;
-            const multiplier = getEnhancementMultiplier(itemDetails, enhancementLevel);
-            const itemCharmXP = baseCharmXP * multiplier * 100;
-            totalCharmXP += itemCharmXP;
-
-            // Add to breakdown
-            breakdown.push({
-                name: itemDetails.name,
-                itemHrid: item.itemHrid,
-                value: itemCharmXP,
-                enhancementLevel: enhancementLevel,
-            });
-        }
-
-        return {
-            total: totalCharmXP,
-            breakdown: breakdown,
-        };
+        return equipmentExperience(equipment, itemDetailMap, skillName + 'Experience');
     }
 
     /**
@@ -8883,25 +7694,7 @@ self.onmessage = function (e) {
      * @returns {number} Total wisdom from house rooms (e.g., 0.4 for 8 total levels)
      */
     function parseHouseRoomWisdom(roomLevelOverride = null) {
-        const houseRooms = dataManager.getHouseRooms();
-
-        // Sum all house room levels, substituting the override's level for its one matching room.
-        let totalLevels = 0;
-        let overrideApplied = false;
-        if (houseRooms) {
-            for (const [hrid, room] of houseRooms) {
-                if (roomLevelOverride?.hrid === hrid) {
-                    totalLevels += roomLevelOverride.level;
-                    overrideApplied = true;
-                } else {
-                    totalLevels += room.level || 0;
-                }
-            }
-        }
-        if (roomLevelOverride && !overrideApplied) totalLevels += roomLevelOverride.level;
-
-        // Formula: totalLevels × 0.05% per level
-        return totalLevels * 0.05;
+        return sumHouseLevels(dataManager.getHouseRooms(), roomLevelOverride) * 0.05;
     }
 
     /**
@@ -9029,7 +7822,6 @@ self.onmessage = function (e) {
             personalWisdom +
             guildWisdom;
 
-        // Parse charm experience (skill-specific) - now returns object with total and breakdown
         const charmData = parseCharmExperience(equipment, skillHrid, itemDetailMap);
         const charmExperience = charmData.total;
 
@@ -9186,8 +7978,7 @@ self.onmessage = function (e) {
             return null;
         }
 
-        const inputField = inputContainer.querySelector('input');
-        return inputField || null;
+        return inputContainer.querySelector('input');
     }
 
     /**
@@ -9207,28 +7998,22 @@ self.onmessage = function (e) {
     function attachInputListeners(panel, input, updateCallback, options = {}) {
         const { clickDelay = 50 } = options;
 
-        // Handler for keyup and input events
         const updateHandler = () => {
             updateCallback(input.value);
         };
 
         // Handler for panel clicks (with delay to allow React updates)
         const panelClickHandler = (event) => {
-            // Skip if click is on the input box itself
             if (event.target === input) {
                 return;
             }
-            setTimeout(() => {
-                updateCallback(input.value);
-            }, clickDelay);
+            setTimeout(updateHandler, clickDelay);
         };
 
-        // Attach all listeners
         input.addEventListener('keyup', updateHandler);
         input.addEventListener('input', updateHandler);
         panel.addEventListener('click', panelClickHandler);
 
-        // Return cleanup function
         return () => {
             input.removeEventListener('keyup', updateHandler);
             input.removeEventListener('input', updateHandler);
@@ -9255,7 +8040,7 @@ self.onmessage = function (e) {
      * value. For data events (e.g. dataManager's 'actions_updated') that invalidate a panel's
      * queue-aware calculation without the input itself changing, so the visible display doesn't
      * wait for an incidental click/edit/remount to catch up.
-     * @param {Function} updateCallback - (panel, value) => void, same shape passed to attachInputListeners
+     * @param {Function} updateCallback - (panel, value) => void
      */
     function refreshActionPanels(updateCallback) {
         const panels = document.querySelectorAll('[class*="SkillActionDetail_skillActionDetail"]');
@@ -9319,7 +8104,6 @@ self.onmessage = function (e) {
     /**
      * DOM Selector Constants
      * Centralized selector strings for querying game elements
-     * If game class names change, update here only
      */
 
     /**
@@ -9513,17 +8297,17 @@ self.onmessage = function (e) {
 
         // Get character data
         const skills = dataManager.getSkills();
-        const { equipment } = resolveActionContext(actionDetails.type);
+        const actionContext = resolveActionContext(actionDetails.type);
         const gameData = dataManager.getInitClientData();
 
-        if (!gameData || !skills || !equipment) {
+        if (!gameData || !skills || !actionContext.equipment) {
             return null;
         }
 
         // Calculate action stats (time + efficiency)
         const stats = calculateActionStats(actionDetails, {
             skills,
-            equipment,
+            actionContext,
             itemDetailMap: gameData.itemDetailMap,
             includeCommunityBuff: true,
             includeBreakdown: false,
@@ -9547,7 +8331,7 @@ self.onmessage = function (e) {
 
         // Calculate experience multiplier (Wisdom + Charm Experience)
         const skillHrid = actionDetails.experienceGain.skillHrid;
-        const xpData = calculateExperienceMultiplier(skillHrid, actionDetails.type);
+        const xpData = calculateExperienceMultiplier(skillHrid, actionDetails.type, actionContext);
 
         // Calculate exp per hour with all bonuses
         const baseExp = actionDetails.experienceGain.value;
@@ -9565,6 +8349,12 @@ self.onmessage = function (e) {
         };
     }
 
+    // Each level gained adds one efficiency point. Round timed actions up before rounding the queue.
+    function actionsForLevel(xpNeeded, xpPerAction, baseEfficiency, levelsGained) {
+        const multiplier = 1 + (baseEfficiency + levelsGained) / 100;
+        const performed = Math.ceil(xpNeeded / (xpPerAction * multiplier));
+        return { performed, queued: Math.round(performed * multiplier) };
+    }
     /**
      * Calculate actions and time needed to reach a target level
      * Accounts for progressive efficiency gains (+1% per level)
@@ -9597,16 +8387,9 @@ self.onmessage = function (e) {
                 xpNeeded = levelExperienceTable[level + 1] - levelExperienceTable[level];
             }
 
-            // Progressive efficiency: +1% per level gained during grind
-            const levelsGained = level - currentLevel;
-            const progressiveEfficiency = baseEfficiency + levelsGained;
-            const efficiencyMultiplier = 1 + progressiveEfficiency / 100;
-
-            const xpPerPerformedAction = xpPerAction * efficiencyMultiplier;
-            const baseActionsForLevel = Math.ceil(xpNeeded / xpPerPerformedAction);
-            const actionsToQueue = Math.round(baseActionsForLevel * efficiencyMultiplier);
-            totalActions += actionsToQueue;
-            totalTime += baseActionsForLevel * actionTime;
+            const { performed, queued } = actionsForLevel(xpNeeded, xpPerAction, baseEfficiency, level - currentLevel);
+            totalActions += queued;
+            totalTime += performed * actionTime;
         }
 
         return { actionsNeeded: totalActions, timeNeeded: totalTime };
@@ -9645,14 +8428,12 @@ self.onmessage = function (e) {
             const xpForNextLevel = levelExperienceTable[level + 1];
             const xpNeeded = xpForNextLevel - xp;
 
-            // Progressive efficiency: +1% per level gained during grind (mirrors calculateMultiLevelProgress)
-            const levelsGained = level - currentLevel;
-            const progressiveEfficiency = baseEfficiency + levelsGained;
-            const efficiencyMultiplier = 1 + progressiveEfficiency / 100;
-
-            const xpPerPerformedAction = xpPerAction * efficiencyMultiplier;
-            const baseActionsForLevel = Math.ceil(xpNeeded / xpPerPerformedAction);
-            const actionsToClearLevel = Math.round(baseActionsForLevel * efficiencyMultiplier);
+            const { performed: baseActionsForLevel, queued: actionsToClearLevel } = actionsForLevel(
+                xpNeeded,
+                xpPerAction,
+                baseEfficiency,
+                level - currentLevel
+            );
 
             if (actionsToClearLevel <= remainingActions) {
                 remainingActions -= actionsToClearLevel;
@@ -9733,23 +8514,18 @@ self.onmessage = function (e) {
      *   price was substituted by the market-data outlier guard
      */
     function calculateAbilityCost(abilityHrid, targetLevel) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData) return { cost: 0, isOutlier: false };
-
-        const levelXpTable = gameData.levelExperienceTable;
+        const levelXpTable = dataManager.getInitClientData()?.levelExperienceTable;
         if (!levelXpTable) return { cost: 0, isOutlier: false };
+        const books = booksForXp(abilityHrid, levelXpTable[targetLevel] || 0) + 1; // initial unlock
+        return priceBooks(abilityHrid, books);
+    }
 
-        // Get XP needed to reach target level from level 0
-        const targetXp = levelXpTable[targetLevel] || 0;
+    function booksForXp(abilityHrid, xp) {
+        // Books are whole purchases (CSIM-AUD-017).
+        return Math.ceil(xp / (isStarterAbility(abilityHrid) ? 50 : 500));
+    }
 
-        // Determine XP per book (50 for starters, 500 for advanced)
-        const xpPerBook = isStarterAbility(abilityHrid) ? 50 : 500;
-
-        // Calculate books needed - always an integer purchase, never fractional (CSIM-AUD-017)
-        let booksNeeded = Math.ceil(targetXp / xpPerBook);
-        booksNeeded += 1; // +1 book to learn the ability initially
-
-        // Get market price for ability book
+    function priceBooks(abilityHrid, booksNeeded) {
         const itemHrid = abilityHrid.replace('/abilities/', '/items/');
         const prices = getItemPrices(itemHrid, 0);
 
@@ -9768,10 +8544,7 @@ self.onmessage = function (e) {
             isOutlier = prices.bidOutlier;
         }
 
-        // Use weighted average
-        const weightedPrice = (ask + bid) / 2;
-
-        return { cost: booksNeeded * weightedPrice, isOutlier };
+        return { cost: booksNeeded * ((ask + bid) / 2), isOutlier };
     }
 
     /**
@@ -9784,50 +8557,11 @@ self.onmessage = function (e) {
      *   was substituted by the market-data outlier guard
      */
     function calculateAbilityLevelUpCost(abilityHrid, currentLevel, currentXp, targetLevel) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData) return { cost: 0, isOutlier: false };
-
-        const levelXpTable = gameData.levelExperienceTable;
+        const levelXpTable = dataManager.getInitClientData()?.levelExperienceTable;
         if (!levelXpTable) return { cost: 0, isOutlier: false };
-
-        // Calculate XP needed
-        const targetXp = levelXpTable[targetLevel] || 0;
-        const xpNeeded = targetXp - currentXp;
-
-        // Determine XP per book
-        const xpPerBook = isStarterAbility(abilityHrid) ? 50 : 500;
-
-        // Calculate books needed - always an integer purchase, never fractional (CSIM-AUD-017)
-        let booksNeeded = Math.max(0, Math.ceil(xpNeeded / xpPerBook));
-
-        // If starting from level 0, need +1 book to learn initially
-        if (currentLevel === 0) {
-            booksNeeded += 1;
-        }
-
-        // Get market price
-        const itemHrid = abilityHrid.replace('/abilities/', '/items/');
-        const prices = getItemPrices(itemHrid, 0);
-
-        if (!prices) return { cost: 0, isOutlier: false };
-
-        // Match MCS behavior: if one price is positive and other is negative, use positive for both
-        let ask = prices.ask;
-        let bid = prices.bid;
-        let isOutlier = prices.askOutlier;
-
-        if (ask > 0 && bid < 0) {
-            bid = ask;
-        }
-        if (bid > 0 && ask < 0) {
-            ask = bid;
-            isOutlier = prices.bidOutlier;
-        }
-
-        // Weighted average
-        const weightedPrice = (ask + bid) / 2;
-
-        return { cost: booksNeeded * weightedPrice, isOutlier };
+        const remainingXp = (levelXpTable[targetLevel] || 0) - currentXp;
+        const books = Math.max(0, booksForXp(abilityHrid, remainingXp)) + (currentLevel === 0 ? 1 : 0);
+        return priceBooks(abilityHrid, books);
     }
 
     /**
@@ -9868,8 +8602,6 @@ self.onmessage = function (e) {
 
     /**
      * Shared UI Components
-     *
-     * Reusable UI component builders for MWI Tools
      */
 
     /**
@@ -9891,7 +8623,6 @@ self.onmessage = function (e) {
         margin-left: ${indent * 16}px;
     `;
 
-        // Create header
         const header = document.createElement('div');
         header.className = 'mwi-section-header';
         header.style.cssText = `
@@ -9910,7 +8641,6 @@ self.onmessage = function (e) {
         arrow.style.cssText = `
         margin-right: 6px;
         font-size: 0.7em;
-        transition: transform 0.2s;
     `;
 
         const label = document.createElement('span');
@@ -9929,20 +8659,19 @@ self.onmessage = function (e) {
         header.appendChild(arrow);
         header.appendChild(label);
 
-        // Create summary (shown when collapsed)
-        const summaryDiv = document.createElement('div');
-        summaryDiv.style.cssText = `
+        let summaryDiv;
+        if (summary) {
+            summaryDiv = document.createElement('div');
+            summaryDiv.style.cssText = `
         margin-left: 16px;
         margin-top: 2px;
         color: var(--text-color-secondary, #888);
         font-size: 0.9em;
         display: ${defaultOpen ? 'none' : 'block'};
     `;
-        if (summary) {
             summaryDiv.textContent = summary;
         }
 
-        // Create content wrapper
         const contentWrapper = document.createElement('div');
         contentWrapper.className = 'mwi-section-content';
         contentWrapper.style.cssText = `
@@ -9956,19 +8685,18 @@ self.onmessage = function (e) {
     `;
         contentWrapper.appendChild(content);
 
-        // Toggle functionality
         header.addEventListener('click', (e) => {
             e.stopPropagation(); // Prevent event from bubbling to parent collapsible sections
             const isOpen = contentWrapper.style.display === 'block';
             contentWrapper.style.display = isOpen ? 'none' : 'block';
-            if (summary) {
+            if (summaryDiv) {
                 summaryDiv.style.display = isOpen ? 'block' : 'none';
             }
             arrow.textContent = isOpen ? '▶' : '▼';
         });
 
         section.appendChild(header);
-        if (summary) {
+        if (summaryDiv) {
             section.appendChild(summaryDiv);
         }
         section.appendChild(contentWrapper);
@@ -9980,8 +8708,27 @@ self.onmessage = function (e) {
         createCollapsibleSection,
     };
 
+    /**
+     * Attach hover feedback to an enabled Buy Missing Materials button.
+     * @param {HTMLButtonElement} button
+     */
+    function attachMaterialButtonHover(button) {
+        button.addEventListener('mouseenter', () => {
+            button.style.background = 'linear-gradient(180deg, rgba(91, 141, 239, 0.35) 0%, rgba(91, 141, 239, 0.25) 100%)';
+            button.style.borderColor = 'rgba(91, 141, 239, 0.6)';
+            button.style.boxShadow = '0 3px 6px rgba(0, 0, 0, 0.3)';
+        });
+
+        button.addEventListener('mouseleave', () => {
+            button.style.background = 'linear-gradient(180deg, rgba(91, 141, 239, 0.2) 0%, rgba(91, 141, 239, 0.1) 100%)';
+            button.style.borderColor = 'rgba(91, 141, 239, 0.4)';
+            button.style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.2)';
+        });
+    }
+
     var uiComponents$1 = /*#__PURE__*/Object.freeze({
         __proto__: null,
+        attachMaterialButtonHover: attachMaterialButtonHover,
         createCollapsibleSection: createCollapsibleSection,
         default: uiComponents
     });
@@ -10042,7 +8789,6 @@ self.onmessage = function (e) {
 
     /**
      * Set value on a React-controlled input element
-     * This is the critical pattern for making React recognize programmatic changes
      *
      * @param {HTMLInputElement} input - Input element (text, number, etc.)
      * @param {string|number} value - Value to set
@@ -10059,10 +8805,8 @@ self.onmessage = function (e) {
             return;
         }
 
-        // Save the current value
         const lastValue = input.value;
 
-        // Set the new value directly on the DOM
         input.value = value;
 
         // This is the critical part: React stores an internal _valueTracker
@@ -10073,7 +8817,6 @@ self.onmessage = function (e) {
             tracker.setValue(lastValue);
         }
 
-        // Dispatch events based on options
         if (dispatchInput) {
             const inputEvent = new Event('input', { bubbles: true });
             inputEvent.simulated = true;
@@ -10086,7 +8829,6 @@ self.onmessage = function (e) {
             input.dispatchEvent(changeEvent);
         }
 
-        // Focus the input to show the value
         if (focus) {
             input.focus();
         }
@@ -10147,8 +8889,8 @@ self.onmessage = function (e) {
      * Check if an input element is React-controlled
      * React-controlled inputs have an internal _valueTracker property
      *
-     * @param {HTMLInputElement} input - Input element to check
-     * @returns {boolean} True if React-controlled
+     * @param {HTMLInputElement|null|undefined} input - Input element to check
+     * @returns {boolean|null|undefined} Whether a tracker exists, or the absent input as supplied
      */
     function isReactControlledInput(input) {
         return input && input._valueTracker !== undefined;
@@ -10167,7 +8909,6 @@ self.onmessage = function (e) {
             return;
         }
 
-        // Find and select the option
         for (let i = 0; i < select.options.length; i++) {
             if (select.options[i].value === value) {
                 select.options[i].selected = true;
@@ -10175,7 +8916,6 @@ self.onmessage = function (e) {
             }
         }
 
-        // Dispatch change event
         if (dispatchChange) {
             select.dispatchEvent(new Event('change', { bubbles: true }));
         }
@@ -10196,7 +8936,6 @@ self.onmessage = function (e) {
 
         input.checked = checked;
 
-        // Dispatch change event
         if (dispatchChange) {
             input.dispatchEvent(new Event('change', { bubbles: true }));
         }
@@ -10231,16 +8970,7 @@ self.onmessage = function (e) {
     ) {
         if (!priceData) return 0;
 
-        const pricingMode = config.getSettingValue(modeSetting, 'conservative');
-        const respectPricingMode = config.getSettingValue(respectSetting, true);
-
-        // If not respecting mode or mode is conservative/patientBuy, always use bid
-        if (!respectPricingMode || pricingMode === 'conservative' || pricingMode === 'patientBuy') {
-            return priceData.bid || 0;
-        }
-
-        // Hybrid/Optimistic: Use ask
-        return priceData.ask || 0;
+        return priceData[resolvePricingSide(modeSetting, respectSetting)] || 0;
     }
 
     var pricingHelper = /*#__PURE__*/Object.freeze({
@@ -10275,10 +9005,21 @@ self.onmessage = function (e) {
         const timeouts = [];
         const customCleanups = [];
 
-        const removeFrom = (array, entry) => {
-            const index = array.indexOf(entry);
-            if (index > -1) array.splice(index, 1);
-        };
+        function register(entries, cleanup, message) {
+            const run = () => {
+                try {
+                    cleanup();
+                } catch (error) {
+                    console.error(message, error);
+                }
+            };
+            entries.push(run);
+            return () => {
+                run();
+                const index = entries.indexOf(run);
+                if (index !== -1) entries.splice(index, 1);
+            };
+        }
 
         const registerListener = (target, event, handler, options) => {
             if (!target || !event || !handler) {
@@ -10287,17 +9028,11 @@ self.onmessage = function (e) {
             }
 
             target.addEventListener(event, handler, options);
-            const entry = { target, event, handler, options };
-            listeners.push(entry);
-
-            return () => {
-                try {
-                    target.removeEventListener(event, handler, options);
-                } catch (error) {
-                    console.error('[CleanupRegistry] Failed to remove listener:', error);
-                }
-                removeFrom(listeners, entry);
-            };
+            return register(
+                listeners,
+                () => target.removeEventListener(event, handler, options),
+                '[CleanupRegistry] Failed to remove listener:'
+            );
         };
 
         const registerObserver = (observer) => {
@@ -10306,16 +9041,7 @@ self.onmessage = function (e) {
                 return () => {};
             }
 
-            observers.push(observer);
-
-            return () => {
-                try {
-                    observer.disconnect();
-                } catch (error) {
-                    console.error('[CleanupRegistry] Failed to disconnect observer:', error);
-                }
-                removeFrom(observers, observer);
-            };
+            return register(observers, () => observer.disconnect(), '[CleanupRegistry] Failed to disconnect observer:');
         };
 
         const registerInterval = (intervalId) => {
@@ -10324,16 +9050,7 @@ self.onmessage = function (e) {
                 return () => {};
             }
 
-            intervals.push(intervalId);
-
-            return () => {
-                try {
-                    clearInterval(intervalId);
-                } catch (error) {
-                    console.error('[CleanupRegistry] Failed to clear interval:', error);
-                }
-                removeFrom(intervals, intervalId);
-            };
+            return register(intervals, () => clearInterval(intervalId), '[CleanupRegistry] Failed to clear interval:');
         };
 
         const registerTimeout = (timeoutId) => {
@@ -10342,16 +9059,7 @@ self.onmessage = function (e) {
                 return () => {};
             }
 
-            timeouts.push(timeoutId);
-
-            return () => {
-                try {
-                    clearTimeout(timeoutId);
-                } catch (error) {
-                    console.error('[CleanupRegistry] Failed to clear timeout:', error);
-                }
-                removeFrom(timeouts, timeoutId);
-            };
+            return register(timeouts, () => clearTimeout(timeoutId), '[CleanupRegistry] Failed to clear timeout:');
         };
 
         const registerCleanup = (cleanupFn) => {
@@ -10360,63 +9068,14 @@ self.onmessage = function (e) {
                 return () => {};
             }
 
-            customCleanups.push(cleanupFn);
-
-            return () => {
-                try {
-                    cleanupFn();
-                } catch (error) {
-                    console.error('[CleanupRegistry] Custom cleanup failed:', error);
-                }
-                removeFrom(customCleanups, cleanupFn);
-            };
+            return register(customCleanups, cleanupFn, '[CleanupRegistry] Custom cleanup failed:');
         };
 
         const cleanupAll = () => {
-            listeners.forEach(({ target, event, handler, options }) => {
-                try {
-                    target.removeEventListener(event, handler, options);
-                } catch (error) {
-                    console.error('[CleanupRegistry] Failed to remove listener:', error);
-                }
-            });
-            listeners.length = 0;
-
-            observers.forEach((observer) => {
-                try {
-                    observer.disconnect();
-                } catch (error) {
-                    console.error('[CleanupRegistry] Failed to disconnect observer:', error);
-                }
-            });
-            observers.length = 0;
-
-            intervals.forEach((intervalId) => {
-                try {
-                    clearInterval(intervalId);
-                } catch (error) {
-                    console.error('[CleanupRegistry] Failed to clear interval:', error);
-                }
-            });
-            intervals.length = 0;
-
-            timeouts.forEach((timeoutId) => {
-                try {
-                    clearTimeout(timeoutId);
-                } catch (error) {
-                    console.error('[CleanupRegistry] Failed to clear timeout:', error);
-                }
-            });
-            timeouts.length = 0;
-
-            customCleanups.forEach((cleanupFn) => {
-                try {
-                    cleanupFn();
-                } catch (error) {
-                    console.error('[CleanupRegistry] Custom cleanup failed:', error);
-                }
-            });
-            customCleanups.length = 0;
+            for (const entries of [listeners, observers, intervals, timeouts, customCleanups]) {
+                entries.forEach((run) => run());
+                entries.length = 0;
+            }
         };
 
         return {
@@ -10444,37 +9103,25 @@ self.onmessage = function (e) {
     /**
      * Calculate the total cost to build a house room to a specific level
      * @param {string} houseRoomHrid - House room HRID (e.g., '/house_rooms/dojo')
-     * @param {number} currentLevel - Target level (1-8)
+     * @param {number} currentLevel - Target level
      * @returns {{cost: number, isOutlier: boolean}} Total build cost in coins, and whether any
      *   contributing material price was substituted by the market-data outlier guard
      */
     function calculateHouseBuildCost(houseRoomHrid, currentLevel) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData) return { cost: 0, isOutlier: false };
-
-        const houseRoomDetailMap = gameData.houseRoomDetailMap;
-        if (!houseRoomDetailMap) return { cost: 0, isOutlier: false };
-
-        const houseDetail = houseRoomDetailMap[houseRoomHrid];
-        if (!houseDetail) return { cost: 0, isOutlier: false };
-
-        const upgradeCostsMap = houseDetail.upgradeCostsMap;
+        const upgradeCostsMap = dataManager.getInitClientData()?.houseRoomDetailMap?.[houseRoomHrid]?.upgradeCostsMap;
         if (!upgradeCostsMap) return { cost: 0, isOutlier: false };
 
         let totalCost = 0;
         let isOutlier = false;
 
-        // Sum costs for all levels from 1 to current
         for (let level = 1; level <= currentLevel; level++) {
             const levelUpgrades = upgradeCostsMap[level];
             if (!levelUpgrades) continue;
 
-            // Add cost for each material required at this level
             for (const item of levelUpgrades) {
                 // Special case: Coins have face value of 1 (no market price)
                 if (item.itemHrid === '/items/coin') {
-                    const itemCost = item.count * 1;
-                    totalCost += itemCost;
+                    totalCost += Number(item.count);
                     continue;
                 }
 
@@ -10498,7 +9145,6 @@ self.onmessage = function (e) {
                     isOutlier = true;
                 }
 
-                // Use weighted average
                 const weightedPrice = (askResult.value + bidResult.value) / 2;
 
                 const itemCost = item.count * weightedPrice;
@@ -10527,7 +9173,6 @@ self.onmessage = function (e) {
         const breakdown = [];
 
         for (const [houseRoomHrid, houseData] of Object.entries(characterHouseRooms)) {
-            // Check if this is a battle house
             const isBattleHouse = battleHouses.some((battleHouse) => houseRoomHrid.includes(battleHouse));
 
             if (!isBattleHouse) continue;
@@ -10538,7 +9183,6 @@ self.onmessage = function (e) {
             const { cost, isOutlier } = calculateHouseBuildCost(houseRoomHrid, level);
             totalCost += cost;
 
-            // Get human-readable name
             const houseDetail = houseRoomDetailMap[houseRoomHrid];
             const houseName = houseDetail?.name || houseRoomHrid.replace('/house_rooms/', '');
 
@@ -10550,7 +9194,6 @@ self.onmessage = function (e) {
             });
         }
 
-        // Sort by cost descending
         breakdown.sort((a, b) => b.cost - a.cost);
 
         return { totalCost, breakdown };

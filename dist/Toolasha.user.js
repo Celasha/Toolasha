@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Toolasha
 // @namespace    http://tampermonkey.net/
-// @version      3.43.0
+// @version      3.43.1
 // @downloadURL  https://greasyfork.org/scripts/562662-toolasha/code/Toolasha.user.js
 // @updateURL    https://greasyfork.org/scripts/562662-toolasha/code/Toolasha.meta.js
 // @description  Toolasha - Enhanced tools for Milky Way Idle.
@@ -24,14 +24,14 @@
 // @require      https://cdnjs.cloudflare.com/ajax/libs/mathjs/12.4.2/math.js
 // @require      https://cdn.jsdelivr.net/npm/chart.js@3.7.0/dist/chart.min.js
 // @require      https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.0.0/dist/chartjs-plugin-datalabels.min.js
-// @require      https://cdn.jsdelivr.net/gh/Celasha/Toolasha@aefbee51cf3dab17e6da0d2dd6037e0084247154/dist/libraries/toolasha-core.js
-// @require      https://cdn.jsdelivr.net/gh/Celasha/Toolasha@aefbee51cf3dab17e6da0d2dd6037e0084247154/dist/libraries/toolasha-utils.js
-// @require      https://cdn.jsdelivr.net/gh/Celasha/Toolasha@aefbee51cf3dab17e6da0d2dd6037e0084247154/dist/libraries/toolasha-market.js
-// @require      https://cdn.jsdelivr.net/gh/Celasha/Toolasha@aefbee51cf3dab17e6da0d2dd6037e0084247154/dist/libraries/toolasha-sim.js
-// @require      https://cdn.jsdelivr.net/gh/Celasha/Toolasha@aefbee51cf3dab17e6da0d2dd6037e0084247154/dist/libraries/toolasha-actions.js
-// @require      https://cdn.jsdelivr.net/gh/Celasha/Toolasha@aefbee51cf3dab17e6da0d2dd6037e0084247154/dist/libraries/toolasha-combat.js
-// @require      https://cdn.jsdelivr.net/gh/Celasha/Toolasha@aefbee51cf3dab17e6da0d2dd6037e0084247154/dist/libraries/toolasha-ui.js
-// @require      https://cdn.jsdelivr.net/gh/Celasha/Toolasha@aefbee51cf3dab17e6da0d2dd6037e0084247154/dist/libraries/toolasha-ui2.js
+// @require      https://UPDATE-THIS-URL/toolasha-core.js
+// @require      https://UPDATE-THIS-URL/toolasha-utils.js
+// @require      https://UPDATE-THIS-URL/toolasha-market.js
+// @require      https://UPDATE-THIS-URL/toolasha-sim.js
+// @require      https://UPDATE-THIS-URL/toolasha-actions.js
+// @require      https://UPDATE-THIS-URL/toolasha-combat.js
+// @require      https://UPDATE-THIS-URL/toolasha-ui.js
+// @require      https://UPDATE-THIS-URL/toolasha-ui2.js
 // ==/UserScript==
 // Note: Combat Sim auto-import requires Tampermonkey for cross-domain storage. Not available on Steam (use manual clipboard copy/paste instead).
 
@@ -69,10 +69,17 @@
 
     /**
      * @param {Object|undefined} root - The window.Toolasha namespace
+     * @param {{ isMetz?: boolean }} [options] - Metz only uses the simulator integration.
      * @returns {string[]} Names of required libraries that are missing
      */
-    function findMissingLibraries(root) {
-        return REQUIRED_LIBRARIES.filter((name) => !root || !root[name]);
+    function findMissingLibraries(root, { isMetz = false } = {}) {
+        const missing = REQUIRED_LIBRARIES.filter((name) => !root?.[name]);
+        // UI and UI2 share a namespace. Either can load alone, leaving game startup incomplete.
+        if (!isMetz) {
+            if (root?.UI && !root.UI.characterSelectRenderer) missing.push('UI');
+            if (!root?.UI?.guildXPTracker) missing.push('UI2');
+        }
+        return missing;
     }
 
     function pickMessages() {
@@ -142,9 +149,10 @@
     /**
      * Throws (after showing the banner) when any required library is missing.
      * @param {Object|undefined} [root] - The window.Toolasha namespace (defaults to the global one)
+     * @param {{ isMetz?: boolean }} [options] - Whether to check simulator-only startup.
      */
-    function assertLibrariesLoaded(root = typeof window !== 'undefined' ? window.Toolasha : undefined) {
-        const missing = findMissingLibraries(root);
+    function assertLibrariesLoaded(root = typeof window !== 'undefined' ? window.Toolasha : undefined, options) {
+        const missing = findMissingLibraries(root, options);
         if (missing.length === 0) return;
 
         showLibrariesWarning();
@@ -171,9 +179,9 @@
 
 
     // Stops with a visible banner if the @require libraries didn't load (e.g. slow or blocked CDN).
-    assertLibrariesLoaded();
+    const isMetz = window.location.href.includes('metzlii.github.io/metz-combat-simulator/');
+    assertLibrariesLoaded(window.Toolasha, { isMetz });
 
-    // Access libraries from global namespace
     const Core = window.Toolasha.Core;
     const Utils = window.Toolasha.Utils;
     const Market = window.Toolasha.Market;
@@ -181,7 +189,6 @@
     const Combat = window.Toolasha.Combat;
     const UI = window.Toolasha.UI;
 
-    // Destructure core modules
     const {
         storage,
         config,
@@ -197,22 +204,9 @@
     const { setupScrollTooltipDismissal } = Utils.dom;
 
     /**
-     * Detect if running on a supported Combat Simulator page.
-     * @returns {'metz'|null}
-     */
-    function getCombatSimulatorSite() {
-        const url = window.location.href;
-        if (url.includes('metzlii.github.io/metz-combat-simulator/')) {
-            return 'metz';
-        }
-        return null;
-    }
-
-    /**
      * Register all features from libraries into the feature registry
      */
     function registerFeatures() {
-        // Market Features
         const marketFeatures = [
             {
                 key: 'tooltipPrices',
@@ -443,7 +437,6 @@
             },
         ];
 
-        // Actions Features
         const actionsFeatures = [
             {
                 key: 'actionTimeDisplay',
@@ -575,7 +568,6 @@
             },
         ];
 
-        // Combat Features
         const combatFeatures = [
             {
                 key: 'abilityBookCalculator',
@@ -725,7 +717,6 @@
             },
         ];
 
-        // UI Features
         const uiFeatures = [
             {
                 key: 'equipmentLevelDisplay',
@@ -1089,10 +1080,8 @@
             },
         ];
 
-        // Combine all features
         const allFeatures = [...marketFeatures, ...actionsFeatures, ...combatFeatures, ...uiFeatures];
 
-        // Convert to feature registry format
         const features = allFeatures.map((feature) => ({
             key: feature.key,
             name: feature.name,
@@ -1101,19 +1090,14 @@
             initialize: () => feature.module.initialize(),
             disable: typeof feature.module.disable === 'function' ? () => feature.module.disable() : undefined,
             async: feature.async,
-            customCheck: feature.customCheck || undefined,
+            customCheck: feature.customCheck,
         }));
 
-        // Replace feature registry's features array
         featureRegistry.replaceFeatures(features);
     }
 
-    const combatSimSite = getCombatSimulatorSite();
-
-    if (combatSimSite === 'metz') {
+    if (isMetz) {
         Combat.combatSimIntegrationMetz.initialize();
-
-        // Skip all other initialization
     } else {
         // CRITICAL: Install WebSocket hook FIRST, before game connects
         webSocketHook.install();
@@ -1135,7 +1119,6 @@
         // whether the character-scoped Character Activity collector is currently running.
         UI.startAccountPreferencesSync();
 
-        // Set up scroll listener to dismiss stuck tooltips
         setupScrollTooltipDismissal();
 
         // Initialize network alert (must be early, before market features)
@@ -1153,10 +1136,6 @@
         });
         marketValuesAPI.startAutoRefresh();
 
-        // Start capturing client data from localStorage (for Combat Sim export)
-        webSocketHook.captureClientDataFromLocalStorage();
-
-        // Register all features from libraries
         registerFeatures();
 
         // Initialize action panel observer (special case - not a regular feature)
@@ -1166,26 +1145,21 @@
         // Store the promise so character_initialized can wait for storage readiness
         const storageReady = (async () => {
             try {
-                // Initialize storage (opens IndexedDB)
                 await storage.initialize();
 
-                // Initialize config (loads settings from storage)
                 await config.initialize();
 
                 // IndexedDB is only a fallback/cache for loadout state; fresh server state always wins.
                 await loadoutState.hydratePersistence();
 
-                // Add beforeunload handler to flush all pending writes
                 window.addEventListener('beforeunload', () => {
                     storage.flushAll();
                 });
 
-                // Initialize Data Manager immediately
                 // Don't wait for localStorageUtil - it handles missing data gracefully
                 dataManager.initialize();
             } catch (error) {
                 console.error('[Toolasha] Storage/config initialization failed:', error);
-                // Initialize anyway
                 dataManager.initialize();
             }
         })();
@@ -1211,14 +1185,12 @@
             }
             globalInitDone = true;
 
-            // Initialize all features using the feature registry
             setTimeout(async () => {
                 try {
                     // Ensure storage/config are initialized before loading character settings
                     // On Steam, character data can arrive before IndexedDB is open
                     await storageReady;
 
-                    // Reload config settings with character-specific data
                     await config.loadSettings();
                     config.applyColorSettings();
 
@@ -1234,11 +1206,8 @@
 
                     await featureRegistry.initializeFeatures();
 
-                    // Health check after initialization
                     setTimeout(async () => {
                         const failedFeatures = featureRegistry.checkFeatureHealth();
-
-                        // Note: Settings tab health check removed - tab only appears when user opens settings panel
 
                         if (failedFeatures.length > 0) {
                             console.warn(
@@ -1249,7 +1218,6 @@
                             setTimeout(async () => {
                                 await featureRegistry.retryFailedFeatures(failedFeatures);
 
-                                // Final health check
                                 const stillFailed = featureRegistry.checkFeatureHealth();
                                 if (stillFailed.length > 0) {
                                     console.warn(
@@ -1262,7 +1230,7 @@
                                 }
                             }, 1000);
                         }
-                    }, 500); // Wait 500ms after initialization to check health
+                    }, 500);
                 } catch (error) {
                     console.error('[Toolasha] Feature initialization failed:', error);
                 }
@@ -1272,7 +1240,7 @@
         // Expose minimal user-facing API
         const targetWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
-        targetWindow.Toolasha.version = '3.43.0';
+        targetWindow.Toolasha.version = '3.43.1';
 
         // Feature toggle API (for users to manage settings via console)
         targetWindow.Toolasha.features = {

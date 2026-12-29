@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.43.0
+ * Version: 3.43.1
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -66,7 +66,7 @@
 
         /**
          * True while anything is collecting timings (the PFormance panel's rolling window, or the running totals).
-         * Call sites use it to decide whether to read the clock at all.
+         * Handler timings have a separate handlerTotalsEnabled switch.
          * @returns {boolean}
          */
         get active() {
@@ -178,8 +178,7 @@
             this._cleanup();
             const result = new Map();
 
-            for (const [name, entries] of this.measurements) {
-                if (entries.length === 0) continue;
+            for (const name of this.measurements.keys()) {
                 const stats = this.getStats(name);
                 if (stats) {
                     result.set(name, stats);
@@ -226,7 +225,7 @@
         }
 
         /**
-         * Clear all measurements
+         * Clear rolling measurements and snapshots, retaining the independent running totals.
          */
         reset() {
             this.measurements.clear();
@@ -439,7 +438,7 @@
             if (!this.on || typeof handler !== 'function' || this.labels.has(handler)) return;
             const named = handler.name && handler.name !== 'bound ' ? handler.name.replace(/^bound /, '') : '';
             // skip: callSite, labelHandler, WebSocketHook.on
-            this.labels.set(handler, named ? `${named}` : callSite(3).label);
+            this.labels.set(handler, named || callSite(3).label);
         }
 
         /**
@@ -712,7 +711,7 @@
                 const page = typeof unsafeWindow !== 'undefined' ? unsafeWindow : root;
                 clientData = page.localStorageUtil?.getInitClientData?.() || null;
             } catch {
-                clientData = null;
+                // The recording remains usable without cached client data.
             }
             return {
                 format: 1,
@@ -892,6 +891,29 @@
      * Provides debounced writes to reduce I/O operations
      */
 
+    const STORE_NAMES = [
+        'settings',
+        'rerollSpending',
+        'dungeonRuns',
+        'teamRuns',
+        'combatExport',
+        'unifiedRuns',
+        'marketListings',
+        'combatStats',
+        'xpHistory',
+        'alchemyHistory',
+        'labyrinth',
+        'guildHistory',
+        'networthHistory',
+        'collections',
+        'queueSnapshots',
+        'lootLogHistory',
+        'leaderboardHistory',
+        'actionProgress', // Current unit progress across reloads
+        'characterActivityStatus', // Character projections and account preferences
+        'openableAnalytics', // Lifetime totals and bounded detail
+    ];
+
     class Storage {
         constructor() {
             this.db = null;
@@ -960,135 +982,18 @@
                 };
 
                 request.onblocked = () => {
-                    console.warn('[Storage] IndexedDB open blocked by existing connection — retrying after close');
+                    console.warn('[Storage] IndexedDB open blocked by existing connection');
                     this._dbNulledReason = 'onblocked';
-                    // Attempt to close any stale connection and retry once
-                    if (this.db) {
-                        this.db.close();
-                        this.db = null;
-                    }
-                    const retry = indexedDB.open(this.dbName, this.dbVersion);
-                    retry.onerror = () => {
-                        console.error('[Storage] Retry failed to open IndexedDB', retry.error);
-                        reject(retry.error);
-                    };
-                    retry.onsuccess = () => {
-                        this.db = retry.result;
-                        this._dbNulledReason = null;
-                        this._setupDbEventHandlers();
-                        resolve();
-                    };
-                    retry.onupgradeneeded = request.onupgradeneeded;
-                    retry.onblocked = () => {
-                        console.error('[Storage] IndexedDB still blocked after retry — DB unavailable');
-                        reject(new Error('IndexedDB blocked'));
-                    };
+                    // A blocked request is still pending. It resumes when older connections close.
+                    this.db?.close();
+                    this.db = null;
                 };
 
                 request.onupgradeneeded = (event) => {
                     const db = event.target.result;
 
-                    // Create settings store if it doesn't exist
-                    if (!db.objectStoreNames.contains('settings')) {
-                        db.createObjectStore('settings');
-                    }
-
-                    // Create rerollSpending store if it doesn't exist (for task reroll tracker)
-                    if (!db.objectStoreNames.contains('rerollSpending')) {
-                        db.createObjectStore('rerollSpending');
-                    }
-
-                    // Create dungeonRuns store if it doesn't exist (for dungeon tracker)
-                    if (!db.objectStoreNames.contains('dungeonRuns')) {
-                        db.createObjectStore('dungeonRuns');
-                    }
-
-                    // Create teamRuns store if it doesn't exist (for team-based backfill)
-                    if (!db.objectStoreNames.contains('teamRuns')) {
-                        db.createObjectStore('teamRuns');
-                    }
-
-                    // Create combatExport store if it doesn't exist (for combat sim/milkonomy exports)
-                    if (!db.objectStoreNames.contains('combatExport')) {
-                        db.createObjectStore('combatExport');
-                    }
-
-                    // Create unifiedRuns store if it doesn't exist (for dungeon tracker unified storage)
-                    if (!db.objectStoreNames.contains('unifiedRuns')) {
-                        db.createObjectStore('unifiedRuns');
-                    }
-
-                    // Create marketListings store if it doesn't exist (for estimated listing ages)
-                    if (!db.objectStoreNames.contains('marketListings')) {
-                        db.createObjectStore('marketListings');
-                    }
-
-                    // Create combatStats store if it doesn't exist (for combat statistics feature)
-                    if (!db.objectStoreNames.contains('combatStats')) {
-                        db.createObjectStore('combatStats');
-                    }
-
-                    // Create xpHistory store if it doesn't exist (for XP/hr tracker)
-                    if (!db.objectStoreNames.contains('xpHistory')) {
-                        db.createObjectStore('xpHistory');
-                    }
-
-                    // Create alchemyHistory store if it doesn't exist (for transmute history tracker)
-                    if (!db.objectStoreNames.contains('alchemyHistory')) {
-                        db.createObjectStore('alchemyHistory');
-                    }
-
-                    // Create labyrinth store if it doesn't exist (for labyrinth tracker)
-                    if (!db.objectStoreNames.contains('labyrinth')) {
-                        db.createObjectStore('labyrinth');
-                    }
-
-                    // Create guildHistory store if it doesn't exist (for guild XP tracker)
-                    if (!db.objectStoreNames.contains('guildHistory')) {
-                        db.createObjectStore('guildHistory');
-                    }
-
-                    // Create networthHistory store if it doesn't exist (for networth chart)
-                    if (!db.objectStoreNames.contains('networthHistory')) {
-                        db.createObjectStore('networthHistory');
-                    }
-
-                    // Create collections store if it doesn't exist (for collection filters feature)
-                    if (!db.objectStoreNames.contains('collections')) {
-                        db.createObjectStore('collections');
-                    }
-
-                    // Create queueSnapshots store if it doesn't exist (for cross-character queue monitor)
-                    if (!db.objectStoreNames.contains('queueSnapshots')) {
-                        db.createObjectStore('queueSnapshots');
-                    }
-
-                    // Create lootLogHistory store if it doesn't exist (for extended loot log)
-                    if (!db.objectStoreNames.contains('lootLogHistory')) {
-                        db.createObjectStore('lootLogHistory');
-                    }
-
-                    // Create leaderboardHistory store if it doesn't exist (for leaderboard XP tracker)
-                    if (!db.objectStoreNames.contains('leaderboardHistory')) {
-                        db.createObjectStore('leaderboardHistory');
-                    }
-
-                    // Create actionProgress store if it doesn't exist (for Action Time Display's
-                    // cross-reload current-unit partial-progress boundary)
-                    if (!db.objectStoreNames.contains('actionProgress')) {
-                        db.createObjectStore('actionProgress');
-                    }
-
-                    // Create characterActivityStatus store if it doesn't exist (for Character
-                    // Activity Status projections + account-level presentation preferences)
-                    if (!db.objectStoreNames.contains('characterActivityStatus')) {
-                        db.createObjectStore('characterActivityStatus');
-                    }
-
-                    // Create openableAnalytics store if it doesn't exist (for Openable Analytics
-                    // lifetime aggregates and bounded detailed opening history)
-                    if (!db.objectStoreNames.contains('openableAnalytics')) {
-                        db.createObjectStore('openableAnalytics');
+                    for (const name of STORE_NAMES) {
+                        if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
                     }
                 };
             });
@@ -1107,7 +1012,7 @@
                 return defaultValue;
             }
 
-            return new Promise((resolve, _reject) => {
+            return new Promise((resolve) => {
                 try {
                     const transaction = this.db.transaction([storeName], 'readonly');
                     const store = transaction.objectStore(storeName);
@@ -1177,7 +1082,7 @@
          * @private
          */
         async _saveToIndexedDB(key, value, storeName) {
-            return new Promise((resolve, _reject) => {
+            return new Promise((resolve) => {
                 try {
                     const transaction = this.db.transaction([storeName], 'readwrite');
                     const store = transaction.objectStore(storeName);
@@ -1297,7 +1202,7 @@
                 return false;
             }
 
-            return new Promise((resolve, _reject) => {
+            return new Promise((resolve) => {
                 try {
                     const transaction = this.db.transaction([storeName], 'readwrite');
                     const store = transaction.objectStore(storeName);
@@ -1325,12 +1230,8 @@
          * @returns {Promise<boolean>} True if key exists
          */
         async has(key, storeName = 'settings') {
-            if (!this.db) {
-                return false;
-            }
-
-            const value = await this.get(key, storeName, '__STORAGE_CHECK__');
-            return value !== '__STORAGE_CHECK__';
+            const missing = Symbol('missing');
+            return (await this.get(key, storeName, missing)) !== missing;
         }
 
         /**
@@ -1344,7 +1245,7 @@
                 return [];
             }
 
-            return new Promise((resolve, _reject) => {
+            return new Promise((resolve) => {
                 try {
                     const transaction = this.db.transaction([storeName], 'readonly');
                     const store = transaction.objectStore(storeName);
@@ -1376,7 +1277,7 @@
                 return {};
             }
 
-            return new Promise((resolve, _reject) => {
+            return new Promise((resolve) => {
                 try {
                     const transaction = this.db.transaction([storeName], 'readonly');
                     const store = transaction.objectStore(storeName);
@@ -1404,17 +1305,16 @@
             });
         }
 
+        _cancelSaveTimers() {
+            for (const timer of this.saveDebounceTimers.values()) clearTimeout(timer);
+            this.saveDebounceTimers.clear();
+        }
+
         /**
          * Force immediate save of all pending debounced writes
          */
         async flushAll() {
-            // Clear all timers first
-            for (const timer of this.saveDebounceTimers.values()) {
-                if (timer) {
-                    clearTimeout(timer);
-                }
-            }
-            this.saveDebounceTimers.clear();
+            this._cancelSaveTimers();
 
             // Snapshot the current pending writes; do not clear the map upfront.
             // Each entry is only removed after its write succeeds to preserve durability.
@@ -1440,12 +1340,7 @@
          * Cleanup pending debounced writes without flushing
          */
         cleanupPendingWrites() {
-            for (const timer of this.saveDebounceTimers.values()) {
-                if (timer) {
-                    clearTimeout(timer);
-                }
-            }
-            this.saveDebounceTimers.clear();
+            this._cancelSaveTimers();
 
             // Resolve all pending Promises with false before clearing
             for (const pending of this.pendingWrites.values()) {
@@ -2530,8 +2425,6 @@
             actionsLine: (p) => `Actions: ${p.actions}`,
             revenueCostsSummary: (p) => `Revenue: ${p.revenue} | Costs: ${p.costs}`,
             baseOutputLine: (p) => `• ${p.name} (Base): ${p.rate} @ ${p.price}${p.missingNote} each → ${p.revenue}`,
-            gourmetOutputLine: (p) =>
-                `• ${p.name} (Gourmet ${p.pct}): ${p.rate} @ ${p.price}${p.missingNote} each → ${p.revenue}`,
             gourmetOutputLinePlus: (p) =>
                 `• ${p.name} (Gourmet +${p.pct}): ${p.rate} @ ${p.price}${p.missingNote} each → ${p.revenue}`,
             processingConsumedLine: (p) => `• ${p.item} consumed: -${p.rate} @ ${p.price}${p.missingNote} → -${p.revenue}`,
@@ -2554,7 +2447,6 @@
             materialCostsHeader: (p) => `Material Costs: ${p.label} (${p.count} material${p.count !== 1 ? 's' : ''})`,
             marketTaxLine: (p) => `• Market Tax: ${p.pct}% of revenue → ${p.label}`,
             marketTaxSectionTitle: (p) => `Market Tax: ${p.label} (${p.pct}%)`,
-            marketTaxExcludedLabel: 'Excluded',
             marketTaxExcludedLine: '• Market Tax: Excluded (producing for personal use)',
             marketTaxExcludedSectionTitle: 'Market Tax: Excluded',
             sellTaxExcludedWarning: '⚠ Sell tax excluded — assumes you keep this output, not an actual sale price',
@@ -2652,7 +2544,7 @@
             noCombatDataAlert: 'No combat data available. Start a combat run first.',
             hidePlayerTooltip: 'Hide this player',
             hiddenPlayersLabel: 'Hidden:',
-            showPlayerTooltip: 'Show {name} again',
+            showPlayerTooltip: 'Show {{name}} again',
             connectionInterruptedBanner:
                 '⚠️ Connection was interrupted during this session — some events may have been missed, so these numbers may be incomplete.',
             defaultChatMessageTemplate: 'Combat Stats: {income} income | {dailyProfit} profit/d | {exp} exp/h',
@@ -3378,13 +3270,6 @@
             activeIndicatorLabel: 'Active',
             queuedIndicatorLabel: 'Queued',
         },
-        profileExportButton: {
-            exportButtonLabel: 'Export to Clipboard',
-            noDataAlert:
-                "No character data found. Please:\n1. Refresh the game page\n2. Wait for it to fully load\n3. Try again\n\nIf viewing another player's profile, make sure you opened it in-game first.",
-            clipboardAccessDeniedAlert: 'Clipboard access denied. Please allow clipboard permissions for this site.',
-            exportFailedAlert: (p) => `Export failed: ${p.error}`,
-        },
         combatLive: {
             panelTitle: 'Combat Live',
             headerSummary: (p) => `${p.dps} DPS`,
@@ -3607,16 +3492,7 @@
             returnToHouseTabLabel: '↩ Return to House',
         },
         skillCalculatorUi: {
-            skillToLevelLabel: (p) => `${p.skillName} to level `,
-            daysAfterLabel: 'days after',
-            resultsHeaderToLevel: (p) => `${p.skillName} to level ${p.level} takes:`,
-            noExperienceGainMessage: 'No experience gain (not trained in simulation)',
-            alreadyAchievedMessage: 'Already achieved',
             invalidTargetLevelMessage: 'Invalid target level',
-            resultsHeaderAfterDays: (p) => `After ${p.days} days:`,
-            skillLevelPercentLine: (p) => `${p.skillName} level ${p.level} ${p.percentage}%`,
-            combatLevelLine: (p) => `Combat level: ${p.level}`,
-            unableToCalculateProjectionMessage: 'Unable to calculate projection',
         },
         quickInputButtons: {
             toggleAddModeTooltip: 'Toggle add mode: click to accumulate counts instead of setting them',
@@ -4067,6 +3943,7 @@
             limitLabelMax: 'max',
             limitLabelUpgrade: 'upgrade',
             limitLabelUpgradeLimit: 'upgrade limit',
+            materialsOnHand: (p) => `materials on hand: ${p.count}`,
             matsLabel: 'Mats:',
             profitLabel: 'Profit:',
             protections: (p) => `~${p.count} protections`,
@@ -4943,7 +4820,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     label: 'Loot Log: Persist and display historical entries',
                     help: 'Saves loot log entries and displays older entries below current ones in the loot log panel',
                 },
-                itemTooltip_prices: { label: 'Show 24-hour average market prices' },
+                itemTooltip_prices: { label: 'Show market ask and bid prices' },
                 itemTooltip_effectivePrices: {
                     label: 'Show effective (after-tax) prices',
                     help: 'Shows what you actually receive after the 4% marketplace tax next to ask/bid prices in item tooltips',
@@ -5139,16 +5016,16 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     help: 'When creating sell listings, choose whether to match or undercut the current best sell price',
                     options: {
                         match: 'Match best sell price',
-                        undercut: 'Undercut by 1 (best sell - 1)',
+                        undercut: 'One price step below best sell price',
                     },
                 },
                 market_autoFillBuyStrategy: {
                     label: 'Auto-fill buy price strategy',
                     help: 'When creating buy listings, choose whether to outbid, match, or undercut the current best buy price',
                     options: {
-                        outbid: 'Outbid by 1 (best buy + 1)',
+                        outbid: 'One price step above best buy price',
                         match: 'Match best buy price',
-                        undercut: 'Undercut by 1 (best buy - 1)',
+                        undercut: 'One price step below best buy price',
                     },
                 },
                 market_autoClickMax: {
@@ -6418,7 +6295,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     label: '战利品日志：保存并显示历史条目',
                     help: '保存战利品日志条目，并在战利品日志面板中将较旧条目显示在当前条目下方',
                 },
-                itemTooltip_prices: { label: '显示 24 小时平均市场价格' },
+                itemTooltip_prices: { label: '显示市场卖价和买价' },
                 itemTooltip_effectivePrices: {
                     label: '显示实际到手价（税后）',
                     help: '在物品提示框的卖价/买价旁，显示扣除 4% 市场税后实际到手的金币',
@@ -6599,16 +6476,16 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     help: '创建卖单时，选择与当前最优卖价持平还是低其一档',
                     options: {
                         match: '与最优卖价持平',
-                        undercut: '低 1 金币（最优卖价 - 1）',
+                        undercut: '比最优卖价低一档',
                     },
                 },
                 market_autoFillBuyStrategy: {
                     label: '自动填充购买价格策略',
                     help: '创建买单时，选择高于、持平或低于当前最优买价',
                     options: {
-                        outbid: '高 1 金币（最优买价 + 1）',
+                        outbid: '比最优买价高一档',
                         match: '与最优买价持平',
-                        undercut: '低 1 金币（最优买价 - 1）',
+                        undercut: '比最优买价低一档',
                     },
                 },
                 market_autoClickMax: {
@@ -7114,7 +6991,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     help: '显示你最近一分钟的每次攻击（高度 = 伤害，金色 = 暴击，空心 = 未命中）、当前 DPS 与平均值的对比，以及按技能划分的伤害条。',
                 },
                 combatLive_buffIcons: {
-                    label: '战斗实时面板：在每个单位���方显示增益和减益图标',
+                    label: '战斗实时面板：在每个单位下方显示增益和减益图标',
                     help: '在战斗界面的每个角色和怪物下方，用带倒计时的图标显示其身上的增益、减益、持续伤害，以及眩晕、致盲、沉默效果。技能带来哪些效果取自游戏数据；倒计时按看到施放的时刻预测，可能与服务器略有偏差。',
                 },
                 combatLive_iconSize: {
@@ -7982,7 +7859,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             noCombatDataAlert: '暂无战斗数据，请先开始一场战斗。',
             hidePlayerTooltip: '隐藏此玩家',
             hiddenPlayersLabel: '已隐藏：',
-            showPlayerTooltip: '重新显示 {name}',
+            showPlayerTooltip: '重新显示 {{name}}',
             connectionInterruptedBanner: '⚠️ 本次会话期间连接曾中断，部分事件可能已丢失，因此这些数据可能不完整。',
             defaultChatMessageTemplate: '战斗统计：{income} 收入 | {dailyProfit} 利润/天 | {exp} 经验/时',
             runwayNoUsage: '暂无消耗记录',
@@ -8201,7 +8078,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             headerRunsLabel: '次数：',
             headerKeysLabel: '钥匙：',
             keysRunwayTooltip: (p) =>
-                `根据你与当前队伍最近 ${p.count} 次通关该地下城的平均耗时，估算钥匙耗尽所需时间。假设不���获得新钥匙。`,
+                `根据你与当前队伍最近 ${p.count} 次通关该地下城的平均耗时，估算钥匙耗尽所需时间。假设不再获得新钥匙。`,
             statAvgClear: '平均通关',
             statLastRun: '上次通关',
             statFastestRun: '最快通关',
@@ -8984,16 +8861,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             buyCheapestButtonLabel: '🛒 购买最便宜：{{name}}（{{price}}）',
         },
         skillCalculatorUi: {
-            skillToLevelLabel: (p) => `${p.skillName} 升到`,
-            daysAfterLabel: '天后',
-            resultsHeaderToLevel: (p) => `${p.skillName} 升到 ${p.level} 级所需时间：`,
-            noExperienceGainMessage: '无经验增长（模拟中未训练）',
-            alreadyAchievedMessage: '已达成',
             invalidTargetLevelMessage: '无效的目标等级',
-            resultsHeaderAfterDays: (p) => `${p.days} 天后：`,
-            skillLevelPercentLine: (p) => `${p.skillName} ${p.level} 级 ${p.percentage}%`,
-            combatLevelLine: (p) => `战斗等级：${p.level}`,
-            unableToCalculateProjectionMessage: '无法计算预测',
         },
         abilityBookCalculator: {
             currentLevelLabel: '当前等级：',
@@ -9034,8 +8902,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             actionsLine: (p) => `操作次数：${p.actions}`,
             revenueCostsSummary: (p) => `收入：${p.revenue} | 成本：${p.costs}`,
             baseOutputLine: (p) => `• ${p.name}（基础）：${p.rate} @ ${p.price}${p.missingNote}/个 → ${p.revenue}`,
-            gourmetOutputLine: (p) =>
-                `• ${p.name}（美食 ${p.pct}）：${p.rate} @ ${p.price}${p.missingNote}/个 → ${p.revenue}`,
             gourmetOutputLinePlus: (p) =>
                 `• ${p.name}（美食 +${p.pct}）：${p.rate} @ ${p.price}${p.missingNote}/个 → ${p.revenue}`,
             processingConsumedLine: (p) => `• 消耗 ${p.item}：-${p.rate} @ ${p.price}${p.missingNote} → -${p.revenue}`,
@@ -9056,7 +8922,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             materialCostsHeader: (p) => `材料成本：${p.label}（${p.count} 种）`,
             marketTaxLine: (p) => `• 市场税：收入的 ${p.pct}% → ${p.label}`,
             marketTaxSectionTitle: (p) => `市场税：${p.label}（${p.pct}%）`,
-            marketTaxExcludedLabel: '已排除',
             marketTaxExcludedLine: '• 市场税：已排除（自产自用）',
             marketTaxExcludedSectionTitle: '市场税：已排除',
             sellTaxExcludedWarning: '⚠ 已排除出售税——假设你自留此产出物，而非按实际出售价格计价',
@@ -10068,13 +9933,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             activeIndicatorLabel: '进行中',
             queuedIndicatorLabel: '排队中',
         },
-        profileExportButton: {
-            exportButtonLabel: '导出到剪贴板',
-            noDataAlert:
-                '未找到角色数据。请：\n1. 刷新游戏页面\n2. 等待页面完全加载\n3. 重试\n\n如果你正在查看其他玩家的档案，请确保已在游戏内打开过该档案。',
-            clipboardAccessDeniedAlert: '剪贴板访问被拒绝，请允许此网站使用剪贴板权限。',
-            exportFailedAlert: (p) => `导出失败：${p.error}`,
-        },
         taskTokenThreshold: {
             configureButtonTitle: '配置任务代币重掷阈值',
             popupTitle: '任务代币阈值',
@@ -10270,6 +10128,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             limitLabelMax: '最大',
             limitLabelUpgrade: '升级',
             limitLabelUpgradeLimit: '升级上限',
+            materialsOnHand: (p) => `现有材料可做：${p.count}`,
             matsLabel: '材料：',
             profitLabel: '利润：',
             protections: (p) => `约 ${p.count} 次保护`,
@@ -10558,7 +10417,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      */
 
     const LOCALE_TABLES = { en, zh };
-    const SUPPORTED_LOCALES = ['en', 'zh'];
     const DEFAULT_LOCALE = 'en';
 
     class I18n {
@@ -10567,20 +10425,16 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @returns {'en'|'zh'}
          */
         getLocale() {
-            let raw = null;
+            let raw;
             try {
                 raw = window.localStorage.getItem('i18nextLng');
             } catch {
-                raw = null;
+                return DEFAULT_LOCALE;
             }
 
-            if (!raw) return DEFAULT_LOCALE;
-
-            const normalized = raw.toLowerCase();
             // MWI ships both zh (Simplified) and zh-TW (Traditional); Toolasha only has Simplified
             // strings for now, so any zh* variant maps to 'zh' rather than falling back to English.
-            if (normalized.startsWith('zh')) return 'zh';
-            return SUPPORTED_LOCALES.includes(normalized) ? normalized : DEFAULT_LOCALE;
+            return raw?.toLowerCase().startsWith('zh') ? 'zh' : DEFAULT_LOCALE;
         }
 
         /**
@@ -10671,7 +10525,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
     function buildCombatStatsChatTemplate(locale = i18n.getLocale()) {
         const isZh = typeof locale === 'string' && locale.toLowerCase().startsWith('zh');
         const source = isZh ? COMBAT_STATS_CHAT_TEMPLATE_ZH : COMBAT_STATS_CHAT_TEMPLATE_EN;
-        return JSON.parse(JSON.stringify(source));
+        return source.map((item) => ({ ...item }));
     }
 
     /**
@@ -11309,7 +11163,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             settings: {
                 itemTooltip_prices: {
                     id: 'itemTooltip_prices',
-                    label: 'Show 24-hour average market prices',
+                    label: 'Show market ask and bid prices',
                     type: 'checkbox',
                     default: true,
                 },
@@ -11831,7 +11685,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     default: 'match',
                     options: [
                         { value: 'match', label: 'Match best sell price' },
-                        { value: 'undercut', label: 'Undercut by 1 (best sell - 1)' },
+                        { value: 'undercut', label: 'One price step below best sell price' },
                     ],
                     help: 'When creating sell listings, choose whether to match or undercut the current best sell price',
                 },
@@ -11841,9 +11695,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     type: 'select',
                     default: 'outbid',
                     options: [
-                        { value: 'outbid', label: 'Outbid by 1 (best buy + 1)' },
+                        { value: 'outbid', label: 'One price step above best buy price' },
                         { value: 'match', label: 'Match best buy price' },
-                        { value: 'undercut', label: 'Undercut by 1 (best buy - 1)' },
+                        { value: 'undercut', label: 'One price step below best buy price' },
                     ],
                     help: 'When creating buy listings, choose whether to outbid, match, or undercut the current best buy price',
                 },
@@ -13742,7 +13596,32 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         },
     };
 
+    /**
+     * Get a setting definition by ID
+     * @param {string} settingId - Setting ID
+     * @returns {Object|null} Setting definition or null
+     */
+    function getSettingDefinition(settingId) {
+        for (const group of Object.values(settingsGroups)) {
+            if (group.settings[settingId]) {
+                return group.settings[settingId];
+            }
+        }
+        return null;
+    }
+
     const TEMPLATE_VARIABLE_KEY_PATTERN = /[{}]/g;
+
+    function resolveTemplateVariableField(settingDef, item, field) {
+        if (!item?.key) return '';
+        const def = settingDef?.templateVariables?.find((v) => v.key === item.key);
+        const fallback = def?.[field] || item[field] || (field === 'label' ? item.key : '');
+        if (!def) return fallback;
+        const bareKey = def.key.replace(TEMPLATE_VARIABLE_KEY_PATTERN, '');
+        const key = `settingsSchema.settings.${settingDef.id}.variables.${bareKey}.${field}`;
+        const translated = t(key);
+        return translated !== key ? translated : fallback;
+    }
 
     /**
      * Resolve a template variable item's display label: locale pack entry first
@@ -13753,20 +13632,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      * @returns {string} Display label ('' when the item has no key)
      */
     function resolveTemplateVariableLabel(settingDef, item) {
-        if (!item?.key) {
-            return '';
-        }
-        const def = settingDef?.templateVariables?.find((v) => v.key === item.key);
-        if (!def) {
-            return item.label || item.key;
-        }
-        const bareKey = def.key.replace(TEMPLATE_VARIABLE_KEY_PATTERN, '');
-        const labelKey = `settingsSchema.settings.${settingDef.id}.variables.${bareKey}.label`;
-        const translated = t(labelKey);
-        if (translated !== labelKey) {
-            return translated;
-        }
-        return def.label || item.label || item.key;
+        return resolveTemplateVariableField(settingDef, item, 'label');
     }
 
     /**
@@ -13777,23 +13643,12 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      * @returns {string} Display description ('' when unknown)
      */
     function resolveTemplateVariableDescription(settingDef, item) {
-        if (!item?.key) {
-            return '';
-        }
-        const def = settingDef?.templateVariables?.find((v) => v.key === item.key);
-        const fallback = def?.description || item.description || '';
-        if (!def) {
-            return fallback;
-        }
-        const bareKey = def.key.replace(TEMPLATE_VARIABLE_KEY_PATTERN, '');
-        const descKey = `settingsSchema.settings.${settingDef.id}.variables.${bareKey}.description`;
-        const translated = t(descKey);
-        return translated !== descKey ? translated : fallback;
+        return resolveTemplateVariableField(settingDef, item, 'description');
     }
 
     /**
      * Settings Storage Module
-     * Handles persistence of settings to chrome.storage.local
+     * Persists settings in IndexedDB.
      */
 
 
@@ -13859,39 +13714,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 await this.addToKnownCharacters(this.currentCharacterId, this.currentCharacterName);
             }
 
-            const settings = {};
-
-            // Build default settings from config
-            for (const group of Object.values(settingsGroups)) {
-                for (const [settingId, settingDef] of Object.entries(group.settings)) {
-                    settings[settingId] = {
-                        id: settingId,
-                        desc: settingDef.label,
-                        type: settingDef.type || 'checkbox',
-                    };
-
-                    // Set default value
-                    if (settingDef.type === 'checkbox') {
-                        settings[settingId].isTrue = settingDef.default ?? false;
-                    } else {
-                        settings[settingId].value = resolveSettingDefault(settingDef) ?? '';
-                    }
-
-                    // Copy other properties
-                    if (settingDef.options && typeof settingDef.options !== 'function') {
-                        settings[settingId].options = settingDef.options;
-                    }
-                    if (settingDef.min !== undefined) {
-                        settings[settingId].min = settingDef.min;
-                    }
-                    if (settingDef.max !== undefined) {
-                        settings[settingId].max = settingDef.max;
-                    }
-                    if (settingDef.step !== undefined) {
-                        settings[settingId].step = settingDef.step;
-                    }
-                }
-            }
+            const settings = this.buildDefaults();
 
             // Merge saved settings
             if (saved) {
@@ -13956,7 +13779,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                         settings[settingId].value = resolveSettingDefault(settingDef) ?? '';
                     }
 
-                    if (settingDef.options) {
+                    if (settingDef.options && typeof settingDef.options !== 'function') {
                         settings[settingId].options = settingDef.options;
                     }
                     if (settingDef.min !== undefined) {
@@ -13999,42 +13822,19 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 return false;
             }
             const savedEntry = saved ? saved.combatStatsChatMessage : undefined;
-            if (savedEntry && savedEntry.frozenLocale) {
+            if (savedEntry?.frozenLocale) {
+                setting.frozenLocale = savedEntry.frozenLocale;
                 return false;
             }
-            const current = this._parseTemplateValue(setting.value);
-            const isLegacyDefault =
-                current !== null && JSON.stringify(current) === JSON.stringify(buildCombatStatsChatTemplate('en'));
-            if (savedEntry && !isLegacyDefault) {
-                // Pre-freeze user-owned content: stamp it so future loads are no-ops.
-                setting.frozenLocale = i18n.getLocale();
-                return true;
+            const current = savedEntry && resolveTemplateItems(setting.value);
+            if (
+                !savedEntry ||
+                (current && JSON.stringify(current) === JSON.stringify(buildCombatStatsChatTemplate('en')))
+            ) {
+                setting.value = JSON.stringify(buildCombatStatsChatTemplate());
             }
-            setting.value = JSON.stringify(buildCombatStatsChatTemplate());
             setting.frozenLocale = i18n.getLocale();
             return true;
-        }
-
-        /**
-         * Parse a stored template value into its item array, accepting both the
-         * canonical JSON-string form and the legacy bare-array form.
-         * @param {*} value - Stored template value
-         * @returns {Array|null} Item array, or null when unparseable
-         * @private
-         */
-        _parseTemplateValue(value) {
-            if (Array.isArray(value)) {
-                return value;
-            }
-            if (typeof value !== 'string') {
-                return null;
-            }
-            try {
-                const parsed = JSON.parse(value);
-                return Array.isArray(parsed) ? parsed : null;
-            } catch {
-                return null;
-            }
         }
 
         /**
@@ -14064,8 +13864,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @returns {Promise<void>}
          */
         async addToKnownCharacters(characterId, characterName) {
-            const raw = await storage.getJSON(this.knownCharactersKey, this.storageArea, []);
-            const list = this._normalizeKnownCharacters(raw);
+            const list = await this.getKnownCharacters();
             const existing = list.find((c) => c.id === characterId);
             if (existing) {
                 if (characterName && existing.name !== characterName) {
@@ -14217,9 +14016,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         }
 
         /**
-         * Export all settings as JSON (full dump of settings store)
-         * Includes global keys and current character's keys.
-         * Excludes transient cache data.
+         * Export global and all characters' settings, excluding legacy marketplace_cache entries.
          * @returns {Promise<string>} JSON string
          */
         async exportSettings() {
@@ -14242,7 +14039,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * Only imports global keys and keys matching the current character ID.
          * Character-specific keys for other characters are skipped.
          * @param {string} jsonString - JSON string
-         * @returns {Promise<{imported: number, skipped: number}>} Import result
+         * @returns {Promise<{imported: number, skipped: number}|null>} Counts or null on failure
          */
         async importSettings(jsonString) {
             try {
@@ -14309,7 +14106,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      * Stores current profile in memory for Steam users
      */
 
-    // Module-level variable to hold current profile in memory
     let currentProfileCache = null;
 
     /**
@@ -14339,7 +14135,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      * WebSocket Hook Module
      * Intercepts WebSocket messages from the MWI game server
      *
-     * Uses WebSocket constructor wrapper for better performance than MessageEvent.prototype.data hooking
+     * Listens on new game sockets and intercepts page reads of MessageEvent.data.
      */
 
 
@@ -14352,10 +14148,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             /**
              * Track processed message events to avoid duplicate handling when multiple hooks fire.
              *
-             * We intercept messages through three paths:
-             * 1) MessageEvent.prototype.data getter
-             * 2) WebSocket.prototype addEventListener/onmessage wrappers
-             * 3) Direct socket listeners in attachSocketListeners
+             * Reading event.data in the socket listener can also run the page getter.
              */
             this.processedMessageEvents = new WeakSet();
 
@@ -14371,7 +14164,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             // guard for duplicate interception of the same physical payload instead.
             this.recentExactMessages = new WeakMap(); // socket -> raw message -> timestamp
             this.noSocketScope = {};
-            this.messageCleanupInterval = null;
             this.isSocketWrapped = false;
             this.originalWebSocket = null;
             this.currentWebSocket = null;
@@ -14469,8 +14261,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
                 // Only subclass native WebSocket constructors. Third-party wrappers
                 // (other userscripts replacing window.WebSocket) are passed through
-                // as-is — Toolasha still intercepts via MessageEvent.data hook and
-                // WebSocket.prototype patches.
+                // as-is. The page's MessageEvent.data hook can still attach socket listeners.
                 const isNative = /\[native code\]/.test(Function.prototype.toString.call(OriginalWebSocket));
                 if (!isNative) {
                     hookInstance.currentWebSocket = OriginalWebSocket;
@@ -14571,24 +14362,21 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @param {WebSocket|null} socket - Originating game socket when available
          */
         processMessage(message, socket = null) {
-            // Parse message type first to determine deduplication strategy
-            let messageType;
-            try {
-                // Quick parse to get type (avoid full parse for duplicates)
-                const typeMatch = message.match(/"type":"([^"]+)"/);
-                messageType = typeMatch ? typeMatch[1] : null;
-            } catch {
-                // If regex fails, skip deduplication and process normally
-                messageType = null;
-            }
+            // The page getter also receives native binary messages.
+            if (typeof message !== 'string') return;
+            const messageType = message.match(/"type":"([^"]+)"/)?.[1];
+            const exactDedup =
+                messageType === 'action_completed' ||
+                messageType === 'battle_updated' ||
+                messageType === 'loot_opened' ||
+                messageType === 'info';
 
             // Skip deduplication for events where consecutive messages have similar first 100 chars
             // but contain different data (counts, timestamps, etc. beyond the 100-char hash window)
             // OR events that should always trigger UI updates (profile_shared, battle_unit_fetched)
             const skipDedup =
+                exactDedup ||
                 messageType === 'quests_updated' ||
-                messageType === 'action_completed' ||
-                messageType === 'battle_updated' ||
                 messageType === 'actions_updated' ||
                 messageType === 'items_updated' ||
                 messageType === 'market_item_order_books_updated' ||
@@ -14618,14 +14406,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 messageType === 'labyrinth_room_progress' ||
                 messageType === 'leaderboard_updated' ||
                 messageType === 'guild_updated' ||
-                messageType === 'loot_opened' ||
                 messageType === 'character_stats_updated' ||
                 messageType === 'party_updated' ||
                 messageType === 'all_combat_triggers_updated' ||
-                messageType === 'combat_triggers_updated' ||
-                // Two genuine, distinct info toasts (e.g. selling the same item twice in a row)
-                // can share the same first-100-char prefix - see the exact-match branch below.
-                messageType === 'info';
+                messageType === 'combat_triggers_updated';
 
             if (!skipDedup) {
                 // Deduplicate by message content to prevent multiple interception paths from
@@ -14641,24 +14425,14 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
                 this.processedMessages.set(messageHash, Date.now());
 
-                // Cleanup old entries every 100 messages to prevent memory leak
+                // Trim to the newest 50 once the prefix cache exceeds 100 entries.
                 if (this.processedMessages.size > 100) {
                     this.cleanupProcessedMessages();
                 }
-            } else if (
-                messageType === 'action_completed' ||
-                messageType === 'battle_updated' ||
-                messageType === 'loot_opened' ||
-                messageType === 'info'
-            ) {
-                // These types bypass the lossy first-100-char dedup (Gabriel's fix, commit 1007215,
-                // extended to loot_opened, then info) because two genuine consecutive messages can
-                // share the same prefix while differing later. The WebSocket prototype wrapper can still fire
-                // two listeners for the same physical message object - the WeakSet guard catches
-                // same-object duplicates, but if two independent listeners each receive a distinct
-                // MessageEvent wrapping the same payload, both pass the WeakSet check and
-                // processMessage is called twice. Collapse only that exact-duplicate interception in
-                // a short 50ms TTL window, scoped per socket and message type so a reconnect can
+            } else if (exactDedup) {
+                // A WeakSet catches multiple reads of the same event, but independent listeners can
+                // see different event objects for one payload. Collapse only identical payloads within
+                // 50 ms on the same socket. Distinct updates may share a long prefix, and reconnects can
                 // replay identical state without being suppressed by the old socket's guard.
                 const now = Date.now();
                 // The raw payload already contains its type. Index it directly under its socket
@@ -14714,51 +14488,42 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     this.saveCombatSimData(parsedMessageType, message);
                 }
 
-                // Call registered handlers for this message type
-                const handlers = this.messageHandlers.get(parsedMessageType) || [];
-
-                for (const handler of handlers) {
-                    const handlerStarted = timed ? performance.now() : 0;
-                    try {
-                        const result = handler(data, { socket });
-                        if (result instanceof Promise) {
-                            result.catch((error) => {
-                                console.error(`[WebSocket] Async handler error for ${parsedMessageType}:`, error);
-                            });
-                        }
-                    } catch (error) {
-                        console.error(`[WebSocket] Handler error for ${parsedMessageType}:`, error);
-                    }
-                    if (timed) {
-                        perfProbe.add(
-                            `ws:${parsedMessageType}:${perfProbe.labelOf(handler)}`,
-                            performance.now() - handlerStarted
-                        );
-                    }
-                }
-
-                // Call wildcard handlers (receive all messages)
-                const wildcardHandlers = this.messageHandlers.get('*') || [];
-                for (const handler of wildcardHandlers) {
-                    const handlerStarted = timed ? performance.now() : 0;
-                    try {
-                        const result = handler(data, { socket });
-                        if (result instanceof Promise) {
-                            result.catch((error) => {
-                                console.error('[WebSocket] Async wildcard handler error:', error);
-                            });
-                        }
-                    } catch (error) {
-                        console.error('[WebSocket] Wildcard handler error:', error);
-                    }
-                    if (timed) {
-                        perfProbe.add(`ws:*:${perfProbe.labelOf(handler)}`, performance.now() - handlerStarted);
-                    }
-                }
+                this._dispatchHandlers(parsedMessageType, data, socket, timed);
+                // A typed handler can change wildcard subscriptions before this dispatch begins.
+                this._dispatchHandlers('*', data, socket, timed);
             } catch (error) {
                 console.error('[WebSocket] Failed to process message:', error);
             }
             if (timed) perfProbe.add(`wsmsg:${parsedMessageType || '(unparsed)'}`, performance.now() - started);
+        }
+
+        _dispatchHandlers(type, data, socket, timed) {
+            const handlers = this.messageHandlers.get(type);
+            if (!handlers) return;
+            for (const handler of handlers) {
+                const handlerStarted = timed ? performance.now() : 0;
+                try {
+                    const result = handler(data, { socket });
+                    if (result instanceof Promise) {
+                        result.catch((error) => {
+                            console.error(
+                                type === '*'
+                                    ? '[WebSocket] Async wildcard handler error:'
+                                    : `[WebSocket] Async handler error for ${type}:`,
+                                error
+                            );
+                        });
+                    }
+                } catch (error) {
+                    console.error(
+                        type === '*' ? '[WebSocket] Wildcard handler error:' : `[WebSocket] Handler error for ${type}:`,
+                        error
+                    );
+                }
+                if (timed) {
+                    perfProbe.add(`ws:${type}:${perfProbe.labelOf(handler)}`, performance.now() - handlerStarted);
+                }
+            }
         }
 
         /**
@@ -14772,26 +14537,15 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             const hasGM = typeof GM_setValue !== 'undefined';
             try {
                 // Save character/client/battle data to GM storage for cross-domain Shykai access
-                if (hasGM && messageType === 'init_character_data') {
+                if (
+                    hasGM &&
+                    (messageType === 'init_character_data' ||
+                        messageType === 'init_client_data' ||
+                        messageType === 'new_battle')
+                ) {
                     setTimeout(() => {
                         try {
-                            GM_setValue('toolasha_init_character_data', message);
-                        } catch {
-                            /* ignore */
-                        }
-                    }, 0);
-                } else if (hasGM && messageType === 'init_client_data') {
-                    setTimeout(() => {
-                        try {
-                            GM_setValue('toolasha_init_client_data', message);
-                        } catch {
-                            /* ignore */
-                        }
-                    }, 0);
-                } else if (hasGM && messageType === 'new_battle') {
-                    setTimeout(() => {
-                        try {
-                            GM_setValue('toolasha_new_battle', message);
+                            GM_setValue(`toolasha_${messageType}`, message);
                         } catch {
                             /* ignore */
                         }
@@ -15086,7 +14840,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
         setupListeners() {
             webSocketHook.onSocketEvent('open', () => {
-                this.setReconnecting('socket_open', { allowConnected: true });
+                this.updateState(CONNECTION_STATES.RECONNECTING, { reason: 'socket_open' });
             });
 
             webSocketHook.onSocketEvent('close', (event) => {
@@ -15099,16 +14853,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
             webSocketHook.on('init_character_data', () => {
                 this.setConnected('init_character_data');
-            });
-        }
-
-        setReconnecting(reason, options = {}) {
-            if (this.state === CONNECTION_STATES.CONNECTED && !options.allowConnected) {
-                return;
-            }
-
-            this.updateState(CONNECTION_STATES.RECONNECTING, {
-                reason,
             });
         }
 
@@ -15260,7 +15004,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         const stack = [fiber];
         while (stack.length > 0) {
             const f = stack.pop();
-            if (!f) continue;
             try {
                 const props = f.memoizedProps || {};
                 if (props.i18n && typeof props.i18n.t === 'function') {
@@ -15329,6 +15072,24 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         '/buff_types/gourmet': 0.16,
     };
 
+    const SCROLL_NAMES = {
+        '/buff_types/efficiency': 'Scroll of Efficiency',
+        '/buff_types/gathering': 'Scroll of Gathering',
+        '/buff_types/wisdom': 'Scroll of Wisdom',
+        '/buff_types/action_speed': 'Scroll of Action Speed',
+        '/buff_types/rare_find': 'Scroll of Rare Find',
+        '/buff_types/processing': 'Scroll of Processing',
+        '/buff_types/gourmet': 'Scroll of Gourmet',
+    };
+
+    function withPercentage(name, buffType) {
+        return name + ' (+' + Math.round((SCROLL_BUFF_VALUES[buffType] || 0) * 100) + '%)';
+    }
+
+    Object.fromEntries(
+        Object.entries(SCROLL_NAMES).map(([key, name]) => [key, withPercentage(name, key)])
+    );
+
     /**
      * Talismans, as a sim player carries them.
      *
@@ -15349,11 +15110,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      */
     function mergeCharacterTalismans(current, message) {
         const byId = new Map();
-        for (const talisman of Array.isArray(current) ? current : []) {
-            if (talisman?.id !== undefined && talisman?.id !== null) byId.set(String(talisman.id), talisman);
-        }
-        for (const talisman of Array.isArray(message?.endCharacterTalismans) ? message.endCharacterTalismans : []) {
-            if (talisman?.id !== undefined && talisman?.id !== null) byId.set(String(talisman.id), talisman);
+        for (const list of [current, message?.endCharacterTalismans]) {
+            if (!Array.isArray(list)) continue;
+            for (const talisman of list) {
+                if (talisman?.id != null) byId.set(String(talisman.id), talisman);
+            }
         }
         for (const id of Array.isArray(message?.deletedTalismanIds) ? message.deletedTalismanIds : []) {
             byId.delete(String(id));
@@ -15514,6 +15275,20 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         return LOGIN_SCREEN_SELECTORS.some((selector) => document.querySelector(selector));
     }
 
+    function mergeByHrid(current, updates, key) {
+        const merged = [...(current || [])];
+        for (const update of updates) {
+            const index = merged.findIndex((entry) => entry[key] === update[key]);
+            if (index === -1) merged.push(update);
+            else merged[index] = update;
+        }
+        return merged;
+    }
+
+    function frontActionByOrdinal(actions) {
+        return [...actions].sort((a, b) => a.ordinal - b.ordinal)[0] || null;
+    }
+
     class DataManager {
         constructor() {
             this.webSocketHook = webSocketHook;
@@ -15604,10 +15379,12 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             const success = this.tryLoadStaticData();
 
             // If failed, set up retry polling
-            if (!success && !this.loadRetryInterval) {
+            if (!success) {
                 this.loadRetryInterval = setInterval(() => {
                     if (this.tryLoadStaticData()) {
-                        this.cleanupIntervals();
+                        // Character login has its own independent timeout.
+                        clearInterval(this.loadRetryInterval);
+                        this.loadRetryInterval = null;
                     }
                 }, 500); // Retry every 500ms
             }
@@ -15762,15 +15539,14 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     }
                     this.lastCharacterSwitchTime = now;
 
-                    // Flush all pending storage writes before cleanup (non-blocking)
-                    // Use setTimeout to prevent main thread blocking during character switch
+                    // Defer flushing pending writes until the synchronous switch completes.
                     setTimeout(async () => {
                         try {
                             if (storage && typeof storage.flushAll === 'function') {
                                 await storage.flushAll();
                             }
                         } catch (error) {
-                            console.error('[Toolasha] Failed to flush storage before character switch:', error);
+                            console.error('[Toolasha] Failed to flush storage after character switch:', error);
                         }
                     }, 0);
 
@@ -15842,8 +15618,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 // this.characterItems on the same live array: several legacy consumers still read
                 // characterData directly, while incremental updates mutate this.characterItems.
                 // Mirror native presence semantics first so both views exclude only explicit zero.
-                // Do not mutate the shared WebSocket payload object: later subscribers should still
-                // observe the server message exactly as delivered.
+                // Filter a separate array so later subscribers still see every delivered item.
                 const characterItems = Array.isArray(data.characterItems)
                     ? data.characterItems.filter((item) => item?.count !== 0)
                     : [];
@@ -15894,12 +15669,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 this.characterGuildBuffMap = data.characterGuildBuffMap || {};
                 this.guildBuildingLevelMap = data.guildBuildingLevelMap || {};
 
-                // Clear switching flag
-                this.isCharacterSwitching = false;
-
                 // Emit character_initialized event (trigger feature initialization)
                 // Include flag to indicate if this is a character switch vs first load
-                // IMPORTANT: Mutate data object instead of spreading to avoid copying MB of data
+                // Share the switch marker with later subscribers without copying the full payload.
                 data._isCharacterSwitch = isCharacterSwitch;
                 hideCharacterDataWarning();
                 this.emit('character_initialized', data);
@@ -15966,7 +15738,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 this._syncActionUnitBoundary();
 
                 // CRITICAL: Update inventory from action_completed (this is how inventory updates during gathering!)
-                if (data.endCharacterItems && Array.isArray(data.endCharacterItems) && this.characterItems) {
+                if (Array.isArray(data.endCharacterItems) && this.characterItems) {
                     this.applyCharacterItemUpdates(data.endCharacterItems, { inventoryOnly: true });
 
                     // Notify items_updated listeners (e.g. networth) of the inventory change
@@ -15974,7 +15746,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 }
 
                 // CRITICAL: Update skill experience from action_completed (this is how XP updates in real-time!)
-                if (data.endCharacterSkills && Array.isArray(data.endCharacterSkills) && this.characterSkills) {
+                if (Array.isArray(data.endCharacterSkills) && this.characterSkills) {
                     for (const updatedSkill of data.endCharacterSkills) {
                         const skill = this.characterSkills.find((s) => s.skillHrid === updatedSkill.skillHrid);
                         if (skill) {
@@ -16019,11 +15791,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             this.webSocketHook.on('items_updated', (data, context) => {
                 if (!this._isFromActiveSocket(context)) return;
 
-                if (data.endCharacterItems) {
-                    if (!this.characterItems) {
-                        this.emit('items_updated', data);
-                        return;
-                    }
+                if (data.endCharacterItems && this.characterItems) {
                     // Native MWI keys character-item updates by `hash` and updates its equipment
                     // location map in message order. applyCharacterItemUpdates mirrors both maps,
                     // including the guarded removal that cannot delete an already-current replacement.
@@ -16111,18 +15879,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 this.emit('buffs_updated', data);
             });
 
-            // Handle achievement_buffs_updated
-            this.webSocketHook.on('achievement_buffs_updated', (data, context) => {
-                if (!this._isFromActiveSocket(context)) return;
-
-                if (data.achievementActionTypeBuffsMap !== undefined && this.characterData) {
-                    this.characterData.achievementActionTypeBuffsMap = data.achievementActionTypeBuffsMap;
-                }
-
-                this.emit('achievement_buffs_updated', data);
-                this.emit('buffs_updated', data);
-            });
-
             // Handle achievements_updated (an achievement is completed/progressed mid-session).
             // Incremental update set, merged by achievementHrid like _mergeCharacterAbilities -
             // without this, characterData.characterAchievements (what the Combat Sim export reads)
@@ -16131,76 +15887,36 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 if (!this._isFromActiveSocket(context)) return;
 
                 if (this.characterData && Array.isArray(data.achievements) && data.achievements.length > 0) {
-                    const achievements = [...(this.characterData.characterAchievements || [])];
-                    for (const updated of data.achievements) {
-                        const index = achievements.findIndex((a) => a.achievementHrid === updated.achievementHrid);
-                        if (index !== -1) achievements[index] = updated;
-                        else achievements.push(updated);
-                    }
-                    this.characterData.characterAchievements = achievements;
+                    this.characterData.characterAchievements = mergeByHrid(
+                        this.characterData.characterAchievements,
+                        data.achievements,
+                        'achievementHrid'
+                    );
                 }
 
                 this.emit('achievements_updated', data);
             });
 
-            // Handle moo_pass_buffs_updated
-            this.webSocketHook.on('moo_pass_buffs_updated', (data, context) => {
-                if (!this._isFromActiveSocket(context)) return;
-
-                if (this.characterData) {
-                    if (data.mooPassBuffs !== undefined) this.characterData.mooPassBuffs = data.mooPassBuffs;
-                    if (data.mooPassActionTypeBuffsMap !== undefined) {
-                        this.characterData.mooPassActionTypeBuffsMap = data.mooPassActionTypeBuffsMap;
+            // Native buff updates replace supplied fields and preserve omitted ones.
+            const buffFields = {
+                achievement_buffs_updated: ['achievementActionTypeBuffsMap'],
+                moo_pass_buffs_updated: ['mooPassBuffs', 'mooPassActionTypeBuffsMap'],
+                community_buffs_updated: ['communityBuffs', 'communityActionTypeBuffsMap'],
+                consumable_buffs_updated: ['consumableActionTypeBuffsMap'],
+                equipment_buffs_updated: ['equipmentActionTypeBuffsMap', 'equipmentTaskActionBuffs'],
+            };
+            for (const [event, fields] of Object.entries(buffFields)) {
+                this.webSocketHook.on(event, (data, context) => {
+                    if (!this._isFromActiveSocket(context)) return;
+                    if (this.characterData) {
+                        for (const field of fields) {
+                            if (data[field] !== undefined) this.characterData[field] = data[field];
+                        }
                     }
-                }
-
-                this.emit('moo_pass_buffs_updated', data);
-                this.emit('buffs_updated', data);
-            });
-
-            // Handle community_buffs_updated
-            this.webSocketHook.on('community_buffs_updated', (data, context) => {
-                if (!this._isFromActiveSocket(context)) return;
-
-                if (this.characterData) {
-                    if (data.communityBuffs !== undefined) this.characterData.communityBuffs = data.communityBuffs;
-                    if (data.communityActionTypeBuffsMap !== undefined) {
-                        this.characterData.communityActionTypeBuffsMap = data.communityActionTypeBuffsMap;
-                    }
-                }
-
-                this.emit('community_buffs_updated', data);
-                this.emit('buffs_updated', data);
-            });
-
-            // Handle consumable_buffs_updated (when active consumable buffs expire/refresh)
-            this.webSocketHook.on('consumable_buffs_updated', (data, context) => {
-                if (!this._isFromActiveSocket(context)) return;
-
-                if (data.consumableActionTypeBuffsMap !== undefined && this.characterData) {
-                    this.characterData.consumableActionTypeBuffsMap = data.consumableActionTypeBuffsMap;
-                }
-
-                this.emit('consumable_buffs_updated', data);
-                this.emit('buffs_updated', data);
-            });
-
-            // Handle equipment_buffs_updated
-            this.webSocketHook.on('equipment_buffs_updated', (data, context) => {
-                if (!this._isFromActiveSocket(context)) return;
-
-                if (this.characterData) {
-                    if (data.equipmentActionTypeBuffsMap !== undefined) {
-                        this.characterData.equipmentActionTypeBuffsMap = data.equipmentActionTypeBuffsMap;
-                    }
-                    if (data.equipmentTaskActionBuffs !== undefined) {
-                        this.characterData.equipmentTaskActionBuffs = data.equipmentTaskActionBuffs;
-                    }
-                }
-
-                this.emit('equipment_buffs_updated', data);
-                this.emit('buffs_updated', data);
-            });
+                    this.emit(event, data);
+                    this.emit('buffs_updated', data);
+                });
+            }
 
             // Handle personal_buffs_updated (seal buffs from Labyrinth)
             this.webSocketHook.on('personal_buffs_updated', (data, context) => {
@@ -16370,7 +16086,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             this.webSocketHook.on('quests_updated', (data, context) => {
                 if (!this._isFromActiveSocket(context)) return;
 
-                if (data.endCharacterQuests && Array.isArray(data.endCharacterQuests)) {
+                if (Array.isArray(data.endCharacterQuests)) {
                     for (const updatedQuest of data.endCharacterQuests) {
                         const index = this.characterQuests.findIndex((q) => q.id === updatedQuest.id);
                         if (index !== -1) {
@@ -16688,7 +16404,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             }
 
             this.characterHouseRooms.clear();
-            for (const [_hrid, room] of Object.entries(houseRoomMap)) {
+            for (const room of Object.values(houseRoomMap)) {
                 this.characterHouseRooms.set(room.houseRoomHrid, room);
             }
         }
@@ -16723,16 +16439,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 return;
             }
 
-            const abilities = [...(this.characterData.characterAbilities || [])];
-            for (const updated of endCharacterAbilities) {
-                const index = abilities.findIndex((a) => a.abilityHrid === updated.abilityHrid);
-                if (index !== -1) {
-                    abilities[index] = updated;
-                } else {
-                    abilities.push(updated);
-                }
-            }
-            this.characterData.characterAbilities = abilities;
+            this.characterData.characterAbilities = mergeByHrid(
+                this.characterData.characterAbilities,
+                endCharacterAbilities,
+                'abilityHrid'
+            );
 
             this.emit('abilities_updated', { endCharacterAbilities });
         }
@@ -16823,8 +16534,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * when provenance is unknown (e.g. first observation of this pair).
          */
         _syncActionUnitBoundary() {
-            const sorted = [...this.characterActions].sort((a, b) => a.ordinal - b.ordinal);
-            const front = sorted[0] || null;
+            const front = frontActionByOrdinal(this.characterActions);
 
             if (!front) {
                 this.actionUnitBoundary = null;
@@ -16864,8 +16574,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @param {number} generation
          */
         async _restoreActionUnitBoundary(characterId, generation) {
-            const sorted = [...this.characterActions].sort((a, b) => a.ordinal - b.ordinal);
-            const front = sorted[0] || null;
+            const front = frontActionByOrdinal(this.characterActions);
 
             if (!front) {
                 if (this.initGeneration === generation) this.actionUnitBoundary = null;
@@ -17014,7 +16723,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * Get achievement buffs for an action type
          * Achievement buffs are provided by the game based on completed achievement tiers
          * @param {string} actionTypeHrid - Action type HRID (e.g., "/action_types/foraging")
-         * @returns {Object} Buff object with stat bonuses (e.g., {gatheringQuantity: 0.02}) or empty object
+         * @returns {Array<Object>|Object} Raw achievement buff entry for this action type, or an empty object.
          */
         getAchievementBuffs(actionTypeHrid) {
             if (!this.characterData?.achievementActionTypeBuffsMap) {
@@ -17049,13 +16758,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             }
 
             const achievementBuffs = achievementMap[actionTypeHrid];
-            if (!Array.isArray(achievementBuffs)) {
-                actionCache.set(buffTypeHrid, 0);
-                this.achievementBuffCache.byActionType.set(actionTypeHrid, actionCache);
-                return 0;
-            }
-
-            const buff = achievementBuffs.find((entry) => entry?.typeHrid === buffTypeHrid);
+            const buff = Array.isArray(achievementBuffs)
+                ? achievementBuffs.find((entry) => entry?.typeHrid === buffTypeHrid)
+                : undefined;
             const flatBoost = buff?.flatBoost || 0;
             actionCache.set(buffTypeHrid, flatBoost);
             this.achievementBuffCache.byActionType.set(actionTypeHrid, actionCache);
@@ -17187,11 +16892,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @returns {Array<string>} Array of action HRIDs that are currently active tasks
          */
         getActiveTaskActionHrids() {
-            if (!this.characterQuests || this.characterQuests.length === 0) {
-                return [];
-            }
-
-            return this.characterQuests
+            return (this.characterQuests || [])
                 .filter(
                     (quest) =>
                         quest.category === '/quest_category/random_task' &&
@@ -17220,8 +16921,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 return 0;
             }
 
-            let totalTaskSpeed = 0;
-
             // Task badges are in trinket slot
             const trinketLocation = '/item_locations/trinket';
             const equippedItem = this.characterEquipment.get(trinketLocation);
@@ -17242,9 +16941,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
             // Enhancement scales the base stat non-linearly (5× for trinkets), not by a flat step per level
             const multiplier = getEnhancementMultiplier(itemDetail, equippedItem.enhancementLevel || 0);
-            totalTaskSpeed = taskSpeed * multiplier * 100; // Convert to percentage
-
-            return totalTaskSpeed;
+            return taskSpeed * multiplier * 100; // Convert to percentage
         }
 
         /**
@@ -17394,8 +17091,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             // run immediately. character_switched can be deferred - it just schedules re-init anyway.
             const isCritical = event === 'character_switching' || event === 'loot_opened';
 
-            if (isCritical) {
-                // Run immediately on main thread
+            const dispatch = () => {
                 for (const listener of listeners) {
                     try {
                         listener(data);
@@ -17403,18 +17099,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                         console.error(`[Data Manager] Error in ${event} listener:`, error);
                     }
                 }
-            } else {
-                // Defer all other events to prevent main thread blocking
-                setTimeout(() => {
-                    for (const listener of listeners) {
-                        try {
-                            listener(data);
-                        } catch (error) {
-                            console.error(`[Data Manager] Error in ${event} listener:`, error);
-                        }
-                    }
-                }, 0);
-            }
+            };
+            if (isCritical) dispatch();
+            else setTimeout(dispatch, 0);
         }
     }
 
@@ -17461,39 +17148,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             this.THOUSAND_SEPARATOR = new Intl.NumberFormat().format(1111).replaceAll('1', '').at(0) || '';
             this.DECIMAL_SEPARATOR = new Intl.NumberFormat().format(1.1).replaceAll('1', '').at(0);
 
-            // Extended color palette (configurable)
-            // Dark background colors (for UI elements on dark backgrounds)
-            this.COLOR_PROFIT = '#047857'; // Emerald green for positive values
-            this.COLOR_LOSS = '#f87171'; // Red for negative values
-            this.COLOR_WARNING = '#ffa500'; // Orange for warnings
-            this.COLOR_INFO = '#60a5fa'; // Blue for informational
-            this.COLOR_ESSENCE = '#c084fc'; // Purple for essences
-
-            // Tooltip colors (for text on light/tooltip backgrounds)
-            this.COLOR_TOOLTIP_PROFIT = '#047857'; // Green for tooltips
-            this.COLOR_TOOLTIP_LOSS = '#dc2626'; // Darker red for tooltips
-            this.COLOR_TOOLTIP_INFO = '#2563eb'; // Darker blue for tooltips
-            this.COLOR_TOOLTIP_WARNING = '#ea580c'; // Darker orange for tooltips
-
-            // General colors
-            this.COLOR_TEXT_PRIMARY = '#ffffff'; // Primary text color
-            this.COLOR_TEXT_SECONDARY = '#888888'; // Secondary text color
-            this.COLOR_BORDER = '#444444'; // Border color
-            this.COLOR_GOLD = '#ffa500'; // Gold/currency color
-            this.COLOR_MIRROR = '#ffd700'; // Philosopher's Mirror highlight color
-            this.COLOR_LISTING_PRICE_1M = '#ffd700'; // Listing total price 1M+
-            this.COLOR_LISTING_PRICE_100K = '#22c55e'; // Listing total price 100K+
-            this.COLOR_LISTING_PRICE_10K = '#ffffff'; // Listing total price 10K+
-            this.COLOR_LISTING_PRICE_LOW = '#888888'; // Listing total price <10K
-            this.COLOR_ACCENT = '#22c55e'; // Script accent color (green)
-            this.COLOR_REMAINING_XP = '#FFFFFF'; // Remaining XP text color
-            this.COLOR_XP_RATE = '#ffffff'; // XP/hr rate text color
-            this.COLOR_HOURS_TO_LEVEL = '#ffffff'; // Hours to level text color
-            this.COLOR_INV_COUNT = '#ffffff'; // Inventory count display color
-
-            // Legacy color constants (mapped to COLOR_ACCENT)
-            this.SCRIPT_COLOR_MAIN = this.COLOR_ACCENT;
-            this.SCRIPT_COLOR_TOOLTIP = this.COLOR_ACCENT;
+            this.settingsMap = {};
+            this._applyBaseColors();
             this.SCRIPT_COLOR_ALERT = 'red';
 
             // Z-index tiers
@@ -17505,9 +17161,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
             // Market API URL
             this.MARKET_API_URL = `${getGameOrigin()}/game_data/marketplace.json`;
-
-            // Settings loaded from settings-schema via settings-storage.js
-            this.settingsMap = {};
 
             // Map of setting keys to callback functions
             this.settingChangeCallbacks = {};
@@ -17960,10 +17613,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         }
 
         /**
-         * Save settings to storage (immediately)
+         * Save settings to storage immediately.
+         * @returns {Promise<void>} Resolves when the storage operation completes.
          */
         saveSettings() {
-            settingsStorage.saveSettings(this.settingsMap);
+            return settingsStorage.saveSettings(this.settingsMap);
         }
 
         /**
@@ -17995,9 +17649,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          */
         getPricingModeLabel(mode) {
             const useInstant = this.getSetting('profitCalc_pricingNaming');
-            // hybrid/optimistic reuse craftingPlanDisplay's existing instant-naming labels; conservative/patientBuy
-            // have no existing translated equivalent for the instant-naming variant, so they use new
-            // pricingMode.* keys (see task output for the keys that still need adding to the locale files).
+            // Hybrid and optimistic share the crafting plan's instant-pricing labels.
             const labels = useInstant
                 ? {
                       conservative: t('pricingMode.instantBuyInstantSell'),
@@ -18052,20 +17704,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @param {boolean} value - Setting value
          */
         setSetting(key, value) {
-            if (this.settingsMap[key]) {
-                this.settingsMap[key].isTrue = value;
-                this.saveSettings();
-
-                // Re-apply colors if color setting changed
-                if (key === 'useOrangeAsMainColor') {
-                    this.applyColorSettings();
-                }
-
-                // Trigger registered callbacks for this setting
-                if (this.settingChangeCallbacks[key]) {
-                    for (const cb of this.settingChangeCallbacks[key]) cb(value);
-                }
-            }
+            this._updateSetting(key, 'isTrue', value);
         }
 
         /**
@@ -18074,20 +17713,16 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @param {*} value - Setting value
          */
         setSettingValue(key, value) {
-            if (this.settingsMap[key]) {
-                this.settingsMap[key].value = value;
-                this.saveSettings();
+            this._updateSetting(key, 'value', value);
+        }
 
-                // Re-apply color settings if this is a color setting
-                if (key.startsWith('color_')) {
-                    this.applyColorSettings();
-                }
+        _updateSetting(key, field, value) {
+            if (!this.settingsMap[key]) return;
+            this.settingsMap[key][field] = value;
+            this.saveSettings();
 
-                // Trigger registered callbacks for this setting
-                if (this.settingChangeCallbacks[key]) {
-                    for (const cb of this.settingChangeCallbacks[key]) cb(value);
-                }
-            }
+            if (field === 'value' && key.startsWith('color_')) this.applyColorSettings();
+            for (const cb of this.settingChangeCallbacks[key] || []) cb(value);
         }
 
         /**
@@ -18224,7 +17859,14 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * Apply color settings to color constants
          */
         applyColorSettings() {
-            // Apply extended color palette from settings
+            this._applyBaseColors();
+            this.COLOR_INVBADGE_ASK = this.getSettingValue('color_invBadge_ask', '#047857');
+            this.COLOR_INVBADGE_BID = this.getSettingValue('color_invBadge_bid', '#60a5fa');
+            this.COLOR_TRANSMUTE = this.getSettingValue('color_transmute', '#ffffff');
+        }
+
+        // Before settings load, the same palette supplies the initial colors and legacy aliases.
+        _applyBaseColors() {
             this.COLOR_PROFIT = this.getSettingValue('color_profit', '#047857');
             this.COLOR_LOSS = this.getSettingValue('color_loss', '#f87171');
             this.COLOR_WARNING = this.getSettingValue('color_warning', '#ffa500');
@@ -18248,11 +17890,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             this.COLOR_XP_RATE = this.getSettingValue('color_xp_rate', '#ffffff');
             this.COLOR_HOURS_TO_LEVEL = this.getSettingValue('color_hours_to_level', '#ffffff');
             this.COLOR_INV_COUNT = this.getSettingValue('color_inv_count', '#ffffff');
-            this.COLOR_INVBADGE_ASK = this.getSettingValue('color_invBadge_ask', '#047857');
-            this.COLOR_INVBADGE_BID = this.getSettingValue('color_invBadge_bid', '#60a5fa');
-            this.COLOR_TRANSMUTE = this.getSettingValue('color_transmute', '#ffffff');
-
-            // Set legacy SCRIPT_COLOR_MAIN to accent color
             this.SCRIPT_COLOR_MAIN = this.COLOR_ACCENT;
             this.SCRIPT_COLOR_TOOLTIP = this.COLOR_ACCENT; // Keep tooltip same as main
         }
@@ -18377,6 +18014,16 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
     // CSS modules reuse a small set of class strings. Bound the cache for pages with dynamic classes.
     const CLASS_CACHE_LIMIT = 1024;
 
+    function invokeReadyHandler(name, callback) {
+        const report = (error) => console.error(`[DOM Observer] Ready handler error (${name}):`, error);
+        try {
+            const result = callback();
+            if (typeof result?.catch === 'function') result.catch(report);
+        } catch (error) {
+            report(error);
+        }
+    }
+
     class DOMObserver {
         constructor() {
             this.observer = null;
@@ -18385,9 +18032,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             this.classCache = new Map();
             this.readyHandlers = []; // Callbacks fired when the shared observer is actually attached to document.body
             this.isObserving = false;
-            this.debounceTimers = new Map(); // Track debounce timers per handler
-            this.debouncedLatest = new Map(); // Latest { node, mutation } per handler (O(1) per handler)
-            this.DEFAULT_DEBOUNCE_DELAY = 50; // 50ms default delay
+            this.startTimer = null;
+            this.debounceTimers = new Map();
+            this.DEFAULT_DEBOUNCE_DELAY = 50;
         }
 
         /**
@@ -18406,16 +18053,15 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * Start observing DOM changes
          */
         start() {
-            if (this.isObserving) return;
+            if (this.isObserving || this.startTimer !== null) return;
 
             // Wait for document.body to exist (critical for @run-at document-start)
             const startObserver = () => {
                 if (!document.body) {
-                    // Body doesn't exist yet, wait and try again
-                    setTimeout(startObserver, 10);
+                    this.startTimer = setTimeout(startObserver, 10);
                     return;
                 }
-
+                this.startTimer = null;
                 this.observer = new MutationObserver((mutations) => {
                     const profiling = performanceMonitor.enabled || performanceMonitor.handlerTotalsEnabled;
                     for (const mutation of mutations) {
@@ -18464,16 +18110,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          */
         notifyReadyHandlers() {
             for (const handler of [...this.readyHandlers]) {
-                try {
-                    const result = handler.callback();
-                    if (result && typeof result.catch === 'function') {
-                        result.catch((error) => {
-                            console.error(`[DOM Observer] Ready handler error (${handler.name}):`, error);
-                        });
-                    }
-                } catch (error) {
-                    console.error(`[DOM Observer] Ready handler error (${handler.name}):`, error);
-                }
+                invokeReadyHandler(handler.name, () => handler.callback());
             }
         }
 
@@ -18489,18 +18126,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             const handler = { name, callback };
             this.readyHandlers.push(handler);
 
-            if (this.isObserving) {
-                try {
-                    const result = callback();
-                    if (result && typeof result.catch === 'function') {
-                        result.catch((error) => {
-                            console.error(`[DOM Observer] Ready handler error (${name}):`, error);
-                        });
-                    }
-                } catch (error) {
-                    console.error(`[DOM Observer] Ready handler error (${name}):`, error);
-                }
-            }
+            if (this.isObserving) invokeReadyHandler(name, callback);
 
             return () => {
                 const index = this.readyHandlers.indexOf(handler);
@@ -18509,34 +18135,23 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         }
 
         /**
-         * Debounced callback handler
-         * Collects elements and fires callback after delay
+         * Deliver only the latest matching node and mutation for this handler after its delay.
          * @private
          */
         debouncedCallback(handler, node, mutation) {
             const delay = handler.debounceDelay || this.DEFAULT_DEBOUNCE_DELAY;
 
-            // Overwrite with the latest node/mutation — only the last one is ever used
-            this.debouncedLatest.set(handler, { node, mutation });
-
-            // Clear existing timer
             if (this.debounceTimers.has(handler)) {
                 clearTimeout(this.debounceTimers.get(handler));
             }
 
-            // Set new timer
             const timer = setTimeout(() => {
-                const latest = this.debouncedLatest.get(handler);
-                this.debouncedLatest.delete(handler);
                 this.debounceTimers.delete(handler);
-
-                if (latest) {
-                    try {
-                        // Class matching happens when the timer fires, not when the filter accepts the node.
-                        this.invokeHandler(handler, latest.node, latest.mutation);
-                    } catch (error) {
-                        console.error(`[DOM Observer] Handler error (${handler.name}):`, error);
-                    }
+                try {
+                    // Class matching happens when the timer fires, after the filter accepts the node.
+                    this.invokeHandler(handler, node, mutation);
+                } catch (error) {
+                    console.error(`[DOM Observer] Handler error (${handler.name}):`, error);
                 }
             }, delay);
 
@@ -18619,15 +18234,17 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * Stop observing DOM changes
          */
         stop() {
+            if (this.startTimer !== null) {
+                clearTimeout(this.startTimer);
+                this.startTimer = null;
+            }
             if (this.observer) {
                 this.observer.disconnect();
                 this.observer = null;
             }
 
-            // Clear all debounce timers
             this.debounceTimers.forEach((timer) => clearTimeout(timer));
             this.debounceTimers.clear();
-            this.debouncedLatest.clear();
 
             this.isObserving = false;
         }
@@ -18664,7 +18281,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 this.classCache.clear();
             }
 
-            // Return unregister function
             return () => {
                 const index = this.handlers.indexOf(handler);
                 if (index > -1) {
@@ -18678,7 +18294,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     if (this.debounceTimers.has(handler)) {
                         clearTimeout(this.debounceTimers.get(handler));
                         this.debounceTimers.delete(handler);
-                        this.debouncedLatest.delete(handler);
                     }
                 }
             };
@@ -18709,7 +18324,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 readyHandlerCount: this.readyHandlers.length,
                 handlers: this.handlers.map((h) => ({
                     name: h.name,
-                    debounced: h.debounce || false,
+                    debounced: h.debounce,
                 })),
                 pendingCallbacks: this.debounceTimers.size,
             };
@@ -18802,8 +18417,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         const itemHrid = parts.find((part) => part.startsWith('/items/'));
         if (!itemHrid) return null;
 
-        const lastPart = parts[parts.length - 1] || '';
-        const enhancementLevel = lastPart.startsWith('/') ? null : normalizeSavedEnhancementLevel(lastPart);
+        const enhancementLevel = normalizeSavedEnhancementLevel(parts[parts.length - 1]);
 
         return { itemLocationHrid, itemHrid, enhancementLevel, savedItemHash: wearableHash };
     }
@@ -18928,6 +18542,14 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         });
     }
 
+    function unavailableConsumables(entries) {
+        return entries.filter((entry) => !entry.isAvailable).map(({ slotIndex, itemHrid }) => ({ slotIndex, itemHrid }));
+    }
+
+    function availableConsumable({ isAvailable, itemHrid }) {
+        return { itemHrid: isAvailable ? itemHrid : '' };
+    }
+
     function resolveEquipment(rawSnapshot, itemsByHrid) {
         const exact = rawSnapshot?.useExactEnhancement === true;
         return (rawSnapshot?.equipment || []).map((entry) => {
@@ -18969,17 +18591,13 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         return highest;
     }
 
-    function normalizeCachedSnapshots(value) {
+    // Keep the same whitelist on both sides of the cache boundary. Resolved state is transient.
+    function normalizeRawSnapshots(value) {
         if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
 
-        // Future-proof wrapped cache format while remaining backward compatible with the
-        // existing plain { [loadoutId]: snapshot } cache already installed for users.
-        // Cache is untrusted/stale input: rebuild the canonical raw schema explicitly rather
-        // than spreading arbitrary legacy/effective fields back into Core truth state.
-        const candidate = value.snapshots && typeof value.snapshots === 'object' ? value.snapshots : value;
         const normalized = {};
 
-        for (const [snapshotId, snapshot] of Object.entries(candidate)) {
+        for (const [snapshotId, snapshot] of Object.entries(value)) {
             if (!snapshot || typeof snapshot !== 'object' || !snapshot.name) continue;
 
             const equipment = [];
@@ -19009,8 +18627,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     itemHrid: typeof entry === 'string' ? entry : entry?.itemHrid || '',
                 }));
 
-            normalized[String(snapshotId)] = {
-                snapshotId: String(snapshotId),
+            normalized[snapshotId] = {
+                snapshotId,
                 name: snapshot.name,
                 actionTypeHrid: snapshot.actionTypeHrid || '',
                 isDefault: !!snapshot.isDefault,
@@ -19055,7 +18673,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
             this.initCharacterDataHandler = (data, context) => this._onInitCharacterData(data, context);
             this.loadoutsUpdatedHandler = (data, context) => this._onLoadoutsUpdated(data, context);
-            this.characterSwitchingHandler = (data) => this._onCharacterSwitching(data);
+            this.characterSwitchingHandler = () => this._onCharacterSwitching();
             this.itemsUpdatedHandler = (data) => this._onItemsUpdated(data);
         }
 
@@ -19182,21 +18800,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             return displays;
         }
 
-        /**
-         * Fingerprint the inventory-dependent portion of one raw loadout. The signature excludes
-         * counts that remain positive and includes only effective equipment levels/availability and
-         * consumable availability. Raw/server changes still emit unconditionally.
-         * @param {Object} rawSnapshot
-         * @param {Array<Object>|null|undefined} inventory
-         * @returns {string}
-         * @private
-         */
-        _buildInventoryResolutionSignature(rawSnapshot, inventory = dataManager.getInventory?.()) {
-            return this._buildResolutionSignature(
-                this._resolveRawSnapshot(rawSnapshot, buildInventoryResolutionIndex(inventory))
-            );
-        }
-
+        // Changes to positive counts alone do not affect resolution. Raw server changes always emit.
         _buildResolutionSignature(resolvedSnapshot) {
             if (!resolvedSnapshot) return '';
             const equipment = (resolvedSnapshot.equipment || [])
@@ -19242,7 +18846,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             }
         }
 
-        _onCharacterSwitching(_data) {
+        _onCharacterSwitching() {
             this.generation += 1;
             this.activeCharacterId = null;
             this.activeSocket = null;
@@ -19293,8 +18897,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             else if (characterChanged) this.activeSocket = null;
 
             if (hasOwn(data, 'characterLoadoutMap')) {
-                this._replaceFromServer(data.characterLoadoutMap, characterId);
-                this._persistCurrentBestEffort(characterId, generation);
+                this._replaceFromServer(data.characterLoadoutMap);
+                void this._persistCurrent(characterId, generation);
                 return;
             }
 
@@ -19405,11 +19009,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
             this.generation += 1;
             const generation = this.generation;
-            this._replaceFromServer(data.characterLoadoutMap, this.activeCharacterId);
-            this._persistCurrentBestEffort(this.activeCharacterId, generation);
+            this._replaceFromServer(data.characterLoadoutMap);
+            void this._persistCurrent(this.activeCharacterId, generation);
         }
 
-        _replaceFromServer(loadoutMap, characterId) {
+        _replaceFromServer(loadoutMap) {
             if (!loadoutMap || typeof loadoutMap !== 'object' || Array.isArray(loadoutMap)) {
                 console.warn('[LoadoutState] Invalid characterLoadoutMap; treating it as empty server state');
                 loadoutMap = {};
@@ -19418,10 +19022,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             const snapshots = {};
             for (const [snapshotId, loadout] of Object.entries(loadoutMap)) {
                 if (!loadout?.name) continue;
-                snapshots[String(snapshotId)] = buildRawLoadoutSnapshot(snapshotId, loadout);
+                snapshots[snapshotId] = buildRawLoadoutSnapshot(snapshotId, loadout);
             }
 
-            this.activeCharacterId = normalizeCharacterId(characterId);
             this.rawSnapshots = snapshots;
             this.authority = 'server';
             this._refreshResolvedState();
@@ -19445,62 +19048,23 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
             if (cached === null || cached === undefined) return;
 
-            this.rawSnapshots = normalizeCachedSnapshots(cached);
+            this.rawSnapshots = normalizeRawSnapshots(cached);
             this.authority = 'cache';
             this._refreshResolvedState();
             this._emitUpdate();
-        }
-
-        _persistCurrentBestEffort(characterId, generation) {
-            if (!this.persistenceReady) return;
-            void this._persistCurrent(characterId, generation);
         }
 
         async _persistCurrent(characterId, generation, immediate = false) {
             if (!this.persistenceReady || !characterId) return false;
             if (generation !== this.generation || this.activeCharacterId !== characterId) return false;
 
-            const snapshots = this._cloneRawSnapshots();
             try {
+                const snapshots = normalizeRawSnapshots(this.rawSnapshots);
                 return await storage.setJSON(getStorageKey(characterId), snapshots, 'settings', immediate);
             } catch (error) {
                 console.error('[LoadoutState] Failed to persist loadout cache:', error);
                 return false;
             }
-        }
-
-        _cloneRawSnapshots() {
-            const clone = {};
-            for (const [snapshotId, snapshot] of Object.entries(this.rawSnapshots)) {
-                // Persist only the canonical raw schema. Do not spread arbitrary future fields:
-                // effective/resolved metadata must never become cache truth accidentally.
-                clone[snapshotId] = {
-                    snapshotId: String(snapshotId),
-                    name: snapshot.name || '',
-                    actionTypeHrid: snapshot.actionTypeHrid || '',
-                    isDefault: !!snapshot.isDefault,
-                    suppressValidation: !!snapshot.suppressValidation,
-                    useExactEnhancement: snapshot.useExactEnhancement === true,
-                    ordinal: snapshot.ordinal || 0,
-                    equipment: (snapshot.equipment || []).map((entry) => ({
-                        itemLocationHrid: entry.itemLocationHrid,
-                        itemHrid: entry.itemHrid,
-                        enhancementLevel: normalizeSavedEnhancementLevel(entry.enhancementLevel),
-                        savedItemHash: typeof entry.savedItemHash === 'string' ? entry.savedItemHash : '',
-                    })),
-                    abilities: (snapshot.abilities || []).map((entry) => ({
-                        abilityHrid: entry.abilityHrid,
-                        slot: Number.parseInt(entry.slot, 10) || 0,
-                    })),
-                    food: (snapshot.food || []).map((entry) => ({ itemHrid: entry?.itemHrid || '' })),
-                    drinks: (snapshot.drinks || []).map((entry) => ({ itemHrid: entry?.itemHrid || '' })),
-                    abilityCombatTriggersMap: cloneTriggerMap(snapshot.abilityCombatTriggersMap),
-                    consumableCombatTriggersMap: cloneTriggerMap(snapshot.consumableCombatTriggersMap),
-                    talismanIdMap: cloneTalismanIdMap(snapshot.talismanIdMap),
-                    capturedAt: Number(snapshot.capturedAt) || Date.now(),
-                };
-            }
-            return clone;
         }
 
         _resolveRawSnapshot(rawSnapshot, { itemsByHrid, inventoryPresence }) {
@@ -19514,12 +19078,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     itemLocationHrid: entry.itemLocationHrid,
                     itemHrid: entry.itemHrid,
                 }));
-            const unavailableFood = resolvedFood
-                .filter((entry) => entry.itemHrid && entry.isAvailable === false)
-                .map((entry) => ({ slotIndex: entry.slotIndex, itemHrid: entry.itemHrid }));
-            const unavailableDrinks = resolvedDrinks
-                .filter((entry) => entry.itemHrid && entry.isAvailable === false)
-                .map((entry) => ({ slotIndex: entry.slotIndex, itemHrid: entry.itemHrid }));
+            const unavailableFood = unavailableConsumables(resolvedFood);
+            const unavailableDrinks = unavailableConsumables(resolvedDrinks);
 
             // Do not expose raw enhancement-mode metadata or unresolved numeric levels to
             // feature consumers. Public `equipment` contains only equipment Toolasha can
@@ -19555,16 +19115,12 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 // are blanked in calculation-facing arrays and retained only in the explicit
                 // unavailable* diagnostics so callers cannot accidentally simulate an item the
                 // character does not own.
-                food: resolvedFood.map((entry) => ({ itemHrid: entry.isAvailable ? entry.itemHrid : '' })),
-                drinks: resolvedDrinks.map((entry) => ({ itemHrid: entry.isAvailable ? entry.itemHrid : '' })),
+                food: resolvedFood.map(availableConsumable),
+                drinks: resolvedDrinks.map(availableConsumable),
                 abilityCombatTriggersMap: cloneTriggerMap(rawSnapshot.abilityCombatTriggersMap),
                 consumableCombatTriggersMap: cloneTriggerMap(rawSnapshot.consumableCombatTriggersMap),
                 talismanIdMap: cloneTalismanIdMap(rawSnapshot.talismanIdMap),
             };
-        }
-
-        _cloneResolvedSnapshot(snapshot) {
-            return snapshot ? cloneJsonSafeValue(snapshot) : null;
         }
 
         /**
@@ -19603,7 +19159,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 this.resolvedSnapshotCache.set(snapshotId, resolved);
                 this.inventoryResolutionSignatures.set(snapshotId, this._buildResolutionSignature(resolved));
             }
-            return this._cloneResolvedSnapshot(resolved);
+            return cloneJsonSafeValue(resolved);
         }
 
         getSnapshotById(snapshotId) {
@@ -19783,15 +19339,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         start({ owner, onEnd, consumeOnFill = false }) {
             const sessionId = ++this._counter;
 
-            if (this._active) {
-                const prev = this._active;
-                this._active = null; // clear before onEnd to prevent re-entrance
-                try {
-                    prev.onEnd?.('replaced');
-                } catch (err) {
-                    console.error('[MarketplaceSession] onEnd threw during replacement:', err);
-                }
-            }
+            this._finishActive('replaced', 'replacement');
 
             this._active = { sessionId, owner, onEnd, consumeOnFill };
             return sessionId;
@@ -19804,15 +19352,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @returns {boolean} True when the active session was ended
          */
         end(sessionId) {
-            if (!this._active || this._active.sessionId !== sessionId) return false;
-            const current = this._active;
-            this._active = null;
-            try {
-                current.onEnd?.('ended');
-            } catch (err) {
-                console.error('[MarketplaceSession] onEnd threw during end:', err);
-            }
-            return true;
+            return this.isActive(sessionId) && this._finishActive('ended', 'end');
         }
 
         /**
@@ -19821,13 +19361,17 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @returns {boolean} True when an active session was ended
          */
         endAll() {
+            return this._finishActive('ended', 'endAll');
+        }
+
+        _finishActive(reason, operation) {
             if (!this._active) return false;
             const current = this._active;
-            this._active = null;
+            this._active = null; // Revoke ownership before calling the previous owner's cleanup.
             try {
-                current.onEnd?.('ended');
+                current.onEnd?.(reason);
             } catch (err) {
-                console.error('[MarketplaceSession] onEnd threw during endAll:', err);
+                console.error(`[MarketplaceSession] onEnd threw during ${operation}:`, err);
             }
             return true;
         }
@@ -19838,7 +19382,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @returns {boolean}
          */
         isActive(sessionId) {
-            return this._active?.sessionId === sessionId;
+            return this._active !== null && this._active.sessionId === sessionId;
         }
 
         /**
@@ -19858,10 +19402,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @returns {boolean} True if consumed and ended
          */
         consume(sessionId) {
-            if (!this._active || this._active.sessionId !== sessionId) return false;
-            if (!this._active.consumeOnFill) return false;
-            this.end(sessionId);
-            return true;
+            if (!this._active?.consumeOnFill) return false;
+            return this.end(sessionId);
         }
 
         /**
@@ -19869,8 +19411,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * Call this on endAll / character switch to ensure a clean slate.
          */
         clearAllMarketplaceUI() {
-            document.querySelectorAll('[data-mwi-custom-tab]').forEach((el) => el.remove());
-            document.querySelectorAll('[data-mwi-shrine-tab]').forEach((el) => el.remove());
+            document.querySelectorAll('[data-mwi-custom-tab], [data-mwi-shrine-tab]').forEach((el) => el.remove());
         }
     }
 
@@ -19894,6 +19435,14 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      */
     const featureInstances = new Map();
 
+    // Cleanup can run while initialize() is awaiting. Only the attempt holding this
+    // exact token may publish its instance or release the key on failure.
+    function claimFeature(key) {
+        const token = Symbol(key);
+        featureInstances.set(key, token);
+        return token;
+    }
+
     /**
      * Initialize all enabled features
      * @param {Object} [options] - Optional lifecycle guard
@@ -19902,7 +19451,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      */
     async function initializeFeatures({ shouldContinue = () => true } = {}) {
         // Block feature initialization during character switch
-        if (dataManager.getIsCharacterSwitching() || !shouldContinue()) {
+        if (dataManager.getIsCharacterSwitching()) {
             return;
         }
 
@@ -19913,10 +19462,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 break;
             }
 
-            // Unique provisional ownership token for this initialize() attempt. A plain sentinel
-            // (e.g. `null`) cannot distinguish "still owned by this attempt" from "reclaimed by a
-            // later attempt after cleanup ran" - only an object identity comparison against this
-            // exact token can. Declared outside the try so the catch block can also identify it.
             let ownershipToken;
 
             try {
@@ -19932,30 +19477,17 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     continue;
                 }
 
-                // Claim ownership synchronously, before awaiting, so cleanupFeatures() can find and
-                // tear down this feature even if a character switch begins while initialize() is
-                // still in flight - slow persistence inside a feature must never decide whether
-                // cleanup can see it.
-                ownershipToken = Symbol(feature.key);
-                featureInstances.set(feature.key, ownershipToken);
+                ownershipToken = claimFeature(feature.key);
 
-                // Initialize feature; always await the result so async flag is not required for correctness
                 const start = performance.now();
-                const instance = await Promise.resolve(feature.initialize());
+                const instance = await feature.initialize();
                 const elapsed = performance.now() - start;
                 performanceMonitor.snapshot(`init:${feature.key}`, elapsed);
 
-                // A concurrent cleanupFeatures() may have already reclaimed and deleted this entry
-                // (and possibly torn the feature back down), or a later attempt may have re-claimed
-                // the key, while initialize() was in flight - only replace the entry if it's still
-                // the exact token this attempt claimed; otherwise a stale resolve must not resurrect
-                // or overwrite ownership that has since moved on.
                 if (featureInstances.get(feature.key) === ownershipToken) {
                     featureInstances.set(feature.key, instance ?? null);
                 }
             } catch (error) {
-                // Release ownership on rejection only if this attempt's token still owns the key -
-                // a concurrent cleanup/reclaim may have already replaced it, in which case leave it alone.
                 if (ownershipToken !== undefined && featureInstances.get(feature.key) === ownershipToken) {
                     featureInstances.delete(feature.key);
                 }
@@ -20102,20 +19634,15 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         let lifecycleQueue = Promise.resolve();
 
         const enqueueLifecycleTask = (label, task) => {
-            lifecycleQueue = lifecycleQueue
-                .catch((error) => {
-                    console.error('[FeatureRegistry] Previous lifecycle task failed:', error);
-                })
-                .then(task)
-                .catch((error) => {
-                    console.error(`[FeatureRegistry] ${label} lifecycle task failed:`, error);
-                });
+            lifecycleQueue = lifecycleQueue.then(task).catch((error) => {
+                console.error(`[FeatureRegistry] ${label} lifecycle task failed:`, error);
+            });
 
             return lifecycleQueue;
         };
 
         // Handle character_switching event (cleanup phase)
-        dataManager.on('character_switching', (_data) => {
+        dataManager.on('character_switching', () => {
             lifecycleGeneration += 1;
 
             // Clear config cache immediately, before any asynchronous cleanup starts,
@@ -20138,9 +19665,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             marketplaceSession.clearAllMarketplaceUI();
             const cleanupPromise = cleanupFeatures();
 
-            return enqueueLifecycleTask('character cleanup', async () => {
-                await cleanupPromise;
-            });
+            return enqueueLifecycleTask('character cleanup', () => cleanupPromise);
         });
 
         // Handle character_switched event (re-initialization phase)
@@ -20202,16 +19727,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             const feature = getFeature(failed.key);
             if (!feature) continue;
 
-            // Clear any stale entry so initializeFeatures won't skip it, then immediately reclaim
-            // ownership with a fresh unique token (see initializeFeatures) so cleanupFeatures() can
-            // still find this feature - and only this retry attempt can resolve its own claim - if a
-            // character switch begins while this retry's initialize() is in flight.
-            featureInstances.delete(feature.key);
-            const ownershipToken = Symbol(feature.key);
-            featureInstances.set(feature.key, ownershipToken);
+            // Replace any previous claim synchronously, even for an already initialized feature.
+            const ownershipToken = claimFeature(feature.key);
 
             try {
-                const instance = await Promise.resolve(feature.initialize());
+                const instance = await feature.initialize();
                 if (featureInstances.get(feature.key) === ownershipToken) {
                     featureInstances.set(feature.key, instance ?? null);
                 }
@@ -20301,10 +19821,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 notifyClose: options.notifyClose === true,
             });
 
-            // Auto-initialize if first subscriber
-            if (!this.isInitialized) {
-                this.initialize();
-            }
+            this.initialize();
         }
 
         /**
@@ -20325,9 +19842,13 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @private
          */
         notifySubscribers(element) {
-            const needsCloseNotification = Array.from(this.subscribers.values()).some(
-                (subscriber) => subscriber.notifyClose
-            );
+            let needsCloseNotification = false;
+            for (const subscriber of this.subscribers.values()) {
+                if (subscriber.notifyClose) {
+                    needsCloseNotification = true;
+                    break;
+                }
+            }
 
             // Current production subscribers only need open notifications. Avoid creating
             // one MutationObserver per transient tooltip unless close events are requested.
@@ -20551,24 +20072,20 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             timeouts.push(timeoutId);
         };
 
-        const clearAll = () => {
-            intervals.forEach((intervalId) => {
+        const cancel = (ids, clear, name) => {
+            ids.forEach((id) => {
                 try {
-                    clearInterval(intervalId);
+                    clear(id);
                 } catch (error) {
-                    console.error('[TimerRegistry] Failed to clear interval:', error);
+                    console.error('[TimerRegistry] Failed to clear ' + name + ':', error);
                 }
             });
-            intervals.length = 0;
+            ids.length = 0;
+        };
 
-            timeouts.forEach((timeoutId) => {
-                try {
-                    clearTimeout(timeoutId);
-                } catch (error) {
-                    console.error('[TimerRegistry] Failed to clear timeout:', error);
-                }
-            });
-            timeouts.length = 0;
+        const clearAll = () => {
+            cancel(intervals, clearInterval, 'interval');
+            cancel(timeouts, clearTimeout, 'timeout');
         };
 
         return {
@@ -20584,15 +20101,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      */
 
 
-    /**
-     * MarketAPI class handles fetching and caching market price data
-     */
     class MarketAPI {
         constructor() {
-            // API endpoint
             this.API_URL = `${getGameOrigin()}/game_data/marketplace.json`;
 
-            // Cache settings
             this.CACHE_DURATION = 15 * 60 * 1000; // 15 minutes in milliseconds
             this.CACHE_KEY_DATA = 'Toolasha_marketAPI_json';
             this.CACHE_KEY_TIMESTAMP = 'Toolasha_marketAPI_timestamp';
@@ -20600,7 +20112,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             this.CACHE_KEY_MIGRATION = 'Toolasha_marketAPI_migration_version';
             this.CURRENT_MIGRATION_VERSION = 1; // Increment this when patches need to be cleared
 
-            // Current market data
             this.marketData = null;
             this.lastFetchTimestamp = null;
             this.errorLog = [];
@@ -20610,7 +20121,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             this.pricePatchs = {};
             this.pricePatchRevision = 0;
 
-            // Event listeners for price updates
             this.listeners = [];
 
             // Periodic re-fetch so long-lived sessions don't run on a snapshot that's gone stale
@@ -20625,16 +20135,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @returns {Promise<Object|null>} Market data object or null if failed
          */
         async fetch(forceFetch = false) {
-            // Check cache first (unless force fetch)
             if (!forceFetch) {
                 const cached = await this.getCachedData();
                 if (cached) {
-                    this.marketData = cached.data;
-                    // API timestamp is in seconds, convert to milliseconds for comparison with Date.now()
-                    this.lastFetchTimestamp = cached.timestamp * 1000;
-                    // Load patches from storage
-                    await this.loadPatches();
-                    // Hide alert on successful cache load
+                    await this._installSnapshot(cached.data, cached.timestamp);
                     networkAlert.hide();
                     // Notify listeners (initial load)
                     this.notifyListeners();
@@ -20645,11 +20149,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             if (!connectionState.isConnected()) {
                 const cachedFallback = await storage.getJSON(this.CACHE_KEY_DATA, 'settings', null);
                 if (cachedFallback?.marketData) {
-                    this.marketData = cachedFallback.marketData;
-                    // API timestamp is in seconds, convert to milliseconds
-                    this.lastFetchTimestamp = cachedFallback.timestamp * 1000;
-                    // Load patches from storage
-                    await this.loadPatches();
+                    await this._installSnapshot(cachedFallback.marketData, cachedFallback.timestamp);
                     console.warn('[MarketAPI] Skipping fetch; disconnected. Using cached data.');
                     return this.marketData;
                 }
@@ -20658,46 +20158,36 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 return null;
             }
 
-            // Try to fetch fresh data
             try {
                 const response = await this.fetchFromAPI();
-
-                if (response) {
-                    // Cache the fresh data
-                    this.cacheData(response);
-                    this.marketData = response.marketData;
-                    // API timestamp is in seconds, convert to milliseconds
-                    this.lastFetchTimestamp = response.timestamp * 1000;
-                    // Load patches from storage (they may still be fresher than new API data)
-                    await this.loadPatches();
-                    // Hide alert on successful fetch
-                    networkAlert.hide();
-                    // Notify listeners of price update
-                    this.notifyListeners();
-                    return this.marketData;
-                }
+                this.cacheData(response);
+                await this._installSnapshot(response.marketData, response.timestamp);
+                networkAlert.hide();
+                this.notifyListeners();
+                return this.marketData;
             } catch (error) {
                 this.logError('Fetch failed', error);
             }
 
-            // Fallback: Try to use expired cache
             const expiredCache = await storage.getJSON(this.CACHE_KEY_DATA, 'settings', null);
             if (expiredCache) {
                 console.warn('[MarketAPI] Using expired cache as fallback');
-                this.marketData = expiredCache.marketData;
-                // API timestamp is in seconds, convert to milliseconds
-                this.lastFetchTimestamp = expiredCache.timestamp * 1000;
-                // Load patches from storage
-                await this.loadPatches();
+                await this._installSnapshot(expiredCache.marketData, expiredCache.timestamp);
                 // Show alert when using expired cache
                 networkAlert.show(t('networkAlert.outdatedData'));
                 return this.marketData;
             }
 
-            // Total failure - show alert
             console.error('[MarketAPI] ❌ No market data available');
             networkAlert.show(t('networkAlert.marketDataUnavailable'));
             return null;
+        }
+
+        _installSnapshot(marketData, timestamp) {
+            this.marketData = marketData;
+            this.lastFetchTimestamp = timestamp * 1000; // API seconds to patch milliseconds
+            // Order-book patches can be newer than a freshly fetched snapshot.
+            return this.loadPatches();
         }
 
         /**
@@ -20732,28 +20222,23 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
         /**
          * Fetch from API endpoint
-         * @returns {Promise<Object|null>} API response or null
+         * @returns {Promise<Object>} Validated marketplace response
+         * @throws {Error} If the request fails or the response is invalid
          */
         async fetchFromAPI() {
-            try {
-                const response = await fetch(this.API_URL);
+            const response = await fetch(this.API_URL);
 
-                if (!response.ok) {
-                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-                }
-
-                const data = await response.json();
-
-                // Validate response structure
-                if (!data.marketData || typeof data.marketData !== 'object') {
-                    throw new Error('Invalid API response structure');
-                }
-
-                return data;
-            } catch (error) {
-                console.error('[MarketAPI] API fetch error:', error);
-                throw error;
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}: ${response.statusText}`);
             }
+
+            const data = await response.json();
+
+            if (!data.marketData || typeof data.marketData !== 'object') {
+                throw new Error('Invalid API response structure');
+            }
+
+            return data;
         }
 
         /**
@@ -20957,7 +20442,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             };
             this.pricePatchRevision++;
 
-            // Save patches to storage (debounced via storage module)
             this.savePatches();
 
             // Notify listeners of price update
@@ -20985,7 +20469,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     return;
                 }
 
-                // Load patches normally
                 const patches = await storage.getJSON(this.CACHE_KEY_PATCHES, 'settings', {});
                 this.pricePatchs = patches || {};
 
@@ -21006,25 +20489,21 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 return; // No API data loaded yet
             }
 
-            let purgedCount = 0;
             const keysToDelete = [];
 
             for (const [key, patch] of Object.entries(this.pricePatchs)) {
                 // Check for corrupted/invalid patches or stale timestamps
                 if (!patch || !patch.timestamp || patch.timestamp < this.lastFetchTimestamp) {
                     keysToDelete.push(key);
-                    purgedCount++;
                 }
             }
 
-            // Remove stale patches
             for (const key of keysToDelete) {
                 delete this.pricePatchs[key];
             }
 
-            if (purgedCount > 0) {
-                console.log(`[MarketAPI] Purged ${purgedCount} stale price patches`);
-                // Save cleaned patches
+            if (keysToDelete.length > 0) {
+                console.log(`[MarketAPI] Purged ${keysToDelete.length} stale price patches`);
                 this.savePatches();
             }
         }
@@ -21041,15 +20520,12 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
          * @returns {Promise<Object|null>} Fresh market data or null if failed
          */
         async clearCacheAndRefetch() {
-            // Clear storage cache
             await storage.delete(this.CACHE_KEY_DATA, 'settings');
             await storage.delete(this.CACHE_KEY_TIMESTAMP, 'settings');
 
-            // Clear in-memory state
             this.marketData = null;
             this.lastFetchTimestamp = null;
 
-            // Force fresh fetch
             return await this.fetch(true);
         }
 
@@ -21096,9 +20572,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
      */
 
 
-    /**
-     * MarketValuesAPI class handles fetching and caching the game's reference market values
-     */
     class MarketValuesAPI {
         constructor() {
             this.API_URL = `${getGameOrigin()}/game_data/market_values.json`;
@@ -21133,12 +20606,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
             try {
                 const data = await this.fetchFromAPI();
-                if (data) {
-                    this.marketItemValues = data.marketItemValues;
-                    this.marketValuesVersion = data.marketValuesVersion || 0;
-                    this.cacheData(data);
-                    return this.marketItemValues;
-                }
+                this.marketItemValues = data.marketItemValues;
+                this.marketValuesVersion = data.marketValuesVersion || 0;
+                this.cacheData(data);
+                return this.marketItemValues;
             } catch (error) {
                 console.error('[MarketValuesAPI] Fetch failed:', error);
             }
@@ -21185,7 +20656,8 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
         /**
          * Fetch from the API endpoint
-         * @returns {Promise<Object|null>} { marketValuesVersion, marketItemValues } or null
+         * @returns {Promise<Object>} Validated market values and version
+         * @throws {Error} If the request fails or the response is invalid
          */
         async fetchFromAPI() {
             const response = await fetch(this.API_URL);
@@ -21290,7 +20762,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
 
     /**
      * Foundation Core Library
-     * Core infrastructure and API clients only (no utilities)
+     * Core infrastructure, shared instrumentation and API clients
      *
      * Exports to: window.Toolasha.Core
      */
@@ -21314,6 +20786,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
         featureRegistry: featureRegistry$1,
         settingsStorage,
         settingsGroups,
+        getSettingDefinition,
         resolveSettingDefault,
         resolveTemplateItems,
         resolveTemplateVariableLabel,

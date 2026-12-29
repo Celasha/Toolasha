@@ -2,23 +2,45 @@
  * Toolasha UI Library 2
  * Dictionary, house, guild, leaderboard, notifications, alchemy history, risk of ruin,
  * enhancement, queue/character activity, and misc UI features
- * Version: 3.43.0
+ * Version: 3.43.1
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (config, dataManager, domObserver, i18n_js, formatters_js, webSocketHook, marketData_js, performanceMonitor, timerRegistry_js, storage, dom_js, marketplaceSession_js, expectedValueCalculator, marketAPI, warningIcon_js, domObserverHelpers_js, cleanupRegistry_js, reactInput_js, materialCalculator_js, enhancementCalculator_js, enhancementConfig_js, profitConstants_js, actionOutputIndex_js, teaParser_js, marketValuesAPI, profitHelpers_js, actionCalculator_js, efficiency_js, alchemyProfitCalculator, actionTimeDisplay, loadoutState) {
+(function (config, dataManager, domObserver, i18n_js, formatters_js, webSocketHook, marketData_js, performanceMonitor, timerRegistry_js, storage, dom_js, marketplaceSession_js, expectedValueCalculator, marketAPI, uiComponents_js, domObserverHelpers_js, cleanupRegistry_js, reactInput_js, materialCalculator_js, enhancementCalculator_js, enhancementConfig_js, profitConstants_js, warningIcon_js, actionOutputIndex_js, teaParser_js, marketValuesAPI, profitHelpers_js, actionCalculator_js, efficiency_js, alchemyProfitCalculator, actionTimeDisplay, loadoutState) {
     'use strict';
 
     /**
      * Equipment Level Display
-     * Shows item level in top right corner of equipment icons
+     * Shows item level in bottom left corner of equipment icons
      * Based on original MWI Tools implementation
      */
 
 
-    /**
-     * EquipmentLevelDisplay class adds level overlays to equipment icons
-     */
+    const keyMap = new Map([
+        // Key fragments (zones where they drop)
+        ['/items/blue_key_fragment', 'Z3'],
+        ['/items/green_key_fragment', 'Z4'],
+        ['/items/purple_key_fragment', 'Z5'],
+        ['/items/white_key_fragment', 'Z6'],
+        ['/items/orange_key_fragment', 'Z7'],
+        ['/items/brown_key_fragment', 'Z8'],
+        ['/items/stone_key_fragment', 'Z9'],
+        ['/items/dark_key_fragment', 'Z10'],
+        ['/items/burning_key_fragment', 'Z11'],
+
+        // Entry keys (dungeon identifiers)
+        ['/items/chimerical_entry_key', 'D1'],
+        ['/items/sinister_entry_key', 'D2'],
+        ['/items/enchanted_entry_key', 'D3'],
+        ['/items/pirate_entry_key', 'D4'],
+
+        // Chest keys (zones where they drop)
+        ['/items/chimerical_chest_key', '3.4.5.6'],
+        ['/items/sinister_chest_key', '5.7.8.10'],
+        ['/items/enchanted_chest_key', '7.8.9.11'],
+        ['/items/pirate_chest_key', '6.9.10.11'],
+    ]);
+
     class EquipmentLevelDisplay {
         constructor() {
             this.unregisterHandler = null;
@@ -31,7 +53,6 @@
          * Setup setting change listener (always active, even when feature is disabled)
          */
         setupSettingListener() {
-            // Listen for main toggle changes
             config.onSettingChange('itemIconLevel', (enabled) => {
                 if (enabled) {
                     this.initialize();
@@ -40,10 +61,8 @@
                 }
             });
 
-            // Listen for key info toggle
             config.onSettingChange('showsKeyInfoInIcon', () => {
                 if (this.isInitialized) {
-                    // Clear processed map and re-render
                     this.processedHrefs = new WeakMap();
                     this.addItemLevels();
                 }
@@ -68,7 +87,6 @@
                 return;
             }
 
-            // Register with centralized DOM observer with debouncing
             this.unregisterHandler = domObserver.register(
                 'EquipmentLevelDisplay',
                 () => {
@@ -76,13 +94,12 @@
                 },
                 {
                     debounce: true,
-                    debounceDelay: 150, // 150ms debounce to reduce update frequency
+                    debounceDelay: 150,
                     // Only when an item was added; other page changes have nothing to annotate
                     filter: (node) => domObserver.touchesSelector(node, '[class*="Item_item"]'),
                 }
             );
 
-            // Process any existing items on page
             this.addItemLevels();
 
             this.isActive = true;
@@ -93,11 +110,7 @@
          * Clean up
          */
         cleanup() {
-            if (this.unregisterHandler) {
-                this.unregisterHandler();
-                this.unregisterHandler = null;
-            }
-            this.isActive = false;
+            this.disable();
         }
 
         /**
@@ -105,13 +118,11 @@
          * Matches original MWI Tools logic with dungeon key zone info
          */
         addItemLevels() {
-            // Find all item icon divs (the clickable containers)
             const iconDivs = document.querySelectorAll(
                 'div.Item_itemContainer__x7kH1 div.Item_item__2De2O.Item_clickable__3viV6'
             );
 
             for (const div of iconDivs) {
-                // Get the use element inside this div
                 const useElement = div.querySelector('use');
                 if (!useElement) {
                     continue;
@@ -132,7 +143,6 @@
                     continue;
                 }
 
-                // Remove stale overlay if item changed
                 const existingOverlay = div.querySelector('div.script_itemLevel');
                 if (existingOverlay) {
                     existingOverlay.remove();
@@ -142,36 +152,22 @@
                 const hrefName = href.split('#')[1];
                 const itemHrid = `/items/${hrefName}`;
 
-                // Get item details
                 const itemDetails = dataManager.getItemDetails(itemHrid);
-                if (!itemDetails) {
-                    this.processedHrefs.set(div, href);
-                    continue;
-                }
+                if (!itemDetails) continue;
 
                 // For equipment, show the level requirement (not itemLevel)
                 // For ability books, show the ability level requirement
                 // For dungeon entry keys, show zone index
                 let displayText = null;
 
-                if (itemDetails.equipmentDetail) {
-                    // Equipment: Use levelRequirements from equipmentDetail
-                    const levelReq = itemDetails.equipmentDetail.levelRequirements;
-                    if (levelReq && levelReq.length > 0 && levelReq[0].level > 0) {
-                        displayText = levelReq[0].level.toString();
-                    }
-                } else if (itemDetails.abilityBookDetail) {
-                    // Ability book: Use level requirement from abilityBookDetail
-                    const abilityLevelReq = itemDetails.abilityBookDetail.levelRequirements;
-                    if (abilityLevelReq && abilityLevelReq.length > 0 && abilityLevelReq[0].level > 0) {
-                        displayText = abilityLevelReq[0].level.toString();
-                    }
-                } else if (config.getSetting('showsKeyInfoInIcon') && this.isKeyOrFragment(itemHrid)) {
-                    // Keys and fragments: Show zone/dungeon info
+                const detail = itemDetails.equipmentDetail || itemDetails.abilityBookDetail;
+                if (detail) {
+                    const level = detail.levelRequirements?.[0]?.level;
+                    if (level > 0) displayText = level.toString();
+                } else if (config.getSetting('showsKeyInfoInIcon')) {
                     displayText = this.getKeyDisplayText(itemHrid);
                 }
 
-                // Add overlay if we have valid text to display
                 if (displayText) {
                     div.style.position = 'relative';
 
@@ -204,31 +200,6 @@
          * @returns {string|null} Display text (e.g., "D1", "Z3", "3.4.5.6") or null
          */
         getKeyDisplayText(itemHrid) {
-            const keyMap = new Map([
-                // Key fragments (zones where they drop)
-                ['/items/blue_key_fragment', 'Z3'],
-                ['/items/green_key_fragment', 'Z4'],
-                ['/items/purple_key_fragment', 'Z5'],
-                ['/items/white_key_fragment', 'Z6'],
-                ['/items/orange_key_fragment', 'Z7'],
-                ['/items/brown_key_fragment', 'Z8'],
-                ['/items/stone_key_fragment', 'Z9'],
-                ['/items/dark_key_fragment', 'Z10'],
-                ['/items/burning_key_fragment', 'Z11'],
-
-                // Entry keys (dungeon identifiers)
-                ['/items/chimerical_entry_key', 'D1'],
-                ['/items/sinister_entry_key', 'D2'],
-                ['/items/enchanted_entry_key', 'D3'],
-                ['/items/pirate_entry_key', 'D4'],
-
-                // Chest keys (zones where they drop)
-                ['/items/chimerical_chest_key', '3.4.5.6'],
-                ['/items/sinister_chest_key', '5.7.8.10'],
-                ['/items/enchanted_chest_key', '7.8.9.11'],
-                ['/items/pirate_chest_key', '6.9.10.11'],
-            ]);
-
             return keyMap.get(itemHrid) || null;
         }
 
@@ -236,7 +207,6 @@
          * Refresh colors (called when settings change)
          */
         refresh() {
-            // Update color for all level overlays
             const overlays = document.querySelectorAll('div.script_itemLevel');
             overlays.forEach((overlay) => {
                 overlay.style.color = config.COLOR_ACCENT;
@@ -252,13 +222,11 @@
                 this.unregisterHandler = null;
             }
 
-            // Remove all level overlays
             const overlays = document.querySelectorAll('div.script_itemLevel');
             for (const overlay of overlays) {
                 overlay.remove();
             }
 
-            // Clear processed tracking
             this.processedHrefs = new WeakMap();
 
             this.isActive = false;
@@ -297,7 +265,6 @@
         const stack = [fiber];
         while (stack.length > 0) {
             const f = stack.pop();
-            if (!f) continue;
             try {
                 const props = f.memoizedProps || {};
                 if (props.i18n && typeof props.i18n.t === 'function') {
@@ -365,14 +332,11 @@
      */
 
 
-    /**
-     * AlchemyItemDimming class dims items based on level requirements
-     */
     class AlchemyItemDimming {
         constructor() {
-            this.unregisterObserver = null; // Unregister function from centralized observer
+            this.unregisterObserver = null;
             this.isActive = false;
-            this.processedDivs = new WeakSet(); // Track already-processed divs
+            this.processedDivs = new WeakSet();
             this.isInitialized = false;
         }
 
@@ -380,7 +344,6 @@
          * Initialize the alchemy item dimming
          */
         initialize() {
-            // Guard FIRST (before feature check)
             if (this.isInitialized) {
                 return;
             }
@@ -391,12 +354,10 @@
 
             this.isInitialized = true;
 
-            // Register with centralized observer to watch for alchemy panel
             this.unregisterObserver = domObserver.onClass('AlchemyItemDimming', 'ItemSelector_menu__12sEM', () => {
                 this.processAlchemyItems();
             });
 
-            // Process any existing items on page
             this.processAlchemyItems();
 
             this.isActive = true;
@@ -406,13 +367,11 @@
          * Process all items in the alchemy panel
          */
         processAlchemyItems() {
-            // Check if alchemy panel is open
             const alchemyPanel = this.findAlchemyPanel();
             if (!alchemyPanel) {
                 return;
             }
 
-            // Get player's Alchemy level
             const skills = dataManager.getSkills();
             if (!skills) {
                 return;
@@ -424,7 +383,6 @@
             }
             const playerAlchemyLevel = alchemySkill?.level || 1;
 
-            // Find all item icon divs within the alchemy panel
             const iconDivs = alchemyPanel.querySelectorAll(
                 'div.Item_itemContainer__x7kH1 div.Item_item__2De2O.Item_clickable__3viV6'
             );
@@ -434,7 +392,6 @@
                     continue;
                 }
 
-                // Get the use element inside this div
                 const useElement = div.querySelector('use');
                 if (!useElement) {
                     continue;
@@ -449,16 +406,13 @@
                 const hrefName = href.split('#')[1];
                 const itemHrid = `/items/${hrefName}`;
 
-                // Get item details
                 const itemDetails = dataManager.getItemDetails(itemHrid);
                 if (!itemDetails) {
                     continue;
                 }
 
-                // Get item's alchemy level requirement
                 const itemLevel = itemDetails.itemLevel || 0;
 
-                // Apply dimming if player level is too low
                 if (playerAlchemyLevel < itemLevel) {
                     div.style.opacity = '0.5';
                     div.style.pointerEvents = 'auto'; // Still clickable
@@ -469,7 +423,6 @@
                     div.classList.remove('mwi-alchemy-dimmed');
                 }
 
-                // Mark as processed
                 this.processedDivs.add(div);
             }
         }
@@ -481,24 +434,17 @@
         findAlchemyPanel() {
             // The alchemy item selector is a MuiTooltip dropdown with ItemSelector_menu class
             // It appears when clicking in the "Alchemize Item" box
-            const itemSelectorMenus = document.querySelectorAll('div.ItemSelector_menu__12sEM');
+            const menu = document.querySelector('div.ItemSelector_menu__12sEM');
+            if (!menu) return null;
 
             // The label is localized by the game (zh: 炼金物品), so match both languages.
             const alchemizeLabel = translateGameName('skillActionDetail', 'alchemizeItem', 'Alchemize Item');
 
-            // Check each menu to find the one with "Alchemize Item" label
-            for (const menu of itemSelectorMenus) {
-                // Look for the ItemSelector_label element in the document
-                // (It's not a direct sibling, it's part of the button that opens this menu)
-                const alchemyLabels = document.querySelectorAll('div.ItemSelector_label__22ds9');
-
-                for (const label of alchemyLabels) {
-                    const labelText = label.textContent.trim();
-                    if (labelText === 'Alchemize Item' || labelText === alchemizeLabel) {
-                        // Found the alchemy label, this menu is likely the alchemy selector
-                        return menu;
-                    }
-                }
+            // The label belongs to the opener, not the menu. Preserve first-menu selection.
+            const labels = document.querySelectorAll('div.ItemSelector_label__22ds9');
+            for (const label of labels) {
+                const text = label.textContent.trim();
+                if (text === 'Alchemize Item' || text === alchemizeLabel) return menu;
             }
 
             return null;
@@ -513,14 +459,12 @@
                 this.unregisterObserver = null;
             }
 
-            // Remove all dimming effects
             const dimmedItems = document.querySelectorAll('.mwi-alchemy-dimmed');
             for (const item of dimmedItems) {
                 item.style.opacity = '1';
                 item.classList.remove('mwi-alchemy-dimmed');
             }
 
-            // Clear processed tracking
             this.processedDivs = new WeakSet();
 
             this.isActive = false;
@@ -618,7 +562,6 @@
         constructor() {
             this.isInitialized = false;
             this.unregisterHandlers = [];
-            this.boundUpdate = null;
         }
 
         /**
@@ -648,15 +591,14 @@
 
             this.isInitialized = true;
 
-            this.boundUpdate = () => this.update();
-            dataManager.on('character_initialized', this.boundUpdate);
-            dataManager.on('action_completed', this.boundUpdate);
-            dataManager.on('skills_updated', this.boundUpdate);
-
-            const unregister = domObserver.onClass('CombatLevelProgress', 'NavigationBar_navigationBar__', () =>
-                this.update()
+            const update = () => this.update();
+            for (const event of ['character_initialized', 'action_completed', 'skills_updated']) {
+                dataManager.on(event, update);
+                this.unregisterHandlers.push(() => dataManager.off(event, update));
+            }
+            this.unregisterHandlers.push(
+                domObserver.onClass('CombatLevelProgress', 'NavigationBar_navigationBar__', update)
             );
-            this.unregisterHandlers.push(unregister);
 
             this.update();
         }
@@ -722,13 +664,6 @@
             this.unregisterHandlers.forEach((fn) => fn());
             this.unregisterHandlers = [];
 
-            if (this.boundUpdate) {
-                dataManager.off('character_initialized', this.boundUpdate);
-                dataManager.off('action_completed', this.boundUpdate);
-                dataManager.off('skills_updated', this.boundUpdate);
-                this.boundUpdate = null;
-            }
-
             document.querySelectorAll(`.${CSS_CLASS$1}`).forEach((el) => el.remove());
             this.isInitialized = false;
         }
@@ -766,9 +701,10 @@
             const detail = item?.consumableDetail;
             if (!(detail?.manapointRestore > 0)) continue;
             if (item.usableInActionTypeMap && !item.usableInActionTypeMap['/action_types/combat']) continue;
-            foods.push({ hrid, restore: detail.manapointRestore, cooldownMs: (detail.cooldownDuration || 0) / NS_PER_MS$2 });
+            const cooldownMs = (detail.cooldownDuration || 0) / NS_PER_MS$2;
+            if (cooldownMs > 0) foods.push({ hrid, restore: detail.manapointRestore, cooldownMs });
         }
-        return foods.filter((food) => food.cooldownMs > 0);
+        return foods;
     }
 
     /**
@@ -842,10 +778,8 @@
                 if (!richest || perMinute > richest.perMinute || (perMinute === richest.perMinute && cost < richest.cost)) {
                     richest = { set, perMinute, cost };
                 }
-                if (
-                    perMinute >= targetPerMinute &&
-                    (!best || cost < best.cost || (cost === best.cost && set.length < best.set.length))
-                ) {
+                // Smaller sets are visited first and win equal-cost ties.
+                if (perMinute >= targetPerMinute && (!best || cost < best.cost)) {
                     best = { set, perMinute, cost };
                 }
             }
@@ -974,7 +908,7 @@
         const events = [];
 
         // A counter only means something once there is a previous value to compare it with
-        const acted = prev.atkCounter !== null && next.atkCounter !== null && next.atkCounter > prev.atkCounter;
+        const acted = prev.atkCounter !== null && next.atkCounter > prev.atkCounter;
         const hpDelta = next.hp - prev.hp;
 
         if (hpDelta > 0) {
@@ -984,8 +918,7 @@
             );
         } else {
             // The counter can move by more than one in a single update (several hits on one target)
-            const counterHits =
-                prev.dmgCounter !== null && next.dmgCounter !== null ? Math.max(0, next.dmgCounter - prev.dmgCounter) : 0;
+            const counterHits = prev.dmgCounter !== null ? Math.max(0, next.dmgCounter - prev.dmgCounter) : 0;
             const struck = counterHits > 0 || (prev.dmgCounter === null && hpDelta < 0);
             if (struck) {
                 // Max with 0 so a miss is 0 rather than -0
@@ -999,7 +932,7 @@
                     miss: amount === 0,
                 });
             }
-            if (prev.hp > 0 && next.hp <= 0 && hpDelta < 0) {
+            if (prev.hp > 0 && next.hp <= 0) {
                 events.push({ ...base, type: 'death' });
             }
         }
@@ -1232,12 +1165,12 @@
          */
         series(player, now) {
             // Someone who has not hit anything yet is a flat line at 0, so every player's series is the same length
-            const row = this.players.get(player) || new Map();
+            const row = this.players.get(player);
             const { first, last } = this.range(now);
             if (first === null) return [];
             const values = [];
             for (let index = first; index <= last; index++) {
-                values.push((row.get(index) || 0) / (HISTORY_BUCKET_MS / 1000));
+                values.push((row?.get(index) || 0) / (HISTORY_BUCKET_MS / 1000));
             }
             return values;
         }
@@ -1254,11 +1187,10 @@
      * Who dealt it: the game's developer confirmed one battle_updated is one combat event with one
      * attacker, and the attacker is the unit whose attack counter rose. So every monster hit in a
      * message is credited to the one player who acted in it, under the ability that player had prepared
-     * beforehand (or auto attack). When nobody acted the damage has no attacker in the message:
-     *   - a monster acted in the same message  -> reflected (thorns, retribution)
-     *   - nobody acted                          -> damage over time
-     * Alone, those two are still yours (nobody else can have caused them), so they are credited to you
-     * under their own labels. In a party they stay unattributed rather than being pinned on someone.
+     * beforehand (or auto attack). Without a player attack, a monster attack suggests reflection.
+     * A single struck player or sole known reflector among those struck can identify its source.
+     * Without any attack, only a single active damage-over-time owner gets credit. Other hits go to the solo
+     * player or remain unattributed in a party.
      * A message where several players acted at once is unclear and is also left unattributed.
      *
      * Time base: seconds with combat messages flowing. A gap longer than SESSION_GAP_MS (tab asleep,
@@ -1275,7 +1207,7 @@
     const RECENT_HIT_MAX = 600;
     // "Current DPS" is the damage dealt in this trailing window: long enough that one big hit or the quiet
     // seconds between waves do not swing it, the same smoothing the DPS line uses
-    const PACE_WINDOW_MS = 16000;
+    const PACE_WINDOW_MS = HISTORY_BUCKET_MS * SMOOTH_BUCKETS;
 
     // Keys for the damage "source" rows besides real ability hrids
     const SOURCE_AUTO = 'auto';
@@ -1589,7 +1521,7 @@
                 amount: hit.amount,
                 crit: Boolean(hit.crit) && !hit.miss,
                 miss: Boolean(hit.miss),
-                player: source.bucket ? null : source.player,
+                player: source.player,
             }));
             for (const hit of hits) {
                 if (source.bucket) {
@@ -1695,18 +1627,12 @@
 
             if (event.type === 'damage') {
                 const hits = event.hits ?? 1;
-                monster.damage += event.amount;
+                addDamage(monster, event);
                 this.waveDamage.set(event.index, (this.waveDamage.get(event.index) || 0) + event.amount);
-                monster.hits += hits;
                 this.partyDamage += event.amount;
                 this.partyHits += hits;
-                if (event.miss) {
-                    monster.misses += hits;
-                    this.partyMisses += hits;
-                } else if (event.crit) {
-                    monster.crits += 1;
-                    this.partyCrits += 1;
-                }
+                if (event.miss) this.partyMisses += hits;
+                else if (event.crit) this.partyCrits += 1;
             } else if (event.type === 'heal') {
                 monster.healed += event.amount;
             } else if (event.type === 'death') {
@@ -1735,11 +1661,7 @@
 
             switch (event.type) {
                 case 'damage': {
-                    const hits = event.hits ?? 1;
-                    player.damage += event.amount;
-                    player.hits += hits;
-                    if (event.miss) player.misses += hits;
-                    else if (event.crit) player.crits += 1;
+                    addDamage(player, event);
                     break;
                 }
                 case 'heal':
@@ -1944,7 +1866,7 @@
      * @returns {number} Longest damage-over-time duration among its effects in ms, 0 when it has none
      */
     function getDotDurationMs(abilityHrid) {
-        const effects = dataManager.getInitClientData()?.abilityDetailMap?.[abilityHrid]?.abilityEffects || [];
+        const effects = getAbilityEffects(abilityHrid);
         let longest = 0;
         for (const effect of effects) {
             if (effect.damageOverTimeRatio > 0 && effect.damageOverTimeDuration > longest) {
@@ -2053,11 +1975,10 @@
          * A new wave: the monsters are new, so nothing on them carries over. Player buffs run on.
          */
         beginWave() {
-            for (const key of [...this.units.keys()]) {
-                if (key.startsWith(`${SIDE_MONSTER}:`)) this.units.delete(key);
-            }
-            for (const key of [...this.exposeHolders.keys()]) {
-                if (key.startsWith(`${SIDE_MONSTER}:`)) this.exposeHolders.delete(key);
+            for (const map of [this.units, this.exposeHolders]) {
+                for (const key of map.keys()) {
+                    if (key.startsWith(`${SIDE_MONSTER}:`)) map.delete(key);
+                }
             }
             this.pending.clear();
         }
@@ -2299,7 +2220,7 @@
             const key = unitKey(target.side, target.index);
             const entries = this.units.get(key) || new Map();
             // Casting again refreshes the timer
-            entries.set(id, { id, ...entry, expiresAt: entry.at + entry.durationMs });
+            entries.set(id, { id, ...entry, expiresAt: entry.durationMs === null ? null : entry.at + entry.durationMs });
             this.units.set(key, entries);
         }
 
@@ -2326,7 +2247,6 @@
                     : // No cast to blame (an enrage, or one we missed): shown while the flag is up, without a countdown
                       { kind: KIND_STATUS, status: event.status, abilityHrid: '', durationMs: null, at }
             );
-            if (!known) this.units.get(key).get(id).expiresAt = null;
         }
 
         /**
@@ -2385,7 +2305,7 @@
      *
      * A "hit tape" (one bar per hit over the last minute: height is damage, gold is a crit, hollow is a
      * miss, gaps are the time between waves) and a one-line bar of damage by ability. The builders are pure
-     * so they can be tested without a canvas; only drawHitTape touches the DOM.
+     * so they can be tested without a canvas.
      */
 
 
@@ -2485,14 +2405,7 @@
         return segments;
     }
 
-    /**
-     * Draw the hit tape. Does nothing where there is no canvas support (tests, odd embeds).
-     * @param {HTMLCanvasElement} canvas
-     * @param {{bars: Array}} model - From buildTapeModel
-     * @param {number} [width]
-     * @param {number} [height]
-     */
-    function drawHitTape(canvas, model, width = TAPE_WIDTH, height = TAPE_HEIGHT) {
+    function prepareCanvas(canvas, width, height) {
         const context = canvas.getContext?.('2d');
         if (!context) return;
 
@@ -2501,6 +2414,19 @@
         canvas.width = Math.round(width * ratio);
         canvas.height = Math.round(height * ratio);
         context.scale(ratio, ratio);
+        return context;
+    }
+
+    /**
+     * Draw the hit tape. Does nothing where there is no canvas support (tests, odd embeds).
+     * @param {HTMLCanvasElement} canvas
+     * @param {{bars: Array}} model - From buildTapeModel
+     * @param {number} [width]
+     * @param {number} [height]
+     */
+    function drawHitTape(canvas, model, width = TAPE_WIDTH, height = TAPE_HEIGHT) {
+        const context = prepareCanvas(canvas, width, height);
+        if (!context) return;
 
         context.fillStyle = 'rgba(255, 255, 255, 0.04)';
         context.fillRect(0, 0, width, height);
@@ -2560,14 +2486,8 @@
      * @param {number} [width]
      */
     function drawSparkline(canvas, model, width = SPARK_WIDTH) {
-        const context = canvas.getContext?.('2d');
+        const context = prepareCanvas(canvas, width, SPARK_HEIGHT);
         if (!context) return;
-
-        const ratio = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-        // Resizing the canvas also clears it
-        canvas.width = Math.round(width * ratio);
-        canvas.height = Math.round(SPARK_HEIGHT * ratio);
-        context.scale(ratio, ratio);
 
         const usable = SPARK_HEIGHT - 2;
         const y = (value) => SPARK_HEIGHT - 1 - value * usable;
@@ -2738,13 +2658,9 @@
      * @param {{colorFor: function(string): string, selfName: ?string, formatValue: function(number): string, formatTime: function(number): string}} options
      */
     function drawDpsGraph(canvas, model, { colorFor, selfName, formatValue, formatTime }) {
-        const context = canvas.getContext?.('2d');
-        if (!context || !model) return;
-
-        const ratio = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-        canvas.width = Math.round(model.width * ratio);
-        canvas.height = Math.round(model.height * ratio);
-        context.scale(ratio, ratio);
+        if (!model) return;
+        const context = prepareCanvas(canvas, model.width, model.height);
+        if (!context) return;
 
         context.fillStyle = 'rgba(255, 255, 255, 0.04)';
         context.fillRect(model.left, model.top, model.right - model.left, model.bottom - model.top);
@@ -2960,7 +2876,7 @@
             const positions = new Map();
             const ancestors = new Map();
             for (const { side, area } of SIDES) {
-                const units = [...document.querySelectorAll(`${area} ${UNIT_SELECTOR$1}`)];
+                const units = document.querySelectorAll(`${area} ${UNIT_SELECTOR$1}`);
                 if (units.length !== this.deps.rosterSize(side)) continue;
                 units.forEach((unit, index) => {
                     const anchor = unit.querySelector(STATUS_SELECTOR) || unit;
@@ -3021,7 +2937,7 @@
             const badge = side === 'p' && config.getSetting('combatLive_unitBadges') ? this.deps.getBadge(index) : null;
             // Monsters have no badge, but keep its slot empty so their icons sit in the same row under the card as a
             // player's, instead of up where the badge would be
-            const keepSlot = !badge && side === 'm';
+            const keepSlot = side === 'm';
             entry.badge.style.display = badge || keepSlot ? 'block' : 'none';
             entry.badge.style.visibility = keepSlot ? 'hidden' : 'visible';
             if (badge) {
@@ -3039,9 +2955,10 @@
                 side === 'p' ? 'combatLive_playerEffects' : 'combatLive_monsterEffects',
                 'all'
             );
-            const buffs = config.getSetting('combatLive_buffIcons')
-                ? filterEffects(this.deps.getBuffs(side, index, now), mode)
-                : [];
+            const buffs =
+                mode !== 'none' && config.getSetting('combatLive_buffIcons')
+                    ? filterEffects(this.deps.getBuffs(side, index, now), mode)
+                    : [];
             this.syncIcons(entry, buffs, getSprite);
         }
 
@@ -3094,12 +3011,13 @@
             wrap.style.cssText = `position:relative; width:${size}px; height:${size}px; box-sizing:border-box; border:2px solid ${
             KIND_COLORS[buff.kind] || '#999'
         }; border-radius:4px; background:rgba(0,0,0,0.65); display:inline-flex; align-items:center; justify-content:center; color:#fff; font-size:${Math.round(size * 0.6)}px; overflow:visible;`;
+            const suffix = buff.abilityHrid?.split('/').pop() || '';
             // The tooltip is set once, so it does not flicker while a countdown ticks
             wrap.title = buff.symbol
                 ? i18n_js.t(`combatLive.${buff.id}`)
                 : buff.kind === 'status' && !buff.abilityHrid
                   ? i18n_js.t(`combatLive.status_${buff.status}`)
-                  : getAbilityName(buff.abilityHrid, buff.abilityHrid.split('/').pop());
+                  : getAbilityName(buff.abilityHrid, suffix);
 
             if (buff.symbol) {
                 const symbol = document.createElement('span');
@@ -3113,11 +3031,11 @@
                 svg.setAttribute('width', String(size - 4));
                 svg.setAttribute('height', String(size - 4));
                 const use = document.createElementNS(SVG_NS, 'use');
-                use.setAttribute('href', `${sprite}#${buff.abilityHrid.split('/').pop()}`);
+                use.setAttribute('href', `${sprite}#${suffix}`);
                 svg.appendChild(use);
                 wrap.appendChild(svg);
             } else {
-                wrap.append(buff.abilityHrid.split('/').pop().charAt(0).toUpperCase());
+                wrap.append(suffix.charAt(0).toUpperCase());
             }
 
             const label = document.createElement('span');
@@ -3189,7 +3107,7 @@
             this.observed = null;
             // monster index -> [{kind, text, at, foreign}], oldest first
             this.pending = new Map();
-            // splat element -> {signature, resolved}
+            // splat element -> resolved signature
             this.seen = new WeakMap();
             this.hidden = new Set();
         }
@@ -3265,7 +3183,7 @@
             }
             if (!area) return;
 
-            const units = [...area.querySelectorAll(UNIT_SELECTOR)];
+            const units = area.querySelectorAll(UNIT_SELECTOR);
             // The DOM and the roster disagree in size (a different view of the party): leave the cards alone
             if (units.length !== this.deps.rosterSize()) return;
             units.forEach((unit, index) => {
@@ -3282,18 +3200,17 @@
             }
             const signature = `${kind}:${splat.textContent}`;
             const known = this.seen.get(splat);
-            if (known?.signature === signature && known.resolved) return;
-            if (known && known.signature !== signature) this.release(splat);
+            if (known === signature) return;
+            if (known) this.release(splat);
 
             const list = this.pending.get(index) || [];
             const at = list.findIndex((entry) => entry.kind === kind && entry.text === splat.textContent);
             if (at === -1) {
                 // Not heard of (yet): leave it as it is and look again next time
-                this.seen.set(splat, { signature, resolved: false });
                 return;
             }
             const [entry] = list.splice(at, 1);
-            this.seen.set(splat, { signature, resolved: true });
+            this.seen.set(splat, signature);
             if (entry.foreign) {
                 splat.style.visibility = 'hidden';
                 this.hidden.add(splat);
@@ -3670,7 +3587,7 @@
 
     const NAME_WIDTH = 14;
 
-    const pad = (text, width) => (String(text).length > width ? String(text).slice(0, width) : String(text).padEnd(width));
+    const pad = (text, width) => String(text).slice(0, width).padEnd(width);
     const number$1 = (value) => formatters_js.formatLargeNumber(Math.round(value));
     const rate$1 = (value) => formatters_js.formatLargeNumber(value, 1);
 
@@ -3687,7 +3604,7 @@
         const party = summary.party || {};
         lines.push(`Party: ${rate$1(party.dps || 0)} dps | ${number$1(party.damage || 0)} damage | ${party.kills || 0} kills`);
 
-        const dealt = [...(summary.dealt || [])].filter((row) => row.damage > 0).sort((a, b) => b.damage - a.damage);
+        const dealt = (summary.dealt || []).filter((row) => row.damage > 0).sort((a, b) => b.damage - a.damage);
         dealt.forEach((row, index) => {
             const share = party.damage > 0 ? Math.round((row.damage / party.damage) * 100) : 0;
             lines.push(
@@ -3699,7 +3616,7 @@
             lines.push(`Not assigned to a player: ${Math.round((summary.unattributed.share || 0) * 100)}%`);
         }
 
-        const healers = [...(summary.healers || [])].filter((row) => row.healing > 0).sort((a, b) => b.healing - a.healing);
+        const healers = (summary.healers || []).filter((row) => row.healing > 0).sort((a, b) => b.healing - a.healing);
         if (healers.length) {
             lines.push('Healing:');
             for (const row of healers) {
@@ -3709,7 +3626,7 @@
             }
         }
 
-        const taken = [...(summary.players || [])].filter((row) => row.damage > 0).sort((a, b) => b.damage - a.damage);
+        const taken = (summary.players || []).filter((row) => row.damage > 0).sort((a, b) => b.damage - a.damage);
         if (taken.length) {
             lines.push('Damage taken:');
             for (const row of taken) {
@@ -3724,7 +3641,7 @@
     /**
      * Combat Live UI
      *
-     * One draggable floating panel with three tabs (Damage, Damage taken, Mana). The display logic is a
+     * One draggable floating panel with four tabs (Damage, Healing, Damage taken, Mana). The display logic is a
      * pure model builder (`buildTabModel`) so it can be tested without a DOM; the panel only turns that
      * model into elements. Text is always set with textContent: player and monster names come from the
      * game and are never interpolated into HTML.
@@ -3738,12 +3655,12 @@
     const TAB_KEY = 'combatLive_tab';
     const SECTIONS_KEY = 'combatLive_collapsedSections';
     const OPEN_SECTIONS_KEY = 'combatLive_openSections';
-    // Not worth the room until asked for
-    const FOLDED_BY_DEFAULT = new Set(['mana.optimizer']);
     const HIDDEN_COLUMNS_KEY = 'combatLive_hiddenColumns';
     const CHART_SECTION = 'damage.chart';
     const GRAPH_SECTION = 'damage.chart.graph';
     const OPTIMIZER_SECTION = 'mana.optimizer';
+    const FOLDED_BY_DEFAULT = new Set([OPTIMIZER_SECTION]);
+    const PACE_COLORS = { up: '#4ade80', down: '#f87171', flat: '#9aa4b2' };
     const REFRESH_MS = 500;
     // Each party member's tape is shorter than the single one, so several fit
     const PLAYER_TAPE_HEIGHT = 30;
@@ -3789,6 +3706,29 @@
      */
     const accuracy = ({ hits, misses }) => (hits > 0 ? percent((hits - misses) / hits) : '–');
 
+    function rankingRow(name, value, perSecond, total) {
+        return {
+            name: name || '?',
+            value,
+            valueText: number(value),
+            rateText: `${rate(perSecond)}/s`,
+            share: total > 0 ? value / total : 0,
+        };
+    }
+
+    async function readStoredSet(key) {
+        const values = await storage.get(key, STORAGE_STORE$4, []);
+        return new Set(Array.isArray(values) ? values : []);
+    }
+
+    function toggleMember(set, id) {
+        if (!set.delete(id)) set.add(id);
+    }
+
+    function formatHistoryDate(date) {
+        return new Date(date).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    }
+
     /**
      * Leave out a column until some row has something to show in it, so a table starts narrow and grows as
      * data arrives (no DPS or kill time before the first kill, no death columns before the first death).
@@ -3812,7 +3752,7 @@
     /**
      * Build what a tab shows from a BattleStats summary.
      * @param {Object} summary - BattleStats.getSummary()
-     * @param {string} tab - 'damage' | 'taken' | 'mana'
+     * @param {string} tab - 'damage' | 'healing' | 'taken' | 'mana'
      * @param {{showPartyDamage?: boolean}} [options] - showPartyDamage: split damage per party member in a party
      * @returns {{stats: Array<[string, string]>, secondary: ?{title: string, headers: string[], rows: Array<{kind: string, cells: string[]}>}, headers: string[], rows: Array<{kind: string, cells: string[]}>, note: string}}
      */
@@ -3840,13 +3780,7 @@
             ];
             model.keys = ['enemy', 'damage', 'dps', 'killTime', 'kills'];
             if (splitParty) {
-                model.ranking = summary.dealt.map((row) => ({
-                    name: row.name || '?',
-                    value: row.damage,
-                    valueText: number(row.damage),
-                    rateText: `${rate(row.dps)}/s`,
-                    share: party.damage > 0 ? row.damage / party.damage : 0,
-                }));
+                model.ranking = summary.dealt.map((row) => rankingRow(row.name, row.damage, row.dps, party.damage));
             }
             model.rows = monsters.map((monster) => ({
                 kind: 'row',
@@ -3948,7 +3882,8 @@
                 i18n_js.t('combatLive.colShare'),
             ];
             model.keys = ['player', 'healing', 'hps', 'share'];
-            for (const healer of [...healers].filter((row) => row.healing > 0).sort((a, b) => b.healing - a.healing)) {
+            const activeHealers = healers.filter((row) => row.healing > 0).sort((a, b) => b.healing - a.healing);
+            for (const healer of activeHealers) {
                 model.rows.push({
                     kind: 'player',
                     cells: [healer.name || '?', number(healer.healing), rate(healer.hps), percent(healer.healing / total)],
@@ -3966,14 +3901,8 @@
                 }
             }
             model.info = i18n_js.t('combatLive.healingInfo');
-            if (healers.filter((row) => row.healing > 0).length > 1) {
-                model.ranking = healers.map((row) => ({
-                    name: row.name || '?',
-                    value: row.healing,
-                    valueText: number(row.healing),
-                    rateText: `${rate(row.hps)}/s`,
-                    share: total > 0 ? row.healing / total : 0,
-                }));
+            if (activeHealers.length > 1) {
+                model.ranking = healers.map((row) => rankingRow(row.name, row.healing, row.hps, total));
             }
             if (!total) model.note = i18n_js.t('combatLive.noHealing');
         } else if (tab === 'taken') {
@@ -3988,13 +3917,9 @@
             model.keys = ['player', 'taken', 'perSecond', 'healed', 'deaths', 'deathsPerHour'];
             const takenTotal = players.reduce((sum, player) => sum + player.damage, 0);
             if (players.length > 1) {
-                model.ranking = players.map((player) => ({
-                    name: player.name || '?',
-                    value: player.damage,
-                    valueText: number(player.damage),
-                    rateText: `${rate(player.damageTakenPerSecond)}/s`,
-                    share: takenTotal > 0 ? player.damage / takenTotal : 0,
-                }));
+                model.ranking = players.map((row) =>
+                    rankingRow(row.name, row.damage, row.damageTakenPerSecond, takenTotal)
+                );
             }
             model.rows = players.map((player) => ({
                 kind: 'row',
@@ -4098,18 +4023,14 @@
             this.tab = await storage.get(TAB_KEY, STORAGE_STORE$4, 'damage');
             if (!TABS.includes(this.tab)) this.tab = 'damage';
             this.collapsed = Boolean(await storage.get(COLLAPSED_KEY, STORAGE_STORE$4, false));
-            const savedSections = await storage.get(SECTIONS_KEY, STORAGE_STORE$4, []);
-            this.collapsedSections = new Set(Array.isArray(savedSections) ? savedSections : []);
-            const savedOpen = await storage.get(OPEN_SECTIONS_KEY, STORAGE_STORE$4, []);
-            this.openSections = new Set(Array.isArray(savedOpen) ? savedOpen : []);
-            const savedColumns = await storage.get(HIDDEN_COLUMNS_KEY, STORAGE_STORE$4, []);
-            this.hiddenColumns = new Set(Array.isArray(savedColumns) ? savedColumns : []);
+            this.collapsedSections = await readStoredSet(SECTIONS_KEY);
+            this.openSections = await readStoredSet(OPEN_SECTIONS_KEY);
+            this.hiddenColumns = await readStoredSet(HIDDEN_COLUMNS_KEY);
             await this.deps?.history?.load();
             // cleanup() may have run while the saved state was loading
             if (!this.deps) return;
             this.unsubscribeHistory = this.deps.history?.onChange(() => {
-                this.lastSignature = '';
-                this.refresh();
+                this.invalidateAndRefresh();
             });
 
             this.buildPanel();
@@ -4143,8 +4064,7 @@
             background: rgba(0, 200, 150, 0.12); border-radius: 7px 7px 0 0; user-select: none;
         `;
             const title = this.textEl('span', i18n_js.t('combatLive.panelTitle'), 'font-weight:700; color:#00c896;');
-            // Your pace at a glance, whether the panel is open or folded: DPS now, how it compares with your
-            // average, and the last minute as a sparkline
+            // Average DPS, current pace and the last five minutes, even when the panel is folded.
             const summary = this.textEl('span', '', 'margin-left:auto; display:flex; align-items:center; gap:6px;');
             const summaryDps = this.textEl('span', '', 'color:#ddd; font-weight:600;');
             const summaryTrend = this.textEl('span', '', 'font-size:11px; font-weight:600;');
@@ -4154,8 +4074,7 @@
             summary.append(summaryDps, summaryTrend, sparkline);
             const resetButton = this.buttonEl('↺', i18n_js.t('combatLive.resetTooltip'), () => {
                 this.deps.onReset();
-                this.lastSignature = '';
-                this.refresh();
+                this.invalidateAndRefresh();
             });
             const copyButton = this.buttonEl('⧉', i18n_js.t('combatLive.copyRecordingTooltip'), () => this.copyRecording());
             copyButton.style.display = 'none';
@@ -4316,12 +4235,10 @@
 
         toggleSection(id) {
             if (FOLDED_BY_DEFAULT.has(id)) {
-                if (this.openSections.has(id)) this.openSections.delete(id);
-                else this.openSections.add(id);
+                toggleMember(this.openSections, id);
                 storage.set(OPEN_SECTIONS_KEY, [...this.openSections], STORAGE_STORE$4);
             } else {
-                if (this.collapsedSections.has(id)) this.collapsedSections.delete(id);
-                else this.collapsedSections.add(id);
+                toggleMember(this.collapsedSections, id);
                 storage.set(SECTIONS_KEY, [...this.collapsedSections], STORAGE_STORE$4);
             }
 
@@ -4332,6 +4249,10 @@
                 chart.content.style.display = collapsed ? 'none' : 'block';
             }
             // Re-render the tab on the next refresh, and redraw the chart now that it is showing again
+            this.invalidateAndRefresh();
+        }
+
+        invalidateAndRefresh() {
             this.lastSignature = '';
             this.refresh();
         }
@@ -4361,19 +4282,7 @@
         async copyRecording() {
             const recording = this.deps?.getRecording();
             if (!recording) return;
-            const button = this.elements.copyButton;
-            try {
-                await navigator.clipboard.writeText(recording);
-                button.textContent = '✓';
-            } catch (error) {
-                console.error('[CombatLive] Failed to copy recording:', error);
-                button.textContent = '✗';
-            }
-            this.timerRegistry.registerTimeout(
-                setTimeout(() => {
-                    button.textContent = '⧉';
-                }, 1500)
-            );
+            return this.copyText(recording, this.elements.copyButton, '⧉', 'recording');
         }
 
         selectTab(tab) {
@@ -4457,7 +4366,7 @@
                 config.getSetting('combatLive_showChart') !== false;
             const live = this.deps.getSummary({ includeChartDetails });
             this.updateSummary(live);
-            this.updateChart(this.viewing ? {} : live);
+            this.updateChart(live, includeChartDetails);
             if (this.collapsed) return;
             const summary = this.viewing ? this.viewing.summary : live;
 
@@ -4499,7 +4408,7 @@
             const pace = buildPaceModel(data);
             summaryDps.textContent = i18n_js.t('combatLive.headerSummary', { dps: rate(data.averageDps) });
             summaryTrend.textContent = `${pace.arrow} ${pace.percent}%`;
-            summaryTrend.style.color = { up: '#4ade80', down: '#f87171', flat: '#9aa4b2' }[pace.direction];
+            summaryTrend.style.color = PACE_COLORS[pace.direction];
             container.title = i18n_js.t('combatLive.headerTooltip', {
                 now: rate(data.currentDps),
                 average: rate(data.averageDps),
@@ -4514,15 +4423,12 @@
          * Redraw the DPS visual, or hide it when it does not apply (other tab, collapsed, setting off, or
          * no player to follow).
          * @param {Object} summary - BattleStats.getSummary()
+         * @param {boolean} includeChartDetails - Whether this refresh requested chart data
          */
-        updateChart(summary) {
+        updateChart(summary, includeChartDetails) {
             const chart = this.elements.chart;
-            const partyCharts = this.partyCharts(summary);
-            const visible =
-                this.tab === 'damage' &&
-                !this.collapsed &&
-                config.getSetting('combatLive_showChart') !== false &&
-                Boolean(summary.chart || partyCharts);
+            const partyCharts = includeChartDetails && this.partyCharts(summary);
+            const visible = includeChartDetails && Boolean(summary.chart || partyCharts);
             chart.block.style.display = visible ? 'block' : 'none';
             if (!visible) return;
             const folded = this.collapsedSections.has(CHART_SECTION);
@@ -4548,7 +4454,7 @@
 
             const data = summary.chart;
             const pace = buildPaceModel(data);
-            const trendColor = { up: '#4ade80', down: '#f87171', flat: '#9aa4b2' }[pace.direction];
+            const trendColor = PACE_COLORS[pace.direction];
             chart.paceNow.textContent = i18n_js.t('combatLive.dpsNow', { dps: rate(data.currentDps) });
             chart.paceTrend.textContent = i18n_js.t('combatLive.paceVsAverage', {
                 arrow: pace.arrow,
@@ -4669,7 +4575,7 @@
 
                 const pace = buildPaceModel(data);
                 block.pace.textContent = `${i18n_js.t('combatLive.dpsNow', { dps: rate(data.currentDps) })} ${pace.arrow} ${pace.percent}%`;
-                block.pace.style.color = { up: '#4ade80', down: '#f87171', flat: '#9aa4b2' }[pace.direction];
+                block.pace.style.color = PACE_COLORS[pace.direction];
                 if (folded) continue;
 
                 drawHitTape(block.canvas, buildTapeModel(data.hits, data.now), TAPE_WIDTH, PLAYER_TAPE_HEIGHT);
@@ -4723,25 +4629,19 @@
         }
 
         toggleColumn(id) {
-            if (this.hiddenColumns.has(id)) this.hiddenColumns.delete(id);
-            else this.hiddenColumns.add(id);
+            toggleMember(this.hiddenColumns, id);
             storage.set(HIDDEN_COLUMNS_KEY, [...this.hiddenColumns], STORAGE_STORE$4);
-            this.lastSignature = '';
-            this.refresh();
+            this.invalidateAndRefresh();
         }
 
         togglePicker(sectionId) {
-            if (this.openPickers.has(sectionId)) this.openPickers.delete(sectionId);
-            else this.openPickers.add(sectionId);
-            this.lastSignature = '';
-            this.refresh();
+            toggleMember(this.openPickers, sectionId);
+            this.invalidateAndRefresh();
         }
 
         toggleInfo(sectionId) {
-            if (this.openInfo.has(sectionId)) this.openInfo.delete(sectionId);
-            else this.openInfo.add(sectionId);
-            this.lastSignature = '';
-            this.refresh();
+            toggleMember(this.openInfo, sectionId);
+            this.invalidateAndRefresh();
         }
 
         /**
@@ -4831,18 +4731,15 @@
             controls.append(
                 field(i18n_js.t('combatLive.optimizerTarget'), target, (value) => {
                     this.optimizer.target = value >= 0 ? value : 0;
-                    this.lastSignature = '';
-                    this.refresh();
+                    this.invalidateAndRefresh();
                 }),
                 field(i18n_js.t('combatLive.optimizerSlots'), this.optimizer.slots, (value) => {
                     this.optimizer.slots = Math.max(1, Math.min(6, Math.round(value) || 1));
-                    this.lastSignature = '';
-                    this.refresh();
+                    this.invalidateAndRefresh();
                 }),
                 this.smallButton(i18n_js.t('combatLive.optimizerUseMine'), i18n_js.t('combatLive.optimizerUseMineTooltip'), () => {
                     this.optimizer.target = null;
-                    this.lastSignature = '';
-                    this.refresh();
+                    this.invalidateAndRefresh();
                 })
             );
             wrap.append(controls);
@@ -5071,13 +4968,14 @@
          * @param {string} text
          * @param {HTMLElement} button
          * @param {string} label - What the button says normally
+         * @param {string} [kind] - Source to identify in copy errors
          */
-        async copyText(text, button, label) {
+        async copyText(text, button, label, kind = 'results') {
             try {
                 await navigator.clipboard.writeText(text);
                 button.textContent = '✓';
             } catch (error) {
-                console.error('[CombatLive] Failed to copy results:', error);
+                console.error(`[CombatLive] Failed to copy ${kind}:`, error);
                 button.textContent = '✗';
             }
             this.timerRegistry.registerTimeout(
@@ -5117,7 +5015,7 @@
             const copy = this.smallButton(copyLabel, i18n_js.t('combatLive.copyResultsTooltip'), (button) => {
                 const source = this.viewing
                     ? { summary: this.viewing.summary, label: this.viewing.label, date: this.viewing.date }
-                    : { summary: this.deps.getSummary(), label: '', date: Date.now() };
+                    : { summary: this.deps.getSummary({ includeChartDetails: false }), label: '', date: Date.now() };
                 this.copyText(summaryToText(source.summary, source), button, copyLabel);
             });
             const past = this.smallButton(
@@ -5125,8 +5023,7 @@
                 i18n_js.t('combatLive.pastRunsTooltip'),
                 () => {
                     this.historyOpen = !this.historyOpen;
-                    this.lastSignature = '';
-                    this.refresh();
+                    this.invalidateAndRefresh();
                 }
             );
             row.append(copy, past);
@@ -5153,12 +5050,7 @@
                 row.style.cssText = `display:flex; align-items:center; gap:4px; padding:2px 4px; border-radius:3px; background:${
                 this.viewing?.id === entry.id ? 'rgba(0,200,150,0.15)' : 'rgba(255,255,255,0.04)'
             };`;
-                const when = new Date(entry.date).toLocaleString([], {
-                    month: 'short',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                });
+                const when = formatHistoryDate(entry.date);
                 const title = this.textEl(
                     'span',
                     `${entry.label || when} · ${formatters_js.timeReadable(entry.summary.seconds || 0)} · ${rate(entry.summary.party?.dps || 0)} DPS`,
@@ -5167,8 +5059,7 @@
                 title.title = entry.label ? when : i18n_js.t('combatLive.viewTooltip');
                 title.addEventListener('click', () => {
                     this.viewing = entry;
-                    this.lastSignature = '';
-                    this.refresh();
+                    this.invalidateAndRefresh();
                 });
 
                 const star = this.buttonEl(entry.favorite ? '★' : '☆', i18n_js.t('combatLive.favoriteTooltip'), () =>
@@ -5198,18 +5089,12 @@
             const banner = document.createElement('div');
             banner.style.cssText =
                 'display:flex; align-items:center; gap:6px; margin-bottom:6px; padding:3px 6px; border-radius:3px; background:rgba(0,200,150,0.15); font-size:11px;';
-            const when = new Date(this.viewing.date).toLocaleString([], {
-                month: 'short',
-                day: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit',
-            });
+            const when = formatHistoryDate(this.viewing.date);
             banner.append(
                 this.textEl('span', i18n_js.t('combatLive.viewingPast', { when: this.viewing.label || when }), 'flex:1;'),
                 this.smallButton(i18n_js.t('combatLive.backToLive'), i18n_js.t('combatLive.backToLive'), () => {
                     this.viewing = null;
-                    this.lastSignature = '';
-                    this.refresh();
+                    this.invalidateAndRefresh();
                 })
             );
             return banner;
@@ -5238,8 +5123,8 @@
      * Combat Live
      *
      * Live combat meters fed by the game's own battle messages: party damage (DPS and true DPS),
-     * damage taken, and mana. All state lives in BattleEventTracker / BattleStats (pure logic); this
-     * module only owns the WebSocket subscriptions and the panel lifecycle.
+     * healing, damage taken and mana. Coordinates battle tracking, buffs, recording, history and
+     * the panel and overlay lifecycles.
      */
 
 
@@ -5322,6 +5207,11 @@
             });
         }
 
+        getTrackedSelf() {
+            const selfId = String(dataManager.getCurrentCharacterId() ?? '');
+            return this.tracker.players.find((unit) => selfId && String(unit.id) === selfId);
+        }
+
         /**
          * What the mana food optimizer needs: the foods, their prices, and the viewer's own limits.
          * @param {Object} live - Summary already calculated for this refresh
@@ -5330,8 +5220,7 @@
         getManaFoodContext(live) {
             const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap;
             if (!itemDetailMap) return null;
-            const selfId = String(dataManager.getCurrentCharacterId() ?? '');
-            const self = this.tracker.players.find((unit) => selfId && String(unit.id) === selfId);
+            const self = this.getTrackedSelf();
             const spent = self ? live.players.find((row) => row.name === self.name) : null;
             const mode = marketData_js.getPricingMode('profit', 'buy');
             return {
@@ -5386,7 +5275,7 @@
          * Keep the finished session in the history, then start the meters over.
          */
         archiveAndReset() {
-            this.history.archive(this.stats.getSummary()).catch((error) => {
+            this.history.archive(this.stats.getSummary({ includeChartDetails: false })).catch((error) => {
                 console.error('[CombatLive] Failed to save the finished session:', error);
             });
             this.stats.reset();
@@ -5405,9 +5294,7 @@
             );
             this.stats.setPlayers(this.tracker.players.map((player) => player.name));
             this.stats.setLoadouts(this.tracker.players);
-            const selfId = String(dataManager.getCurrentCharacterId() ?? '');
-            const self = this.tracker.players.find((player) => selfId && String(player.id) === selfId);
-            this.stats.setSelf(self?.name ?? null);
+            this.stats.setSelf(this.getTrackedSelf()?.name ?? null);
             if (this.isRecording()) {
                 this.recorder.recordNewBattle(data, now, dataManager.getCurrentCharacterId());
             }
@@ -5430,15 +5317,7 @@
             const events = this.tracker.handleBattleUpdated(data);
             const hits = this.stats.record(events, now);
             ownDamageFilter.noteHits(hits, now);
-            this.buffs.record(events, now, {
-                p: this.tracker.players.map((unit) => ({
-                    index: unit.index,
-                    hp: unit.hp,
-                    curse: unit.curse,
-                    weaken: unit.weaken,
-                })),
-                m: this.tracker.monsters.map((unit) => ({ index: unit.index, hp: unit.hp })),
-            });
+            this.buffs.record(events, now, { p: this.tracker.players, m: this.tracker.monsters });
             this.lastMessageAt = now;
         }
 
@@ -5516,24 +5395,13 @@
          * Setup DOM observer to watch for navigation bar
          */
         setupObserver() {
-            // Wait for the minor navigation links container
-            this.unregisterObserver = domObserver.onClass(
-                'ExternalLinks',
-                'NavigationBar_minorNavigationLinks',
-                (container) => {
-                    if (!this.addedContainers.has(container)) {
-                        this.addLinks(container);
-                        this.addedContainers.add(container);
-                    }
-                }
-            );
-
-            // Check for existing container immediately
-            const existingContainer = document.querySelector('[class*="NavigationBar_minorNavigationLinks"]');
-            if (existingContainer && !this.addedContainers.has(existingContainer)) {
-                this.addLinks(existingContainer);
-                this.addedContainers.add(existingContainer);
-            }
+            const addOnce = (container) => {
+                if (!container || this.addedContainers.has(container)) return;
+                this.addLinks(container);
+                this.addedContainers.add(container);
+            };
+            this.unregisterObserver = domObserver.onClass('ExternalLinks', 'NavigationBar_minorNavigationLinks', addOnce);
+            addOnce(document.querySelector('[class*="NavigationBar_minorNavigationLinks"]'));
         }
 
         /**
@@ -5580,6 +5448,7 @@
         addLink(container, label, url) {
             const div = document.createElement('div');
             div.setAttribute('class', 'NavigationBar_minorNavigationLink__31K7Y');
+            div.dataset.mwiExternalLink = 'true';
             div.style.color = config.COLOR_ACCENT;
             div.style.cursor = 'pointer';
             div.textContent = label;
@@ -5601,19 +5470,7 @@
                 this.unregisterObserver = null;
             }
 
-            // Remove added links
-            const container = document.querySelector('[class*="NavigationBar_minorNavigationLinks"]');
-            if (container) {
-                const linksToRemove = container.querySelectorAll('[style*="cursor: pointer"]');
-                linksToRemove.forEach((link) => {
-                    // Only remove links we added (check if they have our color)
-                    if (link.style.color === config.COLOR_ACCENT) {
-                        link.remove();
-                    }
-                });
-            }
-
-            // Clear the WeakSet (create new instance)
+            document.querySelectorAll('[data-mwi-external-link]').forEach((link) => link.remove());
             this.addedContainers = new WeakSet();
             this.isInitialized = false;
         }
@@ -5744,6 +5601,10 @@
                 return;
             }
 
+            if (this.questsHandler) {
+                this.syncTutorialStyle();
+                return;
+            }
             dom_js.addStyles(NAV_CSS, NAV_STYLE_ID);
 
             this.questsHandler = () => this.syncTutorialStyle();
@@ -5835,27 +5696,28 @@
      */
     function explainWarningAt(start) {
         for (let el = start, depth = 0; el && depth <= MAX_ANCESTOR_DEPTH; el = el.parentElement, depth++) {
-            const ours = el.hasAttribute(MARK_ATTR);
-            if (!ours && el.getAttribute('title')) return;
+            const assigned = el.getAttribute(MARK_ATTR);
+            const title = el.getAttribute('title');
+            if (title && title !== assigned) {
+                if (assigned !== null) el.removeAttribute(MARK_ATTR);
+                return;
+            }
             // A hovered item's ancestors can include the entire inventory. Only direct text qualifies.
             const titleKey = warningTitleKey(ownText(el));
-
-            if (ours) {
-                // Re-check: the text may have been re-rendered since the title was set
-                if (titleKey) {
-                    el.title = i18n_js.t(titleKey);
-                    return;
+            if (!titleKey) {
+                if (assigned !== null) {
+                    el.removeAttribute('title');
+                    el.removeAttribute(MARK_ATTR);
                 }
-                el.removeAttribute('title');
-                el.removeAttribute(MARK_ATTR);
                 continue;
             }
+            if (assigned === null && el.closest(IGNORED_SELECTOR)) return;
 
-            if (!titleKey) continue;
-            if (el.closest(IGNORED_SELECTOR)) return;
-
-            el.title = i18n_js.t(titleKey);
-            el.setAttribute(MARK_ATTR, 'true');
+            const next = i18n_js.t(titleKey);
+            if (title !== next) {
+                el.setAttribute('title', next);
+                el.setAttribute(MARK_ATTR, next);
+            }
             return;
         }
     }
@@ -5877,7 +5739,7 @@
                 this.handler = null;
             }
             document.querySelectorAll(`[${MARK_ATTR}]`).forEach((el) => {
-                el.removeAttribute('title');
+                if (el.getAttribute('title') === el.getAttribute(MARK_ATTR)) el.removeAttribute('title');
                 el.removeAttribute(MARK_ATTR);
             });
         },
@@ -5982,12 +5844,25 @@
         return null;
     }
 
+    function clearIndicator(tab) {
+        tab.style.removeProperty('border-left');
+        tab.style.removeProperty('border-right');
+    }
+
+    function clearIndicators(tabList) {
+        tabList?.querySelectorAll('[role="tab"]').forEach(clearIndicator);
+    }
+
+    function isBeforeMidpoint(tab, clientX) {
+        const rect = tab.getBoundingClientRect();
+        return clientX < rect.left + rect.width / 2;
+    }
+
     class TabReorder {
         constructor() {
             this.isInitialized = false;
             this.savedOrder = null;
             this.unregisterHandlers = [];
-            this._dragLabel = null;
         }
 
         async initialize() {
@@ -5996,10 +5871,8 @@
 
             this.isInitialized = true;
 
-            // Load saved order
             this.savedOrder = await storage.getJSON(getStorageKey$1(), 'settings', null);
 
-            // Apply to existing tabs
             this._applyOrder();
 
             // Re-apply whenever React re-renders the tab container
@@ -6019,7 +5892,6 @@
             if (!tabList) return;
 
             const tabs = [...tabList.querySelectorAll('[role="tab"]')];
-            if (tabs.length === 0) return;
 
             if (this.savedOrder) {
                 for (const tab of tabs) {
@@ -6029,7 +5901,6 @@
                 }
             }
 
-            // Wire drag-and-drop on tabs not yet wired
             for (const tab of tabs) {
                 if (tab.dataset.mwiTabReorder) continue;
                 tab.dataset.mwiTabReorder = '1';
@@ -6047,42 +5918,22 @@
             tab.style.cursor = 'grab';
 
             tab.addEventListener('dragstart', (e) => {
-                this._dragLabel = tab.textContent.trim();
                 e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', this._dragLabel);
+                e.dataTransfer.setData('text/plain', tab.textContent.trim());
                 tab.style.opacity = '0.4';
             });
 
             tab.addEventListener('dragend', () => {
                 tab.style.opacity = '';
-                this._dragLabel = null;
-                // Clean all drop indicators
-                const tabList = findCharacterTabList();
-                if (tabList) {
-                    for (const t of tabList.querySelectorAll('[role="tab"]')) {
-                        t.style.removeProperty('border-left');
-                        t.style.removeProperty('border-right');
-                    }
-                }
+                clearIndicators(findCharacterTabList());
             });
 
             tab.addEventListener('dragover', (e) => {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'move';
 
-                // Show drop indicator
-                const rect = tab.getBoundingClientRect();
-                const midX = rect.left + rect.width / 2;
-                const isLeft = e.clientX < midX;
-
-                // Clear all indicators first
-                const tabList = tab.closest('[role="tablist"]');
-                if (tabList) {
-                    for (const t of tabList.querySelectorAll('[role="tab"]')) {
-                        t.style.removeProperty('border-left');
-                        t.style.removeProperty('border-right');
-                    }
-                }
+                const isLeft = isBeforeMidpoint(tab, e.clientX);
+                clearIndicators(tab.closest('[role="tablist"]'));
 
                 if (isLeft) {
                     tab.style.borderLeft = '2px solid #4a9eff';
@@ -6092,23 +5943,18 @@
             });
 
             tab.addEventListener('dragleave', () => {
-                tab.style.removeProperty('border-left');
-                tab.style.removeProperty('border-right');
+                clearIndicator(tab);
             });
 
             tab.addEventListener('drop', (e) => {
                 e.preventDefault();
-                tab.style.removeProperty('border-left');
-                tab.style.removeProperty('border-right');
+                clearIndicator(tab);
 
                 const draggedLabel = e.dataTransfer.getData('text/plain');
                 const targetLabel = tab.textContent.trim();
                 if (!draggedLabel || draggedLabel === targetLabel) return;
 
-                // Determine drop position (before or after target)
-                const rect = tab.getBoundingClientRect();
-                const midX = rect.left + rect.width / 2;
-                const dropBefore = e.clientX < midX;
+                const dropBefore = isBeforeMidpoint(tab, e.clientX);
 
                 // Build current visual order
                 const tabList = tab.closest('[role="tablist"]');
@@ -6120,33 +5966,16 @@
                     .sort((a, b) => a.order - b.order)
                     .map((t) => t.label);
 
-                // Remove dragged from current position
                 const newOrder = currentOrder.filter((l) => l !== draggedLabel);
 
-                // Insert at new position
                 const targetIdx = newOrder.indexOf(targetLabel);
                 if (targetIdx < 0) return;
+                newOrder.splice(dropBefore ? targetIdx : targetIdx + 1, 0, draggedLabel);
 
-                if (dropBefore) {
-                    newOrder.splice(targetIdx, 0, draggedLabel);
-                } else {
-                    newOrder.splice(targetIdx + 1, 0, draggedLabel);
-                }
-
-                // Save and apply
                 this.savedOrder = newOrder;
-                this._saveOrder(newOrder);
+                storage.setJSON(getStorageKey$1(), newOrder, 'settings', true);
                 this._applyOrder();
             });
-        }
-
-        /**
-         * Persist the tab order to storage.
-         * @param {Array<string>} order - Ordered array of tab labels
-         * @private
-         */
-        async _saveOrder(order) {
-            await storage.setJSON(getStorageKey$1(), order, 'settings', true);
         }
 
         disable() {
@@ -6155,15 +5984,13 @@
             }
             this.unregisterHandlers = [];
 
-            // Remove all CSS order and draggable attributes
             const tabList = findCharacterTabList();
             if (tabList) {
                 for (const tab of tabList.querySelectorAll('[role="tab"]')) {
                     tab.style.removeProperty('order');
                     tab.removeAttribute('draggable');
                     tab.style.removeProperty('cursor');
-                    tab.style.removeProperty('border-left');
-                    tab.style.removeProperty('border-right');
+                    clearIndicator(tab);
                     delete tab.dataset.mwiTabReorder;
                 }
             }
@@ -6176,15 +6003,9 @@
 
     var tabReorder$1 = {
         name: 'Tab Reorder',
-        initialize: async () => {
-            await tabReorder.initialize();
-        },
-        cleanup: () => {
-            tabReorder.disable();
-        },
-        disable: () => {
-            tabReorder.disable();
-        },
+        initialize: () => tabReorder.initialize(),
+        cleanup: () => tabReorder.disable(),
+        disable: () => tabReorder.disable(),
     };
 
     /**
@@ -6225,28 +6046,18 @@
 
         const itemSlug = itemHrid.split('/').pop();
 
-        // First pass: Look for production actions (outputItems)
-        const productionMatches = [];
-        for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.outputItems?.some((item) => item.itemHrid === itemHrid)) {
-                productionMatches.push(actionHrid);
+        const actions = Object.entries(gameData.actionDetailMap);
+        for (const [field, type] of [
+            ['outputItems', 'production'],
+            ['dropTable', 'gathering'],
+        ]) {
+            let first = null;
+            for (const [actionHrid, action] of actions) {
+                if (!action[field]?.some((item) => item.itemHrid === itemHrid)) continue;
+                if (actionHrid.split('/').pop() === itemSlug) return { actionHrid, type };
+                first ??= actionHrid;
             }
-        }
-        if (productionMatches.length > 0) {
-            const exact = productionMatches.find((a) => a.split('/').pop() === itemSlug);
-            return { actionHrid: exact || productionMatches[0], type: 'production' };
-        }
-
-        // Second pass: Look for gathering actions (dropTable)
-        const gatheringMatches = [];
-        for (const [actionHrid, action] of Object.entries(gameData.actionDetailMap)) {
-            if (action.dropTable?.some((drop) => drop.itemHrid === itemHrid)) {
-                gatheringMatches.push(actionHrid);
-            }
-        }
-        if (gatheringMatches.length > 0) {
-            const exact = gatheringMatches.find((a) => a.split('/').pop() === itemSlug);
-            return { actionHrid: exact || gatheringMatches[0], type: 'gathering' };
+            if (first !== null) return { actionHrid: first, type };
         }
 
         return null;
@@ -6284,15 +6095,88 @@
     }
 
     /**
+     * Track the marketplace roots seen by one observer. Check mutations against the
+     * current roots, including hidden duplicates and visibility changes on ancestors.
+     * Only discovery/removal of a panel needs a new document-wide query.
+     */
+    const PANEL_CLASS = 'MarketplacePanel_marketplacePanel';
+    const MARKETPLACE_PANEL_SELECTOR = `[class*="${PANEL_CLASS}"]`;
+    /**
+     * Return true only when an element and all element ancestors are actually visible.
+     * @param {HTMLElement} element
+     * @returns {boolean}
+     */
+    function isElementActuallyVisible(element) {
+        if (!element || element.nodeType !== 1 || !element.isConnected) return false;
+
+        for (let current = element; current; current = current.parentElement) {
+            if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false;
+            const style = window.getComputedStyle(current);
+            if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+        }
+
+        return true;
+    }
+
+    function isPanel(node) {
+        return node.getAttribute('class')?.includes(PANEL_CLASS) ?? false;
+    }
+
+    /**
+     * Create a filter for a body observer watching child lists and class/visibility
+     * attributes. Deliver every batch to this filter, even during a debounce window.
+     * @returns {(records: MutationRecord[]) => boolean}
+     */
+    function createMarketplaceMutationFilter() {
+        const readPanels = () => Array.from(document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR));
+        let panels = readPanels();
+        const rescan = () => {
+            panels = readPanels();
+            return true;
+        };
+
+        return (records) => {
+            let relevant = false;
+            for (const record of records) {
+                const target = record.target;
+                if (record.type === 'attributes') {
+                    // React can give an existing shell the marketplace class without adding a node.
+                    if (record.attributeName === 'class' && isPanel(target) !== panels.includes(target)) {
+                        return rescan();
+                    }
+                } else {
+                    if (record.removedNodes.length && panels.some((panel) => !panel.isConnected)) return rescan();
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType !== 1) continue;
+                        if (isPanel(node) || (node.childElementCount && node.querySelector(MARKETPLACE_PANEL_SELECTOR))) {
+                            return rescan();
+                        }
+                    }
+                }
+
+                if (!relevant) {
+                    for (const panel of panels) {
+                        if (panel.contains(target) || (record.type === 'attributes' && target.contains(panel))) {
+                            relevant = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            return relevant;
+        };
+    }
+
+    /**
      * Marketplace Buy Modal Autofill Utility
      * Session-aware autofill manager.  Each consumer calls createAutofillManager() to get
      * an instance, then drives it with startSession / arm / exitSession.
      *
      * Exported helpers:
      *   readMarketplaceRuntimeState()  — reads live Marketplace React component state via fiber
-     *   readMarketplaceItemIdentity()  — @deprecated, DOM-based; absent selector in current client
      *   createAutofillManager(observerId)
      */
+
 
     const MARKETPLACE_STATE_KEYS = ['marketTabKey', 'marketListingsView', 'itemHrid', 'enhancementLevel', 'isSell'];
     const REACT_FIBER_PREFIXES = ['__reactFiber$', '__reactInternalInstance$'];
@@ -6301,20 +6185,6 @@
 
     function hasMarketplaceStateSignature(state) {
         return state && typeof state === 'object' && MARKETPLACE_STATE_KEYS.every((key) => key in state);
-    }
-
-    function isElementVisible(element) {
-        if (!element || element.nodeType !== 1 || !element.isConnected) return false;
-
-        for (let current = element; current; current = current.parentElement) {
-            if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false;
-            const style = window.getComputedStyle(current);
-            if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     function getReactRootFiber() {
@@ -6406,13 +6276,9 @@
     }
 
     /**
-     * Read the live Marketplace React component state from the unique visible Marketplace panel.
-     * The selected component must be on that panel host fiber's bounded return ancestry.
-     *
-     * @returns {{ marketTabKey: string, marketListingsView: string, itemHrid: string|null,
-     *             enhancementLevel: number, enhancementLevelInput: number|undefined, isSell: boolean,
-     *             showPostListing: boolean|undefined, isPostNewListing: boolean|undefined,
-     *             isInstantOrder: boolean|undefined, quantityInput: *, priceInput: * }|null}
+     * Resolve a unique Marketplace owner along the bounded return ancestry of this element.
+     * @param {HTMLElement} element
+     * @returns {Object|null} Live component instance or null if ownership is ambiguous
      */
     function getMarketplaceRuntimeComponentFromElement(element) {
         let fiber = getReactFiberFromElement(element);
@@ -6607,11 +6473,11 @@
             const allInputs = Array.from(modal.querySelectorAll('input[type="number"], input[type="text"]'));
             if (allInputs.length === 1) return allInputs[0];
 
+            // Labels are localized by the game (zh: Quantity 数量 / Enhancement Level 强化等级);
+            // match the translated strings alongside the English ones.
+            const quantityLabel = translateGameName('marketplacePanel', 'quantity', 'Quantity');
+            const enhancementLabel = translateGameName('marketplacePanel', 'enhancementLevel', 'Enhancement Level');
             const labeled = allInputs.filter((input) => {
-                // Labels are localized by the game (zh: Quantity 数量 / Enhancement Level 强化等级);
-                // match the translated strings alongside the English ones.
-                const quantityLabel = translateGameName('marketplacePanel', 'quantity', 'Quantity');
-                const enhancementLabel = translateGameName('marketplacePanel', 'enhancementLevel', 'Enhancement Level');
                 let parent = input.parentElement;
                 for (let depth = 0; parent && depth < 4; depth += 1) {
                     const text = parent.textContent || '';
@@ -6627,7 +6493,7 @@
         }
 
         function isVisibleBuyModal(modal) {
-            if (!modal || !modal.isConnected || !isElementVisible(modal)) return false;
+            if (!isElementActuallyVisible(modal)) return false;
             const header = modal.querySelector('[class*="MarketplacePanel_header"]');
             if (!header) return false;
             const text = header.textContent?.trim() || '';
@@ -6717,12 +6583,9 @@
             delays.forEach((delay) => {
                 const timer = setTimeout(() => {
                     modalRetryTimers.delete(timer);
-                    if (!activeTarget || activeTarget.generation !== target.generation) return;
                     if (fillVerifiedModal(modal, target)) {
                         clearRetryTimers();
                     }
-                    // Keep the verified target armed after a bounded miss. A retained or unrelated
-                    // modal must not destroy the workflow; the next exact Buy modal can still fill.
                 }, delay);
                 modalRetryTimers.add(timer);
             });
@@ -6754,17 +6617,15 @@
      *
      * Centralized functions for resolving display names to HRIDs, plus locale-independent
      * resolution via icon sprite references (see below) - prefer the sprite-based functions
-     * over the name-based ones wherever a `<use>` element is reachable, since display names are
-     * translated client-side and the name-based functions below only ever match the client's
-     * English-language data, silently failing on any other game locale.
+     * over name-based matching where possible. Name lookups try translated and English
+     * display names before refined variants.
      */
 
 
     /**
      * Resolve an item HRID from its icon sprite `<use>` href (e.g.
-     * ".../items_sprite.<hash>.svg#redwood_log"), which is locale-independent - unlike items, the
-     * href's fragment IS the full remaining hrid segment (items have no sub-category prefix like
-     * actions/skills do), so no reverse map is needed - just validate it against itemDetailMap.
+     * ".../items_sprite.<hash>.svg#redwood_log"). The fragment follows /items/ directly,
+     * so validate the constructed HRID against itemDetailMap.
      * @param {string|null|undefined} href
      * @returns {string|null}
      */
@@ -6801,29 +6662,24 @@
      * @returns {string|null} Action HRID or null if not found
      */
     function getActionHridFromName(actionName) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.actionDetailMap) {
+        return lookupDisplayName(actionName, dataManager.getInitClientData()?.actionDetailMap, getActionName);
+    }
+
+    function lookupDisplayName(name, details, translate) {
+        if (!details) return null;
+        const entries = Object.entries(details);
+        function match(candidate) {
+            for (const [hrid, detail] of entries) {
+                if (translate(hrid, detail.name) === candidate || detail.name === candidate) return hrid;
+            }
             return null;
         }
-
-        // Try exact match first (English or translated)
-        for (const [hrid, detail] of Object.entries(gameData.actionDetailMap)) {
-            const displayName = getActionName(hrid, detail.name);
-            if (displayName === actionName || detail.name === actionName) {
-                return hrid;
-            }
+        const exact = match(name);
+        if (exact !== null) return exact;
+        for (const variant of getRefinedNameVariants(name)) {
+            const hrid = match(variant);
+            if (hrid !== null) return hrid;
         }
-
-        // Try ★ ↔ (R) variants for refined items
-        for (const variant of getRefinedNameVariants(actionName)) {
-            for (const [hrid, detail] of Object.entries(gameData.actionDetailMap)) {
-                const displayName = getActionName(hrid, detail.name);
-                if (displayName === variant || detail.name === variant) {
-                    return hrid;
-                }
-            }
-        }
-
         return null;
     }
 
@@ -6834,30 +6690,7 @@
      * @returns {string|null} Item HRID or null if not found
      */
     function getItemHridFromName(itemName) {
-        const gameData = dataManager.getInitClientData();
-        if (!gameData?.itemDetailMap) {
-            return null;
-        }
-
-        // Try exact match first (English or translated)
-        for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-            const displayName = getItemName(hrid, detail.name);
-            if (displayName === itemName || detail.name === itemName) {
-                return hrid;
-            }
-        }
-
-        // Try ★ ↔ (R) variants for refined items
-        for (const variant of getRefinedNameVariants(itemName)) {
-            for (const [hrid, detail] of Object.entries(gameData.itemDetailMap)) {
-                const displayName = getItemName(hrid, detail.name);
-                if (displayName === variant || detail.name === variant) {
-                    return hrid;
-                }
-            }
-        }
-
-        return null;
+        return lookupDisplayName(itemName, dataManager.getInitClientData()?.itemDetailMap, getItemName);
     }
 
     /**
@@ -7149,7 +6982,7 @@
 
     class TokenShopShortcuts {
         constructor() {
-            this.unregisterHandlers = [];
+            this.unregister = null;
             this.isInitialized = false;
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
         }
@@ -7158,10 +6991,9 @@
             if (this.isInitialized) return;
             this.isInitialized = true;
 
-            const unregister = domObserver.onClass('TokenShopShortcuts', 'Item_actionMenu', (actionMenu) => {
+            this.unregister = domObserver.onClass('TokenShopShortcuts', 'Item_actionMenu', (actionMenu) => {
                 this.injectButton(actionMenu);
             });
-            this.unregisterHandlers.push(unregister);
         }
 
         /**
@@ -7193,11 +7025,7 @@
             });
 
             // Sit above the native buttons, like the game's own Cowbell shop button
-            if (existingButton) {
-                actionMenu.insertBefore(button, existingButton);
-            } else {
-                actionMenu.appendChild(button);
-            }
+            actionMenu.insertBefore(button, existingButton);
         }
 
         /**
@@ -7230,8 +7058,8 @@
 
         cleanup() {
             this.timerRegistry.clearAll();
-            this.unregisterHandlers.forEach((unregister) => unregister());
-            this.unregisterHandlers = [];
+            this.unregister?.();
+            this.unregister = null;
             document.querySelectorAll(`.${BUTTON_CLASS}`).forEach((el) => el.remove());
             this.isInitialized = false;
         }
@@ -7268,7 +7096,6 @@
             return defaultValue;
         }
 
-        // Convert to string and normalize
         text = String(text).toLowerCase().trim();
 
         // Extract number from common patterns like "x5", "Amount: 1000"
@@ -7297,28 +7124,22 @@
             const lastPeriod = text.lastIndexOf('.');
             const lastComma = text.lastIndexOf(',');
             if (lastPeriod > lastComma) {
-                // Period is decimal: remove commas as thousands separators
                 text = text.replace(/,/g, '');
             } else {
-                // Comma is decimal: remove periods as thousands separators, replace comma with period
                 text = text.replace(/\./g, '').replace(',', '.');
             }
         } else if (hasComma) {
-            // Only commas: thousands separator if followed by exactly 3 digits at end, else decimal
             if (/,\d{3}$/.test(text)) {
                 text = text.replace(/,/g, '');
             } else {
                 text = text.replace(',', '.');
             }
         } else if (hasPeriod) {
-            // Only periods: thousands separator if followed by exactly 3 digits at end, else decimal
             if (/\.\d{3}$/.test(text)) {
                 text = text.replace(/\./g, '');
             }
-            // else leave as-is (valid decimal like "1.5")
         }
 
-        // Remove remaining whitespace separators
         text = text.replace(/\s/g, '');
 
         // Handle K/M/B/T suffixes (must end with the suffix letter)
@@ -7667,12 +7488,6 @@
             await this._save(deduped);
             return removedCount;
         }
-
-        async clearHistory() {
-            const key = this._getKey();
-            if (!key) return;
-            await storage.delete(key, STORE_NAME$4);
-        }
     }
 
     const lootLogHistory = new LootLogHistory();
@@ -7891,7 +7706,7 @@
          * @returns {Object|null} Log data object or null if extraction fails
          */
         extractLogData(index, totalCount) {
-            if (!this.currentLootLogData || !Array.isArray(this.currentLootLogData)) {
+            if (!Array.isArray(this.currentLootLogData)) {
                 return null;
             }
 
@@ -7962,7 +7777,7 @@
          * @returns {number} Average time in seconds, or 0 if invalid
          */
         calculateAverageTime(startTime, endTime, actionCount) {
-            if (!startTime || !endTime || !actionCount || actionCount === 0) {
+            if (!startTime || !endTime || !actionCount) {
                 return 0;
             }
 
@@ -7979,7 +7794,7 @@
          * @returns {number} Daily output value, or 0 if invalid
          */
         calculateDailyOutput(totalValue, durationSeconds) {
-            if (!totalValue || !durationSeconds || durationSeconds === 0) {
+            if (!totalValue || !durationSeconds) {
                 return 0;
             }
 
@@ -7992,7 +7807,7 @@
          * @returns {string} Formatted duration string
          */
         formatDuration(seconds) {
-            if (seconds === 0 || !seconds) return '—';
+            if (!seconds) return '—';
             if (seconds < 60) return i18n_js.t('lootLogStats.durationSubSecond', { seconds: formatters_js.formatFixed(seconds, 2) });
 
             const h = Math.floor(seconds / 3600);
@@ -8019,11 +7834,9 @@
 
             if (!logData || !logData.drops) return;
 
-            // Calculate total value
             const { askTotal, bidTotal, hasOutlierPrice } = this.calculateTotalValue(logData.drops);
             const totalXp = this.calculateTotalXp(logData.xpGains);
 
-            // Create wrapper div
             const wrapper = document.createElement('div');
             wrapper.className = 'mwi-loot-log-value';
             wrapper.style.cssText = 'float: right; margin-left: 8px; text-align: right;';
@@ -8051,7 +7864,6 @@
             header.style.cursor = 'pointer';
             wrapper.appendChild(header);
 
-            // Create details container (hidden by default)
             const details = this.buildItemBreakdown(logData.drops);
             details.style.display = 'none';
             wrapper.appendChild(details);
@@ -8156,15 +7968,12 @@
                     hrid: baseHrid,
                     name,
                     count,
-                    askPerItem,
-                    bidPerItem,
                     askTotal: askPerItem * count,
                     bidTotal: bidPerItem * count,
                     isOutlier,
                 });
             }
 
-            // Sort by ask total descending
             items.sort((a, b) => b.askTotal - a.askTotal);
 
             // Build rows
@@ -8236,7 +8045,10 @@
          * @returns {SVGElement|null} SVG element or null if sprite URL unavailable
          */
         createItemIcon(itemHrid, size) {
-            const spriteUrl = this.getItemsSpriteUrl();
+            return this._spriteIcon(this.getItemsSpriteUrl(), itemHrid, size);
+        }
+
+        _spriteIcon(spriteUrl, hrid, size, titleText) {
             if (!spriteUrl) return null;
 
             const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -8244,8 +8056,13 @@
             svg.setAttribute('height', String(size));
             svg.style.flexShrink = '0';
 
+            if (titleText !== undefined) {
+                const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+                title.textContent = titleText;
+                svg.appendChild(title);
+            }
             const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-            const iconName = itemHrid.split('/').pop();
+            const iconName = hrid.split('/').pop();
             use.setAttribute('href', `${spriteUrl}#${iconName}`);
             svg.appendChild(use);
 
@@ -8257,13 +8074,7 @@
          * @returns {string|null} Sprite URL or null
          */
         getItemsSpriteUrl() {
-            if (!this.itemsSpriteUrl) {
-                const el = document.querySelector('use[href*="items_sprite"]');
-                if (el) {
-                    const href = el.getAttribute('href');
-                    this.itemsSpriteUrl = href ? href.split('#')[0] : null;
-                }
-            }
+            this.itemsSpriteUrl ||= dom_js.findItemsSpriteUrl();
             return this.itemsSpriteUrl;
         }
 
@@ -8614,20 +8425,7 @@
          * @returns {SVGElement|null}
          */
         createActionIcon(actionHrid, size) {
-            const spriteUrl = this.getActionsSpriteUrl();
-            if (!spriteUrl) return null;
-
-            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            svg.setAttribute('width', String(size));
-            svg.setAttribute('height', String(size));
-            svg.style.flexShrink = '0';
-
-            const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-            const iconName = actionHrid.split('/').pop();
-            use.setAttribute('href', `${spriteUrl}#${iconName}`);
-            svg.appendChild(use);
-
-            return svg;
+            return this._spriteIcon(this.getActionsSpriteUrl(), actionHrid, size);
         }
 
         /**
@@ -8706,14 +8504,7 @@
          * (re)build the overlay, replacing any overlay already shown.
          */
         showAnalyticsOverlay() {
-            if (this.analyticsOverlay) {
-                this.analyticsOverlay.remove();
-                this.analyticsOverlay = null;
-            }
-            if (this.analyticsEscapeHandler) {
-                document.removeEventListener('keydown', this.analyticsEscapeHandler);
-                this.analyticsEscapeHandler = null;
-            }
+            this.closeAnalyticsPanel();
 
             const rows = aggregatePivotRows(this.analyticsEntries || [], { splitLabyrinthRuns: this.splitLabyrinthRuns });
             const enriched = rows.map((row) => this.enrichAnalyticsRow(row));
@@ -8741,7 +8532,7 @@
         }
 
         /**
-         * Derive display/value/rate fields for one pivot row (pure computation over raw sums).
+         * Enrich a pivot row with live prices, localized names and rates.
          * @param {Object} row - Raw aggregated row from aggregatePivotRows()
          * @returns {Object}
          */
@@ -9068,29 +8859,19 @@
             }
             tr.appendChild(xpCell);
 
-            const valueCell = this.buildAnalyticsCell(
-                entry.askTotal === 0 && entry.bidTotal === 0
-                    ? '—'
-                    : `${formatters_js.formatLargeNumber(entry.askTotal, 1)}/${formatters_js.formatLargeNumber(entry.bidTotal, 1)}` +
-                          (entry.hasOutlierPrice ? ' ⚠' : '')
-            );
-            valueCell.style.color = config.COLOR_GOLD;
-            if (entry.hasOutlierPrice) {
-                valueCell.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
+            for (const [ask, bid] of [
+                [entry.askTotal, entry.bidTotal],
+                [entry.goldPerHourAsk, entry.goldPerHourBid],
+            ]) {
+                const text =
+                    ask === 0 && bid === 0
+                        ? '—'
+                        : `${formatters_js.formatLargeNumber(ask, 1)}/${formatters_js.formatLargeNumber(bid, 1)}` + (entry.hasOutlierPrice ? ' ⚠' : '');
+                const cell = this.buildAnalyticsCell(text);
+                cell.style.color = config.COLOR_GOLD;
+                if (entry.hasOutlierPrice) cell.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
+                tr.appendChild(cell);
             }
-            tr.appendChild(valueCell);
-
-            const goldPerHourCell = this.buildAnalyticsCell(
-                entry.goldPerHourAsk === 0 && entry.goldPerHourBid === 0
-                    ? '—'
-                    : `${formatters_js.formatLargeNumber(entry.goldPerHourAsk, 1)}/${formatters_js.formatLargeNumber(entry.goldPerHourBid, 1)}` +
-                          (entry.hasOutlierPrice ? ' ⚠' : '')
-            );
-            goldPerHourCell.style.color = config.COLOR_GOLD;
-            if (entry.hasOutlierPrice) {
-                goldPerHourCell.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
-            }
-            tr.appendChild(goldPerHourCell);
 
             const detailRow = document.createElement('tr');
             const detailCell = document.createElement('td');
@@ -9192,23 +8973,7 @@
          */
         createSkillIcon(skillHrid, size) {
             const spriteUrl = this.getSkillsSpriteUrl();
-            if (!spriteUrl) return null;
-
-            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            svg.setAttribute('width', String(size));
-            svg.setAttribute('height', String(size));
-            svg.style.flexShrink = '0';
-
-            const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-            title.textContent = this.getSkillName(skillHrid);
-            svg.appendChild(title);
-
-            const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-            const iconName = skillHrid.split('/').pop();
-            use.setAttribute('href', `${spriteUrl}#${iconName}`);
-            svg.appendChild(use);
-
-            return svg;
+            return spriteUrl && this._spriteIcon(spriteUrl, skillHrid, size, this.getSkillName(skillHrid));
         }
 
         /**
@@ -9262,7 +9027,7 @@
             this.timerRegistry.clearAll();
 
             // Reset state
-            this.processedLogs = new WeakSet();
+            this.processedLogs = new WeakMap();
             this.currentLootLogData = null;
             this.itemsSpriteUrl = null;
             this.actionsSpriteUrl = null;
@@ -9313,22 +9078,13 @@
         }
 
         /**
-         * Get current level of a house room
-         * @param {string} houseRoomHrid - House room HRID (e.g., "/house_rooms/brewery")
-         * @returns {number} Current level (0-8)
-         */
-        getCurrentRoomLevel(houseRoomHrid) {
-            return dataManager.getHouseRoomLevel(houseRoomHrid);
-        }
-
-        /**
          * Calculate cost for a single level upgrade
          * @param {string} houseRoomHrid - House room HRID
          * @param {number} targetLevel - Target level (1-8)
          * @param {Map} [prices] - Quotes shared only within one cumulative cost calculation
-         * @returns {Promise<Object>} Cost breakdown
+         * @returns {Object} Cost breakdown
          */
-        async calculateLevelCost(houseRoomHrid, targetLevel, prices = new Map()) {
+        calculateLevelCost(houseRoomHrid, targetLevel, prices = new Map()) {
             const initData = dataManager.getInitClientData();
             if (!initData || !initData.houseRoomDetailMap) {
                 throw new Error('Game data not loaded');
@@ -9344,7 +9100,6 @@
                 throw new Error(`No upgrade costs for level ${targetLevel}`);
             }
 
-            // Calculate costs
             let totalCoins = 0;
             const materials = [];
 
@@ -9353,7 +9108,7 @@
                     totalCoins = item.count;
                 } else {
                     if (!prices.has(item.itemHrid)) {
-                        prices.set(item.itemHrid, await this.getItemMarketPrice(item.itemHrid));
+                        prices.set(item.itemHrid, this.getItemMarketPrice(item.itemHrid));
                     }
                     const { price: marketPrice, isOutlier } = prices.get(item.itemHrid);
                     materials.push({
@@ -9366,16 +9121,7 @@
                 }
             }
 
-            const totalMaterialValue = materials.reduce((sum, m) => sum + m.totalValue, 0);
-            const totalIsOutlier = materials.some((m) => m.isOutlier);
-
-            return {
-                level: targetLevel,
-                coins: totalCoins,
-                materials: materials,
-                totalValue: totalCoins + totalMaterialValue,
-                totalIsOutlier,
-            };
+            return { coins: totalCoins, materials };
         }
 
         /**
@@ -9400,17 +9146,15 @@
             // Reuse a material's quote across levels, never across refreshes.
             const prices = new Map();
             for (let level = currentLevel + 1; level <= targetLevel; level++) {
-                const levelCost = await this.calculateLevelCost(houseRoomHrid, level, prices);
+                const levelCost = this.calculateLevelCost(houseRoomHrid, level, prices);
 
                 totalCoins += levelCost.coins;
 
-                // Aggregate materials
                 for (const material of levelCost.materials) {
                     if (materialMap.has(material.itemHrid)) {
                         const existing = materialMap.get(material.itemHrid);
                         existing.count += material.count;
                         existing.totalValue += material.totalValue;
-                        existing.isOutlier = existing.isOutlier || material.isOutlier;
                     } else {
                         materialMap.set(material.itemHrid, { ...material });
                     }
@@ -9434,40 +9178,18 @@
         /**
          * Get market price for an item (uses 'ask' price for buying materials)
          * @param {string} itemHrid - Item HRID
-         * @returns {Promise<{price: number, isOutlier: boolean}>} Market price and outlier flag
+         * @returns {{price: number, isOutlier: boolean}} Market price and outlier flag
          */
-        async getItemMarketPrice(itemHrid) {
-            // Use 'ask' mode since house upgrades involve buying materials
+        getItemMarketPrice(itemHrid) {
             const { value: price, isOutlier } = marketData_js.getItemPriceOutlierInfo(itemHrid, { mode: 'ask' });
 
             if (price === null || price === 0) {
-                // Fallback to vendor price from game data
                 const initData = dataManager.getInitClientData();
                 const itemData = initData?.itemDetailMap?.[itemHrid];
                 return { price: itemData?.sellPrice || 0, isOutlier: false };
             }
 
             return { price, isOutlier };
-        }
-
-        /**
-         * Get player's inventory count for an item
-         * @param {string} itemHrid - Item HRID
-         * @returns {number} Item count in inventory
-         */
-        getInventoryCount(itemHrid) {
-            const inventory = dataManager.getInventory();
-            if (!inventory) return 0;
-
-            // Only count items in inventory (not equipped) with no enhancement
-            // Enhanced items and equipped items cannot be used for house construction
-            const item = inventory.find(
-                (i) =>
-                    i.itemHrid === itemHrid &&
-                    i.itemLocationHrid === '/item_locations/inventory' &&
-                    (!i.enhancementLevel || i.enhancementLevel === 0)
-            );
-            return item ? item.count : 0;
         }
 
         /**
@@ -9497,63 +9219,6 @@
     const houseCostCalculator = new HouseCostCalculator();
 
     /**
-     * Track the marketplace roots seen by one observer. Check mutations against the
-     * current roots, including hidden duplicates and visibility changes on ancestors.
-     * Only discovery/removal of a panel needs a new document-wide query.
-     */
-    const PANEL_CLASS = 'MarketplacePanel_marketplacePanel';
-    const MARKETPLACE_PANEL_SELECTOR = `[class*="${PANEL_CLASS}"]`;
-
-    function isPanel(node) {
-        return node.getAttribute('class')?.includes(PANEL_CLASS) ?? false;
-    }
-
-    /**
-     * Create a filter for a body observer watching child lists and class/visibility
-     * attributes. Deliver every batch to this filter, even during a debounce window.
-     * @returns {(records: MutationRecord[]) => boolean}
-     */
-    function createMarketplaceMutationFilter() {
-        const readPanels = () => Array.from(document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR));
-        let panels = readPanels();
-        const rescan = () => {
-            panels = readPanels();
-            return true;
-        };
-
-        return (records) => {
-            let relevant = false;
-            for (const record of records) {
-                const target = record.target;
-                if (record.type === 'attributes') {
-                    // React can give an existing shell the marketplace class without adding a node.
-                    if (record.attributeName === 'class' && isPanel(target) !== panels.includes(target)) {
-                        return rescan();
-                    }
-                } else {
-                    if (record.removedNodes.length && panels.some((panel) => !panel.isConnected)) return rescan();
-                    for (const node of record.addedNodes) {
-                        if (node.nodeType !== 1) continue;
-                        if (isPanel(node) || (node.childElementCount && node.querySelector(MARKETPLACE_PANEL_SELECTOR))) {
-                            return rescan();
-                        }
-                    }
-                }
-
-                if (!relevant) {
-                    for (const panel of panels) {
-                        if (panel.contains(target) || (record.type === 'attributes' && target.contains(panel))) {
-                            relevant = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            return relevant;
-        };
-    }
-
-    /**
      * Marketplace Custom Tabs Utility
      * Provides shared functionality for creating and managing custom marketplace tabs
      * Used by missing materials features (actions, houses, etc.)
@@ -9576,36 +9241,20 @@
     }
 
     /**
-     * Return true only when an element and all element ancestors are actually visible.
-     * @param {HTMLElement} element
-     * @returns {boolean}
-     */
-    function isElementActuallyVisible(element) {
-        if (!element || element.nodeType !== 1 || !element.isConnected) return false;
-
-        for (let current = element; current; current = current.parentElement) {
-            if (current.hidden || current.getAttribute('aria-hidden') === 'true') return false;
-            const style = window.getComputedStyle(current);
-            if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
-        }
-
-        return true;
-    }
-
-    /**
-     * Collect every visible native Marketplace tab container currently in the DOM.
+     * Collect native Marketplace tab containers. Only tab installation includes hidden panels.
      * Exposed separately from getVisibleMarketplaceTabContainer so diagnostics can report
      * *how many* candidates were found (0 vs 2+) instead of just the collapsed null.
+     * @param {boolean} [visibleOnly=true]
      * @returns {Set<HTMLElement>}
      */
-    function getMarketplaceTabContainerCandidates() {
+    function getMarketplaceTabContainerCandidates(visibleOnly = true) {
         const candidates = new Set();
 
         for (const panel of document.querySelectorAll(MARKETPLACE_PANEL_SELECTOR)) {
-            if (!isElementActuallyVisible(panel)) continue;
+            if (visibleOnly && !isElementActuallyVisible(panel)) continue;
 
             for (const tabsContainer of panel.querySelectorAll('.MuiTabs-flexContainer[role="tablist"]')) {
-                if (!isElementActuallyVisible(tabsContainer)) continue;
+                if (visibleOnly && !isElementActuallyVisible(tabsContainer)) continue;
                 const hasNativeTab = Array.from(tabsContainer.children).some((tab) => {
                     const text = tab.textContent || '';
                     return (
@@ -9755,7 +9404,6 @@
         tab.removeAttribute('id');
         tab.removeAttribute('aria-controls');
         tab.setAttribute('data-item-hrid', material.itemHrid);
-        tab.setAttribute('data-missing-quantity', material.missing.toString());
         if (forceActionable) tab.setAttribute('data-mwi-force-actionable', 'true');
         if (owner) tab.setAttribute('data-mwi-tab-owner', owner);
 
@@ -9765,16 +9413,7 @@
             badgeSpan.innerHTML = buildTabBadgeHtml(material);
         }
 
-        // Disable non-tradeable and already-complete tabs.
-        if (!material.isTradeable || (material.missing <= 0 && !forceActionable)) {
-            tab.style.opacity = material.isTradeable ? '0.7' : '0.5';
-            tab.style.cursor = 'not-allowed';
-            tab.setAttribute('aria-disabled', 'true');
-        } else {
-            tab.style.opacity = '1';
-            tab.style.cursor = 'pointer';
-            tab.setAttribute('aria-disabled', 'false');
-        }
+        applyMaterialState(tab, material, forceActionable);
 
         // Remove selected state
         tab.classList.remove('Mui-selected');
@@ -9820,9 +9459,11 @@
 
         badgeSpan.innerHTML = buildTabBadgeHtml(material);
 
-        tab.setAttribute('data-missing-quantity', material.missing.toString());
+        applyMaterialState(tab, material, tab.getAttribute('data-mwi-force-actionable') === 'true');
+    }
 
-        const forceActionable = tab.getAttribute('data-mwi-force-actionable') === 'true';
+    function applyMaterialState(tab, material, forceActionable) {
+        tab.setAttribute('data-missing-quantity', material.missing.toString());
         if (!material.isTradeable || (material.missing <= 0 && !forceActionable)) {
             tab.style.opacity = material.isTradeable ? '0.7' : '0.5';
             tab.style.cursor = 'not-allowed';
@@ -9947,16 +9588,8 @@
         return null;
     }
 
-    /**
-     * Diagnostic-only: native-tab selection markers, for a one-line comparison of the state at
-     * different moments (armed / first invalid / now).
-     * @returns {string}
-     */
-    function summarizeNativeTabMarkers() {
-        const candidates = getMarketplaceTabContainerCandidates();
-        if (candidates.size !== 1) return `${candidates.size} visible marketplace tab container(s)`;
-        const container = candidates.values().next().value;
-        const states = Array.from(container.children)
+    function nativeTabStates(container) {
+        return Array.from(container.children)
             .filter(
                 (tab) =>
                     tab.getAttribute('role') === 'tab' &&
@@ -9967,6 +9600,18 @@
                 (tab) =>
                     `"${(tab.textContent || '').trim()}" aria-selected=${tab.getAttribute('aria-selected')} Mui-selected=${tab.classList.contains('Mui-selected')}`
             );
+    }
+
+    /**
+     * Diagnostic-only: native-tab selection markers, for a one-line comparison of the state at
+     * different moments (armed / first invalid / now).
+     * @returns {string}
+     */
+    function summarizeNativeTabMarkers() {
+        const candidates = getMarketplaceTabContainerCandidates();
+        if (candidates.size !== 1) return `${candidates.size} visible marketplace tab container(s)`;
+        const container = candidates.values().next().value;
+        const states = nativeTabStates(container);
         return states.join('; ') || 'no native tabs found';
     }
 
@@ -10041,35 +9686,14 @@
      * Setup marketplace cleanup observer.
      * Uses MutationObserver for prompt close/remount detection, with polling as a fallback.
      *
-     * Accepts either the legacy call signature:
-     *   setupMarketplaceCleanupObserver(onCleanup, tabsArray)
-     *
-     * Or a new single-object signature:
-     *   setupMarketplaceCleanupObserver({ owner, onTabsGone, invalidStateGraceMs })
-     *   where onTabsGone is called when the owner's tabs are missing from the current
-     *   unique visible Marketplace tablist or the marketplace panel becomes hidden.
-     *   invalidStateGraceMs optionally tolerates a brief React remount gap.
-     *
-     * @param {Function|Object} onCleanupOrOpts
-     * @param {Array} [tabsArray]
+     * @param {Object} options
+     * @param {string} options.owner - Owner whose tabs must remain on the visible Market Listings tablist
+     * @param {Function} options.onTabsGone - Called when the owner loses its tabs or the marketplace closes
+     * @param {number} [options.invalidStateGraceMs=0] - Time to allow for a React remount
      * @returns {Function} Unregister function
      */
-    function setupMarketplaceCleanupObserver(onCleanupOrOpts, tabsArray) {
-        let owner = null;
-        let onTabsGone = null;
-        let legacyTabsArray = null;
-        let invalidStateGraceMs = 0;
-
-        if (typeof onCleanupOrOpts === 'function') {
-            // Legacy signature
-            onTabsGone = onCleanupOrOpts;
-            legacyTabsArray = tabsArray;
-        } else {
-            owner = onCleanupOrOpts?.owner || null;
-            onTabsGone = onCleanupOrOpts?.onTabsGone || null;
-            invalidStateGraceMs = Math.max(0, Number(onCleanupOrOpts?.invalidStateGraceMs) || 0);
-        }
-
+    function setupMarketplaceCleanupObserver({ owner, onTabsGone, invalidStateGraceMs: grace = 0 }) {
+        const invalidStateGraceMs = Math.max(0, Number(grace) || 0);
         let pollInterval = null;
         let mutationObserver = null;
         let invalidStateTimer = null;
@@ -10099,11 +9723,6 @@
                 return ownerTabs.some((tab) => tab.isConnected && isElementActuallyVisible(tab));
             }
 
-            if (legacyTabsArray) {
-                if (legacyTabsArray.length === 0) return true;
-                return legacyTabsArray.some((tab) => document.body.contains(tab));
-            }
-
             return true;
         }
 
@@ -10125,24 +9744,13 @@
                 // Full per-native-tab breakdown, not just "was something selected" - distinguishes a
                 // genuine tab switch (My Listings now selected) from both native tabs losing their
                 // selected marker simultaneously (a render/reconciliation glitch, not user action).
-                const nativeTabs = Array.from(container.children).filter(
-                    (tab) =>
-                        tab.getAttribute('role') === 'tab' &&
-                        !tab.hasAttribute('data-mwi-custom-tab') &&
-                        !tab.hasAttribute('data-mwi-shrine-tab')
-                );
-                const states = nativeTabs
-                    .map(
-                        (tab) =>
-                            `"${tab.textContent}" aria-selected=${tab.getAttribute('aria-selected')} Mui-selected=${tab.classList.contains('Mui-selected')}`
-                    )
-                    .join('; ');
+                const states = nativeTabStates(container).join('; ');
                 return `Market Listings tab not selected (native tabs: ${states || 'none found'})`;
             }
             if (owner) {
                 return `no connected/visible custom tabs remain for owner "${owner}"`;
             }
-            return 'legacy tabsArray no longer in document';
+            return 'no marketplace owner';
         }
 
         // Diagnostic-only: renders the captured mutation trail (see poll()) so the warning below
@@ -10177,22 +9785,24 @@
             ].join('\n');
         }
 
+        function reportInvalidState() {
+            invalidStateNotified = true;
+            console.warn(buildCleanupReport());
+            onTabsGone();
+        }
+
         function notifyInvalidState() {
             if (invalidStateNotified || invalidStateTimer || !onTabsGone) return;
 
             if (invalidStateGraceMs <= 0) {
-                invalidStateNotified = true;
-                console.warn(buildCleanupReport());
-                onTabsGone();
+                reportInvalidState();
                 return;
             }
 
             invalidStateTimer = setTimeout(() => {
                 invalidStateTimer = null;
                 if (isStopped || invalidStateNotified || hasValidState()) return;
-                invalidStateNotified = true;
-                console.warn(buildCleanupReport());
-                onTabsGone();
+                reportInvalidState();
             }, invalidStateGraceMs);
         }
 
@@ -10232,11 +9842,9 @@
         const markersAtArm = summarizeNativeTabMarkers();
 
         if (document.body && typeof MutationObserver === 'function') {
-            // Legacy callers may track tabs outside the panel. Owner-based workflows
-            // only need to validate when a panel or one of its ancestors changes.
-            const affectsMarketplace = owner ? createMarketplaceMutationFilter() : null;
+            const affectsMarketplace = createMarketplaceMutationFilter();
             mutationObserver = new MutationObserver((mutations) => {
-                if (!affectsMarketplace || affectsMarketplace(mutations)) poll(mutations);
+                if (affectsMarketplace(mutations)) poll(mutations);
             });
             mutationObserver.observe(document.body, {
                 childList: true,
@@ -10392,7 +10000,6 @@
 
     class HouseCostDisplay {
         constructor() {
-            this.isActive = false;
             this.currentModalContent = null;
             this.isInitialized = false;
             this.currentMaterialsTabs = [];
@@ -10440,7 +10047,6 @@
                 return;
             }
 
-            this.isActive = true;
             this.isInitialized = true;
 
             this._itemsUpdatedHandler = () => this._onInventoryChanged();
@@ -10463,7 +10069,7 @@
             const houseComponent = this._getHouseComponent(houseRoomHrid);
             const liveLevel = houseComponent?.props?.characterHouseRoomDict?.[houseRoomHrid]?.level;
             if (Number.isInteger(liveLevel) && liveLevel >= 0) return liveLevel;
-            return houseCostCalculator.getCurrentRoomLevel(houseRoomHrid);
+            return dataManager.getHouseRoomLevel(houseRoomHrid);
         }
 
         /**
@@ -10496,143 +10102,7 @@
          * @param {Element} modalContent - The modal content element
          */
         removeExistingColumn(modalContent) {
-            modalContent
-                .querySelectorAll('.mwi-house-pricing, .mwi-house-pricing-empty, .mwi-house-total, .mwi-house-to-level')
-                .forEach((el) => el.remove());
-
-            const itemRequirementsGrid = modalContent.querySelector('[class*="HousePanel_itemRequirements"]');
-            if (itemRequirementsGrid) {
-                itemRequirementsGrid.style.gridTemplateColumns = '';
-            }
-        }
-
-        /**
-         * Augment native cost items with market pricing
-         * @param {Element} costsSection - Native costs section
-         * @param {Object} costData - Cost data from calculator
-         */
-        async augmentNativeCosts(costsSection, costData) {
-            const itemRequirementsGrid = costsSection.querySelector('[class*="HousePanel_itemRequirements"]');
-            if (!itemRequirementsGrid) {
-                return;
-            }
-
-            const currentGridStyle = window.getComputedStyle(itemRequirementsGrid).gridTemplateColumns;
-            itemRequirementsGrid.style.gridTemplateColumns = currentGridStyle + ' auto';
-
-            const itemContainers = itemRequirementsGrid.querySelectorAll('[class*="Item_itemContainer"]');
-            if (itemContainers.length === 0) {
-                return;
-            }
-
-            for (const itemContainer of itemContainers) {
-                const svg = itemContainer.querySelector('svg');
-                if (!svg) continue;
-
-                const useElement = svg.querySelector('use');
-                const hrefValue = useElement?.getAttribute('href') || '';
-                const itemName = hrefValue.split('#')[1];
-                if (!itemName) continue;
-
-                const itemHrid = `/items/${itemName}`;
-
-                let materialData;
-                if (itemHrid === '/items/coin') {
-                    materialData = {
-                        itemHrid: '/items/coin',
-                        count: costData.coins,
-                        marketPrice: 1,
-                        totalValue: costData.coins,
-                    };
-                } else {
-                    materialData = costData.materials.find((m) => m.itemHrid === itemHrid);
-                }
-
-                if (!materialData) continue;
-
-                if (materialData.itemHrid === '/items/coin') {
-                    this.addEmptyCell(itemRequirementsGrid, itemContainer);
-                    continue;
-                }
-
-                this.addPricingCell(itemRequirementsGrid, itemContainer, materialData);
-            }
-        }
-
-        /**
-         * Add empty cell for coins to maintain grid structure
-         * @param {Element} grid - The requirements grid
-         * @param {Element} itemContainer - The item icon container (badge)
-         */
-        addEmptyCell(grid, itemContainer) {
-            const emptyCell = document.createElement('span');
-            emptyCell.className = 'mwi-house-pricing-empty HousePanel_itemRequirementCell__3hSBN';
-            itemContainer.after(emptyCell);
-        }
-
-        /**
-         * Add pricing as a new grid cell to the right of the item
-         * @param {Element} grid - The requirements grid
-         * @param {Element} itemContainer - The item icon container (badge)
-         * @param {Object} materialData - Material data with pricing
-         */
-        addPricingCell(grid, itemContainer, materialData) {
-            const nextSibling = itemContainer.nextElementSibling;
-            if (nextSibling?.classList.contains('mwi-house-pricing')) {
-                return;
-            }
-
-            const inventoryCount = houseCostCalculator.getInventoryCount(materialData.itemHrid);
-            const hasEnough = inventoryCount >= materialData.count;
-            const amountNeeded = Math.max(0, materialData.count - inventoryCount);
-
-            const pricingCell = document.createElement('span');
-            pricingCell.className = 'mwi-house-pricing HousePanel_itemRequirementCell__3hSBN';
-            pricingCell.style.cssText = `
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        font-size: 0.75rem;
-        color: ${config.COLOR_ACCENT};
-        padding-left: 8px;
-        white-space: nowrap;
-    `;
-
-            pricingCell.innerHTML = `
-        <span style="color: ${config.COLOR_TEXT_SECONDARY};">@ ${formatters_js.coinFormatter(materialData.marketPrice)}${warningIcon_js.buildOutlierPriceWarningIcon(materialData.isOutlier)}</span>
-        <span style="color: ${config.COLOR_ACCENT}; font-weight: bold;">= ${formatters_js.coinFormatter(materialData.totalValue)}</span>
-        <span style="color: ${hasEnough ? '#4ade80' : '#f87171'}; margin-left: auto; text-align: right;">${formatters_js.coinFormatter(amountNeeded)}</span>
-    `;
-
-            itemContainer.after(pricingCell);
-        }
-
-        /**
-         * Add total cost below native costs section
-         * @param {Element} costsSection - Native costs section
-         * @param {Object} costData - Cost data
-         */
-        addTotalCost(costsSection, costData) {
-            const totalDiv = document.createElement('div');
-            totalDiv.className = 'mwi-house-total';
-            totalDiv.style.cssText = `
-        margin-top: 12px;
-        padding-top: 12px;
-        border-top: 2px solid ${config.COLOR_ACCENT};
-        font-weight: bold;
-        font-size: 1rem;
-        color: ${config.COLOR_ACCENT};
-        text-align: center;
-    `;
-            totalDiv.textContent =
-                i18n_js.t('houseCostDisplay.totalMarketValueLine', {
-                    value: formatters_js.coinFormatter(costData.totalValue),
-                }) + (costData.totalIsOutlier ? ' ⚠' : '');
-            if (costData.totalIsOutlier) {
-                totalDiv.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
-            }
-            costsSection.appendChild(totalDiv);
+            modalContent.querySelectorAll('.mwi-house-to-level').forEach((el) => el.remove());
         }
 
         /**
@@ -10800,9 +10270,9 @@
          * Append material row as single-line compact format
          * @param {Element} container - The container element
          * @param {Object} material - Material data
-         * @param {number} [inventoryCount] - First matching stack from the current snapshot
+         * @param {number} inventoryCount - First matching stack from the current snapshot
          */
-        appendMaterialRow(container, material, inventoryCount = houseCostCalculator.getInventoryCount(material.itemHrid)) {
+        appendMaterialRow(container, material, inventoryCount) {
             const itemName = houseCostCalculator.getItemName(material.itemHrid);
             const hasEnough = inventoryCount >= material.count;
             const amountNeeded = Math.max(0, material.count - inventoryCount);
@@ -10921,19 +10391,7 @@
     `;
             button.textContent = i18n_js.t('guildCreditValue.missingMatsButtonLabel');
 
-            button.addEventListener('mouseenter', () => {
-                button.style.background =
-                    'linear-gradient(180deg, rgba(91, 141, 239, 0.35) 0%, rgba(91, 141, 239, 0.25) 100%)';
-                button.style.borderColor = 'rgba(91, 141, 239, 0.6)';
-                button.style.boxShadow = '0 3px 6px rgba(0, 0, 0, 0.3)';
-            });
-
-            button.addEventListener('mouseleave', () => {
-                button.style.background =
-                    'linear-gradient(180deg, rgba(91, 141, 239, 0.2) 0%, rgba(91, 141, 239, 0.1) 100%)';
-                button.style.borderColor = 'rgba(91, 141, 239, 0.4)';
-                button.style.boxShadow = '0 2px 4px rgba(0, 0, 0, 0.2)';
-            });
+            uiComponents_js.attachMaterialButtonHover(button);
 
             button.addEventListener('click', async () => {
                 try {
@@ -10949,10 +10407,6 @@
 
             return button;
         }
-
-        // =========================================================================
-        // Session lifecycle
-        // =========================================================================
 
         /**
          * End the captured Core House session.
@@ -10996,17 +10450,13 @@
             // NOTE: Do NOT unregister _itemsUpdatedHandler — it is feature-level, not session-level.
         }
 
-        // =========================================================================
-        // Activation
-        // =========================================================================
-
         /**
          * Handle missing materials button click.
          * Closes the House room modal, navigates to Marketplace, and installs material tabs.
          * @param {Array} missingMaterials
          */
         async handleMissingMaterialsClick(missingMaterials) {
-            // 1. Validate and snapshot _costContext — fail closed if room context is absent
+            // Validate and snapshot _costContext — fail closed if room context is absent
             const costCtx = this._costContext;
             const houseRoomHrid = costCtx?.houseRoomHrid ?? null;
             if (!houseRoomHrid) {
@@ -11017,14 +10467,14 @@
             const gameBeforeMarketplace = getGameObject();
             const previousNavTarget = gameBeforeMarketplace?.state?.navTarget ?? null;
 
-            // 2. Start the Core House session before the first await
+            // Start the Core House session before the first await
             const sessionId = marketplaceSession_js.marketplaceSession.start({
                 owner: marketplaceSession_js.MARKETPLACE_OWNER.HOUSE,
                 onEnd: () => this.teardownHouseMarketplaceSession(),
             });
             this._houseSessionId = sessionId;
 
-            // 3. Store model and immutable returnContext immediately, before any await
+            // Store model and immutable returnContext immediately, before any await
             this.activeWorkflowModel = {
                 sessionId,
                 materials: missingMaterials.map((m) => ({ ...m })),
@@ -11037,7 +10487,7 @@
                 }),
             };
 
-            // 4. Prefer the exact visible native close control. Keep a bounded React
+            // Prefer the exact visible native close control. Keep a bounded React
             // fallback for retained/test DOMs where that button is unavailable.
             const modalContent = this.currentModalContent;
             const modalContainer = modalContent?.closest('[class*="Modal_modalContainer"]');
@@ -11047,7 +10497,7 @@
 
             if (modalContent?.isConnected && modalContainer && closeButton) {
                 closeButton.click();
-                modalClosedPredicate = () => !modalContent.isConnected || !this._isElementActuallyVisible(modalContainer);
+                modalClosedPredicate = () => !modalContent.isConnected || !isElementActuallyVisible(modalContainer);
             } else {
                 houseComponent = this._getHouseComponent(houseRoomHrid);
                 if (!houseComponent) {
@@ -11059,7 +10509,7 @@
                 modalClosedPredicate = () => houseComponent.state?.selectedHouseRoomHrid !== houseRoomHrid;
             }
 
-            // 5. Bounded wait for the captured modal to detach, hide, or release the room.
+            // Bounded wait for the captured modal to detach, hide, or release the room.
             const houseModalClosed = await this._pollUntil(modalClosedPredicate, 1500, 50);
 
             if (!marketplaceSession_js.marketplaceSession.isActive(sessionId) || this._houseSessionId !== sessionId) return;
@@ -11070,7 +10520,6 @@
                 return;
             }
 
-            // 7. Navigate to Marketplace
             const navSuccess = await this.navigateToMarketplace(sessionId);
 
             if (!marketplaceSession_js.marketplaceSession.isActive(sessionId) || this._houseSessionId !== sessionId) return;
@@ -11090,48 +10539,29 @@
 
             if (!marketplaceSession_js.marketplaceSession.isActive(sessionId) || this._houseSessionId !== sessionId) return;
 
-            // 8. Arm the autofill session
             this.autofillManager.startSession({ sessionId });
 
-            // 9. Install material tabs in the current visible Marketplace tablist.
+            // Install material tabs in the current visible Marketplace tablist.
             if (!this.createMissingMaterialTabs(missingMaterials)) {
                 console.error('[HouseCostDisplay] Could not install Marketplace material tabs');
                 this.exitHouseMarketplaceSession(sessionId);
                 return;
             }
 
-            // 10. Arm and navigate to the first tradeable missing material automatically.
+            // Arm and navigate to the first tradeable missing material automatically.
             const firstMaterial = missingMaterials.find((m) => m.isTradeable !== false && (m.missing ?? 0) > 0);
-            if (firstMaterial) {
-                const capturedItemHrid = firstMaterial.itemHrid;
-                const armed = this.autofillManager.arm({
-                    sessionId,
-                    itemHrid: firstMaterial.itemHrid,
-                    enhancementLevel: firstMaterial.enhancementLevel ?? 0,
-                    modalMode: 'buy',
-                    quantityProvider: () => {
-                        const model = this.activeWorkflowModel;
-                        if (model?.sessionId !== sessionId) return 0;
-                        const entry = model.materials.find((e) => e.itemHrid === capturedItemHrid);
-                        return entry?.missing ?? 0;
-                    },
-                });
-                if (!armed || !navigateToMarketplace(firstMaterial.itemHrid, firstMaterial.enhancementLevel ?? 0)) {
-                    this.exitHouseMarketplaceSession(sessionId);
-                    return;
-                }
-            } else {
+            if (!firstMaterial || !this._openMaterial(firstMaterial, sessionId)) {
                 this.exitHouseMarketplaceSession(sessionId);
                 return;
             }
 
-            // 11. Per-session cleanup observer — ends the captured Core token on overlay close
+            // Per-session cleanup observer — ends the captured Core token on overlay close
             this.cleanupObserver = setupMarketplaceCleanupObserver({
                 owner: marketplaceSession_js.MARKETPLACE_OWNER.HOUSE,
                 invalidStateGraceMs: MARKETPLACE_REMOUNT_GRACE_MS,
                 onTabsGone: () => {
                     if (!marketplaceSession_js.marketplaceSession.isActive(sessionId)) return;
-                    const tabContainer = this._getVisibleMarketplaceTabContainer();
+                    const tabContainer = getVisibleMarketplaceTabContainer();
                     if (
                         tabContainer &&
                         isMarketplaceMarketListingsSelected(tabContainer) &&
@@ -11147,7 +10577,7 @@
         _openHouseRoomByHrid(houseRoomHrid) {
             const roomName = houseCostCalculator.getRoomName(houseRoomHrid);
             const visiblePanels = Array.from(document.querySelectorAll('[class*="HousePanel_housePanel"]')).filter((el) =>
-                this._isElementActuallyVisible(el)
+                isElementActuallyVisible(el)
             );
             if (visiblePanels.length !== 1) return false;
 
@@ -11222,7 +10652,7 @@
 
             for (let i = 0; i < maxAttempts; i++) {
                 if (!marketplaceSession_js.marketplaceSession.isActive(sessionId) || this._houseSessionId !== sessionId) return false;
-                const tabsContainer = this._getVisibleMarketplaceTabContainer();
+                const tabsContainer = getVisibleMarketplaceTabContainer();
                 if (tabsContainer) {
                     const hasMarketListings = Array.from(tabsContainer.children).some((btn) =>
                         matchesMarketplaceTabLabel(btn.textContent, 'Market Listings', 'marketListings')
@@ -11242,9 +10672,22 @@
             return false;
         }
 
-        // =========================================================================
-        // Tab management
-        // =========================================================================
+        _openMaterial(material, sessionId) {
+            const { itemHrid } = material;
+            const enhancementLevel = material.enhancementLevel ?? 0;
+            const armed = this.autofillManager.arm({
+                sessionId,
+                itemHrid,
+                enhancementLevel,
+                modalMode: 'buy',
+                quantityProvider: () => {
+                    const model = this.activeWorkflowModel;
+                    if (model?.sessionId !== sessionId) return 0;
+                    return model.materials.find((entry) => entry.itemHrid === itemHrid)?.missing ?? 0;
+                },
+            });
+            return armed && navigateToMarketplace(itemHrid, enhancementLevel);
+        }
 
         /**
          * Create custom material tabs (and Return tab) in the Marketplace tab bar.
@@ -11252,7 +10695,7 @@
          */
         createMissingMaterialTabs(
             missingMaterials,
-            tabsContainer = this._getVisibleMarketplaceTabContainer(),
+            tabsContainer = getVisibleMarketplaceTabContainer(),
             capturedSessionId = this._houseSessionId
         ) {
             if (!marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) {
@@ -11283,25 +10726,12 @@
 
             this.currentMaterialsTabs.length = 0;
             for (const material of missingMaterials) {
-                const capturedItemHrid = material.itemHrid;
                 const tab = createMaterialTab(
                     { ...material, itemName: getItemName(material.itemHrid, material.itemName) },
                     referenceTab,
-                    (_e, mat) => {
+                    () => {
                         if (!marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) return;
-                        const armed = this.autofillManager.arm({
-                            sessionId: capturedSessionId,
-                            itemHrid: mat.itemHrid,
-                            enhancementLevel: material.enhancementLevel ?? 0,
-                            modalMode: 'buy',
-                            quantityProvider: () => {
-                                const model = this.activeWorkflowModel;
-                                if (model?.sessionId !== capturedSessionId) return 0;
-                                const entry = model.materials.find((e) => e.itemHrid === capturedItemHrid);
-                                return entry?.missing ?? 0;
-                            },
-                        });
-                        if (!armed || !navigateToMarketplace(mat.itemHrid, material.enhancementLevel ?? 0)) {
+                        if (!this._openMaterial(material, capturedSessionId)) {
                             this.exitHouseMarketplaceSession(capturedSessionId);
                         }
                     },
@@ -11376,44 +10806,14 @@
             return tab;
         }
 
-        // =========================================================================
-        // Component resolvers
-        // =========================================================================
-
-        /**
-         * Return true only when an element and every element ancestor are actually visible.
-         * Connected-but-hidden stale React panels must not participate in runtime resolution.
-         * @param {Element|null} element
-         * @returns {boolean}
-         */
-        _isElementActuallyVisible(element) {
-            if (!element?.isConnected) return false;
-
-            let current = element;
-            while (current) {
-                if (current.hidden || current.getAttribute?.('aria-hidden') === 'true') return false;
-                const style = getComputedStyle(current);
-                if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
-                    return false;
-                }
-                current = current.parentElement;
-            }
-
-            return true;
-        }
-
         /**
          * Get all currently visible Marketplace panels.
          * @returns {Element[]}
          */
         _getVisibleMarketplacePanels() {
             return Array.from(document.querySelectorAll('[class*="MarketplacePanel_marketplacePanel"]')).filter((panel) =>
-                this._isElementActuallyVisible(panel)
+                isElementActuallyVisible(panel)
             );
-        }
-
-        _getVisibleMarketplaceTabContainer() {
-            return getVisibleMarketplaceTabContainer();
         }
 
         /**
@@ -11456,18 +10856,18 @@
         _getHouseComponent(capturedRoomHrid = null) {
             const anchors = [];
 
-            if (this.currentModalContent?.isConnected && this._isElementActuallyVisible(this.currentModalContent)) {
+            if (this.currentModalContent?.isConnected && isElementActuallyVisible(this.currentModalContent)) {
                 anchors.push(this.currentModalContent);
             }
 
             const modalHousePanel = this.currentModalContent?.closest('[class*="HousePanel_"]');
-            if (modalHousePanel && this._isElementActuallyVisible(modalHousePanel) && !anchors.includes(modalHousePanel)) {
+            if (modalHousePanel && isElementActuallyVisible(modalHousePanel) && !anchors.includes(modalHousePanel)) {
                 anchors.push(modalHousePanel);
             }
 
             if (anchors.length === 0) {
                 const visibleHouseRoots = Array.from(document.querySelectorAll('[class*="HousePanel_"]')).filter((el) =>
-                    this._isElementActuallyVisible(el)
+                    isElementActuallyVisible(el)
                 );
                 if (visibleHouseRoots.length === 0) return null;
                 anchors.push(...visibleHouseRoots);
@@ -11503,10 +10903,6 @@
             return candidates.length === 1 ? candidates[0] : null;
         }
 
-        // =========================================================================
-        // House Return flow
-        // =========================================================================
-
         /**
          * Handle Return tab click: close Marketplace, reopen the saved House room,
          * restore the target level, then end the captured Core session.
@@ -11537,7 +10933,6 @@
             // Marketplace is normally opened as the main nav target. Restore that exact
             // target when available; retained modal-based clients use the native close handler.
             const game = getGameObject();
-            let fallbackHouseComponent = null;
             if (game && typeof game.handleChangeNavTarget === 'function' && previousNavTarget != null) {
                 game.handleChangeNavTarget(previousNavTarget);
             } else {
@@ -11548,7 +10943,6 @@
                     return;
                 }
                 marketplaceComponent.handleCloseMarketplaceModal();
-                fallbackHouseComponent = this._getHouseComponent();
             }
 
             // Bounded wait: no actually visible Marketplace panel remains.
@@ -11558,7 +10952,6 @@
                 50
             );
 
-            // After await: verify this Return has not been superseded
             if (this._houseReturnGeneration !== generation) return;
             if (capturedSessionId !== this._houseSessionId || !marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) return;
 
@@ -11571,7 +10964,7 @@
             // Restore through the freshly mounted visible House React owner. Restoring a
             // previous main-nav target can remount the House panel (notably while combat is
             // active), so a stale pre-Marketplace tile/component must never receive the click.
-            fallbackHouseComponent = this._getHouseComponent();
+            let fallbackHouseComponent = this._getHouseComponent();
             if (!fallbackHouseComponent) {
                 await this._pollUntil(
                     () => {
@@ -11612,7 +11005,6 @@
                 50
             );
 
-            // After await: verify generation and session
             if (this._houseReturnGeneration !== generation) return;
             if (capturedSessionId !== this._houseSessionId || !marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) return;
 
@@ -11622,7 +11014,6 @@
                 return;
             }
 
-            // Final connected-state validation
             const s = this._cumulativeState;
             if (!s?.dropdown?.isConnected || !s?.costContainer?.isConnected) {
                 this.exitHouseMarketplaceSession(capturedSessionId);
@@ -11636,17 +11027,12 @@
                 return;
             }
 
-            // Restore target level
             s.dropdown.value = levelStr;
             s.dropdown.dispatchEvent(new Event('change', { bubbles: true }));
 
             // End only the captured Core session — onEnd handles local teardown
             this.exitHouseMarketplaceSession(capturedSessionId);
         }
-
-        // =========================================================================
-        // Bounded polling
-        // =========================================================================
 
         /**
          * Poll conditionFn every stepMs up to maxMs, returning true as soon as it passes.
@@ -11669,48 +11055,12 @@
             return conditionFn();
         }
 
-        // =========================================================================
-        // Cleanup / legacy path
-        // =========================================================================
-
-        /**
-         * Handle marketplace cleanup (called when leaving Marketplace outside normal Return).
-         */
-        handleMarketplaceCleanup() {
-            const capturedSessionId = this.activeWorkflowModel?.sessionId ?? this._houseSessionId ?? null;
-            removeMaterialTabsForOwner(marketplaceSession_js.MARKETPLACE_OWNER.HOUSE);
-            this.currentMaterialsTabs.length = 0;
-            this.activeWorkflowModel = null;
-            this.exitHouseMarketplaceSession(capturedSessionId);
-        }
-
-        // =========================================================================
-        // Inventory / house-room updates
-        // =========================================================================
-
         /**
          * Refresh colors on existing displays
          */
         refresh() {
-            document.querySelectorAll('.mwi-house-pricing').forEach((cell) => {
-                cell.style.color = config.COLOR_ACCENT;
-                const boldSpan = cell.querySelector('span[style*="font-weight: bold"]');
-                if (boldSpan) {
-                    boldSpan.style.color = config.COLOR_ACCENT;
-                }
-            });
-
-            document.querySelectorAll('.mwi-house-total').forEach((total) => {
-                total.style.borderTopColor = config.COLOR_ACCENT;
-                total.style.color = config.COLOR_ACCENT;
-            });
-
             document.querySelectorAll('.mwi-house-to-level span[style*="font-weight: bold"]').forEach((label) => {
                 label.style.color = config.COLOR_ACCENT;
-            });
-
-            document.querySelectorAll('.mwi-cumulative-cost-container span[style*="font-weight: bold"]').forEach((span) => {
-                span.style.color = config.COLOR_ACCENT;
             });
         }
 
@@ -11741,19 +11091,11 @@
             }
 
             const newLevel = this._getLiveHouseRoomLevel(houseRoomHrid);
-            if (newLevel >= 8) {
-                this._cumulativeRenderGenerations.set(costContainer, ++this._cumulativeRenderGeneration);
-                costContainer.innerHTML = '';
-                this._cumulativeState = null;
-                this._costContext = null;
-                return;
-            }
-
-            while (dropdown.options.length > 0 && parseInt(dropdown.options[0].value) <= newLevel) {
+            while (newLevel < 8 && dropdown.options.length > 0 && parseInt(dropdown.options[0].value) <= newLevel) {
                 dropdown.remove(0);
             }
 
-            if (dropdown.options.length === 0) {
+            if (newLevel >= 8 || dropdown.options.length === 0) {
                 this._cumulativeRenderGenerations.set(costContainer, ++this._cumulativeRenderGeneration);
                 costContainer.innerHTML = '';
                 this._cumulativeState = null;
@@ -11812,13 +11154,7 @@
          * Disable the feature
          */
         disable() {
-            document
-                .querySelectorAll('.mwi-house-pricing, .mwi-house-pricing-empty, .mwi-house-total, .mwi-house-to-level')
-                .forEach((el) => el.remove());
-
-            document.querySelectorAll('[class*="HousePanel_itemRequirements"]').forEach((grid) => {
-                grid.style.gridTemplateColumns = '';
-            });
+            document.querySelectorAll('.mwi-house-to-level').forEach((el) => el.remove());
 
             // End the active House session — onEnd callback handles local teardown.
             // Fall back to local teardown if the Core token was already gone.
@@ -11844,14 +11180,12 @@
             this._cumulativeState = null;
             this._costContext = null;
             this._columnGeneration++;
-            this._cumulativeRenderGeneration++;
             this._cumulativeRenderGenerations = new WeakMap();
 
             this.autofillManager.cleanup();
             this.timerRegistry.clearAll();
 
             this.currentModalContent = null;
-            this.isActive = false;
             this.isInitialized = false;
         }
     }
@@ -11885,7 +11219,6 @@
             registry.registerCleanup(houseCostDisplay.setupSettingListener());
             houseCostDisplay.initialize();
 
-            // Register modal observer
             this.registerObservers();
 
             this.isActive = true;
@@ -11895,7 +11228,6 @@
          * Register DOM observers
          */
         registerObservers() {
-            // Watch for house modal appearing
             const unregisterModal = domObserver.onClass(
                 'HousePanelObserver-Modal',
                 'HousePanel_modalContent',
@@ -11936,21 +11268,18 @@
          * @param {Element} modalContent - The house panel modal content
          */
         async processModalContent(modalContent) {
-            // Identify which room is currently displayed
             const houseRoomHrid = this.identifyRoomFromModal(modalContent);
 
             if (!houseRoomHrid) {
                 return;
             }
 
-            // Find the costs section to add our column
             const costsSection = modalContent.querySelector('[class*="HousePanel_costs"]');
 
             if (!costsSection) {
                 return;
             }
 
-            // Add our cost display as a column
             await houseCostDisplay.addCostColumn(costsSection, houseRoomHrid, modalContent);
         }
 
@@ -11965,7 +11294,6 @@
                 return null;
             }
 
-            // Get room name from header
             const header = modalContent.querySelector('[class*="HousePanel_header"]');
             if (!header) {
                 return null;
@@ -11973,7 +11301,6 @@
 
             const roomName = header.textContent.trim();
 
-            // Match against room names in game data.
             // The game renders the room name in its locale, so compare against both
             // the English data name and the game-translated name.
             for (const [hrid, roomData] of Object.entries(initData.houseRoomDetailMap)) {
@@ -12038,16 +11365,12 @@
      */
 
 
-    /**
-     * TransmuteRates class manages success rate display in Item Dictionary
-     */
     class TransmuteRates {
         constructor() {
-            this.unregisterHandlers = [];
+            this.unregisterObserver = null;
             this.isInitialized = false;
             this.injectTimeout = null;
             this.nameToHridCache = new Map();
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
         }
 
         /**
@@ -12062,18 +11385,11 @@
                 }
             });
 
-            // Listen for base rate inclusion toggle
-            config.onSettingChange('itemDictionary_transmuteIncludeBaseRate', () => {
-                if (this.isInitialized) {
-                    this.refreshRates();
-                }
-            });
-
-            config.onSettingChange('color_transmute', () => {
-                if (this.isInitialized) {
-                    this.refreshRates();
-                }
-            });
+            const refresh = () => {
+                if (this.isInitialized) this.refreshRates();
+            };
+            config.onSettingChange('itemDictionary_transmuteIncludeBaseRate', refresh);
+            config.onSettingChange('color_transmute', refresh);
         }
 
         /**
@@ -12091,7 +11407,7 @@
             this.isInitialized = true;
 
             // Watch for individual source items being added to the dictionary
-            const unregister = domObserver.onClass('TransmuteRates', 'ItemDictionary_item', (elem) => {
+            this.unregisterObserver = domObserver.onClass('TransmuteRates', 'ItemDictionary_item', (elem) => {
                 // When a new source item appears, find the parent section and inject rates
                 const section = elem.closest('[class*="ItemDictionary_transmutedFrom"]');
 
@@ -12101,12 +11417,13 @@
                     this.injectTimeout = setTimeout(() => {
                         this.injectRates(section);
                     }, 50);
-                    this.timerRegistry.registerTimeout(this.injectTimeout);
                 }
             });
-            this.unregisterHandlers.push(unregister);
 
-            // Check if dictionary is already open
+            this._injectVisibleSection();
+        }
+
+        _injectVisibleSection() {
             const existingSection = document.querySelector('[class*="ItemDictionary_transmutedFrom"]');
             if (existingSection) {
                 this.injectRates(existingSection);
@@ -12118,7 +11435,6 @@
          * @param {HTMLElement} transmutedFromSection - The "Transmuted From" section
          */
         injectRates(transmutedFromSection) {
-            // Get current item name from modal title
             const titleElem = document.querySelector('[class*="ItemDictionary_title"]');
             if (!titleElem) {
                 return;
@@ -12150,14 +11466,12 @@
                 }
             }
 
-            // Find current item HRID by name (O(1) lookup)
             const currentItemHrid = this.nameToHridCache.get(currentItemName);
 
             if (!currentItemHrid) {
                 return;
             }
 
-            // Find all source items in "Transmuted From" list
             const sourceItems = transmutedFromSection.querySelectorAll('[class*="ItemDictionary_item"]');
 
             for (const sourceItemElem of sourceItems) {
@@ -12167,7 +11481,6 @@
                     existingRate.remove();
                 }
 
-                // Get source item name
                 const nameElem = sourceItemElem.querySelector('[class*="Item_name"]');
                 if (!nameElem) {
                     continue;
@@ -12175,14 +11488,12 @@
 
                 const sourceItemName = nameElem.textContent.trim();
 
-                // Find source item HRID by name (O(1) lookup)
                 const sourceItemHrid = this.nameToHridCache.get(sourceItemName);
 
                 if (!sourceItemHrid) {
                     continue;
                 }
 
-                // Get source item's alchemy details
                 const sourceItem = gameData.itemDetailMap[sourceItemHrid];
                 if (!sourceItem.alchemyDetail || !sourceItem.alchemyDetail.transmuteDropTable) {
                     continue;
@@ -12190,7 +11501,6 @@
 
                 const transmuteSuccessRate = sourceItem.alchemyDetail.transmuteSuccessRate;
 
-                // Find current item in source's drop table
                 const dropEntry = sourceItem.alchemyDetail.transmuteDropTable.find(
                     (entry) => entry.itemHrid === currentItemHrid
                 );
@@ -12206,7 +11516,6 @@
                     : dropEntry.dropRate; // Conditional probability
                 const percentageText = `${formatters_js.formatFixed(effectiveRate * 100, (effectiveRate * 100) % 1 === 0 ? 1 : 2)}%`;
 
-                // Create rate element
                 const rateElem = document.createElement('span');
                 rateElem.className = 'mwi-transmute-rate';
                 rateElem.textContent = ` ~${percentageText}`;
@@ -12232,31 +11541,22 @@
          * Refresh all displayed rates (e.g., after color change)
          */
         refreshRates() {
-            // Remove all existing rate displays
             document.querySelectorAll('.mwi-transmute-rate').forEach((elem) => elem.remove());
 
-            // Re-inject if section is visible
-            const existingSection = document.querySelector('[class*="ItemDictionary_transmutedFrom"]');
-            if (existingSection) {
-                this.injectRates(existingSection);
-            }
+            this._injectVisibleSection();
         }
 
         /**
          * Disable the feature and clean up
          */
         disable() {
-            // Clear any pending injection timeouts
             clearTimeout(this.injectTimeout);
-            this.timerRegistry.clearAll();
 
-            this.unregisterHandlers.forEach((unregister) => unregister());
-            this.unregisterHandlers = [];
+            this.unregisterObserver?.();
+            this.unregisterObserver = null;
 
-            // Remove all injected rate displays
             document.querySelectorAll('.mwi-transmute-rate').forEach((elem) => elem.remove());
 
-            // Clear cache
             this.nameToHridCache.clear();
 
             this.isInitialized = false;
@@ -12274,9 +11574,12 @@
      */
 
 
-    /**
-     * ViewActionButton class manages action button in Item Dictionary
-     */
+    // The icon sprite is locale-independent. Fall back to the translated name if needed.
+    function getActionItemHrid(scope, itemName) {
+        const useEl = scope.querySelector('svg use');
+        const itemHrid = getItemHridFromIconHref(useEl?.getAttribute('href')) || getItemHridFromName(itemName);
+        return itemHrid && findActionForItem(itemHrid) ? itemHrid : null;
+    }
     class ViewActionButton {
         constructor() {
             this.unregisterHandlers = [];
@@ -12303,7 +11606,6 @@
                 this.injectTimeout = setTimeout(() => {
                     this.injectButton(titleElem);
                 }, 50);
-                this.timerRegistry.registerTimeout(this.injectTimeout);
             });
             this.unregisterHandlers.push(unregister);
 
@@ -12331,14 +11633,8 @@
             if (!nameEl) return;
 
             const itemName = nameEl.textContent.trim();
-            // Resolve via the popup's own icon sprite href first - locale-independent, unlike the
-            // translated item name text used as a fallback below.
-            const useEl = actionMenu.querySelector('svg use');
-            const itemHrid = getItemHridFromIconHref(useEl?.getAttribute('href')) || getItemHridFromName(itemName);
+            const itemHrid = getActionItemHrid(actionMenu, itemName);
             if (!itemHrid) return;
-
-            const actionInfo = findActionForItem(itemHrid);
-            if (!actionInfo) return;
 
             const btn = document.createElement('button');
             btn.textContent = i18n_js.t('viewActionButton.buttonLabel');
@@ -12353,7 +11649,7 @@
             btn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                this.pendingActionCount = this._extractRequiredCount(actionMenu, itemHrid, itemName);
+                this.pendingActionCount = this._extractRequiredCount(itemHrid, itemName);
                 navigateToItem(itemHrid);
                 this._fillActionCountAfterNavigation();
             });
@@ -12366,31 +11662,19 @@
          * @param {HTMLElement} titleElem - The modal title element
          */
         injectButton(titleElem) {
-            // Remove any existing button first
+            const parent = titleElem.parentElement;
+            if (!parent) return;
             const existingButton = document.querySelector('.mwi-view-action-button');
             if (existingButton) {
                 existingButton.remove();
             }
 
-            // Get item name from title
             const itemName = titleElem.textContent.trim();
 
-            // Resolve via the modal's own icon sprite href first - locale-independent, unlike the
-            // translated title text used as a fallback below.
             const modalScope = titleElem.closest('[class*="ItemDictionary_modalContent"]') || document;
-            const useEl = modalScope.querySelector('svg use');
-            const itemHrid = getItemHridFromIconHref(useEl?.getAttribute('href')) || getItemHridFromName(itemName);
+            const itemHrid = getActionItemHrid(modalScope, itemName);
             if (!itemHrid) return;
 
-            // Check if this item has an associated action
-            const actionInfo = findActionForItem(itemHrid);
-
-            // If no action found, don't show button
-            if (!actionInfo) {
-                return;
-            }
-
-            // Create the action button
             const actionButton = document.createElement('button');
             actionButton.className = 'mwi-view-action-button';
             actionButton.textContent = i18n_js.t('viewActionButton.buttonLabel');
@@ -12407,7 +11691,6 @@
             transition: all 0.2s;
         `;
 
-            // Add hover effect
             actionButton.addEventListener('mouseenter', () => {
                 actionButton.style.background = '#3a3a3a';
                 actionButton.style.borderColor = '#666';
@@ -12417,7 +11700,6 @@
                 actionButton.style.borderColor = '#555';
             });
 
-            // Add click handler
             actionButton.addEventListener('click', (event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -12427,7 +11709,6 @@
                 let dictionaryCloseButton = null;
 
                 if (dictionaryTitle) {
-                    // Navigate up to find the Modal_modal container
                     const modal = dictionaryTitle.closest('[class*="Modal_modal"]');
                     if (modal) {
                         dictionaryCloseButton = modal.querySelector('[class*="Modal_closeButton"]');
@@ -12456,12 +11737,8 @@
                 }, 150);
             });
 
-            // Insert button after the title
-            titleElem.parentNode.insertBefore(actionButton, titleElem.nextSibling);
-
-            // Adjust title parent to be flexbox
-            const parent = titleElem.parentNode;
-            if (parent && !parent.style.display) {
+            parent.insertBefore(actionButton, titleElem.nextSibling);
+            if (!parent.style.display) {
                 parent.style.cssText = `
                 display: flex;
                 align-items: center;
@@ -12472,12 +11749,12 @@
         }
 
         /**
-         * Extract the required craft count by finding the item in the main page DOM
-         * (not the tooltip portal) and reading the "X / Y" sibling quantity text.
+         * Calculate the missing craft count from game data or the main page's quantity text.
+         * @param {string} itemHrid - Item identifier
          * @param {string} itemName - Display name of the item (e.g. "Reptile Leather")
          * @returns {number|null}
          */
-        _extractRequiredCount(actionMenu, itemHrid, itemName) {
+        _extractRequiredCount(itemHrid, itemName) {
             // Primary: calculate from game data using the same logic as Missing Mats button
             const count = this._calcMissingFromGameData(itemHrid);
             if (count !== null) return count;
@@ -12494,7 +11771,7 @@
                 const parent = itemContainer.parentElement;
                 if (!parent) continue;
 
-                const children = [...parent.children].filter((c) => c !== itemContainer && !c.contains(itemContainer));
+                const children = [...parent.children].filter((c) => c !== itemContainer);
                 for (let i = 0; i < children.length; i++) {
                     const haveText = normalizeGameNumbers(children[i].textContent.trim());
                     const needText = normalizeGameNumbers(children[i + 1]?.textContent.trim());
@@ -12504,7 +11781,7 @@
                     if (haveMatch && needMatch) {
                         const have = parseFloat(haveText);
                         const need = parseFloat(needMatch[1]);
-                        if (!isNaN(have) && !isNaN(need) && need > 0) {
+                        if (need > 0) {
                             const missing = Math.ceil(need - have);
                             return missing > 0 ? missing : null;
                         }
@@ -12586,7 +11863,6 @@
             this.unregisterHandlers.forEach((unregister) => unregister());
             this.unregisterHandlers = [];
 
-            // Remove all injected buttons
             document.querySelectorAll('.mwi-view-action-button').forEach((elem) => elem.remove());
             document.querySelectorAll('.mwi-view-action-popup-button').forEach((elem) => elem.remove());
 
@@ -12598,6 +11874,49 @@
 
     // Auto-initialize (always enabled feature)
     viewActionButton.initialize();
+
+    /**
+     * Find the front action of one type even when queue reordering has reshuffled the array.
+     * @param {Array} actions - Character actions
+     * @param {string} actionHrid - Alchemy action to track
+     * @returns {Object|null} Lowest ordinal match
+     */
+    function findFrontAction(actions, actionHrid) {
+        let front = null;
+        for (const action of actions) {
+            if (action.actionHrid === actionHrid && (!front || action.ordinal < front.ordinal)) front = action;
+        }
+        return front;
+    }
+
+    /**
+     * @param {number} current - Cumulative action count
+     * @param {number|null} previous - Last count observed for this session
+     * @param {number} successes - Successful actions in this update
+     * @returns {number} Attempt delta, or at least one attempt on first tick and counter reset
+     */
+    function countAttempts(current, previous, successes) {
+        return previous !== null && current > previous ? current - previous : Math.max(successes, 1);
+    }
+
+    /**
+     * @param {string} hash - Character, location, item and optional enhancement separated by ::
+     * @returns {string|null} The item HRID if present
+     */
+    function extractItemHrid(hash) {
+        const hrid = hash && hash.split('::')[2];
+        return hrid?.startsWith('/items/') ? hrid : null;
+    }
+
+    /**
+     * @param {string} hash - Primary item hash
+     * @returns {number} Non-negative level from the final segment, defaulting to zero
+     */
+    function extractEnhancementLevel(hash) {
+        if (!hash) return 0;
+        const level = parseInt(hash.split('::').pop(), 10);
+        return level >= 0 ? level : 0;
+    }
 
     /**
      * Transmute History Tracker
@@ -12625,7 +11944,7 @@
         constructor() {
             this.isInitialized = false;
             this.characterId = null;
-            this.activeSession = null; // Current in-progress session object
+            this.activeSession = null;
             this.handlers = {
                 actionsUpdated: (data) => this.handleActionsUpdated(data),
                 actionCompleted: (data) => this.handleActionCompleted(data),
@@ -12662,7 +11981,7 @@
         }
 
         /**
-         * One-time cleanup of 0-attempt sessions persisted by a prior bug
+         * Prune old 0-attempt sessions when initializing or switching characters.
          * (queue reorders were mistaken for action changes, creating empty session rows)
          */
         async pruneEmptySessions() {
@@ -12699,12 +12018,7 @@
          * @param {Object} data - WebSocket message data
          */
         async handleActionsUpdated(data) {
-            const actions = data.endCharacterActions || [];
-            // Queue reordering can reshuffle array order without anything actually starting —
-            // only the lowest-ordinal match is the active/front action.
-            const transmuteAction = actions
-                .filter((a) => a.actionHrid === TRANSMUTE_ACTION_HRID)
-                .reduce((front, a) => (!front || a.ordinal < front.ordinal ? a : front), null);
+            const transmuteAction = findFrontAction(data.endCharacterActions || [], TRANSMUTE_ACTION_HRID);
 
             if (transmuteAction) {
                 const inputItemHrid = this.extractItemHrid(transmuteAction.primaryItemHash);
@@ -12713,16 +12027,12 @@
                 }
 
                 if (!this.activeSession) {
-                    // No active session — start one
                     await this.startSession(inputItemHrid, Date.now());
                 } else if (this.activeSession.inputItemHrid !== inputItemHrid) {
-                    // Different item — end current session and start new one
                     await this.endSession();
                     await this.startSession(inputItemHrid, Date.now());
                 }
-                // Same item and active session — nothing to do (player restarted same action)
             } else if (this.activeSession) {
-                // No transmute action in the update — end any active session
                 await this.endSession();
             }
         }
@@ -12769,8 +12079,7 @@
             // If the input is also returned (self-return), it sends additional entries.
             // Only the extra entries (beyond the first consumed one) represent actual returns.
             const inputItemEntries = nonCoinItems.filter((item) => item.itemHrid === inputItemHrid);
-            const inputReturned = inputItemEntries.length > 1;
-            const selfReturnEntries = inputReturned ? inputItemEntries.slice(1) : [];
+            const selfReturnEntries = inputItemEntries.slice(1);
 
             // Other non-input outputs
             const otherOutputs = nonCoinItems.filter((item) => item.itemHrid !== inputItemHrid);
@@ -12782,12 +12091,7 @@
             // Each entry corresponds to one successful action; failures produce no output.
             // Derive actual attempt count from currentCount delta (handles batched efficiency procs)
             const currentCount = action.currentCount || 0;
-            let attemptCount;
-            if (this.lastCurrentCount !== null && currentCount > this.lastCurrentCount) {
-                attemptCount = currentCount - this.lastCurrentCount;
-            } else {
-                attemptCount = Math.max(outputItems.length, 1);
-            }
+            const attemptCount = countAttempts(currentCount, this.lastCurrentCount, outputItems.length);
             this.lastCurrentCount = currentCount;
 
             this.activeSession.totalAttempts += attemptCount;
@@ -12943,33 +12247,12 @@
 
         /**
          * Extract item HRID from a primaryItemHash string
-         * Format: "characterId::/item_locations/inventory::/items/item_name::0"
+         * Format: "characterId::/item_locations/inventory::/items/item_name::N"
          * @param {string} hash - Primary item hash
          * @returns {string|null} Item HRID or null
          */
         extractItemHrid(hash) {
-            if (!hash) {
-                return null;
-            }
-
-            const parts = hash.split('::');
-            if (parts.length < 3) {
-                return null;
-            }
-
-            const hrid = parts[2];
-            return hrid.startsWith('/items/') ? hrid : null;
-        }
-
-        /**
-         * Get the item name from HRID via dataManager
-         * @param {string} itemHrid - Item HRID
-         * @returns {string} Item display name
-         */
-        getItemName(itemHrid) {
-            const details = dataManager.getItemDetails(itemHrid);
-            const fallback = details?.name || itemHrid.split('/').pop().replace(/_/g, ' ');
-            return getItemName(itemHrid, fallback);
+            return extractItemHrid(hash);
         }
     }
 
@@ -13009,7 +12292,7 @@
         constructor() {
             this.isInitialized = false;
             this.characterId = null;
-            this.activeSession = null; // Current in-progress session object
+            this.activeSession = null;
             this.handlers = {
                 actionsUpdated: (data) => this.handleActionsUpdated(data),
                 actionCompleted: (data) => this.handleActionCompleted(data),
@@ -13046,7 +12329,7 @@
         }
 
         /**
-         * One-time cleanup of 0-attempt sessions persisted by a prior bug
+         * Prune old 0-attempt sessions when initializing or switching characters.
          * (queue reorders were mistaken for action changes, creating empty session rows)
          */
         async pruneEmptySessions() {
@@ -13083,12 +12366,7 @@
          * @param {Object} data - WebSocket message data
          */
         async handleActionsUpdated(data) {
-            const actions = data.endCharacterActions || [];
-            // Queue reordering can reshuffle array order without anything actually starting —
-            // only the lowest-ordinal match is the active/front action.
-            const coinifyAction = actions
-                .filter((a) => a.actionHrid === COINIFY_ACTION_HRID)
-                .reduce((front, a) => (!front || a.ordinal < front.ordinal ? a : front), null);
+            const coinifyAction = findFrontAction(data.endCharacterActions || [], COINIFY_ACTION_HRID);
 
             if (coinifyAction) {
                 const inputItemHrid = this.extractItemHrid(coinifyAction.primaryItemHash);
@@ -13099,19 +12377,15 @@
                 }
 
                 if (!this.activeSession) {
-                    // No active session — start one
                     await this.startSession(inputItemHrid, enhancementLevel, Date.now());
                 } else if (
                     this.activeSession.inputItemHrid !== inputItemHrid ||
                     this.activeSession.enhancementLevel !== enhancementLevel
                 ) {
-                    // Different item or enhancement level — end current session and start new one
                     await this.endSession();
                     await this.startSession(inputItemHrid, enhancementLevel, Date.now());
                 }
-                // Same item and level and active session — nothing to do
             } else if (this.activeSession) {
-                // No coinify action in the update — end any active session
                 await this.endSession();
             }
         }
@@ -13148,13 +12422,7 @@
 
             // Derive actual attempt count from currentCount delta (handles batched efficiency procs)
             const currentCount = action.currentCount || 0;
-            let attemptCount;
-            if (this.lastCurrentCount !== null && currentCount > this.lastCurrentCount) {
-                attemptCount = currentCount - this.lastCurrentCount;
-            } else {
-                // First tick or counter reset — fall back to at least the success count
-                attemptCount = Math.max(successCount, 1);
-            }
+            const attemptCount = countAttempts(currentCount, this.lastCurrentCount, successCount);
             this.lastCurrentCount = currentCount;
 
             this.activeSession.totalAttempts += attemptCount;
@@ -13308,17 +12576,7 @@
          * @returns {string|null} Item HRID or null
          */
         extractItemHrid(hash) {
-            if (!hash) {
-                return null;
-            }
-
-            const parts = hash.split('::');
-            if (parts.length < 3) {
-                return null;
-            }
-
-            const hrid = parts[2];
-            return hrid.startsWith('/items/') ? hrid : null;
+            return extractItemHrid(hash);
         }
 
         /**
@@ -13328,21 +12586,7 @@
          * @returns {number} Enhancement level (0 if not present or not a number)
          */
         extractEnhancementLevel(hash) {
-            if (!hash) {
-                return 0;
-            }
-
-            const parts = hash.split('::');
-            const last = parts[parts.length - 1];
-
-            if (last && !last.startsWith('/')) {
-                const parsed = parseInt(last, 10);
-                if (!isNaN(parsed) && parsed >= 0) {
-                    return parsed;
-                }
-            }
-
-            return 0;
+            return extractEnhancementLevel(hash);
         }
     }
 
@@ -13382,7 +12626,7 @@
         constructor() {
             this.isInitialized = false;
             this.characterId = null;
-            this.activeSession = null; // Current in-progress session object
+            this.activeSession = null;
             this.handlers = {
                 actionsUpdated: (data) => this.handleActionsUpdated(data),
                 actionCompleted: (data) => this.handleActionCompleted(data),
@@ -13419,7 +12663,7 @@
         }
 
         /**
-         * One-time cleanup of 0-attempt sessions persisted by a prior bug
+         * Prune old 0-attempt sessions when initializing or switching characters.
          * (queue reorders were mistaken for action changes, creating empty session rows)
          */
         async pruneEmptySessions() {
@@ -13456,12 +12700,7 @@
          * @param {Object} data - WebSocket message data
          */
         async handleActionsUpdated(data) {
-            const actions = data.endCharacterActions || [];
-            // Queue reordering can reshuffle array order without anything actually starting —
-            // only the lowest-ordinal match is the active/front action.
-            const decomposeAction = actions
-                .filter((a) => a.actionHrid === DECOMPOSE_ACTION_HRID)
-                .reduce((front, a) => (!front || a.ordinal < front.ordinal ? a : front), null);
+            const decomposeAction = findFrontAction(data.endCharacterActions || [], DECOMPOSE_ACTION_HRID);
 
             if (decomposeAction) {
                 const inputItemHrid = this.extractItemHrid(decomposeAction.primaryItemHash);
@@ -13472,19 +12711,15 @@
                 }
 
                 if (!this.activeSession) {
-                    // No active session — start one
                     await this.startSession(inputItemHrid, enhancementLevel, Date.now());
                 } else if (
                     this.activeSession.inputItemHrid !== inputItemHrid ||
                     this.activeSession.enhancementLevel !== enhancementLevel
                 ) {
-                    // Different item or enhancement level — end current session and start new one
                     await this.endSession();
                     await this.startSession(inputItemHrid, enhancementLevel, Date.now());
                 }
-                // Same item and level and active session — nothing to do
             } else if (this.activeSession) {
-                // No decompose action in the update — end any active session
                 await this.endSession();
             }
         }
@@ -13518,44 +12753,28 @@
             const itemDetails = dataManager.getItemDetails(inputItemHrid);
             const bulkMultiplier = itemDetails?.alchemyDetail?.bulkMultiplier ?? 1;
 
-            // Build a Set of valid output HRIDs from the input item's decompose items.
-            // This filters out incidental drops (essences, artisan's crates).
+            // Restrict output to the recipe, excluding incidental drops such as crates and essences.
             const decomposeItems = itemDetails?.alchemyDetail?.decomposeItems || [];
-            const validOutputHrids = new Set(decomposeItems.map((entry) => entry.itemHrid));
-
-            // Build a map of expected count per output for value calculation
-            const expectedCountMap = {};
-            for (const entry of decomposeItems) {
-                expectedCountMap[entry.itemHrid] = entry.count || 1;
-            }
+            const expectedCountMap = new Map(decomposeItems.map((entry) => [entry.itemHrid, entry.count || 1]));
 
             // Filter to only valid decompose outputs (exclude coins and incidentals)
             const validOutputItems = (data.endCharacterItems || []).filter(
-                (item) => item.itemHrid !== COIN_ITEM_HRID && validOutputHrids.has(item.itemHrid)
+                (item) => item.itemHrid !== COIN_ITEM_HRID && expectedCountMap.has(item.itemHrid)
             );
 
-            // Decompose outputs: each unique output item entry represents one successful action.
-            // Unlike transmute, there is no self-return — the input is always consumed.
-            // Group by unique output sets to count successes correctly.
-            // For efficiency procs, multiple entries of the same output item may appear.
-            // Count distinct entries of any valid output as one success each.
-            const successCount =
-                validOutputItems.length > 0
-                    ? Math.max(
-                          ...Array.from(new Set(validOutputItems.map((i) => i.itemHrid))).map(
-                              (hrid) => validOutputItems.filter((i) => i.itemHrid === hrid).length
-                          )
-                      )
-                    : 0;
+            // One success can yield several materials. Count the most frequent output
+            // rather than adding all entries from a batched update.
+            const occurrences = new Map();
+            let successCount = 0;
+            for (const { itemHrid } of validOutputItems) {
+                const count = (occurrences.get(itemHrid) || 0) + 1;
+                occurrences.set(itemHrid, count);
+                successCount = Math.max(successCount, count);
+            }
 
             // Derive actual attempt count from currentCount delta (handles batched efficiency procs)
             const currentCount = action.currentCount || 0;
-            let attemptCount;
-            if (this.lastCurrentCount !== null && currentCount > this.lastCurrentCount) {
-                attemptCount = currentCount - this.lastCurrentCount;
-            } else {
-                attemptCount = Math.max(successCount, 1);
-            }
+            const attemptCount = countAttempts(currentCount, this.lastCurrentCount, successCount);
             this.lastCurrentCount = currentCount;
 
             this.activeSession.totalAttempts += attemptCount;
@@ -13565,7 +12784,7 @@
 
                 for (const outputItem of validOutputItems) {
                     const outputItemHrid = outputItem.itemHrid;
-                    const expectedCount = expectedCountMap[outputItemHrid] || 1;
+                    const expectedCount = expectedCountMap.get(outputItemHrid);
 
                     if (!this.activeSession.results[outputItemHrid]) {
                         this.activeSession.results[outputItemHrid] = {
@@ -13588,10 +12807,8 @@
                     this.activeSession.results[outputItemHrid].isOutlier = isOutlier;
                     this.activeSession.results[outputItemHrid].totalValue += (price || 0) * bulkMultiplier * expectedCount;
                 }
-            }
 
-            // Track catalyst usage — catalysts are only consumed on success
-            if (successCount > 0) {
+                // Track catalyst usage — catalysts are only consumed on success
                 const secondaryHrid = this.extractItemHrid(action.secondaryItemHash);
                 if (secondaryHrid === CATALYST_OF_DECOMPOSITION_HRID$1) {
                     this.activeSession.catalystOfDecompositionUsed += successCount;
@@ -13726,17 +12943,7 @@
          * @returns {string|null} Item HRID or null
          */
         extractItemHrid(hash) {
-            if (!hash) {
-                return null;
-            }
-
-            const parts = hash.split('::');
-            if (parts.length < 3) {
-                return null;
-            }
-
-            const hrid = parts[2];
-            return hrid.startsWith('/items/') ? hrid : null;
+            return extractItemHrid(hash);
         }
 
         /**
@@ -13746,32 +12953,7 @@
          * @returns {number} Enhancement level (0 if not present or not a number)
          */
         extractEnhancementLevel(hash) {
-            if (!hash) {
-                return 0;
-            }
-
-            const parts = hash.split('::');
-            const last = parts[parts.length - 1];
-
-            if (last && !last.startsWith('/')) {
-                const parsed = parseInt(last, 10);
-                if (!isNaN(parsed) && parsed >= 0) {
-                    return parsed;
-                }
-            }
-
-            return 0;
-        }
-
-        /**
-         * Get the item name from HRID via dataManager
-         * @param {string} itemHrid - Item HRID
-         * @returns {string} Item display name
-         */
-        getItemName(itemHrid) {
-            const details = dataManager.getItemDetails(itemHrid);
-            const fallback = details?.name || itemHrid.split('/').pop().replace(/_/g, ' ');
-            return getItemName(itemHrid, fallback);
+            return extractEnhancementLevel(hash);
         }
     }
 
@@ -13782,6 +12964,32 @@
         initialize: () => decomposeHistoryTracker.initialize(),
         cleanup: () => decomposeHistoryTracker.disable(),
     };
+
+    /**
+     * Clone a native alchemy tab and keep its badge while replacing the label.
+     * @param {HTMLElement} referenceTab
+     * @param {string} marker
+     * @param {string} label
+     * @param {Function} open
+     * @returns {HTMLElement}
+     */
+    function createAlchemyTab(referenceTab, marker, label, open) {
+        const tab = referenceTab.cloneNode(true);
+        tab.setAttribute(marker, 'true');
+        tab.classList.remove('Mui-selected');
+        tab.setAttribute('aria-selected', 'false');
+        tab.setAttribute('tabindex', '-1');
+        const badge = tab.querySelector('.TabsComponent_badge__1Du26');
+        const badgeSpan = badge?.querySelector('.MuiBadge-badge');
+        (badge || tab).textContent = label;
+        if (badgeSpan) badge.appendChild(badgeSpan);
+        tab.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            open();
+        });
+        return tab;
+    }
 
     /**
      * Alchemy History Viewer
@@ -13895,6 +13103,25 @@
         },
     };
 
+    function sortedResults(session, supportSelfReturn) {
+        return Object.entries(session.results || {}).sort(([, a], [, b]) => {
+            if (supportSelfReturn) {
+                if (a.isSelfReturn && !b.isSelfReturn) return 1;
+                if (!a.isSelfReturn && b.isSelfReturn) return -1;
+            }
+            return (b.totalValue || 0) - (a.totalValue || 0);
+        });
+    }
+
+    function resultText(name, result, selfReturn) {
+        if (selfReturn) return i18n_js.t('alchemyHistoryViewer.selfReturnResultLine', { name, count: result.count });
+        const total = formatters_js.formatKMB(result.totalValue || 0, 1);
+        const each = formatters_js.formatKMB(result.priceEach || 0, 1);
+        return (
+            i18n_js.t('alchemyHistoryViewer.resultLine', { name, count: result.count, total, each }) +
+            (result.isOutlier ? ' ⚠' : '')
+        );
+    }
     class AlchemyHistoryViewer {
         constructor() {
             this.isInitialized = false;
@@ -13902,8 +13129,7 @@
             this.enabledTypes = [];
             this.activeType = null;
 
-            // Per-type state (sessions/filters/pagination/sort) so switching types preserves each
-            // type's own filter/page position rather than resetting on every switch.
+            // Each type retains its filters, sort and page size. Applying filters resets the current page.
             this.typeState = {};
             TYPE_ORDER.forEach((type) => {
                 this.typeState[type] = {
@@ -13923,15 +13149,12 @@
             this.activeFilterButton = null;
             this.popupCloseHandler = null;
 
-            // Tab injection
             this.alchemyTab = null;
             this.tabWatcher = null;
 
             // Caches (shared across types - item names/sprite URL don't vary by alching type)
             this.itemNameCache = new Map();
             this.itemsSpriteUrl = null;
-
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
         }
 
         /**
@@ -13983,7 +13206,7 @@
                 this.modal.remove();
                 this.modal = null;
             }
-            this.timerRegistry.clearAll();
+            this.closeActiveFilterPopup();
             this.isInitialized = false;
         }
 
@@ -13999,7 +13222,6 @@
                 const tablist = document.querySelector('[role="tablist"]');
                 if (!tablist) return;
 
-                // Already injected?
                 if (tablist.querySelector('[data-mwi-alchemy-history-tab="true"]')) return;
 
                 // Clone an existing tab for structure - matched by the native (English) tab text for
@@ -14018,29 +13240,12 @@
                 );
                 if (!referenceTab) return;
 
-                const tab = referenceTab.cloneNode(true);
-                tab.setAttribute('data-mwi-alchemy-history-tab', 'true');
-                tab.classList.remove('Mui-selected');
-                tab.setAttribute('aria-selected', 'false');
-                tab.setAttribute('tabindex', '-1');
-
-                const label = i18n_js.t('alchemyHistoryViewer.unifiedModalTitle');
-                const badge = tab.querySelector('.TabsComponent_badge__1Du26');
-                if (badge) {
-                    // Replace first text node (the label) while keeping badge span
-                    const badgeSpan = badge.querySelector('.MuiBadge-badge');
-                    badge.textContent = '';
-                    badge.appendChild(document.createTextNode(label));
-                    if (badgeSpan) badge.appendChild(badgeSpan);
-                } else {
-                    tab.textContent = label;
-                }
-
-                tab.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    this.openModal();
-                });
+                const tab = createAlchemyTab(
+                    referenceTab,
+                    'data-mwi-alchemy-history-tab',
+                    i18n_js.t('alchemyHistoryViewer.unifiedModalTitle'),
+                    () => this.openModal()
+                );
 
                 tablist.appendChild(tab);
                 tablist.style.overflowX = 'auto';
@@ -14169,7 +13374,6 @@
             justify-content: space-between;
         `;
 
-            // Active filter badges row
             const badges = document.createElement('div');
             badges.className = 'mwi-alchemy-history-badges';
             badges.style.cssText = `
@@ -14181,12 +13385,10 @@
             margin-bottom: 10px;
         `;
 
-            // Table container
             const tableContainer = document.createElement('div');
             tableContainer.className = 'mwi-alchemy-history-table-container';
             tableContainer.style.cssText = 'overflow-x: auto;';
 
-            // Pagination
             const pagination = document.createElement('div');
             pagination.className = 'mwi-alchemy-history-pagination';
             pagination.style.cssText = `
@@ -14242,21 +13444,19 @@
          * Switch the modal to show a different type: loads that type's sessions fresh (alchemy
          * session history can change in near-real-time while a character is actively alchemy-ing,
          * so always reloading avoids showing stale attempt counts after switching tabs), then
-         * re-renders. Per-type filter/sort/page state is preserved across switches.
+         * re-renders the first page with that type's filters, sort and page size.
          * @param {string} type
          */
         async switchType(type) {
             this.activeType = type;
             this.closeActiveFilterPopup();
             this.state.sessions = await this.activeConfig.tracker.loadSessions();
-            this.state.cachedDateRange = null;
             this.applyFilters();
 
             this.modal.querySelector('.mwi-alchemy-history-title').textContent = i18n_js.t('alchemyHistoryViewer.historyTabTitle', {
                 actionName: i18n_js.t(this.activeConfig.actionNameKey),
             });
 
-            this.renderSwitcher();
             this.renderTable();
         }
 
@@ -14272,7 +13472,7 @@
 
             const hasDateFilter = !!(state.filters.dateFrom || state.filters.dateTo);
             let dateToEndOfDay = null;
-            if (hasDateFilter && state.filters.dateTo) {
+            if (state.filters.dateTo) {
                 dateToEndOfDay = new Date(state.filters.dateTo);
                 dateToEndOfDay.setHours(23, 59, 59, 999);
             }
@@ -14445,10 +13645,10 @@
                 headerContent.style.cssText = 'display: flex; align-items: center; gap: 8px;';
 
                 const labelSpan = document.createElement('span');
-                labelSpan.style.cursor = 'pointer';
 
                 // Computed columns (starting with _) and 'results' are not directly sortable by field
                 const isSortable = !col.key.startsWith('_') && col.key !== 'results';
+                labelSpan.style.cursor = isSortable ? 'pointer' : 'default';
                 const isCatalystCol = col.key.startsWith('_catalyst');
 
                 if (isSortable) {
@@ -14471,11 +13671,9 @@
                 } else if (isCatalystCol) {
                     // Render icon as header with item name as tooltip
                     labelSpan.title = col.label;
-                    labelSpan.style.cursor = 'default';
                     this.appendItemIcon(labelSpan, col.catalystHrid, 20);
                 } else {
                     labelSpan.textContent = col.label;
-                    labelSpan.style.cursor = 'default';
                 }
 
                 headerContent.appendChild(labelSpan);
@@ -14654,8 +13852,7 @@
          * @param {Object} activeConfig
          */
         renderResultsCell(cell, session, activeConfig) {
-            const results = session.results || {};
-            const entries = Object.entries(results);
+            const entries = sortedResults(session, activeConfig.resultsSupportSelfReturn);
 
             if (entries.length === 0) {
                 const span = document.createElement('span');
@@ -14665,36 +13862,17 @@
                 return;
             }
 
-            const sortedEntries = activeConfig.resultsSupportSelfReturn
-                ? entries.sort(([, a], [, b]) => {
-                      if (a.isSelfReturn && !b.isSelfReturn) return 1;
-                      if (!a.isSelfReturn && b.isSelfReturn) return -1;
-                      return (b.totalValue || 0) - (a.totalValue || 0);
-                  })
-                : entries.sort(([, a], [, b]) => (b.totalValue || 0) - (a.totalValue || 0));
-
-            sortedEntries.forEach(([itemHrid, result]) => {
+            entries.forEach(([itemHrid, result]) => {
                 const line = document.createElement('div');
                 line.style.cssText = 'display: flex; align-items: center; gap: 6px; margin-bottom: 2px;';
 
                 this.appendItemIcon(line, itemHrid, 16);
 
                 const text = document.createElement('span');
-                const name = this.getItemName(itemHrid);
-
-                if (activeConfig.resultsSupportSelfReturn && result.isSelfReturn) {
-                    text.textContent = i18n_js.t('alchemyHistoryViewer.selfReturnResultLine', { name, count: result.count });
-                    text.style.color = '#888';
-                } else {
-                    const total = formatters_js.formatKMB(result.totalValue || 0, 1);
-                    const each = formatters_js.formatKMB(result.priceEach || 0, 1);
-                    text.textContent =
-                        i18n_js.t('alchemyHistoryViewer.resultLine', { name, count: result.count, total, each }) +
-                        (result.isOutlier ? ' ⚠' : '');
-                    if (result.isOutlier) {
-                        text.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
-                    }
-                }
+                const selfReturn = activeConfig.resultsSupportSelfReturn && result.isSelfReturn;
+                text.textContent = resultText(this.getItemName(itemHrid), result, selfReturn);
+                if (selfReturn) text.style.color = '#888';
+                else if (result.isOutlier) text.title = i18n_js.t('marketData.outlierPriceWarningTooltip');
 
                 line.appendChild(text);
                 cell.appendChild(line);
@@ -14735,7 +13913,6 @@
             const controls = this.modal.querySelector('.mwi-alchemy-history-controls');
             while (controls.firstChild) controls.removeChild(controls.firstChild);
 
-            // Stats
             const stats = document.createElement('span');
             stats.style.cssText = 'color: #aaa; font-size: 14px;';
             stats.textContent = i18n_js.t('alchemyHistoryViewer.sessionCountStat', { count: this.state.filteredSessions.length });
@@ -14744,37 +13921,18 @@
             const rightGroup = document.createElement('div');
             rightGroup.style.cssText = 'display: flex; gap: 8px; align-items: center;';
 
-            // Clear All Filters button (only when filters active)
-            if (this.hasAnyFilter()) {
-                const clearFiltersBtn = document.createElement('button');
-                clearFiltersBtn.textContent = i18n_js.t('marketHistory.clearAllFiltersButton');
-                clearFiltersBtn.style.cssText = `
-                padding: 6px 12px; background: #e67e22; color: white;
-                border: none; border-radius: 4px; cursor: pointer;
-            `;
-                clearFiltersBtn.addEventListener('click', () => this.clearAllFilters());
-                rightGroup.appendChild(clearFiltersBtn);
-            }
-
-            // Export button
-            const exportBtn = document.createElement('button');
-            exportBtn.textContent = i18n_js.t('customTabsUi.exportButton');
-            exportBtn.style.cssText = `
-            padding: 6px 12px; background: #2563eb; color: white;
-            border: none; border-radius: 4px; cursor: pointer;
-        `;
-            exportBtn.addEventListener('click', () => this.exportHistory());
-            rightGroup.appendChild(exportBtn);
-
-            // Clear History button
-            const clearBtn = document.createElement('button');
-            clearBtn.textContent = i18n_js.t('marketHistory.clearHistoryButton');
-            clearBtn.style.cssText = `
-            padding: 6px 12px; background: #dc2626; color: white;
-            border: none; border-radius: 4px; cursor: pointer;
-        `;
-            clearBtn.addEventListener('click', () => this.clearHistory());
-            rightGroup.appendChild(clearBtn);
+            const appendButton = (label, background, onClick) => {
+                const button = document.createElement('button');
+                button.textContent = label;
+                button.style.cssText = `padding: 6px 12px; background: ${background}; color: white;
+                border: none; border-radius: 4px; cursor: pointer;`;
+                button.addEventListener('click', onClick);
+                rightGroup.appendChild(button);
+            };
+            if (this.hasAnyFilter())
+                appendButton(i18n_js.t('marketHistory.clearAllFiltersButton'), '#e67e22', () => this.clearAllFilters());
+            appendButton(i18n_js.t('customTabsUi.exportButton'), '#2563eb', () => this.exportHistory());
+            appendButton(i18n_js.t('marketHistory.clearHistoryButton'), '#dc2626', () => this.clearHistory());
 
             controls.appendChild(rightGroup);
         }
@@ -14905,9 +14063,6 @@
             showAllCheckbox.style.cursor = 'pointer';
             showAllCheckbox.addEventListener('change', (e) => {
                 state.showAll = e.target.checked;
-                rowsInput.disabled = state.showAll;
-                rowsInput.style.background = state.showAll ? '#333' : '#1a1a1a';
-                rowsInput.style.color = state.showAll ? '#666' : '#fff';
                 state.currentPage = 1;
                 this.renderTable();
             });
@@ -14925,17 +14080,21 @@
             if (!state.showAll) {
                 const totalPages = this.getTotalPages();
 
-                const prevBtn = document.createElement('button');
-                prevBtn.textContent = '◀';
-                prevBtn.disabled = state.currentPage === 1;
-                prevBtn.style.cssText = `
-                padding: 4px 12px;
-                background: ${state.currentPage === 1 ? '#333' : '#4a90e2'};
-                color: ${state.currentPage === 1 ? '#666' : 'white'};
-                border: none; border-radius: 4px;
-                cursor: ${state.currentPage === 1 ? 'default' : 'pointer'};
-            `;
-                prevBtn.addEventListener('click', () => {
+                const pageButton = (label, disabled, onClick) => {
+                    const button = document.createElement('button');
+                    button.textContent = label;
+                    button.disabled = disabled;
+                    button.style.cssText = `
+                    padding: 4px 12px;
+                    background: ${disabled ? '#333' : '#4a90e2'};
+                    color: ${disabled ? '#666' : 'white'};
+                    border: none; border-radius: 4px;
+                    cursor: ${disabled ? 'default' : 'pointer'};
+                `;
+                    button.addEventListener('click', onClick);
+                    return button;
+                };
+                const prevBtn = pageButton('◀', state.currentPage === 1, () => {
                     if (state.currentPage > 1) {
                         state.currentPage--;
                         this.renderTable();
@@ -14948,17 +14107,7 @@
                     total: totalPages || 1,
                 });
 
-                const nextBtn = document.createElement('button');
-                nextBtn.textContent = '▶';
-                nextBtn.disabled = state.currentPage >= totalPages;
-                nextBtn.style.cssText = `
-                padding: 4px 12px;
-                background: ${state.currentPage >= totalPages ? '#333' : '#4a90e2'};
-                color: ${state.currentPage >= totalPages ? '#666' : 'white'};
-                border: none; border-radius: 4px;
-                cursor: ${state.currentPage >= totalPages ? 'default' : 'pointer'};
-            `;
-                nextBtn.addEventListener('click', () => {
+                const nextBtn = pageButton('▶', state.currentPage >= totalPages, () => {
                     if (state.currentPage < totalPages) {
                         state.currentPage++;
                         this.renderTable();
@@ -14986,7 +14135,6 @@
          * @param {HTMLElement} buttonElement
          */
         showFilterPopup(columnKey, buttonElement) {
-            // Toggle behavior
             if (this.activeFilterPopup && this.activeFilterButton === buttonElement) {
                 this.closeActiveFilterPopup();
                 return;
@@ -15026,8 +14174,7 @@
                     this.closeActiveFilterPopup();
                 }
             };
-            const timeoutId = setTimeout(() => document.addEventListener('click', this.popupCloseHandler), 10);
-            this.timerRegistry.registerTimeout(timeoutId);
+            document.addEventListener('click', this.popupCloseHandler);
         }
 
         /**
@@ -15045,6 +14192,11 @@
             this.activeFilterButton = null;
         }
 
+        _finishFilterEdit() {
+            this.applyFilters();
+            this.renderTable();
+            this.closeActiveFilterPopup();
+        }
         /**
          * Create date range filter popup
          * @returns {HTMLElement}
@@ -15102,16 +14254,12 @@
                 () => {
                     state.filters.dateFrom = fromInput.input.value ? new Date(fromInput.input.value) : null;
                     state.filters.dateTo = toInput.input.value ? new Date(toInput.input.value) : null;
-                    this.applyFilters();
-                    this.renderTable();
-                    this.closeActiveFilterPopup();
+                    this._finishFilterEdit();
                 },
                 () => {
                     state.filters.dateFrom = null;
                     state.filters.dateTo = null;
-                    this.applyFilters();
-                    this.renderTable();
-                    this.closeActiveFilterPopup();
+                    this._finishFilterEdit();
                 }
             );
             popup.appendChild(btnRow);
@@ -15140,7 +14288,6 @@
             // Track pending selection (local to this popup)
             const pending = new Set(state.filters.selectedInputItems);
 
-            // Search box
             const searchInput = document.createElement('input');
             searchInput.type = 'text';
             searchInput.placeholder = i18n_js.t('marketHistory.searchItemsPlaceholder');
@@ -15194,15 +14341,11 @@
             const btnRow = this.createPopupButtonRow(
                 () => {
                     state.filters.selectedInputItems = Array.from(pending);
-                    this.applyFilters();
-                    this.renderTable();
-                    this.closeActiveFilterPopup();
+                    this._finishFilterEdit();
                 },
                 () => {
                     state.filters.selectedInputItems = [];
-                    this.applyFilters();
-                    this.renderTable();
-                    this.closeActiveFilterPopup();
+                    this._finishFilterEdit();
                 }
             );
             popup.appendChild(btnRow);
@@ -15234,15 +14377,11 @@
             const btnRow = this.createPopupButtonRow(
                 () => {
                     state.filters.resultsSearch = searchInput.value;
-                    this.applyFilters();
-                    this.renderTable();
-                    this.closeActiveFilterPopup();
+                    this._finishFilterEdit();
                 },
                 () => {
                     state.filters.resultsSearch = '';
-                    this.applyFilters();
-                    this.renderTable();
-                    this.closeActiveFilterPopup();
+                    this._finishFilterEdit();
                 }
             );
             popup.appendChild(btnRow);
@@ -15358,13 +14497,7 @@
          * @returns {string|null}
          */
         getItemsSpriteUrl() {
-            if (!this.itemsSpriteUrl) {
-                const el = document.querySelector('use[href*="items_sprite"]');
-                if (el) {
-                    const href = el.getAttribute('href');
-                    this.itemsSpriteUrl = href ? href.split('#')[0] : null;
-                }
-            }
+            this.itemsSpriteUrl ||= dom_js.findItemsSpriteUrl();
             return this.itemsSpriteUrl;
         }
 
@@ -15507,28 +14640,10 @@
          * @returns {string}
          */
         formatResultsForCsv(session, supportSelfReturn) {
-            const entries = Object.entries(session.results || {});
-            const sorted = supportSelfReturn
-                ? entries.sort(([, a], [, b]) => {
-                      if (a.isSelfReturn && !b.isSelfReturn) return 1;
-                      if (!a.isSelfReturn && b.isSelfReturn) return -1;
-                      return (b.totalValue || 0) - (a.totalValue || 0);
-                  })
-                : entries.sort(([, a], [, b]) => (b.totalValue || 0) - (a.totalValue || 0));
-
-            return sorted
-                .map(([hrid, result]) => {
-                    const name = this.getItemName(hrid);
-                    if (supportSelfReturn && result.isSelfReturn) {
-                        return i18n_js.t('alchemyHistoryViewer.selfReturnResultLine', { name, count: result.count });
-                    }
-                    const total = formatters_js.formatKMB(result.totalValue || 0, 1);
-                    const each = formatters_js.formatKMB(result.priceEach || 0, 1);
-                    return (
-                        i18n_js.t('alchemyHistoryViewer.resultLine', { name, count: result.count, total, each }) +
-                        (result.isOutlier ? ' ⚠' : '')
-                    );
-                })
+            return sortedResults(session, supportSelfReturn)
+                .map(([hrid, result]) =>
+                    resultText(this.getItemName(hrid), result, supportSelfReturn && result.isSelfReturn)
+                )
                 .join('; ');
         }
 
@@ -15613,6 +14728,11 @@
      */
 
 
+    function descending(a, b) {
+        if (a === null) return b === null ? 0 : 1;
+        return b === null ? -1 : b - a;
+    }
+
     class ActionPanelSort {
         constructor() {
             this.panels = new Map(); // actionPanel → {actionHrid, profitPerHour, expPerHour, maxProduceable}
@@ -15621,7 +14741,6 @@
             this.sortMode = 'default'; // 'default' | 'profit' | 'xp' | 'coinsPerXp' | 'craftable'
             this.sortTimeout = null; // Debounce timer
             this.initialized = false;
-            this.timerRegistry = timerRegistry_js.createTimerRegistry();
             this.handlers = {};
             this.pinChangeListeners = [];
             this.sortModeListeners = [];
@@ -15651,11 +14770,7 @@
         async initialize() {
             if (this.initialized) return;
 
-            const pinnedData = await storage.getJSON(this._getPinnedStorageKey(), 'settings', []);
-            this.pinnedActions = new Set(pinnedData);
-            this.sortMode = await storage.get(this._getSortStorageKey(), 'settings', 'default');
-            this.initialized = true;
-            this._notifySortModeListeners();
+            await this.onCharacterInitialized();
 
             // Listen for character switch to clear character-specific data
             if (!this.handlers.characterSwitch) {
@@ -15817,14 +14932,13 @@
                 this.pinnedActions.add(actionHrid);
             }
 
-            // Save to storage
             await storage.setJSON(this._getPinnedStorageKey(), Array.from(this.pinnedActions), 'settings', true);
 
             for (const cb of this.pinChangeListeners) {
                 try {
                     cb();
-                } catch {
-                    /* ignore */
+                } catch (error) {
+                    console.error('[ActionPanelSort] Pin change listener failed', error);
                 }
             }
 
@@ -15870,15 +14984,11 @@
          * Clear all panel references (called during character switch to prevent memory leaks)
          */
         clearAllPanels() {
-            // Clear sort timeout
             if (this.sortTimeout) {
                 clearTimeout(this.sortTimeout);
                 this.sortTimeout = null;
             }
 
-            this.timerRegistry.clearAll();
-
-            // Clear all panel references
             this.panels.clear();
         }
 
@@ -15886,13 +14996,6 @@
          * Trigger a debounced sort
          */
         triggerSort() {
-            this.scheduleSortIfEnabled();
-        }
-
-        /**
-         * Schedule a sort to run after a short delay (debounced)
-         */
-        scheduleSortIfEnabled() {
             const hasPinnedActions = this.pinnedActions.size > 0;
 
             // Only sort if a sort mode is active OR there are pinned actions
@@ -15900,17 +15003,14 @@
                 return;
             }
 
-            // Clear existing timeout
             if (this.sortTimeout) {
                 clearTimeout(this.sortTimeout);
             }
 
-            // Schedule new sort after 300ms of inactivity (reduced from 500ms)
             this.sortTimeout = setTimeout(() => {
                 this.sortPanelsByProfit();
                 this.sortTimeout = null;
             }, 300);
-            this.timerRegistry.registerTimeout(this.sortTimeout);
         }
 
         /**
@@ -15979,7 +15079,6 @@
                 }
 
                 // Reorder DOM elements using DocumentFragment to batch reflows
-                // This prevents 50 individual reflows (one per appendChild)
                 const fragment = document.createDocumentFragment();
                 panels.forEach(({ panel }) => {
                     fragment.appendChild(panel);
@@ -15993,34 +15092,13 @@
          * @private
          */
         _compareByMode(a, b, sortMode) {
-            if (sortMode === 'profit') {
-                if (a.profit === null && b.profit === null) return 0;
-                if (a.profit === null) return 1;
-                if (b.profit === null) return -1;
-                return b.profit - a.profit;
-            }
-
-            if (sortMode === 'xp') {
-                if (a.exp === null && b.exp === null) return 0;
-                if (a.exp === null) return 1;
-                if (b.exp === null) return -1;
-                return b.exp - a.exp;
-            }
-
+            if (sortMode === 'profit') return descending(a.profit, b.profit);
+            if (sortMode === 'xp') return descending(a.exp, b.exp);
+            if (sortMode === 'craftable') return descending(a.maxProduceable, b.maxProduceable);
             if (sortMode === 'coinsPerXp') {
                 const aRatio = a.profit !== null && a.exp ? a.profit / a.exp : null;
                 const bRatio = b.profit !== null && b.exp ? b.profit / b.exp : null;
-                if (aRatio === null && bRatio === null) return 0;
-                if (aRatio === null) return 1;
-                if (bRatio === null) return -1;
-                return bRatio - aRatio;
-            }
-
-            if (sortMode === 'craftable') {
-                if (a.maxProduceable === null && b.maxProduceable === null) return 0;
-                if (a.maxProduceable === null) return 1;
-                if (b.maxProduceable === null) return -1;
-                return b.maxProduceable - a.maxProduceable;
+                return descending(aRatio, bRatio);
             }
 
             // 'default' — sort ascending by required level, falling back to insertion order
@@ -16055,15 +15133,17 @@
     const LOCKDOWN_MS = 3000;
     const CONFIRM_WINDOW_MS = 3000;
 
-    function getStorageKey() {
-        const charId = dataManager.getCurrentCharacterId() || 'default';
-        return `${STORAGE_KEY_PREFIX}_${charId}`;
+    // Enhanced-only settings keep a separate prefix so older versions can read protected categories.
+    function getStorageKey(prefix) {
+        return `${prefix}_${dataManager.getCurrentCharacterId() || 'default'}`;
     }
 
-    // Kept apart from the protected categories so older versions can still read those
-    function getEnhancedOnlyStorageKey() {
-        const charId = dataManager.getCurrentCharacterId() || 'default';
-        return `${ENHANCED_ONLY_KEY_PREFIX}_${charId}`;
+    function loadCategories(map, saved) {
+        for (const [type, categories] of Object.entries(saved)) map.set(type, new Set(categories));
+    }
+
+    function serializeCategories(map) {
+        return Object.fromEntries(Array.from(map, ([type, categories]) => [type, [...categories]]));
     }
 
     const DEFAULT_PROTECTION = {
@@ -16081,7 +15161,6 @@
             this.unregisterHandlers = [];
             this.confirmTimer = null;
             this.lockdownTimer = null;
-            this._updatingGold = false;
         }
 
         async initialize() {
@@ -16090,22 +15169,12 @@
 
             this.isInitialized = true;
 
-            const saved = await storage.getJSON(getStorageKey(), 'settings', null);
-            if (saved) {
-                for (const [type, categories] of Object.entries(saved)) {
-                    this.protectedMap.set(type, new Set(categories));
-                }
-            } else {
-                for (const [type, categories] of Object.entries(DEFAULT_PROTECTION)) {
-                    this.protectedMap.set(type, new Set(categories));
-                }
-                await this._saveProtection(true);
-            }
+            const saved = await storage.getJSON(getStorageKey(STORAGE_KEY_PREFIX), 'settings', null);
+            loadCategories(this.protectedMap, saved || DEFAULT_PROTECTION);
+            if (!saved) await this._saveProtection(true);
 
-            const enhancedOnly = await storage.getJSON(getEnhancedOnlyStorageKey(), 'settings', null);
-            for (const [type, categories] of Object.entries(enhancedOnly || {})) {
-                this.enhancedOnlyMap.set(type, new Set(categories));
-            }
+            const enhancedOnly = await storage.getJSON(getStorageKey(ENHANCED_ONLY_KEY_PREFIX), 'settings', null);
+            loadCategories(this.enhancedOnlyMap, enhancedOnly || {});
 
             this._setupClickInterceptor();
             this._setupShieldButton();
@@ -16219,7 +15288,6 @@
             });
             btn.addEventListener('click', () => this.openConfigPopup());
 
-            // Pin icon
             const pinIcon = document.createElement('div');
             pinIcon.className = 'mwi-alchemy-pin';
             pinIcon.innerHTML = '\u{1F4CC}';
@@ -16227,15 +15295,19 @@
                 'cursor:pointer; font-size:16px; transition:all 0.2s; text-align:center; filter: grayscale(100%) brightness(0.7); display:none;';
             pinIcon.title = i18n_js.t('alchemyActionProtection.pinActionTooltip');
 
+            const getPinKey = () => {
+                const type = this._getAlchemyType();
+                const item = this._getSelectedItemHrid();
+                return type && item ? `/actions/alchemy/${type}|${item}` : null;
+            };
+
             const updatePinIcon = () => {
-                const alchemyType = this._getAlchemyType();
-                const itemHrid = this._getSelectedItemHrid();
-                if (!alchemyType || !itemHrid) {
+                const compositeKey = getPinKey();
+                if (!compositeKey) {
                     pinIcon.style.display = 'none';
                     return;
                 }
                 pinIcon.style.display = 'block';
-                const compositeKey = `/actions/alchemy/${alchemyType}|${itemHrid}`;
                 const isPinned = actionPanelSort.isPinned(compositeKey);
                 if (isPinned) {
                     pinIcon.style.filter = 'grayscale(0%) brightness(1.2) drop-shadow(0 0 3px rgba(255, 100, 0, 0.8))';
@@ -16249,21 +15321,13 @@
             };
 
             pinIcon.addEventListener('mouseenter', () => {
-                const alchemyType = this._getAlchemyType();
-                const itemHrid = this._getSelectedItemHrid();
-                if (alchemyType && itemHrid) {
-                    const compositeKey = `/actions/alchemy/${alchemyType}|${itemHrid}`;
-                    if (!actionPanelSort.isPinned(compositeKey)) {
-                        pinIcon.style.filter = 'grayscale(50%) brightness(1)';
-                    }
-                }
+                const key = getPinKey();
+                if (key && !actionPanelSort.isPinned(key)) pinIcon.style.filter = 'grayscale(50%) brightness(1)';
             });
             pinIcon.addEventListener('mouseleave', updatePinIcon);
             pinIcon.addEventListener('click', async () => {
-                const alchemyType = this._getAlchemyType();
-                const itemHrid = this._getSelectedItemHrid();
-                if (!alchemyType || !itemHrid) return;
-                const compositeKey = `/actions/alchemy/${alchemyType}|${itemHrid}`;
+                const compositeKey = getPinKey();
+                if (!compositeKey) return;
                 await actionPanelSort.togglePin(compositeKey);
                 updatePinIcon();
             });
@@ -16282,7 +15346,10 @@
             updateVisibility();
 
             if (tabContainer) {
-                const observer = new MutationObserver(updateVisibility);
+                const observer = new MutationObserver(() => {
+                    updateVisibility();
+                    this._updateGoldSummary(alchemyComponent);
+                });
                 observer.observe(tabContainer, { attributes: true, subtree: true, attributeFilter: ['aria-selected'] });
                 this.unregisterHandlers.push(() => observer.disconnect());
             }
@@ -16305,23 +15372,11 @@
             alchemyComponent.addEventListener('input', onInputChange);
             this.unregisterHandlers.push(() => alchemyComponent.removeEventListener('input', onInputChange));
 
-            // Also update gold summary on tab changes
-            if (tabContainer) {
-                const tabGoldObserver = new MutationObserver(() => this._updateGoldSummary(alchemyComponent));
-                tabGoldObserver.observe(tabContainer, {
-                    attributes: true,
-                    subtree: true,
-                    attributeFilter: ['aria-selected'],
-                });
-                this.unregisterHandlers.push(() => tabGoldObserver.disconnect());
-            }
-
             // Update gold summary on inventory changes
             const onItemsUpdated = () => this._updateGoldSummary(alchemyComponent);
             dataManager.on('items_updated', onItemsUpdated);
             this.unregisterHandlers.push(() => dataManager.off('items_updated', onItemsUpdated));
 
-            // Initial update
             this._updateGoldSummary(alchemyComponent);
         }
 
@@ -16377,17 +15432,6 @@
         }
 
         _updateGoldSummary(alchemyComponent) {
-            if (this._updatingGold) return;
-            this._updatingGold = true;
-
-            try {
-                this._doUpdateGoldSummary(alchemyComponent);
-            } finally {
-                this._updatingGold = false;
-            }
-        }
-
-        _doUpdateGoldSummary(alchemyComponent) {
             let summaryDiv = alchemyComponent.querySelector('.mwi-alchemy-gold-summary');
 
             const alchemyType = this._getAlchemyType();
@@ -16437,7 +15481,7 @@
 
             const maxFromItems = Math.ceil(itemCount / bulkMultiplier);
 
-            if (!isNaN(inputValue) && inputValue > 0) {
+            if (inputValue > 0) {
                 totalActions = Math.min(inputValue, maxFromItems);
                 label = formatters_js.formatLargeNumber(totalActions);
             } else if (activeAction?.hasMaxCount) {
@@ -16510,7 +15554,7 @@
             if (existing) existing.remove();
         }
 
-        async openConfigPopup() {
+        openConfigPopup() {
             if (document.getElementById('mwi-alchemy-protection-popup')) {
                 this._closePopup();
                 return;
@@ -16553,10 +15597,9 @@
             desc.textContent = i18n_js.t('alchemyActionProtection.popupDescription');
             popup.appendChild(desc);
 
-            const alchemyTypes = ['coinify', 'decompose', 'transmute'];
             const categories = this._getAlchemizableCategories();
 
-            for (const type of alchemyTypes) {
+            for (const type of Object.keys(ALCHEMY_TYPE_LABEL_KEYS)) {
                 const typeCats = categories[type];
                 if (!typeCats || typeCats.length === 0) continue;
 
@@ -16565,7 +15608,7 @@
 
                 const typeHeader = document.createElement('div');
                 typeHeader.style.cssText = 'font-weight:bold; margin-bottom:6px; text-transform:capitalize; color:#ddd;';
-                typeHeader.textContent = ALCHEMY_TYPE_LABEL_KEYS[type] ? i18n_js.t(ALCHEMY_TYPE_LABEL_KEYS[type]) : type;
+                typeHeader.textContent = i18n_js.t(ALCHEMY_TYPE_LABEL_KEYS[type]);
                 section.appendChild(typeHeader);
 
                 const protectedSet = this.protectedMap.get(type) || new Set();
@@ -16633,7 +15676,6 @@
                 popup.appendChild(section);
             }
 
-            // Click outside to close
             const backdrop = document.createElement('div');
             backdrop.style.cssText = 'position:fixed; top:0; left:0; right:0; bottom:0; z-index:100000;';
             backdrop.addEventListener('click', () => this._closePopup());
@@ -16695,19 +15737,20 @@
         }
 
         async _saveProtection(immediate = false) {
-            const obj = {};
-            for (const [type, set] of this.protectedMap) {
-                obj[type] = [...set];
-            }
-            await storage.setJSON(getStorageKey(), obj, 'settings', immediate);
+            await storage.setJSON(
+                getStorageKey(STORAGE_KEY_PREFIX),
+                serializeCategories(this.protectedMap),
+                'settings',
+                immediate
+            );
         }
 
         async _saveEnhancedOnly() {
-            const obj = {};
-            for (const [type, set] of this.enhancedOnlyMap) {
-                obj[type] = [...set];
-            }
-            await storage.setJSON(getEnhancedOnlyStorageKey(), obj, 'settings');
+            await storage.setJSON(
+                getStorageKey(ENHANCED_ONLY_KEY_PREFIX),
+                serializeCategories(this.enhancedOnlyMap),
+                'settings'
+            );
         }
 
         disable() {
@@ -16758,7 +15801,8 @@
      */
     const SessionState = {
         TRACKING: 'tracking', // Currently tracking enhancements
-        COMPLETED: 'completed'};
+        COMPLETED: 'completed', // Target reached or manually stopped
+    };
 
     /**
      * Create a new enhancement session
@@ -16858,6 +15902,24 @@
         levelData.successRate = total > 0 ? levelData.success / total : 0;
     }
 
+    function recordAttempt(session, previousLevel, newLevel, result, expectedChance) {
+        initializeLevelTracking(session, previousLevel);
+        const level = session.attemptsPerLevel[previousLevel];
+        level[result]++;
+        session.totalAttempts++;
+        if (typeof expectedChance === 'number') {
+            level.expectedSuccessSum += expectedChance;
+            session.totalExpectedSuccesses += expectedChance;
+        }
+        updateSuccessRate(session, previousLevel);
+        session.currentLevel = newLevel;
+        if (session.currentStreak.type === result) {
+            session.currentStreak.count++;
+        } else {
+            session.currentStreak = { type: result, count: 1 };
+        }
+        session.lastUpdateTime = Date.now();
+    }
     /**
      * Record a successful enhancement attempt
      * @param {Object} session - Session object
@@ -16867,38 +15929,15 @@
      *   A subtype of success, not counted as an additional attempt/success on top of it.
      * @param {number|null} [expectedChance] - The game's modeled success chance for this attempt
      *   (0-1), for Enhancing Luck. Omitted/null when it couldn't be computed (e.g. live context
-     *   unavailable) - the attempt still counts toward success/fail totals, just not luck.
+     *   unavailable). This contributes no expected value but successes still enter the numerator.
      */
     function recordSuccess(session, previousLevel, newLevel, wasBlessed = false, expectedChance = null) {
-        // Initialize tracking if needed for the level that succeeded
-        initializeLevelTracking(session, previousLevel);
-
-        // Record success at the level we enhanced FROM
-        session.attemptsPerLevel[previousLevel].success++;
-        session.totalAttempts++;
+        recordAttempt(session, previousLevel, newLevel, 'success', expectedChance);
         session.totalSuccesses++;
-
-        if (typeof expectedChance === 'number') {
-            session.attemptsPerLevel[previousLevel].expectedSuccessSum += expectedChance;
-            session.totalExpectedSuccesses += expectedChance;
-        }
 
         if (wasBlessed) {
             session.attemptsPerLevel[previousLevel].blessed++;
             session.totalBlessed++;
-        }
-
-        // Update success rate for this level
-        updateSuccessRate(session, previousLevel);
-
-        // Update current level
-        session.currentLevel = newLevel;
-
-        // Update streaks
-        if (session.currentStreak.type === 'success') {
-            session.currentStreak.count++;
-        } else {
-            session.currentStreak = { type: 'success', count: 1 };
         }
 
         if (session.currentStreak.count > session.longestSuccessStreak) {
@@ -16910,13 +15949,9 @@
             session.milestonesReached.push(newLevel);
         }
 
-        // Update timestamp
-        session.lastUpdateTime = Date.now();
-
         // Check if target reached
         if (newLevel >= session.targetLevel) {
-            session.state = SessionState.COMPLETED;
-            session.endTime = Date.now();
+            finalizeSession(session);
         }
     }
 
@@ -16929,38 +15964,9 @@
      *   (0-1), for Enhancing Luck. See recordSuccess() for when this is omitted.
      */
     function recordFailure(session, previousLevel, newLevel, expectedChance = null) {
-        // Initialize tracking if needed for the level that failed
-        initializeLevelTracking(session, previousLevel);
-
-        // Record failure at the level we enhanced FROM
-        session.attemptsPerLevel[previousLevel].fail++;
-        session.totalAttempts++;
+        recordAttempt(session, previousLevel, newLevel, 'fail', expectedChance);
         session.totalFailures++;
-
-        if (typeof expectedChance === 'number') {
-            session.attemptsPerLevel[previousLevel].expectedSuccessSum += expectedChance;
-            session.totalExpectedSuccesses += expectedChance;
-        }
-
-        // Update success rate for this level
-        updateSuccessRate(session, previousLevel);
-
-        // Update current level to actual level after failure
-        session.currentLevel = newLevel;
-
-        // Update streaks
-        if (session.currentStreak.type === 'fail') {
-            session.currentStreak.count++;
-        } else {
-            session.currentStreak = { type: 'fail', count: 1 };
-        }
-
-        if (session.currentStreak.count > session.longestFailureStreak) {
-            session.longestFailureStreak = session.currentStreak.count;
-        }
-
-        // Update timestamp
-        session.lastUpdateTime = Date.now();
+        session.longestFailureStreak = Math.max(session.longestFailureStreak, session.currentStreak.count);
     }
 
     /**
@@ -17042,8 +16048,8 @@
     /**
      * Calculate Enhancing Luck for a specific level: actual successes vs. the game's modeled
      * expected successes, mirroring Loot Luck's actual-vs-expected percentage. Requires at least one
-     * attempt with a recorded expected chance; older attempts recorded before this feature existed
-     * have no expected data and are excluded rather than shown as a misleading 0% or infinite luck.
+     * positive expected sum. All successes count, even when their chance was unavailable.
+     * Missing chances add nothing to the denominator.
      * @param {Object} session - Session object
      * @param {number} level - Enhancement level
      * @returns {{luckPercent: number, actualSuccesses: number, expectedSuccesses: number}|null}
@@ -17084,37 +16090,6 @@
     }
 
     /**
-     * Check if session matches given item and level criteria (for resume logic)
-     * @param {Object} session - Session object
-     * @param {string} itemHrid - Item HRID
-     * @param {number} currentLevel - Current enhancement level
-     * @param {number} targetLevel - Target level
-     * @param {number} protectFrom - Protection level
-     * @returns {boolean} True if session matches
-     */
-    function sessionMatches(session, itemHrid, currentLevel, targetLevel, protectFrom = 0) {
-        // Must be same item
-        if (session.itemHrid !== itemHrid) return false;
-
-        // Can only resume tracking sessions (not completed/archived)
-        if (session.state !== SessionState.TRACKING) return false;
-
-        // Must match protection settings exactly (Ultimate Tracker requirement)
-        if (session.protectFrom !== protectFrom) return false;
-
-        // Must match target level exactly (Ultimate Tracker requirement)
-        if (session.targetLevel !== targetLevel) return false;
-
-        // Must match current level (with small tolerance for out-of-order events)
-        const levelDiff = Math.abs(session.currentLevel - currentLevel);
-        if (levelDiff <= 1) {
-            return true;
-        }
-
-        return false;
-    }
-
-    /**
      * Check if a completed session can be extended
      * @param {Object} session - Session object
      * @param {string} itemHrid - Item HRID
@@ -17130,11 +16105,7 @@
 
         // Current level should match where session ended (or close)
         const levelDiff = Math.abs(session.currentLevel - currentLevel);
-        if (levelDiff <= 1) {
-            return true;
-        }
-
-        return false;
+        return levelDiff <= 1;
     }
 
     /**
@@ -17357,59 +16328,7 @@
             const charData = dataManager.characterData;
             if (!charData) return 0;
 
-            let totalFlatBoost = 0;
-
-            // 1. Community Buffs
-            const communityEnhancingBuffs = charData.communityActionTypeBuffsMap?.['/action_types/enhancing'];
-            if (Array.isArray(communityEnhancingBuffs)) {
-                communityEnhancingBuffs.forEach((buff) => {
-                    if (buff.typeHrid === '/buff_types/wisdom') {
-                        totalFlatBoost += buff.flatBoost || 0;
-                    }
-                });
-            }
-
-            // 2. Equipment Buffs
-            const equipmentEnhancingBuffs = charData.equipmentActionTypeBuffsMap?.['/action_types/enhancing'];
-            if (Array.isArray(equipmentEnhancingBuffs)) {
-                equipmentEnhancingBuffs.forEach((buff) => {
-                    if (buff.typeHrid === '/buff_types/wisdom') {
-                        totalFlatBoost += buff.flatBoost || 0;
-                    }
-                });
-            }
-
-            // 3. House Buffs
-            const houseEnhancingBuffs = charData.houseActionTypeBuffsMap?.['/action_types/enhancing'];
-            if (Array.isArray(houseEnhancingBuffs)) {
-                houseEnhancingBuffs.forEach((buff) => {
-                    if (buff.typeHrid === '/buff_types/wisdom') {
-                        totalFlatBoost += buff.flatBoost || 0;
-                    }
-                });
-            }
-
-            // 4. Guild Buffs
-            const guildEnhancingBuffs = charData.guildActionTypeBuffsMap?.['/action_types/enhancing'];
-            if (Array.isArray(guildEnhancingBuffs)) {
-                guildEnhancingBuffs.forEach((buff) => {
-                    if (buff.typeHrid === '/buff_types/wisdom') {
-                        totalFlatBoost += buff.flatBoost || 0;
-                    }
-                });
-            }
-
-            // 5. Consumable Buffs (from wisdom tea, etc.)
-            const consumableEnhancingBuffs = charData.consumableActionTypeBuffsMap?.['/action_types/enhancing'];
-            if (Array.isArray(consumableEnhancingBuffs)) {
-                consumableEnhancingBuffs.forEach((buff) => {
-                    if (buff.typeHrid === '/buff_types/wisdom') {
-                        totalFlatBoost += buff.flatBoost || 0;
-                    }
-                });
-            }
-
-            // 5. Achievement Buffs
+            let totalFlatBoost = sumEnhancingBuffs(experienceBuffMaps(charData), '/buff_types/wisdom', 'flatBoost');
             totalFlatBoost += dataManager.getAchievementBuffFlatBoost('/action_types/enhancing', '/buff_types/wisdom');
 
             // Return as decimal (flatBoost is already in decimal form, e.g., 0.2 for 20%)
@@ -17424,19 +16343,30 @@
      * @returns {number} Bonus as decimal
      */
     function getActionExperienceBuff() {
-        const charData = dataManager.characterData;
-        const maps = [
+        return sumEnhancingBuffs(
+            experienceBuffMaps(dataManager.characterData),
+            '/buff_types/action_experience',
+            'ratioBoost'
+        );
+    }
+
+    function experienceBuffMaps(charData) {
+        return [
             charData?.communityActionTypeBuffsMap,
             charData?.equipmentActionTypeBuffsMap,
             charData?.houseActionTypeBuffsMap,
             charData?.guildActionTypeBuffsMap,
             charData?.consumableActionTypeBuffsMap,
         ];
+    }
 
+    function sumEnhancingBuffs(maps, typeHrid, field) {
         let total = 0;
         for (const map of maps) {
-            for (const buff of map?.['/action_types/enhancing'] || []) {
-                if (buff.typeHrid === '/buff_types/action_experience') total += buff.ratioBoost || 0;
+            const buffs = map?.['/action_types/enhancing'];
+            if (!Array.isArray(buffs)) continue;
+            for (const buff of buffs) {
+                if (buff.typeHrid === typeHrid) total += buff[field] || 0;
             }
         }
         return total;
@@ -17453,11 +16383,7 @@
         const baseLevel = getBaseItemLevel(itemHrid);
         const wisdomBuff = getWisdomBuff();
 
-        // Special handling for enhancement level 0 (base items)
-        const enhancementMultiplier =
-            previousLevel === 0
-                ? 1.0 // Base value for unenhanced items
-                : previousLevel + 1; // Normal progression
+        const enhancementMultiplier = previousLevel + 1;
 
         const xpMultiplier = (1 + wisdomBuff) * (1 + getActionExperienceBuff());
 
@@ -17492,12 +16418,6 @@
             failCount += levelData.fail || 0;
         }
 
-        // For the first attempt, return 1
-        if (successCount === 0 && failCount === 0) {
-            return 1;
-        }
-
-        // Return total + 1 for the next attempt
         return successCount + failCount + 1;
     }
 
@@ -17532,9 +16452,6 @@
                 }
             }
 
-            // Sum action_speed flatBoost from ALL buff sources (equipment, house, community, tea)
-            let totalSpeedBuff = 0;
-
             const buffMaps = [
                 charData.equipmentActionTypeBuffsMap,
                 charData.houseActionTypeBuffsMap,
@@ -17543,16 +16460,7 @@
                 charData.consumableActionTypeBuffsMap,
             ];
 
-            for (const buffMap of buffMaps) {
-                const enhancingBuffs = buffMap?.['/action_types/enhancing'];
-                if (!Array.isArray(enhancingBuffs)) continue;
-
-                for (const buff of enhancingBuffs) {
-                    if (buff.typeHrid === '/buff_types/action_speed') {
-                        totalSpeedBuff += buff.flatBoost || 0;
-                    }
-                }
-            }
+            let totalSpeedBuff = sumEnhancingBuffs(buffMaps, '/buff_types/action_speed', 'flatBoost');
 
             // Add personal buffs (Labyrinth seals)
             totalSpeedBuff += dataManager.getPersonalBuffFlatBoost('/action_types/enhancing', '/buff_types/action_speed');
@@ -17612,7 +16520,7 @@
             const perActionTime = getEnhancingActionTime(itemHrid);
 
             return {
-                expectedAttempts: Math.round(result.attemptsRounded),
+                expectedAttempts: result.attemptsRounded,
                 expectedProtections: Math.round(result.protectionCount),
                 expectedTime: perActionTime * result.attempts,
                 perActionTime,
@@ -17707,7 +16615,7 @@
 
         /**
          * Capture the active character lifecycle and session collection for an async write.
-         * @returns {{characterId: string, generation: number, sessions: Object}|null} Persistence context
+         * @returns {{characterId:string,sessions:Object}|null} Persistence context
          * @private
          */
         _captureContext() {
@@ -17717,11 +16625,15 @@
 
             return {
                 characterId: this.characterId,
-                generation: this.lifecycleGeneration,
                 sessions: this.sessions,
             };
         }
 
+        _captureCurrentSession() {
+            const context = this._captureContext();
+            const session = context?.sessions[this.currentSessionId];
+            return session ? { ...context, session } : null;
+        }
         /**
          * Start a new enhancement session
          * @param {string} itemHrid - Item HRID being enhanced
@@ -17767,48 +16679,6 @@
             ]);
 
             return session.id;
-        }
-
-        /**
-         * Find a matching previous session that can be resumed
-         * @param {string} itemHrid - Item HRID
-         * @param {number} currentLevel - Current enhancement level
-         * @param {number} targetLevel - Target level
-         * @param {number} protectFrom - Protection level
-         * @returns {string|null} Session ID if found, null otherwise
-         */
-        findMatchingSession(itemHrid, currentLevel, targetLevel, protectFrom = 0) {
-            for (const [sessionId, session] of Object.entries(this.sessions)) {
-                if (sessionMatches(session, itemHrid, currentLevel, targetLevel, protectFrom)) {
-                    return sessionId;
-                }
-            }
-
-            return null;
-        }
-
-        /**
-         * Resume an existing session
-         * @param {string} sessionId - Session ID to resume
-         * @returns {Promise<boolean>} True if resumed successfully
-         */
-        async resumeSession(sessionId) {
-            const context = this._captureContext();
-            if (!context || !context.sessions[sessionId]) {
-                return false;
-            }
-
-            const session = context.sessions[sessionId];
-
-            // Can only resume tracking sessions
-            if (session.state !== SessionState.TRACKING) {
-                return false;
-            }
-
-            this.currentSessionId = sessionId;
-            await saveCurrentSessionId(sessionId, context.characterId);
-
-            return true;
         }
 
         /**
@@ -17882,15 +16752,9 @@
          * @returns {Promise<void>}
          */
         async finalizeCurrentSession() {
-            const context = this._captureContext();
-            if (!context) {
-                return;
-            }
-
-            const session = context.sessions[this.currentSessionId];
-            if (!session) {
-                return;
-            }
+            const context = this._captureCurrentSession();
+            if (!context) return;
+            const { session } = context;
 
             finalizeSession(session);
             this.currentSessionId = null;
@@ -17910,24 +16774,15 @@
          * @returns {Promise<void>}
          */
         async recordSuccess(previousLevel, newLevel, wasBlessed = false, expectedChance = null) {
-            const context = this._captureContext();
-            if (!context) {
-                return;
-            }
-
-            const session = context.sessions[this.currentSessionId];
-            if (!session) {
-                return;
-            }
+            const context = this._captureCurrentSession();
+            if (!context) return;
+            const { session } = context;
 
             recordSuccess(session, previousLevel, newLevel, wasBlessed, expectedChance);
 
             // Check if target reached
             if (session.state === SessionState.COMPLETED) {
                 this.currentSessionId = null;
-            }
-
-            if (session.state === SessionState.COMPLETED) {
                 await Promise.all([
                     saveSessions(context.sessions, context.characterId),
                     saveCurrentSessionId(null, context.characterId),
@@ -17946,15 +16801,9 @@
          * @returns {Promise<void>}
          */
         async recordFailure(previousLevel, newLevel, expectedChance = null) {
-            const context = this._captureContext();
-            if (!context) {
-                return;
-            }
-
-            const session = context.sessions[this.currentSessionId];
-            if (!session) {
-                return;
-            }
+            const context = this._captureCurrentSession();
+            if (!context) return;
+            const { session } = context;
 
             recordFailure(session, previousLevel, newLevel, expectedChance);
             await saveSessions(context.sessions, context.characterId);
@@ -17967,11 +16816,9 @@
          * @returns {Promise<void>}
          */
         async trackMaterialCost(itemHrid, count) {
-            const context = this._captureContext();
+            const context = this._captureCurrentSession();
             if (!context) return;
-
-            const session = context.sessions[this.currentSessionId];
-            if (!session) return;
+            const { session } = context;
 
             // Get market price, outlier-guard aware - ask first, falling back to bid if ask is unset
             let priceInfo = marketData_js.getItemPriceOutlierInfo(itemHrid, { mode: 'ask' });
@@ -17991,11 +16838,9 @@
          * @returns {Promise<void>}
          */
         async trackCoinCost(amount) {
-            const context = this._captureContext();
+            const context = this._captureCurrentSession();
             if (!context) return;
-
-            const session = context.sessions[this.currentSessionId];
-            if (!session) return;
+            const { session } = context;
 
             addCoinCost(session, amount);
             await saveSessions(context.sessions, context.characterId);
@@ -18009,11 +16854,9 @@
          * @returns {Promise<void>}
          */
         async trackProtectionCost(protectionItemHrid, cost, isOutlier = false) {
-            const context = this._captureContext();
+            const context = this._captureCurrentSession();
             if (!context) return;
-
-            const session = context.sessions[this.currentSessionId];
-            if (!session) return;
+            const { session } = context;
 
             addProtectionCost(session, protectionItemHrid, cost, isOutlier);
             await saveSessions(context.sessions, context.characterId);
@@ -18025,26 +16868,6 @@
          */
         getAllSessions() {
             return this.sessions;
-        }
-
-        /**
-         * Get session by ID
-         * @param {string} sessionId - Session ID
-         * @returns {Object|null} Session or null
-         */
-        getSession(sessionId) {
-            return this.sessions[sessionId] || null;
-        }
-
-        /**
-         * Save sessions to storage (can be called directly)
-         * @returns {Promise<void>}
-         */
-        async saveSessions() {
-            const context = this._captureContext();
-            if (!context) return;
-
-            await saveSessions(context.sessions, context.characterId);
         }
 
         /**
@@ -18166,9 +16989,11 @@
             gold: '#FFD700',
         },
         borderRadius: {
-            medium: '8px'},
+            medium: '8px',
+        },
         transitions: {
-            fast: 'all 0.15s ease'},
+            fast: 'all 0.15s ease',
+        },
     };
 
     // Table styling
@@ -18207,8 +17032,7 @@
             this.panelRemovalObserver = null;
             this.settingChangeHandlers = [];
             this.isOnEnhancingScreen = false;
-            this.isCollapsed = false; // Track collapsed state
-            this.updateInterval = null;
+            this.isCollapsed = false;
             this.timerRegistry = timerRegistry_js.createTimerRegistry();
             this.dragHandle = null;
             this.dragMouseDownHandler = null;
@@ -18223,26 +17047,21 @@
             this.createFloatingUI();
             this.updateUI();
 
-            // Set up screen observer for visibility control
             this.setupScreenObserver();
 
             // Attempts already schedule a full update. Only the clock and XP rate change between them.
-            this.updateInterval = setInterval(() => this.updateClock(), 1000);
-            this.timerRegistry.registerInterval(this.updateInterval);
+            this.timerRegistry.registerInterval(setInterval(() => this.updateClock(), 1000));
         }
 
         /**
          * Set up screen observer to detect Enhancing screen using centralized observer
          */
         setupScreenObserver() {
-            // Check if main feature is enabled
             const trackerEnabled = config.getSetting('enhancementTracker');
 
             if (!trackerEnabled) {
-                // Main feature disabled, hide tracker
                 this.hide();
             } else {
-                // Check if setting is enabled (default to false if undefined)
                 const showOnlyOnEnhancingScreen = config.getSetting('enhancementTracker_showOnlyOnEnhancingScreen');
 
                 if (showOnlyOnEnhancingScreen !== true) {
@@ -18250,22 +17069,20 @@
                     this.isOnEnhancingScreen = true;
                     this.show();
                 } else {
-                    // Setting enabled, check current screen
                     this.checkEnhancingScreen();
                     this.updateVisibility();
                 }
             }
 
-            // Register with centralized DOM observer for enhancing panel detection
+            const attachPanel = (panel) => {
+                this.isOnEnhancingScreen = true;
+                this.updateVisibility();
+                this.setupPanelRemovalObserver(panel);
+            };
             this.unregisterScreenObserver = domObserver.onClass(
                 'EnhancementUI-ScreenDetection',
                 'EnhancingPanel_enhancingPanel',
-                (panel) => {
-                    this.isOnEnhancingScreen = true;
-                    this.updateVisibility();
-                    // Setup removal observer when panel appears
-                    this.setupPanelRemovalObserver(panel);
-                },
+                attachPanel,
                 { debounce: false }
             );
 
@@ -18274,18 +17091,13 @@
 
             // Check if panel already exists and setup removal observer
             const existingPanel = document.querySelector('[class*="EnhancingPanel_enhancingPanel"]');
-            if (existingPanel) {
-                this.isOnEnhancingScreen = true;
-                this.updateVisibility();
-                this.setupPanelRemovalObserver(existingPanel);
-            }
+            if (existingPanel) attachPanel(existingPanel);
         }
 
         /**
          * Setup listeners for setting changes (replaces polling)
          */
         setupSettingChangeListeners() {
-            // Listen for main tracker toggle
             const onTrackerChange = (enabled) => {
                 if (!enabled) {
                     this.hide();
@@ -18296,7 +17108,6 @@
             config.onSettingChange('enhancementTracker', onTrackerChange);
             this.settingChangeHandlers.push({ key: 'enhancementTracker', handler: onTrackerChange });
 
-            // Listen for "show only on enhancing screen" toggle
             const onScreenSettingChange = (enabled) => {
                 if (enabled !== true) {
                     // Setting disabled - always show (if main tracker enabled)
@@ -18319,7 +17130,6 @@
          * @param {HTMLElement} panel - The enhancing panel element
          */
         setupPanelRemovalObserver(panel) {
-            // Disconnect existing observer if any
             if (this.panelRemovalObserver) {
                 this.panelRemovalObserver.disconnect();
             }
@@ -18329,7 +17139,6 @@
             const mainPanel = subPanelContainer?.parentElement;
 
             if (!mainPanel || !mainPanel.className?.includes?.('MainPanel_mainPanel')) {
-                // Fallback: find by class
                 const fallbackMainPanel = document.querySelector('[class*="MainPanel_mainPanel"]');
                 if (!fallbackMainPanel) {
                     return;
@@ -18347,20 +17156,17 @@
         observeMainPanelForNavigation(mainPanel) {
             this.panelRemovalObserver = new MutationObserver((mutations) => {
                 for (const mutation of mutations) {
-                    if (mutation.type === 'childList' && mutation.removedNodes.length > 0) {
-                        for (const node of mutation.removedNodes) {
-                            // Check if subPanelContainer was removed (contains the enhancing panel)
-                            if (
-                                node.nodeType === Node.ELEMENT_NODE &&
-                                node.className?.includes?.('MainPanel_subPanelContainer')
-                            ) {
-                                // Check if EnhancingPanel was inside the removed container
-                                const hadEnhancingPanel = node.querySelector('[class*="EnhancingPanel_enhancingPanel"]');
-                                if (hadEnhancingPanel) {
-                                    this.isOnEnhancingScreen = false;
-                                    this.updateVisibility();
-                                    return;
-                                }
+                    for (const node of mutation.removedNodes) {
+                        // Check if subPanelContainer was removed (contains the enhancing panel)
+                        if (
+                            node.nodeType === Node.ELEMENT_NODE &&
+                            node.className?.includes?.('MainPanel_subPanelContainer')
+                        ) {
+                            const hadEnhancingPanel = node.querySelector('[class*="EnhancingPanel_enhancingPanel"]');
+                            if (hadEnhancingPanel) {
+                                this.isOnEnhancingScreen = false;
+                                this.updateVisibility();
+                                return;
                             }
                         }
                     }
@@ -18392,12 +17198,9 @@
             const trackerEnabled = config.getSetting('enhancementTracker');
             const showOnlyOnEnhancingScreen = config.getSetting('enhancementTracker_showOnlyOnEnhancingScreen');
 
-            // If main tracker is disabled, always hide
             if (!trackerEnabled) {
                 this.hide();
-            } else if (showOnlyOnEnhancingScreen !== true) {
-                this.show();
-            } else if (this.isOnEnhancingScreen) {
+            } else if (showOnlyOnEnhancingScreen !== true || this.isOnEnhancingScreen) {
                 this.show();
             } else {
                 this.hide();
@@ -18407,8 +17210,7 @@
         /**
          * Get currently viewed session
          */
-        getCurrentSession() {
-            const sessions = Object.values(enhancementTracker.getAllSessions());
+        getCurrentSession(sessions = Object.values(enhancementTracker.getAllSessions())) {
             if (sessions.length === 0) return null;
 
             // Default to latest session on first load
@@ -18416,7 +17218,6 @@
                 this.currentViewingIndex = sessions.length - 1;
             }
 
-            // Ensure index is valid
             if (this.currentViewingIndex >= sessions.length) {
                 this.currentViewingIndex = sessions.length - 1;
             }
@@ -18448,7 +17249,6 @@
                 return this.floatingUI;
             }
 
-            // Main container
             this.floatingUI = document.createElement('div');
             this.floatingUI.id = 'enhancementFloatingUI';
             Object.assign(this.floatingUI.style, {
@@ -18472,11 +17272,9 @@
                 transition: 'width 0.2s ease',
             });
 
-            // Create header
             const header = this.createHeader();
             this.floatingUI.appendChild(header);
 
-            // Create content area
             const content = document.createElement('div');
             content.id = 'enhancementPanelContent';
             content.style.padding = '15px';
@@ -18487,10 +17285,8 @@
             content.style.opacity = '1';
             this.floatingUI.appendChild(content);
 
-            // Make draggable
             this.makeDraggable(header);
 
-            // Add to page
             document.body.appendChild(this.floatingUI);
             registerFloatingPanel(this.floatingUI);
 
@@ -18537,7 +17333,6 @@
             titleContainer.appendChild(title);
             titleContainer.appendChild(sessionCounter);
 
-            // Navigation container
             const navContainer = document.createElement('div');
             Object.assign(navContainer.style, {
                 display: 'flex',
@@ -18547,16 +17342,12 @@
                 flexShrink: '0',
             });
 
-            // Previous session button
             const prevButton = this.createNavButton('◀', () => this.navigateSession(-1));
 
-            // Next session button
             const nextButton = this.createNavButton('▶', () => this.navigateSession(1));
 
-            // Collapse button
             const collapseButton = this.createCollapseButton();
 
-            // Clear sessions button
             const clearButton = this.createClearButton();
 
             navContainer.appendChild(prevButton);
@@ -18574,6 +17365,12 @@
          * Create navigation button
          */
         createNavButton(text, onClick) {
+            const button = this._createHeaderButton(text);
+            button.addEventListener('click', onClick);
+            return button;
+        }
+
+        _createHeaderButton(text, danger = false) {
             const button = document.createElement('button');
             button.textContent = text;
             Object.assign(button.style, {
@@ -18588,14 +17385,13 @@
             });
 
             button.addEventListener('mouseover', () => {
-                button.style.color = STYLE.colors.accent;
-                button.style.background = 'rgba(255, 0, 212, 0.1)';
+                button.style.color = danger ? STYLE.colors.danger : STYLE.colors.accent;
+                button.style.background = danger ? 'rgba(255, 0, 0, 0.1)' : 'rgba(255, 0, 212, 0.1)';
             });
             button.addEventListener('mouseout', () => {
                 button.style.color = STYLE.colors.textPrimary;
                 button.style.background = 'none';
             });
-            button.addEventListener('click', onClick);
 
             return button;
         }
@@ -18604,29 +17400,9 @@
          * Create clear sessions button
          */
         createClearButton() {
-            const button = document.createElement('button');
-            button.innerHTML = '🗑️';
+            const button = this._createHeaderButton('🗑️', true);
+            button.style.marginLeft = '5px';
             button.title = i18n_js.t('enhancementUi.clearAllSessionsTooltip');
-            Object.assign(button.style, {
-                background: 'none',
-                border: 'none',
-                color: STYLE.colors.textPrimary,
-                cursor: 'pointer',
-                fontSize: '14px',
-                padding: '2px 8px',
-                borderRadius: '3px',
-                transition: STYLE.transitions.fast,
-                marginLeft: '5px',
-            });
-
-            button.addEventListener('mouseover', () => {
-                button.style.color = STYLE.colors.danger;
-                button.style.background = 'rgba(255, 0, 0, 0.1)';
-            });
-            button.addEventListener('mouseout', () => {
-                button.style.color = STYLE.colors.textPrimary;
-                button.style.background = 'none';
-            });
             button.addEventListener('click', (e) => {
                 e.stopPropagation();
                 if (confirm(i18n_js.t('enhancementUi.clearAllSessionsConfirm'))) {
@@ -18641,29 +17417,9 @@
          * Create collapse button
          */
         createCollapseButton() {
-            const button = document.createElement('button');
+            const button = this._createHeaderButton('▼');
             button.id = 'enhancementCollapseButton';
-            button.innerHTML = '▼';
             button.title = i18n_js.t('enhancementUi.collapsePanelTooltip');
-            Object.assign(button.style, {
-                background: 'none',
-                border: 'none',
-                color: STYLE.colors.textPrimary,
-                cursor: 'pointer',
-                fontSize: '14px',
-                padding: '2px 8px',
-                borderRadius: '3px',
-                transition: STYLE.transitions.fast,
-            });
-
-            button.addEventListener('mouseover', () => {
-                button.style.color = STYLE.colors.accent;
-                button.style.background = 'rgba(255, 0, 212, 0.1)';
-            });
-            button.addEventListener('mouseout', () => {
-                button.style.color = STYLE.colors.textPrimary;
-                button.style.background = 'none';
-            });
             button.addEventListener('click', (e) => {
                 e.stopPropagation();
                 this.toggleCollapse();
@@ -18684,7 +17440,6 @@
                     const newLeft = event.clientX - offsetX;
                     const newTop = event.clientY - offsetY;
 
-                    // Use absolute positioning during drag
                     this.floatingUI.style.left = `${newLeft}px`;
                     this.floatingUI.style.right = 'auto';
                     this.floatingUI.style.top = `${newTop}px`;
@@ -18734,7 +17489,6 @@
             const button = document.getElementById('enhancementCollapseButton');
 
             if (this.isCollapsed) {
-                // Collapsed state
                 content.style.maxHeight = '0px';
                 content.style.opacity = '0';
                 content.style.padding = '0 15px';
@@ -18748,7 +17502,6 @@
                 }, 200);
                 this.timerRegistry.registerTimeout(summaryTimeout);
             } else {
-                // Expanded state
                 this.hideCollapsedSummary();
                 content.style.maxHeight = '600px';
                 content.style.opacity = '1';
@@ -18767,12 +17520,10 @@
             if (!this.isCollapsed) return;
 
             const session = this.getCurrentSession();
-            const sessions = Object.values(enhancementTracker.getAllSessions());
 
-            // Remove any existing summary
             this.hideCollapsedSummary();
 
-            if (sessions.length === 0 || !session) return;
+            if (!session) return;
 
             const gameData = dataManager.getInitClientData();
             const itemDetails = gameData?.itemDetailMap?.[session.itemHrid];
@@ -18838,7 +17589,6 @@
             this.currentViewingIndex = 0;
             this.updateUI();
 
-            // Hide collapsed summary if shown
             if (this.isCollapsed) {
                 this.hideCollapsedSummary();
             }
@@ -18871,14 +17621,11 @@
 
             // Resolve current session index before updating counter
             // (getCurrentSession resolves the -1 sentinel to the latest index)
-            const session = this.getCurrentSession();
-
-            // Update session counter
-            this.updateSessionCounter();
-
             const sessions = Object.values(enhancementTracker.getAllSessions());
+            const session = this.getCurrentSession(sessions);
 
-            // No sessions
+            this.updateSessionCounter(sessions);
+
             if (sessions.length === 0) {
                 content.innerHTML = `
                 <div style="text-align: center; padding: 40px 20px; color: ${STYLE.colors.textSecondary};">
@@ -18898,7 +17645,6 @@
             const detailsElement = document.getElementById(detailsId);
             const wasExpanded = detailsElement && detailsElement.style.display !== 'none';
 
-            // Build UI content
             content.innerHTML = this.generateSessionHTML(session);
 
             // Restore expanded state after updating
@@ -18909,7 +17655,6 @@
                 }
             }
 
-            // Update collapsed summary if in collapsed state
             if (this.isCollapsed) {
                 this.showCollapsedSummary();
             }
@@ -18918,11 +17663,10 @@
         /**
          * Update session counter in header
          */
-        updateSessionCounter() {
+        updateSessionCounter(sessions = Object.values(enhancementTracker.getAllSessions())) {
             const counter = document.getElementById('enhancementSessionCounter');
             if (!counter) return;
 
-            const sessions = Object.values(enhancementTracker.getAllSessions());
             if (sessions.length === 0) {
                 counter.textContent = '';
             } else {
@@ -18963,7 +17707,6 @@
             const itemDetails = gameData?.itemDetailMap?.[session.itemHrid];
             const itemName = getItemName(session.itemHrid, itemDetails?.name || i18n_js.t('enhancementUi.unknownItemFallback'));
 
-            // Calculate stats
             const totalAttempts = session.totalAttempts;
             const totalSuccess = session.totalSuccesses;
             const totalFailure = session.totalFailures;
@@ -18972,14 +17715,12 @@
             const duration = getSessionDuration(session);
             const durationText = this.formatDuration(duration);
 
-            // Status display
             const statusColor = session.state === SessionState.COMPLETED ? STYLE.colors.success : STYLE.colors.accent;
             const statusText =
                 session.state === SessionState.COMPLETED
                     ? i18n_js.t('enhancementUi.statusCompleted')
                     : i18n_js.t('enhancementUi.statusInProgress');
 
-            // Build HTML
             let html = `
             <div style="margin-bottom: 10px; font-size: 13px;">
                 <div style="display: flex; justify-content: space-between;">
@@ -19001,10 +17742,8 @@
             </div>
         `;
 
-            // Per-level table
             html += this.generateLevelTable(session);
 
-            // Summary stats
             html += `
             <div style="margin-top: 8px;">
                 <div style="font-size: 13px;">
@@ -19016,7 +17755,6 @@
                 </div>
             </div>`;
 
-            // Predictions (if available)
             if (session.predictions) {
                 const predictions = session.predictions;
                 const expAtt = predictions.expectedAttempts || 0;
@@ -19028,7 +17766,6 @@
                 const rawAttFactor = expAtt > 0 ? totalAttempts / expAtt : null;
                 const rawProtFactor = expProt > 0 ? actualProt / expProt : null;
 
-                // Format with appropriate precision (more decimals for small values)
                 const formatFactor = (val) => {
                     if (val === null) return null;
                     if (val < 0.01) return formatters_js.formatFixed(val, 3);
@@ -19098,7 +17835,6 @@
             `;
             }
 
-            // Material costs
             html += this.generateMaterialCostsHTML(session);
 
             return html;
@@ -19108,10 +17844,9 @@
          * Generate per-level breakdown table
          */
         generateLevelTable(session) {
-            // Get all levels with attempts
             const levelSet = new Set(Object.keys(session.attemptsPerLevel).map(Number));
 
-            // Always include the current level (even if no attempts yet)
+            // Include a positive current level before the first attempt there.
             if (session.currentLevel > 0) {
                 levelSet.add(session.currentLevel);
             }
@@ -19182,7 +17917,6 @@
          * Generate material costs HTML (expandable)
          */
         generateMaterialCostsHTML(session) {
-            // Check if there are any costs to display
             const hasMaterials = session.materialCosts && Object.keys(session.materialCosts).length > 0;
             const hasCoins = session.coinCost > 0;
             const hasProtection = session.protectionCost > 0;
@@ -19198,7 +17932,6 @@
 
             let html = '<div style="margin-top: 12px; font-size: 13px;">';
 
-            // Collapsible header
             html += `
             <div style="display: flex; justify-content: space-between; cursor: pointer; font-weight: bold; padding: 5px 0;"
                  onclick="document.getElementById('${detailsId}').style.display = document.getElementById('${detailsId}').style.display === 'none' ? 'block' : 'none'">
@@ -19210,7 +17943,6 @@
             // Expandable details section (hidden by default)
             html += `<div id="${detailsId}" style="display: none; margin-left: 10px; margin-top: 5px;">`;
 
-            // Material costs
             if (hasMaterials) {
                 html +=
                     '<div style="margin-bottom: 8px; padding: 5px; background: rgba(0, 255, 234, 0.05); border-radius: 4px;">';
@@ -19231,7 +17963,6 @@
                 html += '</div>';
             }
 
-            // Coin costs
             if (hasCoins) {
                 html += `
                 <div style="display: flex; justify-content: space-between; margin-top: 2px; padding: 5px; background: rgba(0, 255, 234, 0.05); border-radius: 4px;">
@@ -19241,7 +17972,6 @@
             `;
             }
 
-            // Protection costs
             if (hasProtection) {
                 const protectionItemName = session.protectionItemHrid
                     ? getItemName(
@@ -19266,7 +17996,7 @@
         }
 
         /**
-         * Format number with commas
+         * Format a whole number using the configured display style.
          */
         formatNumber(num) {
             return formatters_js.formatLargeNumber(Math.floor(num));
@@ -19310,47 +18040,24 @@
         }
 
         /**
-         * Toggle UI visibility
-         */
-        toggle() {
-            if (this.floatingUI) {
-                const isVisible = this.floatingUI.style.display !== 'none';
-                if (isVisible) {
-                    this.hide();
-                } else {
-                    this.show();
-                }
-            }
-        }
-
-        /**
          * Cleanup all UI resources
          */
         cleanup() {
-            // Clear any pending update debounces
             if (this.updateDebounce) {
                 clearTimeout(this.updateDebounce);
                 this.updateDebounce = null;
             }
 
-            // Disconnect panel removal observer
             if (this.panelRemovalObserver) {
                 this.panelRemovalObserver.disconnect();
                 this.panelRemovalObserver = null;
             }
 
-            // Unregister setting change listeners
             for (const { key, handler } of this.settingChangeHandlers) {
                 config.offSettingChange(key, handler);
             }
             this.settingChangeHandlers = [];
 
-            if (this.updateInterval) {
-                clearInterval(this.updateInterval);
-                this.updateInterval = null;
-            }
-
-            // Unregister DOM observer
             if (this.unregisterScreenObserver) {
                 this.unregisterScreenObserver();
                 this.unregisterScreenObserver = null;
@@ -19375,14 +18082,12 @@
 
             this.timerRegistry.clearAll();
 
-            // Remove floating UI from DOM
             if (this.floatingUI && this.floatingUI.parentNode) {
                 unregisterFloatingPanel(this.floatingUI);
                 this.floatingUI.parentNode.removeChild(this.floatingUI);
                 this.floatingUI = null;
             }
 
-            // Reset state
             this.isOnEnhancingScreen = false;
             this.isCollapsed = false;
             this.currentViewingIndex = 0;
@@ -19402,15 +18107,11 @@
      * Setup enhancement event handlers
      */
     function setupEnhancementHandlers() {
-        // Listen for action_completed (when enhancement completes)
         webSocketHook.on('action_completed', handleActionCompleted);
 
         // Listen for actions_updated to detect new enhancing queues (handles page-load mid-session
         // and sets pending start so the next action_completed creates a session regardless of currentCount)
         webSocketHook.on('actions_updated', handleActionsUpdated);
-
-        // Listen for wildcard to catch all messages for debugging
-        webSocketHook.on('*', handleDebugMessage);
 
         // TLA-043 Layer A: handlers are registered above FIRST so a completion can never land in a
         // gap between subscribing and inspecting current state. Only now do we check DataManager's
@@ -19470,14 +18171,6 @@
     }
 
     /**
-     * Debug handler to log all messages temporarily
-     * @param {Object} _data - WebSocket message data
-     */
-    function handleDebugMessage(_data) {
-        // Debug logging removed
-    }
-
-    /**
      * Handle action_completed message (detects enhancement results)
      * @param {Object} data - WebSocket message data
      */
@@ -19488,13 +18181,10 @@
         const action = data.endCharacterAction;
         if (!action) return;
 
-        // Check if this is an enhancement action
-        // Ultimate Enhancement Tracker checks: actionHrid === "/actions/enhancing/enhance"
         if (action.actionHrid !== '/actions/enhancing/enhance') {
             return;
         }
 
-        // Handle the enhancement
         await handleEnhancementResult(action);
     }
 
@@ -19504,7 +18194,6 @@
      * @returns {string|null} Protection item HRID or null
      */
     function getProtectionItemHrid(action) {
-        // Check if protection is enabled
         if (!action.enhancingProtectionMinLevel || action.enhancingProtectionMinLevel < 2) {
             return null;
         }
@@ -19538,21 +18227,11 @@
             // 2. "161296::/item_locations/inventory::/items/enhancers_bottoms::5" (level 5)
             // 3. Direct HRID like "/items/enhancers_bottoms" (no level)
 
-            let itemHrid = null;
             let level = 0; // Default to 0 if not specified
 
-            // Split by :: to parse components
             const parts = primaryItemHash.split('::');
 
-            // Find the part that starts with /items/
-            const itemPart = parts.find((part) => part.startsWith('/items/'));
-            if (itemPart) {
-                itemHrid = itemPart;
-            }
-            // If no /items/ found but it's a direct HRID
-            else if (primaryItemHash.startsWith('/items/')) {
-                itemHrid = primaryItemHash;
-            }
+            const itemHrid = parts.find((part) => part.startsWith('/items/')) || null;
 
             // Try to extract enhancement level (last part after ::)
             const lastPart = parts[parts.length - 1];
@@ -19584,7 +18263,6 @@
                 return null;
             }
 
-            // Get the costs array
             const costs = itemData.enhancementCosts;
 
             if (!costs) {
@@ -19597,16 +18275,11 @@
             if (Array.isArray(costs) && costs.length > 0 && typeof costs[0] === 'object') {
                 materials = costs.map((cost) => [cost.itemHrid, cost.count]);
             }
-            // Case 2: Already in correct format [["/items/foo", 30], ["/items/bar", 20]]
-            else if (Array.isArray(costs) && costs.length > 0 && Array.isArray(costs[0])) {
-                materials = costs;
-            }
-            // Case 3: Object format {"/items/foo": 30, "/items/bar": 20}
+            // Object format {"/items/foo": 30, "/items/bar": 20}
             else if (typeof costs === 'object' && !Array.isArray(costs)) {
                 materials = Object.entries(costs);
             }
 
-            // Filter out any invalid entries
             materials = materials.filter(
                 (m) => Array.isArray(m) && m.length === 2 && typeof m[0] === 'string' && typeof m[1] === 'number'
             );
@@ -19619,32 +18292,19 @@
 
     /**
      * Track material costs for current attempt
-     * Based on Ultimate Enhancement Tracker's trackMaterialCosts function
      * @param {string} itemHrid - Item HRID
-     * @returns {Promise<{materialCost: number, coinCost: number}>}
+     * @returns {Promise<void>}
      */
     async function trackMaterialCosts(itemHrid) {
         const materials = getEnhancementMaterials(itemHrid) || [];
-        let materialCost = 0;
-        let coinCost = 0;
 
         for (const [resourceHrid, count] of materials) {
-            // Check if this is coins
             if (resourceHrid.includes('/items/coin')) {
-                // Track coins for THIS ATTEMPT ONLY
-                coinCost = count; // Coins are 1:1 value
                 await enhancementTracker.trackCoinCost(count);
             } else {
-                // Track material costs
                 await enhancementTracker.trackMaterialCost(resourceHrid, count);
-                // Add to material cost total
-                const priceData = marketAPI.getPrice(resourceHrid, 0);
-                const unitCost = priceData ? priceData.ask || priceData.bid || 0 : 0;
-                materialCost += unitCost * count;
             }
         }
-
-        return { materialCost, coinCost };
     }
 
     /**
@@ -19672,9 +18332,8 @@
     /**
      * Handle enhancement result (success or failure)
      * @param {Object} action - Enhancement action data
-     * @param {Object} _data - Full WebSocket message data
      */
-    async function handleEnhancementResult(action, _data) {
+    async function handleEnhancementResult(action) {
         try {
             const { itemHrid, level: newLevel } = parseItemHash(action.primaryItemHash);
             const rawCount = action.currentCount || 0;
@@ -19683,6 +18342,11 @@
                 return;
             }
 
+            // A completion contains the result level. Below the protection threshold,
+            // a positive result implies the first attempt started one level lower.
+            const protectFrom = action.enhancingProtectionMinLevel || 0;
+            const targetLevel = action.enhancingMaxLevel || Math.min(newLevel + 5, 20);
+            const startLevel = newLevel > 0 && newLevel < Math.max(2, protectFrom) ? newLevel - 1 : newLevel;
             // Check for item changes on EVERY attempt (not just rawCount === 1)
             let currentSession = enhancementTracker.getCurrentSession();
             let justCreatedNewSession = false;
@@ -19690,23 +18354,11 @@
             // If session exists but is for a different item, finalize and start new session
             if (currentSession && currentSession.itemHrid !== itemHrid) {
                 await enhancementTracker.finalizeCurrentSession();
-                currentSession = null;
-
-                // Create new session for the new item
-                const protectFrom = action.enhancingProtectionMinLevel || 0;
-                const targetLevel = action.enhancingMaxLevel || Math.min(newLevel + 5, 20);
-
-                // Infer starting level from current level
-                let startLevel = newLevel;
-                if (newLevel > 0 && newLevel < Math.max(2, protectFrom)) {
-                    startLevel = newLevel - 1;
-                }
 
                 const sessionId = await enhancementTracker.startSession(itemHrid, startLevel, targetLevel, protectFrom);
                 currentSession = enhancementTracker.getCurrentSession();
-                justCreatedNewSession = true; // Flag that we just created this session
+                justCreatedNewSession = true;
 
-                // Switch UI to new session and update display
                 enhancementUI.switchToSession(sessionId);
                 enhancementUI.scheduleUpdate();
             }
@@ -19724,33 +18376,16 @@
             // sufficient evidence Enhancing is already running — it must not depend forever on a
             // pendingSessionStart that may already have been missed (e.g. handlers installed after
             // the queue's actions_updated was delivered).
-            const midRunBootstrap =
-                !currentSession && !extendableSessionId && rawCount !== 1 && !enhancementTracker.pendingSessionStart;
-            const startedViaPending = rawCount !== 1 && (enhancementTracker.pendingSessionStart || midRunBootstrap);
             const shouldStartNew =
-                (rawCount === 1 || enhancementTracker.pendingSessionStart || midRunBootstrap) &&
+                !currentSession &&
                 !justCreatedNewSession &&
-                !currentSession;
+                (rawCount === 1 || enhancementTracker.pendingSessionStart || !extendableSessionId);
 
             if (shouldStartNew) {
                 enhancementTracker.pendingSessionStart = false;
-                // CRITICAL: On first event, primaryItemHash shows RESULT level, not starting level
-                // We need to infer the starting level from the result
-                const protectFrom = action.enhancingProtectionMinLevel || 0;
-                let startLevel = newLevel;
-
-                // If result > 0 and below protection threshold, must have started one level lower
-                if (newLevel > 0 && newLevel < Math.max(2, protectFrom)) {
-                    startLevel = newLevel - 1; // Successful enhancement (e.g., 0→1)
-                }
-                // Otherwise, started at same level (e.g., 0→0 failure, or protected failure)
-
-                // Always start new session when tracker is enabled
-                const targetLevel = action.enhancingMaxLevel || Math.min(newLevel + 5, 20);
                 const sessionId = await enhancementTracker.startSession(itemHrid, startLevel, targetLevel, protectFrom);
                 currentSession = enhancementTracker.getCurrentSession();
 
-                // Switch UI to new session and update display
                 enhancementUI.switchToSession(sessionId);
                 enhancementUI.scheduleUpdate();
 
@@ -19761,20 +18396,16 @@
                 // Session was created mid-run (not at a natural queue start) — we don't have a
                 // reliable baseline level, so skip recording success/failure for this first attempt.
                 // Costs are still tracked. On a normal rawCount === 1 start, we record as usual.
-                if (startedViaPending) {
-                    justCreatedNewSession = true;
-                }
+                justCreatedNewSession = rawCount !== 1;
             }
 
             // If no active session, extend a completed session for the same item instead of dropping
             // the result.
             if (!currentSession) {
                 if (extendableSessionId) {
-                    const newTarget = action.enhancingMaxLevel || Math.min(newLevel + 5, 20);
-                    await enhancementTracker.extendSessionTarget(extendableSessionId, newTarget);
+                    await enhancementTracker.extendSessionTarget(extendableSessionId, targetLevel);
                     currentSession = enhancementTracker.getCurrentSession();
 
-                    // Switch UI to extended session and update display
                     enhancementUI.switchToSession(extendableSessionId);
                     enhancementUI.scheduleUpdate();
                 } else {
@@ -19786,9 +18417,8 @@
             const adjustedCount = calculateAdjustedAttemptCount(currentSession);
 
             // Track costs for EVERY attempt (including first)
-            const { materialCost: _materialCost, coinCost: _coinCost } = await trackMaterialCosts(itemHrid);
+            await trackMaterialCosts(itemHrid);
 
-            // Get previous level from lastAttempt
             const previousLevel = currentSession.lastAttempt?.level ?? currentSession.startLevel;
 
             // Check protection item usage BEFORE recording attempt
@@ -19797,7 +18427,6 @@
             // 1. Level would have decreased (Mirror of Protection prevents decrease, level stays same)
             const protectionItemHrid = getProtectionItemHrid(action);
             if (protectionItemHrid) {
-                // Only track if we're at a level where protection might be used
                 const protectFrom = currentSession.protectFrom || 0;
                 const shouldTrack = previousLevel >= Math.max(2, protectFrom);
 
@@ -19832,7 +18461,6 @@
                 }
             }
 
-            // Determine result type
             const wasSuccess = newLevel > previousLevel;
 
             // Failure detection:
@@ -19853,9 +18481,7 @@
                 timestamp: Date.now(),
             };
 
-            // Record the result and track XP
-            // Skip on the first attempt of a newly created session — we don't have a reliable
-            // baseline level yet, but lastAttempt is still set so the next attempt works correctly.
+            // Mid-run bootstraps and item changes lack a reliable baseline. Natural starts count immediately.
             if (!justCreatedNewSession) {
                 const expectedChance = getExpectedSuccessChance(itemHrid, previousLevel);
 
@@ -19864,22 +18490,16 @@
                     currentSession.totalXP += xpGain;
 
                     await enhancementTracker.recordSuccess(previousLevel, newLevel, wasBlessed, expectedChance);
-                    enhancementUI.scheduleUpdate(); // Update UI after success
-
-                    // Check if we've reached target
-                    if (newLevel >= currentSession.targetLevel) {
-                        // Target reached - session will auto-complete on next UI update
-                    }
+                    enhancementUI.scheduleUpdate();
                 } else if (wasFailure) {
                     const xpGain = calculateFailureXP(previousLevel, itemHrid);
                     currentSession.totalXP += xpGain;
 
                     await enhancementTracker.recordFailure(previousLevel, newLevel, expectedChance);
-                    enhancementUI.scheduleUpdate(); // Update UI after failure
+                    enhancementUI.scheduleUpdate();
                 }
             }
-            // Note: If newLevel === previousLevel (and not 0->0), we track costs but don't record attempt
-            // This happens with protection items that prevent level decrease
+            // A nonzero same-level result without a protection item incurs costs only.
         } catch (error) {
             console.error('[EnhancementHandlers] Enhancement result handler failed:', error);
         }
@@ -19891,7 +18511,6 @@
     function cleanupEnhancementHandlers() {
         webSocketHook.off('action_completed', handleActionCompleted);
         webSocketHook.off('actions_updated', handleActionsUpdated);
-        webSocketHook.off('*', handleDebugMessage);
     }
 
     /**
@@ -19918,7 +18537,6 @@
             const generation = ++this.lifecycleGeneration;
             this.isInitialized = true;
 
-            // Initialize tracker (async)
             await enhancementTracker.initialize();
 
             if (generation !== this.lifecycleGeneration || !enhancementTracker.isInitialized) {
@@ -19928,10 +18546,8 @@
                 return;
             }
 
-            // Setup WebSocket handlers
             setupEnhancementHandlers();
 
-            // Initialize UI
             enhancementUI.initialize();
         }
 
@@ -19941,16 +18557,11 @@
         disable() {
             this.lifecycleGeneration += 1;
 
-            // Cleanup WebSocket handlers
             cleanupEnhancementHandlers();
 
-            // Cleanup UI
             enhancementUI.cleanup();
 
-            // Cleanup tracker (has its own disable method)
-            if (enhancementTracker.disable) {
-                enhancementTracker.disable();
-            }
+            enhancementTracker.disable();
 
             this.isInitialized = false;
         }
@@ -20007,7 +18618,7 @@
      * @returns {number} 0, or the Mirror of Protection price when the setting is on "mirror"
      */
     function getCapeBaseValue(side = 'buy') {
-        if (config.getSettingValue(CAPE_BASE_VALUE_SETTING, CAPE_BASE_VALUE_ZERO) !== CAPE_BASE_VALUE_MIRROR) {
+        if (getCapeBaseValueMode() !== CAPE_BASE_VALUE_MIRROR) {
             return 0;
         }
         return marketData_js.getItemPrice(MIRROR_OF_PROTECTION_HRID, { context: 'profit', side }) || 0;
@@ -20028,10 +18639,6 @@
      *
      * Provides enhancement analysis for item tooltips.
      * Calculates optimal enhancement path and total costs for reaching current enhancement level.
-     *
-     * This module is part of Phase 2 of Option D (Hybrid Approach):
-     * - Enhancement panel: Shows 20-level enhancement table
-     * - Item tooltips: Shows optimal path to reach current enhancement level
      */
 
 
@@ -20314,6 +18921,37 @@
     }
 
     /**
+     * Keep enough of the popup visible to grab its header on the next drag.
+     * @param {HTMLElement} popup
+     * @param {MouseEvent} event
+     * @param {{x: number, y: number}} offset
+     */
+
+    /**
+     * Follow the current panel until mouseup. Panels can be replaced while open.
+     * @param {{panel: HTMLElement, isDragging: boolean, dragOffset: {x: number, y: number}}} owner
+     * @param {HTMLElement} header
+     * @returns {() => void} Stop tracking if the panel closes before mouseup.
+     */
+    function trackPanelDrag(owner, header) {
+        const onMove = (ev) => {
+            if (!owner.isDragging) return;
+            owner.panel.style.left = `${ev.clientX - owner.dragOffset.x}px`;
+            owner.panel.style.top = `${ev.clientY - owner.dragOffset.y}px`;
+            owner.panel.style.right = 'auto';
+        };
+        const onUp = () => {
+            owner.isDragging = false;
+            header.style.cursor = 'grab';
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+        };
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+        return onUp;
+    }
+
+    /**
      * Enhancement XPH Calculator
      * Ranks all enhanceable items by expected XP per hour at the user's current stats.
      */
@@ -20322,6 +18960,7 @@
     const PANEL_ID$2 = 'mwi-xph-calc-panel';
     const BTN_CLASS = 'mwi-xph-calc-btn';
 
+    const SORT_COLUMNS = { name: 'name', xph: 'xph', gpx: 'goldPerXP', cphr: 'costPerHour' };
     /**
      * Calculate XPH and cost metrics for a single item.
      * @param {string} itemHrid
@@ -20360,7 +18999,7 @@
             if (!visits) continue;
             const successRate = (calc.successRates[i]?.actualRate ?? 0) / 100;
             const successXP = calculateSuccessXP(i, itemHrid);
-            const failXP = calculateFailureXP(i, itemHrid);
+            const failXP = Math.floor(successXP * 0.1);
             totalXP += visits * (successRate * successXP + (1 - successRate) * failXP);
         }
 
@@ -20368,15 +19007,13 @@
 
         const xph = Math.round((totalXP / calc.totalTime) * 3600);
 
-        // Material cost calculation
         const perAttempt = calculatePerAttemptMaterialCost(itemDetails);
         const materialCost = perAttempt.cost * calc.attempts;
         let costPartial = perAttempt.costPartial;
         const hasCost = perAttempt.hasCost;
         const isOutlier = perAttempt.isOutlier;
 
-        let goldPerXP = hasCost ? materialCost / totalXP : null;
-        let costPerHour = hasCost ? goldPerXP * xph : null;
+        let totalCost = hasCost ? materialCost : null;
 
         // Protection cost — find cheapest option for this item
         let protectionItemName = null;
@@ -20384,9 +19021,7 @@
             const protectionInfo = getCheapestProtectionPrice(itemHrid);
             if (protectionInfo.price > 0) {
                 const protCost = protectionInfo.price * calc.protectionCount;
-                const totalCost = (materialCost || 0) + protCost;
-                goldPerXP = totalCost / totalXP;
-                costPerHour = goldPerXP * xph;
+                totalCost = (materialCost || 0) + protCost;
                 protectionItemName = getItemName(
                     protectionInfo.itemHrid,
                     dataManager.getInitClientData()?.itemDetailMap[protectionInfo.itemHrid]?.name || null
@@ -20396,6 +19031,8 @@
             }
         }
 
+        const goldPerXP = totalCost === null ? null : totalCost / totalXP;
+        const costPerHour = goldPerXP === null ? null : goldPerXP * xph;
         return {
             itemHrid,
             name: getItemName(itemHrid, itemDetails.name),
@@ -20419,6 +19056,7 @@
             this.sortAsc = false;
             this.lastResults = [];
             this.isDragging = false;
+            this.stopDrag = null;
             this.dragOffset = { x: 0, y: 0 };
         }
 
@@ -20489,7 +19127,6 @@
             box-shadow: 0 8px 24px rgba(0,0,0,0.6);
         `;
 
-            // Header
             const header = document.createElement('div');
             header.style.cssText = `
             display: flex;
@@ -20510,7 +19147,6 @@
         `;
             this._setupDrag(header);
 
-            // Controls row
             const controls = document.createElement('div');
             controls.style.cssText = `
             display: flex;
@@ -20544,7 +19180,6 @@
                 cursor: pointer;">${i18n_js.t('riskOfRuinUi.calculateButton')}</button>
         `;
 
-            // Table container
             const tableContainer = document.createElement('div');
             tableContainer.style.cssText = 'overflow-y: auto; flex: 1;';
 
@@ -20564,7 +19199,6 @@
             </table>
         `;
 
-            // Status bar
             const status = document.createElement('div');
             status.id = 'mwi-xph-status';
             status.style.cssText =
@@ -20586,7 +19220,7 @@
             this.panel.querySelector('#mwi-xph-run').addEventListener('click', () => this._run());
             this.panel.addEventListener('mousedown', () => bringPanelToFront(this.panel));
 
-            ['name', 'xph', 'gpx', 'cphr'].forEach((col) => {
+            Object.keys(SORT_COLUMNS).forEach((col) => {
                 this.panel.querySelector(`#mwi-xph-th-${col}`)?.addEventListener('click', () => this._sort(col));
             });
         }
@@ -20594,26 +19228,13 @@
         _setupDrag(header) {
             header.addEventListener('mousedown', (e) => {
                 if (e.target.id === 'mwi-xph-close') return;
+                this.stopDrag?.();
                 this.isDragging = true;
                 header.style.cursor = 'grabbing';
                 const rect = this.panel.getBoundingClientRect();
                 this.dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-                bringPanelToFront(this.panel);
 
-                const onMove = (ev) => {
-                    if (!this.isDragging) return;
-                    this.panel.style.left = `${ev.clientX - this.dragOffset.x}px`;
-                    this.panel.style.top = `${ev.clientY - this.dragOffset.y}px`;
-                    this.panel.style.right = 'auto';
-                };
-                const onUp = () => {
-                    this.isDragging = false;
-                    header.style.cursor = 'grab';
-                    document.removeEventListener('mousemove', onMove);
-                    document.removeEventListener('mouseup', onUp);
-                };
-                document.addEventListener('mousemove', onMove);
-                document.addEventListener('mouseup', onUp);
+                this.stopDrag = trackPanelDrag(this, header);
             });
         }
 
@@ -20668,8 +19289,7 @@
         }
 
         _sort(col) {
-            const colMap = { name: 'name', xph: 'xph', gpx: 'goldPerXP', cphr: 'costPerHour' };
-            const key = colMap[col];
+            const key = SORT_COLUMNS[col];
             if (this.sortColumn === key) {
                 this.sortAsc = !this.sortAsc;
             } else {
@@ -20681,13 +19301,11 @@
         }
 
         _updateSortIndicators() {
-            const colMap = { name: 'name', xph: 'xph', goldPerXP: 'gpx', costPerHour: 'cphr' };
-            const activeId = colMap[this.sortColumn];
-            ['name', 'xph', 'gpx', 'cphr'].forEach((col) => {
+            Object.keys(SORT_COLUMNS).forEach((col) => {
                 const th = this.panel.querySelector(`#mwi-xph-th-${col}`);
                 if (!th) return;
                 const base = th.textContent.replace(/\s*[▲▼]$/, '').trimEnd();
-                th.textContent = col === activeId ? `${base} ${this.sortAsc ? '▲' : '▼'}` : base;
+                th.textContent = SORT_COLUMNS[col] === this.sortColumn ? `${base} ${this.sortAsc ? '▲' : '▼'}` : base;
             });
         }
 
@@ -20725,6 +19343,8 @@
         }
 
         disable() {
+            this.stopDrag?.();
+            this.stopDrag = null;
             this.unregisterHandlers.forEach((fn) => fn());
             this.unregisterHandlers = [];
             this.timerRegistry.clearAll();
@@ -20879,7 +19499,7 @@
      * operates on plain { balance, ...custom } state objects.
      *
      * Two independent estimates are provided:
-     * - simulateRuin(): Monte Carlo point estimate + confidence interval.
+     * - simulateRuin(): Monte Carlo point estimate. Use wilsonConfidenceInterval for confidence limits.
      * - lundbergBound() / lundbergBoundVarying(): closed-form upper bound (Lundberg inequality).
      */
 
@@ -20891,7 +19511,6 @@
     function createSeededRng(seed) {
         let a = seed >>> 0;
         return function () {
-            a |= 0;
             a = (a + 0x6d2b79f5) | 0;
             let t = Math.imul(a ^ (a >>> 15), 1 | a);
             t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
@@ -20911,7 +19530,7 @@
         let cumulative = 0;
         for (let i = 0; i < distribution.length; i++) {
             cumulative += distribution[i].prob;
-            if (roll < cumulative || i === distribution.length - 1) {
+            if (roll < cumulative) {
                 return distribution[i];
             }
         }
@@ -20940,11 +19559,11 @@
     }
 
     /**
-     * The last action count at which ruin is still analytically impossible, computed from the
-     * worst single-action loss rather than simulated — cheap and exact, no trials needed.
+     * Earliest possible ruin assuming each action loses the maximum amount.
+     * This is a lower bound for level walks where the worst branch may not repeat.
      * @param {number} startingBalance
      * @param {number} maxSinglePossibleLoss - Largest possible net loss from one action.
-     * @returns {number} First action count at which risk becomes non-zero (Infinity if it never can).
+     * @returns {number} Minimum actions to ruin, or Infinity when no action can lose money.
      */
     function minActionsForNonZeroRisk(startingBalance, maxSinglePossibleLoss) {
         if (maxSinglePossibleLoss <= 0) return Infinity;
@@ -20982,7 +19601,6 @@
             this.workerScript = workerScript;
             this.workers = [];
             this.taskQueue = [];
-            this.activeWorkers = new Set();
             this.nextTaskId = 0;
             this.initialized = false;
         }
@@ -20996,14 +19614,11 @@
             }
 
             try {
-                // Create workers
                 for (let i = 0; i < this.poolSize; i++) {
                     const worker = new Worker(URL.createObjectURL(this.workerScript));
                     this.workers.push({
-                        id: i,
                         worker,
                         busy: false,
-                        currentTask: null,
                     });
                 }
 
@@ -21031,16 +19646,13 @@
                     data: taskData,
                     resolve,
                     reject,
-                    timestamp: Date.now(),
                 };
 
-                // Try to assign to an available worker immediately
                 const availableWorker = this.workers.find((w) => !w.busy);
 
                 if (availableWorker) {
                     this.assignTask(availableWorker, task);
                 } else {
-                    // Queue the task if all workers are busy
                     this.taskQueue.push(task);
                 }
             });
@@ -21066,48 +19678,28 @@
          */
         assignTask(workerWrapper, task) {
             workerWrapper.busy = true;
-            workerWrapper.currentTask = task;
 
-            // Set up message handler for this specific task
-            const messageHandler = (e) => {
-                const { taskId, result, error } = e.data;
-
-                if (taskId === task.id) {
-                    // Clean up
-                    workerWrapper.worker.removeEventListener('message', messageHandler);
-                    workerWrapper.worker.removeEventListener('error', errorHandler);
-                    workerWrapper.busy = false;
-                    workerWrapper.currentTask = null;
-
-                    // Resolve or reject the promise
-                    if (error) {
-                        task.reject(new Error(error));
-                    } else {
-                        task.resolve(result);
-                    }
-
-                    // Process next task in queue
-                    this.processQueue();
-                }
-            };
-
-            const errorHandler = (error) => {
-                console.error('[WorkerPool] Worker error:', error);
+            const finish = (settle, value) => {
                 workerWrapper.worker.removeEventListener('message', messageHandler);
                 workerWrapper.worker.removeEventListener('error', errorHandler);
                 workerWrapper.busy = false;
-                workerWrapper.currentTask = null;
-
-                task.reject(error);
-
-                // Process next task in queue
+                settle(value);
                 this.processQueue();
+            };
+            const messageHandler = (e) => {
+                const { taskId, result, error } = e.data;
+                if (taskId !== task.id) return;
+                if (error) finish(task.reject, new Error(error));
+                else finish(task.resolve, result);
+            };
+            const errorHandler = (error) => {
+                console.error('[WorkerPool] Worker error:', error);
+                finish(task.reject, error);
             };
 
             workerWrapper.worker.addEventListener('message', messageHandler);
             workerWrapper.worker.addEventListener('error', errorHandler);
 
-            // Send task to worker
             workerWrapper.worker.postMessage({
                 taskId: task.id,
                 data: task.data,
@@ -21169,25 +19761,19 @@
      *   fixed number of actions.
      * - 'levelWalk' (enhancing): a per-level {prob, nextLevel, net} outcome list, walked until a
      *   target level is reached.
-     * Each worker re-implements risk-of-ruin-engine.js's createSeededRng/drawFromDistribution/
-     * simulateRuin core inline (the same duplication tradeoff ev-worker-manager.js and
-     * enhancement-worker-manager.js already accept, since a Blob-URL worker can't import this
-     * project's ES modules) — kept deliberately tiny and mirrored closely so the two stay in sync.
      */
 
 
     let workerPool = null;
 
     // Inline copy of createSeededRng/drawFromDistribution/runFixedOutcomeTrials/runLevelWalkTrials/
-    // runBatch above, since a Blob-URL worker can't import this project's ES modules — the same
-    // duplication tradeoff ev-worker-manager.js and enhancement-worker-manager.js already accept.
+    // runBatch above, since a Blob-URL worker can't import this project's ES modules.
     // Keep this manually in sync with the exported functions above; risk-of-ruin-worker-manager.test.js
-    // exercises the real exported versions, not this string.
+    // runs this Blob against seeded module results for both model types.
     const WORKER_SCRIPT = `
 function createSeededRng(seed) {
     let a = seed >>> 0;
     return function () {
-        a |= 0;
         a = (a + 0x6d2b79f5) | 0;
         let t = Math.imul(a ^ (a >>> 15), 1 | a);
         t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
@@ -21200,7 +19786,7 @@ function drawFromDistribution(distribution, rng) {
     let cumulative = 0;
     for (let i = 0; i < distribution.length; i++) {
         cumulative += distribution[i].prob;
-        if (roll < cumulative || i === distribution.length - 1) return distribution[i];
+        if (roll < cumulative) return distribution[i];
     }
     return distribution[distribution.length - 1];
 }
@@ -21543,7 +20129,7 @@ self.onmessage = function (e) {
      * @param {boolean} [buyRawOnly=false] - When true, always craft items that have a recipe; only buy uncraftable items
      * @param {boolean} [forceRootCraft=false] - When true, forces the root item (depth 0) to be crafted
      * @param {number} [timeCostPerHour=0] - Gold value per hour of player time (0 = disabled)
-     * @param {boolean} [skipProcessing=false] - When true, forces buy for processing actions (single input, no upgrade)
+     * @param {boolean} [skipProcessing=false] - Buy materials and lumber identified by action category.
      * @param {Object} [run] - Scratch state shared only within a synchronous plan or fulfillment pass
      * @param {boolean} [run.strategyOnly] - Fulfillment probes may return the cached decision without a display tree
      * @returns {CraftingPlanNode|{strategy: string, actionHrid: string|null, unitCost: number}}
@@ -21566,28 +20152,6 @@ self.onmessage = function (e) {
         // recipe unresolved until a shallower visit, so keep normal expansion in that case.
         if (run.strategyOnly && !run.hitGuard && memo.has(itemHrid)) return memo.get(itemHrid);
 
-        const itemDetails = dataManager.getItemDetails(itemHrid);
-        const itemName = itemDetails?.name || itemHrid.split('/').pop();
-        const isTradable = itemDetails?.isTradable ?? false;
-        const artisanMode = materialCalculator_js.getArtisanMaterialMode();
-
-        // Get market buy price (min of market ask and shop cost)
-        let buyPrice = null;
-        let buyPriceOutlier = false;
-        if (isTradable) {
-            const marketPriceInfo = marketData_js.getItemPriceOutlierInfo(itemHrid, { mode, context: 'profit', side: 'buy' });
-            if (marketPriceInfo.value !== null && marketPriceInfo.value > 0) {
-                buyPrice = marketPriceInfo.value;
-                buyPriceOutlier = marketPriceInfo.isOutlier;
-            }
-        }
-        const shopCost = getShopCoinCost(itemHrid);
-        if (shopCost > 0 && (buyPrice === null || shopCost < buyPrice)) {
-            buyPrice = shopCost;
-            buyPriceOutlier = false; // Shop cost is a fixed vendor price, never a market outlier
-        }
-
-        // Coins always cost 1 each
         if (itemHrid === '/items/coin') {
             return {
                 itemHrid,
@@ -21603,6 +20167,27 @@ self.onmessage = function (e) {
                 actionsNeeded: 0,
                 children: [],
             };
+        }
+
+        const itemDetails = dataManager.getItemDetails(itemHrid);
+        const itemName = itemDetails?.name || itemHrid.split('/').pop();
+        const isTradable = itemDetails?.isTradable ?? false;
+        const artisanMode = materialCalculator_js.getArtisanMaterialMode();
+
+        // Get market buy price (min of market ask and shop cost)
+        let buyPrice = null;
+        let buyPriceOutlier = false;
+        if (isTradable) {
+            const marketPriceInfo = marketData_js.getItemPriceOutlierInfo(itemHrid, { mode, context: 'profit', side: 'buy' });
+            if (marketPriceInfo.value > 0) {
+                buyPrice = marketPriceInfo.value;
+                buyPriceOutlier = marketPriceInfo.isOutlier;
+            }
+        }
+        const shopCost = getShopCoinCost(itemHrid);
+        if (shopCost > 0 && (buyPrice === null || shopCost < buyPrice)) {
+            buyPrice = shopCost;
+            buyPriceOutlier = false; // Shop cost is a fixed vendor price, never a market outlier
         }
 
         const planChild = (hrid, count) =>
@@ -21621,8 +20206,9 @@ self.onmessage = function (e) {
                 run
             );
 
-        const expandChildren = (decision, actions) =>
-            decision.childrenTemplate.map((child) =>
+        const expandChildren = (decision, actions) => {
+            visited.add(itemHrid);
+            const children = decision.childrenTemplate.map((child) =>
                 planChild(
                     child.itemHrid,
                     child.isUpgrade
@@ -21630,8 +20216,42 @@ self.onmessage = function (e) {
                         : materialCalculator_js.calculateTotalRequired(child.basePerAction, decision.artisanBonus, actions, artisanMode)
                 )
             );
+            visited.delete(itemHrid);
+            return children;
+        };
 
-        // Check memo for previously computed unit cost
+        const buyLeaf = (unitCost, cache) => {
+            if (cache) {
+                memo.set(itemHrid, {
+                    strategy: 'buy',
+                    unitCost,
+                    craftCost: null,
+                    actionHrid: null,
+                    outputCount: 1,
+                    childrenTemplate: [],
+                });
+            }
+            return {
+                itemHrid,
+                itemName,
+                quantity,
+                strategy: 'buy',
+                unitCost,
+                totalCost: unitCost * quantity,
+                buyPrice,
+                isOutlier: buyPriceOutlier,
+                craftCost: null,
+                actionHrid: null,
+                actionsNeeded: 0,
+                children: [],
+            };
+        };
+
+        // A memoized recipe can recurse back into itself while reconstructing guarded branches.
+        if (visited.has(itemHrid)) {
+            run.hitGuard = true;
+            return buyLeaf(buyPrice ?? Infinity, false);
+        }
         if (memo.has(itemHrid)) {
             const cachedUnitCost = memo.get(itemHrid);
             const actionsNeeded =
@@ -21652,91 +20272,29 @@ self.onmessage = function (e) {
             };
         }
 
-        // Circular dependency or depth limit — must buy
-        if (visited.has(itemHrid) || depth >= maxDepth) {
+        if (depth >= maxDepth) {
             run.hitGuard = true;
-            return {
-                itemHrid,
-                itemName,
-                quantity,
-                strategy: 'buy',
-                unitCost: buyPrice ?? Infinity,
-                totalCost: (buyPrice ?? Infinity) * quantity,
-                buyPrice,
-                isOutlier: buyPriceOutlier,
-                craftCost: null,
-                actionHrid: null,
-                actionsNeeded: 0,
-                children: [],
-            };
+            return buyLeaf(buyPrice ?? Infinity, false);
         }
 
-        // Find production action
         run.productionByItem ??= indexProductionActions();
         const production = run.productionByItem.get(itemHrid);
         if (!production) {
-            // No recipe — must buy
-            const unitCost = buyPrice ?? 0;
-            memo.set(itemHrid, {
-                strategy: 'buy',
-                unitCost,
-                craftCost: null,
-                actionHrid: null,
-                outputCount: 1,
-                childrenTemplate: [],
-            });
-            return {
-                itemHrid,
-                itemName,
-                quantity,
-                strategy: 'buy',
-                unitCost,
-                totalCost: unitCost * quantity,
-                buyPrice,
-                isOutlier: buyPriceOutlier,
-                craftCost: null,
-                actionHrid: null,
-                actionsNeeded: 0,
-                children: [],
-            };
+            return buyLeaf(buyPrice ?? 0, true);
         }
 
-        // Skip processing actions if flag is set
         // Processing = material conversion actions (milk → cheese, fiber → fabric, log → lumber)
         // Identified by category ending in /material or /lumber (vs equipment crafting like /feet, /crossbow)
         const isProcessingAction =
             production.action.category?.endsWith('/material') || production.action.category?.endsWith('/lumber');
         if (skipProcessing && isProcessingAction) {
-            const unitCost = buyPrice ?? Infinity;
-            memo.set(itemHrid, {
-                strategy: 'buy',
-                unitCost,
-                craftCost: null,
-                actionHrid: null,
-                outputCount: 1,
-                childrenTemplate: [],
-            });
-            return {
-                itemHrid,
-                itemName,
-                quantity,
-                strategy: 'buy',
-                unitCost,
-                totalCost: unitCost * quantity,
-                buyPrice,
-                isOutlier: buyPriceOutlier,
-                craftCost: null,
-                actionHrid: null,
-                actionsNeeded: 0,
-                children: [],
-            };
+            return buyLeaf(buyPrice ?? Infinity, true);
         }
 
-        // Recurse into crafting
         visited.add(itemHrid);
         const { actionHrid, action, outputCount } = production;
         const artisanBonus = getArtisanBonus(action.type);
-        const actionsForOne = 1 / outputCount; // actions per 1 output item
+        const actionsForOne = 1 / outputCount;
         const actionsNeeded = Math.ceil(quantity / outputCount);
 
         let craftCostPerUnit = 0;
@@ -21768,12 +20326,10 @@ self.onmessage = function (e) {
 
         visited.delete(itemHrid);
 
-        // Add time cost to craft cost if enabled
         if (timeCostPerHour > 0) {
             const gameData = dataManager.getInitClientData();
-            const actionDetails = gameData?.actionDetailMap?.[actionHrid];
-            if (actionDetails) {
-                const stats = actionCalculator_js.calculateActionStats(actionDetails, {
+            if (gameData) {
+                const stats = actionCalculator_js.calculateActionStats(action, {
                     skills: dataManager.getSkills(),
                     equipment: dataManager.getEquipment(),
                     itemDetailMap: gameData.itemDetailMap,
@@ -21784,7 +20340,6 @@ self.onmessage = function (e) {
             }
         }
 
-        // Buy vs craft decision
         // When buyRawOnly is true, always craft (we only reach here if a recipe exists)
         // When forceRootCraft is true and depth === 0, always craft the root item
         const shouldBuy =
@@ -21792,7 +20347,6 @@ self.onmessage = function (e) {
         const strategy = shouldBuy ? 'buy' : 'craft';
         const unitCost = shouldBuy ? buyPrice : craftCostPerUnit;
 
-        // Cache the decision
         const decision = {
             strategy,
             unitCost,
@@ -22132,7 +20686,6 @@ self.onmessage = function (e) {
      * is the one that happens".
      */
     function mainBranchPayout(drop, profit) {
-        if (drop.dropRate <= 0) return 0;
         if (drop.isSelfReturn) {
             // selfReturnValue = inputPrice * selfReturnRate(=drop.dropRate) * successRate * selfReturnCount
             return profit.selfReturnValue / (profit.successRate * drop.dropRate);
@@ -22147,19 +20700,14 @@ self.onmessage = function (e) {
      * layer, since that layer applies regardless of success/failure).
      * @returns {Array<{prob: number, net: number}>}
      */
-    function buildOutcomeDistribution(profit, attemptCost, catalystCostOnSuccess) {
-        const dropRevenues = profit.dropRevenues || [];
-        const mainDrops = dropRevenues.filter((d) => !d.isEssence && !d.isRare);
-        const bonusDrops = dropRevenues.filter((d) => d.isEssence || d.isRare);
-
-        const mainBranches = [{ prob: 1 - profit.successRate, payout: 0, isSuccess: false }];
+    function buildOutcomeDistribution(successRate, mainDrops, bonusDrops, attemptCost, catalystCostOnSuccess) {
+        const mainBranches = [{ prob: 1 - successRate, payout: 0, isSuccess: false }];
         let coveredDropRate = 0;
         for (const drop of mainDrops) {
-            if (!(drop.dropRate > 0)) continue;
             coveredDropRate += drop.dropRate;
             mainBranches.push({
-                prob: profit.successRate * drop.dropRate,
-                payout: mainBranchPayout(drop, profit),
+                prob: successRate * drop.dropRate,
+                payout: drop.payout,
                 isSuccess: true,
             });
         }
@@ -22169,19 +20717,17 @@ self.onmessage = function (e) {
         // and keeps probabilities summing to exactly 1.
         const residualDropRate = Math.max(0, 1 - coveredDropRate);
         if (residualDropRate > 0) {
-            mainBranches.push({ prob: profit.successRate * residualDropRate, payout: 0, isSuccess: true });
+            mainBranches.push({ prob: successRate * residualDropRate, payout: 0, isSuccess: true });
         }
 
         // Essence/rare bonus drops are independent per-attempt Bernoulli events, unaffected by
         // success/failure - cross every combination of them into its own outcome.
         let bonusOutcomes = [{ prob: 1, payout: 0 }];
         for (const bonus of bonusDrops) {
-            if (!(bonus.dropRate > 0)) continue;
-            const hitPayout = bonus.revenuePerAttempt / bonus.dropRate;
             const next = [];
             for (const outcome of bonusOutcomes) {
                 next.push({ prob: outcome.prob * (1 - bonus.dropRate), payout: outcome.payout });
-                next.push({ prob: outcome.prob * bonus.dropRate, payout: outcome.payout + hitPayout });
+                next.push({ prob: outcome.prob * bonus.dropRate, payout: outcome.payout + bonus.payout });
             }
             bonusOutcomes = next;
         }
@@ -22238,9 +20784,6 @@ self.onmessage = function (e) {
         const catalystCostOnSuccess = profit.catalystPrice || 0;
         const netOnFail = -attemptCost;
 
-        const outcomeDistribution = buildOutcomeDistribution(profit, attemptCost, catalystCostOnSuccess);
-        const maxSinglePossibleLoss = Math.max(0, ...outcomeDistribution.map((o) => -o.net));
-
         const dropRevenues = profit.dropRevenues || [];
         const mainBranches = dropRevenues
             .filter((d) => !d.isEssence && !d.isRare && d.dropRate > 0)
@@ -22262,6 +20805,14 @@ self.onmessage = function (e) {
                 isOutlier: d.isOutlier || false,
             }));
 
+        const outcomeDistribution = buildOutcomeDistribution(
+            profit.successRate,
+            mainBranches,
+            bonusDrops,
+            attemptCost,
+            catalystCostOnSuccess
+        );
+        const maxSinglePossibleLoss = Math.max(0, ...outcomeDistribution.map((o) => -o.net));
         return {
             cost: attemptCost,
             maxSinglePossibleLoss,
@@ -22355,12 +20906,13 @@ self.onmessage = function (e) {
      *   expectedAttempts: number,
      *   expectedProtectionCount: number,
      *   expectedTotalCost: number,
-     *   perLevelOutcomeDistributions: Array<Array<{prob: number, net: number}>>,
+     *   perLevelOutcomeDistributions: Array<Array<{prob: number, nextLevel: number, net: number}>>,
      *   stepFn: function(state: Object, rng: function(): number): Object,
      *   isTargetReached: function(state: Object): boolean,
      *   initialState: {level: number},
      *   isOutlier: boolean,
-     * }|null} null if the item/params are invalid or have no usable cost data. expectedTotalCost is
+     * }|null} null when the item or calculated rates are unavailable. Partial material costs are accepted.
+     *   expectedTotalCost is
      *   the closed-form expected gold spend from startLevel to targetLevel (attempts * costPerAttempt
      *   + protectionCount * protectionCostOnFailure) — the natural costPerAction for a depth-cap
      *   check against the resulting item, since exactly one item at targetLevel is produced per
@@ -22440,24 +20992,14 @@ self.onmessage = function (e) {
      */
     const UNIVERSAL_PROTECTION_ITEM_HRID = '/items/mirror_of_protection';
 
-    function getSubstituteHrids() {
-        const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-        const hrids = new Set();
-        for (const details of Object.values(itemDetailMap)) {
-            for (const hrid of details.protectionItemHrids || []) {
-                hrids.add(hrid);
-            }
-        }
-        return hrids;
-    }
-
     /**
      * @param {string} itemHrid
      * @returns {boolean} True if itemHrid appears in some other item's protectionItemHrids list,
      *      i.e. it's a real substitute for that item's enhancement protection.
      */
     function isProtectionSubstitute(itemHrid) {
-        return getSubstituteHrids().has(itemHrid);
+        const items = dataManager.getInitClientData()?.itemDetailMap || {};
+        return Object.values(items).some((details) => details.protectionItemHrids?.includes(itemHrid));
     }
 
     /**
@@ -22496,6 +21038,9 @@ self.onmessage = function (e) {
     const TRANSMUTE_LIST = 'mwi-ror-transmute-items';
     const ENHANCE_LIST = 'mwi-ror-enhance-items';
 
+    const labelStyle = 'color:#888; font-size:12px; display:block; margin-bottom:2px;';
+    const inputStyle =
+        'width:100%; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:5px 8px; font-size:12px; box-sizing:border-box; margin-bottom:10px;';
     const CHEST_HRIDS = [
         '/items/chimerical_chest',
         '/items/chimerical_refinement_chest',
@@ -22534,10 +21079,9 @@ self.onmessage = function (e) {
             this.panel = null;
             this.itemHridsByList = new Map();
             this.isDragging = false;
+            this.stopDrag = null;
             this.dragOffset = { x: 0, y: 0 };
-            // Last computed cost-per-action + per-item output quantities, for market-depth-cap.js's
-            // live order-book widget to read — null whenever the last run had no revenue distribution
-            // to key off (enhancement mode, or no successful run yet).
+            // Market depth is available for priced outputs, including tradeable enhancements.
             this.lastDepthCapContext = null;
         }
 
@@ -22661,7 +21205,13 @@ self.onmessage = function (e) {
             this.panel.querySelector('#mwi-ror-mode').addEventListener('change', () => this._renderModeInputs());
             this.panel.querySelector('#mwi-ror-run').addEventListener('click', () => this._run());
             this.panel.addEventListener('click', (e) => this._handleApplySubstitutePriceClick(e));
-
+            const bankrollInput = this.panel.querySelector('#mwi-ror-bankroll');
+            bankrollInput.addEventListener('input', () => {
+                bankrollInput.dataset.userEdited = 'true';
+            });
+            bankrollInput.addEventListener('blur', () => {
+                bankrollInput.value = fmtGold(parseItemCount(bankrollInput.value, 0));
+            });
             this._renderModeInputs();
         }
 
@@ -22683,13 +21233,9 @@ self.onmessage = function (e) {
         }
 
         _bodyHTML() {
-            const labelStyle = 'color:#888; font-size:12px; display:block; margin-bottom:2px;';
-            const inputStyle =
-                'width:100%; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:5px 8px; font-size:12px; box-sizing:border-box;';
-
             return `
             <label style="${labelStyle}">${i18n_js.t('riskOfRuinUi.modeLabel')}</label>
-            <select id="mwi-ror-mode" style="${inputStyle} margin-bottom:10px;">
+            <select id="mwi-ror-mode" style="${inputStyle}">
                 <option value="chest">${i18n_js.t('riskOfRuinUi.modeChestOption')}</option>
                 <option value="alchemy">${i18n_js.t('riskOfRuinUi.modeAlchemyOption')}</option>
                 <option value="enhancement">${i18n_js.t('riskOfRuinUi.modeEnhancingOption')}</option>
@@ -22698,7 +21244,7 @@ self.onmessage = function (e) {
             <div id="mwi-ror-mode-inputs"></div>
 
             <label style="${labelStyle} margin-top:10px;">${i18n_js.t('riskOfRuinUi.startingGoldLabel')}</label>
-            <input id="mwi-ror-bankroll" type="text" inputmode="decimal" placeholder="${i18n_js.t('riskOfRuinUi.startingGoldPlaceholder')}" style="${inputStyle} margin-bottom:10px;">
+            <input id="mwi-ror-bankroll" type="text" inputmode="decimal" placeholder="${i18n_js.t('riskOfRuinUi.startingGoldPlaceholder')}" style="${inputStyle}">
 
             <button id="mwi-ror-run" style="
                 width: 100%;
@@ -22719,10 +21265,6 @@ self.onmessage = function (e) {
         _renderModeInputs() {
             const mode = this.panel.querySelector('#mwi-ror-mode').value;
             const container = this.panel.querySelector('#mwi-ror-mode-inputs');
-            const labelStyle = 'color:#888; font-size:12px; display:block; margin-bottom:2px;';
-            const inputStyle =
-                'width:100%; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:5px 8px; font-size:12px; box-sizing:border-box; margin-bottom:10px;';
-
             if (mode === 'chest') {
                 const options = CHEST_HRIDS.map((hrid) => {
                     const name = getItemName(hrid, dataManager.getItemDetails(hrid)?.name || hrid);
@@ -22806,40 +21348,18 @@ self.onmessage = function (e) {
             if (bankrollInput && !bankrollInput.dataset.userEdited) {
                 bankrollInput.value = fmtGold(getCoinBalance());
             }
-            if (bankrollInput && !bankrollInput.dataset.wired) {
-                bankrollInput.dataset.wired = 'true';
-                bankrollInput.addEventListener('input', () => {
-                    bankrollInput.dataset.userEdited = 'true';
-                });
-                bankrollInput.addEventListener('blur', () => {
-                    bankrollInput.value = fmtGold(parseItemCount(bankrollInput.value, 0));
-                });
-            }
         }
 
         _setupDrag(header) {
             header.addEventListener('mousedown', (e) => {
                 if (e.target.id === 'mwi-ror-close') return;
+                this.stopDrag?.();
                 this.isDragging = true;
                 header.style.cursor = 'grabbing';
                 const rect = this.panel.getBoundingClientRect();
                 this.dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-                bringPanelToFront(this.panel);
 
-                const onMove = (ev) => {
-                    if (!this.isDragging) return;
-                    this.panel.style.left = `${ev.clientX - this.dragOffset.x}px`;
-                    this.panel.style.top = `${ev.clientY - this.dragOffset.y}px`;
-                    this.panel.style.right = 'auto';
-                };
-                const onUp = () => {
-                    this.isDragging = false;
-                    header.style.cursor = 'grab';
-                    document.removeEventListener('mousemove', onMove);
-                    document.removeEventListener('mouseup', onUp);
-                };
-                document.addEventListener('mousemove', onMove);
-                document.addEventListener('mouseup', onUp);
+                this.stopDrag = trackPanelDrag(this, header);
             });
         }
 
@@ -22879,8 +21399,10 @@ self.onmessage = function (e) {
             const startingBalance = parseItemCount(this.panel.querySelector('#mwi-ror-bankroll').value, 0);
             const trials = getTrialCount();
             const rngSeed = Math.floor(Math.random() * 2 ** 31);
-
+            const target = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
+            const common = { startingBalance, trials, maxSteps: MAX_STEPS, rngSeed };
             let simModel;
+            let fixedOutcome;
             let maxSinglePossibleLoss;
             let detailInfo;
             let optimalCommit = null;
@@ -22888,18 +21410,8 @@ self.onmessage = function (e) {
 
             if (mode === 'chest') {
                 const hrid = this.panel.querySelector('#mwi-ror-chest').value;
-                const targetActionCount = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
                 const chestModel = buildDungeonChestModel(hrid);
-                maxSinglePossibleLoss = chestModel.maxSinglePossibleLoss;
-                simModel = {
-                    type: 'fixedOutcome',
-                    startingBalance,
-                    trials,
-                    maxSteps: MAX_STEPS,
-                    rngSeed,
-                    outcomeDistribution: chestModel.outcomeDistribution,
-                    targetActionCount,
-                };
+                fixedOutcome = chestModel;
                 const dropBreakdown = expectedValueCalculator.getDropBreakdown(hrid);
                 detailInfo = {
                     mode: 'chest',
@@ -22911,16 +21423,9 @@ self.onmessage = function (e) {
                     costPerAction: chestModel.cost,
                     items: this._chestDepthCapItems(dropBreakdown, chestModel.cost),
                 };
-                optimalCommit = calculateOptimalCommit({
-                    outcomeDistribution: chestModel.outcomeDistribution,
-                    costPerAction: chestModel.cost,
-                    actionCount: targetActionCount,
-                    bankroll: startingBalance,
-                });
             } else if (mode === 'alchemy') {
                 const name = this.panel.querySelector('#mwi-ror-item').value;
                 const hrid = this._resolveItemHrid(name, TRANSMUTE_LIST);
-                const targetActionCount = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
                 const catalystSelection = this.panel.querySelector('#mwi-ror-catalyst').value;
                 const catalystChoice = catalystSelection === 'best' ? null : catalystSelection;
                 const alchemyModel = hrid ? buildAlchemyTransmuteModel(hrid, { catalystChoice }) : null;
@@ -22928,32 +21433,17 @@ self.onmessage = function (e) {
                     status.textContent = i18n_js.t('riskOfRuinUi.statusInvalidTransmuteItem');
                     return;
                 }
-                maxSinglePossibleLoss = alchemyModel.maxSinglePossibleLoss;
-                simModel = {
-                    type: 'fixedOutcome',
-                    startingBalance,
-                    trials,
-                    maxSteps: MAX_STEPS,
-                    rngSeed,
-                    outcomeDistribution: alchemyModel.outcomeDistribution,
-                    targetActionCount,
-                };
+                fixedOutcome = alchemyModel;
                 detailInfo = { mode: 'alchemy', breakdown: alchemyModel.breakdown };
                 this.lastDepthCapContext = {
                     costPerAction: alchemyModel.cost,
                     items: this._alchemyDepthCapItems(alchemyModel.breakdown, alchemyModel.cost),
                 };
                 detailInfo.untrackedOutputs = this._findUntrackedAlchemyOutputs(hrid, alchemyModel.breakdown);
-                optimalCommit = calculateOptimalCommit({
-                    outcomeDistribution: alchemyModel.outcomeDistribution,
-                    costPerAction: alchemyModel.cost,
-                    actionCount: targetActionCount,
-                    bankroll: startingBalance,
-                });
             } else {
                 const name = this.panel.querySelector('#mwi-ror-item').value;
                 const hrid = this._resolveItemHrid(name, ENHANCE_LIST);
-                const targetLevel = parseInt(this.panel.querySelector('#mwi-ror-target').value) || 0;
+                const targetLevel = target;
                 const startLevel = parseInt(this.panel.querySelector('#mwi-ror-start-level').value) || 0;
                 const protectFrom = parseInt(this.panel.querySelector('#mwi-ror-protect-from').value) || 0;
                 const itemDetails = hrid ? dataManager.getItemDetails(hrid) : null;
@@ -22982,10 +21472,7 @@ self.onmessage = function (e) {
                 maxSinglePossibleLoss = enhancementModel.maxSinglePossibleLoss;
                 simModel = {
                     type: 'levelWalk',
-                    startingBalance,
-                    trials,
-                    maxSteps: MAX_STEPS,
-                    rngSeed,
+                    ...common,
                     perLevelOutcomeDistributions: enhancementModel.perLevelOutcomeDistributions,
                     targetLevel,
                     startLevel,
@@ -23009,6 +21496,17 @@ self.onmessage = function (e) {
                 }
             }
 
+            if (fixedOutcome) {
+                const { outcomeDistribution, cost } = fixedOutcome;
+                maxSinglePossibleLoss = fixedOutcome.maxSinglePossibleLoss;
+                simModel = { type: 'fixedOutcome', ...common, outcomeDistribution, targetActionCount: target };
+                optimalCommit = calculateOptimalCommit({
+                    outcomeDistribution,
+                    costPerAction: cost,
+                    actionCount: target,
+                    bankroll: startingBalance,
+                });
+            }
             const simResult = await simulateRuinAsync(simModel);
             const minActions = minActionsForNonZeroRisk(startingBalance, maxSinglePossibleLoss);
             this._renderResults(results, simResult, minActions);
@@ -23085,7 +21583,7 @@ self.onmessage = function (e) {
             return tracked.map((c) => ({
                 itemHrid: c.itemHrid,
                 quantityPerAction: c.quantityPerAction,
-                costShare: totalEV > 0 ? costPerAction * (c.expectedValue / totalEV) : costPerAction,
+                costShare: costPerAction * (c.expectedValue / totalEV),
             }));
         }
 
@@ -23257,24 +21755,18 @@ self.onmessage = function (e) {
             minActions
         ) {
             const rows = [];
-            if (costBreakdown.entryKey) {
+            for (const [key, label] of [
+                [costBreakdown.entryKey, 'riskOfRuinUi.entryKeyLine'],
+                [costBreakdown.chestKey, 'riskOfRuinUi.chestKeyLine'],
+            ]) {
+                if (!key) continue;
                 rows.push(
-                    `<div>${i18n_js.t('riskOfRuinUi.entryKeyLine', {
-                    name: getItemName(costBreakdown.entryKey.hrid, costBreakdown.entryKey.name),
-                    price:
-                        fmtGold(costBreakdown.entryKey.price) +
-                        warningIcon_js.buildOutlierPriceWarningIcon(costBreakdown.entryKey.isOutlier),
-                })}</div>`
-                );
-            }
-            if (costBreakdown.chestKey) {
-                rows.push(
-                    `<div>${i18n_js.t('riskOfRuinUi.chestKeyLine', {
-                    name: getItemName(costBreakdown.chestKey.hrid, costBreakdown.chestKey.name),
-                    price:
-                        fmtGold(costBreakdown.chestKey.price) +
-                        warningIcon_js.buildOutlierPriceWarningIcon(costBreakdown.chestKey.isOutlier),
-                })}</div>`
+                    '<div>' +
+                        i18n_js.t(label, {
+                            name: getItemName(key.hrid, key.name),
+                            price: fmtGold(key.price) + warningIcon_js.buildOutlierPriceWarningIcon(key.isOutlier),
+                        }) +
+                        '</div>'
                 );
             }
             rows.push(`<div>${i18n_js.t('riskOfRuinUi.totalCostPerOpenLine', { total: fmtGold(costBreakdown.total) })}</div>`);
@@ -23384,20 +21876,21 @@ self.onmessage = function (e) {
             rows.push(`<div>${i18n_js.t('riskOfRuinUi.maxLossLine', { value: fmtGold(maxSinglePossibleLoss) })}</div>`);
             rows.push(this._riskFormulaLine(startingBalance, maxSinglePossibleLoss, minActions));
 
-            const mainRows = breakdown.mainBranches
-                .map((branch) => {
-                    const itemName = getItemName(
-                        branch.itemHrid,
-                        dataManager.getItemDetails(branch.itemHrid)?.name || branch.itemHrid
-                    );
-                    return `<tr>
+            const dropRow = (branch, probability, selfReturn = false) => {
+                const itemName = getItemName(
+                    branch.itemHrid,
+                    dataManager.getItemDetails(branch.itemHrid)?.name || branch.itemHrid
+                );
+                return `<tr>
                         <td style="padding:2px 6px;">${
-                            branch.isSelfReturn ? i18n_js.t('riskOfRuinUi.selfReturnLabel', { itemName }) : itemName
+                            selfReturn ? i18n_js.t('riskOfRuinUi.selfReturnLabel', { itemName }) : itemName
                         }</td>
-                        <td style="padding:2px 6px; text-align:right;">${formatters_js.formatPercentage(breakdown.successRate * branch.dropRate, 2)}</td>
+                        <td style="padding:2px 6px; text-align:right;">${formatters_js.formatPercentage(probability, 2)}</td>
                         <td style="padding:2px 6px; text-align:right;">${fmtGold(branch.payout)}${warningIcon_js.buildOutlierPriceWarningIcon(branch.isOutlier)}</td>
                     </tr>`;
-                })
+            };
+            const mainRows = breakdown.mainBranches
+                .map((branch) => dropRow(branch, breakdown.successRate * branch.dropRate, branch.isSelfReturn))
                 .join('');
             const mainCoverage = breakdown.mainBranches.reduce((sum, b) => sum + b.dropRate, 0);
             const failRow = `<tr>
@@ -23410,19 +21903,7 @@ self.onmessage = function (e) {
                     ? `<div style="color:#c98; margin-top:4px; font-size:11px;">${i18n_js.t('riskOfRuinUi.unpricedProbabilityNote', { percent: formatters_js.formatPercentage(1 - mainCoverage, 1) })}</div>`
                     : '';
 
-            const bonusRows = breakdown.bonusDrops
-                .map((bonus) => {
-                    const itemName = getItemName(
-                        bonus.itemHrid,
-                        dataManager.getItemDetails(bonus.itemHrid)?.name || bonus.itemHrid
-                    );
-                    return `<tr>
-                        <td style="padding:2px 6px;">${itemName}</td>
-                        <td style="padding:2px 6px; text-align:right;">${formatters_js.formatPercentage(bonus.dropRate, 2)}</td>
-                        <td style="padding:2px 6px; text-align:right;">${fmtGold(bonus.payout)}${warningIcon_js.buildOutlierPriceWarningIcon(bonus.isOutlier)}</td>
-                    </tr>`;
-                })
-                .join('');
+            const bonusRows = breakdown.bonusDrops.map((bonus) => dropRow(bonus, bonus.dropRate)).join('');
             const bonusSection = breakdown.bonusDrops.length
                 ? this._wrapDetails(
                       i18n_js.t('riskOfRuinUi.bonusDropsSummary', { count: breakdown.bonusDrops.length }),
@@ -23511,6 +21992,8 @@ self.onmessage = function (e) {
         }
 
         disable() {
+            this.stopDrag?.();
+            this.stopDrag = null;
             this.timerRegistry.clearAll();
             this.itemHridsByList.clear();
             if (this.panel) {
@@ -23526,6 +22009,77 @@ self.onmessage = function (e) {
     const riskOfRuinUI = new RiskOfRuinUI();
     riskOfRuinUI.setupSettingListener();
 
+    const WINDOW_10M = 10 * 60 * 1000;
+    const WINDOW_1H = 60 * 60 * 1000;
+    const WINDOW_1D = 24 * 60 * 60 * 1000;
+    const WINDOW_1W = 7 * 24 * 60 * 60 * 1000;
+
+    /**
+     * Append an XP data point to a history array, compacting as needed.
+     * @param {Array} arr - Existing history array (mutated in place)
+     * @param {{t: number, xp: number}} d - New data point
+     */
+    function pushXP(arr, d) {
+        if (arr.length === 0 || d.xp >= arr[arr.length - 1].xp) {
+            arr.push(d);
+        } else {
+            return; // XP should never decrease
+        }
+
+        if (arr.length <= 2) return;
+
+        // Rule 1: within the last 10 minutes, keep only first + last
+        let recentLength = 0;
+        for (let i = arr.length - 1; i >= 0; i--) {
+            if (d.t - arr[i].t <= WINDOW_10M) {
+                recentLength++;
+            } else {
+                break;
+            }
+        }
+        if (recentLength > 2) {
+            arr.splice(arr.length - recentLength + 1, recentLength - 2);
+        }
+
+        // Rule 2: collapse consecutive same-XP entries within 1 hour
+        let sameLength = 0;
+        for (let i = arr.length - 1; i >= 0; i--) {
+            if (arr[i].xp === d.xp && d.t - arr[i].t <= WINDOW_1H) {
+                sameLength++;
+            } else {
+                break;
+            }
+        }
+        if (sameLength > 1) {
+            arr.splice(arr.length - sameLength, sameLength - 1);
+        }
+
+        // Rule 3: drop entries older than 1 week
+        let oldLength = 0;
+        for (let i = 0; i < arr.length; i++) {
+            if (d.t - arr[i].t > WINDOW_1W) {
+                oldLength++;
+            } else {
+                break;
+            }
+        }
+        if (oldLength > 0) {
+            arr.splice(0, oldLength);
+        }
+    }
+
+    /**
+     * Calculate XP/hr between two data points.
+     * @param {{t: number, xp: number}} prev
+     * @param {{t: number, xp: number}} cur
+     * @returns {number} XP per hour
+     */
+    function calcXPH(prev, cur) {
+        const tDeltaMs = cur.t - prev.t;
+        if (tDeltaMs <= 0) return 0;
+        return ((cur.xp - prev.xp) / tDeltaMs) * WINDOW_1H;
+    }
+
     /**
      * Guild XP Tracker
      * Records guild-level and per-member XP over time via WebSocket messages.
@@ -23540,10 +22094,6 @@ self.onmessage = function (e) {
 
 
     const STORE_NAME$3 = 'guildHistory';
-    const WINDOW_10M$1 = 10 * 60 * 1000;
-    const WINDOW_1H$1 = 60 * 60 * 1000;
-    const WINDOW_1D$1 = 24 * 60 * 60 * 1000;
-    const WINDOW_1W$1 = 7 * 24 * 60 * 60 * 1000;
 
     /**
      * Guild level experience table (same thresholds as skill levels).
@@ -23569,63 +22119,6 @@ self.onmessage = function (e) {
         66280594953, 71979889960, 78159982881, 84860719814, 92125192822, 100000000000,
     ];
 
-    // ─── History compaction helpers ──────────────────────────────────────────────
-    // Same compaction rules as src/features/skills/xp-tracker.js
-
-    /**
-     * Append an XP data point to a history array, compacting as needed.
-     * @param {Array} arr - Existing history array (mutated in place)
-     * @param {{t: number, xp: number}} d - New data point
-     */
-    function pushXP$1(arr, d) {
-        if (arr.length === 0 || d.xp >= arr[arr.length - 1].xp) {
-            arr.push(d);
-        } else {
-            return; // XP should never decrease
-        }
-
-        if (arr.length <= 2) return;
-
-        // Rule 1: within the last 10 minutes, keep only first + last
-        let recentLength = 0;
-        for (let i = arr.length - 1; i >= 0; i--) {
-            if (d.t - arr[i].t <= WINDOW_10M$1) {
-                recentLength++;
-            } else {
-                break;
-            }
-        }
-        if (recentLength > 2) {
-            arr.splice(arr.length - recentLength + 1, recentLength - 2);
-        }
-
-        // Rule 2: collapse consecutive same-XP entries within 1 hour
-        let sameLength = 0;
-        for (let i = arr.length - 1; i >= 0; i--) {
-            if (arr[i].xp === d.xp && d.t - arr[i].t <= WINDOW_1H$1) {
-                sameLength++;
-            } else {
-                break;
-            }
-        }
-        if (sameLength > 1) {
-            arr.splice(arr.length - sameLength, sameLength - 1);
-        }
-
-        // Rule 3: drop entries older than 1 week
-        let oldLength = 0;
-        for (let i = 0; i < arr.length; i++) {
-            if (d.t - arr[i].t > WINDOW_1W$1) {
-                oldLength++;
-            } else {
-                break;
-            }
-        }
-        if (oldLength > 0) {
-            arr.splice(0, oldLength);
-        }
-    }
-
     // Histories are compacted from the tail. XP rates only need the endpoints of
     // the same contiguous suffix, not a copy of every sample in the window.
     function intervalStart(arr, interval) {
@@ -23637,22 +22130,8 @@ self.onmessage = function (e) {
 
     function intervalRate(arr, interval) {
         const first = intervalStart(arr, interval);
-        return first < arr.length - 1 ? calcXPH$1(arr[first], arr[arr.length - 1]) : 0;
+        return first < arr.length - 1 ? calcXPH(arr[first], arr[arr.length - 1]) : 0;
     }
-
-    /**
-     * Calculate XP/hr between two data points.
-     * @param {{t: number, xp: number}} prev
-     * @param {{t: number, xp: number}} cur
-     * @returns {number} XP per hour
-     */
-    function calcXPH$1(prev, cur) {
-        const tDeltaMs = cur.t - prev.t;
-        if (tDeltaMs <= 0) return 0;
-        return ((cur.xp - prev.xp) / tDeltaMs) * 3600000;
-    }
-
-    // ─── Stats calculation ──────────────────────────────────────────────────────
 
     /**
      * Compute XP/hr stats for a history array.
@@ -23665,20 +22144,20 @@ self.onmessage = function (e) {
         if (!arr || arr.length < 2) return empty;
 
         // Last XP/h (between last two entries)
-        const lastXPH = calcXPH$1(arr[arr.length - 2], arr[arr.length - 1]);
+        const lastXPH = calcXPH(arr[arr.length - 2], arr[arr.length - 1]);
 
-        const lastHourXPH = intervalRate(arr, WINDOW_1H$1);
-        const lastDayXPH = intervalRate(arr, WINDOW_1D$1);
+        const lastHourXPH = intervalRate(arr, WINDOW_1H);
+        const lastDayXPH = intervalRate(arr, WINDOW_1D);
         const chart = [];
         if (includeChart) {
             // Sample backwards from the latest point. Always retain the oldest
             // point in the week, even when the first bar spans less than 10 min.
-            const first = intervalStart(arr, WINDOW_1W$1);
+            const first = intervalStart(arr, WINDOW_1W);
             let cur = arr[arr.length - 1];
             for (let i = arr.length - 2; i >= first; i--) {
                 const prev = arr[i];
-                if (i !== first && cur.t - prev.t < WINDOW_10M$1) continue;
-                chart.push({ t: cur.t, tD: cur.t - prev.t, xpH: calcXPH$1(prev, cur) });
+                if (i !== first && cur.t - prev.t < WINDOW_10M) continue;
+                chart.push({ t: cur.t, tD: cur.t - prev.t, xpH: calcXPH(prev, cur) });
                 cur = prev;
             }
             chart.reverse();
@@ -23702,9 +22181,8 @@ self.onmessage = function (e) {
         if (nextLvlIndex < 0) return null;
 
         const xpTillLevel = LEVEL_EXPERIENCE_TABLE[nextLvlIndex] - currentXP;
-        if (xpTillLevel <= 0) return null;
 
-        return (xpTillLevel / xpPerHour) * 3600000;
+        return (xpTillLevel / xpPerHour) * WINDOW_1H;
     }
 
     // ─── Next level-earned member slot (+1) ──────────────────────────────────────
@@ -23753,7 +22231,7 @@ self.onmessage = function (e) {
         const latest = arr[arr.length - 1];
         if (latest.t - arr[first].t < windowMs * MIN_STABLE_SAMPLE_FRACTION) return null;
 
-        return calcXPH$1(arr[first], latest);
+        return calcXPH(arr[first], latest);
     }
 
     /**
@@ -23762,10 +22240,10 @@ self.onmessage = function (e) {
      * @returns {{rate: number, basis: '24h'|'1h'}|null}
      */
     function resolveStableRate(arr) {
-        const daily = calcStableRate(arr, WINDOW_1D$1);
+        const daily = calcStableRate(arr, WINDOW_1D);
         if (daily !== null) return { rate: daily, basis: '24h' };
 
-        const hourly = calcStableRate(arr, WINDOW_1H$1);
+        const hourly = calcStableRate(arr, WINDOW_1H);
         if (hourly !== null) return { rate: hourly, basis: '1h' };
 
         return null;
@@ -23794,11 +22272,19 @@ self.onmessage = function (e) {
             return { targetLevel, xpRemaining, status: 'zero-rate', rateBasis: rateResult.basis };
         }
 
-        const etaMs = (xpRemaining / rateResult.rate) * 3600000;
+        const etaMs = (xpRemaining / rateResult.rate) * WINDOW_1H;
         return { targetLevel, xpRemaining, status: 'ok', etaMs, rateBasis: rateResult.basis, rateValue: rateResult.rate };
     }
 
-    // ─── Tracker class ──────────────────────────────────────────────────────────
+    function appendXP(history, key, point) {
+        if (!history[key]) history[key] = [];
+        pushXP(history[key], point);
+    }
+
+    function guildIdFromMembers(members, fallback = null) {
+        const [first] = Object.keys(members);
+        return first === undefined ? fallback : members[first].guildID;
+    }
 
     class GuildXPTracker {
         constructor() {
@@ -23820,17 +22306,14 @@ self.onmessage = function (e) {
             if (this.initialized) return;
             if (!config.getSetting('guildXPTracker', true)) return;
 
-            // Bind handlers
             this._boundOnCharacterInit = (data) => this._onCharacterInit(data);
             this._boundOnGuildUpdated = (data) => this._onGuildUpdated(data);
             this._boundOnMembersUpdated = (data) => this._onMembersUpdated(data);
             this._boundOnLeaderboardUpdated = (data) => this._onLeaderboardUpdated(data);
 
-            // Register dataManager listener for init data
             dataManager.on('character_initialized', this._boundOnCharacterInit);
             this.unregisterHandlers.push(() => dataManager.off('character_initialized', this._boundOnCharacterInit));
 
-            // Register WebSocket listeners
             webSocketHook.on('guild_updated', this._boundOnGuildUpdated);
             webSocketHook.on('guild_characters_updated', this._boundOnMembersUpdated);
             webSocketHook.on('leaderboard_updated', this._boundOnLeaderboardUpdated);
@@ -23843,12 +22326,37 @@ self.onmessage = function (e) {
                 webSocketHook.off('guild_trial_signup_updated', this._boundOnTrialSignupUpdated);
             });
 
-            // If character data already loaded, initialize immediately
             if (dataManager.characterData) {
                 await this._onCharacterInit(dataManager.characterData);
             }
 
             this.initialized = true;
+        }
+
+        _updateMemberMeta(guildCharacterMap, sharableMap) {
+            for (const [charId, sharableData] of Object.entries(sharableMap)) {
+                const guildChar = guildCharacterMap[charId];
+                const inviterId = guildChar?.inviterCharacterID;
+                this.memberMeta[charId] = {
+                    name: sharableData.name,
+                    gameMode: sharableData.gameMode,
+                    joinTime: guildChar?.joinTime || null,
+                    invitedBy: sharableMap[inviterId]?.name || null,
+                    inactiveTime: sharableData.inactiveTime || null,
+                    isOnline: sharableData.isOnline || false,
+                    actionType: sharableData.actionType || '',
+                    hideOnlineStatus: sharableData.hideOnlineStatus || false,
+                    signedUpSkillingTrialHrid: guildChar?.signedUpSkillingTrialHrid || '',
+                    signedUpCombatTrialHrid: guildChar?.signedUpCombatTrialHrid || '',
+                    signupWeekStartAt: guildChar?.signupWeekStartAt || null,
+                };
+            }
+        }
+
+        _recordMemberXP(guildCharacterMap, t) {
+            for (const [charId, guildChar] of Object.entries(guildCharacterMap)) {
+                appendXP(this.memberXPHistory, charId, { t, xp: guildChar.guildExperience });
+            }
         }
 
         /**
@@ -23871,32 +22379,11 @@ self.onmessage = function (e) {
             const guildCharacterMap = data.guildCharacterMap || {};
             const sharableMap = data.guildSharableCharacterMap || {};
 
-            const charIds = Object.keys(guildCharacterMap);
-            if (charIds.length > 0) {
-                this.ownGuildID = guildCharacterMap[charIds[0]].guildID;
-            }
+            this.ownGuildID = guildIdFromMembers(guildCharacterMap, this.ownGuildID);
 
-            // Build member metadata
             this.memberMeta = {};
-            for (const [charId, sharableData] of Object.entries(sharableMap)) {
-                const guildChar = guildCharacterMap[charId];
-                const inviterId = guildChar?.inviterCharacterID;
-                this.memberMeta[charId] = {
-                    name: sharableData.name,
-                    gameMode: sharableData.gameMode,
-                    joinTime: guildChar?.joinTime || null,
-                    invitedBy: sharableMap[inviterId]?.name || null,
-                    inactiveTime: sharableData.inactiveTime || null,
-                    isOnline: sharableData.isOnline || false,
-                    actionType: sharableData.actionType || '',
-                    hideOnlineStatus: sharableData.hideOnlineStatus || false,
-                    signedUpSkillingTrialHrid: guildChar?.signedUpSkillingTrialHrid || '',
-                    signedUpCombatTrialHrid: guildChar?.signedUpCombatTrialHrid || '',
-                    signupWeekStartAt: guildChar?.signupWeekStartAt || null,
-                };
-            }
+            this._updateMemberMeta(guildCharacterMap, sharableMap);
 
-            // Load persisted histories
             this.guildXPHistory = await storage.get(`guildXP_${guildName}`, STORE_NAME$3, {});
             if (this.ownGuildID) {
                 this.memberXPHistory = await storage.get(`memberXP_${this.ownGuildID}`, STORE_NAME$3, {});
@@ -23904,21 +22391,10 @@ self.onmessage = function (e) {
 
             const t = data.currentTimestamp ? +new Date(data.currentTimestamp) : Date.now();
 
-            // Record guild XP snapshot
-            if (!this.guildXPHistory[guildName]) {
-                this.guildXPHistory[guildName] = [];
-            }
-            pushXP$1(this.guildXPHistory[guildName], { t, xp: guildXP });
+            appendXP(this.guildXPHistory, guildName, { t, xp: guildXP });
 
-            // Record member XP snapshots
-            for (const [charId, guildChar] of Object.entries(guildCharacterMap)) {
-                if (!this.memberXPHistory[charId]) {
-                    this.memberXPHistory[charId] = [];
-                }
-                pushXP$1(this.memberXPHistory[charId], { t, xp: guildChar.guildExperience });
-            }
+            this._recordMemberXP(guildCharacterMap, t);
 
-            // Persist
             await storage.set(`guildXP_${guildName}`, this.guildXPHistory, STORE_NAME$3, true);
             if (this.ownGuildID) {
                 await storage.set(`memberXP_${this.ownGuildID}`, this.memberXPHistory, STORE_NAME$3, true);
@@ -23940,12 +22416,7 @@ self.onmessage = function (e) {
             this.guildType = guild.guildType || this.guildType;
             this.currentWeekStartAt = guild.currentWeekStartAt || this.currentWeekStartAt;
 
-            if (!this.guildXPHistory[name]) {
-                this.guildXPHistory[name] = [];
-            }
-
-            const t = Date.now();
-            pushXP$1(this.guildXPHistory[name], { t, xp: guild.experience });
+            appendXP(this.guildXPHistory, name, { t: Date.now(), xp: guild.experience });
             storage.set(`guildXP_${name}`, this.guildXPHistory, STORE_NAME$3);
         }
 
@@ -23960,8 +22431,7 @@ self.onmessage = function (e) {
             this.lastMembersUpdateTime = Date.now();
 
             // Detect guild change (same character, different guild)
-            const charIds = Object.keys(guildCharacterMap);
-            const newGuildID = charIds.length > 0 ? guildCharacterMap[charIds[0]].guildID : null;
+            const newGuildID = guildIdFromMembers(guildCharacterMap);
 
             if (newGuildID && this.ownGuildID && newGuildID !== this.ownGuildID) {
                 // Guild switched — clear stale member data and load fresh from storage
@@ -23973,33 +22443,11 @@ self.onmessage = function (e) {
                 this.ownGuildID = newGuildID;
             }
 
-            // Update member metadata
-            for (const [charId, sharableData] of Object.entries(sharableMap)) {
-                const guildChar = guildCharacterMap[charId];
-                const inviterId = guildChar?.inviterCharacterID;
-                this.memberMeta[charId] = {
-                    name: sharableData.name,
-                    gameMode: sharableData.gameMode,
-                    joinTime: guildChar?.joinTime || null,
-                    invitedBy: sharableMap[inviterId]?.name || null,
-                    inactiveTime: sharableData.inactiveTime || null,
-                    isOnline: sharableData.isOnline || false,
-                    actionType: sharableData.actionType || '',
-                    hideOnlineStatus: sharableData.hideOnlineStatus || false,
-                    signedUpSkillingTrialHrid: guildChar?.signedUpSkillingTrialHrid || '',
-                    signedUpCombatTrialHrid: guildChar?.signedUpCombatTrialHrid || '',
-                    signupWeekStartAt: guildChar?.signupWeekStartAt || null,
-                };
-            }
+            this._updateMemberMeta(guildCharacterMap, sharableMap);
 
             const t = Date.now();
 
-            for (const [charId, guildChar] of Object.entries(guildCharacterMap)) {
-                if (!this.memberXPHistory[charId]) {
-                    this.memberXPHistory[charId] = [];
-                }
-                pushXP$1(this.memberXPHistory[charId], { t, xp: guildChar.guildExperience });
-            }
+            this._recordMemberXP(guildCharacterMap, t);
 
             if (this.ownGuildID) {
                 storage.set(`memberXP_${this.ownGuildID}`, this.memberXPHistory, STORE_NAME$3);
@@ -24036,10 +22484,7 @@ self.onmessage = function (e) {
                 const xp = row.value2;
                 if (!name || xp === undefined) continue;
 
-                if (!this.guildXPHistory[name]) {
-                    this.guildXPHistory[name] = [];
-                }
-                pushXP$1(this.guildXPHistory[name], { t, xp });
+                appendXP(this.guildXPHistory, name, { t, xp });
             }
 
             if (this.ownGuildName) {
@@ -24143,9 +22588,7 @@ self.onmessage = function (e) {
          * @returns {number|null}
          */
         getCurrentGuildXP(guildName) {
-            const history = this.guildXPHistory[guildName];
-            if (!history || history.length === 0) return null;
-            return history[history.length - 1].xp;
+            return this.guildXPHistory[guildName]?.at(-1)?.xp ?? null;
         }
 
         /**
@@ -24154,21 +22597,20 @@ self.onmessage = function (e) {
          * @returns {number|null}
          */
         getMemberXP(characterID) {
-            const history = this.memberXPHistory[characterID];
-            if (!history || history.length === 0) return null;
-            return history[history.length - 1].xp;
+            return this.memberXPHistory[characterID]?.at(-1)?.xp ?? null;
         }
 
         /**
          * Calculate time to next guild level.
          * @param {string} guildName
+         * @param {Object} [overviewStats] - Rates already computed by the overview
          * @returns {number|null} Milliseconds, or null
          */
-        getTimeToLevel(guildName) {
+        getTimeToLevel(guildName, overviewStats) {
             const currentXP = this.getCurrentGuildXP(guildName);
             if (currentXP === null) return null;
 
-            const stats = this.getGuildStats(guildName, false);
+            const stats = overviewStats ?? this.getGuildStats(guildName, false);
             const rate = stats.lastDayXPH > 0 ? stats.lastDayXPH : stats.lastXPH;
             return calcTimeToLevel(currentXP, rate);
         }
@@ -24292,7 +22734,6 @@ self.onmessage = function (e) {
         thEl.insertAdjacentHTML('beforeend', sortIcon('none'));
 
         thEl.addEventListener('click', (e) => {
-            e.stopPropagation();
             e.stopImmediatePropagation();
             const tbodyEl = tableEl.querySelector('tbody');
             if (!tbodyEl) return;
@@ -24412,11 +22853,89 @@ self.onmessage = function (e) {
                 sortId: options.sortId || options.name,
                 skipFirst: options.skipFirst || false,
                 valueGetter: (trEl) => {
-                    const currentIndex = Array.from(theadTr.children).indexOf(th);
-                    const cell = currentIndex >= 0 ? trEl.children[currentIndex] : undefined;
+                    const cell = trEl.children[th.cellIndex];
                     if (cell && cell._sortValue !== undefined) return cell._sortValue;
                     const text = normalizeGameNumbers(cell?.textContent ?? '').replace(/[^\d.-]/g, '');
                     return text ? parseFloat(text) : 0;
+                },
+            });
+        }
+    }
+
+    /**
+     * Append the enabled rate columns to a members or leaderboard table.
+     * @param {HTMLTableElement} tableEl
+     * @param {string} cssPrefix
+     * @param {Array<{lastXPH:number,lastDayXPH:number}>} stats - In displayed row order
+     * @param {number} insertAfter
+     * @param {{last?:boolean, daily?:boolean, skipFirst?:boolean}} [options]
+     * @returns {number} Number of columns requested
+     */
+    function addXPColumns(
+        tableEl,
+        cssPrefix,
+        stats,
+        insertAfter,
+        { last = true, daily = true, skipFirst = false } = {}
+    ) {
+        let offset = 0;
+        const addRate = (key, name) => {
+            const data = stats.map((row) => row[key]);
+            const order = data.map((_, index) => index).sort((a, b) => data[b] - data[a]);
+            const ranks = [];
+            order.forEach((index, rank) => {
+                ranks[index] = rank + 1;
+            });
+            addColumn(tableEl, cssPrefix, {
+                name,
+                insertAfter: insertAfter + offset,
+                data,
+                format: (v, index) => (!v || v <= 0 ? '' : `${fNum(v)} ${rankBadge(ranks[index])}`),
+                makeSortable: true,
+                sortId: key,
+                skipFirst,
+            });
+            offset++;
+        };
+        if (last) addRate('lastXPH', i18n_js.t('guildXpDisplay.lastXph'));
+        if (daily) addRate('lastDayXPH', i18n_js.t('guildXpDisplay.lastDayXph'));
+        return offset;
+    }
+
+    /**
+     * Add XP rates and native rank sorting to a guild or player leaderboard.
+     * @param {HTMLTableElement} tableEl
+     * @param {string} cssPrefix
+     * @param {function(string): {lastXPH:number,lastDayXPH:number}} getStats
+     */
+    function renderXPLeaderboard(tableEl, cssPrefix, getStats) {
+        const containerEl = tableEl.closest('[class*="LeaderboardPanel_content"]');
+        if (containerEl) containerEl.style.maxWidth = '1000px';
+
+        const tbodyEl = tableEl.querySelector('tbody');
+        if (!tbodyEl) return;
+
+        const rows = Array.from(tbodyEl.children);
+        const theadTr = tableEl.querySelector('thead tr');
+        if (!theadTr) return;
+
+        const stats = rows.map((row) => {
+            const name = row.children[1]?.textContent?.trim();
+            return name ? getStats(name) : { lastXPH: 0, lastDayXPH: 0 };
+        });
+        addXPColumns(tableEl, cssPrefix, stats, theadTr.children.length - 1, { skipFirst: true });
+        // The header label is localized by the game (zh: 排名), so match both languages.
+        const rankLabel = translateGameName('leaderboardPanel', 'rank', 'Rank');
+        const rankHeader = Array.from(theadTr.children).find(
+            (el) => el.textContent.trim() === 'Rank' || el.textContent.trim() === rankLabel
+        );
+        if (rankHeader && !rankHeader.querySelector('.mwi-col-sort-icon')) {
+            makeColumnSortable(rankHeader, {
+                sortId: 'rank',
+                skipFirst: true,
+                valueGetter: (trEl) => {
+                    const text = trEl.children[0]?.textContent?.replace(/[^\d]/g, '');
+                    return text ? parseInt(text, 10) : 0;
                 },
             });
         }
@@ -24559,17 +23078,14 @@ self.onmessage = function (e) {
             lt = lt.getTime();
         }
 
-        if (hLegend.length === 0) {
-            hLegend.unshift({ t: minT });
-        } else if (hLegend[0].t - minT > tDSum / 10) {
+        if (hLegend.length === 0 || hLegend[0].t - minT > tDSum / 10) {
             hLegend.unshift({ t: minT });
         }
 
-        if (hLegend.length > 0 && maxT - hLegend[hLegend.length - 1].t > tDSum / 10) {
+        if (maxT - hLegend[hLegend.length - 1].t > tDSum / 10) {
             hLegend.push({ t: maxT });
         }
 
-        // Build bars
         let barsHTML = '';
         for (const d of chart) {
             const heightPct = ((d.truncated ? maxXPH : d.xpH) / maxXPH) * 100;
@@ -24585,7 +23101,6 @@ self.onmessage = function (e) {
             data-t="${d.t}"></div>`;
         }
 
-        // Build legend
         let legendHTML = '';
         for (let i = 0; i < hLegend.length; i++) {
             const d = hLegend[i];
@@ -24632,8 +23147,6 @@ self.onmessage = function (e) {
         </div>`;
     }
 
-    // ─── Display class ──────────────────────────────────────────────────────────
-
     class GuildXPDisplay {
         constructor() {
             this.initialized = false;
@@ -24646,7 +23159,6 @@ self.onmessage = function (e) {
             if (this.initialized) return;
             if (!config.getSetting('guildXPDisplay', true)) return;
 
-            // Watch for Guild panel tabs
             const unregOverview = domObserver.onClass('GuildXPDisplay-Overview', 'GuildPanel_dataGrid', (el) =>
                 this._renderOverview(el)
             );
@@ -24673,30 +23185,25 @@ self.onmessage = function (e) {
             this.unregisterObservers.push(unregTrials);
 
             // Live refresh on data updates
-            this._boundRefreshOverview = () => this._refreshOverviewIfVisible();
-            this._boundRefreshTrials = () => {
+            const refreshOverview = () => this._refreshOverviewIfVisible();
+            const refreshTrials = () => {
                 const el = document.querySelector('[class*="GuildPanel_trialsContent"]');
                 if (el) this._renderTrialSignups(el);
             };
-            this._boundRefreshLeaderboard = (data) => {
+            const refreshLeaderboard = (data) => {
                 if (data?.leaderboardCategory === 'guild') this._refreshGuildLeaderboardIfVisible();
             };
 
-            webSocketHook.on('guild_updated', this._boundRefreshOverview);
-            webSocketHook.on('guild_characters_updated', this._boundRefreshOverview);
-            webSocketHook.on('guild_characters_updated', this._boundRefreshTrials);
-            webSocketHook.on('guild_updated', this._boundRefreshTrials);
-            webSocketHook.on('guild_trial_signup_updated', this._boundRefreshTrials);
-            webSocketHook.on('leaderboard_updated', this._boundRefreshLeaderboard);
-
-            this.unregisterObservers.push(() => {
-                webSocketHook.off('guild_updated', this._boundRefreshOverview);
-                webSocketHook.off('guild_characters_updated', this._boundRefreshOverview);
-                webSocketHook.off('guild_characters_updated', this._boundRefreshTrials);
-                webSocketHook.off('guild_updated', this._boundRefreshTrials);
-                webSocketHook.off('guild_trial_signup_updated', this._boundRefreshTrials);
-                webSocketHook.off('leaderboard_updated', this._boundRefreshLeaderboard);
-            });
+            const listen = (event, handler) => {
+                webSocketHook.on(event, handler);
+                this.unregisterObservers.push(() => webSocketHook.off(event, handler));
+            };
+            listen('guild_updated', refreshOverview);
+            listen('guild_characters_updated', refreshOverview);
+            listen('guild_characters_updated', refreshTrials);
+            listen('guild_updated', refreshTrials);
+            listen('guild_trial_signup_updated', refreshTrials);
+            listen('leaderboard_updated', refreshLeaderboard);
 
             this.initialized = true;
 
@@ -24708,7 +23215,6 @@ self.onmessage = function (e) {
             this._weeklyXPClickHandler = (e) => {
                 const th = e.target.closest('[class*="GuildPanel_weeklyExperience"]');
                 if (!th) return;
-                e.stopPropagation();
                 e.stopImmediatePropagation();
 
                 const table = th.closest('table');
@@ -24736,7 +23242,6 @@ self.onmessage = function (e) {
         // ─── Overview tab ────────────────────────────────────────────────────────
 
         _renderOverview(dataGridEl) {
-            // Remove previous injection
             dataGridEl.querySelectorAll(`.${CSS_PREFIX$1}`).forEach((el) => el.remove());
 
             const guildName = guildXPTracker.getOwnGuildName();
@@ -24744,7 +23249,6 @@ self.onmessage = function (e) {
 
             const stats = guildXPTracker.getGuildStats(guildName);
 
-            // XP/h stats row
             const rateLabel = stats.lastHourXPH > 0 ? i18n_js.t('guildXpDisplay.lastHourXph') : i18n_js.t('guildXpDisplay.lastXph');
             const rateValue = stats.lastHourXPH > 0 ? stats.lastHourXPH : stats.lastXPH;
 
@@ -24760,7 +23264,6 @@ self.onmessage = function (e) {
                 </div>
             </div>`;
 
-            // Chart row
             const chartHTML = `
             <div class="GuildPanel_dataBlockGroup__1d2rR ${CSS_PREFIX$1}" style="grid-column: 1 / 3; max-width: none;">
                 <div class="GuildPanel_dataBlock__3qVhK" style="height: 240px;">
@@ -24781,8 +23284,7 @@ self.onmessage = function (e) {
                 if (event.target.classList.contains(`${CSS_PREFIX$1}__bar`)) this._onBarLeave();
             });
 
-            // Time to level
-            const timeToLevel = guildXPTracker.getTimeToLevel(guildName);
+            const timeToLevel = guildXPTracker.getTimeToLevel(guildName, stats);
             const nextSlotHTML = this._buildNextMemberSlotHTML(guildXPTracker.getNextMemberSlotETA(guildName));
             if (timeToLevel !== null || nextSlotHTML) {
                 const ttlHTML =
@@ -24897,11 +23399,11 @@ self.onmessage = function (e) {
 
             const offlineMembers = memberList
                 .filter((m) => !m.isOnline && !m.actionType && !m.hideOnlineStatus)
-                .sort((a, b) => {
-                    const tA = a.inactiveTime ? new Date(a.inactiveTime).getTime() : 0;
-                    const tB = b.inactiveTime ? new Date(b.inactiveTime).getTime() : 0;
-                    return tB - tA;
-                });
+                .map((member) => ({
+                    name: member.name,
+                    inactiveMs: member.inactiveTime ? new Date(member.inactiveTime).getTime() : 0,
+                }))
+                .sort((a, b) => b.inactiveMs - a.inactiveMs);
 
             const idleNamesStr =
                 idleNames.length === 0
@@ -24914,7 +23416,7 @@ self.onmessage = function (e) {
                     ? `<span style="color: var(--color-success);">${i18n_js.t('guildXpDisplay.noneLabel')}</span>`
                     : offlineMembers
                           .map((m) => {
-                              const memberInactiveMs = m.inactiveTime ? new Date(m.inactiveTime).getTime() : null;
+                              const memberInactiveMs = m.inactiveMs;
                               const isBulkTimestamp =
                                   memberInactiveMs && lastUpdate && Math.abs(memberInactiveMs - lastUpdate) < 10000;
                               const ms = memberInactiveMs ? Date.now() - memberInactiveMs : null;
@@ -24926,19 +23428,17 @@ self.onmessage = function (e) {
                           })
                           .join(', ');
 
-            return `
+            const section = (label, names) => `
             <div class="GuildPanel_dataBlockGroup__1d2rR ${CSS_PREFIX$1}" style="grid-column: 1 / 3; max-width: none;">
                 <div class="GuildPanel_dataBlock__3qVhK" style="padding: 8px 12px; height: auto; min-height: 0;">
-                    <div class="GuildPanel_label__-A63g">${i18n_js.t('guildXpDisplay.onlineIdleLabel', { count: idleNames.length })}</div>
-                    <div style="font-size: 13px; line-height: 1.6; max-height: 120px; overflow-y: auto;">${idleNamesStr}</div>
-                </div>
-            </div>
-            <div class="GuildPanel_dataBlockGroup__1d2rR ${CSS_PREFIX$1}" style="grid-column: 1 / 3; max-width: none;">
-                <div class="GuildPanel_dataBlock__3qVhK" style="padding: 8px 12px; height: auto; min-height: 0;">
-                    <div class="GuildPanel_label__-A63g">${i18n_js.t('guildXpDisplay.offlineLabel', { count: offlineMembers.length })}</div>
-                    <div style="font-size: 13px; line-height: 1.6; max-height: 120px; overflow-y: auto;">${offlineNamesStr}</div>
+                    <div class="GuildPanel_label__-A63g">${label}</div>
+                    <div style="font-size: 13px; line-height: 1.6; max-height: 120px; overflow-y: auto;">${names}</div>
                 </div>
             </div>`;
+            return (
+                section(i18n_js.t('guildXpDisplay.onlineIdleLabel', { count: idleNames.length }), idleNamesStr) +
+                section(i18n_js.t('guildXpDisplay.offlineLabel', { count: offlineMembers.length }), offlineNamesStr)
+            );
         }
 
         _refreshOverviewIfVisible() {
@@ -24951,7 +23451,6 @@ self.onmessage = function (e) {
         // ─── Members tab ─────────────────────────────────────────────────────────
 
         _renderMembers(tableEl) {
-            // Skip if already injected
             if (tableEl.querySelector(`.${CSS_PREFIX$1}`)) return;
 
             // Set up a tab-switch observer once per table element.
@@ -25011,13 +23510,11 @@ self.onmessage = function (e) {
             const memberList = guildXPTracker.getMemberList();
             if (memberList.length === 0) return;
 
-            // Widen the container
             const containerEl = tableEl.closest('[class*="GuildPanel_membersTab"]');
             if (containerEl) {
                 containerEl.style.maxWidth = '1100px';
             }
 
-            // Build name → characterID map from table rows
             const tbodyEl = tableEl.querySelector('tbody');
             if (!tbodyEl) return;
 
@@ -25032,10 +23529,7 @@ self.onmessage = function (e) {
             const insertAfter = theadTr.children.length - 1;
 
             const rows = Array.from(tbodyEl.children);
-            const nameToCharId = {};
-            for (const member of memberList) {
-                nameToCharId[member.name] = member.characterID;
-            }
+            const membersByName = new Map(memberList.map((member) => [member.name, member]));
 
             const showLastXPH = !isStatusTab && config.getSetting('guildMembersShowLastXPH', true);
             const showLastDayXPH = !isStatusTab && config.getSetting('guildMembersShowLastDayXPH', true);
@@ -25043,14 +23537,13 @@ self.onmessage = function (e) {
             const allStats = [];
             for (const row of rows) {
                 const name = row.children[0]?.textContent?.trim();
-                const charId = nameToCharId[name];
+                const meta = membersByName.get(name);
+                const charId = meta?.characterID;
                 const memberStats = charId && needsRates ? guildXPTracker.getMemberStats(charId, false) : null;
-                const meta = charId ? guildXPTracker.getMemberMeta(charId) : null;
                 const xp = charId && !isStatusTab ? guildXPTracker.getMemberXP(charId) : 0;
 
                 allStats.push({
                     name,
-                    charId,
                     lastXPH: memberStats?.lastXPH ?? 0,
                     lastDayXPH: memberStats?.lastDayXPH ?? 0,
                     gameMode: meta?.gameMode || 'standard',
@@ -25058,16 +23551,10 @@ self.onmessage = function (e) {
                     xp: xp || 0,
                     inactiveTime: meta?.inactiveTime || null,
                     isOnline: meta?.isOnline || false,
-                    actionType: meta?.actionType || '',
                     hideOnlineStatus: meta?.hideOnlineStatus || false,
                 });
             }
 
-            const gameModes = {
-                standard: i18n_js.t('guildXpDisplay.gameModeStandardAbbr'),
-                ironcow: i18n_js.t('guildXpDisplay.gameModeIroncowAbbr'),
-                legacy_ironcow: i18n_js.t('guildXpDisplay.gameModeLegacyIroncowAbbr'),
-            };
             const showGameMode = config.getSetting('guildMembersShowGameMode', false);
             const showJoined = config.getSetting('guildMembersShowJoined', true);
             const activityTab = config.getSettingValue('guildMembersActivityTab', 'contributions');
@@ -25076,10 +23563,9 @@ self.onmessage = function (e) {
             if (isStatusTab) {
                 // Snapshot the game's native Activity cell HTML for each member so we can
                 // replay it verbatim on the Contributions tab (sprites, "Xd ago" text, etc.)
-                const activityColIdx = activityIndex;
                 for (const row of rows) {
                     const name = row.children[0]?.textContent?.trim();
-                    const cell = row.children[activityColIdx];
+                    const cell = row.children[activityIndex];
                     if (name && cell) {
                         this._activityCellCache[name] = cell.innerHTML;
                     }
@@ -25099,6 +23585,11 @@ self.onmessage = function (e) {
                 }
 
                 if (showGameMode) {
+                    const gameModes = {
+                        standard: i18n_js.t('guildXpDisplay.gameModeStandardAbbr'),
+                        ironcow: i18n_js.t('guildXpDisplay.gameModeIroncowAbbr'),
+                        legacy_ironcow: i18n_js.t('guildXpDisplay.gameModeLegacyIroncowAbbr'),
+                    };
                     addColumn(tableEl, CSS_PREFIX$1, {
                         name: i18n_js.t('guildXpDisplay.gameModeColumn'),
                         insertAfter,
@@ -25128,63 +23619,31 @@ self.onmessage = function (e) {
             }
 
             // Contributions tab columns
-            let colOffset = 0;
-
-            if (showLastXPH) {
-                const ranked = allStats.slice().sort((a, b) => b.lastXPH - a.lastXPH);
-                for (let i = 0; i < ranked.length; i++) ranked[i].lastXPH_rank = i + 1;
-                addColumn(tableEl, CSS_PREFIX$1, {
-                    name: i18n_js.t('guildXpDisplay.lastXph'),
-                    insertAfter: insertAfter + colOffset,
-                    data: allStats.map((s) => s.lastXPH),
-                    format: (v, i) => {
-                        if (!v || v <= 0) return '';
-                        return `${fNum(v)} ${rankBadge(allStats[i].lastXPH_rank)}`;
-                    },
-                    makeSortable: true,
-                    sortId: 'lastXPH',
-                    sortData: allStats.map((s) => s.lastXPH),
-                });
-                colOffset++;
-            }
-
-            // Last day XP/h column — Contributions tab
-            if (showLastDayXPH) {
-                const ranked = allStats.slice().sort((a, b) => b.lastDayXPH - a.lastDayXPH);
-                for (let i = 0; i < ranked.length; i++) ranked[i].lastDayXPH_rank = i + 1;
-                addColumn(tableEl, CSS_PREFIX$1, {
-                    name: i18n_js.t('guildXpDisplay.lastDayXph'),
-                    insertAfter: insertAfter + colOffset,
-                    data: allStats.map((s) => s.lastDayXPH),
-                    format: (v, i) => {
-                        if (!v || v <= 0) return '';
-                        return `${fNum(v)} ${rankBadge(allStats[i].lastDayXPH_rank)}`;
-                    },
-                    makeSortable: true,
-                    sortId: 'lastDayXPH',
-                    sortData: allStats.map((s) => s.lastDayXPH),
-                });
-                colOffset++;
-            }
+            const colOffset = addXPColumns(tableEl, CSS_PREFIX$1, allStats, insertAfter, {
+                last: showLastXPH,
+                daily: showLastDayXPH,
+            });
 
             // Activity column — Contributions tab (uses cached HTML from game's Status tab render)
             if (activityTab !== 'status') {
+                const now = Date.now();
+                const activity = allStats.map((s) => ({
+                    cached: this._activityCellCache[s.name] ?? null,
+                    elapsed: s.inactiveTime ? now - new Date(s.inactiveTime).getTime() : null,
+                    isOnline: s.isOnline,
+                    hide: s.hideOnlineStatus,
+                }));
                 addColumn(tableEl, CSS_PREFIX$1, {
                     name: i18n_js.t('guildXpDisplay.activityColumn'),
                     insertAfter: insertAfter + colOffset,
-                    data: allStats.map((s) => ({
-                        cached: this._activityCellCache[s.name] ?? null,
-                        inactiveTime: s.inactiveTime,
-                        isOnline: s.isOnline,
-                        hide: s.hideOnlineStatus,
-                    })),
+                    data: activity,
                     format: (v) => {
                         if (v.cached !== null) return v.cached;
                         // Fallback: text-based when Status tab hasn't been visited this session
                         if (v.hide) return '–';
                         if (v.isOnline) return '<span style="color:#4ade80; font-size:14px;" title="Online">●</span>';
-                        if (!v.inactiveTime) return '–';
-                        const ms = Date.now() - new Date(v.inactiveTime).getTime();
+                        if (v.elapsed === null) return '–';
+                        const ms = v.elapsed;
                         const days = Math.floor(ms / 86400000);
                         const hours = Math.floor(ms / 3600000);
                         const mins = Math.floor(ms / 60000);
@@ -25194,11 +23653,10 @@ self.onmessage = function (e) {
                     },
                     makeSortable: true,
                     sortId: 'activityTime',
-                    sortData: allStats.map((s) => {
-                        if (s.hideOnlineStatus) return Infinity;
-                        if (s.isOnline) return 0;
-                        if (!s.inactiveTime) return Infinity;
-                        return Date.now() - new Date(s.inactiveTime).getTime();
+                    sortData: activity.map((v) => {
+                        if (v.hide) return Infinity;
+                        if (v.isOnline) return 0;
+                        return v.elapsed ?? Infinity;
                     }),
                 });
             }
@@ -25212,7 +23670,6 @@ self.onmessage = function (e) {
                 });
             }
 
-            // Guild Exp column
             const expHeader = Array.from(theadTr.children).find(
                 (el) =>
                     el.textContent.includes('Guild Exp') ||
@@ -25247,34 +23704,6 @@ self.onmessage = function (e) {
                 });
             }
 
-            // Activity column
-            const activityHeader = Array.from(theadTr.children).find((el) =>
-                matchesGameLabel(el.textContent.trim(), 'Activity', 'guildPanel', 'activity')
-            );
-            if (activityHeader && !activityHeader.querySelector('.mwi-col-sort-icon')) {
-                const activityColIndex = Array.from(theadTr.children).indexOf(activityHeader);
-                makeColumnSortable(activityHeader, {
-                    sortId: 'activity',
-                    valueGetter: (trEl) => {
-                        const cell = trEl.children[activityColIndex];
-                        if (!cell) return Infinity;
-                        const text = cell.textContent?.trim() || '';
-                        // Parse the game's inactivity text ("3d ago" / zh "3d前")
-                        const days = parseDaysAgo(text);
-                        if (days !== null) return days * 1440;
-                        // Active players with SVG activity icons — group by href fragment
-                        const useEl = cell.querySelector('use');
-                        if (useEl) {
-                            const href = useEl.getAttribute('href') || useEl.getAttribute('xlink:href') || '';
-                            return href;
-                        }
-                        // Fallback
-                        return text || Infinity;
-                    },
-                });
-            }
-
-            // Status column
             const statusHeader = Array.from(theadTr.children).find((el) =>
                 matchesGameLabel(el.textContent.trim(), 'Status', 'guildPanel', 'status')
             );
@@ -25337,7 +23766,6 @@ self.onmessage = function (e) {
         _renderTrialSignups(trialsContentEl) {
             if (!config.getSetting('guildTrialSignupDisplay', true)) return;
 
-            // Remove previous injection
             trialsContentEl.querySelectorAll('.mwi-trial-signups').forEach((el) => el.remove());
 
             const memberList = guildXPTracker.getMemberList();
@@ -25347,10 +23775,7 @@ self.onmessage = function (e) {
             const unsignedSkilling = [];
             const unsignedCombat = [];
 
-            for (const member of memberList) {
-                const meta = guildXPTracker.getMemberMeta(member.characterID);
-                if (!meta) continue;
-
+            for (const meta of memberList) {
                 // Members who joined after this week's reset are ineligible until next week
                 if (currentWeek && meta.joinTime && new Date(meta.joinTime) >= new Date(currentWeek)) continue;
 
@@ -25444,65 +23869,7 @@ self.onmessage = function (e) {
             const allHistories = guildXPTracker.getAllGuildHistories();
             if (!allHistories || Object.keys(allHistories).length === 0) return;
 
-            const containerEl = tableEl.closest('[class*="LeaderboardPanel_content"]');
-            if (containerEl) containerEl.style.maxWidth = '1000px';
-
-            const tbodyEl = tableEl.querySelector('tbody');
-            if (!tbodyEl) return;
-
-            const rows = Array.from(tbodyEl.children);
-            const theadTr = tableEl.querySelector('thead tr');
-            if (!theadTr) return;
-
-            const allStats = [];
-            for (const row of rows) {
-                const name = row.children[1]?.textContent?.trim();
-                const stats = name ? guildXPTracker.getGuildStats(name, false) : { lastXPH: 0, lastDayXPH: 0 };
-                allStats.push({ name, lastXPH: stats.lastXPH, lastDayXPH: stats.lastDayXPH });
-            }
-
-            const byLastXPH = allStats.slice().sort((a, b) => b.lastXPH - a.lastXPH);
-            const byLastDayXPH = allStats.slice().sort((a, b) => b.lastDayXPH - a.lastDayXPH);
-            for (let i = 0; i < byLastXPH.length; i++) byLastXPH[i].lastXPH_rank = i + 1;
-            for (let i = 0; i < byLastDayXPH.length; i++) byLastDayXPH[i].lastDayXPH_rank = i + 1;
-
-            const insertAfter = theadTr.children.length - 1;
-
-            addColumn(tableEl, CSS_PREFIX$1, {
-                name: i18n_js.t('guildXpDisplay.lastXph'),
-                insertAfter,
-                data: allStats.map((s) => s.lastXPH),
-                format: (v, i) => (!v || v <= 0 ? '' : `${fNum(v)} ${rankBadge(allStats[i].lastXPH_rank)}`),
-                makeSortable: true,
-                sortId: 'lastXPH',
-                skipFirst: true,
-                sortData: allStats.map((s) => s.lastXPH),
-            });
-
-            addColumn(tableEl, CSS_PREFIX$1, {
-                name: i18n_js.t('guildXpDisplay.lastDayXph'),
-                insertAfter: insertAfter + 1,
-                data: allStats.map((s) => s.lastDayXPH),
-                format: (v, i) => (!v || v <= 0 ? '' : `${fNum(v)} ${rankBadge(allStats[i].lastDayXPH_rank)}`),
-                makeSortable: true,
-                sortId: 'lastDayXPH',
-                skipFirst: true,
-                sortData: allStats.map((s) => s.lastDayXPH),
-            });
-
-            const rankHeader = Array.from(theadTr.children).find((el) =>
-                matchesGameLabel(el.textContent.trim(), 'Rank', 'leaderboardPanel', 'rank')
-            );
-            if (rankHeader && !rankHeader.querySelector('.mwi-col-sort-icon')) {
-                makeColumnSortable(rankHeader, {
-                    sortId: 'rank',
-                    skipFirst: true,
-                    valueGetter: (trEl) => {
-                        const text = trEl.children[0]?.textContent?.replace(/[^\d]/g, '');
-                        return text ? parseInt(text, 10) : 0;
-                    },
-                });
-            }
+            renderXPLeaderboard(tableEl, CSS_PREFIX$1, (name) => guildXPTracker.getGuildStats(name, false));
         }
 
         _refreshGuildLeaderboardIfVisible() {
@@ -25540,16 +23907,13 @@ self.onmessage = function (e) {
             </div>
         </div>`;
 
-            // Remove existing tooltip
-            document.body.querySelectorAll(`.${CSS_PREFIX$1}__tooltip`).forEach((el) => el.remove());
+            this._onBarLeave();
             document.body.insertAdjacentHTML('beforeend', tooltipHTML);
         }
 
         _onBarLeave() {
-            document.body.querySelectorAll(`.${CSS_PREFIX$1}__tooltip`).forEach((el) => el.remove());
+            document.querySelectorAll(`.${CSS_PREFIX$1}__tooltip`).forEach((el) => el.remove());
         }
-
-        // ─── Cleanup ─────────────────────────────────────────────────────────────
 
         disable() {
             for (const unregister of this.unregisterObservers) {
@@ -25560,9 +23924,8 @@ self.onmessage = function (e) {
             this._memberObservers.clear();
             this._activityCellCache = {};
 
-            // Remove all injected elements
             document.querySelectorAll(`.${CSS_PREFIX$1}`).forEach((el) => el.remove());
-            document.querySelectorAll(`.${CSS_PREFIX$1}__tooltip`).forEach((el) => el.remove());
+            this._onBarLeave();
             document.querySelectorAll('.mwi-trial-signups').forEach((el) => el.remove());
             document.getElementById('mwi-guild-activity-hide')?.remove();
 
@@ -25667,41 +24030,25 @@ self.onmessage = function (e) {
         const buyOutlier = {};
         const sellSource = {};
         const buySource = {};
+        function consider(prices, outliers, sources, hrid, conv, quote) {
+            const { creditItemHrid: credit, itemCount, creditCount } = conv;
+            const price = quote.value;
+            if (!(price > 0)) return;
+            const gpc = (price * itemCount) / creditCount;
+            if (!prices[credit] || gpc < prices[credit]) {
+                prices[credit] = gpc;
+                outliers[credit] = quote.isOutlier;
+                sources[credit] = { itemHrid: hrid, itemCount, creditCount, price };
+            }
+        }
         for (const [hrid, item] of Object.entries(itemDetailMap)) {
             if (excludeHrids.includes(hrid)) continue;
             if (!item.guildCreditConversions?.length) continue;
             const sellInfo = marketData_js.getItemPriceOutlierInfo(hrid, { mode: 'ask' });
             const buyInfo = marketData_js.getItemPriceOutlierInfo(hrid, { mode: 'bid' });
-            const sellPrice = sellInfo.value;
-            const buyPrice = buyInfo.value;
             for (const conv of item.guildCreditConversions) {
-                const creditHrid = conv.creditItemHrid;
-                if (sellPrice > 0) {
-                    const gpc = (sellPrice * conv.itemCount) / conv.creditCount;
-                    if (!sell[creditHrid] || gpc < sell[creditHrid]) {
-                        sell[creditHrid] = gpc;
-                        sellOutlier[creditHrid] = sellInfo.isOutlier;
-                        sellSource[creditHrid] = {
-                            itemHrid: hrid,
-                            itemCount: conv.itemCount,
-                            creditCount: conv.creditCount,
-                            price: sellPrice,
-                        };
-                    }
-                }
-                if (buyPrice > 0) {
-                    const gpc = (buyPrice * conv.itemCount) / conv.creditCount;
-                    if (!buy[creditHrid] || gpc < buy[creditHrid]) {
-                        buy[creditHrid] = gpc;
-                        buyOutlier[creditHrid] = buyInfo.isOutlier;
-                        buySource[creditHrid] = {
-                            itemHrid: hrid,
-                            itemCount: conv.itemCount,
-                            creditCount: conv.creditCount,
-                            price: buyPrice,
-                        };
-                    }
-                }
+                consider(sell, sellOutlier, sellSource, hrid, conv, sellInfo);
+                consider(buy, buyOutlier, buySource, hrid, conv, buyInfo);
             }
         }
         return { sell, buy, sellOutlier, buyOutlier, sellSource, buySource };
@@ -25739,9 +24086,7 @@ self.onmessage = function (e) {
      * Guild Credit Value Display
      *
      * Injects cost-efficiency tables into guild credit exchange modals and shrine
-     * upgrade modals. Shows both sell-side (opportunity cost) and buy-side
-     * (acquisition cost) columns. Pricing mode is taken from the user's profit
-     * calculation settings.
+     * upgrade modals. Both start sorted by ask price and can also rank by bid price.
      */
 
 
@@ -25919,12 +24264,7 @@ self.onmessage = function (e) {
 
             // Resolve the live navigation button at click time. The sidebar can remount
             // while Marketplace is open, so a button captured during tab creation may be detached.
-            const guildButton = getVisibleGuildNavigationButton();
-            if (!guildButton) {
-                marketplaceSession_js.marketplaceSession.end(sessionId);
-                return;
-            }
-            guildButton.click();
+            getVisibleGuildNavigationButton()?.click();
             marketplaceSession_js.marketplaceSession.end(sessionId);
         });
 
@@ -25966,12 +24306,7 @@ self.onmessage = function (e) {
             }
         }
         for (const creditHrid of Object.keys(byCredit)) {
-            byCredit[creditHrid].sort((a, b) => {
-                if (a.askGPC === null && b.askGPC === null) return 0;
-                if (a.askGPC === null) return 1;
-                if (b.askGPC === null) return -1;
-                return a.askGPC - b.askGPC;
-            });
+            byCredit[creditHrid].sort((a, b) => comparePrices(a.askGPC, b.askGPC));
             byCredit[creditHrid] = byCredit[creditHrid].slice(0, n);
         }
         return byCredit;
@@ -25986,6 +24321,101 @@ self.onmessage = function (e) {
             counts.set(item.itemHrid, (counts.get(item.itemHrid) || 0) + (item.count || 0));
         }
         return counts;
+    }
+
+    function comparePrices(a, b) {
+        if (a === b) return 0;
+        if (a === null) return 1;
+        if (b === null) return -1;
+        return a - b;
+    }
+
+    function displayPrice(value, isOutlier) {
+        return value ? formatters_js.formatKMB(value) + warningIcon_js.buildOutlierPriceWarningIcon(isOutlier) : '–';
+    }
+
+    function exchangeQuantityInput(modalEl) {
+        return modalEl.querySelector('input[class*="Input_input"]');
+    }
+
+    function itemsForCredits(required, option) {
+        return Math.ceil(required / option.creditCount) * option.itemCount;
+    }
+
+    function styleGuildButton(button) {
+        const background = 'linear-gradient(180deg,rgba(91,141,239,0.2) 0%,rgba(91,141,239,0.1) 100%)';
+        button.style.cssText = `
+        width:100%; padding:8px 12px; background:${background};
+        color:#fff; border:1px solid rgba(91,141,239,0.4); border-radius:6px;
+        cursor:pointer; font-size:12px; font-weight:600;
+    `;
+        button.addEventListener('mouseenter', () => {
+            button.style.background = 'linear-gradient(180deg,rgba(91,141,239,0.35) 0%,rgba(91,141,239,0.25) 100%)';
+        });
+        button.addEventListener('mouseleave', () => {
+            button.style.background = background;
+        });
+    }
+
+    function appendPriceTable(wrapper, { heading, secondColumn, askLabel, bidLabel }, buildTbody) {
+        let sortKey = 'ask';
+        const hdr = document.createElement('div');
+        hdr.style.cssText = 'font-size:11px; color:#9ca3af; margin-bottom:6px; text-align:center;';
+        hdr.textContent = heading;
+        wrapper.appendChild(hdr);
+
+        const table = document.createElement('table');
+        table.style.cssText = 'width:100%; border-collapse:collapse;';
+
+        const thead = document.createElement('thead');
+        const thRow = document.createElement('tr');
+        thRow.style.cssText = 'font-size:11px; border-bottom:1px solid rgba(255,255,255,0.1);';
+
+        [
+            { text: i18n_js.t('guildCreditValue.columnItem'), align: 'left' },
+            secondColumn,
+            { text: i18n_js.t('guildCreditValue.columnAskEach'), align: 'right' },
+            { text: i18n_js.t('guildCreditValue.columnBidEach'), align: 'right' },
+        ].forEach(({ text, align }) => {
+            const th = document.createElement('th');
+            th.style.cssText = `text-align:${align}; padding:3px 6px; font-weight:500; color:#6b7280;`;
+            th.textContent = text;
+            thRow.appendChild(th);
+        });
+
+        const askTh = document.createElement('th');
+        askTh.textContent = askLabel;
+        const bidTh = document.createElement('th');
+        bidTh.textContent = bidLabel;
+        thRow.appendChild(askTh);
+        thRow.appendChild(bidTh);
+        thead.appendChild(thRow);
+        table.appendChild(thead);
+
+        const updateThStyles = () => {
+            const isAsk = sortKey === 'ask';
+            const active = 'font-weight:600; color:#e0e0e0; text-decoration:underline;';
+            const inactive = 'font-weight:500; color:#6b7280;';
+            askTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${isAsk ? active : inactive}`;
+            bidTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${!isAsk ? active : inactive}`;
+        };
+        updateThStyles();
+
+        let currentTbody = buildTbody(sortKey);
+        table.appendChild(currentTbody);
+
+        const setSort = (key) => {
+            sortKey = key;
+            updateThStyles();
+            const newTbody = buildTbody(sortKey);
+            table.replaceChild(newTbody, currentTbody);
+            currentTbody = newTbody;
+        };
+
+        askTh.addEventListener('click', () => setSort('ask'));
+        bidTh.addEventListener('click', () => setSort('bid'));
+
+        wrapper.appendChild(table);
     }
 
     class GuildCreditValue {
@@ -26006,7 +24436,7 @@ self.onmessage = function (e) {
             this._guildSessionId = null;
             removeMaterialTabsForOwner(marketplaceSession_js.MARKETPLACE_OWNER.GUILD);
             // Also remove shrine tabs (they have a different attribute)
-            document.querySelectorAll('[data-mwi-shrine-tab="true"]').forEach((el) => el.remove());
+            removeShrineMarketTabs();
             if (this._guildInventoryHandler) {
                 dataManager.off('items_updated', this._guildInventoryHandler);
                 this._guildInventoryHandler = null;
@@ -26030,7 +24460,7 @@ self.onmessage = function (e) {
             }
 
             removeMaterialTabsForOwner(marketplaceSession_js.MARKETPLACE_OWNER.GUILD);
-            document.querySelectorAll('[data-mwi-shrine-tab="true"]').forEach((el) => el.remove());
+            removeShrineMarketTabs();
 
             const referenceTab = Array.from(tabContainer.children).find((btn) => isMyListingsTabLabel(btn.textContent));
             if (!referenceTab) return false;
@@ -26041,26 +24471,16 @@ self.onmessage = function (e) {
             if (scroller) scroller.style.overflow = 'visible';
             if (muiRoot) muiRoot.style.height = 'auto';
 
+            return this._appendGuildMarketplaceTabs(tabContainer, referenceTab, model);
+        }
+
+        _appendGuildMarketplaceTabs(tabContainer, referenceTab, model) {
+            const { sessionId: capturedSessionId } = model;
             for (const mat of model.materials) {
-                const capturedMat = mat;
                 const tab = createMaterialTab(
                     { ...mat, itemName: getItemName(mat.itemHrid, mat.itemName) },
                     referenceTab,
-                    (_e, m) => {
-                        if (!marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) return;
-                        const currentModel = this._guildActiveWorkflowModel;
-                        const entry = currentModel?.materials.find((e) => e.itemHrid === capturedMat.itemHrid);
-                        const armed = this.autofillManager.arm({
-                            sessionId: capturedSessionId,
-                            itemHrid: m.itemHrid,
-                            enhancementLevel: 0,
-                            modalMode: 'buy',
-                            quantityProvider: () => entry?.missing ?? 0,
-                        });
-                        if (!armed || !navigateToMarketplace(m.itemHrid, 0)) {
-                            marketplaceSession_js.marketplaceSession.end(capturedSessionId);
-                        }
-                    },
+                    (_event, material) => this._openGuildMaterial(capturedSessionId, material.itemHrid),
                     marketplaceSession_js.MARKETPLACE_OWNER.GUILD
                 );
                 tab.setAttribute('data-required-quantity', mat.required.toString());
@@ -26076,6 +24496,21 @@ self.onmessage = function (e) {
                 marketplaceSession_js.marketplaceSession.end(capturedSessionId);
             });
             return true;
+        }
+
+        _openGuildMaterial(sessionId, itemHrid) {
+            if (!marketplaceSession_js.marketplaceSession.isActive(sessionId)) return false;
+            const entry = this._guildActiveWorkflowModel?.materials.find((material) => material.itemHrid === itemHrid);
+            const armed = this.autofillManager.arm({
+                sessionId,
+                itemHrid,
+                enhancementLevel: 0,
+                modalMode: 'buy',
+                quantityProvider: () => entry?.missing ?? 0,
+            });
+            if (armed && navigateToMarketplace(itemHrid, 0)) return true;
+            marketplaceSession_js.marketplaceSession.end(sessionId);
+            return false;
         }
 
         initialize() {
@@ -26151,23 +24586,18 @@ self.onmessage = function (e) {
             const exchangeBtn = modalEl.querySelector('button');
             if (!exchangeBtn) return;
 
-            let sortKey = 'ask';
-
-            const buildTbody = () => {
+            const buildTbody = (sortKey) => {
                 const sorted = [...rows].sort((a, b) => {
                     const aVal = sortKey === 'bid' ? a.buyGPC : a.sellGPC;
                     const bVal = sortKey === 'bid' ? b.buyGPC : b.sellGPC;
-                    if (aVal === null && bVal === null) return 0;
-                    if (aVal === null) return 1;
-                    if (bVal === null) return -1;
-                    return aVal - bVal;
+                    return comparePrices(aVal, bVal);
                 });
                 const tbody = document.createElement('tbody');
                 sorted.forEach((row, i) => {
                     const isTop = i === 0;
                     const tr = document.createElement('tr');
                     tr.style.cssText = `border-bottom:1px solid rgba(255,255,255,0.05); color:${isTop ? '#4ade80' : '#e0e0e0'};`;
-                    const rate = row.creditCount === 1 ? `${row.itemCount} → 1` : `${row.itemCount} → ${row.creditCount}`;
+                    const rate = `${row.itemCount} → ${row.creditCount}`;
                     const localizedName = getItemName(row.hrid, row.name);
                     const nameDisplay = row.isToken
                         ? `${localizedName} <span style="color:#6b7280;font-size:9px;">${i18n_js.t('guildCreditValue.tokensLabel')}</span>`
@@ -26177,10 +24607,10 @@ self.onmessage = function (e) {
                     tr.innerHTML = `
                 <td style="padding:4px 6px; text-align:left;">${nameDisplay}</td>
                 <td style="padding:4px 6px; text-align:center; color:#9ca3af;">${rate}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${askEach ? formatters_js.formatKMB(askEach) + warningIcon_js.buildOutlierPriceWarningIcon(row.sellOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${bidEach ? formatters_js.formatKMB(bidEach) + warningIcon_js.buildOutlierPriceWarningIcon(row.buyOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right; ${sortKey === 'bid' ? 'color:#9ca3af;' : `font-weight:${isTop ? '700' : '400'};`}">${row.sellGPC ? formatters_js.formatKMB(row.sellGPC) + warningIcon_js.buildOutlierPriceWarningIcon(row.sellOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right; ${sortKey === 'ask' ? 'color:#9ca3af;' : `font-weight:${isTop ? '700' : '400'};`}">${row.buyGPC ? formatters_js.formatKMB(row.buyGPC) + warningIcon_js.buildOutlierPriceWarningIcon(row.buyOutlier) : '–'}</td>
+                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(askEach, row.sellOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(bidEach, row.buyOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right; ${sortKey === 'bid' ? 'color:#9ca3af;' : `font-weight:${isTop ? '700' : '400'};`}">${displayPrice(row.sellGPC, row.sellOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right; ${sortKey === 'ask' ? 'color:#9ca3af;' : `font-weight:${isTop ? '700' : '400'};`}">${displayPrice(row.buyGPC, row.buyOutlier)}</td>
             `;
                     tbody.appendChild(tr);
                 });
@@ -26191,63 +24621,16 @@ self.onmessage = function (e) {
             wrapper.className = CSS_CLASS;
             wrapper.style.cssText = 'margin-top:12px; font-size:12px; width:100%; max-height:260px; overflow-y:auto;';
 
-            const hdr = document.createElement('div');
-            hdr.style.cssText = 'font-size:11px; color:#9ca3af; margin-bottom:6px; text-align:center;';
-            hdr.textContent = i18n_js.t('guildCreditValue.rankingHeader');
-            wrapper.appendChild(hdr);
-
-            const table = document.createElement('table');
-            table.style.cssText = 'width:100%; border-collapse:collapse;';
-
-            const thead = document.createElement('thead');
-            const thRow = document.createElement('tr');
-            thRow.style.cssText = 'font-size:11px; border-bottom:1px solid rgba(255,255,255,0.1);';
-
-            [
-                { text: i18n_js.t('guildCreditValue.columnItem'), align: 'left' },
-                { text: i18n_js.t('guildCreditValue.columnRate'), align: 'center' },
-                { text: i18n_js.t('guildCreditValue.columnAskEach'), align: 'right' },
-                { text: i18n_js.t('guildCreditValue.columnBidEach'), align: 'right' },
-            ].forEach(({ text, align }) => {
-                const th = document.createElement('th');
-                th.style.cssText = `text-align:${align}; padding:3px 6px; font-weight:500; color:#6b7280;`;
-                th.textContent = text;
-                thRow.appendChild(th);
-            });
-
-            const askTh = document.createElement('th');
-            askTh.textContent = i18n_js.t('guildCreditValue.columnAskPerCredit');
-            const bidTh = document.createElement('th');
-            bidTh.textContent = i18n_js.t('guildCreditValue.columnBidPerCredit');
-            thRow.appendChild(askTh);
-            thRow.appendChild(bidTh);
-            thead.appendChild(thRow);
-            table.appendChild(thead);
-
-            const updateThStyles = () => {
-                const isAsk = sortKey === 'ask';
-                const active = 'font-weight:600; color:#e0e0e0; text-decoration:underline;';
-                const inactive = 'font-weight:500; color:#6b7280;';
-                askTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${isAsk ? active : inactive}`;
-                bidTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${!isAsk ? active : inactive}`;
-            };
-            updateThStyles();
-
-            let currentTbody = buildTbody();
-            table.appendChild(currentTbody);
-
-            const setSort = (key) => {
-                sortKey = key;
-                updateThStyles();
-                const newTbody = buildTbody();
-                table.replaceChild(newTbody, currentTbody);
-                currentTbody = newTbody;
-            };
-
-            askTh.addEventListener('click', () => setSort('ask'));
-            bidTh.addEventListener('click', () => setSort('bid'));
-
-            wrapper.appendChild(table);
+            appendPriceTable(
+                wrapper,
+                {
+                    heading: i18n_js.t('guildCreditValue.rankingHeader'),
+                    secondColumn: { text: i18n_js.t('guildCreditValue.columnRate'), align: 'center' },
+                    askLabel: i18n_js.t('guildCreditValue.columnAskPerCredit'),
+                    bidLabel: i18n_js.t('guildCreditValue.columnBidPerCredit'),
+                },
+                buildTbody
+            );
 
             if (rows.some((row) => row.isToken)) {
                 const tokenNote = document.createElement('div');
@@ -26259,11 +24642,11 @@ self.onmessage = function (e) {
             exchangeBtn.insertAdjacentElement('afterend', wrapper);
 
             // React can replace the quantity input while keeping the same modal.
-            const refreshAdvisor = () => this._renderExchangeAdvisor(modalEl, creditHrid, rows);
+            const refreshAdvisor = () => this._renderExchangeAdvisor(modalEl, rows);
             let input;
             let unbind;
             const bindQuantity = () => {
-                const nextInput = modalEl.querySelector('input[class*="Input_input"]');
+                const nextInput = exchangeQuantityInput(modalEl);
                 if (input === nextInput) return;
                 unbind?.();
                 input = nextInput;
@@ -26292,7 +24675,6 @@ self.onmessage = function (e) {
             // selected, so this also needs the initial call here (covers a pre-selected item).
             this._renderExchangeAllButton(modalEl, creditHrid);
 
-            // Shrine upgrade planner
             if (config.getSetting('guildShrineUpgradePlanner', true)) {
                 this._renderShrinePlanner(modalEl);
             }
@@ -26304,7 +24686,6 @@ self.onmessage = function (e) {
             const gameData = dataManager.getInitClientData();
             if (!gameData?.guildBuffDetailMap) return;
 
-            // Group buffs by shrine
             const byShrine = {};
             for (const [buffHrid, buff] of Object.entries(gameData.guildBuffDetailMap)) {
                 const shrineHrid = buff.shrineHrid;
@@ -26323,14 +24704,14 @@ self.onmessage = function (e) {
 
             // Aggregate total costs across all target levels selected
             const aggregateCosts = (plans) => {
-                const tokens = { total: 0 };
+                let tokens = 0;
                 const credits = {};
                 for (const { buffHrid, fromLevel, toLevel } of plans) {
                     const levelCosts = gameData.guildBuffDetailMap[buffHrid]?.levelCosts || {};
                     for (let lvl = fromLevel + 1; lvl <= toLevel; lvl++) {
                         const cost = levelCosts[String(lvl)];
                         if (!cost) continue;
-                        tokens.total += cost.guildTokenCost || 0;
+                        tokens += cost.guildTokenCost || 0;
                         for (const { itemHrid, count } of cost.creditCosts || []) {
                             credits[itemHrid] = (credits[itemHrid] || 0) + count;
                         }
@@ -26343,7 +24724,6 @@ self.onmessage = function (e) {
             wrapper.className = 'mwi-shrine-planner';
             wrapper.style.cssText = 'margin-top:10px; font-size:12px; width:100%;';
 
-            // Collapsible header
             const header = document.createElement('div');
             header.style.cssText = `
         display:flex; justify-content:space-between; align-items:center;
@@ -26370,7 +24750,7 @@ self.onmessage = function (e) {
             });
 
             // Track target inputs for cost recalculation
-            const planInputs = []; // [{buffHrid, currentLevel, capLevel, inputEl}]
+            const planInputs = []; // [{buffHrid, currentLevel, inputEl}]
 
             const totalsEl = document.createElement('div');
             totalsEl.style.cssText =
@@ -26400,15 +24780,13 @@ self.onmessage = function (e) {
                 titleEl.textContent = i18n_js.t('guildCreditValue.shrinePlannerTotalCostTitle');
                 totalsEl.appendChild(titleEl);
 
-                // Guild tokens row
-                if (tokens.total > 0) {
+                if (tokens > 0) {
                     const row = document.createElement('div');
                     row.style.cssText = 'display:flex; justify-content:space-between; padding:2px 0; font-size:12px;';
-                    row.innerHTML = `<span style="color:#aaa;">${i18n_js.t('guildCreditValue.guildTokensLabel')}</span><span style="color:#e0e0e0; font-weight:600;">${tokens.total.toLocaleString()}</span>`;
+                    row.innerHTML = `<span style="color:#aaa;">${i18n_js.t('guildCreditValue.guildTokensLabel')}</span><span style="color:#e0e0e0; font-weight:600;">${tokens.toLocaleString()}</span>`;
                     totalsEl.appendChild(row);
                 }
 
-                // Credit costs
                 for (const [itemHrid, count] of Object.entries(credits)) {
                     const name = getItemName(itemHrid, itemDetailMap[itemHrid]?.name || itemHrid.split('/').pop());
                     const priceInfo = marketData_js.getItemPriceOutlierInfo(itemHrid, { mode: 'ask' });
@@ -26424,7 +24802,6 @@ self.onmessage = function (e) {
                 }
             };
 
-            // Build rows per shrine
             for (const [shrineHrid, buffs] of Object.entries(byShrine).sort()) {
                 const shrineLabel = SHRINE_LABELS[shrineHrid] || shrineHrid.split('/').pop();
                 const shrineCapLevel = dataManager.getGuildBuildingLevel(shrineHrid);
@@ -26477,7 +24854,7 @@ self.onmessage = function (e) {
                     row.appendChild(capLabel);
                     shrineSection.appendChild(row);
 
-                    planInputs.push({ buffHrid, currentLevel, capLevel, inputEl: input });
+                    planInputs.push({ buffHrid, currentLevel, inputEl: input });
                 }
 
                 body.appendChild(shrineSection);
@@ -26497,7 +24874,7 @@ self.onmessage = function (e) {
          * Resolve the selected item HRID from the modal's ItemSelector SVG.
          * Uses the `<use href>` fragment (locale-independent) rather than the
          * aria-label (which is localized and breaks name→HRID matching in non-English
-         * clients). Falls back to the aria-label name lookup for older DOM shapes.
+         * clients).
          * @param {Element} modalEl - The modal content element
          * @returns {string|null} Item HRID or null
          */
@@ -26509,17 +24886,12 @@ self.onmessage = function (e) {
             return getItemHridFromIconHref(href);
         }
 
-        _renderExchangeAdvisor(modalEl, creditHrid, rows) {
+        _renderExchangeAdvisor(modalEl, rows) {
             modalEl.querySelectorAll('.mwi-exchange-advisor').forEach((el) => el.remove());
 
-            // Resolve the selected item HRID from the icon's sprite href (locale-independent)
             const selectedItemHrid = this._getSelectedItemHrid(modalEl);
 
-            // Find best and selected rows (rows are pre-built from _render)
-            const validRows = rows.filter((r) => r.sellGPC !== null || r.buyGPC !== null);
-            if (validRows.length === 0) return;
-
-            const bestRow = pickBestRow(validRows);
+            const bestRow = pickBestRow(rows);
             if (!bestRow) return;
 
             const advisor = document.createElement('div');
@@ -26529,55 +24901,52 @@ self.onmessage = function (e) {
         border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.2);
     `;
 
+            const showAdvisor = () => modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
             if (!selectedItemHrid) {
-                // No item selected yet
                 advisor.innerHTML = `<div style="color:#6b7280; text-align:center;">${i18n_js.t('guildCreditValue.advisorSelectItemHint')}</div>`;
-                modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+                showAdvisor();
                 return;
             }
 
-            const selectedRow = validRows.find((r) => r.hrid === selectedItemHrid);
+            const selectedRow = rows.find((r) => r.hrid === selectedItemHrid);
 
             if (!selectedRow) {
                 // Item in modal has no conversion for this credit type
                 advisor.innerHTML = `<div style="color:#6b7280; text-align:center;">${i18n_js.t('guildCreditValue.advisorNoConversionHint')}</div>`;
-                modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+                showAdvisor();
                 return;
             }
 
+            const bestName = `<b style="color:#e0e0e0;">${getItemName(bestRow.hrid, bestRow.name)}</b>`;
             if (selectedRow.isToken) {
                 // Guild Tokens aren't sold on the market, so there is no sell-and-rebuy to compare.
-                const bestName = `<b style="color:#e0e0e0;">${getItemName(bestRow.hrid, bestRow.name)}</b>`;
                 advisor.innerHTML = `<div style="color:#6b7280; text-align:center;">${i18n_js.t('guildCreditValue.advisorTokenSelected', { name: bestName })}</div>`;
-                modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+                showAdvisor();
                 return;
             }
 
             if (selectedRow === bestRow) {
                 advisor.style.borderColor = 'rgba(74,222,128,0.4)';
                 advisor.innerHTML = `<div style="color:#4ade80; font-weight:600; text-align:center;">${i18n_js.t('guildCreditValue.advisorOptimalChoice')}</div>`;
-                modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+                showAdvisor();
                 return;
             }
 
-            // Calculate sell → rebuy scenario
-            const SELLER_TAX = profitConstants_js.MARKET_TAX;
             // "You give" is the real quantity input (a text input; the number inputs belong to the
             // Shrine Upgrade Planner) and holds an item count, so convert it to batches.
-            const giveInput = modalEl.querySelectorAll('input[class*="Input_input"]')[0];
+            const giveInput = exchangeQuantityInput(modalEl);
             const batches = resolveBatches(giveInput?.value, selectedRow.itemCount);
             const sellPrice = selectedRow.buyPrice; // bid price = what market will buy at
             const directCredits = batches * selectedRow.creditCount;
 
-            if (!sellPrice || sellPrice <= 0 || !bestRow.sellPrice || bestRow.sellPrice <= 0) {
-                const bestName = `<b style="color:#e0e0e0;">${getItemName(bestRow.hrid, bestRow.name)}</b>`;
+            if (!sellPrice || sellPrice <= 0) {
                 advisor.innerHTML = `<div style="color:#6b7280; text-align:center;">${i18n_js.t('guildCreditValue.advisorNoPriceData', { name: bestName })}</div>`;
-                modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+                showAdvisor();
                 return;
             }
 
             const gross = batches * selectedRow.itemCount * sellPrice;
-            const tax = Math.floor(gross * SELLER_TAX);
+            const tax = Math.floor(gross * profitConstants_js.MARKET_TAX);
             const net = gross - tax;
 
             // How many batches of the best item can we buy with net proceeds?
@@ -26593,7 +24962,7 @@ self.onmessage = function (e) {
 
             advisor.style.borderColor = creditDiff > 0 ? 'rgba(74,222,128,0.3)' : 'rgba(255,107,107,0.3)';
             advisor.innerHTML = `
-        <div style="color:#9ca3af; margin-bottom:6px; font-size:11px;">${i18n_js.t('guildCreditValue.advisorSellRebuyHeader', { taxPercent: SELLER_TAX * 100 })}</div>
+        <div style="color:#9ca3af; margin-bottom:6px; font-size:11px;">${i18n_js.t('guildCreditValue.advisorSellRebuyHeader', { taxPercent: profitConstants_js.MARKET_TAX * 100 })}</div>
         <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
             <span style="color:#aaa;">${i18n_js.t('guildCreditValue.advisorDirectExchangeLabel')}</span>
             <span style="color:#e0e0e0; font-weight:600;">${i18n_js.t('guildCreditValue.creditsAmount', { amount: directCredits.toLocaleString() })}</span>
@@ -26603,7 +24972,7 @@ self.onmessage = function (e) {
             <span style="color:#e0e0e0;">${formatters_js.formatKMB(net)}</span>
         </div>
         <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
-            <span style="color:#aaa;">${i18n_js.t('guildCreditValue.advisorBuyLabel', { name: `<b style="color:#e0e0e0;">${getItemName(bestRow.hrid, bestRow.name)}</b>` })}</span>
+            <span style="color:#aaa;">${i18n_js.t('guildCreditValue.advisorBuyLabel', { name: bestName })}</span>
             <span style="color:#e0e0e0; font-weight:600;">${i18n_js.t('guildCreditValue.creditsAmount', { amount: bestCredits.toLocaleString() })}</span>
         </div>
         <div style="display:flex; justify-content:space-between; border-top:1px solid rgba(255,255,255,0.1); padding-top:6px;">
@@ -26612,7 +24981,7 @@ self.onmessage = function (e) {
         </div>
     `;
 
-            modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+            showAdvisor();
         }
 
         /**
@@ -26629,30 +24998,22 @@ self.onmessage = function (e) {
             // Input component's class (verified via live DOM: `Input_input__<hash>`), NOT
             // type="number" — the Shrine Upgrade Planner injected lower in this same modal owns
             // the type="number" inputs instead. Fixed JSX order: give-input first, receive second.
-            const giveInput = modalEl.querySelectorAll('input[class*="Input_input"]')[0];
+            const giveInput = exchangeQuantityInput(modalEl);
             if (!giveInput) return;
 
             const gameData = dataManager.getInitClientData();
             if (!gameData) return;
 
-            // Resolve the selected item HRID from the icon's sprite href (locale-independent)
             const selectedItemHrid = this._getSelectedItemHrid(modalEl);
             if (!selectedItemHrid) return;
 
             const itemDetail = gameData.itemDetailMap?.[selectedItemHrid];
             const conv = (itemDetail?.guildCreditConversions || []).find((c) => c.creditItemHrid === creditHrid);
             if (!conv) return;
-            const conversion = { hrid: selectedItemHrid, itemCount: conv.itemCount };
+            const owned = getGuildInventoryCounts([{ itemHrid: selectedItemHrid }]).get(selectedItemHrid);
 
-            const inventory = dataManager.getInventory() || [];
-            const owned = inventory
-                .filter(
-                    (item) => item.itemHrid === conversion.hrid && item.itemLocationHrid === '/item_locations/inventory'
-                )
-                .reduce((sum, item) => sum + (item.count || 0), 0);
-
-            const maxBatches = Math.min(Math.floor(owned / conversion.itemCount), MAX_GUILD_CREDIT_EXCHANGE_BATCH_COUNT);
-            const maxUnits = maxBatches * conversion.itemCount;
+            const maxBatches = Math.min(Math.floor(owned / conv.itemCount), MAX_GUILD_CREDIT_EXCHANGE_BATCH_COUNT);
+            const maxUnits = maxBatches * conv.itemCount;
             if (maxUnits <= 0) return;
 
             const btn = document.createElement('button');
@@ -26699,19 +25060,9 @@ self.onmessage = function (e) {
 
             const copyBtn = document.createElement('button');
             copyBtn.className = 'mwi-trial-copy-btn';
-            copyBtn.style.cssText = `
-        width:100%; padding:8px 12px; margin-bottom:6px;
-        background:linear-gradient(180deg,rgba(91,141,239,0.2) 0%,rgba(91,141,239,0.1) 100%);
-        color:#fff; border:1px solid rgba(91,141,239,0.4); border-radius:6px;
-        cursor:pointer; font-size:12px; font-weight:600;
-    `;
+            styleGuildButton(copyBtn);
+            copyBtn.style.marginBottom = '6px';
             copyBtn.textContent = i18n_js.t('guildCreditValue.copyListButtonLabel');
-            copyBtn.addEventListener('mouseenter', () => {
-                copyBtn.style.background = 'linear-gradient(180deg,rgba(91,141,239,0.35) 0%,rgba(91,141,239,0.25) 100%)';
-            });
-            copyBtn.addEventListener('mouseleave', () => {
-                copyBtn.style.background = 'linear-gradient(180deg,rgba(91,141,239,0.2) 0%,rgba(91,141,239,0.1) 100%)';
-            });
             copyBtn.addEventListener('click', async () => {
                 const names = Array.from(memberList.querySelectorAll('[class*="GuildPanel_memberName"]'))
                     .map((el) => el.textContent.trim())
@@ -26811,18 +25162,10 @@ self.onmessage = function (e) {
                 if (isCredit && effectiveRequired > 0) {
                     const creditOptions = topConversions[itemHrid] || [];
                     const askTop = creditOptions.find((o) => o.askGPC !== null);
-                    const bidTop = [...creditOptions].sort((a, b) => {
-                        if (a.bidGPC === null) return 1;
-                        if (b.bidGPC === null) return -1;
-                        return a.bidGPC - b.bidGPC;
-                    })[0];
-                    sellSub = askTop?.askPrice
-                        ? Math.ceil(effectiveRequired / askTop.creditCount) * askTop.itemCount * askTop.askPrice
-                        : null;
+                    const bidTop = [...creditOptions].sort((a, b) => comparePrices(a.bidGPC, b.bidGPC))[0];
+                    sellSub = askTop?.askPrice ? itemsForCredits(effectiveRequired, askTop) * askTop.askPrice : null;
                     sellSubOutlier = askTop?.askOutlier || false;
-                    buySub = bidTop?.bidPrice
-                        ? Math.ceil(effectiveRequired / bidTop.creditCount) * bidTop.itemCount * bidTop.bidPrice
-                        : null;
+                    buySub = bidTop?.bidPrice ? itemsForCredits(effectiveRequired, bidTop) * bidTop.bidPrice : null;
                     buySubOutlier = bidTop?.bidOutlier || false;
                 }
 
@@ -26835,7 +25178,6 @@ self.onmessage = function (e) {
                 rows.push({
                     itemHrid,
                     itemName,
-                    required,
                     effectiveRequired,
                     owned,
                     sellEach,
@@ -26847,15 +25189,12 @@ self.onmessage = function (e) {
                     sellSubOutlier,
                     buySubOutlier,
                     isCredit,
-                    creditHrid: isCredit ? itemHrid : null,
                 });
             });
 
             if (rows.length === 0) return;
 
-            let sortKey = 'ask';
-
-            const buildTbody = () => {
+            const buildTbody = (sortKey) => {
                 const tbody = document.createElement('tbody');
                 rows.forEach((row) => {
                     const tr = document.createElement('tr');
@@ -26863,25 +25202,22 @@ self.onmessage = function (e) {
                     tr.innerHTML = `
                 <td style="padding:4px 6px; text-align:left;">${getItemName(row.itemHrid, row.itemName)}</td>
                 <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${row.effectiveRequired.toLocaleString()}${row.owned > 0 ? ` <span style="color:#6b7280;font-size:10px;">${i18n_js.t('guildCreditValue.ownedSuffix', { count: row.owned.toLocaleString() })}</span>` : ''}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${row.sellEach ? formatters_js.formatKMB(row.sellEach) + warningIcon_js.buildOutlierPriceWarningIcon(row.sellEachOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${row.buyEach ? formatters_js.formatKMB(row.buyEach) + warningIcon_js.buildOutlierPriceWarningIcon(row.buyEachOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right;">${row.sellSub ? formatters_js.formatKMB(row.sellSub) + warningIcon_js.buildOutlierPriceWarningIcon(row.sellSubOutlier) : '–'}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${row.buySub ? formatters_js.formatKMB(row.buySub) + warningIcon_js.buildOutlierPriceWarningIcon(row.buySubOutlier) : '–'}</td>
+                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.sellEach, row.sellEachOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.buyEach, row.buyEachOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right;">${displayPrice(row.sellSub, row.sellSubOutlier)}</td>
+                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.buySub, row.buySubOutlier)}</td>
             `;
                     tbody.appendChild(tr);
 
-                    if (row.isCredit && row.creditHrid) {
-                        const options = [...(topConversions[row.creditHrid] || [])];
+                    if (row.isCredit) {
+                        const options = [...(topConversions[row.itemHrid] || [])];
                         options.sort((a, b) => {
                             const aVal = sortKey === 'bid' ? a.bidGPC : a.askGPC;
                             const bVal = sortKey === 'bid' ? b.bidGPC : b.askGPC;
-                            if (aVal === null && bVal === null) return 0;
-                            if (aVal === null) return 1;
-                            if (bVal === null) return -1;
-                            return aVal - bVal;
+                            return comparePrices(aVal, bVal);
                         });
                         options.forEach((opt, idx) => {
-                            const qtyNeeded = Math.ceil(row.effectiveRequired / opt.creditCount) * opt.itemCount;
+                            const qtyNeeded = itemsForCredits(row.effectiveRequired, opt);
                             const askTotal = opt.askPrice ? opt.askPrice * qtyNeeded : null;
                             const bidTotal = opt.bidPrice ? opt.bidPrice * qtyNeeded : null;
                             const isTop = idx === 0;
@@ -26894,10 +25230,10 @@ self.onmessage = function (e) {
                             subTr.innerHTML = `
                         <td style="padding:2px 6px 2px 16px; text-align:left; color:${nameColor};">${rankPrefix} ${getItemName(opt.hrid, opt.name)}</td>
                         <td style="padding:2px 6px; text-align:right; color:${nameColor};">${qtyNeeded.toLocaleString()}</td>
-                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${opt.askPrice ? formatters_js.formatKMB(opt.askPrice) + warningIcon_js.buildOutlierPriceWarningIcon(opt.askOutlier) : '–'}</td>
-                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${opt.bidPrice ? formatters_js.formatKMB(opt.bidPrice) + warningIcon_js.buildOutlierPriceWarningIcon(opt.bidOutlier) : '–'}</td>
-                        <td style="padding:2px 6px; text-align:right; ${askStyle}">${askTotal ? formatters_js.formatKMB(askTotal) + warningIcon_js.buildOutlierPriceWarningIcon(opt.askOutlier) : '–'}</td>
-                        <td style="padding:2px 6px; text-align:right; ${bidStyle}">${bidTotal ? formatters_js.formatKMB(bidTotal) + warningIcon_js.buildOutlierPriceWarningIcon(opt.bidOutlier) : '–'}</td>
+                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.askPrice, opt.askOutlier)}</td>
+                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.bidPrice, opt.bidOutlier)}</td>
+                        <td style="padding:2px 6px; text-align:right; ${askStyle}">${displayPrice(askTotal, opt.askOutlier)}</td>
+                        <td style="padding:2px 6px; text-align:right; ${bidStyle}">${displayPrice(bidTotal, opt.bidOutlier)}</td>
                     `;
                             tbody.appendChild(subTr);
                         });
@@ -26919,63 +25255,16 @@ self.onmessage = function (e) {
             wrapper.className = 'mwi-shrine-cost';
             wrapper.style.cssText = 'margin-top:12px; font-size:12px; width:100%;';
 
-            const hdr = document.createElement('div');
-            hdr.style.cssText = 'font-size:11px; color:#9ca3af; margin-bottom:6px; text-align:center;';
-            hdr.textContent = i18n_js.t('guildCreditValue.upgradeCostHeader');
-            wrapper.appendChild(hdr);
-
-            const table = document.createElement('table');
-            table.style.cssText = 'width:100%; border-collapse:collapse;';
-
-            const thead = document.createElement('thead');
-            const thRow = document.createElement('tr');
-            thRow.style.cssText = 'font-size:11px; border-bottom:1px solid rgba(255,255,255,0.1);';
-
-            [
-                { text: i18n_js.t('guildCreditValue.columnItem'), align: 'left' },
-                { text: i18n_js.t('guildCreditValue.columnQty'), align: 'right' },
-                { text: i18n_js.t('guildCreditValue.columnAskEach'), align: 'right' },
-                { text: i18n_js.t('guildCreditValue.columnBidEach'), align: 'right' },
-            ].forEach(({ text, align }) => {
-                const th = document.createElement('th');
-                th.style.cssText = `text-align:${align}; padding:3px 6px; font-weight:500; color:#6b7280;`;
-                th.textContent = text;
-                thRow.appendChild(th);
-            });
-
-            const askTh = document.createElement('th');
-            askTh.textContent = i18n_js.t('guildCreditValue.columnAskCost');
-            const bidTh = document.createElement('th');
-            bidTh.textContent = i18n_js.t('guildCreditValue.columnBidCost');
-            thRow.appendChild(askTh);
-            thRow.appendChild(bidTh);
-            thead.appendChild(thRow);
-            table.appendChild(thead);
-
-            const updateThStyles = () => {
-                const isAsk = sortKey === 'ask';
-                const active = 'font-weight:600; color:#e0e0e0; text-decoration:underline;';
-                const inactive = 'font-weight:500; color:#6b7280;';
-                askTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${isAsk ? active : inactive}`;
-                bidTh.style.cssText = `text-align:right; padding:3px 6px; cursor:pointer; ${!isAsk ? active : inactive}`;
-            };
-            updateThStyles();
-
-            let currentTbody = buildTbody();
-            table.appendChild(currentTbody);
-
-            const setSort = (key) => {
-                sortKey = key;
-                updateThStyles();
-                const newTbody = buildTbody();
-                table.replaceChild(newTbody, currentTbody);
-                currentTbody = newTbody;
-            };
-
-            askTh.addEventListener('click', () => setSort('ask'));
-            bidTh.addEventListener('click', () => setSort('bid'));
-
-            wrapper.appendChild(table);
+            appendPriceTable(
+                wrapper,
+                {
+                    heading: i18n_js.t('guildCreditValue.upgradeCostHeader'),
+                    secondColumn: { text: i18n_js.t('guildCreditValue.columnQty'), align: 'right' },
+                    askLabel: i18n_js.t('guildCreditValue.columnAskCost'),
+                    bidLabel: i18n_js.t('guildCreditValue.columnBidCost'),
+                },
+                buildTbody
+            );
 
             if (!allSellPriced || !allBuyPriced) {
                 const note = document.createElement('div');
@@ -26987,10 +25276,10 @@ self.onmessage = function (e) {
             // Build missing mats list from top-1 conversion per credit row
             const missingMats = [];
             for (const row of rows) {
-                if (!row.isCredit || !row.creditHrid) continue;
-                const top = (topConversions[row.creditHrid] || [])[0];
+                if (!row.isCredit) continue;
+                const top = (topConversions[row.itemHrid] || [])[0];
                 if (!top?.hrid) continue;
-                const qtyNeeded = Math.ceil(row.effectiveRequired / top.creditCount) * top.itemCount;
+                const qtyNeeded = itemsForCredits(row.effectiveRequired, top);
                 const have = counts.get(top.hrid) || 0;
                 const missing = Math.max(0, qtyNeeded - have);
                 if (missing > 0) {
@@ -27007,21 +25296,9 @@ self.onmessage = function (e) {
             if (missingMats.length > 0) {
                 const missingBtn = document.createElement('button');
                 missingBtn.type = 'button';
-                missingBtn.style.cssText = `
-            width:100%; padding:8px 12px; margin-top:8px;
-            background:linear-gradient(180deg,rgba(91,141,239,0.2) 0%,rgba(91,141,239,0.1) 100%);
-            color:#fff; border:1px solid rgba(91,141,239,0.4); border-radius:6px;
-            cursor:pointer; font-size:12px; font-weight:600;
-        `;
+                styleGuildButton(missingBtn);
+                missingBtn.style.marginTop = '8px';
                 missingBtn.textContent = i18n_js.t('guildCreditValue.missingMatsButtonLabel');
-                missingBtn.addEventListener('mouseenter', () => {
-                    missingBtn.style.background =
-                        'linear-gradient(180deg,rgba(91,141,239,0.35) 0%,rgba(91,141,239,0.25) 100%)';
-                });
-                missingBtn.addEventListener('mouseleave', () => {
-                    missingBtn.style.background =
-                        'linear-gradient(180deg,rgba(91,141,239,0.2) 0%,rgba(91,141,239,0.1) 100%)';
-                });
                 missingBtn.addEventListener('click', async () => {
                     let sessionId = null;
                     try {
@@ -27038,7 +25315,6 @@ self.onmessage = function (e) {
                             return;
                         }
 
-                        // Wait for the marketplace tablist to render
                         let tabsContainer = null;
                         let referenceTab = null;
                         for (let i = 0; i < 20; i++) {
@@ -27057,7 +25333,6 @@ self.onmessage = function (e) {
                         }
                         if (!marketplaceSession_js.marketplaceSession.isActive(sessionId)) return;
 
-                        // Allow tabs to wrap and make the scroller visible
                         const scroller = tabsContainer.closest('[class*="MuiTabs-scroller"]');
                         const muiRoot = scroller?.closest('[class*="MuiTabs-root"]');
                         tabsContainer.style.flexWrap = 'wrap';
@@ -27066,7 +25341,7 @@ self.onmessage = function (e) {
 
                         // Remove any existing guild and shrine tabs before inserting new ones
                         removeMaterialTabsForOwner(marketplaceSession_js.MARKETPLACE_OWNER.GUILD);
-                        document.querySelectorAll('[data-mwi-shrine-tab="true"]').forEach((el) => el.remove());
+                        removeShrineMarketTabs();
 
                         this._guildActiveWorkflowModel = {
                             sessionId,
@@ -27074,67 +25349,17 @@ self.onmessage = function (e) {
                             returnLabel: shrineReturnLabel,
                         };
 
-                        // Arm autofill
                         this.autofillManager.startSession({ sessionId });
 
-                        for (const mat of missingMats) {
-                            const capturedMat = mat;
-                            const tab = createMaterialTab(
-                                { ...mat, itemName: getItemName(mat.itemHrid, mat.itemName) },
-                                referenceTab,
-                                (_e, m) => {
-                                    if (!marketplaceSession_js.marketplaceSession.isActive(sessionId)) return;
-                                    const model = this._guildActiveWorkflowModel;
-                                    const entry = model?.materials.find((e) => e.itemHrid === capturedMat.itemHrid);
-                                    const armed = this.autofillManager.arm({
-                                        sessionId,
-                                        itemHrid: m.itemHrid,
-                                        enhancementLevel: 0,
-                                        modalMode: 'buy',
-                                        quantityProvider: () => entry?.missing ?? 0,
-                                    });
-                                    if (!armed || !navigateToMarketplace(m.itemHrid, 0)) marketplaceSession_js.marketplaceSession.end(sessionId);
-                                },
-                                marketplaceSession_js.MARKETPLACE_OWNER.GUILD
-                            );
-                            tab.setAttribute('data-required-quantity', mat.required.toString());
-                            tab.setAttribute('data-item-name', mat.itemName);
-                            tabsContainer.appendChild(tab);
-                        }
-
-                        // Add Return tab that resolves the live Guild navigation control at click time.
-                        if (!getVisibleGuildNavigationButton()) {
+                        if (
+                            !this._appendGuildMarketplaceTabs(tabsContainer, referenceTab, this._guildActiveWorkflowModel)
+                        ) {
                             marketplaceSession_js.marketplaceSession.end(sessionId);
                             return;
                         }
-                        tabsContainer.appendChild(
-                            createGuildReturnTab(referenceTab, this._guildActiveWorkflowModel?.returnLabel, sessionId)
-                        );
-
-                        if (this._shrineTabCleanup) this._shrineTabCleanup();
-                        this._shrineTabCleanup = watchNativeTabExit(tabsContainer, () => {
-                            marketplaceSession_js.marketplaceSession.end(sessionId);
-                        });
 
                         // Arm and navigate to first missing material automatically.
-                        if (!marketplaceSession_js.marketplaceSession.isActive(sessionId)) return;
-                        const firstMat = missingMats[0];
-                        if (firstMat) {
-                            const firstEntry = this._guildActiveWorkflowModel?.materials.find(
-                                (e) => e.itemHrid === firstMat.itemHrid
-                            );
-                            const armed = this.autofillManager.arm({
-                                sessionId,
-                                itemHrid: firstMat.itemHrid,
-                                enhancementLevel: 0,
-                                modalMode: 'buy',
-                                quantityProvider: () => firstEntry?.missing ?? 0,
-                            });
-                            if (!armed || !navigateToMarketplace(firstMat.itemHrid, 0)) {
-                                marketplaceSession_js.marketplaceSession.end(sessionId);
-                                return;
-                            }
-                        }
+                        if (!this._openGuildMaterial(sessionId, missingMats[0].itemHrid)) return;
 
                         // Watch for inventory/market changes and update shrine tabs accordingly
                         const inventoryUpdateHandler = () => {
@@ -27175,21 +25400,20 @@ self.onmessage = function (e) {
                         this._guildInventoryHandler = inventoryUpdateHandler;
 
                         // Watch for tab disappearance; reinject on React remount or tear down on panel exit
-                        const capturedSessionId = sessionId;
                         this._guildCleanupObserver = setupMarketplaceCleanupObserver({
                             owner: marketplaceSession_js.MARKETPLACE_OWNER.GUILD,
                             invalidStateGraceMs: MARKETPLACE_REMOUNT_GRACE_MS,
                             onTabsGone: () => {
-                                if (!marketplaceSession_js.marketplaceSession.isActive(capturedSessionId)) return;
+                                if (!marketplaceSession_js.marketplaceSession.isActive(sessionId)) return;
                                 const visibleContainer = getVisibleMarketplaceTabContainer();
                                 if (
                                     visibleContainer &&
                                     isMarketplaceMarketListingsSelected(visibleContainer) &&
-                                    this._reinjectGuildMarketplaceTabs(visibleContainer, capturedSessionId)
+                                    this._reinjectGuildMarketplaceTabs(visibleContainer, sessionId)
                                 ) {
                                     return;
                                 }
-                                marketplaceSession_js.marketplaceSession.end(capturedSessionId);
+                                marketplaceSession_js.marketplaceSession.end(sessionId);
                             },
                         });
                     } catch (error) {
@@ -27250,18 +25474,12 @@ self.onmessage = function (e) {
             this.autofillManager.cleanup();
             this.unregisterObservers.forEach((fn) => fn());
             this.unregisterObservers = [];
-            if (this._shrineTabCleanup) {
-                this._shrineTabCleanup();
-                this._shrineTabCleanup = null;
-            }
-            removeShrineMarketTabs();
-            document.querySelectorAll(`.${CSS_CLASS}`).forEach((el) => el.remove());
-            document.querySelectorAll('.mwi-shrine-cost').forEach((el) => el.remove());
-            document.querySelectorAll('.mwi-trial-copy-btn').forEach((el) => el.remove());
-            document.querySelectorAll('.mwi-trial-tier').forEach((el) => el.remove());
-            document.querySelectorAll('.mwi-exchange-advisor').forEach((el) => el.remove());
-            document.querySelectorAll('.mwi-shrine-planner').forEach((el) => el.remove());
-            document.querySelectorAll('.mwi-guild-exchange-all-btn').forEach((el) => el.remove());
+            document
+                .querySelectorAll(
+                    `.${CSS_CLASS}, .mwi-shrine-cost, .mwi-trial-copy-btn, .mwi-trial-tier,
+            .mwi-exchange-advisor, .mwi-shrine-planner, .mwi-guild-exchange-all-btn`
+                )
+                .forEach((el) => el.remove());
             this.initialized = false;
         }
     }
@@ -27285,65 +25503,6 @@ self.onmessage = function (e) {
 
 
     const STORE_NAME$2 = 'leaderboardHistory';
-    const WINDOW_10M = 10 * 60 * 1000;
-    const WINDOW_1H = 60 * 60 * 1000;
-    const WINDOW_1D = 24 * 60 * 60 * 1000;
-    const WINDOW_1W = 7 * 24 * 60 * 60 * 1000;
-
-    // ─── History compaction helpers ──────────────────────────────────────────────
-
-    function pushXP(arr, d) {
-        if (arr.length === 0 || d.xp >= arr[arr.length - 1].xp) {
-            arr.push(d);
-        } else {
-            return;
-        }
-
-        if (arr.length <= 2) return;
-
-        let recentLength = 0;
-        for (let i = arr.length - 1; i >= 0; i--) {
-            if (d.t - arr[i].t <= WINDOW_10M) {
-                recentLength++;
-            } else {
-                break;
-            }
-        }
-        if (recentLength > 2) {
-            arr.splice(arr.length - recentLength + 1, recentLength - 2);
-        }
-
-        let sameLength = 0;
-        for (let i = arr.length - 1; i >= 0; i--) {
-            if (arr[i].xp === d.xp && d.t - arr[i].t <= WINDOW_1H) {
-                sameLength++;
-            } else {
-                break;
-            }
-        }
-        if (sameLength > 1) {
-            arr.splice(arr.length - sameLength, sameLength - 1);
-        }
-
-        let oldLength = 0;
-        for (let i = 0; i < arr.length; i++) {
-            if (d.t - arr[i].t > WINDOW_1W) {
-                oldLength++;
-            } else {
-                break;
-            }
-        }
-        if (oldLength > 0) {
-            arr.splice(0, oldLength);
-        }
-    }
-
-    function calcXPH(prev, cur) {
-        const tDeltaMs = cur.t - prev.t;
-        if (tDeltaMs <= 0) return 0;
-        return ((cur.xp - prev.xp) / tDeltaMs) * 3600000;
-    }
-
     function calcStats(arr) {
         const empty = { lastXPH: 0, lastHourXPH: 0, lastDayXPH: 0 };
         if (!arr || arr.length < 2) return empty;
@@ -27366,8 +25525,6 @@ self.onmessage = function (e) {
             lastDayXPH: calcXPH(day, last),
         };
     }
-
-    // ─── Tracker class ──────────────────────────────────────────────────────────
 
     class LeaderboardXPTracker {
         constructor() {
@@ -27523,69 +25680,7 @@ self.onmessage = function (e) {
 
             const resolvedCategory = category || leaderboardXPTracker.getLastLeaderboardCategory();
 
-            const containerEl = tableEl.closest('[class*="LeaderboardPanel_content"]');
-            if (containerEl) containerEl.style.maxWidth = '1000px';
-
-            const tbodyEl = tableEl.querySelector('tbody');
-            if (!tbodyEl) return;
-
-            const rows = Array.from(tbodyEl.children);
-            const theadTr = tableEl.querySelector('thead tr');
-            if (!theadTr) return;
-
-            const allStats = [];
-            for (const row of rows) {
-                const name = row.children[1]?.textContent?.trim();
-                const stats = name
-                    ? leaderboardXPTracker.getPlayerStats(name, resolvedCategory)
-                    : { lastXPH: 0, lastDayXPH: 0 };
-                allStats.push({ name, lastXPH: stats.lastXPH, lastDayXPH: stats.lastDayXPH });
-            }
-
-            const byLastXPH = allStats.slice().sort((a, b) => b.lastXPH - a.lastXPH);
-            const byLastDayXPH = allStats.slice().sort((a, b) => b.lastDayXPH - a.lastDayXPH);
-            for (let i = 0; i < byLastXPH.length; i++) byLastXPH[i].lastXPH_rank = i + 1;
-            for (let i = 0; i < byLastDayXPH.length; i++) byLastDayXPH[i].lastDayXPH_rank = i + 1;
-
-            const insertAfter = theadTr.children.length - 1;
-
-            addColumn(tableEl, CSS_PREFIX, {
-                name: i18n_js.t('guildXpDisplay.lastXph'),
-                insertAfter,
-                data: allStats.map((s) => s.lastXPH),
-                format: (v, i) => (!v || v <= 0 ? '' : `${fNum(v)} ${rankBadge(allStats[i].lastXPH_rank)}`),
-                makeSortable: true,
-                sortId: 'lastXPH',
-                skipFirst: true,
-                sortData: allStats.map((s) => s.lastXPH),
-            });
-
-            addColumn(tableEl, CSS_PREFIX, {
-                name: i18n_js.t('guildXpDisplay.lastDayXph'),
-                insertAfter: insertAfter + 1,
-                data: allStats.map((s) => s.lastDayXPH),
-                format: (v, i) => (!v || v <= 0 ? '' : `${fNum(v)} ${rankBadge(allStats[i].lastDayXPH_rank)}`),
-                makeSortable: true,
-                sortId: 'lastDayXPH',
-                skipFirst: true,
-                sortData: allStats.map((s) => s.lastDayXPH),
-            });
-
-            // The header label is localized by the game (zh: 排名), so match both languages.
-            const rankLabel = translateGameName('leaderboardPanel', 'rank', 'Rank');
-            const rankHeader = Array.from(theadTr.children).find(
-                (el) => el.textContent.trim() === 'Rank' || el.textContent.trim() === rankLabel
-            );
-            if (rankHeader && !rankHeader.querySelector('.mwi-col-sort-icon')) {
-                makeColumnSortable(rankHeader, {
-                    sortId: 'rank',
-                    skipFirst: true,
-                    valueGetter: (trEl) => {
-                        const text = trEl.children[0]?.textContent?.replace(/[^\d]/g, '');
-                        return text ? parseInt(text, 10) : 0;
-                    },
-                });
-            }
+            renderXPLeaderboard(tableEl, CSS_PREFIX, (name) => leaderboardXPTracker.getPlayerStats(name, resolvedCategory));
         }
 
         _refreshLeaderboardIfVisible(category) {
@@ -27671,9 +25766,7 @@ self.onmessage = function (e) {
          * Register WebSocket message listeners
          */
         registerWebSocketListeners() {
-            const actionsHandler = (data) => {
-                this.checkActionQueue(data);
-            };
+            const actionsHandler = () => this.checkActionQueue();
 
             webSocketHook.on('actions_updated', actionsHandler);
 
@@ -27684,9 +25777,8 @@ self.onmessage = function (e) {
 
         /**
          * Check if action queue is empty and send notification
-         * @param {Object} _data - WebSocket data (unused, but kept for handler signature)
          */
-        checkActionQueue(_data) {
+        checkActionQueue() {
             if (!config.getSetting('notifiEmptyAction')) {
                 return;
             }
@@ -27722,7 +25814,6 @@ self.onmessage = function (e) {
                     return;
                 }
 
-                // Use standard Notification API
                 const notification = new Notification('Milky Way Idle', {
                     body: 'Your action queue is empty!',
                     icon: 'https://www.milkywayidle.com/favicon.ico',
@@ -27804,16 +25895,7 @@ self.onmessage = function (e) {
                 dataManager.on('character_switching', this._boundOnSwitching);
             }
 
-            // Load existing snapshots from storage
             this._loadSnapshots();
-        }
-
-        /**
-         * Disable — UI cleanup only. The switching listener persists intentionally.
-         */
-        disable() {
-            // Intentionally keep the character_switching listener alive.
-            // It must fire during the switch to capture the departing character's queue.
         }
 
         /**
@@ -27863,8 +25945,7 @@ self.onmessage = function (e) {
 
                         if (stats) {
                             const remainingCount = Math.max(0, action.maxCount - action.currentCount);
-                            // Each action produces ceil(1 + efficiency/100) items on average
-                            // Time = remaining / effectiveRate * actionTime
+                            // Round up the number of actions needed at the effective rate.
                             const effectiveRate = 1 + stats.totalEfficiency / 100;
                             estimatedSeconds = Math.ceil(remainingCount / effectiveRate) * stats.actionTime;
                             totalQueueSeconds += estimatedSeconds;
@@ -27895,7 +25976,7 @@ self.onmessage = function (e) {
 
                 this.snapshots.set(oldId, snapshot);
 
-                // Persist to IndexedDB immediately (must complete before _loadSnapshots re-runs on re-init)
+                // Request an immediate write so the next character can load this snapshot.
                 storage.set(`queueSnapshot_${oldId}`, snapshot, STORE_NAME$1, true);
             } catch (error) {
                 console.error('[QueueSnapshot] Failed to create snapshot:', error);
@@ -27936,24 +26017,6 @@ self.onmessage = function (e) {
             }
             return results;
         }
-
-        /**
-         * Get a specific character's snapshot
-         * @param {string} characterId
-         * @returns {Object|null}
-         */
-        getSnapshot(characterId) {
-            return this.snapshots.get(characterId) || null;
-        }
-
-        /**
-         * Delete a snapshot
-         * @param {string} characterId
-         */
-        async deleteSnapshot(characterId) {
-            this.snapshots.delete(characterId);
-            await storage.delete(`queueSnapshot_${characterId}`, STORE_NAME$1);
-        }
     }
 
     const queueSnapshot = new QueueSnapshot();
@@ -27961,7 +26024,7 @@ self.onmessage = function (e) {
     /**
      * Queue Monitor UI
      * Floating widget showing estimated queue time remaining for other characters.
-     * Countdown ticks every 30 seconds. Color-coded: green > 1hr, yellow < 30min, red = 0.
+     * Refreshes every 30 seconds. Green begins at 30 minutes or any infinite action.
      */
 
 
@@ -28006,7 +26069,6 @@ self.onmessage = function (e) {
             this.isInitializing = true;
 
             try {
-                // Load collapse state
                 const collapsed = await storage.get('queueMonitor_collapsed', 'settings', false);
 
                 if (generation !== this.lifecycleGeneration) {
@@ -28015,7 +26077,6 @@ self.onmessage = function (e) {
 
                 this.collapsed = collapsed;
 
-                // Load remembered position
                 const savedPosition = await storage.get('queueMonitor_position', 'settings', null);
 
                 if (generation !== this.lifecycleGeneration) {
@@ -28027,7 +26088,6 @@ self.onmessage = function (e) {
                 this._buildPanel();
                 this._updateDisplay();
 
-                // Refresh display periodically
                 this.timers.registerInterval(setInterval(() => this._updateDisplay(), UPDATE_INTERVAL));
 
                 // Also refresh when switching characters (new snapshot available after re-init)
@@ -28098,7 +26158,6 @@ self.onmessage = function (e) {
             flex-direction: column;
         `;
 
-            // Header
             const header = document.createElement('div');
             header.style.cssText = `
             display: flex;
@@ -28119,7 +26178,6 @@ self.onmessage = function (e) {
         `;
             this._setupDrag(header);
 
-            // Body
             this.bodyEl = document.createElement('div');
             this.bodyEl.style.cssText = `
             padding: 8px 10px;
@@ -28134,18 +26192,13 @@ self.onmessage = function (e) {
 
             if (this._savedPosition) {
                 const { left, top } = this._clampPosition(this._savedPosition.left, this._savedPosition.top);
-                this.panel.style.left = `${left}px`;
-                this.panel.style.top = `${top}px`;
-                this.panel.style.right = 'auto';
-                this.panel.style.bottom = 'auto';
+                this._setPosition(left, top);
             }
 
             registerFloatingPanel(this.panel);
 
-            // Bring to front on click
             this.panel.addEventListener('mousedown', () => bringPanelToFront(this.panel));
 
-            // Toggle collapse
             header.querySelector('#toolasha-qm-toggle').addEventListener('click', (e) => {
                 e.stopPropagation();
                 this.collapsed = !this.collapsed;
@@ -28154,6 +26207,13 @@ self.onmessage = function (e) {
                 e.target.textContent = this.collapsed ? '+' : '−';
                 storage.set('queueMonitor_collapsed', this.collapsed, 'settings');
             });
+        }
+
+        _setPosition(left, top) {
+            this.panel.style.left = `${left}px`;
+            this.panel.style.top = `${top}px`;
+            this.panel.style.right = 'auto';
+            this.panel.style.bottom = 'auto';
         }
 
         /**
@@ -28180,17 +26240,13 @@ self.onmessage = function (e) {
                 if (!this.isDragging) return;
                 const x = e.clientX - this.dragOffset.x;
                 const y = e.clientY - this.dragOffset.y;
-                this.panel.style.left = `${x}px`;
-                this.panel.style.top = `${y}px`;
-                this.panel.style.right = 'auto';
-                this.panel.style.bottom = 'auto';
+                this._setPosition(x, y);
             };
 
             this._dragMouseUpHandler = () => {
                 if (this.isDragging) {
                     this.isDragging = false;
-                    document.removeEventListener('mousemove', this._dragMouseMoveHandler);
-                    document.removeEventListener('mouseup', this._dragMouseUpHandler);
+                    this._releaseDrag();
                     header.style.cursor = 'grab';
 
                     const rect = this.panel.getBoundingClientRect();
@@ -28201,16 +26257,16 @@ self.onmessage = function (e) {
             header.addEventListener('mousedown', this._dragMouseDownHandler);
         }
 
+        _releaseDrag() {
+            document.removeEventListener('mousemove', this._dragMouseMoveHandler);
+            document.removeEventListener('mouseup', this._dragMouseUpHandler);
+        }
+
         _removeDragHandlers() {
             if (this._dragHeader && this._dragMouseDownHandler) {
                 this._dragHeader.removeEventListener('mousedown', this._dragMouseDownHandler);
             }
-            if (this._dragMouseMoveHandler) {
-                document.removeEventListener('mousemove', this._dragMouseMoveHandler);
-            }
-            if (this._dragMouseUpHandler) {
-                document.removeEventListener('mouseup', this._dragMouseUpHandler);
-            }
+            this._releaseDrag();
 
             this._dragHeader = null;
             this._dragMouseDownHandler = null;
@@ -28261,7 +26317,6 @@ self.onmessage = function (e) {
             </div>`;
             }
 
-            // Sort by character name
             snapshots.sort((a, b) => a.characterName.localeCompare(b.characterName));
 
             const now = Date.now();
@@ -28271,7 +26326,6 @@ self.onmessage = function (e) {
                 const isStale = now - snap.timestamp > STALE_THRESHOLD;
                 const isExpanded = this._expandedChars.has(String(snap.characterId));
 
-                // Color coding
                 let dotColor;
                 if (snap.actions.length === 0) {
                     dotColor = '#666'; // No actions = grey
@@ -28280,10 +26334,9 @@ self.onmessage = function (e) {
                 } else if (remaining < 1800 && !snap.hasInfiniteAction) {
                     dotColor = '#f39c12'; // Yellow — less than 30 min
                 } else {
-                    dotColor = '#2ecc71'; // Green — more than 30 min or infinite
+                    dotColor = '#2ecc71'; // Green — at least 30 min or infinite
                 }
 
-                // Time display
                 let timeDisplay;
                 if (snap.actions.length === 0) {
                     timeDisplay = i18n_js.t('queueMonitorUi.idleLabel');
@@ -28310,16 +26363,15 @@ self.onmessage = function (e) {
                     html += `<div style="color:#f39c12; font-size:10px; margin-left:14px; margin-top:2px;">${i18n_js.t('queueMonitorUi.staleLabel', { hours: Math.round((now - snap.timestamp) / 3600000) })}</div>`;
                 }
 
-                // Expanded action details
                 if (isExpanded && snap.actions.length > 0) {
                     html += `<div style="margin-left:14px; margin-top:4px; font-size:11px; color:#999;">`;
+                    const actionElapsed = Math.max(0, elapsed);
                     for (const action of snap.actions) {
-                        const actionElapsed = elapsed;
                         let actionTimeStr;
                         if (action.isInfinite) {
                             actionTimeStr = '∞';
                         } else if (action.estimatedSeconds !== null) {
-                            const actionRemaining = Math.max(0, action.estimatedSeconds - Math.max(0, actionElapsed));
+                            const actionRemaining = Math.max(0, action.estimatedSeconds - actionElapsed);
                             actionTimeStr =
                                 actionRemaining <= 0 ? i18n_js.t('queueMonitorUi.doneLabel') : formatters_js.timeReadable(actionRemaining);
                         } else {
@@ -28343,7 +26395,6 @@ self.onmessage = function (e) {
             this.bodyEl.innerHTML = html;
             this._lastHtml = html;
 
-            // Attach click handlers for expand/collapse
             const charRows = this.bodyEl.querySelectorAll('[data-char-id]');
             for (const row of charRows) {
                 row.addEventListener('click', () => {
@@ -28404,7 +26455,6 @@ self.onmessage = function (e) {
         },
 
         disable: () => {
-            queueSnapshot.disable();
             queueMonitorUI.disable();
 
             if (settingChangeHandler) {
@@ -28422,7 +26472,7 @@ self.onmessage = function (e) {
      * enabled and a saved loadout matches the action type, the canonical Core
      * loadout state is resolved against current ownership at read time.
      *
-     * Resolution priority (handled inside loadoutState.findSnapshotForActionType):
+     * Resolution priority (handled inside loadoutState.findCalculationSelectionForActionType):
      *   1. Skill-specific default loadout
      *   2. All-skills default loadout
      *   3. Skill-specific non-default
@@ -28442,6 +26492,14 @@ self.onmessage = function (e) {
      */
 
 
+    function getCurrentDrinks(actionTypeHrid) {
+        const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
+        const inventory = dataManager.getInventory();
+        return (rawDrinks || []).filter(
+            (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
+        );
+    }
+
     /**
      * Resolve the character's proven current live setup, ignoring saved-loadout prediction settings.
      * Equipment and drinks are returned as one atomic context so callers cannot accidentally mix
@@ -28452,12 +26510,7 @@ self.onmessage = function (e) {
      * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: null}}
      */
     function resolveCurrentActionContext(actionTypeHrid) {
-        const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
-        const inventory = dataManager.getInventory();
-        const drinks = (rawDrinks || []).filter(
-            (drink) => drink?.itemHrid && inventory?.some((item) => item.itemHrid === drink.itemHrid && item.count !== 0)
-        );
-
+        const drinks = getCurrentDrinks(actionTypeHrid);
         return {
             equipment: dataManager.getEquipment(),
             drinks,
@@ -28486,7 +26539,7 @@ self.onmessage = function (e) {
             // slots. Do not rescan the full inventory again on every action calculation.
             drinks = (snapshot.drinks || []).filter((entry) => entry.itemHrid);
         } else {
-            drinks = resolveCurrentActionContext(actionTypeHrid).drinks;
+            drinks = getCurrentDrinks(actionTypeHrid);
         }
 
         return {
@@ -28846,26 +26899,26 @@ self.onmessage = function (e) {
         if (!timing || timing.timingUnavailable) return false;
 
         const { count, baseActionsNeeded, materialLimit } = timing;
-        if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) return false;
-        if (typeof baseActionsNeeded !== 'number' || !Number.isFinite(baseActionsNeeded) || baseActionsNeeded < 0) {
+        if (!Number.isFinite(count) || count < 0) return false;
+        if (!Number.isFinite(baseActionsNeeded) || baseActionsNeeded < 0) {
             return false;
         }
         if (materialLimit !== null && materialLimit !== undefined) {
-            if (typeof materialLimit !== 'number' || !Number.isFinite(materialLimit) || materialLimit < 0) return false;
+            if (!Number.isFinite(materialLimit) || materialLimit < 0) return false;
         }
 
         if (timing.isTrulyInfinite) return timing.totalTime === Infinity;
 
         const { totalTime, actionTimeSeconds } = timing;
-        if (typeof totalTime !== 'number' || !Number.isFinite(totalTime) || totalTime < 0) return false;
-        if (typeof actionTimeSeconds !== 'number' || !Number.isFinite(actionTimeSeconds) || actionTimeSeconds < 0) {
+        if (!Number.isFinite(totalTime) || totalTime < 0) return false;
+        if (!Number.isFinite(actionTimeSeconds) || actionTimeSeconds < 0) {
             return false;
         }
 
         if (actionObj?.hasMaxCount) {
             const { maxCount, currentCount } = actionObj;
-            if (typeof maxCount !== 'number' || !Number.isFinite(maxCount)) return false;
-            if (typeof currentCount !== 'number' || !Number.isFinite(currentCount)) return false;
+            if (!Number.isFinite(maxCount)) return false;
+            if (!Number.isFinite(currentCount)) return false;
             const remaining = maxCount - currentCount;
             if (remaining < 0 || count > remaining) return false;
             if (remaining > 0 && count === 0 && !timing.limitType) return false;
@@ -29015,7 +27068,6 @@ self.onmessage = function (e) {
                 })
             );
             terminalCause = 'unknown';
-            terminalAt = null;
             certainty = 'uncertain';
         }
 
@@ -29036,6 +27088,23 @@ self.onmessage = function (e) {
             terminalAt = cutoffAt;
         }
 
+        function pushInfinite(actionObj, actionDetails, i, remainingQueuedCount) {
+            segments.push(
+                buildSegment({
+                    actionObj,
+                    actionDetails,
+                    queuedIndex: i,
+                    remainingQueuedCount,
+                    startAt: currentTime,
+                    endAt: null,
+                    certainty: 'trustworthy',
+                    stopCause: 'infinite',
+                })
+            );
+            terminalCause = 'infinite';
+            attention = { mode: i === 0 ? ATTENTION_MODE_RUNS_INFINITE : ATTENTION_MODE_QUEUE_INFINITE };
+        }
+
         for (let i = 0; i < actions.length; i++) {
             const actionObj = actions[i];
             const actionDetails = dataManager.getActionDetails(actionObj.actionHrid);
@@ -29044,21 +27113,7 @@ self.onmessage = function (e) {
             // Skips the timing/drink math on purpose: combat has no duration to project and its drinks
             // are auto-consumed from inventory, so no buff boundary can be asserted for it.
             if (actionDetails && isInfiniteCombat(actionObj, actionDetails)) {
-                segments.push(
-                    buildSegment({
-                        actionObj,
-                        actionDetails,
-                        queuedIndex: i,
-                        remainingQueuedCount,
-                        startAt: currentTime,
-                        endAt: null,
-                        certainty: 'trustworthy',
-                        stopCause: 'infinite',
-                    })
-                );
-                terminalCause = 'infinite';
-                terminalAt = null;
-                attention = { mode: i === 0 ? ATTENTION_MODE_RUNS_INFINITE : ATTENTION_MODE_QUEUE_INFINITE };
+                pushInfinite(actionObj, actionDetails, i, remainingQueuedCount);
                 break;
             }
 
@@ -29100,38 +27155,21 @@ self.onmessage = function (e) {
                     break;
                 }
 
-                segments.push(
-                    buildSegment({
-                        actionObj,
-                        actionDetails,
-                        queuedIndex: i,
-                        remainingQueuedCount,
-                        startAt: currentTime,
-                        endAt: null,
-                        certainty: 'trustworthy',
-                        stopCause: 'infinite',
-                    })
-                );
-                terminalCause = 'infinite';
-                terminalAt = null;
-                attention = { mode: i === 0 ? ATTENTION_MODE_RUNS_INFINITE : ATTENTION_MODE_QUEUE_INFINITE };
+                pushInfinite(actionObj, actionDetails, i, remainingQueuedCount);
                 break;
             }
 
             const stopCause = classifyStopCause(timing.limitType);
 
             const footprint = getSegmentInventoryFootprint(actionDetails, actionObj);
-            if (intersects(footprint.consumed, unknownBalanceHrids)) {
-                pushUncertain(actionObj, actionDetails, i, remainingQueuedCount, currentTime, 'inventory-dependency');
-                attention = findGuaranteedInfiniteAttentionTail(actions, i + 1, inventoryLookup, now, drinkCutoffCache);
-                break;
-            }
-
             // A prior random drop is only relevant when the deterministic lower-bound inventory actually
             // binds this segment. If full finite work is already supported by deterministic stock alone,
             // possible extra random inventory must not poison an otherwise deterministic queue.
             const limitingHrid = getLimitHrid(timing.limitType);
-            if (limitingHrid && possibleExtraHrids.has(limitingHrid)) {
+            if (
+                intersects(footprint.consumed, unknownBalanceHrids) ||
+                (limitingHrid && possibleExtraHrids.has(limitingHrid))
+            ) {
                 pushUncertain(actionObj, actionDetails, i, remainingQueuedCount, currentTime, 'inventory-dependency');
                 attention = findGuaranteedInfiniteAttentionTail(actions, i + 1, inventoryLookup, now, drinkCutoffCache);
                 break;
@@ -29265,8 +27303,7 @@ self.onmessage = function (e) {
             this.characterName = null;
             this.lifecycleGeneration = 0;
             this.recomputeHandler = null;
-            this.switchingHandler = null;
-            this.beforeUnloadHandler = null;
+            this.departureHandler = null;
         }
 
         async initialize() {
@@ -29281,15 +27318,28 @@ self.onmessage = function (e) {
             dataManager.on('actions_updated', this.recomputeHandler);
             dataManager.on('character_info_updated', this.recomputeHandler);
 
-            this.switchingHandler = () => this.recomputeAndPersist(generation, true);
-            dataManager.on('character_switching', this.switchingHandler);
-
-            this.beforeUnloadHandler = () => this.recomputeAndPersist(generation, true);
-            window.addEventListener('beforeunload', this.beforeUnloadHandler);
+            this.departureHandler = () => this.recomputeAndPersist(generation, true);
+            dataManager.on('character_switching', this.departureHandler);
+            window.addEventListener('beforeunload', this.departureHandler);
 
             // Immediate so a previously-unseen character's first observation is visible right away on
             // Character Select, without waiting for the normal 3s debounce or a later action update.
             await this.recomputeAndPersist(generation, true);
+        }
+
+        _saveActivity(immediate) {
+            const record = {
+                characterId: this.characterId,
+                characterName: this.characterName,
+                observedAt: Date.now(),
+                offline: {
+                    hourCap: dataManager.getOfflineHourCap(),
+                    mooPassExpireTime: dataManager.getMooPassExpireTime(),
+                },
+                projection: computeLiveProjection(),
+            };
+
+            return saveCharacterActivity(this.characterId, record, immediate);
         }
 
         /**
@@ -29303,18 +27353,7 @@ self.onmessage = function (e) {
             if (generation !== this.lifecycleGeneration) return;
             if (!this.characterId) return;
 
-            const record = {
-                characterId: this.characterId,
-                characterName: this.characterName,
-                observedAt: Date.now(),
-                offline: {
-                    hourCap: dataManager.getOfflineHourCap(),
-                    mooPassExpireTime: dataManager.getMooPassExpireTime(),
-                },
-                projection: computeLiveProjection(),
-            };
-
-            await saveCharacterActivity(this.characterId, record, immediate);
+            await this._saveActivity(immediate);
             if (generation !== this.lifecycleGeneration) return;
 
             await saveAccountPreferences(
@@ -29342,18 +27381,7 @@ self.onmessage = function (e) {
             if (!this.isInitialized || !this.characterId) return;
             if (dataManager.getCurrentCharacterId() !== this.characterId) return;
 
-            const record = {
-                characterId: this.characterId,
-                characterName: this.characterName,
-                observedAt: Date.now(),
-                offline: {
-                    hourCap: dataManager.getOfflineHourCap(),
-                    mooPassExpireTime: dataManager.getMooPassExpireTime(),
-                },
-                projection: computeLiveProjection(),
-            };
-
-            await saveCharacterActivity(this.characterId, record, true);
+            await this._saveActivity(true);
         }
 
         cleanup() {
@@ -29364,13 +27392,10 @@ self.onmessage = function (e) {
                 dataManager.off('character_info_updated', this.recomputeHandler);
                 this.recomputeHandler = null;
             }
-            if (this.switchingHandler) {
-                dataManager.off('character_switching', this.switchingHandler);
-                this.switchingHandler = null;
-            }
-            if (this.beforeUnloadHandler) {
-                window.removeEventListener('beforeunload', this.beforeUnloadHandler);
-                this.beforeUnloadHandler = null;
+            if (this.departureHandler) {
+                dataManager.off('character_switching', this.departureHandler);
+                window.removeEventListener('beforeunload', this.departureHandler);
+                this.departureHandler = null;
             }
 
             this.isInitialized = false;
@@ -29467,4 +27492,4 @@ self.onmessage = function (e) {
 
     console.log('[Toolasha] UI library 2 loaded');
 
-})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.formatters, Toolasha.Core.webSocketHook, Toolasha.Utils.marketData, Toolasha.Core.performanceMonitor, Toolasha.Utils.timerRegistry, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Market.expectedValueCalculator, Toolasha.Core.marketAPI, Toolasha.Utils.warningIcon, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.reactInput, Toolasha.Utils.materialCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.profitConstants, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Market.alchemyProfitCalculator, Toolasha.Actions.actionTimeDisplay, Toolasha.Core.loadoutState);
+})(Toolasha.Core.config, Toolasha.Core.dataManager, Toolasha.Core.domObserver, Toolasha.Core.i18n, Toolasha.Utils.formatters, Toolasha.Core.webSocketHook, Toolasha.Utils.marketData, Toolasha.Core.performanceMonitor, Toolasha.Utils.timerRegistry, Toolasha.Core.storage, Toolasha.Utils.dom, Toolasha.Core, Toolasha.Market.expectedValueCalculator, Toolasha.Core.marketAPI, Toolasha.Utils.uiComponents, Toolasha.Utils.domObserverHelpers, Toolasha.Utils.cleanupRegistry, Toolasha.Utils.reactInput, Toolasha.Utils.materialCalculator, Toolasha.Utils.enhancementCalculator, Toolasha.Utils.enhancementConfig, Toolasha.Utils.profitConstants, Toolasha.Utils.warningIcon, Toolasha.Utils.actionOutputIndex, Toolasha.Utils.teaParser, Toolasha.Core.marketValuesAPI, Toolasha.Utils.profitHelpers, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Market.alchemyProfitCalculator, Toolasha.Actions.actionTimeDisplay, Toolasha.Core.loadoutState);
