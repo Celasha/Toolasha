@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.43.1](https://github.com/Celasha/Toolasha/compare/v3.43.0...v3.43.1) (2026-12-29)
+
+### Bug Fixes
+
+- make queue times agree between the hover popup and the Queued Actions window ([deff51e](https://github.com/Celasha/Toolasha/commit/deff51ef87fe5441f46dfa43f19b8623540b13a7))
+
 ## [3.43.0](https://github.com/Celasha/Toolasha/compare/v3.42.8...v3.43.0) (2026-12-28)
 
 ### Features
