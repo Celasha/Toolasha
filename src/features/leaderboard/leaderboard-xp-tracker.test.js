@@ -136,3 +136,16 @@ test('boards without player experience are neither recorded nor given rates', ()
     look(0, 10, 5);
     expect(tracker.getLastLeaderboardCategory()).toBe('milking');
 });
+
+test('the player gets a rate on boards where they are outside the top 100', () => {
+    const personalRow = (value2) => ({ personalRow: { name: 'Me', rank: 404, value2 } });
+    look(0, 10, 9000, personalRow(100));
+    look(20 * minute, 11, 9500, personalRow(300));
+    expect(tracker.getPlayerStats('Me', 'milking').lastXPH).toBe(600);
+});
+
+test('a player inside the top 100 is recorded once, though the board lists them twice', () => {
+    look(0, 10, 100, { personalRow: { name: 'Player', value2: 100 } });
+    look(20 * minute, 11, 300, { personalRow: { name: 'Player', value2: 300 } });
+    expect(tracker.playerXPHistory.milking_Player).toHaveLength(2);
+});

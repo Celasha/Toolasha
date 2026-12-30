@@ -55,3 +55,23 @@ test('disabling cancels a pending refresh', () => {
     vi.runAllTimers();
     expect(table.rows[0].cells).toHaveLength(4);
 });
+
+const rates = () => Array.from(table.tBodies[0].rows, (r) => r.cells[4].textContent.replace(/\s+/g, ' ').trim());
+
+test('the player is ranked against the board from outside the top 100', () => {
+    const xph = { Me: 40, A: 50, B: 30, C: 20, D: 10 };
+    tracker.getPlayerStats.mockImplementation((name) => ({ lastXPH: xph[name], lastDayXPH: 0 }));
+    table.tBodies[0].innerHTML = ['Me', 'A', 'B', 'C', 'D'].map(row).join('');
+    message();
+    vi.runAllTimers();
+    expect(rates()).toEqual(['40 🥈', '50 🥇', '30 🥉', '20 #4', '10 #5']);
+});
+
+test('a player inside the top 100 takes one place in the ranking', () => {
+    const xph = { Me: 40, A: 50, B: 30, C: 20 };
+    tracker.getPlayerStats.mockImplementation((name) => ({ lastXPH: xph[name], lastDayXPH: 0 }));
+    table.tBodies[0].innerHTML = ['Me', 'A', 'Me', 'B', 'C'].map(row).join('');
+    message();
+    vi.runAllTimers();
+    expect(rates()).toEqual(['40 🥈', '50 🥇', '40 🥈', '30 🥉', '20 #4']);
+});

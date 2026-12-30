@@ -153,8 +153,9 @@ class LeaderboardXPTracker {
         this.lastLeaderboardCategory = isPlayerXP ? category : null;
         if (!isPlayerXP) return;
 
-        const rows = data.leaderboard?.rows;
-        if (!rows || rows.length === 0) return;
+        // The player's own row comes separately, and is the only one they have outside the top 100.
+        const rows = [...(data.leaderboard?.rows || []), data.personalRow].filter(Boolean);
+        if (rows.length === 0) return;
 
         // Without a refresh count, unchanged XP may just be the same refresh seen again.
         const hasRevision = revision > 0;
