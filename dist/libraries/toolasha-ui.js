@@ -1,11 +1,11 @@
 /**
  * Toolasha UI Library
  * UI enhancements, tasks, skills, and misc features
- * Version: 3.43.1
+ * Version: 3.43.2
  * License: CC-BY-NC-SA-4.0
  */
 
-(function (domObserver, config, formatters_js, dom, storage, i18n, dataManager, marketplaceSession_js, reactInput_js, tokenValuation_js, marketData_js, expectedValueCalculator, actionTimeDisplay, combatStatsDataCollector, loadoutState, teaParser_js, actionCalculator_js, efficiency_js, dungeonTracker, dungeonTrackerStorage, domObserverHelpers_js, marketAPI, webSocketHook, selectors_js, timerRegistry_js, actionPanelHelper_js, bonusRevenueCalculator_js, profitConstants_js, profitHelpers_js, profitCalculator, warningIcon_js, equipmentParser_js, combatSimRunner_js, combatSimAdapter_js, allZonesRunner_js, settingsSchema_js, settingsStorage, enhancementConfig_js) {
+(function (domObserver, config, formatters_js, dom, storage, i18n, dataManager, marketplaceSession_js, reactInput_js, tokenValuation_js, marketData_js, expectedValueCalculator, actionTimeDisplay, combatStatsDataCollector, loadoutState, teaParser_js, actionCalculator_js, efficiency_js, dungeonTracker, dungeonTrackerStorage, domObserverHelpers_js, marketAPI, webSocketHook, selectors_js, timerRegistry_js, actionPanelHelper_js, bonusRevenueCalculator_js, profitConstants_js, profitHelpers_js, profitCalculator, warningIcon_js, experienceCalculator_js, equipmentParser_js, combatSimRunner_js, combatSimAdapter_js, allZonesRunner_js, settingsSchema_js, settingsStorage, enhancementConfig_js) {
     'use strict';
 
     /**
@@ -8964,6 +8964,20 @@ ${starCSS}
         return calculateTaskSeconds(profitData, remainingActions, actionsPerHour);
     }
 
+    /**
+     * Skill XP still to be earned by finishing a gathering or production task.
+     * @param {Object} profitData - Task profit data
+     * @returns {number|null} XP including current bonuses, or null when unknown or nothing remains
+     */
+    function calculateTaskRemainingXp(profitData) {
+        const { actionHrid, quantity, currentProgress } = profitData?.taskInfo || {};
+        const remainingActions = (quantity || 0) - (currentProgress || 0);
+        if (!actionHrid || remainingActions <= 0) return null;
+
+        const expData = experienceCalculator_js.calculateExpPerHour(actionHrid);
+        return expData ? Math.round(remainingActions * expData.modifiedXP) : null;
+    }
+
     function calculateTaskSeconds(profitData, quantity, actionsPerHour) {
         const multiplier = profitData.action.details.efficiencyMultiplier;
         const actions = Math.ceil(quantity / (multiplier > 0 ? multiplier : 1));
@@ -9344,6 +9358,7 @@ ${starCSS}
             };
             config.onSettingChange('taskEfficiencyRating', refreshRatings);
             config.onSettingChange('taskEfficiencyRatingMode', refreshRatings);
+            config.onSettingChange('taskXpGain', refreshRatings);
 
             config.onSettingChange('taskEfficiencyGradient', () => {
                 if (this.isInitialized) {
@@ -10504,6 +10519,8 @@ ${starCSS}
             }
 
             const showProfit = config.getSetting('taskProfitCalculator');
+            const xp = config.getSetting('taskXpGain') ? calculateTaskRemainingXp(profitData) : null;
+            const xpText = xp === null ? '' : ` | ${i18n.t('taskProfitDisplay.xpGain', { value: formatters_js.formatKMB(xp) })}`;
             const listeners = new Map();
             const bindToggle = (name, header, section) => {
                 section.dataset.taskSection = name;
@@ -10533,7 +10550,7 @@ ${starCSS}
                 const totalProfitLabel = profitData.hasMissingPrices
                     ? '-- ⚠'
                     : formatters_js.formatKMB(Math.round(profitData.totalProfit));
-                profitLine.innerHTML = `💰 ${totalProfitLabel} | <span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate} ▸`;
+                profitLine.innerHTML = `💰 ${totalProfitLabel} | <span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate}${xpText} ▸`;
 
                 const breakdownSection = document.createElement('div');
                 breakdownSection.className = 'mwi-task-profit-breakdown';
@@ -10564,7 +10581,7 @@ ${starCSS}
 
                 const timeLine = document.createElement('div');
                 timeLine.style.cssText = `color: ${config.COLOR_ACCENT};${hasSpeedBreakdown ? ' cursor: pointer; user-select: none;' : ''}`;
-                timeLine.innerHTML = `<span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate}${hasSpeedBreakdown ? ' ▸' : ''}`;
+                timeLine.innerHTML = `<span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate}${xpText}${hasSpeedBreakdown ? ' ▸' : ''}`;
 
                 if (hasSpeedBreakdown) {
                     const speedSection = document.createElement('div');
@@ -22150,4 +22167,4 @@ ${starCSS}
 
     console.log('[Toolasha] UI library loaded');
 
-})(Toolasha.Core.domObserver, Toolasha.Core.config, Toolasha.Utils.formatters, Toolasha.Utils.dom, Toolasha.Core.storage, Toolasha.Core.i18n, Toolasha.Core.dataManager, Toolasha.Core, Toolasha.Utils.reactInput, Toolasha.Utils.tokenValuation, Toolasha.Utils.marketData, Toolasha.Market.expectedValueCalculator, Toolasha.Actions.actionTimeDisplay, Toolasha.Combat.combatStatsDataCollector, Toolasha.Core.loadoutState, Toolasha.Utils.teaParser, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Combat.dungeonTracker, Toolasha.Combat.dungeonTrackerStorage, Toolasha.Utils.domObserverHelpers, Toolasha.Core.marketAPI, Toolasha.Core.webSocketHook, Toolasha.Utils.selectors, Toolasha.Utils.timerRegistry, Toolasha.Utils.actionPanelHelper, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.profitConstants, Toolasha.Utils.profitHelpers, Toolasha.Market.profitCalculator, Toolasha.Utils.warningIcon, Toolasha.Utils.equipmentParser, Toolasha.Sim.combatSimRunner, Toolasha.Sim.combatSimAdapter, Toolasha.Sim.allZonesRunner, Toolasha.Core, Toolasha.Core.settingsStorage, Toolasha.Utils.enhancementConfig);
+})(Toolasha.Core.domObserver, Toolasha.Core.config, Toolasha.Utils.formatters, Toolasha.Utils.dom, Toolasha.Core.storage, Toolasha.Core.i18n, Toolasha.Core.dataManager, Toolasha.Core, Toolasha.Utils.reactInput, Toolasha.Utils.tokenValuation, Toolasha.Utils.marketData, Toolasha.Market.expectedValueCalculator, Toolasha.Actions.actionTimeDisplay, Toolasha.Combat.combatStatsDataCollector, Toolasha.Core.loadoutState, Toolasha.Utils.teaParser, Toolasha.Utils.actionCalculator, Toolasha.Utils.efficiency, Toolasha.Combat.dungeonTracker, Toolasha.Combat.dungeonTrackerStorage, Toolasha.Utils.domObserverHelpers, Toolasha.Core.marketAPI, Toolasha.Core.webSocketHook, Toolasha.Utils.selectors, Toolasha.Utils.timerRegistry, Toolasha.Utils.actionPanelHelper, Toolasha.Utils.bonusRevenueCalculator, Toolasha.Utils.profitConstants, Toolasha.Utils.profitHelpers, Toolasha.Market.profitCalculator, Toolasha.Utils.warningIcon, Toolasha.Utils.experienceCalculator, Toolasha.Utils.equipmentParser, Toolasha.Sim.combatSimRunner, Toolasha.Sim.combatSimAdapter, Toolasha.Sim.allZonesRunner, Toolasha.Core, Toolasha.Core.settingsStorage, Toolasha.Utils.enhancementConfig);

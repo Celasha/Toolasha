@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.43.1
+ * Version: 3.43.2
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -3193,6 +3193,7 @@
             loadoutChangesSummary: (p) => `${p.prefix}: ${p.changes}`,
         },
         taskProfitDisplay: {
+            xpGain: (p) => `📘 ${p.value} XP`,
             goldPerHourUnit: 'gold/hr',
             tokensPerHourUnit: 'tokens/hr',
             missingPriceDataError: 'Missing price data',
@@ -5607,6 +5608,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     label: 'Show expandable speed & time breakdown on tasks',
                     help: 'Displays an expandable action speed, efficiency, and timing breakdown on task cards.',
                 },
+                taskXpGain: {
+                    label: 'Show XP gain on gathering/production tasks',
+                    help: 'Shows the skill XP still to be earned by finishing the task, including your current XP bonuses.',
+                },
                 taskCombatEstimate: {
                     label: 'Show combat estimate on combat tasks',
                     help: 'Displays a loadout dropdown and estimate button on combat task cards.',
@@ -7047,6 +7052,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 taskSpeedBreakdown: {
                     label: '在任务上显示可展开的速度与时间明细',
                     help: '在任务卡片上显示可展开的动作速度、效率和用时明细。',
+                },
+                taskXpGain: {
+                    label: '在采集/生产任务上显示可获得的经验',
+                    help: '显示完成该任务还能获得的技能经验，已计入当前经验加成。',
                 },
                 taskCombatEstimate: {
                     label: '在战斗任务上显示战斗估算',
@@ -9859,6 +9868,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             clearButton: '清除',
         },
         taskProfitDisplay: {
+            xpGain: (p) => `📘 ${p.value} 经验`,
             goldPerHourUnit: '金币/时',
             tokensPerHourUnit: '代币/时',
             missingPriceDataError: '缺少价格数据',
@@ -12827,6 +12837,13 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     type: 'checkbox',
                     default: true,
                     help: 'Displays an expandable action speed, efficiency, and timing breakdown on task cards.',
+                },
+                taskXpGain: {
+                    id: 'taskXpGain',
+                    label: 'Show XP gain on gathering/production tasks',
+                    type: 'checkbox',
+                    default: true,
+                    help: 'Shows the skill XP still to be earned by finishing the task, including your current XP bonuses.',
                 },
                 taskCombatEstimate: {
                     id: 'taskCombatEstimate',
