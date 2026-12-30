@@ -2358,6 +2358,13 @@ export const settingsGroups = {
                 default: true,
                 help: 'Displays an expandable action speed, efficiency, and timing breakdown on task cards.',
             },
+            taskXpGain: {
+                id: 'taskXpGain',
+                label: 'Show XP gain on gathering/production tasks',
+                type: 'checkbox',
+                default: true,
+                help: 'Shows the skill XP still to be earned by finishing the task, including your current XP bonuses.',
+            },
             taskCombatEstimate: {
                 id: 'taskCombatEstimate',
                 label: 'Show combat estimate on combat tasks',

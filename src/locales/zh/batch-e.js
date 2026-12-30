@@ -167,6 +167,7 @@ export default {
         clearButton: '清除',
     },
     taskProfitDisplay: {
+        xpGain: (p) => `📘 ${p.value} 经验`,
         goldPerHourUnit: '金币/时',
         tokensPerHourUnit: '代币/时',
         missingPriceDataError: '缺少价格数据',

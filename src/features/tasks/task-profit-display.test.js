@@ -7,8 +7,12 @@ import dataManager from '../../core/data-manager.js';
 import taskProfitDisplay, {
     calculateTaskCompletionSeconds,
     calculateTaskEfficiencyRating,
+    calculateTaskRemainingXp,
     getRelativeEfficiencyGradientColor,
 } from './task-profit-display.js';
+import { calculateExpPerHour } from '../../utils/experience-calculator.js';
+
+vi.mock('../../utils/experience-calculator.js', () => ({ calculateExpPerHour: vi.fn(() => null) }));
 
 const createProfitData = ({
     actionsPerHour = 600,
@@ -186,5 +190,21 @@ describe('getRelativeEfficiencyGradientColor', () => {
         expect(getRelativeEfficiencyGradientColor(10, 0, 10, '#ff0000', '#00ff00', '#888')).toBe('rgb(0, 255, 0)');
         expect(getRelativeEfficiencyGradientColor(5, 0, 10, '#ff0000', '#00ff00', '#888')).toBe('rgb(128, 128, 0)');
         expect(getRelativeEfficiencyGradientColor(0, 0, 10, '#ff0000', '#00ff00', '#888')).toBe('rgb(255, 0, 0)');
+    });
+});
+
+describe('calculateTaskRemainingXp', () => {
+    const task = (currentProgress) => ({
+        taskInfo: { actionHrid: '/actions/cheesesmithing/x', quantity: 10, currentProgress },
+    });
+
+    test('returns null without an action or once nothing remains', () => {
+        expect(calculateTaskRemainingXp({})).toBe(null);
+        expect(calculateTaskRemainingXp(task(10))).toBe(null);
+    });
+
+    test('multiplies the remaining actions by the XP per action', () => {
+        calculateExpPerHour.mockReturnValueOnce({ modifiedXP: 12.5 });
+        expect(calculateTaskRemainingXp(task(4))).toBe(75);
     });
 });

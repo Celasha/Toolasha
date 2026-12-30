@@ -28,6 +28,7 @@ import {
     calculateActionsPerHour,
 } from '../../utils/profit-helpers.js';
 import { calculateActionStats } from '../../utils/action-calculator.js';
+import { calculateExpPerHour } from '../../utils/experience-calculator.js';
 import { debugEquipmentSpeedBonuses, parseEquipmentSpeedBonuses } from '../../utils/equipment-parser.js';
 import { MIN_ACTION_TIME_SECONDS } from '../../utils/profit-constants.js';
 import { getActionName, getItemName, getMonsterName } from '../../utils/game-i18n.js';
@@ -91,6 +92,20 @@ function calculateTaskCompletionSeconds(profitData) {
     }
 
     return calculateTaskSeconds(profitData, remainingActions, actionsPerHour);
+}
+
+/**
+ * Skill XP still to be earned by finishing a gathering or production task.
+ * @param {Object} profitData - Task profit data
+ * @returns {number|null} XP including current bonuses, or null when unknown or nothing remains
+ */
+function calculateTaskRemainingXp(profitData) {
+    const { actionHrid, quantity, currentProgress } = profitData?.taskInfo || {};
+    const remainingActions = (quantity || 0) - (currentProgress || 0);
+    if (!actionHrid || remainingActions <= 0) return null;
+
+    const expData = calculateExpPerHour(actionHrid);
+    return expData ? Math.round(remainingActions * expData.modifiedXP) : null;
 }
 
 function calculateTaskSeconds(profitData, quantity, actionsPerHour) {
@@ -473,6 +488,7 @@ class TaskProfitDisplay {
         };
         config.onSettingChange('taskEfficiencyRating', refreshRatings);
         config.onSettingChange('taskEfficiencyRatingMode', refreshRatings);
+        config.onSettingChange('taskXpGain', refreshRatings);
 
         config.onSettingChange('taskEfficiencyGradient', () => {
             if (this.isInitialized) {
@@ -1633,6 +1649,8 @@ class TaskProfitDisplay {
         }
 
         const showProfit = config.getSetting('taskProfitCalculator');
+        const xp = config.getSetting('taskXpGain') ? calculateTaskRemainingXp(profitData) : null;
+        const xpText = xp === null ? '' : ` | ${t('taskProfitDisplay.xpGain', { value: formatKMB(xp) })}`;
         const listeners = new Map();
         const bindToggle = (name, header, section) => {
             section.dataset.taskSection = name;
@@ -1662,7 +1680,7 @@ class TaskProfitDisplay {
             const totalProfitLabel = profitData.hasMissingPrices
                 ? '-- ⚠'
                 : formatKMB(Math.round(profitData.totalProfit));
-            profitLine.innerHTML = `💰 ${totalProfitLabel} | <span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate} ▸`;
+            profitLine.innerHTML = `💰 ${totalProfitLabel} | <span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate}${xpText} ▸`;
 
             const breakdownSection = document.createElement('div');
             breakdownSection.className = 'mwi-task-profit-breakdown';
@@ -1693,7 +1711,7 @@ class TaskProfitDisplay {
 
             const timeLine = document.createElement('div');
             timeLine.style.cssText = `color: ${config.COLOR_ACCENT};${hasSpeedBreakdown ? ' cursor: pointer; user-select: none;' : ''}`;
-            timeLine.innerHTML = `<span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate}${hasSpeedBreakdown ? ' ▸' : ''}`;
+            timeLine.innerHTML = `<span style="display: inline-block; margin-right: 0.25em;">⏱</span> ${timeEstimate}${xpText}${hasSpeedBreakdown ? ' ▸' : ''}`;
 
             if (hasSpeedBreakdown) {
                 const speedSection = document.createElement('div');
@@ -2555,6 +2573,7 @@ export {
     TaskProfitDisplay,
     calculateTaskCompletionSeconds,
     calculateTaskEfficiencyRating,
+    calculateTaskRemainingXp,
     getRelativeEfficiencyGradientColor,
 };
 export default taskProfitDisplay;

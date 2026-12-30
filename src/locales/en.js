@@ -1775,6 +1775,7 @@ export default {
         loadoutChangesSummary: (p) => `${p.prefix}: ${p.changes}`,
     },
     taskProfitDisplay: {
+        xpGain: (p) => `📘 ${p.value} XP`,
         goldPerHourUnit: 'gold/hr',
         tokensPerHourUnit: 'tokens/hr',
         missingPriceDataError: 'Missing price data',
@@ -4188,6 +4189,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             taskSpeedBreakdown: {
                 label: 'Show expandable speed & time breakdown on tasks',
                 help: 'Displays an expandable action speed, efficiency, and timing breakdown on task cards.',
+            },
+            taskXpGain: {
+                label: 'Show XP gain on gathering/production tasks',
+                help: 'Shows the skill XP still to be earned by finishing the task, including your current XP bonuses.',
             },
             taskCombatEstimate: {
                 label: 'Show combat estimate on combat tasks',
