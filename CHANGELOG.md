@@ -2,10 +2,9 @@
 
 ## [3.43.2](https://github.com/Celasha/Toolasha/compare/v3.43.1...v3.43.2) (2026-12-30)
 
-
 ### Bug Fixes
 
-* show the XP still to be earned on gathering and production task cards ([d78b152](https://github.com/Celasha/Toolasha/commit/d78b152949955c742aaf6db5e4334bb5e2a85be4))
+- show the XP still to be earned on gathering and production task cards ([d78b152](https://github.com/Celasha/Toolasha/commit/d78b152949955c742aaf6db5e4334bb5e2a85be4))
 
 ## [3.43.1](https://github.com/Celasha/Toolasha/compare/v3.43.0...v3.43.1) (2026-12-29)
 
