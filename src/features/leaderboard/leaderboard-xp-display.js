@@ -31,31 +31,36 @@ class LeaderboardXPDisplay {
         );
         this.unregisterObservers.push(unregLeaderboard);
 
-        this._boundRefreshLeaderboard = (data) => {
-            if (data?.leaderboardCategory !== 'guild') {
-                this._refreshLeaderboardIfVisible(data?.leaderboardCategory);
-            }
+        // The message is seen before the game draws it, so wait for the new rows.
+        let refreshTimer = null;
+        this._boundRefreshLeaderboard = () => {
+            clearTimeout(refreshTimer);
+            refreshTimer = setTimeout(() => this._refreshLeaderboardIfVisible(), 0);
         };
         webSocketHook.on('leaderboard_updated', this._boundRefreshLeaderboard);
-        this.unregisterObservers.push(() => webSocketHook.off('leaderboard_updated', this._boundRefreshLeaderboard));
+        this.unregisterObservers.push(() => {
+            clearTimeout(refreshTimer);
+            webSocketHook.off('leaderboard_updated', this._boundRefreshLeaderboard);
+        });
 
         this.initialized = true;
     }
 
-    _renderLeaderboard(tableEl, category) {
+    _renderLeaderboard(tableEl) {
         if (tableEl.querySelector(`th.${CSS_PREFIX}`)) return;
 
-        const resolvedCategory = category || leaderboardXPTracker.getLastLeaderboardCategory();
+        const category = leaderboardXPTracker.getLastLeaderboardCategory();
+        if (!category) return;
 
-        renderXPLeaderboard(tableEl, CSS_PREFIX, (name) => leaderboardXPTracker.getPlayerStats(name, resolvedCategory));
+        renderXPLeaderboard(tableEl, CSS_PREFIX, (name) => leaderboardXPTracker.getPlayerStats(name, category));
     }
 
-    _refreshLeaderboardIfVisible(category) {
+    _refreshLeaderboardIfVisible() {
         const allTables = document.querySelectorAll('[class*="LeaderboardPanel_leaderboardTable"]');
         for (const tableEl of allTables) {
             if (!tableEl.closest('[class*="GuildPanel"]')) {
                 tableEl.querySelectorAll(`th.${CSS_PREFIX}, td.${CSS_PREFIX}`).forEach((el) => el.remove());
-                this._renderLeaderboard(tableEl, category);
+                this._renderLeaderboard(tableEl);
             }
         }
     }
