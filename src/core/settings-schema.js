@@ -2810,6 +2810,13 @@ export const settingsGroups = {
                 default: true,
                 help: 'Adds Last XP/h and Last day XP/h columns to the player Leaderboard panel.',
             },
+            leaderboardCycleButtons: {
+                id: 'leaderboardCycleButtons',
+                label: 'Leaderboard: Buttons to step through the skilling and combat boards',
+                type: 'checkbox',
+                default: true,
+                help: 'Adds two buttons beside the leaderboard tabs. Each click opens the next skilling (Total Level included) or combat board.',
+            },
         },
     },
 

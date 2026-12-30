@@ -2815,6 +2815,11 @@ export default {
     equipmentResolver: {
         noCompleteRouteReason: 'No complete acquisition route could be priced',
     },
+    leaderboardCycle: {
+        combat: 'Combat',
+        next: (p) => `Next: ${p.name}`,
+        skilling: 'Skilling',
+    },
     guildXpDisplay: {
         activityColumn: 'Activity',
         allSignedUp: 'All signed up ✓',
@@ -4422,6 +4427,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             leaderboardXPDisplay: {
                 label: 'Show XP/hr columns on Leaderboard',
                 help: 'Adds Last XP/h and Last day XP/h columns to the player Leaderboard panel.',
+            },
+            leaderboardCycleButtons: {
+                label: 'Leaderboard: Buttons to step through the skilling and combat boards',
+                help: 'Adds two buttons beside the leaderboard tabs. Each click opens the next skilling (Total Level included) or combat board.',
             },
             notifiEmptyAction: {
                 label: 'Browser notification when action queue is empty',
