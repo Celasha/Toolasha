@@ -6,6 +6,7 @@ const mockGetPricesBatch = vi.hoisted(() => vi.fn(() => new Map()));
 const mockCalculateDungeonTokenValue = vi.hoisted(() => vi.fn());
 const mockGetGuildCreditValue = vi.hoisted(() => vi.fn());
 const mockCalculateLabyrinthItemValue = vi.hoisted(() => vi.fn());
+const mockCalculateExpectedValue = vi.hoisted(() => vi.fn());
 
 vi.mock('../../core/dom-observer.js', () => ({ default: { onClass: vi.fn(() => () => {}) } }));
 vi.mock('../../core/config.js', () => ({
@@ -19,9 +20,13 @@ vi.mock('../../core/data-manager.js', () => ({
 vi.mock('../enhancement/tooltip-enhancement.js', () => ({ calculateEnhancementPath: vi.fn() }));
 vi.mock('../../utils/enhancement-config.js', () => ({ getEnhancingParams: vi.fn(() => ({})) }));
 vi.mock('../networth/networth-cache.js', () => ({ default: {} }));
-vi.mock('../market/expected-value-calculator.js', () => ({ default: { getDropPrice: vi.fn() } }));
+vi.mock('../market/expected-value-calculator.js', () => ({
+    default: { isInitialized: true, getDropPrice: vi.fn(), calculateExpectedValue: mockCalculateExpectedValue },
+}));
+vi.mock('../../utils/dungeon-key-cost.js', () => ({
+    getKeyPriceInfo: vi.fn((hrid) => ({ price: hrid.endsWith('_entry_key') ? 50 : 30, isOutlier: false })),
+}));
 vi.mock('../../utils/market-data.js', () => ({ getItemPrice: vi.fn() }));
-vi.mock('../combat-stats/combat-stats-calculator.js', () => ({ DUNGEON_CHEST_CHEST_KEYS: {} }));
 vi.mock('../../utils/dom-observer-helpers.js', () => ({ createMutationWatcher: vi.fn() }));
 vi.mock('../../utils/token-valuation.js', () => ({
     calculateDungeonTokenValue: mockCalculateDungeonTokenValue,
@@ -132,6 +137,21 @@ describe('InventoryBadgeManager.calculateItemPrices - outlier guard', () => {
         await inventoryBadgeManager.calculateItemPrices([itemElem], [], new Map());
 
         expect(itemElem.dataset.priceOutlier).toBe('0');
+    });
+});
+
+describe('InventoryBadgeManager.calculateItemPrices - dungeon chests', () => {
+    test.each([
+        ['constellation_chest', 'the entry key and the chest key', '350'],
+        ['constellation_refinement_chest', 'only the chest key', '600'],
+    ])('%s is valued after %s', async (slug, _keys, stackValue) => {
+        const { default: dataManager } = await import('../../core/data-manager.js');
+        dataManager.getInitClientData.mockReturnValue({ itemDetailMap: { [`/items/${slug}`]: { isOpenable: true } } });
+        mockCalculateExpectedValue.mockReturnValue({ expectedValue: 150 });
+        const tile = buildItemContainer({ ariaLabel: slug, href: `#${slug}`, count: 5 });
+        await inventoryBadgeManager.calculateItemPrices([tile], [], new Map());
+        expect(tile.dataset.askValue).toBe(stackValue);
+        expect(tile.dataset.bidValue).toBe(stackValue);
     });
 });
 
