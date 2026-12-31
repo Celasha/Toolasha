@@ -40,6 +40,8 @@ const MAX_STEPS = 20000;
 const TRANSMUTE_LIST = 'mwi-ror-transmute-items';
 const ENHANCE_LIST = 'mwi-ror-enhance-items';
 
+// Under the game's popups (z-index 200), so the button never covers their contents
+const LAUNCHER_Z_INDEX = 199;
 const labelStyle = 'color:#888; font-size:12px; display:block; margin-bottom:2px;';
 const inputStyle =
     'width:100%; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:5px 8px; font-size:12px; box-sizing:border-box; margin-bottom:10px;';
@@ -118,7 +120,7 @@ class RiskOfRuinUI {
             position: fixed;
             bottom: 12px;
             right: 12px;
-            z-index: ${config.Z_FLOATING_PANEL};
+            z-index: ${LAUNCHER_Z_INDEX};
             background: linear-gradient(180deg, rgba(200,60,60,0.25) 0%, rgba(200,60,60,0.12) 100%);
             color: #e0e0e0;
             border: 1px solid rgba(200,60,60,0.5);

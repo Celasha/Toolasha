@@ -26,6 +26,7 @@ import {
 } from '../../utils/marketplace-tabs.js';
 import { getItemName, translateGameName } from '../../utils/game-i18n.js';
 import { attachMaterialButtonHover } from '../../utils/ui-components.js';
+import { addStyles, removeStyles } from '../../utils/dom.js';
 
 /**
  * Check whether a marketplace tab label matches an English label or its in-game
@@ -59,6 +60,48 @@ function getGameObject() {
     }
     return null;
 }
+
+const NARROW_STYLE_ID = 'toolasha-house-narrow-styles';
+
+// The game limits a modal's height only by percentage, which not every browser applies to the grid
+// around the content, so a tall list can grow past the modal with nothing to scroll.
+// On phones each material takes two lines: the fixed column widths used on desktop do not fit.
+const NARROW_CSS = `
+[class*="Modal_modalContent"]:has(.mwi-house-to-level) {
+    max-height: 94vh;
+    max-height: 94dvh;
+    min-height: 0;
+    overflow-y: auto;
+}
+@media (max-width: 600px) {
+    .mwi-house-to-level {
+        align-self: stretch;
+        flex-shrink: 0;
+    }
+    .mwi-house-row {
+        display: grid !important;
+        grid-template-columns: minmax(6.5em, auto) 1fr auto;
+    }
+    .mwi-house-row > span {
+        min-width: 0 !important;
+    }
+    .mwi-house-have {
+        grid-area: 1 / 1;
+    }
+    .mwi-house-name {
+        grid-area: 1 / 2;
+    }
+    .mwi-house-missing {
+        grid-area: 1 / 3;
+    }
+    .mwi-house-price {
+        grid-area: 2 / 2 / 3 / 4;
+    }
+    .mwi-house-spacer {
+        display: none;
+    }
+}
+`;
 
 // Match the native row's first-stack count and the marketplace's summed stacks
 // from one inventory snapshot. Only unenhanced, unequipped stock is usable.
@@ -125,6 +168,7 @@ class HouseCostDisplay {
         }
 
         this.isInitialized = true;
+        addStyles(NARROW_CSS, NARROW_STYLE_ID);
 
         this._itemsUpdatedHandler = () => this._onInventoryChanged();
         dataManager.on('items_updated', this._itemsUpdatedHandler);
@@ -356,6 +400,7 @@ class HouseCostDisplay {
         const isCoin = material.itemHrid === '/items/coin';
 
         const row = document.createElement('div');
+        row.className = 'mwi-house-row';
         row.style.cssText = `
         display: flex;
         align-items: center;
@@ -365,6 +410,7 @@ class HouseCostDisplay {
     `;
 
         const inventorySpan = document.createElement('span');
+        inventorySpan.className = 'mwi-house-have';
         inventorySpan.style.cssText = `
         color: ${hasEnough ? 'white' : '#f87171'};
         min-width: 120px;
@@ -374,6 +420,7 @@ class HouseCostDisplay {
         row.appendChild(inventorySpan);
 
         const nameSpan = document.createElement('span');
+        nameSpan.className = 'mwi-house-name';
         nameSpan.style.cssText = `
         color: white;
         min-width: 140px;
@@ -383,6 +430,7 @@ class HouseCostDisplay {
 
         if (!isCoin) {
             const pricingSpan = document.createElement('span');
+            pricingSpan.className = 'mwi-house-price';
             pricingSpan.style.cssText = `
             color: ${config.COLOR_ACCENT};
             min-width: 180px;
@@ -396,11 +444,13 @@ class HouseCostDisplay {
             row.appendChild(pricingSpan);
         } else {
             const spacer = document.createElement('span');
+            spacer.className = 'mwi-house-spacer';
             spacer.style.minWidth = '180px';
             row.appendChild(spacer);
         }
 
         const missingSpan = document.createElement('span');
+        missingSpan.className = 'mwi-house-missing';
         missingSpan.style.cssText = `
         color: ${hasEnough ? '#4ade80' : '#f87171'};
         margin-left: auto;
@@ -1232,6 +1282,7 @@ class HouseCostDisplay {
      */
     disable() {
         document.querySelectorAll('.mwi-house-to-level').forEach((el) => el.remove());
+        removeStyles(NARROW_STYLE_ID);
 
         // End the active House session — onEnd callback handles local teardown.
         // Fall back to local teardown if the Core token was already gone.

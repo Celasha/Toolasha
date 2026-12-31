@@ -12,6 +12,7 @@ import domObserver from '../../core/dom-observer.js';
 import { marketplaceSession, MARKETPLACE_OWNER } from '../../core/marketplace-session.js';
 import { createCleanupRegistry } from '../../utils/cleanup-registry.js';
 import { formatKMB } from '../../utils/formatters.js';
+import { addStyles, removeStyles } from '../../utils/dom.js';
 import { getItemPriceOutlierInfo } from '../../utils/market-data.js';
 import {
     navigateToMarketplace,
@@ -313,6 +314,25 @@ function styleGuildButton(button) {
     });
 }
 
+const NARROW_STYLE_ID = 'toolasha-guild-narrow-styles';
+
+// The game limits a modal's height only by percentage, which not every browser applies to the grid
+// around the content, so a tall table can grow past the modal with nothing to scroll.
+const NARROW_CSS = `
+[class*="Modal_modalContent"]:has(.mwi-shrine-cost),
+[class*="Modal_modalContent"]:has(.mwi-shrine-planner) {
+    max-height: 94vh;
+    max-height: 94dvh;
+    min-height: 0;
+    overflow-y: auto;
+}
+@media (max-width: 600px) {
+    .mwi-shrine-cost .mwi-price-each {
+        display: none;
+    }
+}
+`;
+
 function appendPriceTable(wrapper, { heading, secondColumn, askLabel, bidLabel }, buildTbody) {
     let sortKey = 'ask';
     const hdr = document.createElement('div');
@@ -338,6 +358,7 @@ function appendPriceTable(wrapper, { heading, secondColumn, askLabel, bidLabel }
         th.textContent = text;
         thRow.appendChild(th);
     });
+    for (const th of Array.from(thRow.children).slice(2)) th.classList.add('mwi-price-each');
 
     const askTh = document.createElement('th');
     askTh.textContent = askLabel;
@@ -473,6 +494,8 @@ class GuildCreditValue {
         if (this.initialized) return;
 
         this.autofillManager.initialize();
+        addStyles(NARROW_CSS, NARROW_STYLE_ID);
+        this.unregisterObservers.push(() => removeStyles(NARROW_STYLE_ID));
 
         const unregister = domObserver.onClass('GuildCreditValue', 'GuildPanel_exchangeModalContent', (el) =>
             this._render(el)
@@ -1158,8 +1181,8 @@ class GuildCreditValue {
                 tr.innerHTML = `
                 <td style="padding:4px 6px; text-align:left;">${getItemName(row.itemHrid, row.itemName)}</td>
                 <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${row.effectiveRequired.toLocaleString()}${row.owned > 0 ? ` <span style="color:#6b7280;font-size:10px;">${t('guildCreditValue.ownedSuffix', { count: row.owned.toLocaleString() })}</span>` : ''}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.sellEach, row.sellEachOutlier)}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.buyEach, row.buyEachOutlier)}</td>
+                <td class="mwi-price-each" style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.sellEach, row.sellEachOutlier)}</td>
+                <td class="mwi-price-each" style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.buyEach, row.buyEachOutlier)}</td>
                 <td style="padding:4px 6px; text-align:right;">${displayPrice(row.sellSub, row.sellSubOutlier)}</td>
                 <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.buySub, row.buySubOutlier)}</td>
             `;
@@ -1186,8 +1209,8 @@ class GuildCreditValue {
                         subTr.innerHTML = `
                         <td style="padding:2px 6px 2px 16px; text-align:left; color:${nameColor};">${rankPrefix} ${getItemName(opt.hrid, opt.name)}</td>
                         <td style="padding:2px 6px; text-align:right; color:${nameColor};">${qtyNeeded.toLocaleString()}</td>
-                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.askPrice, opt.askOutlier)}</td>
-                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.bidPrice, opt.bidOutlier)}</td>
+                        <td class="mwi-price-each" style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.askPrice, opt.askOutlier)}</td>
+                        <td class="mwi-price-each" style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.bidPrice, opt.bidOutlier)}</td>
                         <td style="padding:2px 6px; text-align:right; ${askStyle}">${displayPrice(askTotal, opt.askOutlier)}</td>
                         <td style="padding:2px 6px; text-align:right; ${bidStyle}">${displayPrice(bidTotal, opt.bidOutlier)}</td>
                     `;
@@ -1199,7 +1222,9 @@ class GuildCreditValue {
             const totalRow = document.createElement('tr');
             totalRow.style.cssText = 'border-top:1px solid rgba(255,255,255,0.2); color:#4ade80; font-weight:700;';
             totalRow.innerHTML = `
-            <td style="padding:5px 6px;" colspan="4">${t('guildCreditValue.totalRowLabel')}</td>
+            <td style="padding:5px 6px;" colspan="2">${t('guildCreditValue.totalRowLabel')}</td>
+            <td class="mwi-price-each"></td>
+            <td class="mwi-price-each"></td>
             <td style="padding:5px 6px; text-align:right;">${totalSell > 0 ? formatKMB(totalSell) : '–'}${!allSellPriced ? '*' : ''}</td>
             <td style="padding:5px 6px; text-align:right;">${totalBuy > 0 ? formatKMB(totalBuy) : '–'}${!allBuyPriced ? '*' : ''}</td>
         `;
