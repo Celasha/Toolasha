@@ -777,6 +777,11 @@ export default {
         excludeButtonLabel: '+ 排除',
         removeExclusionTooltip: '移除此排除项',
     },
+    leaderboardCycle: {
+        combat: '战斗',
+        next: (p) => `下一个：${p.name}`,
+        skilling: '生产',
+    },
     guildXpDisplay: {
         activityColumn: '活动',
         allSignedUp: '全部已报名 ✓',

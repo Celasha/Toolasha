@@ -59,6 +59,7 @@ import guildCreditValue from '../features/guild/guild-credit-value.js';
 // Leaderboard
 import leaderboardXPTracker from '../features/leaderboard/leaderboard-xp-tracker.js';
 import leaderboardXPDisplay from '../features/leaderboard/leaderboard-xp-display.js';
+import leaderboardCycleButtons from '../features/leaderboard/leaderboard-cycle-buttons.js';
 
 // Notifications
 import emptyQueueNotification from '../features/notifications/empty-queue-notification.js';
@@ -108,6 +109,7 @@ toolashaRoot.UI = Object.assign(toolashaRoot.UI || {}, {
     guildCreditValue,
     leaderboardXPTracker,
     leaderboardXPDisplay,
+    leaderboardCycleButtons,
     emptyQueueNotification,
     queueMonitor,
     characterActivity,

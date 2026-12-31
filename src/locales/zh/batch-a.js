@@ -1284,6 +1284,10 @@ export default {
                 label: '在排行榜显示经验/时列',
                 help: '在玩家排行榜面板添加最近经验/时和最近一天经验/时列。',
             },
+            leaderboardCycleButtons: {
+                label: '排行榜：依次浏览生产与战斗排行榜的按钮',
+                help: '在排行榜标签旁添加两个按钮。每次点击打开下一个生产技能（含总等级）或战斗技能排行榜。',
+            },
             notifiEmptyAction: { label: '动作队列为空时发送浏览器通知', help: '仅在游戏页面保持打开时有效' },
             color_profit: { label: '利润/正值', help: '用于利润、收益和正值的颜色' },
             color_loss: { label: '亏损/负值', help: '用于亏损、成本和负值的颜色' },

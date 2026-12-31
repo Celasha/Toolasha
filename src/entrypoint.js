@@ -895,6 +895,13 @@ function registerFeatures() {
             async: false,
         },
         {
+            key: 'leaderboardCycleButtons',
+            name: 'Leaderboard Cycle Buttons',
+            category: 'Leaderboard',
+            module: UI.leaderboardCycleButtons,
+            async: false,
+        },
+        {
             key: 'emptyQueueNotification',
             name: 'Empty Queue Notification',
             category: 'Notifications',
