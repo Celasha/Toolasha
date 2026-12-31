@@ -1,21 +1,26 @@
 /**
  * Leaderboard XP Tracker
- * Records player XP over time from leaderboard WebSocket messages.
+ * Records player and guild XP over time from leaderboard WebSocket messages.
  * Stores history in IndexedDB for XP/hr rate calculations on the Leaderboard panel.
  *
  * Data sources:
- * - leaderboard_updated (non-guild categories) — XP for players on leaderboard
+ * - leaderboard_updated — XP for the players and guilds on the boards that show experience
  */
 
 import webSocketHook from '../../core/websocket.js';
 import storage from '../../core/storage.js';
 import config from '../../core/config.js';
+import { guildXPTracker } from '../guild/guild-xp-tracker.js';
 import { calcXPH, WINDOW_1H, WINDOW_1D, WINDOW_1W } from './xp-history.js';
 
 const STORE_NAME = 'leaderboardHistory';
 // The game rebuilds its leaderboards every 20 minutes and counts the rebuilds in leaderboardRevision.
 const REFRESH_MS = 20 * 60 * 1000;
 const EXPERIENCE_COLUMN = 'leaderboardPanel.experience';
+const GUILD_CATEGORY = 'guild'; // The guild board that shows experience; the game labels it "Level"
+// Each kind of board keeps its own refresh clock, so one can never reset the other's.
+const PLAYER_CLOCK = 'refreshClock';
+const GUILD_CLOCK = 'guildRefreshClock';
 
 /**
  * Average XP/hr over the window that ends at the newest point. When no point sits on the window's
@@ -63,7 +68,7 @@ function calcStats(arr) {
 }
 
 /**
- * Add one leaderboard refresh to a player's history. A standstill is kept as its first and last point.
+ * Add one leaderboard refresh to a history. A standstill is kept as its first and last point.
  * @param {Array<{t: number, xp: number}>} arr - Mutated in place
  * @param {{t: number, xp: number}} point
  * @param {boolean} recordStandstill
@@ -91,7 +96,7 @@ class LeaderboardXPTracker {
         this.initialized = false;
         this.pendingLoad = null;
         this.playerXPHistory = {}; // `${category}_${playerName}` → [{t, xp}]
-        this.clock = null; // {revision, t}: the time given to one leaderboard refresh
+        this.clocks = {}; // clock key → {revision, t}: the time given to one leaderboard refresh
         this.lastLeaderboardCategory = null;
         this.unregisterHandlers = [];
     }
@@ -105,14 +110,15 @@ class LeaderboardXPTracker {
         // leaderboard_updated arrives before storage resolves, causing history to be overwritten.
         const load = Promise.all([
             storage.get('playerXP', STORE_NAME, {}),
-            storage.get('refreshClock', STORE_NAME, null),
+            storage.get(PLAYER_CLOCK, STORE_NAME, null),
+            storage.get(GUILD_CLOCK, STORE_NAME, null),
         ]);
         this.pendingLoad = load;
         try {
-            const [history, clock] = await load;
+            const [history, playerClock, guildClock] = await load;
             if (this.pendingLoad !== load) return;
             this.playerXPHistory = history;
-            this.clock = clock;
+            this.clocks = { [PLAYER_CLOCK]: playerClock, [GUILD_CLOCK]: guildClock };
         } finally {
             if (this.pendingLoad === load) this.pendingLoad = null;
         }
@@ -128,38 +134,53 @@ class LeaderboardXPTracker {
      * opened, so the time it was opened says little about when its XP was read; refreshes counted
      * from one fixed point are exactly 20 minutes apart. The count starts over with the server.
      * @param {number} revision - leaderboardRevision of the message
+     * @param {string} clockKey
      * @returns {number}
      */
-    _refreshTime(revision) {
+    _refreshTime(revision, clockKey) {
         const now = Date.now();
-        if (this.clock) {
-            const t = this.clock.t + (revision - this.clock.revision) * REFRESH_MS;
+        const clock = this.clocks[clockKey];
+        if (clock) {
+            const t = clock.t + (revision - clock.revision) * REFRESH_MS;
             if (t <= now && now - t < 2.25 * REFRESH_MS) return t;
         }
-        this.clock = { revision, t: now - REFRESH_MS };
-        storage.set('refreshClock', this.clock, STORE_NAME);
-        return this.clock.t;
+        const fresh = { revision, t: now - REFRESH_MS };
+        this.clocks[clockKey] = fresh;
+        storage.set(clockKey, fresh, STORE_NAME);
+        return fresh.t;
     }
 
     /**
-     * Handle leaderboard_updated — record player XP for the player boards that show experience.
+     * The start of a guild's history: what the guild tracker recorded from this board before its
+     * refreshes were counted. The own guild's points are live and can be ahead of the board.
+     * @param {string} name
+     * @param {{t: number, xp: number}} point - The first point of the new history
+     * @returns {Array<{t: number, xp: number}>}
+     */
+    _earlierGuildHistory(name, { t, xp }) {
+        const history = guildXPTracker.getAllGuildHistories()[name] || [];
+        return history.filter((point) => point.t <= t - REFRESH_MS && point.xp <= xp).map((point) => ({ ...point }));
+    }
+
+    /**
+     * Handle leaderboard_updated — record XP for the boards that show experience.
      * @param {Object} data - leaderboard_updated message
      */
     _onLeaderboardUpdated(data) {
         const { leaderboardCategory: category, leaderboardRevision: revision } = data;
         const columns = data.leaderboard?.columnNames;
-        const isPlayerXP =
-            data.leaderboardType !== 'guild' && category !== 'guild' && (!columns || columns[1] === EXPERIENCE_COLUMN);
-        this.lastLeaderboardCategory = isPlayerXP ? category : null;
-        if (!isPlayerXP) return;
+        const isGuildXP = category === GUILD_CATEGORY;
+        const isXP = isGuildXP || (data.leaderboardType !== 'guild' && (!columns || columns[1] === EXPERIENCE_COLUMN));
+        this.lastLeaderboardCategory = isXP ? category : null;
+        if (!isXP) return;
 
-        // The player's own row comes separately, and is the only one they have outside the top 100.
+        // The own row comes separately, and is the only one there is outside the top 100.
         const rows = [...(data.leaderboard?.rows || []), data.personalRow].filter(Boolean);
         if (rows.length === 0) return;
 
         // Without a refresh count, unchanged XP may just be the same refresh seen again.
         const hasRevision = revision > 0;
-        const t = hasRevision ? this._refreshTime(revision) : Date.now();
+        const t = hasRevision ? this._refreshTime(revision, isGuildXP ? GUILD_CLOCK : PLAYER_CLOCK) : Date.now();
         let changed = false;
 
         for (const row of rows) {
@@ -168,8 +189,11 @@ class LeaderboardXPTracker {
             if (!name || xp === undefined) continue;
 
             const key = `${category}_${name}`;
-            if (!this.playerXPHistory[key]) this.playerXPHistory[key] = [];
-            if (addPoint(this.playerXPHistory[key], { t, xp }, hasRevision)) changed = true;
+            const point = { t, xp };
+            if (!this.playerXPHistory[key]) {
+                this.playerXPHistory[key] = isGuildXP ? this._earlierGuildHistory(name, point) : [];
+            }
+            if (addPoint(this.playerXPHistory[key], point, hasRevision)) changed = true;
         }
 
         if (changed) {
@@ -180,8 +204,8 @@ class LeaderboardXPTracker {
     // ─── Public API ──────────────────────────────────────────────────────────
 
     /**
-     * Get XP/hr stats for a player on the leaderboard.
-     * @param {string} playerName
+     * Get XP/hr stats for a player or guild on the leaderboard.
+     * @param {string} playerName - Or the guild's name, with category 'guild'
      * @param {string} category - Leaderboard category (e.g. 'foraging', 'enhancing')
      * @returns {{lastXPH: number, lastHourXPH: number, lastDayXPH: number}}
      */
@@ -192,7 +216,7 @@ class LeaderboardXPTracker {
 
     /**
      * Get the category of the leaderboard on screen.
-     * @returns {string|null} null when it is not a player experience board
+     * @returns {string|null} null when the board does not show experience
      */
     getLastLeaderboardCategory() {
         return this.lastLeaderboardCategory;
@@ -205,7 +229,7 @@ class LeaderboardXPTracker {
         }
         this.unregisterHandlers = [];
         this.playerXPHistory = {};
-        this.clock = null;
+        this.clocks = {};
         this.lastLeaderboardCategory = null;
         this.initialized = false;
     }

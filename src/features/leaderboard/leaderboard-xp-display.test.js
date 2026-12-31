@@ -75,3 +75,30 @@ test('a player inside the top 100 takes one place in the ranking', () => {
     vi.runAllTimers();
     expect(rates()).toEqual(['40 🥈', '50 🥇', '40 🥈', '30 🥉', '20 #4']);
 });
+
+test('the guild board gets rates, and sorting leaves the own guild on top', () => {
+    tracker.getLastLeaderboardCategory.mockReturnValue('guild');
+    const stats = {
+        Self: { lastXPH: 0, lastDayXPH: 0 },
+        A: { lastXPH: 9, lastDayXPH: 20 },
+        B: { lastXPH: 20, lastDayXPH: 9 },
+    };
+    tracker.getPlayerStats.mockImplementation((name) => stats[name]);
+    // The game puts the guild's icon in front of its name
+    const guildRow = (rank, name) =>
+        `<tr><td>${rank}</td><td><div><svg aria-label="Icon"></svg><span>${name}</span></div></td><td>1</td><td>1</td></tr>`;
+    table.tBodies[0].innerHTML = guildRow(3, 'Self') + guildRow(2, 'A') + guildRow(1, 'B');
+    message();
+    vi.runAllTimers();
+    expect(tracker.getPlayerStats).toHaveBeenCalledWith('A', 'guild');
+    const names = () => Array.from(table.tBodies[0].rows, (r) => r.cells[1].textContent);
+    expect(rates()).toEqual(['', '9 🥈', '20 🥇']);
+    const sort = (id) => table.querySelector(`th[data-sort-id="${id}"]`).click();
+    sort('lastXPH');
+    expect(names()).toEqual(['Self', 'B', 'A']);
+    sort('lastDayXPH');
+    expect(names()).toEqual(['Self', 'A', 'B']);
+    sort('rank');
+    sort('rank');
+    expect(names()).toEqual(['Self', 'B', 'A']);
+});

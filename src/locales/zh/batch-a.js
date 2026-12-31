@@ -1223,7 +1223,7 @@ export default {
             },
             guildXPDisplay: {
                 label: '在公会面板显示经验/时统计',
-                help: '在公会概览、成员和公会排行榜标签页上显示经验/时速率、排名和每周图表。若使用此功能，请禁用独立的 Guild XP/h 用户脚本。',
+                help: '在公会概览和成员标签页上显示经验/时速率、排名和每周图表。若使用此功能，请禁用独立的 Guild XP/h 用户脚本。',
             },
             guildIdleDisplay: {
                 label: '公会概览：显示空闲成员列表',
@@ -1280,12 +1280,12 @@ export default {
             },
             houseUpgradeCosts: { label: '房屋：显示房间升级成本，并对比市场价格与物品栏' },
             leaderboardXPTracker: {
-                label: '随时间从排行榜追踪玩家经验',
-                help: '从排行榜 WebSocket 消息中记录玩家经验，用于排行榜面板的经验/时计算。',
+                label: '随时间从排行榜追踪玩家和公会经验',
+                help: '从排行榜 WebSocket 消息中记录玩家和公会经验，用于排行榜面板的经验/时计算。',
             },
             leaderboardXPDisplay: {
                 label: '在排行榜显示经验/时列',
-                help: '在玩家排行榜面板添加最近经验/时和最近一天经验/时列。',
+                help: '在排行榜面板的玩家榜和公会等级榜添加最近经验/时和最近一天经验/时列。',
             },
             leaderboardCycleButtons: {
                 label: '排行榜：依次浏览生产与战斗排行榜的按钮',

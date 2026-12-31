@@ -1,6 +1,6 @@
 /**
  * Leaderboard XP Display
- * Adds Last XP/h and Last day XP/h columns to the player Leaderboard panel.
+ * Adds Last XP/h and Last day XP/h columns to the player and guild boards of the Leaderboard panel.
  */
 
 import domObserver from '../../core/dom-observer.js';
@@ -21,13 +21,10 @@ class LeaderboardXPDisplay {
         if (this.initialized) return;
         if (!config.getSetting('leaderboardXPDisplay', true)) return;
 
-        // Only process leaderboard tables that are NOT inside the Guild panel
         const unregLeaderboard = domObserver.onClass(
             'LeaderboardXPDisplay-Leaderboard',
             'LeaderboardPanel_leaderboardTable',
-            (el) => {
-                if (!el.closest('[class*="GuildPanel"]')) this._renderLeaderboard(el);
-            }
+            (el) => this._renderLeaderboard(el)
         );
         this.unregisterObservers.push(unregLeaderboard);
 
@@ -58,10 +55,8 @@ class LeaderboardXPDisplay {
     _refreshLeaderboardIfVisible() {
         const allTables = document.querySelectorAll('[class*="LeaderboardPanel_leaderboardTable"]');
         for (const tableEl of allTables) {
-            if (!tableEl.closest('[class*="GuildPanel"]')) {
-                tableEl.querySelectorAll(`th.${CSS_PREFIX}, td.${CSS_PREFIX}`).forEach((el) => el.remove());
-                this._renderLeaderboard(tableEl);
-            }
+            tableEl.querySelectorAll(`th.${CSS_PREFIX}, td.${CSS_PREFIX}`).forEach((el) => el.remove());
+            this._renderLeaderboard(tableEl);
         }
     }
 

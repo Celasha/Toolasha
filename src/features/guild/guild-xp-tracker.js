@@ -7,7 +7,6 @@
  * - character_initialized (via dataManager) — initial snapshot on login
  * - guild_updated — guild total XP changes
  * - guild_characters_updated — per-member XP changes
- * - leaderboard_updated (category: guild) — XP for all guilds on the guild leaderboard
  */
 
 import dataManager from '../../core/data-manager.js';
@@ -232,20 +231,17 @@ class GuildXPTracker {
         this._boundOnCharacterInit = (data) => this._onCharacterInit(data);
         this._boundOnGuildUpdated = (data) => this._onGuildUpdated(data);
         this._boundOnMembersUpdated = (data) => this._onMembersUpdated(data);
-        this._boundOnLeaderboardUpdated = (data) => this._onLeaderboardUpdated(data);
 
         dataManager.on('character_initialized', this._boundOnCharacterInit);
         this.unregisterHandlers.push(() => dataManager.off('character_initialized', this._boundOnCharacterInit));
 
         webSocketHook.on('guild_updated', this._boundOnGuildUpdated);
         webSocketHook.on('guild_characters_updated', this._boundOnMembersUpdated);
-        webSocketHook.on('leaderboard_updated', this._boundOnLeaderboardUpdated);
         this._boundOnTrialSignupUpdated = (data) => this._onTrialSignupUpdated(data);
         webSocketHook.on('guild_trial_signup_updated', this._boundOnTrialSignupUpdated);
         this.unregisterHandlers.push(() => {
             webSocketHook.off('guild_updated', this._boundOnGuildUpdated);
             webSocketHook.off('guild_characters_updated', this._boundOnMembersUpdated);
-            webSocketHook.off('leaderboard_updated', this._boundOnLeaderboardUpdated);
             webSocketHook.off('guild_trial_signup_updated', this._boundOnTrialSignupUpdated);
         });
 
@@ -390,31 +386,6 @@ class GuildXPTracker {
         meta.signupWeekStartAt = data.signupWeekStartAt || null;
     }
 
-    /**
-     * Handle leaderboard_updated (category: guild) — record XP for all guilds on the guild leaderboard.
-     * @param {Object} data - leaderboard_updated message
-     */
-    _onLeaderboardUpdated(data) {
-        if (data.leaderboardCategory !== 'guild') return;
-
-        const rows = data.leaderboard?.rows;
-        if (!rows || rows.length === 0) return;
-
-        const t = Date.now();
-
-        for (const row of rows) {
-            const name = row.name;
-            const xp = row.value2;
-            if (!name || xp === undefined) continue;
-
-            appendXP(this.guildXPHistory, name, { t, xp });
-        }
-
-        if (this.ownGuildName) {
-            storage.set(`guildXP_${this.ownGuildName}`, this.guildXPHistory, STORE_NAME);
-        }
-    }
-
     // ─── Public API (for display module) ─────────────────────────────────────
 
     /**
@@ -498,7 +469,7 @@ class GuildXPTracker {
     }
 
     /**
-     * Get all guild XP histories (for guild leaderboard display).
+     * Get all guild XP histories, other guilds' from before the leaderboard tracker recorded them included.
      * @returns {Object} guildName → [{t, xp}]
      */
     getAllGuildHistories() {

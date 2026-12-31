@@ -2683,7 +2683,7 @@ export const settingsGroups = {
                 label: 'Show XP/hr stats on Guild panel',
                 type: 'checkbox',
                 default: true,
-                help: 'Displays XP/hr rates, rankings, and a weekly chart on the Guild Overview, Members, and Guild Leaderboard tabs. Disable the standalone Guild XP/h userscript if using this.',
+                help: 'Displays XP/hr rates, rankings, and a weekly chart on the Guild Overview and Members tabs. Disable the standalone Guild XP/h userscript if using this.',
             },
             guildIdleDisplay: {
                 id: 'guildIdleDisplay',
@@ -2799,17 +2799,17 @@ export const settingsGroups = {
         settings: {
             leaderboardXPTracker: {
                 id: 'leaderboardXPTracker',
-                label: 'Track player XP over time from Leaderboard',
+                label: 'Track player and guild XP over time from Leaderboard',
                 type: 'checkbox',
                 default: true,
-                help: 'Records player XP from leaderboard WebSocket messages for XP/hr calculations on the Leaderboard panel.',
+                help: 'Records player and guild XP from leaderboard WebSocket messages for XP/hr calculations on the Leaderboard panel.',
             },
             leaderboardXPDisplay: {
                 id: 'leaderboardXPDisplay',
                 label: 'Show XP/hr columns on Leaderboard',
                 type: 'checkbox',
                 default: true,
-                help: 'Adds Last XP/h and Last day XP/h columns to the player Leaderboard panel.',
+                help: 'Adds Last XP/h and Last day XP/h columns to the player and guild boards of the Leaderboard panel.',
             },
             leaderboardCycleButtons: {
                 id: 'leaderboardCycleButtons',
