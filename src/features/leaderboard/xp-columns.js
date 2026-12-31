@@ -8,7 +8,8 @@ import { translateGameName } from '../../utils/game-i18n.js';
  * @param {string} cssPrefix
  * @param {Array<{lastXPH:number,lastDayXPH:number}>} stats - In displayed row order
  * @param {number} insertAfter
- * @param {{last?:boolean, daily?:boolean, skipFirst?:boolean}} [options]
+ * @param {{last?:boolean, daily?:boolean, skipFirst?:boolean, firstRepeats?:number}} [options] - firstRepeats:
+ *   index of the row that the first row repeats (-1 for none); the pair takes one place in the ranking
  * @returns {number} Number of columns requested
  */
 export function addXPColumns(
@@ -16,16 +17,20 @@ export function addXPColumns(
     cssPrefix,
     stats,
     insertAfter,
-    { last = true, daily = true, skipFirst = false } = {}
+    { last = true, daily = true, skipFirst = false, firstRepeats = -1 } = {}
 ) {
     let offset = 0;
     const addRate = (key, name) => {
         const data = stats.map((row) => row[key]);
-        const order = data.map((_, index) => index).sort((a, b) => data[b] - data[a]);
+        const order = data
+            .map((_, index) => index)
+            .filter((index) => index > 0 || firstRepeats < 0)
+            .sort((a, b) => data[b] - data[a]);
         const ranks = [];
         order.forEach((index, rank) => {
             ranks[index] = rank + 1;
         });
+        if (firstRepeats > 0) ranks[0] = ranks[firstRepeats];
         addColumn(tableEl, cssPrefix, {
             name,
             insertAfter: insertAfter + offset,
@@ -59,11 +64,12 @@ export function renderXPLeaderboard(tableEl, cssPrefix, getStats) {
     const theadTr = tableEl.querySelector('thead tr');
     if (!theadTr) return;
 
-    const stats = rows.map((row) => {
-        const name = row.children[1]?.textContent?.trim();
-        return name ? getStats(name) : { lastXPH: 0, lastDayXPH: 0 };
+    const names = rows.map((row) => row.children[1]?.textContent?.trim());
+    const stats = names.map((name) => (name ? getStats(name) : { lastXPH: 0, lastDayXPH: 0 }));
+    addXPColumns(tableEl, cssPrefix, stats, theadTr.children.length - 1, {
+        skipFirst: true,
+        firstRepeats: names[0] ? names.indexOf(names[0], 1) : -1,
     });
-    addXPColumns(tableEl, cssPrefix, stats, theadTr.children.length - 1, { skipFirst: true });
     // The header label is localized by the game (zh: 排名), so match both languages.
     const rankLabel = translateGameName('leaderboardPanel', 'rank', 'Rank');
     const rankHeader = Array.from(theadTr.children).find(
