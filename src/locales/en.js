@@ -2666,7 +2666,7 @@ export default {
         craftItemName: (p) => `Craft ${p.itemName}`,
         decomposeValueLine: (p) => `Decompose Value: ${p.ask} / ${p.bid}`,
         dropNoPriceLine: (p) => `• ${p.itemName} (${p.dropRate}): ${p.avgCount} avg → No price data`,
-        dropWithPriceLine: (p) => `• ${p.itemName} (${p.dropRate}%): ${p.avgCount} avg → ${p.value}`,
+        dropWithPriceLine: (p) => `• ${p.itemName} (${p.dropRate}): ${p.avgCount} avg → ${p.value}`,
         effLine: (p) => `Eff: ${p.ask} / ${p.bid}`,
         expectedReturnLine: (p) => `Expected Return: ${p.value}`,
         expectedValueHeaderLabel: 'EXPECTED VALUE',
