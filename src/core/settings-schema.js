@@ -783,12 +783,6 @@ export const settingsGroups = {
                 type: 'checkbox',
                 default: true,
             },
-            expectedValue_includeCowbells: {
-                id: 'expectedValue_includeCowbells',
-                label: 'Include cowbell value in expected value calculations',
-                type: 'checkbox',
-                default: true,
-            },
             expectedValue_otherSideFallback: {
                 id: 'expectedValue_otherSideFallback',
                 label: 'Opened Loot: price a drop with no bid at its ask (and no ask at its bid)',

@@ -4,7 +4,6 @@
  */
 
 import marketAPI from '../../api/marketplace.js';
-import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import { calculateDungeonTokenValue, DUNGEON_TOKEN_HRIDS } from '../../utils/token-valuation.js';
 import { getItemPriceOutlierInfo } from '../../utils/market-data.js';
@@ -12,7 +11,7 @@ import { resolveShopRedemptionValue, resolveCurrencyValue } from '../../utils/sh
 import { getCustomPrice } from '../settings/custom-price-overrides.js';
 import { calculatePriceAfterTax } from '../../utils/profit-helpers.js';
 import { calculateEVBatch } from '../../utils/ev-worker-manager.js';
-import { COWBELL_BAG_HRID, COWBELL_BAG_TAX, MARKET_TAX } from '../../utils/profit-constants.js';
+import { COWBELL_BAG_HRID, MARKET_TAX } from '../../utils/profit-constants.js';
 import { getItemName } from '../../utils/game-i18n.js';
 import { getCapeBaseValue, isRefinedCape, isUntradableCape } from '../../utils/untradable-cape.js';
 
@@ -243,25 +242,10 @@ class ExpectedValueCalculator {
             return { value: 1, source: 'coin', needsTax: false, isOutlier: false };
         }
 
-        // Special case: Cowbell (use bag price ÷ 10, with 18% tax)
+        // Special case: Cowbell. Loose cowbells can't be sold and don't buy anything from the market,
+        // so they carry no coin value. Containers report them as a count (see getExpectedCowbells).
         if (itemHrid === this.COWBELL_HRID) {
-            if (!config.getSetting('expectedValue_includeCowbells')) {
-                return { value: 0, source: 'cowbell', needsTax: false, isOutlier: false };
-            }
-            // Get Cowbell Bag price using profit context (sell side - you're selling the bag)
-            const bagPriceInfo = getItemPriceOutlierInfo(this.COWBELL_BAG_HRID, { context: 'profit', side: 'sell' });
-            const bagValue = bagPriceInfo.value || 0;
-
-            if (bagValue > 0) {
-                // Apply 18% market tax (Cowbell Bag only), then divide by 10
-                return {
-                    value: calculatePriceAfterTax(bagValue, COWBELL_BAG_TAX) / 10,
-                    source: 'cowbell',
-                    needsTax: false,
-                    isOutlier: bagPriceInfo.isOutlier,
-                };
-            }
-            return null; // No bag price available
+            return { value: 0, source: 'cowbell', needsTax: false, isOutlier: false };
         }
 
         // Special case: Dungeon Tokens (calculate value from shop items). A token only turns into
@@ -372,9 +356,6 @@ class ExpectedValueCalculator {
         }
 
         if (itemHrid === this.COWBELL_HRID) {
-            if (!config.getSetting('expectedValue_includeCowbells')) {
-                return { value: 0, source: 'cowbell', isOutlier: false };
-            }
             const bagPriceInfo = getItemPriceOutlierInfo(this.COWBELL_BAG_HRID, { context: 'profit', side: 'buy' });
             const bagValue = bagPriceInfo.value || 0;
             return bagValue > 0 ? { value: bagValue / 10, source: 'cowbell', isOutlier: bagPriceInfo.isOutlier } : null;
@@ -463,9 +444,26 @@ class ExpectedValueCalculator {
             itemName: getItemName(itemHrid, itemDetails.name),
             itemHrid,
             expectedValue: expectedReturn,
+            expectedCowbells: this.getExpectedCowbells(itemHrid),
             drops,
             hasOutlierPrices: drops.some((drop) => drop.isOutlier),
         };
+    }
+
+    /**
+     * Average number of cowbells one container gives, counting the containers inside it.
+     * @param {string} containerHrid - Container item HRID
+     * @param {number} [depth=0] - Nesting depth, capped like the container value convergence
+     * @returns {number} Expected cowbell count
+     */
+    getExpectedCowbells(containerHrid, depth = 0) {
+        const dropTable = dataManager.getInitClientData()?.openableLootDropMap?.[containerHrid];
+        if (!dropTable || depth >= this.CONVERGENCE_ITERATIONS) return 0;
+
+        return dropTable.reduce((total, { itemHrid, dropRate = 0, minCount = 0, maxCount = 0 }) => {
+            const perItem = itemHrid === this.COWBELL_HRID ? 1 : this.getExpectedCowbells(itemHrid, depth + 1);
+            return total + (perItem > 0 ? ((dropRate * (minCount + maxCount)) / 2) * perItem : 0);
+        }, 0);
     }
 
     /**

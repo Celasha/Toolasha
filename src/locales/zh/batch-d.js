@@ -208,6 +208,7 @@ export default {
         dropNoPriceLine: (p) => `• ${p.itemName}（${p.dropRate}）：平均 ${p.avgCount} → 暂无价格数据`,
         dropWithPriceLine: (p) => `• ${p.itemName}（${p.dropRate}%）：平均 ${p.avgCount} → ${p.value}`,
         effLine: (p) => `有效：${p.ask} / ${p.bid}`,
+        expectedCowbellsLine: (p) => `预期牛铃：${p.count}`,
         expectedReturnLine: (p) => `预期回报：${p.value}`,
         expectedValueHeaderLabel: '预期价值',
         foundInLabel: '出现于：',

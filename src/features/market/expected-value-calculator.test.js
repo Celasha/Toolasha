@@ -106,26 +106,14 @@ describe('resolveSellSideValue', () => {
         });
     });
 
-    test('Cowbell resolves to bag sell price / 10 after 18% tax, never taxed again by caller', () => {
+    test('Cowbell has no coin value, whatever the bag sells for', () => {
         mockGetItemPrice.mockReturnValue(100);
-        const result = expectedValueCalculator.resolveSellSideValue('/items/cowbell');
-        expect(mockGetItemPrice).toHaveBeenCalledWith('/items/bag_of_10_cowbells', { context: 'profit', side: 'sell' });
-        expect(result).toEqual({ value: 8.2, source: 'cowbell', needsTax: false, isOutlier: false });
-    });
-
-    test('Cowbell resolves to 0 when the include-cowbells setting is off', () => {
-        mockGetSetting.mockReturnValue(false);
         expect(expectedValueCalculator.resolveSellSideValue('/items/cowbell')).toEqual({
             value: 0,
             source: 'cowbell',
             needsTax: false,
             isOutlier: false,
         });
-    });
-
-    test('Cowbell resolves to null when no bag price is available', () => {
-        mockGetItemPrice.mockReturnValue(null);
-        expect(expectedValueCalculator.resolveSellSideValue('/items/cowbell')).toBeNull();
     });
 
     test('dungeon token valuation requires tax on the eventual sale', () => {
@@ -556,6 +544,28 @@ describe('resolveBuySideValue', () => {
     });
 });
 
+describe('getExpectedCowbells', () => {
+    test('counts cowbells in the container and in the containers inside it', () => {
+        mockGetInitClientData.mockReturnValue({
+            openableLootDropMap: {
+                '/items/constellation_chest': [
+                    { itemHrid: '/items/sunstone', dropRate: 0.5, minCount: 3, maxCount: 5 },
+                    { itemHrid: '/items/large_treasure_chest', dropRate: 0.3, minCount: 4, maxCount: 6 },
+                ],
+                '/items/large_treasure_chest': [
+                    { itemHrid: '/items/cowbell', dropRate: 0.1, minCount: 5, maxCount: 10 },
+                    { itemHrid: '/items/cowbell', dropRate: 0.01, minCount: 40, maxCount: 80 },
+                ],
+                '/items/loop': [{ itemHrid: '/items/loop', dropRate: 1, minCount: 1, maxCount: 1 }],
+            },
+        });
+        expect(expectedValueCalculator.getExpectedCowbells('/items/large_treasure_chest')).toBeCloseTo(1.35);
+        expect(expectedValueCalculator.getExpectedCowbells('/items/constellation_chest')).toBeCloseTo(2.025);
+        expect(expectedValueCalculator.getExpectedCowbells('/items/loop')).toBe(0);
+        expect(expectedValueCalculator.getExpectedCowbells('/items/sunstone')).toBe(0);
+    });
+});
+
 describe('getDropPrice regression (must match resolveSellSideValue().value exactly)', () => {
     test('Coin', () => {
         expect(expectedValueCalculator.getDropPrice('/items/coin')).toBe(1);
@@ -563,7 +573,7 @@ describe('getDropPrice regression (must match resolveSellSideValue().value exact
 
     test('Cowbell', () => {
         mockGetItemPrice.mockReturnValue(100);
-        expect(expectedValueCalculator.getDropPrice('/items/cowbell')).toBeCloseTo(8.2);
+        expect(expectedValueCalculator.getDropPrice('/items/cowbell')).toBe(0);
     });
 
     test('dungeon token', () => {

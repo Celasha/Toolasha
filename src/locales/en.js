@@ -2668,6 +2668,7 @@ export default {
         dropNoPriceLine: (p) => `• ${p.itemName} (${p.dropRate}): ${p.avgCount} avg → No price data`,
         dropWithPriceLine: (p) => `• ${p.itemName} (${p.dropRate}%): ${p.avgCount} avg → ${p.value}`,
         effLine: (p) => `Eff: ${p.ask} / ${p.bid}`,
+        expectedCowbellsLine: (p) => `Expected Cowbells: ${p.count}`,
         expectedReturnLine: (p) => `Expected Return: ${p.value}`,
         expectedValueHeaderLabel: 'EXPECTED VALUE',
         foundInLabel: 'Found in:',
@@ -3453,7 +3454,6 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 },
             },
             expectedValue_respectPricingMode: { label: 'Use pricing mode for expected value calculations' },
-            expectedValue_includeCowbells: { label: 'Include cowbell value in expected value calculations' },
             expectedValue_otherSideFallback: {
                 label: 'Opened Loot: price a drop with no bid at its ask (and no ask at its bid)',
                 help: 'When a drop has no price on the side used for selling, Opened Loot values it at the other side of the market instead of leaving Expected partial and Luck blank. Asking prices are optimistic for something you would have to sell.',
