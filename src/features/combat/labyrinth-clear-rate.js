@@ -115,6 +115,12 @@ const AUTOMATION_ROW_CSS = `
     min-width: 5.5em;
     text-align: right;
 }
+/* The game gives the number field a maximum width but no minimum, so a crowded cell collapses it.
+   Also declared in labyrinth-best-level.js, so either feature alone protects it. */
+[class*="LabyrinthPanel_thresholdInputContainer"] {
+    flex-shrink: 0;
+    min-width: 3.5rem;
+}
 [class*="LabyrinthPanel_skipThreshold"] > span:first-child {
     display: inline-block;
     min-width: 3.5em;

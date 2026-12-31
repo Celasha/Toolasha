@@ -64,6 +64,10 @@ class LabyrinthBestLevel {
             [class*="LabyrinthPanel_automationContent"] { max-width: 36rem !important; }
             [class*="LabyrinthPanel_skipThreshold"] { display: flex; align-items: center; }
             .mwi-labyrinth-best { order: 99; min-width: 9em; text-align: right; }
+            /* The game gives the number field a maximum width but no minimum, so a crowded cell collapses it */
+            [class*="LabyrinthPanel_thresholdInputContainer"] { flex-shrink: 0; min-width: 3.5rem; }
+            /* Make room for the edit controls while a row is being edited */
+            [class*="LabyrinthPanel_skipThreshold"]:has([class*="LabyrinthPanel_thresholdInputContainer"]) .mwi-labyrinth-best { display: none; }
         `;
         document.head.appendChild(this.styleEl);
 
