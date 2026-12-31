@@ -288,6 +288,10 @@ export default {
                 label: '动作面板：制作方案任务模式',
                 help: '强制执行最后一步制作（以获得任务进度），但若直接购买中间材料更便宜则允许购买。',
             },
+            actionPanel_craftingPlanUseEquipped: {
+                label: '动作面板：制作方案使用已装备物品进行升级',
+                help: '当升级需要的物品是你正在穿戴或背包中的强化装备时，不再将其列入购物清单和制作步骤。',
+            },
             actionPanel_craftingPlanTimeCost: {
                 label: '动作面板：制作方案时间成本',
                 help: '在决定购买还是制作时计入制作的时间成本，用你的金币/时价值判断制作是否值得。',

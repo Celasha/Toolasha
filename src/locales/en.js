@@ -2122,6 +2122,9 @@ export default {
         buyRawMaterialsOnlyLabel: 'Buy raw materials only',
         noProcessingLabel: 'No processing (buy intermediates)',
         taskModeLabel: 'Task mode (force last step)',
+        useEquippedLabel: 'Use my equipped item for upgrades',
+        usingEquippedUpgrade: (p) => `Using your equipped ${p.name}: unequip it before crafting`,
+        usingHeldUpgrade: (p) => `Using your ${p.name} from inventory for the upgrade`,
         factorTimeCostLabel: 'Factor in time cost',
         strategyBuyFromMarket: 'Buy from market',
         strategyCraftFromMaterials: 'Craft from materials',
@@ -3378,6 +3381,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             actionPanel_craftingPlanTaskMode: {
                 label: 'Action panel: Crafting plan task mode',
                 help: 'Forces the final craft step (for task credit) but allows buying intermediate materials if cheaper.',
+            },
+            actionPanel_craftingPlanUseEquipped: {
+                label: 'Action panel: Crafting plan uses your equipped item for upgrades',
+                help: 'When an upgrade needs an item you are wearing, or hold as an enhanced copy, leaves it out of the shopping list and crafting steps.',
             },
             actionPanel_craftingPlanTimeCost: {
                 label: 'Action panel: Crafting plan time cost',

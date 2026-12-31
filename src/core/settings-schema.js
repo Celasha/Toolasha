@@ -630,6 +630,13 @@ export const settingsGroups = {
                 default: false,
                 help: 'Forces the final craft step (for task credit) but allows buying intermediate materials if cheaper.',
             },
+            actionPanel_craftingPlanUseEquipped: {
+                id: 'actionPanel_craftingPlanUseEquipped',
+                label: 'Action panel: Crafting plan uses your equipped item for upgrades',
+                type: 'checkbox',
+                default: true,
+                help: 'When an upgrade needs an item you are wearing, or hold as an enhanced copy, leaves it out of the shopping list and crafting steps.',
+            },
             actionPanel_craftingPlanTimeCost: {
                 id: 'actionPanel_craftingPlanTimeCost',
                 label: 'Action panel: Crafting plan time cost',

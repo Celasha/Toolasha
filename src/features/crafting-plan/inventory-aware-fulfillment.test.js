@@ -36,7 +36,8 @@ vi.mock('../../utils/action-calculator.js', () => ({
 }));
 vi.mock('../../utils/efficiency.js', () => ({ calculateEfficiencyMultiplier: vi.fn(() => 1) }));
 
-const { computeInventoryAwareMissingMaterials } = await import('./inventory-aware-fulfillment.js');
+const { computeInventoryAwareMissingMaterials, findHeldUpgradeItems, removeHeldUpgrades } =
+    await import('./inventory-aware-fulfillment.js');
 const { getItemPriceOutlierInfo } = await import('../../utils/market-data.js');
 
 /** Build an itemDetailMap entry. Non-tradeable by default so craft is the only viable strategy. */
@@ -594,5 +595,64 @@ describe('CP-MM19: circular/depth guard preserved', () => {
             umbralParams({ rootActionHrid: ROOT_ACTION, rootItemHrid: ROOT })
         );
         expect(materials).toMatchObject([{ itemHrid: levelItem(15), missing: 1 }]);
+    });
+});
+
+describe('held upgrade items (worn or enhanced)', () => {
+    function worn(level = 0) {
+        mockDataManager.getEquipment.mockReturnValue(
+            new Map([['/item_locations/body', { itemHrid: BEAST_TUNIC, enhancementLevel: level }]])
+        );
+    }
+
+    test('a worn upgrade item is not bought again', () => {
+        setUmbralFixture();
+        worn(5);
+        const heldUpgrades = findHeldUpgradeItems();
+        expect(heldUpgrades.get(BEAST_TUNIC)).toEqual({ level: 5, equipped: true });
+
+        const materials = computeInventoryAwareMissingMaterials(umbralParams({ heldUpgrades }));
+
+        expect(materials.map((m) => m.itemHrid)).toEqual([HIDE]);
+    });
+
+    test('it fills only one upgrade slot', () => {
+        setUmbralFixture();
+        worn();
+
+        const materials = computeInventoryAwareMissingMaterials(
+            umbralParams({ numActions: 3, heldUpgrades: findHeldUpgradeItems() })
+        );
+
+        expect(materials.find((m) => m.itemHrid === BEAST_TUNIC).missing).toBe(2);
+    });
+
+    test('an enhanced inventory copy counts once it is unequipped', () => {
+        setUmbralFixture();
+        mockDataManager.getInventory.mockReturnValue([
+            { itemHrid: BEAST_TUNIC, count: 1, itemLocationHrid: '/item_locations/inventory', enhancementLevel: 3 },
+        ]);
+
+        expect(findHeldUpgradeItems().get(BEAST_TUNIC)).toEqual({ level: 3, equipped: false });
+    });
+
+    test('the plan copy drops the held upgrade and leaves the original alone', () => {
+        setUmbralFixture();
+        worn();
+        const node = (itemHrid, children = [], actionHrid = null) => ({
+            itemHrid,
+            actionHrid,
+            quantity: 1,
+            totalCost: 1,
+            actionsNeeded: 1,
+            children,
+        });
+        const plan = node(TUNIC, [node(LEATHER), node(BEAST_TUNIC)], TUNIC_ACTION);
+
+        const result = removeHeldUpgrades(plan, findHeldUpgradeItems(), new Map());
+
+        expect(result.plan.children.map((c) => c.itemHrid)).toEqual([LEATHER]);
+        expect(plan.children).toHaveLength(2);
+        expect([...result.used.keys()]).toEqual([BEAST_TUNIC]);
     });
 });

@@ -10,7 +10,12 @@ import domObserver from '../../core/dom-observer.js';
 import dataManager from '../../core/data-manager.js';
 import { marketplaceSession, MARKETPLACE_OWNER } from '../../core/marketplace-session.js';
 import { computeBestCraftingPlan } from './crafting-plan-calculator.js';
-import { buildInventoryLedger, computeInventoryAwareMissingMaterials } from './inventory-aware-fulfillment.js';
+import {
+    buildInventoryLedger,
+    computeInventoryAwareMissingMaterials,
+    findHeldUpgradeItems,
+    removeHeldUpgrades,
+} from './inventory-aware-fulfillment.js';
 import {
     getCraftMetrics,
     createPlanDivider,
@@ -250,6 +255,7 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     const buyIntermediates = config.getSetting('actionPanel_craftingPlanBuyIntermediates');
     const noProcessing = config.getSetting('actionPanel_craftingPlanNoProcessing');
     const taskMode = config.getSetting('actionPanel_craftingPlanTaskMode');
+    const useEquipped = config.getSetting('actionPanel_craftingPlanUseEquipped');
     const timeCostEnabled = config.getSetting('actionPanel_craftingPlanTimeCost');
     const goldPerHour = Number(config.getSettingValue('actionPanel_craftingPlanGoldPerHour', 0)) || 0;
 
@@ -281,6 +287,14 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     if (plan.craftCost === null) return null;
 
     const craftMetrics = getCraftMetrics(plan);
+
+    // Costs above price the whole item; the lists below leave out upgrades the player already holds
+    const { plan: listPlan, used: heldUsed } = removeHeldUpgrades(
+        plan,
+        useEquipped ? findHeldUpgradeItems() : new Map(),
+        buildInventoryLedger()
+    );
+    const listMetrics = heldUsed.size > 0 ? getCraftMetrics(listPlan) : craftMetrics;
 
     const content = document.createElement('div');
 
@@ -372,6 +386,7 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     );
     option(t('craftingPlanDisplay.noProcessingLabel'), 'actionPanel_craftingPlanNoProcessing', noProcessing);
     option(t('craftingPlanDisplay.taskModeLabel'), 'actionPanel_craftingPlanTaskMode', taskMode);
+    option(t('craftingPlanDisplay.useEquippedLabel'), 'actionPanel_craftingPlanUseEquipped', useEquipped);
 
     const goldInput = document.createElement('input');
     goldInput.type = 'number';
@@ -406,7 +421,7 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
     timeCostRow.appendChild(goldLabel);
 
     function finishSection(refreshInventory) {
-        const costText = formatCraftingPlanSummary(plan, craftMetrics.totalCraftSeconds);
+        const costText = formatCraftingPlanSummary(plan, listMetrics.totalCraftSeconds);
         const section = createCollapsibleSection(
             '',
             t('craftingPlanDisplay.bestCraftingPlanTitle'),
@@ -434,11 +449,22 @@ function buildPlanUI(actionHrid, panel, onToggle, defaultOpen = false) {
             buyRawOnly: buyIntermediates,
             timeCostPerHour: timeCostEnabled ? goldPerHour : 0,
             skipProcessing: noProcessing,
+            heldUpgrades: useEquipped ? findHeldUpgradeItems() : undefined,
         });
 
+    for (const [itemHrid, { level, equipped }] of heldUsed) {
+        const note = document.createElement('div');
+        note.style.cssText = 'font-size: 0.85em; color: #fbbf24; margin-bottom: 4px;';
+        const item = getItemName(itemHrid, dataManager.getItemDetails(itemHrid)?.name || itemHrid);
+        const name = level > 0 ? `${item} +${level}` : item;
+        const key = equipped ? 'usingEquippedUpgrade' : 'usingHeldUpgrade';
+        note.textContent = t(`craftingPlanDisplay.${key}`, { name });
+        content.appendChild(note);
+    }
+
     // === Shopping List + Crafting Steps (shared renderer, also used by Combat Stats) ===
-    const breakdown = renderCraftingPlanBreakdown(plan, {
-        craftMetrics,
+    const breakdown = renderCraftingPlanBreakdown(listPlan, {
+        craftMetrics: listMetrics,
         getInventoryProgress: () =>
             buildInventoryProgress((craft, owned) => computeFulfillment(requestedActions, craft, owned)),
         onShoppingListRendered: (shoppingListContainer) => {
