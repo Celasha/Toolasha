@@ -2680,7 +2680,7 @@ export default {
         levelLine: (p) => `Level: ${p.level}`,
         materialHeader: 'Material',
         maxLevelReachedLabel: 'Max Level Reached',
-        netAfterKeyLine: (p) => `Net after key: ${p.value}`,
+        netAfterKeyLine: (p) => `Net after ${p.count > 1 ? 'keys' : 'key'}: ${p.value}`,
         netLine: (p) => `Net: ${p.perHour}/hr (${p.perDay}/day)`,
         netValueLine: (p) => `Net Value: ${p.value}`,
         priceLine: (p) => `Price: ${p.ask} / ${p.bid}${p.total}`,

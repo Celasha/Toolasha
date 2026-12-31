@@ -160,14 +160,32 @@ describe('TooltipPrices.handleTooltip expected value pricing', () => {
         expect(mockCalculateExpectedValue).toHaveBeenCalledWith('/items/purdoras_box_combat', { allowIndirect });
     });
 
-    test('deducts the dungeon key once and attaches its warning to the key row', async () => {
+    test('deducts both the entry key and the chest key from a regular dungeon chest', async () => {
         mockSettings.itemTooltip_expectedValue = true;
         vi.spyOn(tooltipPrices, 'extractItemHridFromName').mockReturnValue('/items/pirate_chest');
+        mockCalculateExpectedValue.mockReturnValue({ expectedValue: 150, drops: [] });
+        getKeyPriceInfo.mockImplementation((hrid) =>
+            hrid === '/items/pirate_entry_key' ? { price: 50, isOutlier: true } : { price: 30, isOutlier: false }
+        );
+        const tip = buildContainerTooltip();
+        await tooltipPrices.handleTooltip(tip);
+        expect(getKeyPriceInfo.mock.calls).toEqual([['/items/pirate_entry_key'], ['/items/pirate_chest_key']]);
+        const ev = tip.querySelector('.market-ev-injected');
+        const warnings = ev.querySelectorAll('[title="outlier-tooltip"]');
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0].parentElement.textContent).toBe('Key 50 ⚠');
+        expect(ev.textContent).toContain('Key 30');
+        expect(ev.textContent).toContain('Net 70');
+    });
+
+    test('deducts only the chest key from a refinement chest and attaches its warning to the key row', async () => {
+        mockSettings.itemTooltip_expectedValue = true;
+        vi.spyOn(tooltipPrices, 'extractItemHridFromName').mockReturnValue('/items/pirate_refinement_chest');
         mockCalculateExpectedValue.mockReturnValue({ expectedValue: 150, drops: [] });
         getKeyPriceInfo.mockReturnValue({ price: 30, isOutlier: true });
         const tip = buildContainerTooltip();
         await tooltipPrices.handleTooltip(tip);
-        expect(getKeyPriceInfo).toHaveBeenCalledWith('/items/pirate_chest_key');
+        expect(getKeyPriceInfo.mock.calls).toEqual([['/items/pirate_chest_key']]);
         const ev = tip.querySelector('.market-ev-injected');
         expect(ev.querySelector('[title="outlier-tooltip"]').parentElement.textContent).toBe('Key 30 ⚠');
         expect(ev.textContent).toContain('Net 120');
