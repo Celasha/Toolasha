@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.44.0](https://github.com/Celasha/Toolasha/compare/v3.43.2...v3.44.0) (2026-12-31)
+
+### Features
+
+- add buttons that step through the skilling and combat leaderboards ([a0f6560](https://github.com/Celasha/Toolasha/commit/a0f6560c5f4f171daade86bcd4262ab46776fb16))
+
+### Bug Fixes
+
+- correct the XP/h rates on the player leaderboards ([32b7a8a](https://github.com/Celasha/Toolasha/commit/32b7a8a0af3936ddfae105048a300872bd5de1ff))
+- count your equipped item toward upgrades in the crafting plan ([a802e13](https://github.com/Celasha/Toolasha/commit/a802e1357946edbd904027f81f1dca5392ccf934))
+- give the player their own XP/h on every leaderboard ([524d4fe](https://github.com/Celasha/Toolasha/commit/524d4fee9d701f4966974c86670d122e0f7fb887))
+- keep the labyrinth skip level field visible while editing ([daa5db9](https://github.com/Celasha/Toolasha/commit/daa5db9beca69cf854c982c15a9bb1e03b7eca44))
+- make the house and shrine popups usable on phones ([f3d0bc3](https://github.com/Celasha/Toolasha/commit/f3d0bc34417aadedf17ea2916371710f65965875))
+
 ## [3.43.2](https://github.com/Celasha/Toolasha/compare/v3.43.1...v3.43.2) (2026-12-30)
 
 ### Bug Fixes
