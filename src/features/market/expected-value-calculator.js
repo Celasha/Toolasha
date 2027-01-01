@@ -314,6 +314,16 @@ class ExpectedValueCalculator {
                     }
                 }
             }
+            // An untradable cape is worth what the cape setting says (nothing by default), never its
+            // token price: nobody can sell one for that. Never taxed, for the same reason.
+            if (isUntradableCape(itemHrid) && !isRefinedCape(itemHrid)) {
+                return {
+                    value: getCapeBaseValue('sell'),
+                    source: 'untradableCape',
+                    needsTax: false,
+                    isOutlier: false,
+                };
+            }
             // Tier-3 hook: let the shop chain value openable, unpriced outputs (e.g. task chests)
             // from the converged container cache - a plain map read, never a recursive valuation.
             const containerValueLookup = (hrid) => this.containerCache.get(hrid) ?? 0;
@@ -333,14 +343,7 @@ class ExpectedValueCalculator {
             // Purdora's boxes) - value it at its own best tradeable redemption. Shop currencies are
             // not market-relistable, so no tax applies (same contract as shopRedemption above).
             const currency = resolveCurrencyValue(itemHrid, { containerValueLookup });
-            if (!currency) {
-                // Last resort for an untradable cape whose shop redemption could not be valued:
-                // the cape setting's assumed value (nothing by default). Never taxed - it can't be sold.
-                const capeValue = isUntradableCape(itemHrid) && !isRefinedCape(itemHrid) ? getCapeBaseValue('sell') : 0;
-                return capeValue > 0
-                    ? { value: capeValue, source: 'untradableCape', needsTax: false, isOutlier: false }
-                    : null;
-            }
+            if (!currency) return null;
             return {
                 value: currency.value,
                 source: 'specialCurrency',
