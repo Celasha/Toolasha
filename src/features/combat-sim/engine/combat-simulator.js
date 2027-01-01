@@ -551,7 +551,10 @@ class CombatSimulator {
                 source = parryTarget;
             }
 
-            const attackResult = CombatUtilities.processAttack(source, target);
+            // Mayhem and Pierce have a bonus on the last living enemy, also when it is the only one.
+            // A parried swing is the parrier's attack, so it gets neither.
+            const lastEnemy = event.source.isPlayer && !parryTarget && i === aliveTargets.length - 1;
+            const attackResult = CombatUtilities.processAttack(source, target, null, lastEnemy);
             if (this.zone.isDungeon && target.isPlayer && attackResult.didHit && attackResult.damageDone > 0) {
                 const log = this.buildCombatLog(
                     source,
