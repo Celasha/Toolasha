@@ -322,6 +322,28 @@ describe('Metz export - skilling/owned blocks', () => {
         expect(teammate.inParty).toBe(true);
     });
 
+    test('carries the game mode of yourself and of a teammate', async () => {
+        const overrides = { partyInfo: { partySlotMap: { a: { characterID: 'party-1' } } } };
+        mocks.characterData = baseCharacter({
+            ...overrides,
+            character: { id: 'self-1', name: 'Self', gameMode: 'ironcow' },
+        });
+        mocks.partySharableCharacter = { ...mocks.partySharableCharacter, gameMode: 'legacy_ironcow' };
+
+        const team = await constructMetzTeamExport();
+
+        expect(team.find((p) => p.name === 'Self').gameMode).toBe('ironcow');
+        expect(team.find((p) => p.name === 'Teammate').gameMode).toBe('legacy_ironcow');
+    });
+
+    test('leaves the game mode out when the data does not say', async () => {
+        mocks.characterData = baseCharacter();
+
+        const character = await constructMetzCharacterExport();
+
+        expect('gameMode' in character).toBe(false);
+    });
+
     test('self inParty reflects current party membership', async () => {
         mocks.characterData = baseCharacter({
             partyInfo: { partySlotMap: { a: { characterID: 'self-1' } } },
