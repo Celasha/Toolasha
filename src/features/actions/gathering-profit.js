@@ -126,6 +126,7 @@ export async function calculateGatheringProfit(actionHrid, options = {}) {
         efficiencyMultiplier,
     } = effCtx;
 
+    const abundance = effCtx.talismanEffects?.abundance || 0;
     const { totalEfficiency, levelEfficiency } = efficiencyBreakdown;
     const {
         gatheringTea = 0,
@@ -173,7 +174,8 @@ export async function calculateGatheringProfit(actionHrid, options = {}) {
         const resolvedRawPrice = rawPrice ?? 0;
         // Apply gathering quantity bonus to drop amounts
         const baseAvgAmount = (drop.minCount + drop.maxCount) / 2;
-        const avgAmountPerAction = baseAvgAmount * (1 + totalGathering);
+        // Abundance triples the gathered resources when it procs
+        const avgAmountPerAction = baseAvgAmount * (1 + totalGathering) * (1 + 2 * abundance);
 
         // Check if this item has a Processing Tea conversion (using cache for O(1) lookup)
         // Processing Tea only applies to: Milk→Cheese, Log→Lumber, Cotton/Flax/Bamboo/Cocoon/Radiant→Fabric
@@ -299,6 +301,7 @@ export async function calculateGatheringProfit(actionHrid, options = {}) {
         bonusRevenue, // Essence and rare find details
         gourmetBonus, // Gourmet bonus percentage
         processingBonus, // Processing Tea chance (as decimal)
+        abundance: abundance, // Abundance talisman chance
         processingRevenueBonus, // Extra revenue from Processing conversions
         processingConversions, // Array of conversion details {rawItem, processedItem, valueGain}
         processingRevenueBonusPerAction, // Processing bonus per action

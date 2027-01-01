@@ -6,6 +6,7 @@
 import config from '../core/config.js';
 import dataManager from '../core/data-manager.js';
 import { parseArtisanBonus, getDrinkConcentration } from './tea-parser.js';
+import { getDrinkEffectConcentration } from './talisman-effects.js';
 import { getEnhancingParams } from './enhancement-config.js';
 import { calculateEnhancement } from './enhancement-calculator.js';
 import { resolveActionContext } from './action-context.js';
@@ -214,9 +215,10 @@ export function calculateArtisanBonus(actionDetails) {
             return 0;
         }
 
-        const { equipment, drinks: activeDrinks } = resolveActionContext(actionDetails.type);
+        const context = resolveActionContext(actionDetails.type);
         const itemDetailMap = gameData.itemDetailMap || {};
-        const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+        const drinkConcentration = getDrinkEffectConcentration(actionDetails.type, context, itemDetailMap);
+        const activeDrinks = context.drinks;
 
         return parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
     } catch (error) {
@@ -315,6 +317,7 @@ export function calculateEnhancementMaterialRequirements(
         protectFrom: effectiveProtect,
         blessedTea: params.teas.blessed,
         guzzlingBonus: params.guzzlingBonus,
+        conservation: params.conservation,
     });
 
     const inventory = dataManager.getInventory();

@@ -220,6 +220,7 @@ export function calculateEnhancementPredictions(itemHrid, startLevel, targetLeve
             protectFrom,
             blessedTea: hasBlessed,
             guzzlingBonus: params.guzzlingBonus,
+            conservation: params.conservation,
         });
 
         if (!result) {

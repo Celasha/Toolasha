@@ -21,7 +21,9 @@ import {
 } from '../../utils/formatters.js';
 import { getItemPrice, getItemPrices, getItemPriceOutlierInfo } from '../../utils/market-data.js';
 import { getItemName } from '../../utils/game-i18n.js';
-import { parseArtisanBonus, getDrinkConcentration } from '../../utils/tea-parser.js';
+import { parseArtisanBonus } from '../../utils/tea-parser.js';
+import { getDrinkEffectConcentration } from '../../utils/talisman-effects.js';
+import { getWornTalismans } from '../../utils/action-context.js';
 import { parseItemCount } from '../../utils/number-parser.js';
 import { MARKET_TAX } from '../../utils/profit-constants.js';
 import marketAPI from '../../api/marketplace.js';
@@ -323,6 +325,7 @@ function calculateCostForStrategy(targetLevel, protectFrom, itemLevel, config, p
             protectFrom,
             blessedTea: config.teas.blessed,
             guzzlingBonus: config.guzzlingBonus,
+            conservation: config.conservation,
         };
 
         // Calculate enhancement statistics
@@ -724,7 +727,11 @@ function _computeProductionCost(itemHrid, mode, gameData) {
     try {
         const equipment = dataManager.getEquipment();
         const itemDetailMap = gameData.itemDetailMap || {};
-        const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+        const drinkConcentration = getDrinkEffectConcentration(
+            action.type,
+            { equipment, talismans: getWornTalismans() },
+            itemDetailMap
+        );
         const activeDrinks = dataManager.getActionDrinkSlots(action.type);
         artisanBonus = parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
     } catch {
@@ -965,6 +972,7 @@ export function calculateDirectEnhancementCost(itemHrid, startLevel, targetLevel
                 protectFrom,
                 blessedTea: enhancingParams.teas?.blessed,
                 guzzlingBonus: enhancingParams.guzzlingBonus,
+                conservation: enhancingParams.conservation,
             });
         } catch {
             continue;

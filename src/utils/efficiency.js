@@ -17,6 +17,7 @@ import {
     parseActionLevelBonus,
     parseArtisanBonus,
 } from './tea-parser.js';
+import { getSkillingTalismanEffects, getDrinkEffectConcentration } from './talisman-effects.js';
 import { calculateHouseEfficiency } from './house-efficiency.js';
 import { GATHERING_TYPES, PRODUCTION_TYPES } from './profit-constants.js';
 
@@ -156,6 +157,7 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
         actionContextOverride = null,
         equipmentOverride = null,
         drinksOverride = null,
+        talismansOverride = null,
         skillLevelOverride = null,
         houseRoomLevelOverride = null,
     } = options;
@@ -164,14 +166,22 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
     // never fall through to resolveActionContext()'s live/saved resolution - that would silently
     // mix real character state into a what-if calculation.
     const isHypothetical = equipmentOverride != null || drinksOverride != null;
-    const { equipment, drinks: drinkSlots } = actionContextOverride
-        ? actionContextOverride
-        : isHypothetical
-          ? { equipment: equipmentOverride ?? new Map(), drinks: drinksOverride ?? [] }
-          : resolveActionContext(actionDetails.type);
+    const liveContext = actionContextOverride || isHypothetical ? null : resolveActionContext(actionDetails.type);
+    const { equipment, drinks: drinkSlots } = actionContextOverride ??
+        liveContext ?? { equipment: equipmentOverride ?? new Map(), drinks: drinksOverride ?? [] };
     const itemDetailMap = gameData?.itemDetailMap ?? dataManager.getInitClientData()?.itemDetailMap ?? {};
 
     const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+    const talismanContext = {
+        equipment,
+        talismans: actionContextOverride
+            ? actionContextOverride.talismans
+            : isHypothetical
+              ? talismansOverride
+              : liveContext.talismans,
+    };
+    const talismanEffects = getSkillingTalismanEffects(actionDetails.type, talismanContext, itemDetailMap);
+    const drinkEffect = getDrinkEffectConcentration(actionDetails.type, talismanContext, itemDetailMap);
 
     const { actionTime, baseTimePerActionSec, speedBonus, personalSpeedBonus, guildSpeedBonus, guildEfficiency } =
         calculateActionSpeed(actionDetails, equipment, itemDetailMap);
@@ -191,19 +201,14 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
     }
 
     // Tea bonuses (shared by both paths)
-    const teaSkillLevelBonus = parseTeaSkillLevelBonus(
-        actionDetails.type,
-        drinkSlots,
-        itemDetailMap,
-        drinkConcentration
-    );
-    const teaEfficiency = parseTeaEfficiency(actionDetails.type, drinkSlots, itemDetailMap, drinkConcentration);
+    const teaSkillLevelBonus = parseTeaSkillLevelBonus(actionDetails.type, drinkSlots, itemDetailMap, drinkEffect);
+    const teaEfficiency = parseTeaEfficiency(actionDetails.type, drinkSlots, itemDetailMap, drinkEffect);
     const processingBonus = GATHERING_TYPES.includes(actionDetails.type)
-        ? parseProcessingBonus(drinkSlots, itemDetailMap, drinkConcentration) +
+        ? parseProcessingBonus(drinkSlots, itemDetailMap, drinkEffect) +
           dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/processing')
         : 0;
     const gourmetBonus = PRODUCTION_TYPES.includes(actionDetails.type)
-        ? parseGourmetBonus(drinkSlots, itemDetailMap, drinkConcentration) +
+        ? parseGourmetBonus(drinkSlots, itemDetailMap, drinkEffect) +
           dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/gourmet')
         : 0;
 
@@ -220,8 +225,8 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
     let houseEfficiency = 0;
 
     if (isProduction) {
-        artisanBonus = parseArtisanBonus(drinkSlots, itemDetailMap, drinkConcentration);
-        actionLevelBonus = parseActionLevelBonus(drinkSlots, itemDetailMap, drinkConcentration);
+        artisanBonus = parseArtisanBonus(drinkSlots, itemDetailMap, drinkEffect);
+        actionLevelBonus = parseActionLevelBonus(drinkSlots, itemDetailMap, drinkEffect);
         houseEfficiency = calculateHouseEfficiency(actionDetails.type, houseRoomLevelOverride);
     } else {
         // Gathering: compute house efficiency from houseRooms + houseRoomDetailMap
@@ -252,7 +257,7 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
     let gatheringDetails = null;
 
     if (!isProduction && GATHERING_TYPES.includes(actionDetails.type)) {
-        const gatheringTea = parseGatheringBonus(drinkSlots, itemDetailMap, drinkConcentration);
+        const gatheringTea = parseGatheringBonus(drinkSlots, itemDetailMap, drinkEffect);
         const communityBuffLevel = dataManager.getCommunityBuffLevel('/community_buff_types/gathering_quantity');
         const communityGathering = communityBuffLevel ? 0.2 + (communityBuffLevel - 1) * 0.005 : 0;
         const achievementGathering = dataManager.getAchievementBuffFlatBoost(
@@ -284,6 +289,7 @@ export function getActionEfficiencyContext(actionDetails, options = {}) {
         equipment,
         drinkSlots,
         drinkConcentration,
+        talismanEffects,
         itemDetailMap,
         actionTime,
         speedBonus,

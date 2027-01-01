@@ -19,6 +19,8 @@
 import config from '../../core/config.js';
 import dataManager from '../../core/data-manager.js';
 import { getDrinkConcentration } from '../../utils/tea-parser.js';
+import { getSkillingTalismanEffects } from '../../utils/talisman-effects.js';
+import { getWornTalismans } from '../../utils/action-context.js';
 import { getItemPrice, getItemPriceOutlierInfo, getItemPrices } from '../../utils/market-data.js';
 import { isUntradableCape } from '../../utils/untradable-cape.js';
 import { getUntradableCapeValue } from '../enhancement/untradable-cape-value.js';
@@ -105,6 +107,12 @@ function getAlchemySpeedBreakdown(equipment, actionType, itemDetailMap) {
         })),
         teaDetails: [],
     };
+}
+
+// Conservation can keep the catalyst a successful action would consume
+function getCatalystKeepChance(equipment, actionContext) {
+    const talismans = actionContext ? actionContext.talismans : getWornTalismans();
+    return getSkillingTalismanEffects('/action_types/alchemy', { equipment, talismans }).conservation;
 }
 
 function getAlchemyTeaCosts(drinkSlots, drinkConcentration, itemDetailMap) {
@@ -410,6 +418,7 @@ class AlchemyProfitCalculator {
         computeTeaCost,
         levelPenalty = 0,
         teaBonusOverride = null,
+        catalystKeepChance = 0,
     }) {
         const liveTeaBonus = teaBonusOverride !== null ? teaBonusOverride : getAlchemySuccessBonus();
         const typeSpecificHrid = CATALYST_HRIDS[actionType];
@@ -470,8 +479,8 @@ class AlchemyProfitCalculator {
             );
             const successRate = successRateBreakdown.total;
 
-            // Catalyst cost: consumed once per successful action
-            const catalystCostPerAttempt = combo.catalystPrice * successRate;
+            // Catalyst cost: consumed once per successful action, unless Conservation keeps it
+            const catalystCostPerAttempt = combo.catalystPrice * successRate * (1 - catalystKeepChance);
             const catalystCostPerHour = catalystCostPerAttempt * actionsPerHour;
 
             const netProfitPerAttempt = computeNetProfit(successRate) - catalystCostPerAttempt;
@@ -573,6 +582,7 @@ class AlchemyProfitCalculator {
             const actionsPerHourWithEfficiency = calculateActionsPerHour(actionTime) * (1 + efficiencyDecimal);
 
             const combo = this._liveSetupCombo({
+                catalystKeepChance: getCatalystKeepChance(equipment, null),
                 baseSuccessRate,
                 actionsPerHour: actionsPerHourWithEfficiency,
                 efficiencyDecimal,
@@ -610,6 +620,7 @@ class AlchemyProfitCalculator {
         computeNetProfit,
         computeTeaCost,
         levelPenalty = 0,
+        catalystKeepChance = 0,
     }) {
         const liveTeaBonus = getAlchemySuccessBonus();
 
@@ -645,7 +656,7 @@ class AlchemyProfitCalculator {
             levelPenalty
         );
         const successRate = successRateBreakdown.total;
-        const catalystCostPerAttempt = catalystPrice * successRate;
+        const catalystCostPerAttempt = catalystPrice * successRate * (1 - catalystKeepChance);
         const catalystCostPerHour = catalystCostPerAttempt * actionsPerHour;
         const teaCostPerHour = liveTeaBonus > 0 ? computeTeaCost(liveTeaBonus) : 0;
         const netProfitPerAttempt = computeNetProfit(successRate) - catalystCostPerAttempt;
@@ -688,6 +699,7 @@ class AlchemyProfitCalculator {
         levelPenalty = 0,
         teaBonusOverride = null,
         catalystChoice = 'none',
+        catalystKeepChance = 0,
     }) {
         const liveTeaBonus = teaBonusOverride !== null ? teaBonusOverride : getAlchemySuccessBonus();
 
@@ -716,7 +728,7 @@ class AlchemyProfitCalculator {
             levelPenalty
         );
         const successRate = successRateBreakdown.total;
-        const catalystCostPerAttempt = catalystPrice * successRate;
+        const catalystCostPerAttempt = catalystPrice * successRate * (1 - catalystKeepChance);
         const catalystCostPerHour = catalystCostPerAttempt * actionsPerHour;
         const teaCostPerHour = liveTeaBonus > 0 ? computeTeaCost(liveTeaBonus) : 0;
         const netProfitPerAttempt = computeNetProfit(successRate) - catalystCostPerAttempt;
@@ -844,6 +856,7 @@ class AlchemyProfitCalculator {
                   ? this._liveSetupCombo.bind(this)
                   : this._bestCatalystCombo.bind(this);
             const combo = _comboFn({
+                catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                 actionType: 'coinify',
                 baseSuccessRate: BASE_SUCCESS_RATES.COINIFY,
                 actionsPerHour: actionsPerHourWithEfficiency,
@@ -951,6 +964,7 @@ class AlchemyProfitCalculator {
                 // Per-attempt economics
                 materialCost,
                 catalystPrice: combo.catalystPrice,
+                catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                 costPerAttempt,
                 incomePerAttempt: revenuePerAttempt,
                 netProfitPerAttempt,
@@ -1147,6 +1161,7 @@ class AlchemyProfitCalculator {
                   ? this._liveSetupCombo.bind(this)
                   : this._bestCatalystCombo.bind(this);
             const combo = _comboFn({
+                catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                 actionType: 'decompose',
                 baseSuccessRate: BASE_SUCCESS_RATES.DECOMPOSE,
                 actionsPerHour: actionsPerHourWithEfficiency,
@@ -1240,6 +1255,7 @@ class AlchemyProfitCalculator {
                 // Per-attempt economics
                 materialCost: inputPrice,
                 catalystPrice: combo.catalystPrice,
+                catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                 costPerAttempt,
                 incomePerAttempt: revenuePerAttempt,
                 netProfitPerAttempt,
@@ -1780,6 +1796,7 @@ class AlchemyProfitCalculator {
                   ? this._liveSetupCombo.bind(this)
                   : this._bestCatalystCombo.bind(this);
             const combo = _comboFn({
+                catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                 actionType: 'transmute',
                 baseSuccessRate,
                 actionsPerHour: actionsPerHourWithEfficiency,
@@ -1900,6 +1917,7 @@ class AlchemyProfitCalculator {
                 grossMaterialCost,
                 selfReturnValue,
                 catalystPrice: combo.catalystPrice,
+                catalystKeepChance: getCatalystKeepChance(equipment, actionContext),
                 costPerAttempt,
                 incomePerAttempt: revenuePerAttempt,
                 netProfitPerAttempt,

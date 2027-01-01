@@ -21,7 +21,9 @@
 import dataManager from '../../../core/data-manager.js';
 import { getItemPriceOutlierInfo } from '../../../utils/market-data.js';
 import { getShopCoinCost } from '../../../utils/game-lookups.js';
-import { getDrinkConcentration, parseArtisanBonus } from '../../../utils/tea-parser.js';
+import { parseArtisanBonus } from '../../../utils/tea-parser.js';
+import { getDrinkEffectConcentration } from '../../../utils/talisman-effects.js';
+import { getWornTalismans } from '../../../utils/action-context.js';
 import { getSpecialCurrencyAcquisitionCost } from './special-currency-valuation.js';
 
 function incompleteCost() {
@@ -168,7 +170,11 @@ function resolveProductionCraftCost(itemHrid, context) {
     try {
         const equipment = dataManager.getEquipment();
         const itemDetailMap = gameData.itemDetailMap || {};
-        const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+        const drinkConcentration = getDrinkEffectConcentration(
+            action.type,
+            { equipment, talismans: getWornTalismans() },
+            itemDetailMap
+        );
         const activeDrinks = dataManager.getActionDrinkSlots(action.type);
         artisanBonus = parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
     } catch {

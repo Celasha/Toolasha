@@ -8,7 +8,9 @@ import dataManager from '../../core/data-manager.js';
 import { t } from '../../core/i18n.js';
 import { getItemPriceOutlierInfo } from '../../utils/market-data.js';
 import { getShopCoinCost } from '../../utils/game-lookups.js';
-import { parseArtisanBonus, getDrinkConcentration } from '../../utils/tea-parser.js';
+import { parseArtisanBonus } from '../../utils/tea-parser.js';
+import { getDrinkEffectConcentration } from '../../utils/talisman-effects.js';
+import { getWornTalismans } from '../../utils/action-context.js';
 import { calculateActionStats } from '../../utils/action-calculator.js';
 import { calculateEfficiencyMultiplier } from '../../utils/efficiency.js';
 import { calculateTotalRequired, getArtisanMaterialMode } from '../../utils/material-calculator.js';
@@ -42,7 +44,11 @@ export function getArtisanBonus(actionType) {
         const gameData = dataManager.getInitClientData();
         const equipment = dataManager.getEquipment();
         const itemDetailMap = gameData?.itemDetailMap || {};
-        const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+        const drinkConcentration = getDrinkEffectConcentration(
+            actionType,
+            { equipment, talismans: getWornTalismans() },
+            itemDetailMap
+        );
         const activeDrinks = dataManager.getActionDrinkSlots(actionType);
         return parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
     } catch {

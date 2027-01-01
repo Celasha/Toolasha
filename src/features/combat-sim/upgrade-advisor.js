@@ -260,6 +260,7 @@ function calculateEnhancementCost(itemHrid, startLevel, targetLevel, gameData, o
                     protectFrom,
                     blessedTea: enhancingParams.teas?.blessed || false,
                     guzzlingBonus: enhancingParams.guzzlingBonus || 1.0,
+                    conservation: enhancingParams.conservation,
                 });
 
                 const materialCost = perAttemptCost * result.attempts;

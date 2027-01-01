@@ -107,10 +107,13 @@ export function buildEnhancementModel(itemHrid, params) {
     const perAttemptMaterial = calculatePerAttemptMaterialCost(itemDetails);
     const costPerAttempt = perAttemptMaterial.cost;
 
-    let protectionCostOnFailure = 0;
+    // Conservation keeps some protection items, so a protected failure costs the expected amount
+    let protectionPrice = 0;
     if (protectFrom > 0) {
-        protectionCostOnFailure = getCheapestProtectionPrice(itemHrid)?.price || 0;
+        protectionPrice = getCheapestProtectionPrice(itemHrid)?.price || 0;
     }
+
+    const protectionCostOnFailure = protectionPrice * (1 - (params.conservation || 0));
 
     const skipRatio = blessedTea ? Math.max(0, Math.min(1, 0.01 * guzzlingBonus)) : 0;
 
@@ -133,7 +136,7 @@ export function buildEnhancementModel(itemHrid, params) {
         maxSinglePossibleLoss: costPerAttempt + protectionCostOnFailure,
         expectedAttempts: calc.attempts,
         expectedProtectionCount: calc.protectionCount,
-        expectedTotalCost: calc.attempts * costPerAttempt + calc.protectionCount * protectionCostOnFailure,
+        expectedTotalCost: calc.attempts * costPerAttempt + calc.protectionCount * protectionPrice,
         perLevelOutcomeDistributions,
         stepFn: (state, rng) => {
             const chosen = drawFromDistribution(perLevelOutcomeDistributions[state.level], rng);

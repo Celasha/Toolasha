@@ -10,7 +10,8 @@ import actionTimeDisplay from '../actions/action-time-display.js';
 import loadoutState from '../../core/loadout-state.js';
 import { resolveActionContext, resolveCurrentActionContext } from '../../utils/action-context.js';
 import { calculateDrinkRemainingSeconds } from '../../utils/drink-calculator.js';
-import { getDrinkConcentration, parseArtisanBonus } from '../../utils/tea-parser.js';
+import { parseArtisanBonus } from '../../utils/tea-parser.js';
+import { getDrinkEffectConcentration } from '../../utils/talisman-effects.js';
 import { getActionName, getItemName } from '../../utils/game-i18n.js';
 import { normalizeNativeTimestamp } from './native-timestamp.js';
 
@@ -177,7 +178,7 @@ function projectInventory(actionDetails, timing, inventoryLookup, actionContext,
     const next = ownsLookup ? inventoryLookup : cloneInventoryLookup(inventoryLookup);
     const context = actionContext ?? resolveActionContext(actionDetails.type);
     const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-    const drinkConcentration = getDrinkConcentration(context.equipment, itemDetailMap);
+    const drinkConcentration = getDrinkEffectConcentration(actionDetails.type, context, itemDetailMap);
     const artisanBonus = parseArtisanBonus(context.drinks, itemDetailMap, drinkConcentration);
     const count = timing.count;
 

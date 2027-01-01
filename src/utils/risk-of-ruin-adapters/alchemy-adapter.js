@@ -132,7 +132,8 @@ export function buildAlchemyTransmuteModel(itemHrid, { useLiveSetup = false, cat
     const materialRequirement = profit.requirementCosts.find((r) => r.itemHrid !== '/items/coin');
     const coinCost = profit.requirementCosts.find((r) => r.itemHrid === '/items/coin')?.costPerAction ?? 0;
     const attemptCost = profit.grossMaterialCost + coinCost;
-    const catalystCostOnSuccess = profit.catalystPrice || 0;
+    // Conservation keeps some catalysts, so each success costs the expected amount
+    const catalystCostOnSuccess = (profit.catalystPrice || 0) * (1 - (profit.catalystKeepChance || 0));
     const netOnFail = -attemptCost;
 
     const dropRevenues = profit.dropRevenues || [];

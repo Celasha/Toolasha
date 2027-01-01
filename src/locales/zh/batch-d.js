@@ -36,6 +36,7 @@ export default {
         primaryOutputsHeaderGathering: (p) => `主要产出：${p.label}（${p.count} 项）`,
         primaryOutputsHeaderProduction: (p) => `主要产出：${p.label}${p.gourmetSuffix}`,
         gourmetSuffixParen: (p) => `（美食 ${p.pct}）`,
+        prosperityCoinsLine: (p) => `招财金币（${p.pct} 几率）：${p.revenue}`,
         dropLine: (p) => `• ${p.itemName}：${p.rate}（${p.pct}） → ${p.revenue}`,
         essenceDropsHeader: (p) => `精华掉落：${p.label}（${p.count} 项，精华发现 ${p.pct}%）`,
         rareFindsHeader: (p) => `稀有掉落：${p.label}（${p.count} 项，${p.summary}）`,

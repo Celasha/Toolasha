@@ -15,6 +15,8 @@ import {
 } from './enhancement-gear-detector.js';
 import { getEnhancementMultiplier } from './enhancement-multipliers.js';
 import { combineExperienceMultiplier } from './experience-multiplier.js';
+import { getSkillingTalismanEffects } from './talisman-effects.js';
+import { getWornTalismans } from './action-context.js';
 
 const ENHANCER_TIERS = {
     cheese: '/items/cheese_enhancer',
@@ -206,7 +208,14 @@ export function getAutoDetectedParams() {
         teaWisdomBonus +
         communityWisdomBonus +
         achievementWisdomBonus;
-    const totalExperienceBonus = (combineExperienceMultiplier(wisdomBonus, actionExperience) - 1) * 100;
+    // Talismans: Epiphany is a chance of double XP, Conservation of keeping a protection item
+    const { epiphany, conservation } = getSkillingTalismanEffects(
+        '/action_types/enhancing',
+        { equipment, talismans: getWornTalismans() },
+        itemDetailMap
+    );
+    const totalExperienceBonus =
+        (combineExperienceMultiplier(wisdomBonus, actionExperience) * (1 + epiphany) - 1) * 100;
 
     // Calculate guzzling bonus multiplier (1.0 at level 0, scales with drink concentration)
     const guzzlingBonus = 1 + drinkConcentration / 100;
@@ -219,6 +228,8 @@ export function getAutoDetectedParams() {
         speedBonus: totalSpeedBonus, // Speed + house + community + tea combined
         rareFindBonus: gear.rareFindBonus + houseRareFindBonus + achievementRareFindBonus, // Rare find (equipment + house rooms + achievements)
         experienceBonus: totalExperienceBonus,
+        epiphany,
+        conservation,
         guzzlingBonus, // Drink concentration multiplier for blessed tea
         teas,
 

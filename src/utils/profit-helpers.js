@@ -302,6 +302,7 @@ export function calculateProductionActionTotalsFromBase({
     totalTeaCostPerHour,
     efficiencyMultiplier = 1,
     excludeSellTax = false,
+    prosperityCoinsPerAction = 0,
 }) {
     const effectiveActionsPerHour = calculateEffectiveActionsPerHour(actionsPerHour, efficiencyMultiplier);
     if (!effectiveActionsPerHour || effectiveActionsPerHour <= 0) {
@@ -311,6 +312,7 @@ export function calculateProductionActionTotalsFromBase({
             totalBaseRevenue: 0,
             totalGourmetRevenue: 0,
             totalBonusRevenue: 0,
+            totalProsperityCoins: 0,
             totalRevenue: 0,
             totalMarketTax: 0,
             totalMaterialCost: 0,
@@ -327,8 +329,11 @@ export function calculateProductionActionTotalsFromBase({
     const totalBaseRevenue = totalBaseItems * outputPrice;
     const totalGourmetRevenue = totalGourmetItems * outputPrice;
     const totalBonusRevenue = revenueForActions(bonusDrops, actionsCount);
-    const totalRevenue = totalBaseRevenue + totalGourmetRevenue + totalBonusRevenue;
-    const totalMarketTax = excludeSellTax ? 0 : totalRevenue * MARKET_TAX;
+    const marketRevenue = totalBaseRevenue + totalGourmetRevenue + totalBonusRevenue;
+    // Prosperity pays coins directly, so they add to revenue but are not taxed
+    const totalProsperityCoins = prosperityCoinsPerAction * actionsCount;
+    const totalRevenue = marketRevenue + totalProsperityCoins;
+    const totalMarketTax = excludeSellTax ? 0 : marketRevenue * MARKET_TAX;
     const totalMaterialCost = materialCosts.reduce((sum, material) => sum + material.totalCost * actionsCount, 0);
     const hoursNeeded = calculateHoursForActions(actionsCount, effectiveActionsPerHour);
     const totalTeaCost = totalTeaCostPerHour * hoursNeeded;
@@ -341,6 +346,7 @@ export function calculateProductionActionTotalsFromBase({
         totalBaseRevenue,
         totalGourmetRevenue,
         totalBonusRevenue,
+        totalProsperityCoins,
         totalRevenue,
         totalMarketTax,
         totalMaterialCost,

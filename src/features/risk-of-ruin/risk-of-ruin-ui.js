@@ -468,6 +468,7 @@ class RiskOfRuinUI {
                 protectFrom,
                 blessedTea: enhancingParams.teas.blessed,
                 guzzlingBonus: enhancingParams.guzzlingBonus,
+                conservation: enhancingParams.conservation,
             });
             if (!enhancementModel) {
                 status.textContent = t('riskOfRuinUi.statusEnhancementModelFailed');

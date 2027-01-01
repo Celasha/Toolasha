@@ -10,11 +10,11 @@ import { calculateActionSpeed } from './action-speed.js';
 import {
     parseTeaEfficiency,
     parseTeaEfficiencyBreakdown,
-    getDrinkConcentration,
     parseActionLevelBonus,
     parseActionLevelBonusBreakdown,
     parseTeaSkillLevelBonus,
 } from './tea-parser.js';
+import { getDrinkEffectConcentration } from './talisman-effects.js';
 import { calculateHouseEfficiency } from './house-efficiency.js';
 import { stackAdditive } from './efficiency.js';
 import { MIN_ACTION_TIME_SECONDS } from './profit-constants.js';
@@ -67,12 +67,18 @@ export function calculateActionStats(actionDetails, options = {}) {
         const skillLevel = getSkillLevel(skills, actionDetails.type);
         const baseRequirement = levelRequirementOverride ?? actionDetails.levelRequirement?.level ?? 1;
 
-        // Get drink concentration
-        const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+        // How strongly drinks act: drink concentration, and Invigoration where it applies
+        const liveContext = actionContext ? null : resolveActionContext(actionDetails.type);
+        const talismans = actionContext ? actionContext.talismans : liveContext.talismans;
+        const drinkConcentration = getDrinkEffectConcentration(
+            actionDetails.type,
+            { equipment, talismans },
+            itemDetailMap
+        );
 
         // Keep equipment and drinks atomic when the caller supplied an explicit context. Legacy
         // callers without actionContext retain the existing loadout-aware drink behavior.
-        const activeDrinks = actionContext?.drinks ?? resolveActionContext(actionDetails.type).drinks;
+        const activeDrinks = actionContext?.drinks ?? (liveContext ?? resolveActionContext(actionDetails.type)).drinks;
 
         // Calculate Action Level bonus from teas
         const actionLevelBonus = parseActionLevelBonus(activeDrinks, itemDetailMap, drinkConcentration);

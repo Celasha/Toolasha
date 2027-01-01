@@ -12,6 +12,7 @@ import dataManager from '../core/data-manager.js';
 import { getEnhancementMultiplier } from './enhancement-multipliers.js';
 import { resolveActionContext } from './action-context.js';
 import { combineExperienceMultiplier } from './experience-multiplier.js';
+import { getSkillingTalismanEffects } from './talisman-effects.js';
 import { sumHouseLevels } from './house-levels.js';
 
 /**
@@ -153,9 +154,15 @@ export function parseConsumableWisdom(drinkSlots, itemDetailMap, drinkConcentrat
  * @returns {Object} Experience data with breakdown
  */
 export function calculateExperienceMultiplier(skillHrid, actionTypeHrid, scenarioOverride = null) {
-    const { equipment, drinks: activeDrinks } = scenarioOverride
-        ? { equipment: scenarioOverride.equipment ?? new Map(), drinks: scenarioOverride.drinks ?? [] }
+    // A hypothetical scenario supplies everything itself, talismans included
+    const context = scenarioOverride
+        ? {
+              equipment: scenarioOverride.equipment ?? new Map(),
+              drinks: scenarioOverride.drinks ?? [],
+              talismans: scenarioOverride.talismans,
+          }
         : resolveActionContext(actionTypeHrid);
+    const { equipment, drinks: activeDrinks } = context;
     const gameData = dataManager.getInitClientData();
     const itemDetailMap = gameData?.itemDetailMap || {};
 
@@ -167,7 +174,9 @@ export function calculateExperienceMultiplier(skillHrid, actionTypeHrid, scenari
     const equipmentWisdom = equipmentWisdomData.total;
     const houseWisdom = parseHouseRoomWisdom(scenarioOverride?.houseRoomLevelOverride ?? null);
     const communityWisdom = parseCommunityBuffWisdom();
-    const consumableWisdom = parseConsumableWisdom(activeDrinks, itemDetailMap, drinkConcentration);
+    const { epiphany, invigoration } = getSkillingTalismanEffects(actionTypeHrid, context, itemDetailMap);
+    const consumableWisdom =
+        parseConsumableWisdom(activeDrinks, itemDetailMap, drinkConcentration) * (1 + invigoration);
     const achievementWisdom = dataManager.getAchievementBuffFlatBoost(actionTypeHrid, '/buff_types/wisdom') * 100;
     const mooPassWisdom = parseMooPassWisdom();
     const personalWisdom = dataManager.getPersonalBuffFlatBoost(actionTypeHrid, '/buff_types/wisdom') * 100;
@@ -191,12 +200,14 @@ export function calculateExperienceMultiplier(skillHrid, actionTypeHrid, scenari
     const charmData = parseCharmExperience(equipment, skillHrid, itemDetailMap);
     const charmExperience = charmData.total;
 
-    const totalMultiplier = combineExperienceMultiplier(totalWisdom, charmExperience);
+    // Epiphany is a chance of double XP, so on average it multiplies XP by 1 + chance
+    const totalMultiplier = combineExperienceMultiplier(totalWisdom, charmExperience) * (1 + epiphany);
 
     return {
         totalMultiplier,
         totalWisdom,
         charmExperience,
+        epiphany,
         charmBreakdown: charmData.breakdown,
         wisdomBreakdown: equipmentWisdomData.breakdown,
         breakdown: {

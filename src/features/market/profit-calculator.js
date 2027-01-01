@@ -8,6 +8,7 @@ import dataManager from '../../core/data-manager.js';
 import { findProductionRecipe } from '../../utils/action-output-index.js';
 import { calculateHouseEfficiency } from '../../utils/house-efficiency.js';
 import { getActionEfficiencyContext } from '../../utils/efficiency.js';
+import { getProsperityCoinsPerAction } from '../../utils/talisman-effects.js';
 import { calculateBonusRevenue } from '../../utils/bonus-revenue-calculator.js';
 import { getProductionCost, getProductionChainTime } from '../enhancement/tooltip-enhancement.js';
 import { getItemPrice, getItemPrices, getItemPriceOutlierInfo } from '../../utils/market-data.js';
@@ -111,6 +112,7 @@ class ProfitCalculator {
             equipment: characterEquipment,
             drinkSlots: activeDrinks,
             drinkConcentration,
+            talismanEffects,
             itemDetailMap,
             actionTime,
             artisanBonus,
@@ -228,7 +230,16 @@ class ProfitCalculator {
         const totalCostPerAction =
             totalMaterialCost + totalTeaCostPerHour / actionsPerHour + marketTax / actionsPerHour;
 
-        const profitPerHour = revenuePerHour + efficiencyBoostedBonusRevenue - totalCostPerHour;
+        // Prosperity pays coins on top of the output, so they are not taxed
+        const prosperityCoinsPerAction = getProsperityCoinsPerAction(
+            talismanEffects?.prosperity,
+            actionDetails,
+            itemDetailMap
+        );
+        const prosperityCoinsPerHour = actionsPerHour * prosperityCoinsPerAction * efficiencyMultiplier;
+
+        const profitPerHour =
+            revenuePerHour + efficiencyBoostedBonusRevenue + prosperityCoinsPerHour - totalCostPerHour;
 
         const profitPerItem = profitPerHour / totalItemsPerHour;
 
@@ -264,6 +275,9 @@ class ProfitCalculator {
             profitPerAction: calculateProfitPerAction(profitPerHour, actionsPerHour * efficiencyMultiplier), // Profit per action
             profitPerDay: calculateProfitPerDay(profitPerHour), // Profit per day
             bonusRevenue, // Bonus revenue from essences and rare finds
+            prosperity: talismanEffects?.prosperity || 0, // Prosperity talisman chance
+            prosperityCoinsPerHour, // Untaxed coins from Prosperity
+            prosperityCoinsPerAction,
             hasMissingPrices,
             hasOutlierPrices,
             totalEfficiency, // Total efficiency percentage

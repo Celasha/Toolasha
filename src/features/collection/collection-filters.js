@@ -1028,8 +1028,10 @@ class CollectionFilters {
                 outputCount = actionDetails.outputItems[outputIndex].count ?? 1;
             }
 
-            // totalGathering is 0 for production actions (efficiency.js zeroes it out)
-            const rate = (3600 / ctx.actionTime) * ctx.efficiencyMultiplier * (1 + ctx.totalGathering) * outputCount;
+            // totalGathering and abundance are 0 for production actions (efficiency.js zeroes them out)
+            const abundance = ctx.talismanEffects?.abundance || 0;
+            const gathering = (1 + ctx.totalGathering) * (1 + 2 * abundance);
+            const rate = (3600 / ctx.actionTime) * ctx.efficiencyMultiplier * gathering * outputCount;
             return rate;
         } catch (err) {
             console.warn('[CollectionFilters] _getEffectiveItemsPerHour error for ' + itemId + ':', err);

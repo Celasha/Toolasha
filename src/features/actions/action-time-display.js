@@ -28,12 +28,8 @@ import { calculateEfficiencyMultiplier } from '../../utils/efficiency.js';
 import { createCleanupRegistry } from '../../utils/cleanup-registry.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import { addStyles, removeStyles } from '../../utils/dom.js';
-import {
-    parseArtisanBonus,
-    getDrinkConcentration,
-    parseGatheringBonus,
-    parseGourmetBonus,
-} from '../../utils/tea-parser.js';
+import { parseArtisanBonus, parseGatheringBonus, parseGourmetBonus } from '../../utils/tea-parser.js';
+import { getDrinkEffectConcentration, getSkillingTalismanEffects } from '../../utils/talisman-effects.js';
 import { getAlchemySuccessBonus } from '../../utils/buff-parser.js';
 import { getAlchemyCoinCost, getAlchemyCatalystRate } from '../../utils/alchemy-costs.js';
 import {
@@ -728,9 +724,8 @@ export class ActionTimeDisplay {
             // Native header logic always computes the resource/gold/upgrade limit and, when the
             // action hasMaxCount, takes min(resourceLimit, maxCount-currentCount) - a finite action
             // can still end on exhausted materials before reaching its requested count.
-            const equipment = context.equipment;
             const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-            const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(actionDetails.type, context, itemDetailMap);
             const artisanBonus = parseArtisanBonus(context.drinks, itemDetailMap, drinkConcentration);
 
             const limitResult = this.calculateMaterialLimit(actionDetails, inventoryLookup, artisanBonus, actionObj);
@@ -1291,7 +1286,11 @@ export class ActionTimeDisplay {
 
             // Calculate gathering quantity bonus (same as gathering-profit.js)
             const activeDrinks = liveActionContext.drinks;
-            const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                actionDetails.type,
+                liveActionContext,
+                itemDetailMap
+            );
             const gatheringTea = parseGatheringBonus(activeDrinks, itemDetailMap, drinkConcentration);
 
             // Community buff
@@ -1311,7 +1310,8 @@ export class ActionTimeDisplay {
             const totalGathering = gatheringTea + communityGathering + achievementGathering + personalGathering;
 
             // Apply gathering bonus to average amount
-            const avgAmountPerAction = baseAvgAmount * (1 + totalGathering);
+            const { abundance } = getSkillingTalismanEffects(actionDetails.type, liveActionContext, itemDetailMap);
+            const avgAmountPerAction = baseAvgAmount * (1 + totalGathering) * (1 + 2 * abundance);
 
             // Items per hour = actions × drop rate × avg amount × efficiency
             itemsPerHour = baseActionsPerHour * mainDrop.dropRate * avgAmountPerAction * avgActionsPerBaseAction;
@@ -1323,7 +1323,11 @@ export class ActionTimeDisplay {
             // Apply Gourmet bonus for brewing/cooking (extra items chance)
             if (PRODUCTION_TYPES.includes(actionDetails.type)) {
                 const activeDrinks = liveActionContext.drinks;
-                const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+                const drinkConcentration = getDrinkEffectConcentration(
+                    actionDetails.type,
+                    liveActionContext,
+                    itemDetailMap
+                );
                 const gourmetBonus =
                     parseGourmetBonus(activeDrinks, itemDetailMap, drinkConcentration) +
                     dataManager.getPersonalBuffFlatBoost(actionDetails.type, '/buff_types/gourmet');
@@ -1344,7 +1348,11 @@ export class ActionTimeDisplay {
             // Get inventory and calculate Artisan bonus
             const inventory = dataManager.getInventory();
             const inventoryLookup = this.buildInventoryLookup(inventory);
-            const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                actionDetails.type,
+                liveActionContext,
+                itemDetailMap
+            );
             const artisanBonus = parseArtisanBonus(liveActionContext.drinks, itemDetailMap, drinkConcentration);
 
             // Calculate max actions based on materials and costs
@@ -2878,6 +2886,7 @@ export class ActionTimeDisplay {
             outputAmount: profitData.outputAmount || 1,
             outputPrice: profitData.outputPrice,
             gourmetBonus: profitData.gourmetBonus || 0,
+            prosperityCoinsPerAction: profitData.prosperityCoinsPerAction || 0,
             bonusDrops: profitData.bonusRevenue?.bonusDrops || [],
             materialCosts: profitData.materialCosts,
             totalTeaCostPerHour: profitData.totalTeaCostPerHour,

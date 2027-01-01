@@ -2088,6 +2088,15 @@ class TaskProfitDisplay {
 
             appendBonusDrops(bonusDrops, profitData.action.breakdown.quantity);
 
+            if (details?.prosperityCoins > 0) {
+                lines.push(
+                    `<div style="margin-top: 4px; color: #aaa;">${t('profitDisplay.prosperityCoinsLine', {
+                        pct: formatPercentage(details.prosperity, 1),
+                        revenue: formatTotalValue(Math.round(details.prosperityCoins)),
+                    })}</div>`
+                );
+            }
+
             if (details?.materialCosts) {
                 const actionsNeeded = profitData.action.breakdown.quantity;
                 const effectiveActionsPerHour = calculateEffectiveActionsPerHour(

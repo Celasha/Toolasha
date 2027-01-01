@@ -18,9 +18,10 @@ import config from '../../core/config.js';
 import domObserver from '../../core/dom-observer.js';
 import { t } from '../../core/i18n.js';
 import { calculateActionStats } from '../../utils/action-calculator.js';
-import { resolveActionContext } from '../../utils/action-context.js';
+import { resolveActionContext, resolveActionTalismans } from '../../utils/action-context.js';
 import { parseEquipmentSpeedBonuses, debugEquipmentSpeedBonuses } from '../../utils/equipment-parser.js';
 import { parseArtisanBonus, getDrinkConcentration } from '../../utils/tea-parser.js';
+import { getDrinkEffectConcentration } from '../../utils/talisman-effects.js';
 import { formatPercentage, timeReadable, formatWithSeparator, formatKMB, formatFixed } from '../../utils/formatters.js';
 import { calculateExperienceMultiplier } from '../../utils/experience-parser.js';
 import { setReactInputValue } from '../../utils/react-input.js';
@@ -1129,7 +1130,11 @@ class QuickInputButtons {
             // Get Artisan Tea reduction if active
             const { equipment, drinks: activeDrinks } = resolveActionContext(actionDetails.type);
             const itemDetailMap = gameData?.itemDetailMap || {};
-            const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+            const drinkConcentration = getDrinkEffectConcentration(
+                actionDetails.type,
+                { equipment, talismans: resolveActionTalismans(actionDetails.type) },
+                itemDetailMap
+            );
             const artisanBonus = parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
 
             let maxActions = Infinity;

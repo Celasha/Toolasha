@@ -47,6 +47,7 @@ function calculateItemXPH(itemHrid, itemDetails, maxLevel, protectFrom, params) 
             protectFrom,
             blessedTea: params.teas.blessed,
             guzzlingBonus: params.guzzlingBonus,
+            conservation: params.conservation,
         });
     } catch {
         return null;

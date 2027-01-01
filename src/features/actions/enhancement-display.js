@@ -68,6 +68,7 @@ function enhancementInputs(params, itemLevel) {
         itemLevel,
         blessedTea: params.teas.blessed,
         guzzlingBonus: params.guzzlingBonus,
+        conservation: params.conservation,
     };
 }
 
@@ -922,6 +923,11 @@ function formatEnhancementDisplay(
                     `<div style="color: #ffdd88; font-size: 0.75em; padding-left: 20px;"><span style="color: #555;">└</span> ${label}: +${formatFixed(slot.experience, 1)}%</div>`
                 );
             }
+        }
+        if (params.epiphany > 0) {
+            lines.push(
+                `<div style="color: #ffdd88; font-size: 0.8em; padding-left: 10px;"><span style="color: #666;">${t('enhancementDisplay.epiphanyLabel')}</span> ×${formatFixed(1 + params.epiphany, 3)}</div>`
+            );
         }
         if (houseWisdom > 0) {
             lines.push(

@@ -405,6 +405,17 @@ function appendProductionOutputs(parent, data, flags, unit, { baseItems, baseRev
     appendDetailSection(parent, t('profitDisplay.primaryOutputsHeaderProduction', { label, gourmetSuffix }), content);
 }
 
+function appendProsperity(parent, data, coins, unit) {
+    if (!(coins > 0)) return;
+    const content = document.createElement('div');
+    const line = t('profitDisplay.prosperityCoinsLine', {
+        pct: formatPercentage(data.prosperity, 1),
+        revenue: formatRevenue(coins, unit),
+    });
+    appendDetailLine(content, line);
+    parent.appendChild(content);
+}
+
 function productionDropTotals(drop, count, actionsPerHour) {
     const drops = drop.dropsPerAction ?? calculateProfitPerAction(drop.dropsPerHour, actionsPerHour);
     const revenue = drop.revenuePerAction ?? calculateProfitPerAction(drop.revenuePerHour, actionsPerHour);
@@ -533,6 +544,7 @@ function productionTotals(profitData, actionsCount) {
         outputAmount: profitData.outputAmount || 1,
         outputPrice: profitData.outputPrice,
         gourmetBonus: profitData.gourmetBonus || 0,
+        prosperityCoinsPerAction: profitData.prosperityCoinsPerAction || 0,
         bonusDrops: profitData.bonusRevenue?.bonusDrops || [],
         materialCosts: profitData.materialCosts,
         totalTeaCostPerHour: profitData.totalTeaCostPerHour,
@@ -926,7 +938,8 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
     const baseRevenue = profitData.itemsPerHour * profitData.outputPrice;
     const gourmetRevenue = profitData.gourmetBonusItems * profitData.outputPrice;
     const primaryRevenue = baseRevenue + gourmetRevenue;
-    const revenue = Math.round(primaryRevenue + bonusRevenueTotal * efficiencyMultiplier);
+    const prosperityCoins = profitData.prosperityCoinsPerHour || 0;
+    const revenue = Math.round(primaryRevenue + bonusRevenueTotal * efficiencyMultiplier + prosperityCoins);
     const marketTax = Math.round(profitData.marketTax);
     const costs = Math.round(profitData.materialCostPerHour + profitData.totalTeaCostPerHour + marketTax);
 
@@ -945,6 +958,7 @@ export async function displayProductionProfit(panel, actionHrid, dropTableSelect
     });
 
     appendBonusDrops(revenueDiv, profitData, 'hour');
+    appendProsperity(revenueDiv, profitData, prosperityCoins, 'hour');
 
     const costsLabel = costsMissing
         ? '-- ⚠'
@@ -1090,7 +1104,9 @@ function buildProductionPerActionBreakdown(profitData, flags) {
     const gourmetItemsPerAction = baseItemsPerAction * (profitData.gourmetBonus || 0);
     const gourmetRevenuePerAction = gourmetItemsPerAction * profitData.outputPrice;
     const bonusRevenuePerAction = bonusRevenueTotal / actionsPerHour;
-    const revenuePerAction = baseRevenuePerAction + gourmetRevenuePerAction + bonusRevenuePerAction;
+    const prosperityPerAction = profitData.prosperityCoinsPerAction || 0;
+    const revenuePerAction =
+        baseRevenuePerAction + gourmetRevenuePerAction + bonusRevenuePerAction + prosperityPerAction;
     const marketTaxPerAction = profitData.marketTax / actionsPerHour;
     const materialCostPerAction = profitData.totalMaterialCost; // per-action cost is fixed, unaffected by efficiency
     const teaCostPerAction = profitData.totalTeaCostPerHour / actionsPerHour;
@@ -1112,6 +1128,7 @@ function buildProductionPerActionBreakdown(profitData, flags) {
     });
 
     appendBonusDrops(revenueDiv, profitData, 'action');
+    appendProsperity(revenueDiv, profitData, prosperityPerAction, 'action');
 
     const costsLabel = costsMissing
         ? '-- ⚠'
@@ -1215,6 +1232,7 @@ function buildProductionActionsBreakdown(profitData, actionsCount, flags, totals
     });
 
     appendBonusDrops(revenueDiv, profitData, 'total', actionsCount, productionDropTotals);
+    appendProsperity(revenueDiv, profitData, totals.totalProsperityCoins, 'total');
 
     const costsLabel = costsMissing ? '-- ⚠' : `${formatLargeNumber(totalCosts)}${costsEstimated ? ' ⚠' : ''}`;
     const costsDiv = costsSection(costsLabel);

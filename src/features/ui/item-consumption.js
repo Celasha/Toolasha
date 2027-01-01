@@ -28,7 +28,8 @@ import { estimateKeyRunway, selectKeyClears } from '../combat/dungeon-key-runway
 import { resolveActionContext } from '../../utils/action-context.js';
 import { getAlchemyCatalystRate, getAlchemyCoinCost } from '../../utils/alchemy-costs.js';
 import { calculateDrinkRemainingSeconds } from '../../utils/drink-calculator.js';
-import { getDrinkConcentration, parseArtisanBonus } from '../../utils/tea-parser.js';
+import { parseArtisanBonus } from '../../utils/tea-parser.js';
+import { getDrinkEffectConcentration, getSkillingTalismanEffects } from '../../utils/talisman-effects.js';
 
 const COIN_HRID = '/items/coin';
 
@@ -40,9 +41,10 @@ const COIN_HRID = '/items/coin';
  * @param {number} artisanBonus - Artisan material reduction (0-1)
  * @param {string} itemHrid
  * @param {number} level - Enhancement level of the item being asked about
+ * @param {number} [conservation=0] - Conservation chance to keep a catalyst
  * @returns {{perRun: number, approximate: boolean}|null}
  */
-export function getPerRunUse(actionDetails, actionObj, artisanBonus, itemHrid, level) {
+export function getPerRunUse(actionDetails, actionObj, artisanBonus, itemHrid, level, conservation = 0) {
     if (actionDetails.type === '/action_types/alchemy' && actionObj.primaryItemHash) {
         const primary = actionTimeDisplay.parseItemHash(actionObj.primaryItemHash);
         const primaryDetails = dataManager.getItemDetails(primary.itemHrid);
@@ -57,7 +59,8 @@ export function getPerRunUse(actionDetails, actionObj, artisanBonus, itemHrid, l
         if (actionObj.secondaryItemHash) {
             const catalyst = actionTimeDisplay.parseItemHash(actionObj.secondaryItemHash);
             if (catalyst.itemHrid === itemHrid) {
-                return { perRun: getAlchemyCatalystRate(actionDetails, primaryDetails), approximate: true };
+                const perRun = getAlchemyCatalystRate(actionDetails, primaryDetails) * (1 - conservation);
+                return { perRun, approximate: true };
             }
         }
         return null;
@@ -75,9 +78,9 @@ export function getPerRunUse(actionDetails, actionObj, artisanBonus, itemHrid, l
     return null;
 }
 
-function getArtisanBonus(context) {
+function getArtisanBonus(context, actionTypeHrid) {
     const itemDetailMap = dataManager.getInitClientData()?.itemDetailMap || {};
-    const concentration = getDrinkConcentration(context.equipment, itemDetailMap);
+    const concentration = getDrinkEffectConcentration(actionTypeHrid, context, itemDetailMap);
     return parseArtisanBonus(context.drinks, itemDetailMap, concentration);
 }
 
@@ -151,7 +154,9 @@ export function getQueueUse(itemHrid, level = 0) {
         if (limitingHrid && possibleExtra.has(limitingHrid)) return null;
 
         const context = resolved.context ?? resolveActionContext(actionDetails.type);
-        const use = getPerRunUse(actionDetails, actionObj, getArtisanBonus(context), itemHrid, level);
+        const { conservation } = getSkillingTalismanEffects(actionDetails.type, context);
+        const artisanBonus = getArtisanBonus(context, actionDetails.type);
+        const use = getPerRunUse(actionDetails, actionObj, artisanBonus, itemHrid, level, conservation);
         if (use) {
             approximate = approximate || use.approximate;
 

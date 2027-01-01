@@ -159,6 +159,7 @@ export function calculateEnhancement(params) {
         protectFrom = 0,
         blessedTea = false,
         guzzlingBonus = 1.0,
+        conservation = 0,
     } = params;
 
     if (!isMathJsAvailable()) {
@@ -253,7 +254,7 @@ export function calculateEnhancement(params) {
     return {
         attempts: attempts, // Keep exact decimal value for calculations
         attemptsRounded: Math.round(attempts), // Rounded for display
-        protectionCount: protects, // Keep decimal precision
+        protectionCount: protects * (1 - conservation), // Items consumed; Conservation keeps some. Keep decimal precision
         perActionTime: perActionTime,
         totalTime: totalTime,
         successMultiplier: successMultiplier,

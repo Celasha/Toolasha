@@ -556,6 +556,7 @@ export default {
         blessedTeaLabel: '祝福茶：',
         blessedTeaChanceLine: (p) => `${p.percent}% 概率跳过一级`,
         houseRoomsLabel: '房屋房间：',
+        epiphanyLabel: '顿悟（护符）：',
         houseRoomsWisdomLabel: '房屋房间（智慧）：',
         communityWisdomLabel: (p) => `社区（智慧 T${p.level}）：`,
         wisdomTeaLabel: '智慧茶：',

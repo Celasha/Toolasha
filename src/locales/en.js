@@ -1016,6 +1016,7 @@ export default {
             `Primary Outputs: ${p.label} (${p.count} item${p.count !== 1 ? 's' : ''})`,
         primaryOutputsHeaderProduction: (p) => `Primary Outputs: ${p.label}${p.gourmetSuffix}`,
         gourmetSuffixParen: (p) => ` (${p.pct} gourmet)`,
+        prosperityCoinsLine: (p) => `Prosperity coins (${p.pct} chance): ${p.revenue}`,
         dropLine: (p) => `• ${p.itemName}: ${p.rate} (${p.pct}) → ${p.revenue}`,
         essenceDropsHeader: (p) =>
             `Essence Drops: ${p.label} (${p.count} item${p.count !== 1 ? 's' : ''}, ${p.pct}% essence find)`,
@@ -2401,6 +2402,7 @@ export default {
         blessedTeaLabel: 'Blessed Tea:',
         blessedTeaChanceLine: (p) => `${p.percent}% chance to skip a level`,
         houseRoomsLabel: 'House Rooms:',
+        epiphanyLabel: 'Epiphany (talisman):',
         houseRoomsWisdomLabel: 'House Rooms (Wisdom):',
         communityWisdomLabel: (p) => `Community (Wisdom T${p.level}):`,
         wisdomTeaLabel: 'Wisdom Tea:',

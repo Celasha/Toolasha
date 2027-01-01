@@ -28,6 +28,35 @@
 import config from '../core/config.js';
 import dataManager from '../core/data-manager.js';
 import loadoutState from '../core/loadout-state.js';
+import { talismansForIdMap, toSimTalismans } from './talismans.js';
+
+/** @returns {Array} The talismans the character is wearing now */
+export function getWornTalismans() {
+    return toSimTalismans(dataManager.characterData?.characterTalismans, { wornOnly: true });
+}
+
+function selectLoadout(actionTypeHrid) {
+    return config.getSetting('loadoutSnapshot')
+        ? loadoutState.findCalculationSelectionForActionType(actionTypeHrid)
+        : { status: 'disabled', snapshot: null };
+}
+
+function talismansForSnapshot(snapshot) {
+    return snapshot
+        ? talismansForIdMap(snapshot.talismanIdMap, dataManager.characterData?.characterTalismans)
+        : getWornTalismans();
+}
+
+/**
+ * Only the talismans resolveActionContext would use, for a calculation that supplies its own
+ * hypothetical gear and drinks.
+ * @param {string} actionTypeHrid
+ * @returns {Array}
+ */
+export function resolveActionTalismans(actionTypeHrid) {
+    const selection = selectLoadout(actionTypeHrid);
+    return talismansForSnapshot(selection.status === 'usable' ? selection.snapshot : null);
+}
 
 function getCurrentDrinks(actionTypeHrid) {
     const rawDrinks = dataManager.getActionDrinkSlots(actionTypeHrid);
@@ -44,13 +73,14 @@ function getCurrentDrinks(actionTypeHrid) {
  * (e.g. the Current Action Bar) that describe the action actually running now, as opposed to
  * predictive action cards/future queue entries which use resolveActionContext().
  * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
- * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: null}}
+ * @returns {{equipment: Map, drinks: Array, talismans: Array, source: string, loadoutSelection: null}}
  */
 export function resolveCurrentActionContext(actionTypeHrid) {
     const drinks = getCurrentDrinks(actionTypeHrid);
     return {
         equipment: dataManager.getEquipment(),
         drinks,
+        talismans: getWornTalismans(),
         source: 'current',
         loadoutSelection: null,
     };
@@ -58,12 +88,10 @@ export function resolveCurrentActionContext(actionTypeHrid) {
 
 /**
  * @param {string} actionTypeHrid - e.g. "/action_types/cooking"
- * @returns {{equipment: Map, drinks: Array, source: string, loadoutSelection: Object|null}}
+ * @returns {{equipment: Map, drinks: Array, talismans: Array, source: string, loadoutSelection: Object|null}}
  */
 export function resolveActionContext(actionTypeHrid) {
-    const selection = config.getSetting('loadoutSnapshot')
-        ? loadoutState.findCalculationSelectionForActionType(actionTypeHrid)
-        : { status: 'disabled', snapshot: null };
+    const selection = selectLoadout(actionTypeHrid);
     const snapshot = selection.status === 'usable' ? selection.snapshot : null;
 
     // A matching-but-unavailable saved loadout is not equivalent to "no loadout" semantically.
@@ -84,6 +112,7 @@ export function resolveActionContext(actionTypeHrid) {
             ? new Map((snapshot.equipment || []).map((entry) => [entry.itemLocationHrid, entry]))
             : dataManager.getEquipment(),
         drinks,
+        talismans: talismansForSnapshot(snapshot),
         source: snapshot ? 'saved-loadout' : 'current',
         loadoutSelection: selection,
     };

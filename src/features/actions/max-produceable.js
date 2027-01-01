@@ -22,7 +22,9 @@ import { calculateProductionProfit } from './production-profit.js';
 import { ActionStatDisplay } from './action-stat-indicators.js';
 import { formatKMB } from '../../utils/formatters.js';
 import { calculateExpPerHour } from '../../utils/experience-calculator.js';
-import { getDrinkConcentration, parseArtisanBonus } from '../../utils/tea-parser.js';
+import { parseArtisanBonus } from '../../utils/tea-parser.js';
+import { getDrinkEffectConcentration } from '../../utils/talisman-effects.js';
+import { getWornTalismans } from '../../utils/action-context.js';
 import { getActionHridFromIconHref } from '../../utils/game-lookups.js';
 import { getActionName } from '../../utils/game-i18n.js';
 import { GATHERING_TYPES, PRODUCTION_TYPES } from '../../utils/profit-constants.js';
@@ -376,7 +378,11 @@ class MaxProduceable extends ActionStatDisplay {
         // Get Artisan Tea reduction if active (applies to input materials only, not upgrade items)
         const equipment = dataManager.getEquipment();
         const itemDetailMap = gameData?.itemDetailMap || dataManager.getInitClientData()?.itemDetailMap || {};
-        const drinkConcentration = getDrinkConcentration(equipment, itemDetailMap);
+        const drinkConcentration = getDrinkEffectConcentration(
+            actionDetails.type,
+            { equipment, talismans: getWornTalismans() },
+            itemDetailMap
+        );
         const activeDrinks = dataManager.getActionDrinkSlots(actionDetails.type);
         const artisanBonus = parseArtisanBonus(activeDrinks, itemDetailMap, drinkConcentration);
 

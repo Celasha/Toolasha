@@ -12,6 +12,12 @@ import {
 import { calculateExperienceMultiplier } from './experience-parser.js';
 import { combineExperienceMultiplier } from './experience-multiplier.js';
 import { getDrinkConcentration } from './tea-parser.js';
+import { resolveActionTalismans } from './action-context.js';
+import {
+    getSkillingTalismanEffects,
+    getDrinkEffectConcentration,
+    getProsperityCoinsPerAction,
+} from './talisman-effects.js';
 import {
     parseEquipmentSpeedBonuses,
     parseEquipmentEfficiencyBonuses,
@@ -244,13 +250,15 @@ function getActionRates(actionDetails, buffs, playerLevel, otherEfficiency, cont
 }
 
 // Candidate tea wisdom is already in buffs. Exclude drinks from the equipment lookup.
-function getCandidateXpMultiplier(skillHrid, actionType, equipment, otherEfficiency, buffs) {
+function getCandidateXpMultiplier(skillHrid, actionType, equipment, otherEfficiency, buffs, talismans) {
     const xpData = calculateExperienceMultiplier(skillHrid, actionType, {
         equipment,
         drinks: [],
+        talismans,
         houseRoomLevelOverride: otherEfficiency.houseRoomLevelOverride,
     });
-    return combineExperienceMultiplier(xpData.totalWisdom + buffs.wisdom, xpData.charmExperience || 0);
+    const multiplier = combineExperienceMultiplier(xpData.totalWisdom + buffs.wisdom, xpData.charmExperience || 0);
+    return multiplier * (1 + (xpData.epiphany || 0));
 }
 
 function getActionBonusRevenue(actionDetails, actionsPerHour, context, otherEfficiency) {
@@ -296,7 +304,8 @@ function calculateXpPerHour(actionDetails, buffs, playerLevel, otherEfficiency, 
         actionDetails.type,
         context.equipment,
         otherEfficiency,
-        buffs
+        buffs,
+        context.talismans
     );
     const baseXp = actionDetails.experienceGain.value;
     return actionsPerHour * baseXp * xpMultiplier;
@@ -326,7 +335,9 @@ function calculateGatheringGoldPerHour(actionDetails, buffs, playerLevel, otherE
     let hasMissingPrice = false;
     let isOutlier = false;
     const dropTable = actionDetails.dropTable || [];
-    const gatheringBonus = 1 + buffs.gathering + (otherEfficiency.gathering || 0);
+    const { abundance } = getSkillingTalismanEffects(actionDetails.type, context, context.itemDetailMap);
+    // Abundance triples the gathered resources when it procs
+    const gatheringBonus = (1 + buffs.gathering + (otherEfficiency.gathering || 0)) * (1 + 2 * abundance);
     const processingChance = buffs.processing + (otherEfficiency.processing || 0);
 
     for (const drop of dropTable) {
@@ -456,7 +467,11 @@ function calculateProductionGoldPerHour(actionDetails, buffs, playerLevel, other
     // Apply market tax to revenue portion only (including bonus revenue)
     const revenuePerHour = actionsPerHour * outputRevenue * efficiencyMultiplier;
     const marketTax = (revenuePerHour + efficiencyBoostedBonusRevenue) * MARKET_TAX;
-    const netProfitPerHour = grossProfitPerHour + efficiencyBoostedBonusRevenue - marketTax;
+    // Prosperity pays coins on top of the output, so they are not taxed
+    const { prosperity } = getSkillingTalismanEffects(actionDetails.type, context, context.itemDetailMap);
+    const coinsPerAction = getProsperityCoinsPerAction(prosperity, actionDetails, context.itemDetailMap);
+    const prosperityCoinsPerHour = actionsPerHour * coinsPerAction * efficiencyMultiplier;
+    const netProfitPerHour = grossProfitPerHour + efficiencyBoostedBonusRevenue - marketTax + prosperityCoinsPerHour;
 
     return { profitPerHour: netProfitPerHour, hasMissingPrice, isOutlier };
 }
@@ -483,6 +498,7 @@ function calculateAlchemyGoldPerHour(alchemyContext, buffs, calcContext, teaHrid
     const actionContext = {
         equipment: calcContext.equipment,
         drinks: (teaHrids || []).filter(Boolean).map((hrid) => ({ itemHrid: hrid })),
+        ...(calcContext.talismans?.length ? { talismans: calcContext.talismans } : {}),
     };
 
     let profitData;
@@ -603,7 +619,8 @@ function calculateAlchemyXpPerHour(alchemyContext, buffs, playerLevel, otherEffi
         '/action_types/alchemy',
         calcContext.equipment,
         otherEfficiency,
-        buffs
+        buffs,
+        calcContext.talismans
     );
 
     const fullXP = baseXP * wisdomMultiplier;
@@ -908,6 +925,12 @@ export function findOptimalTeas(
 
     const equipment = equipmentOverride ?? dataManager.getEquipment();
     const drinkConcentration = getDrinkConcentration(equipment, gameData.itemDetailMap);
+    const talismanContext = getTalismanContext(SKILL_TO_ACTION_TYPE[normalizedSkill], equipment);
+    const drinkEffect = getDrinkEffectConcentration(
+        SKILL_TO_ACTION_TYPE[normalizedSkill],
+        talismanContext,
+        gameData.itemDetailMap
+    );
 
     const relevantTeas = getRelevantTeas(normalizedSkill, goal);
     const combinations = generateCombinations(relevantTeas, constraints);
@@ -975,13 +998,10 @@ export function findOptimalTeas(
     const results = [];
 
     // Create context for calculations
-    const calcContext = {
-        equipment,
-        itemDetailMap: gameData.itemDetailMap,
-    };
+    const calcContext = { ...talismanContext, itemDetailMap: gameData.itemDetailMap };
 
     for (const combo of combinations) {
-        const buffs = parseTeaBuffs(combo, gameData.itemDetailMap, drinkConcentration);
+        const buffs = parseTeaBuffs(combo, gameData.itemDetailMap, drinkEffect);
 
         // OPT-22/23: reject combinations that cannot run the entire selected cohort.
         const comboSkillLevelBonus = buffs.skillLevels[normalizedSkill] || 0;
@@ -1171,6 +1191,11 @@ function getRepresentativeAlchemyItemHrid(playerLevel, itemDetailMap) {
     return bestHrid ?? fallbackHrid;
 }
 
+// Candidate gear is hypothetical; the talismans are the ones the character would use for this skill
+function getTalismanContext(actionType, equipment) {
+    return { equipment, talismans: resolveActionTalismans(actionType) };
+}
+
 function getFixedEquipmentEfficiency(
     actionType,
     isProduction,
@@ -1243,11 +1268,13 @@ export function scoreEquipmentSetup(
 
     const filteredTeas = (teaHrids || []).filter(Boolean);
     const drinkConcentration = getDrinkConcentration(equipment, gameData.itemDetailMap);
-    const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkConcentration);
+    const talismanContext = getTalismanContext(actionType, equipment);
+    const drinkEffect = getDrinkEffectConcentration(actionType, talismanContext, gameData.itemDetailMap);
+    const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkEffect);
     const teaCostData = filteredTeas.length ? calculateTeaCostPerHour(filteredTeas, drinkConcentration) : null;
     const teaCostPerHour = teaCostData?.total || 0;
 
-    const calcContext = { equipment, itemDetailMap: gameData.itemDetailMap };
+    const calcContext = { ...talismanContext, itemDetailMap: gameData.itemDetailMap };
 
     // Context-free Alchemy can estimate XP from a representative item but cannot price Gold.
     if (normalizedSkill === 'alchemy') {
@@ -1418,12 +1445,14 @@ export function calculateSkillPerformance(skillName, equipment, teaHrids, player
 
     const filteredTeas = (teaHrids || []).filter(Boolean);
     const drinkConcentration = getDrinkConcentration(equipment, gameData.itemDetailMap);
-    const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkConcentration);
+    const talismanContext = getTalismanContext(actionType, equipment);
+    const drinkEffect = getDrinkEffectConcentration(actionType, talismanContext, gameData.itemDetailMap);
+    const buffs = parseTeaBuffs(filteredTeas, gameData.itemDetailMap, drinkEffect);
 
     const otherEfficiency = getFixedEquipmentEfficiency(actionType, isProduction, isGathering, equipment, gameData);
 
     const teaCost = calculateTeaCostPerHour(filteredTeas, drinkConcentration);
-    const calcContext = { equipment, itemDetailMap: gameData.itemDetailMap };
+    const calcContext = { ...talismanContext, itemDetailMap: gameData.itemDetailMap };
 
     let totalXp = 0;
     let totalGold = 0;
