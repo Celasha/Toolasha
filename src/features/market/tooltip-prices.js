@@ -232,8 +232,9 @@ class TooltipPrices {
             return;
         }
 
-        // Check if this is an openable container first (they have no market price)
-        if (itemDetails.isOpenable && config.getSetting('itemTooltip_expectedValue')) {
+        // Check if this is an openable container first (they have no market price). An unopened Bag Of 10
+        // Cowbells is the exception: it sells on the market, while the cowbells inside it don't.
+        if (itemDetails.isOpenable && itemHrid !== COWBELL_BAG_HRID && config.getSetting('itemTooltip_expectedValue')) {
             // Same shop-redemption fallback net worth and Openable Analytics use, so seals and
             // tokens the market doesn't price still count toward the tooltip's total.
             const evData = expectedValueCalculator.calculateExpectedValue(itemHrid, {
@@ -766,6 +767,9 @@ class TooltipPrices {
                 html += `<div style="color: ${config.COLOR_TOOLTIP_LOSS};">${keyLine}${buildOutlierPriceWarningIcon(isOutlier)}</div>`;
             }
             html += `<div style="color: ${config.COLOR_TOOLTIP_PROFIT}; font-weight: bold;">${t('tooltipPrices.netValueLine', { value: netValue })}</div>`;
+        }
+        if (evData.expectedCowbells > 0) {
+            html += `<div>${t('tooltipPrices.expectedCowbellsLine', { count: formatFixed(evData.expectedCowbells, 2) })}</div>`;
         }
 
         html += '</div>'; // Close summary section

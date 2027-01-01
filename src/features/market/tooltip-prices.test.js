@@ -27,6 +27,7 @@ vi.mock('../../core/i18n.js', () => ({
             return 'outlier-tooltip';
         }
         if (key === 'tooltipPrices.netValueLine') return 'Net ' + params.value;
+        if (key === 'tooltipPrices.expectedCowbellsLine') return 'Cowbells ' + params.count;
         if (key === 'tooltipPrices.keyCostNamedLine' || key === 'tooltipPrices.keyCostLine')
             return 'Key ' + params.value;
         return key;
@@ -176,6 +177,35 @@ describe('TooltipPrices.handleTooltip expected value pricing', () => {
         expect(warnings[0].parentElement.textContent).toBe('Key 50 ⚠');
         expect(ev.textContent).toContain('Key 30');
         expect(ev.textContent).toContain('Net 70');
+    });
+
+    test('shows expected cowbells as a count beside an unchanged coin net', async () => {
+        mockSettings.itemTooltip_expectedValue = true;
+        vi.spyOn(tooltipPrices, 'extractItemHridFromName').mockReturnValue('/items/pirate_refinement_chest');
+        getKeyPriceInfo.mockReturnValue({ price: 30, isOutlier: false });
+        for (const [expectedCowbells, shown] of [
+            [2.025, true],
+            [0, false],
+        ]) {
+            mockCalculateExpectedValue.mockReturnValue({ expectedValue: 150, expectedCowbells, drops: [] });
+            const tip = buildContainerTooltip();
+            await tooltipPrices.handleTooltip(tip);
+            const text = tip.querySelector('.market-ev-injected').textContent;
+            expect(text).toContain('Net 120');
+            expect(text.includes('Cowbells 2.0')).toBe(shown);
+        }
+    });
+
+    test('an unopened Bag Of 10 Cowbells keeps its market price instead of a container value', async () => {
+        mockSettings.itemTooltip_expectedValue = true;
+        mockSettings.itemTooltip_prices = true;
+        vi.spyOn(tooltipPrices, 'extractItemHridFromName').mockReturnValue('/items/bag_of_10_cowbells');
+        getItemPrices.mockReturnValue({ ask: 1250000, bid: 1205000 });
+        const tip = buildContainerTooltip();
+        await tooltipPrices.handleTooltip(tip);
+        expect(mockCalculateExpectedValue).not.toHaveBeenCalled();
+        expect(tip.querySelector('.market-ev-injected')).toBeNull();
+        expect(tip.querySelector('.market-price-injected').textContent).toBe('Price: 1,250,000 / 1,205,000');
     });
 
     test('deducts only the chest key from a refinement chest and attaches its warning to the key row', async () => {
