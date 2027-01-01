@@ -1,6 +1,25 @@
 const NO_BUFFS = [];
 const NO_BOOST = { ratioBoost: 0, flatBoost: 0 };
 
+const EARLY_FIRST_USE = new Set([
+    '/abilities/insanity',
+    '/abilities/invincible',
+    '/abilities/promote',
+    '/abilities/revive',
+]);
+
+/**
+ * When a Labyrinth monster first uses an ability, as shares of its cooldown after the spawn
+ * (December 2026 patch): a random point from 30% to 70%, or 10% to 40% for auras and a few others.
+ * @param {string} abilityHrid - Ability HRID
+ * @returns {{from: number, width: number}} Start and width of the window
+ */
+function labyrinthFirstUseWindow(abilityHrid) {
+    return abilityHrid.endsWith('_aura') || EARLY_FIRST_USE.has(abilityHrid)
+        ? { from: 0.1, width: 0.3 }
+        : { from: 0.3, width: 0.4 };
+}
+
 /** Ordered combat stats rebuilt by both players and monsters before applying buffs. */
 export const BASE_COMBAT_STATS = [
     'stabAccuracy',
@@ -637,10 +656,11 @@ class CombatUnit {
                     if (haste > 0) {
                         cooldownDuration = (cooldownDuration * 100) / (100 + haste);
                     }
-                    // Labyrinth monsters (roomLevel > 0) always start at exactly half their cooldown;
-                    // zone monsters start at a random point between half and full.
-                    const randomOffset = this.roomLevel > 0 ? 0 : Math.floor(Math.random() * cooldownDuration * 0.5);
-                    ability.lastUsed = currentTime - Math.floor(cooldownDuration * 0.5) + randomOffset;
+                    // Zone monsters start at a random point between half and full.
+                    const { from, width } =
+                        this.roomLevel > 0 ? labyrinthFirstUseWindow(ability.hrid) : { from: 0.5, width: 0.5 };
+                    const randomOffset = Math.floor(Math.random() * cooldownDuration * width);
+                    ability.lastUsed = currentTime - Math.floor(cooldownDuration * (1 - from)) + randomOffset;
                 }
             });
     }
