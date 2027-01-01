@@ -19,7 +19,8 @@
  * only) - `owned` needs a full inventory a shared profile never exposes, so that stays self-only.
  *
  * Also adds `hasMooPass`, `inParty`, `skillExperience` (total XP per combat skill) and `totalLevel`
- * (some gear asks for one), none of which Shykai's own format carries.
+ * (some gear asks for one), none of which Shykai's own format carries. `gameMode` ("standard", "ironcow"
+ * or "legacy_ironcow") lets Metz turn its Iron Cow mode on for an Iron Cow party.
  *
  * Talismans ride in the block Metz's importer reads them from, `testServer` (named when talismans were
  * on the test server only): your own as `loginTalismans.characterTalismans` (every one you have, a worn
@@ -394,6 +395,7 @@ function buildOwnedBlock({ inventoryItems, itemDetailMap, characterAbilities, eq
  * @param {Object} extra
  * @param {boolean} extra.hasMooPass
  * @param {boolean} extra.inParty
+ * @param {string|null} [extra.gameMode] - The game's own value: "standard", "ironcow" or "legacy_ironcow"
  * @param {Object|null} [extra.skillExperience] - see buildSkillExperience
  * @param {Array<Object>} [extra.skills] - characterSkills-shaped array, for skilling.enhancing/alchemyLevel
  * @param {Array<Object>} [extra.speedGear] - see buildSpeedGear
@@ -405,7 +407,7 @@ function buildOwnedBlock({ inventoryItems, itemDetailMap, characterAbilities, eq
 function toMetzCharacter(
     name,
     shykaiPlayer,
-    { hasMooPass, inParty, skillExperience, skills, speedGear, owned, enhancing, talismanBlock }
+    { hasMooPass, inParty, gameMode, skillExperience, skills, speedGear, owned, enhancing, talismanBlock }
 ) {
     const { equipment, skilling } = buildSkillingBlock({
         skills,
@@ -427,6 +429,7 @@ function toMetzCharacter(
         hasMooPass,
         inParty,
     };
+    if (gameMode) character.gameMode = gameMode;
     if (skilling) character.skilling = skilling;
     if (owned) character.owned = owned;
     if (skillExperience) character.skillExperience = skillExperience;
@@ -469,6 +472,7 @@ function buildSelfMetzCharacter(characterObj, clientObj) {
     const character = toMetzCharacter(characterObj.character?.name || 'Player 1', selfPlayer, {
         hasMooPass: getSelfHasMooPass(characterObj),
         inParty: isCurrentPartyMember(characterObj, characterObj.character?.id),
+        gameMode: characterObj.character?.gameMode,
         skills: characterObj.characterSkills,
         skillExperience: buildSkillExperience(characterObj.characterSkills),
         speedGear: buildSpeedGear(inventoryItems, itemDetailMap),
@@ -514,6 +518,7 @@ function buildTeammateMetzCharacter(profile, clientObj, battleObj, inParty, char
         talismanBlock: buildTalismanBlock('profileTalismans', 'slottedTalismans', profile.profile?.slottedTalismans),
         hasMooPass: profile.profile?.sharableCharacter?.hasMooPass ?? false,
         inParty,
+        gameMode: profile.profile?.sharableCharacter?.gameMode,
         skills: profile.profile?.characterSkills,
         skillExperience: buildSkillExperience(profile.profile?.characterSkills),
         speedGear: buildSpeedGear(Object.values(profile.profile?.wearableItemMap || {}), clientObj?.itemDetailMap),
