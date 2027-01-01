@@ -41,7 +41,7 @@ import {
 import { MARKET_TAX, COWBELL_BAG_HRID, COWBELL_BAG_TAX } from '../../utils/profit-constants.js';
 import dom, { findItemsSpriteUrl } from '../../utils/dom.js';
 import { parseItemCount } from '../../utils/number-parser.js';
-import { DUNGEON_CHEST_CHEST_KEYS } from '../combat-stats/combat-stats-calculator.js';
+import { DUNGEON_ENTRY_KEYS, DUNGEON_CHEST_KEYS } from '../../utils/combat-constants.js';
 import { getKeyPriceInfo } from '../../utils/dungeon-key-cost.js';
 import { calculateArtisanBonus } from '../../utils/material-calculator.js';
 import { getActionHridFromName, getActionHridFromFiber } from '../../utils/game-lookups.js';
@@ -240,22 +240,19 @@ class TooltipPrices {
                 allowIndirect: allowIndirectPricing(),
             });
             if (evData) {
-                // Compute chest key deduction for dungeon chests
-                const chestKeyHrid = DUNGEON_CHEST_CHEST_KEYS[itemHrid];
-                if (chestKeyHrid) {
-                    const keyDetails = dataManager.getItemDetails(chestKeyHrid);
-                    const keyPriceInfo = getKeyPriceInfo(chestKeyHrid);
-                    this.injectExpectedValueDisplay(
-                        tooltipElement,
-                        evData,
-                        isCollectionTooltip,
-                        keyPriceInfo.price ?? 0,
-                        getItemName(chestKeyHrid, keyDetails?.name),
-                        keyPriceInfo.isOutlier
-                    );
-                } else {
-                    this.injectExpectedValueDisplay(tooltipElement, evData, isCollectionTooltip);
-                }
+                // A regular dungeon chest costs an entry key when it drops and a chest key to open.
+                // A refinement chest costs only the chest key, so it has no entry in DUNGEON_ENTRY_KEYS.
+                const keyCosts = [DUNGEON_ENTRY_KEYS[itemHrid], DUNGEON_CHEST_KEYS[itemHrid]]
+                    .filter(Boolean)
+                    .map((keyHrid) => {
+                        const { price, isOutlier } = getKeyPriceInfo(keyHrid);
+                        return {
+                            name: getItemName(keyHrid, dataManager.getItemDetails(keyHrid)?.name),
+                            price: price ?? 0,
+                            isOutlier,
+                        };
+                    });
+                this.injectExpectedValueDisplay(tooltipElement, evData, isCollectionTooltip, keyCosts);
             }
             dom.fixTooltipOverflow(tooltipElement, { forceTop: config.getSetting('itemTooltip_pinTop') });
             return; // Skip price/profit display for containers
@@ -731,15 +728,9 @@ class TooltipPrices {
      * @param {Element} tooltipElement - Tooltip element
      * @param {Object} evData - Expected value calculation data
      * @param {boolean} isCollectionTooltip - True if this is a collection tooltip
+     * @param {Array<{name: string, price: number, isOutlier: boolean}>} keyCosts - Keys the container costs
      */
-    injectExpectedValueDisplay(
-        tooltipElement,
-        evData,
-        isCollectionTooltip = false,
-        keyPrice = 0,
-        keyName = null,
-        keyPriceOutlier = false
-    ) {
+    injectExpectedValueDisplay(tooltipElement, evData, isCollectionTooltip = false, keyCosts = []) {
         const tooltipText = tooltipContent(tooltipElement, isCollectionTooltip);
 
         if (!tooltipText) {
@@ -763,13 +754,17 @@ class TooltipPrices {
         html += '<div style="font-size: 0.9em; margin-left: 8px;">';
 
         const grossValue = formatTooltipPrice(evData.expectedValue);
-        const netValue = keyPrice > 0 ? formatTooltipPrice(evData.expectedValue - keyPrice) : null;
+        const pricedKeys = keyCosts.filter((key) => key.price > 0);
+        const keyTotal = pricedKeys.reduce((total, key) => total + key.price, 0);
+        const netValue = formatTooltipPrice(evData.expectedValue - keyTotal);
         html += `<div style="color: ${config.COLOR_TOOLTIP_PROFIT}; font-weight: bold;">${t('tooltipPrices.expectedReturnLine', { value: grossValue })}${buildOutlierPriceWarningIcon(evData.hasOutlierPrices)}</div>`;
-        if (keyPrice > 0) {
-            const keyLine = keyName
-                ? t('tooltipPrices.keyCostNamedLine', { name: keyName, value: formatTooltipPrice(keyPrice) })
-                : t('tooltipPrices.keyCostLine', { value: formatTooltipPrice(keyPrice) });
-            html += `<div style="color: ${config.COLOR_TOOLTIP_LOSS};">${keyLine}${buildOutlierPriceWarningIcon(keyPriceOutlier)}</div>`;
+        if (pricedKeys.length > 0) {
+            for (const { name, price, isOutlier } of pricedKeys) {
+                const keyLine = name
+                    ? t('tooltipPrices.keyCostNamedLine', { name, value: formatTooltipPrice(price) })
+                    : t('tooltipPrices.keyCostLine', { value: formatTooltipPrice(price) });
+                html += `<div style="color: ${config.COLOR_TOOLTIP_LOSS};">${keyLine}${buildOutlierPriceWarningIcon(isOutlier)}</div>`;
+            }
             html += `<div style="color: ${config.COLOR_TOOLTIP_PROFIT}; font-weight: bold;">${t('tooltipPrices.netValueLine', { value: netValue })}</div>`;
         }
 
@@ -812,8 +807,8 @@ class TooltipPrices {
 
             html += '<div style="border-top: 1px solid rgba(255,255,255,0.2); margin: 4px 0;"></div>';
             html += `<div style="font-size: 0.9em; margin-left: 8px; font-weight: bold;">${t('tooltipPrices.totalFromDropsLine', { count: evData.drops.length, value: grossValue })}</div>`;
-            if (keyPrice > 0) {
-                html += `<div style="font-size: 0.9em; margin-left: 8px; font-weight: bold;">${t('tooltipPrices.netAfterKeyLine', { value: netValue })}</div>`;
+            if (pricedKeys.length > 0) {
+                html += `<div style="font-size: 0.9em; margin-left: 8px; font-weight: bold;">${t('tooltipPrices.netAfterKeyLine', { value: netValue, count: pricedKeys.length })}</div>`;
             }
         }
 

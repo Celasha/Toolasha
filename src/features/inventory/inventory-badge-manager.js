@@ -17,7 +17,7 @@ import expectedValueCalculator from '../market/expected-value-calculator.js';
 import { getItemPrice } from '../../utils/market-data.js';
 import { parseItemCount } from '../../utils/number-parser.js';
 import { MARKET_TAX, COWBELL_BAG_HRID, COWBELL_BAG_TAX } from '../../utils/profit-constants.js';
-import { DUNGEON_CHEST_CHEST_KEYS } from '../combat-stats/combat-stats-calculator.js';
+import { DUNGEON_ENTRY_KEYS, DUNGEON_CHEST_KEYS } from '../../utils/combat-constants.js';
 import { getKeyPriceInfo } from '../../utils/dungeon-key-cost.js';
 import { createMutationWatcher } from '../../utils/dom-observer-helpers.js';
 import {
@@ -413,9 +413,10 @@ class InventoryBadgeManager {
                     let netValue = evData.expectedValue;
                     let isOutlier = evData.hasOutlierPrices || false;
 
-                    const chestKeyHrid = DUNGEON_CHEST_CHEST_KEYS[itemHrid];
-                    if (chestKeyHrid) {
-                        const keyPriceInfo = getKeyPriceInfo(chestKeyHrid);
+                    // Same deductions as the item tooltip: refinement chests have no entry key.
+                    for (const keyHrid of [DUNGEON_ENTRY_KEYS[itemHrid], DUNGEON_CHEST_KEYS[itemHrid]]) {
+                        if (!keyHrid) continue;
+                        const keyPriceInfo = getKeyPriceInfo(keyHrid);
                         netValue -= keyPriceInfo.price ?? 0;
                         isOutlier = isOutlier || keyPriceInfo.isOutlier;
                     }
