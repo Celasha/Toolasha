@@ -266,20 +266,29 @@ describe('resolveSellSideValue', () => {
         });
     });
 
-    describe('untradable capes with no redemption value', () => {
+    describe('untradable capes', () => {
         const CAPE = '/items/sinister_cape';
 
         beforeEach(() => {
             mockGetItemPrice.mockImplementation((hrid) => (hrid === '/items/mirror_of_protection' ? 9500000 : null));
-            mockResolveShopRedemptionValue.mockReturnValue(null);
+            // Every cape can be bought with dungeon tokens, so a token price is always on offer
+            mockResolveShopRedemptionValue.mockReturnValue({ value: 40000000, isOutlier: false });
             mockResolveCurrencyValue.mockReturnValue(null);
             mockGetItemDetails.mockReturnValue({ isTradable: null });
             mockGetSettingValue.mockReset().mockImplementation((_key, def) => def);
         });
 
-        test('are worth nothing by default, so they stay unresolved', () => {
-            expect(expectedValueCalculator.resolveSellSideValue(CAPE, 0, { allowIndirect: true })).toBeNull();
-        });
+        test.each([CAPE, '/items/chimerical_quiver', '/items/enchanted_cloak'])(
+            '%s is worth nothing by default',
+            (hrid) => {
+                expect(expectedValueCalculator.resolveSellSideValue(hrid, 0, { allowIndirect: true })).toEqual({
+                    value: 0,
+                    source: 'untradableCape',
+                    needsTax: false,
+                    isOutlier: false,
+                });
+            }
+        );
 
         test('use the Mirror of Protection price, untaxed, when the cape setting says so', () => {
             mockGetSettingValue.mockImplementation((key, def) => (key === 'untradableCapeBaseValue' ? 'mirror' : def));
@@ -292,14 +301,10 @@ describe('resolveSellSideValue', () => {
             });
         });
 
-        test('keep their shop redemption value ahead of the cape setting', () => {
-            mockGetSettingValue.mockImplementation((key, def) => (key === 'untradableCapeBaseValue' ? 'mirror' : def));
-            mockResolveShopRedemptionValue.mockReturnValue({ value: 40000000, isOutlier: false });
-
-            expect(expectedValueCalculator.resolveSellSideValue(CAPE, 0, { allowIndirect: true })).toMatchObject({
-                value: 40000000,
-                source: 'shopRedemption',
-            });
+        test('leave every other untradable drop on its shop redemption value', () => {
+            expect(
+                expectedValueCalculator.resolveSellSideValue('/items/seal_of_rare_find', 0, { allowIndirect: true })
+            ).toMatchObject({ value: 40000000, source: 'shopRedemption' });
         });
 
         test('are left alone unless indirect pricing was asked for', () => {
