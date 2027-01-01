@@ -2,7 +2,7 @@
  * Toolasha UI Library 2
  * Dictionary, house, guild, leaderboard, notifications, alchemy history, risk of ruin,
  * enhancement, queue/character activity, and misc UI features
- * Version: 3.43.2
+ * Version: 3.44.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -556,7 +556,7 @@
      */
 
 
-    const CSS_CLASS$1 = 'mwi-combat-level-precise';
+    const CSS_CLASS$2 = 'mwi-combat-level-precise';
 
     class CombatLevelProgress {
         constructor() {
@@ -631,7 +631,7 @@
             const rawCombatLevel = calculateCombatLevelFromSkills(skills);
 
             if (rawCombatLevel === null) {
-                textContainer.querySelector(`.${CSS_CLASS$1}`)?.remove();
+                textContainer.querySelector(`.${CSS_CLASS$2}`)?.remove();
                 return;
             }
 
@@ -643,10 +643,10 @@
             // Appended as a child of the native level span (never overwriting its own "150" text
             // node) rather than a flex sibling, so it reads flush as one number ("150.2") instead
             // of picking up the textContainer's flex gap between label/level as visible whitespace.
-            let span = levelSpan.querySelector(`.${CSS_CLASS$1}`);
+            let span = levelSpan.querySelector(`.${CSS_CLASS$2}`);
             if (!span) {
                 span = document.createElement('span');
-                span.className = CSS_CLASS$1;
+                span.className = CSS_CLASS$2;
                 levelSpan.appendChild(span);
             }
 
@@ -664,7 +664,7 @@
             this.unregisterHandlers.forEach((fn) => fn());
             this.unregisterHandlers = [];
 
-            document.querySelectorAll(`.${CSS_CLASS$1}`).forEach((el) => el.remove());
+            document.querySelectorAll(`.${CSS_CLASS$2}`).forEach((el) => el.remove());
             this.isInitialized = false;
         }
     }
@@ -3661,7 +3661,7 @@
     const OPTIMIZER_SECTION = 'mana.optimizer';
     const FOLDED_BY_DEFAULT = new Set([OPTIMIZER_SECTION]);
     const PACE_COLORS = { up: '#4ade80', down: '#f87171', flat: '#9aa4b2' };
-    const REFRESH_MS = 500;
+    const REFRESH_MS$1 = 500;
     // Each party member's tape is shorter than the single one, so several fit
     const PLAYER_TAPE_HEIGHT = 30;
     // The panel hides when no combat message has arrived for this long
@@ -4040,7 +4040,7 @@
             this.timerRegistry.registerInterval(
                 setInterval(
                     performanceMonitor.wrap('combatLive:refresh', () => this.refresh()),
-                    REFRESH_MS
+                    REFRESH_MS$1
                 )
             );
         }
@@ -9983,6 +9983,48 @@
         return null;
     }
 
+    const NARROW_STYLE_ID$1 = 'toolasha-house-narrow-styles';
+
+    // The game limits a modal's height only by percentage, which not every browser applies to the grid
+    // around the content, so a tall list can grow past the modal with nothing to scroll.
+    // On phones each material takes two lines: the fixed column widths used on desktop do not fit.
+    const NARROW_CSS$1 = `
+[class*="Modal_modalContent"]:has(.mwi-house-to-level) {
+    max-height: 94vh;
+    max-height: 94dvh;
+    min-height: 0;
+    overflow-y: auto;
+}
+@media (max-width: 600px) {
+    .mwi-house-to-level {
+        align-self: stretch;
+        flex-shrink: 0;
+    }
+    .mwi-house-row {
+        display: grid !important;
+        grid-template-columns: minmax(6.5em, auto) 1fr auto;
+    }
+    .mwi-house-row > span {
+        min-width: 0 !important;
+    }
+    .mwi-house-have {
+        grid-area: 1 / 1;
+    }
+    .mwi-house-name {
+        grid-area: 1 / 2;
+    }
+    .mwi-house-missing {
+        grid-area: 1 / 3;
+    }
+    .mwi-house-price {
+        grid-area: 2 / 2 / 3 / 4;
+    }
+    .mwi-house-spacer {
+        display: none;
+    }
+}
+`;
+
     // Match the native row's first-stack count and the marketplace's summed stacks
     // from one inventory snapshot. Only unenhanced, unequipped stock is usable.
     function getConstructionStock(costData) {
@@ -10048,6 +10090,7 @@
             }
 
             this.isInitialized = true;
+            dom_js.addStyles(NARROW_CSS$1, NARROW_STYLE_ID$1);
 
             this._itemsUpdatedHandler = () => this._onInventoryChanged();
             dataManager.on('items_updated', this._itemsUpdatedHandler);
@@ -10279,6 +10322,7 @@
             const isCoin = material.itemHrid === '/items/coin';
 
             const row = document.createElement('div');
+            row.className = 'mwi-house-row';
             row.style.cssText = `
         display: flex;
         align-items: center;
@@ -10288,6 +10332,7 @@
     `;
 
             const inventorySpan = document.createElement('span');
+            inventorySpan.className = 'mwi-house-have';
             inventorySpan.style.cssText = `
         color: ${hasEnough ? 'white' : '#f87171'};
         min-width: 120px;
@@ -10297,6 +10342,7 @@
             row.appendChild(inventorySpan);
 
             const nameSpan = document.createElement('span');
+            nameSpan.className = 'mwi-house-name';
             nameSpan.style.cssText = `
         color: white;
         min-width: 140px;
@@ -10306,6 +10352,7 @@
 
             if (!isCoin) {
                 const pricingSpan = document.createElement('span');
+                pricingSpan.className = 'mwi-house-price';
                 pricingSpan.style.cssText = `
             color: ${config.COLOR_ACCENT};
             min-width: 180px;
@@ -10319,11 +10366,13 @@
                 row.appendChild(pricingSpan);
             } else {
                 const spacer = document.createElement('span');
+                spacer.className = 'mwi-house-spacer';
                 spacer.style.minWidth = '180px';
                 row.appendChild(spacer);
             }
 
             const missingSpan = document.createElement('span');
+            missingSpan.className = 'mwi-house-missing';
             missingSpan.style.cssText = `
         color: ${hasEnough ? '#4ade80' : '#f87171'};
         margin-left: auto;
@@ -11155,6 +11204,7 @@
          */
         disable() {
             document.querySelectorAll('.mwi-house-to-level').forEach((el) => el.remove());
+            dom_js.removeStyles(NARROW_STYLE_ID$1);
 
             // End the active House session — onEnd callback handles local teardown.
             // Fall back to local teardown if the Core token was already gone.
@@ -21038,6 +21088,8 @@ self.onmessage = function (e) {
     const TRANSMUTE_LIST = 'mwi-ror-transmute-items';
     const ENHANCE_LIST = 'mwi-ror-enhance-items';
 
+    // Under the game's popups (z-index 200), so the button never covers their contents
+    const LAUNCHER_Z_INDEX = 199;
     const labelStyle = 'color:#888; font-size:12px; display:block; margin-bottom:2px;';
     const inputStyle =
         'width:100%; background:#1a1a2e; color:#e0e0e0; border:1px solid #444; border-radius:4px; padding:5px 8px; font-size:12px; box-sizing:border-box; margin-bottom:10px;';
@@ -21116,7 +21168,7 @@ self.onmessage = function (e) {
             position: fixed;
             bottom: 12px;
             right: 12px;
-            z-index: ${config.Z_FLOATING_PANEL};
+            z-index: ${LAUNCHER_Z_INDEX};
             background: linear-gradient(180deg, rgba(200,60,60,0.25) 0%, rgba(200,60,60,0.12) 100%);
             color: #e0e0e0;
             border: 1px solid rgba(200,60,60,0.5);
@@ -22868,7 +22920,8 @@ self.onmessage = function (e) {
      * @param {string} cssPrefix
      * @param {Array<{lastXPH:number,lastDayXPH:number}>} stats - In displayed row order
      * @param {number} insertAfter
-     * @param {{last?:boolean, daily?:boolean, skipFirst?:boolean}} [options]
+     * @param {{last?:boolean, daily?:boolean, skipFirst?:boolean, firstRepeats?:number}} [options] - firstRepeats:
+     *   index of the row that the first row repeats (-1 for none); the pair takes one place in the ranking
      * @returns {number} Number of columns requested
      */
     function addXPColumns(
@@ -22876,16 +22929,20 @@ self.onmessage = function (e) {
         cssPrefix,
         stats,
         insertAfter,
-        { last = true, daily = true, skipFirst = false } = {}
+        { last = true, daily = true, skipFirst = false, firstRepeats = -1 } = {}
     ) {
         let offset = 0;
         const addRate = (key, name) => {
             const data = stats.map((row) => row[key]);
-            const order = data.map((_, index) => index).sort((a, b) => data[b] - data[a]);
+            const order = data
+                .map((_, index) => index)
+                .filter((index) => index > 0 || firstRepeats < 0)
+                .sort((a, b) => data[b] - data[a]);
             const ranks = [];
             order.forEach((index, rank) => {
                 ranks[index] = rank + 1;
             });
+            if (firstRepeats > 0) ranks[0] = ranks[firstRepeats];
             addColumn(tableEl, cssPrefix, {
                 name,
                 insertAfter: insertAfter + offset,
@@ -22919,11 +22976,12 @@ self.onmessage = function (e) {
         const theadTr = tableEl.querySelector('thead tr');
         if (!theadTr) return;
 
-        const stats = rows.map((row) => {
-            const name = row.children[1]?.textContent?.trim();
-            return name ? getStats(name) : { lastXPH: 0, lastDayXPH: 0 };
+        const names = rows.map((row) => row.children[1]?.textContent?.trim());
+        const stats = names.map((name) => (name ? getStats(name) : { lastXPH: 0, lastDayXPH: 0 }));
+        addXPColumns(tableEl, cssPrefix, stats, theadTr.children.length - 1, {
+            skipFirst: true,
+            firstRepeats: names[0] ? names.indexOf(names[0], 1) : -1,
         });
-        addXPColumns(tableEl, cssPrefix, stats, theadTr.children.length - 1, { skipFirst: true });
         // The header label is localized by the game (zh: 排名), so match both languages.
         const rankLabel = translateGameName('leaderboardPanel', 'rank', 'Rank');
         const rankHeader = Array.from(theadTr.children).find(
@@ -24112,7 +24170,7 @@ self.onmessage = function (e) {
         return buttons.size === 1 ? buttons.values().next().value : null;
     }
 
-    const CSS_CLASS = 'mwi-guild-credit-value';
+    const CSS_CLASS$1 = 'mwi-guild-credit-value';
 
     // Mirrors the game's own MAX_GUILD_CREDIT_EXCHANGE_BATCH_COUNT constant (client_code
     // main chunk), which caps the exchange modal's displayed "You give (Max: ...)" value.
@@ -24357,6 +24415,25 @@ self.onmessage = function (e) {
         });
     }
 
+    const NARROW_STYLE_ID = 'toolasha-guild-narrow-styles';
+
+    // The game limits a modal's height only by percentage, which not every browser applies to the grid
+    // around the content, so a tall table can grow past the modal with nothing to scroll.
+    const NARROW_CSS = `
+[class*="Modal_modalContent"]:has(.mwi-shrine-cost),
+[class*="Modal_modalContent"]:has(.mwi-shrine-planner) {
+    max-height: 94vh;
+    max-height: 94dvh;
+    min-height: 0;
+    overflow-y: auto;
+}
+@media (max-width: 600px) {
+    .mwi-shrine-cost .mwi-price-each {
+        display: none;
+    }
+}
+`;
+
     function appendPriceTable(wrapper, { heading, secondColumn, askLabel, bidLabel }, buildTbody) {
         let sortKey = 'ask';
         const hdr = document.createElement('div');
@@ -24382,6 +24459,7 @@ self.onmessage = function (e) {
             th.textContent = text;
             thRow.appendChild(th);
         });
+        for (const th of Array.from(thRow.children).slice(2)) th.classList.add('mwi-price-each');
 
         const askTh = document.createElement('th');
         askTh.textContent = askLabel;
@@ -24517,6 +24595,8 @@ self.onmessage = function (e) {
             if (this.initialized) return;
 
             this.autofillManager.initialize();
+            dom_js.addStyles(NARROW_CSS, NARROW_STYLE_ID);
+            this.unregisterObservers.push(() => dom_js.removeStyles(NARROW_STYLE_ID));
 
             const unregister = domObserver.onClass('GuildCreditValue', 'GuildPanel_exchangeModalContent', (el) =>
                 this._render(el)
@@ -24559,7 +24639,7 @@ self.onmessage = function (e) {
             const bindings = this._resetModalBindings(modalEl);
             if (!config.getSetting('guildCreditValue', true)) return;
 
-            modalEl.querySelectorAll(`.${CSS_CLASS}`).forEach((el) => el.remove());
+            modalEl.querySelectorAll(`.${CSS_CLASS$1}`).forEach((el) => el.remove());
 
             const gameData = dataManager.getInitClientData();
             if (!gameData) return;
@@ -24618,7 +24698,7 @@ self.onmessage = function (e) {
             };
 
             const wrapper = document.createElement('div');
-            wrapper.className = CSS_CLASS;
+            wrapper.className = CSS_CLASS$1;
             wrapper.style.cssText = 'margin-top:12px; font-size:12px; width:100%; max-height:260px; overflow-y:auto;';
 
             appendPriceTable(
@@ -24865,7 +24945,7 @@ self.onmessage = function (e) {
 
             // Insert after the advisor (or after the ranking table if no advisor)
             const advisorEl = modalEl.querySelector('.mwi-exchange-advisor');
-            const rankingEl = modalEl.querySelector(`.${CSS_CLASS}`);
+            const rankingEl = modalEl.querySelector(`.${CSS_CLASS$1}`);
             const insertAfter = advisorEl || rankingEl;
             insertAfter?.insertAdjacentElement('afterend', wrapper);
         }
@@ -24901,7 +24981,7 @@ self.onmessage = function (e) {
         border:1px solid rgba(255,255,255,0.1); background:rgba(0,0,0,0.2);
     `;
 
-            const showAdvisor = () => modalEl.querySelector(`.${CSS_CLASS}`)?.insertAdjacentElement('afterend', advisor);
+            const showAdvisor = () => modalEl.querySelector(`.${CSS_CLASS$1}`)?.insertAdjacentElement('afterend', advisor);
             if (!selectedItemHrid) {
                 advisor.innerHTML = `<div style="color:#6b7280; text-align:center;">${i18n_js.t('guildCreditValue.advisorSelectItemHint')}</div>`;
                 showAdvisor();
@@ -25202,8 +25282,8 @@ self.onmessage = function (e) {
                     tr.innerHTML = `
                 <td style="padding:4px 6px; text-align:left;">${getItemName(row.itemHrid, row.itemName)}</td>
                 <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${row.effectiveRequired.toLocaleString()}${row.owned > 0 ? ` <span style="color:#6b7280;font-size:10px;">${i18n_js.t('guildCreditValue.ownedSuffix', { count: row.owned.toLocaleString() })}</span>` : ''}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.sellEach, row.sellEachOutlier)}</td>
-                <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.buyEach, row.buyEachOutlier)}</td>
+                <td class="mwi-price-each" style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.sellEach, row.sellEachOutlier)}</td>
+                <td class="mwi-price-each" style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.buyEach, row.buyEachOutlier)}</td>
                 <td style="padding:4px 6px; text-align:right;">${displayPrice(row.sellSub, row.sellSubOutlier)}</td>
                 <td style="padding:4px 6px; text-align:right; color:#9ca3af;">${displayPrice(row.buySub, row.buySubOutlier)}</td>
             `;
@@ -25230,8 +25310,8 @@ self.onmessage = function (e) {
                             subTr.innerHTML = `
                         <td style="padding:2px 6px 2px 16px; text-align:left; color:${nameColor};">${rankPrefix} ${getItemName(opt.hrid, opt.name)}</td>
                         <td style="padding:2px 6px; text-align:right; color:${nameColor};">${qtyNeeded.toLocaleString()}</td>
-                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.askPrice, opt.askOutlier)}</td>
-                        <td style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.bidPrice, opt.bidOutlier)}</td>
+                        <td class="mwi-price-each" style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.askPrice, opt.askOutlier)}</td>
+                        <td class="mwi-price-each" style="padding:2px 6px; text-align:right; color:#6b7280;">${displayPrice(opt.bidPrice, opt.bidOutlier)}</td>
                         <td style="padding:2px 6px; text-align:right; ${askStyle}">${displayPrice(askTotal, opt.askOutlier)}</td>
                         <td style="padding:2px 6px; text-align:right; ${bidStyle}">${displayPrice(bidTotal, opt.bidOutlier)}</td>
                     `;
@@ -25243,7 +25323,9 @@ self.onmessage = function (e) {
                 const totalRow = document.createElement('tr');
                 totalRow.style.cssText = 'border-top:1px solid rgba(255,255,255,0.2); color:#4ade80; font-weight:700;';
                 totalRow.innerHTML = `
-            <td style="padding:5px 6px;" colspan="4">${i18n_js.t('guildCreditValue.totalRowLabel')}</td>
+            <td style="padding:5px 6px;" colspan="2">${i18n_js.t('guildCreditValue.totalRowLabel')}</td>
+            <td class="mwi-price-each"></td>
+            <td class="mwi-price-each"></td>
             <td style="padding:5px 6px; text-align:right;">${totalSell > 0 ? formatters_js.formatKMB(totalSell) : '–'}${!allSellPriced ? '*' : ''}</td>
             <td style="padding:5px 6px; text-align:right;">${totalBuy > 0 ? formatters_js.formatKMB(totalBuy) : '–'}${!allBuyPriced ? '*' : ''}</td>
         `;
@@ -25476,7 +25558,7 @@ self.onmessage = function (e) {
             this.unregisterObservers = [];
             document
                 .querySelectorAll(
-                    `.${CSS_CLASS}, .mwi-shrine-cost, .mwi-trial-copy-btn, .mwi-trial-tier,
+                    `.${CSS_CLASS$1}, .mwi-shrine-cost, .mwi-trial-copy-btn, .mwi-trial-tier,
             .mwi-exchange-advisor, .mwi-shrine-planner, .mwi-guild-exchange-all-btn`
                 )
                 .forEach((el) => el.remove());
@@ -25503,27 +25585,77 @@ self.onmessage = function (e) {
 
 
     const STORE_NAME$2 = 'leaderboardHistory';
-    function calcStats(arr) {
-        const empty = { lastXPH: 0, lastHourXPH: 0, lastDayXPH: 0 };
-        if (!arr || arr.length < 2) return empty;
+    // The game rebuilds its leaderboards every 20 minutes and counts the rebuilds in leaderboardRevision.
+    const REFRESH_MS = 20 * 60 * 1000;
+    const EXPERIENCE_COLUMN = 'leaderboardPanel.experience';
 
-        // Only window endpoints affect the rates. Avoid repeatedly prepending points to
-        // two temporary arrays for every visible player.
-        const now = Date.now();
+    /**
+     * Average XP/hr over the window that ends at the newest point. When no point sits on the window's
+     * start, the XP there is read off the line between the points on either side of it.
+     * @param {Array<{t: number, xp: number}>} arr
+     * @param {number} windowMs
+     * @returns {number}
+     */
+    function calcWindowRate(arr, windowMs) {
         const last = arr[arr.length - 1];
-        let hour = last;
-        let day = last;
-        for (let i = arr.length - 2; i >= 0; i--) {
-            const age = now - arr[i].t;
-            if (age > WINDOW_1D) break;
-            day = arr[i];
-            if (age <= WINDOW_1H) hour = arr[i];
-        }
+        if (Date.now() - last.t > windowMs) return 0;
+
+        const start = last.t - windowMs;
+        const first = arr.findIndex((point) => point.t >= start);
+        if (first === 0 || arr[first].t === start) return calcXPH(arr[first], last);
+
+        const before = arr[first - 1];
+        const after = arr[first];
+        const xp = before.xp + ((after.xp - before.xp) * (start - before.t)) / (after.t - before.t);
+        return calcXPH({ t: start, xp }, last);
+    }
+
+    /**
+     * XP/hr of the latest gain. A gain after a standstill is measured from where the standstill began:
+     * offline progress is granted in one go at login, so the time before it belongs to it.
+     * @param {Array<{t: number, xp: number}>} arr
+     * @returns {number}
+     */
+    function calcLastRate(arr) {
+        let cur = arr.length - 1;
+        while (cur > 0 && arr[cur - 1].xp === arr[cur].xp) cur--;
+        if (cur === 0) return 0;
+        let prev = cur - 1;
+        while (prev > 0 && arr[prev - 1].xp === arr[prev].xp) prev--;
+        return calcXPH(arr[prev], arr[cur]);
+    }
+
+    function calcStats(arr) {
+        if (!arr || arr.length < 2) return { lastXPH: 0, lastHourXPH: 0, lastDayXPH: 0 };
         return {
-            lastXPH: calcXPH(arr[arr.length - 2], last),
-            lastHourXPH: calcXPH(hour, last),
-            lastDayXPH: calcXPH(day, last),
+            lastXPH: calcLastRate(arr),
+            lastHourXPH: calcWindowRate(arr, WINDOW_1H),
+            lastDayXPH: calcWindowRate(arr, WINDOW_1D),
         };
+    }
+
+    /**
+     * Add one leaderboard refresh to a player's history. A standstill is kept as its first and last point.
+     * @param {Array<{t: number, xp: number}>} arr - Mutated in place
+     * @param {{t: number, xp: number}} point
+     * @param {boolean} recordStandstill
+     * @returns {boolean} Whether the history changed
+     */
+    function addPoint(arr, { t, xp }, recordStandstill) {
+        const last = arr[arr.length - 1];
+        if (last && xp < last.xp) return false; // XP should never decrease
+        if (last && xp === last.xp) {
+            if (!recordStandstill || t <= last.t) return false;
+            if (arr[arr.length - 2]?.xp === xp) last.t = t;
+            else arr.push({ t, xp });
+        } else {
+            // Different XP means a later refresh, so at least one refresh apart.
+            arr.push({ t: last && recordStandstill ? Math.max(t, last.t + REFRESH_MS) : t, xp });
+        }
+
+        const expired = arr.findIndex((point) => t - point.t <= WINDOW_1W);
+        if (expired > 0) arr.splice(0, expired);
+        return true;
     }
 
     class LeaderboardXPTracker {
@@ -25531,6 +25663,7 @@ self.onmessage = function (e) {
             this.initialized = false;
             this.pendingLoad = null;
             this.playerXPHistory = {}; // `${category}_${playerName}` → [{t, xp}]
+            this.clock = null; // {revision, t}: the time given to one leaderboard refresh
             this.lastLeaderboardCategory = null;
             this.unregisterHandlers = [];
         }
@@ -25542,12 +25675,16 @@ self.onmessage = function (e) {
 
             // Load history BEFORE registering WS listener to avoid race condition where
             // leaderboard_updated arrives before storage resolves, causing history to be overwritten.
-            const load = storage.get('playerXP', STORE_NAME$2, {});
+            const load = Promise.all([
+                storage.get('playerXP', STORE_NAME$2, {}),
+                storage.get('refreshClock', STORE_NAME$2, null),
+            ]);
             this.pendingLoad = load;
             try {
-                const history = await load;
+                const [history, clock] = await load;
                 if (this.pendingLoad !== load) return;
                 this.playerXPHistory = history;
+                this.clock = clock;
             } finally {
                 if (this.pendingLoad === load) this.pendingLoad = null;
             }
@@ -25559,17 +25696,42 @@ self.onmessage = function (e) {
         }
 
         /**
-         * Handle leaderboard_updated — record player XP for non-guild leaderboard categories.
+         * The time a leaderboard refresh stands for. The board can be up to 20 minutes old when it is
+         * opened, so the time it was opened says little about when its XP was read; refreshes counted
+         * from one fixed point are exactly 20 minutes apart. The count starts over with the server.
+         * @param {number} revision - leaderboardRevision of the message
+         * @returns {number}
+         */
+        _refreshTime(revision) {
+            const now = Date.now();
+            if (this.clock) {
+                const t = this.clock.t + (revision - this.clock.revision) * REFRESH_MS;
+                if (t <= now && now - t < 2.25 * REFRESH_MS) return t;
+            }
+            this.clock = { revision, t: now - REFRESH_MS };
+            storage.set('refreshClock', this.clock, STORE_NAME$2);
+            return this.clock.t;
+        }
+
+        /**
+         * Handle leaderboard_updated — record player XP for the player boards that show experience.
          * @param {Object} data - leaderboard_updated message
          */
         _onLeaderboardUpdated(data) {
-            if (data.leaderboardCategory === 'guild') return;
+            const { leaderboardCategory: category, leaderboardRevision: revision } = data;
+            const columns = data.leaderboard?.columnNames;
+            const isPlayerXP =
+                data.leaderboardType !== 'guild' && category !== 'guild' && (!columns || columns[1] === EXPERIENCE_COLUMN);
+            this.lastLeaderboardCategory = isPlayerXP ? category : null;
+            if (!isPlayerXP) return;
 
-            const rows = data.leaderboard?.rows;
-            if (!rows || rows.length === 0) return;
+            // The player's own row comes separately, and is the only one they have outside the top 100.
+            const rows = [...(data.leaderboard?.rows || []), data.personalRow].filter(Boolean);
+            if (rows.length === 0) return;
 
-            const t = Date.now();
-            this.lastLeaderboardCategory = data.leaderboardCategory;
+            // Without a refresh count, unchanged XP may just be the same refresh seen again.
+            const hasRevision = revision > 0;
+            const t = hasRevision ? this._refreshTime(revision) : Date.now();
             let changed = false;
 
             for (const row of rows) {
@@ -25577,17 +25739,9 @@ self.onmessage = function (e) {
                 const xp = row.value2;
                 if (!name || xp === undefined) continue;
 
-                const key = `${data.leaderboardCategory}_${name}`;
-                if (!this.playerXPHistory[key]) {
-                    this.playerXPHistory[key] = [];
-                }
-                const history = this.playerXPHistory[key];
-                // Only record when XP changes — repeated same-XP navigations would otherwise
-                // extend the time window without changing the delta, causing rates to decay.
-                if (history.length === 0 || xp > history[history.length - 1].xp) {
-                    pushXP(history, { t, xp });
-                    changed = true;
-                }
+                const key = `${category}_${name}`;
+                if (!this.playerXPHistory[key]) this.playerXPHistory[key] = [];
+                if (addPoint(this.playerXPHistory[key], { t, xp }, hasRevision)) changed = true;
             }
 
             if (changed) {
@@ -25609,8 +25763,8 @@ self.onmessage = function (e) {
         }
 
         /**
-         * Get the most recently seen leaderboard category.
-         * @returns {string|null}
+         * Get the category of the leaderboard on screen.
+         * @returns {string|null} null when it is not a player experience board
          */
         getLastLeaderboardCategory() {
             return this.lastLeaderboardCategory;
@@ -25623,6 +25777,7 @@ self.onmessage = function (e) {
             }
             this.unregisterHandlers = [];
             this.playerXPHistory = {};
+            this.clock = null;
             this.lastLeaderboardCategory = null;
             this.initialized = false;
         }
@@ -25664,31 +25819,36 @@ self.onmessage = function (e) {
             );
             this.unregisterObservers.push(unregLeaderboard);
 
-            this._boundRefreshLeaderboard = (data) => {
-                if (data?.leaderboardCategory !== 'guild') {
-                    this._refreshLeaderboardIfVisible(data?.leaderboardCategory);
-                }
+            // The message is seen before the game draws it, so wait for the new rows.
+            let refreshTimer = null;
+            this._boundRefreshLeaderboard = () => {
+                clearTimeout(refreshTimer);
+                refreshTimer = setTimeout(() => this._refreshLeaderboardIfVisible(), 0);
             };
             webSocketHook.on('leaderboard_updated', this._boundRefreshLeaderboard);
-            this.unregisterObservers.push(() => webSocketHook.off('leaderboard_updated', this._boundRefreshLeaderboard));
+            this.unregisterObservers.push(() => {
+                clearTimeout(refreshTimer);
+                webSocketHook.off('leaderboard_updated', this._boundRefreshLeaderboard);
+            });
 
             this.initialized = true;
         }
 
-        _renderLeaderboard(tableEl, category) {
+        _renderLeaderboard(tableEl) {
             if (tableEl.querySelector(`th.${CSS_PREFIX}`)) return;
 
-            const resolvedCategory = category || leaderboardXPTracker.getLastLeaderboardCategory();
+            const category = leaderboardXPTracker.getLastLeaderboardCategory();
+            if (!category) return;
 
-            renderXPLeaderboard(tableEl, CSS_PREFIX, (name) => leaderboardXPTracker.getPlayerStats(name, resolvedCategory));
+            renderXPLeaderboard(tableEl, CSS_PREFIX, (name) => leaderboardXPTracker.getPlayerStats(name, category));
         }
 
-        _refreshLeaderboardIfVisible(category) {
+        _refreshLeaderboardIfVisible() {
             const allTables = document.querySelectorAll('[class*="LeaderboardPanel_leaderboardTable"]');
             for (const tableEl of allTables) {
                 if (!tableEl.closest('[class*="GuildPanel"]')) {
                     tableEl.querySelectorAll(`th.${CSS_PREFIX}, td.${CSS_PREFIX}`).forEach((el) => el.remove());
-                    this._renderLeaderboard(tableEl, category);
+                    this._renderLeaderboard(tableEl);
                 }
             }
         }
@@ -25709,6 +25869,139 @@ self.onmessage = function (e) {
         name: 'Leaderboard XP Display',
         initialize: () => leaderboardXPDisplay.initialize(),
         cleanup: () => leaderboardXPDisplay.disable(),
+    };
+
+    /**
+     * Leaderboard Cycle Buttons
+     * Two buttons beside the leaderboard type tabs that step through the skilling and the combat boards.
+     * One click presses one of the game's own skill tabs, so it loads one board. Never step on a timer.
+     */
+
+
+    const CSS_CLASS = 'mwi-leaderboard-cycle';
+    const GROUPS = ['skilling', 'combat'];
+
+    /**
+     * The tab positions of the skilling and combat boards. The game draws one tab for each player
+     * category, in sortIndex order; Total Level counts as skilling.
+     * @param {number} tabCount - Tabs on screen
+     * @returns {{skilling: number[], combat: number[]}|null} null when the tabs are not the player boards
+     */
+    function getGroups(tabCount) {
+        const { leaderboardCategoryDetailMap, skillDetailMap } = dataManager.getInitClientData() || {};
+        if (!leaderboardCategoryDetailMap || !skillDetailMap) return null;
+
+        const categories = Object.values(leaderboardCategoryDetailMap)
+            .filter((category) => !category.isGuild)
+            .sort((a, b) => a.sortIndex - b.sortIndex);
+        if (categories.length !== tabCount) return null;
+
+        const groups = { skilling: [], combat: [] };
+        categories.forEach((category, index) => {
+            const skill = skillDetailMap[category.skillHrid];
+            if (skill) groups[skill.isCombat ? 'combat' : 'skilling'].push(index);
+        });
+        return groups;
+    }
+
+    class LeaderboardCycleButtons {
+        constructor() {
+            this.initialized = false;
+            this.unregisterHandlers = [];
+        }
+
+        initialize() {
+            if (this.initialized) return;
+            if (!config.getSetting('leaderboardCycleButtons', true)) return;
+            this.initialized = true;
+
+            this.unregisterHandlers.push(
+                domObserver.onClass('LeaderboardCycleButtons', 'LeaderboardPanel_leaderboardPanel', () => this._update())
+            );
+
+            // Every tab change asks for its board. The message is seen before the game draws it.
+            let timer = null;
+            const onLeaderboard = () => {
+                clearTimeout(timer);
+                timer = setTimeout(() => this._update(), 0);
+            };
+            webSocketHook.on('leaderboard_updated', onLeaderboard);
+            this.unregisterHandlers.push(() => {
+                clearTimeout(timer);
+                webSocketHook.off('leaderboard_updated', onLeaderboard);
+            });
+            this._update();
+        }
+
+        /**
+         * @returns {{typeList: Element, tabs: Element[], selected: number, groups: Object|null}|null}
+         */
+        _read() {
+            const panel = document.querySelector('[class*="LeaderboardPanel_leaderboardPanel"]');
+            const [typeList, categoryList] = panel?.querySelectorAll('[role="tablist"]') || [];
+            if (!categoryList) return null;
+            const tabs = Array.from(categoryList.querySelectorAll('[role="tab"]'));
+            const selected = tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true');
+            return { typeList, tabs, selected, groups: getGroups(tabs.length) };
+        }
+
+        _next(boards, selected) {
+            return boards[(boards.indexOf(selected) + 1) % boards.length];
+        }
+
+        _step(group) {
+            const view = this._read();
+            const boards = view?.groups?.[group];
+            if (!boards?.length) return;
+            view.tabs[this._next(boards, view.selected)].click();
+            this._update();
+        }
+
+        _update() {
+            const view = this._read();
+            if (!view) return;
+
+            for (const group of GROUPS) {
+                let button = view.typeList.querySelector(`.${CSS_CLASS}[data-group="${group}"]`);
+                const boards = view.groups?.[group];
+                if (!boards?.length) {
+                    button?.remove(); // The guild boards have no skills
+                    continue;
+                }
+                if (!button) {
+                    button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = `Button_button__1Fe9z Button_small__3fqC7 ${CSS_CLASS}`;
+                    button.dataset.group = group;
+                    button.style.cssText = 'align-self: center; flex-shrink: 0; margin-left: 8px;';
+                    button.addEventListener('click', () => this._step(group));
+                    view.typeList.appendChild(button);
+                }
+                const position = boards.indexOf(view.selected) + 1;
+                const count = position ? `${position}/${boards.length}` : boards.length;
+                const label = `${i18n_js.t(`leaderboardCycle.${group}`)} ${count} ›`;
+                const title = i18n_js.t('leaderboardCycle.next', {
+                    name: view.tabs[this._next(boards, view.selected)].textContent.trim(),
+                });
+                if (button.textContent !== label) button.textContent = label;
+                if (button.title !== title) button.title = title;
+            }
+        }
+
+        disable() {
+            for (const unregister of this.unregisterHandlers) unregister();
+            this.unregisterHandlers = [];
+            document.querySelectorAll(`.${CSS_CLASS}`).forEach((el) => el.remove());
+            this.initialized = false;
+        }
+    }
+
+    const leaderboardCycleButtons = new LeaderboardCycleButtons();
+
+    var leaderboardCycleButtons$1 = {
+        name: 'Leaderboard Cycle Buttons',
+        initialize: () => leaderboardCycleButtons.initialize(),
+        cleanup: () => leaderboardCycleButtons.disable(),
     };
 
     /**
@@ -27480,6 +27773,7 @@ self.onmessage = function (e) {
         guildCreditValue: guildCreditValue$1,
         leaderboardXPTracker: leaderboardXPTracker$1,
         leaderboardXPDisplay: leaderboardXPDisplay$1,
+        leaderboardCycleButtons: leaderboardCycleButtons$1,
         emptyQueueNotification,
         queueMonitor,
         characterActivity,

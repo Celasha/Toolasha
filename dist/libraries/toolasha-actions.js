@@ -1,7 +1,7 @@
 /**
  * Toolasha Actions Library
  * Production, gathering, and alchemy features
- * Version: 3.43.2
+ * Version: 3.44.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -17560,6 +17560,70 @@
     }
 
     /**
+     * Gear the player holds that the unenhanced inventory ledger does not count: worn items and enhanced
+     * copies in the inventory. Either can be fed into an upgrade recipe. A worn item wins, then the
+     * lowest enhancement.
+     * @returns {Map<string, {level: number, equipped: boolean}>}
+     */
+    function findHeldUpgradeItems() {
+        const held = new Map();
+        for (const item of dataManager.getEquipment()?.values() || []) {
+            if (item?.itemHrid) held.set(item.itemHrid, { level: item.enhancementLevel || 0, equipped: true });
+        }
+        for (const item of dataManager.getInventory() || []) {
+            if (item.itemLocationHrid !== '/item_locations/inventory' || !item.enhancementLevel || !item.count) continue;
+            const current = held.get(item.itemHrid);
+            if (current && (current.equipped || current.level <= item.enhancementLevel)) continue;
+            held.set(item.itemHrid, { level: item.enhancementLevel, equipped: false });
+        }
+        return held;
+    }
+
+    function scaleNode(node, factor) {
+        return {
+            ...node,
+            quantity: node.quantity * factor,
+            totalCost: node.totalCost * factor,
+            actionsNeeded: Math.ceil(node.actionsNeeded * factor),
+            children: node.children.map((child) => scaleNode(child, factor)),
+        };
+    }
+
+    /**
+     * Copy a crafting plan without the upgrade items the player already holds, so the shopping list and
+     * steps leave them and their materials out. The given plan is not changed.
+     * @param {Object} plan - CraftingPlanNode (root)
+     * @param {Map<string, {level: number, equipped: boolean}>} held - From findHeldUpgradeItems
+     * @param {Map<string, number>} owned - Unenhanced inventory counts, which are used first
+     * @returns {{plan: Object, used: Map<string, {level: number, equipped: boolean}>}}
+     */
+    function removeHeldUpgrades(plan, held, owned) {
+        const actionDetailMap = dataManager.getInitClientData()?.actionDetailMap || {};
+        const used = new Map();
+
+        function walk(node) {
+            const upgradeHrid = actionDetailMap[node.actionHrid]?.upgradeItemHrid;
+            const children = [];
+            for (let child of node.children) {
+                const isHeld =
+                    child.itemHrid === upgradeHrid &&
+                    held.has(child.itemHrid) &&
+                    !used.has(child.itemHrid) &&
+                    (owned.get(child.itemHrid) || 0) < Math.ceil(child.quantity);
+                if (isHeld) {
+                    used.set(child.itemHrid, held.get(child.itemHrid));
+                    if (child.quantity <= 1) continue;
+                    child = scaleNode(child, (child.quantity - 1) / child.quantity);
+                }
+                children.push(walk(child));
+            }
+            return { ...node, children };
+        }
+
+        return { plan: walk(plan), used };
+    }
+
+    /**
      * Resolve one level of recipe data for a craft node from real action data.
      * @param {Object} actionDetailMap
      * @param {string} actionHrid
@@ -17598,6 +17662,8 @@
      * @param {Map<string, number>} [params.owned] - Unenhanced inventory counts shared with the progress display
      * @param {Map<string, number>} [params.craftQuantities] - Filled with how many of each item still
      *   have to be crafted, after what is already owned
+     * @param {Map<string, {level: number, equipped: boolean}>} [params.heldUpgrades] - Worn or enhanced
+     *   items that may each fill one upgrade slot
      * @returns {{itemHrid: string, itemName: string, required: number, missing: number, isTradeable: boolean}[]}
      */
     function computeInventoryAwareMissingMaterials({
@@ -17611,6 +17677,7 @@
         skipProcessing,
         owned,
         craftQuantities,
+        heldUpgrades,
     }) {
         const gameData = dataManager.getInitClientData();
         const actionDetailMap = gameData?.actionDetailMap || {};
@@ -17622,6 +17689,7 @@
         const consumedByItem = new Map(); // itemHrid -> total consumed from the ledger
         const strategyMemo = new Map(); // shared across every computeBestCraftingPlan probe call
         const strategyRun = { strategyOnly: true };
+        const usedHeld = new Set();
 
         function consume(itemHrid, quantity) {
             const have = ledger.get(itemHrid) || 0;
@@ -17699,7 +17767,17 @@
             }
             if (recipe.upgradeItemHrid) {
                 // Upgrade item is one per action and is never Artisan-reduced.
-                fulfill(recipe.upgradeItemHrid, actionsNeeded, depth + 1);
+                const upgradeHrid = recipe.upgradeItemHrid;
+                let upgradesNeeded = actionsNeeded;
+                if (
+                    heldUpgrades?.has(upgradeHrid) &&
+                    !usedHeld.has(upgradeHrid) &&
+                    (ledger.get(upgradeHrid) || 0) < upgradesNeeded
+                ) {
+                    usedHeld.add(upgradeHrid);
+                    upgradesNeeded -= 1;
+                }
+                fulfill(upgradeHrid, upgradesNeeded, depth + 1);
             }
             visited.delete(itemHrid);
 
@@ -18362,6 +18440,7 @@
         const buyIntermediates = config.getSetting('actionPanel_craftingPlanBuyIntermediates');
         const noProcessing = config.getSetting('actionPanel_craftingPlanNoProcessing');
         const taskMode = config.getSetting('actionPanel_craftingPlanTaskMode');
+        const useEquipped = config.getSetting('actionPanel_craftingPlanUseEquipped');
         const timeCostEnabled = config.getSetting('actionPanel_craftingPlanTimeCost');
         const goldPerHour = Number(config.getSettingValue('actionPanel_craftingPlanGoldPerHour', 0)) || 0;
 
@@ -18393,6 +18472,14 @@
         if (plan.craftCost === null) return null;
 
         const craftMetrics = getCraftMetrics(plan);
+
+        // Costs above price the whole item; the lists below leave out upgrades the player already holds
+        const { plan: listPlan, used: heldUsed } = removeHeldUpgrades(
+            plan,
+            useEquipped ? findHeldUpgradeItems() : new Map(),
+            buildInventoryLedger()
+        );
+        const listMetrics = heldUsed.size > 0 ? getCraftMetrics(listPlan) : craftMetrics;
 
         const content = document.createElement('div');
 
@@ -18484,6 +18571,7 @@
         );
         option(i18n_js.t('craftingPlanDisplay.noProcessingLabel'), 'actionPanel_craftingPlanNoProcessing', noProcessing);
         option(i18n_js.t('craftingPlanDisplay.taskModeLabel'), 'actionPanel_craftingPlanTaskMode', taskMode);
+        option(i18n_js.t('craftingPlanDisplay.useEquippedLabel'), 'actionPanel_craftingPlanUseEquipped', useEquipped);
 
         const goldInput = document.createElement('input');
         goldInput.type = 'number';
@@ -18518,7 +18606,7 @@
         timeCostRow.appendChild(goldLabel);
 
         function finishSection(refreshInventory) {
-            const costText = formatCraftingPlanSummary(plan, craftMetrics.totalCraftSeconds);
+            const costText = formatCraftingPlanSummary(plan, listMetrics.totalCraftSeconds);
             const section = uiComponents_js.createCollapsibleSection(
                 '',
                 i18n_js.t('craftingPlanDisplay.bestCraftingPlanTitle'),
@@ -18546,11 +18634,22 @@
                 buyRawOnly: buyIntermediates,
                 timeCostPerHour: timeCostEnabled ? goldPerHour : 0,
                 skipProcessing: noProcessing,
+                heldUpgrades: useEquipped ? findHeldUpgradeItems() : undefined,
             });
 
+        for (const [itemHrid, { level, equipped }] of heldUsed) {
+            const note = document.createElement('div');
+            note.style.cssText = 'font-size: 0.85em; color: #fbbf24; margin-bottom: 4px;';
+            const item = getItemName(itemHrid, dataManager.getItemDetails(itemHrid)?.name || itemHrid);
+            const name = level > 0 ? `${item} +${level}` : item;
+            const key = equipped ? 'usingEquippedUpgrade' : 'usingHeldUpgrade';
+            note.textContent = i18n_js.t(`craftingPlanDisplay.${key}`, { name });
+            content.appendChild(note);
+        }
+
         // === Shopping List + Crafting Steps (shared renderer, also used by Combat Stats) ===
-        const breakdown = renderCraftingPlanBreakdown(plan, {
-            craftMetrics,
+        const breakdown = renderCraftingPlanBreakdown(listPlan, {
+            craftMetrics: listMetrics,
             getInventoryProgress: () =>
                 buildInventoryProgress((craft, owned) => computeFulfillment(requestedActions, craft, owned)),
             onShoppingListRendered: (shoppingListContainer) => {

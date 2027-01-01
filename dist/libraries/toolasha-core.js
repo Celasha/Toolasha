@@ -1,7 +1,7 @@
 /**
  * Toolasha Core Library
  * Core infrastructure and API clients
- * Version: 3.43.2
+ * Version: 3.44.0
  * License: CC-BY-NC-SA-4.0
  */
 
@@ -3540,6 +3540,9 @@
             buyRawMaterialsOnlyLabel: 'Buy raw materials only',
             noProcessingLabel: 'No processing (buy intermediates)',
             taskModeLabel: 'Task mode (force last step)',
+            useEquippedLabel: 'Use my equipped item for upgrades',
+            usingEquippedUpgrade: (p) => `Using your equipped ${p.name}: unequip it before crafting`,
+            usingHeldUpgrade: (p) => `Using your ${p.name} from inventory for the upgrade`,
             factorTimeCostLabel: 'Factor in time cost',
             strategyBuyFromMarket: 'Buy from market',
             strategyCraftFromMaterials: 'Craft from materials',
@@ -4233,6 +4236,11 @@
         equipmentResolver: {
             noCompleteRouteReason: 'No complete acquisition route could be priced',
         },
+        leaderboardCycle: {
+            combat: 'Combat',
+            next: (p) => `Next: ${p.name}`,
+            skilling: 'Skilling',
+        },
         guildXpDisplay: {
             activityColumn: 'Activity',
             allSignedUp: 'All signed up ✓',
@@ -4791,6 +4799,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 actionPanel_craftingPlanTaskMode: {
                     label: 'Action panel: Crafting plan task mode',
                     help: 'Forces the final craft step (for task credit) but allows buying intermediate materials if cheaper.',
+                },
+                actionPanel_craftingPlanUseEquipped: {
+                    label: 'Action panel: Crafting plan uses your equipped item for upgrades',
+                    help: 'When an upgrade needs an item you are wearing, or hold as an enhanced copy, leaves it out of the shopping list and crafting steps.',
                 },
                 actionPanel_craftingPlanTimeCost: {
                     label: 'Action panel: Crafting plan time cost',
@@ -5841,6 +5853,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     label: 'Show XP/hr columns on Leaderboard',
                     help: 'Adds Last XP/h and Last day XP/h columns to the player Leaderboard panel.',
                 },
+                leaderboardCycleButtons: {
+                    label: 'Leaderboard: Buttons to step through the skilling and combat boards',
+                    help: 'Adds two buttons beside the leaderboard tabs. Each click opens the next skilling (Total Level included) or combat board.',
+                },
                 notifiEmptyAction: {
                     label: 'Browser notification when action queue is empty',
                     help: 'Only works when the game page is open',
@@ -6273,6 +6289,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 actionPanel_craftingPlanTaskMode: {
                     label: '动作面板：制作方案任务模式',
                     help: '强制执行最后一步制作（以获得任务进度），但若直接购买中间材料更便宜则允许购买。',
+                },
+                actionPanel_craftingPlanUseEquipped: {
+                    label: '动作面板：制作方案使用已装备物品进行升级',
+                    help: '当升级需要的物品是你正在穿戴或背包中的强化装备时，不再将其列入购物清单和制作步骤。',
                 },
                 actionPanel_craftingPlanTimeCost: {
                     label: '动作面板：制作方案时间成本',
@@ -7269,6 +7289,10 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                 leaderboardXPDisplay: {
                     label: '在排行榜显示经验/时列',
                     help: '在玩家排行榜面板添加最近经验/时和最近一天经验/时列。',
+                },
+                leaderboardCycleButtons: {
+                    label: '排行榜：依次浏览生产与战斗排行榜的按钮',
+                    help: '在排行榜标签旁添加两个按钮。每次点击打开下一个生产技能（含总等级）或战斗技能排行榜。',
                 },
                 notifiEmptyAction: { label: '动作队列为空时发送浏览器通知', help: '仅在游戏页面保持打开时有效' },
                 color_profit: { label: '利润/正值', help: '用于利润、收益和正值的颜色' },
@@ -9660,6 +9684,11 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             excludeButtonLabel: '+ 排除',
             removeExclusionTooltip: '移除此排除项',
         },
+        leaderboardCycle: {
+            combat: '战斗',
+            next: (p) => `下一个：${p.name}`,
+            skilling: '生产',
+        },
         guildXpDisplay: {
             activityColumn: '活动',
             allSignedUp: '全部已报名 ✓',
@@ -9973,6 +10002,9 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             buyRawMaterialsOnlyLabel: '仅购买原材料',
             noProcessingLabel: '不加工（购买中间材料）',
             taskModeLabel: '任务模式（强制最后一步）',
+            useEquippedLabel: '升级时使用我已装备的物品',
+            usingEquippedUpgrade: (p) => `使用你已装备的 ${p.name}：制作前请先卸下`,
+            usingHeldUpgrade: (p) => `升级使用背包中的 ${p.name}`,
             factorTimeCostLabel: '计入时间成本',
             strategyBuyFromMarket: '从市场购买',
             strategyCraftFromMaterials: '用材料制作',
@@ -11109,6 +11141,13 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     type: 'checkbox',
                     default: false,
                     help: 'Forces the final craft step (for task credit) but allows buying intermediate materials if cheaper.',
+                },
+                actionPanel_craftingPlanUseEquipped: {
+                    id: 'actionPanel_craftingPlanUseEquipped',
+                    label: 'Action panel: Crafting plan uses your equipped item for upgrades',
+                    type: 'checkbox',
+                    default: true,
+                    help: 'When an upgrade needs an item you are wearing, or hold as an enhanced copy, leaves it out of the shopping list and crafting steps.',
                 },
                 actionPanel_craftingPlanTimeCost: {
                     id: 'actionPanel_craftingPlanTimeCost',
@@ -13289,6 +13328,13 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
                     type: 'checkbox',
                     default: true,
                     help: 'Adds Last XP/h and Last day XP/h columns to the player Leaderboard panel.',
+                },
+                leaderboardCycleButtons: {
+                    id: 'leaderboardCycleButtons',
+                    label: 'Leaderboard: Buttons to step through the skilling and combat boards',
+                    type: 'checkbox',
+                    default: true,
+                    help: 'Adds two buttons beside the leaderboard tabs. Each click opens the next skilling (Total Level included) or combat board.',
                 },
             },
         },
