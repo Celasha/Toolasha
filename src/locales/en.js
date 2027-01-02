@@ -4373,7 +4373,7 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             },
             guildXPDisplay: {
                 label: 'Show XP/hr stats on Guild panel',
-                help: 'Displays XP/hr rates, rankings, and a weekly chart on the Guild Overview, Members, and Guild Leaderboard tabs. Disable the standalone Guild XP/h userscript if using this.',
+                help: 'Displays XP/hr rates, rankings, and a weekly chart on the Guild Overview and Members tabs. Disable the standalone Guild XP/h userscript if using this.',
             },
             guildIdleDisplay: {
                 label: 'Guild Overview: Show idle members list',
@@ -4430,12 +4430,12 @@ Blended: (${p.expPerHour} + ${p.ratio} × ${p.bestProfitExp}) / ${p.ratioPlus1} 
             },
             houseUpgradeCosts: { label: 'House: Show room upgrade costs with market prices and inventory comparison' },
             leaderboardXPTracker: {
-                label: 'Track player XP over time from Leaderboard',
-                help: 'Records player XP from leaderboard WebSocket messages for XP/hr calculations on the Leaderboard panel.',
+                label: 'Track player and guild XP over time from Leaderboard',
+                help: 'Records player and guild XP from leaderboard WebSocket messages for XP/hr calculations on the Leaderboard panel.',
             },
             leaderboardXPDisplay: {
                 label: 'Show XP/hr columns on Leaderboard',
-                help: 'Adds Last XP/h and Last day XP/h columns to the player Leaderboard panel.',
+                help: 'Adds Last XP/h and Last day XP/h columns to the player and guild boards of the Leaderboard panel.',
             },
             leaderboardCycleButtons: {
                 label: 'Leaderboard: Buttons to step through the skilling and combat boards',

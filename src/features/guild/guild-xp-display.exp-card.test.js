@@ -26,7 +26,6 @@ vi.mock('./guild-xp-tracker.js', () => ({
         getOwnGuildName: vi.fn(() => 'My Guild'),
         getOwnGuildID: vi.fn(() => 1),
         getMemberStats: vi.fn(() => ({ lastXPH: 123, lastDayXPH: 456 })),
-        getAllGuildHistories: vi.fn(() => ({ Guild: [] })),
         getMemberXP: vi.fn(() => 999),
         getGuildStats: vi.fn(() => ({ lastHourXPH: 0, lastXPH: 0, lastDayXPH: 0, chart: [] })),
         getMemberList: vi.fn(() => []),
@@ -330,33 +329,6 @@ describe('GuildXPDisplay chart and members refresh', () => {
         expect(document.querySelector('.mwi-guild-xp__tooltip').textContent).toContain('123 XP/h');
         bar.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
         expect(document.querySelector('.mwi-guild-xp__tooltip')).toBeNull();
-    });
-
-    test('leaderboard rate and rank sorting leave the sticky first row in place', () => {
-        const display = new GuildXPDisplay();
-        const table = document.createElement('table');
-        table.innerHTML = `
-            <thead><tr><th>Rank</th><th>Name</th></tr></thead>
-            <tbody>
-                <tr><td>3</td><td>Self</td></tr>
-                <tr><td>2</td><td>A</td></tr>
-                <tr><td>1</td><td>B</td></tr>
-            </tbody>`;
-        guildXPTracker.getGuildStats
-            .mockReturnValueOnce({ lastXPH: 0, lastDayXPH: 0 })
-            .mockReturnValueOnce({ lastXPH: 9, lastDayXPH: 20 })
-            .mockReturnValueOnce({ lastXPH: 20, lastDayXPH: 9 });
-        display._renderGuildLeaderboard(table);
-        const names = () => Array.from(table.tBodies[0].rows, (row) => row.cells[1].textContent);
-        expect(table.tBodies[0].rows[0].cells[2].textContent).toBe('');
-        expect(table.tBodies[0].rows[2].cells[2].textContent).toContain('20');
-        table.querySelector('[data-sort-id="lastXPH"]').click();
-        expect(names()).toEqual(['Self', 'B', 'A']);
-        table.querySelector('th[data-sort-id="lastDayXPH"]').click();
-        expect(names()).toEqual(['Self', 'A', 'B']);
-        table.querySelector('th[data-sort-id="rank"]').click();
-        table.querySelector('th[data-sort-id="rank"]').click();
-        expect(names()).toEqual(['Self', 'B', 'A']);
     });
 
     test('skips rates for Status, coalesces tab changes and cancels pending work on disable', async () => {

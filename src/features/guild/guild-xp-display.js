@@ -1,7 +1,7 @@
 /**
  * Guild XP Display
  * Injects XP/hr stats, charts, and sortable columns into
- * the Guild Overview, Members, and Guild Leaderboard tabs.
+ * the Guild Overview and Members tabs.
  */
 
 import domObserver from '../../core/dom-observer.js';
@@ -12,7 +12,7 @@ import { t } from '../../core/i18n.js';
 import { guildXPTracker } from './guild-xp-tracker.js';
 import { formatDateTime, timeReadable } from '../../utils/formatters.js';
 import { fNum, addColumn, makeColumnSortable } from '../../utils/table-columns.js';
-import { addXPColumns, renderXPLeaderboard } from '../leaderboard/xp-columns.js';
+import { addXPColumns } from '../leaderboard/xp-columns.js';
 import { translateGameName } from '../../utils/game-i18n.js';
 import { normalizeGameNumbers } from '../../utils/number-parser.js';
 
@@ -237,16 +237,6 @@ class GuildXPDisplay {
         );
         this.unregisterObservers.push(unregMembers);
 
-        // Watch for guild leaderboard tab (only process tables inside GuildPanel)
-        const unregLeaderboard = domObserver.onClass(
-            'GuildXPDisplay-Leaderboard',
-            'LeaderboardPanel_leaderboardTable',
-            (el) => {
-                if (el.closest('[class*="GuildPanel"]')) this._renderGuildLeaderboard(el);
-            }
-        );
-        this.unregisterObservers.push(unregLeaderboard);
-
         const unregTrials = domObserver.onClass('GuildXPDisplay-Trials', 'GuildPanel_trialsContent', (el) =>
             this._renderTrialSignups(el)
         );
@@ -258,9 +248,6 @@ class GuildXPDisplay {
             const el = document.querySelector('[class*="GuildPanel_trialsContent"]');
             if (el) this._renderTrialSignups(el);
         };
-        const refreshLeaderboard = (data) => {
-            if (data?.leaderboardCategory === 'guild') this._refreshGuildLeaderboardIfVisible();
-        };
 
         const listen = (event, handler) => {
             webSocketHook.on(event, handler);
@@ -271,7 +258,6 @@ class GuildXPDisplay {
         listen('guild_characters_updated', refreshTrials);
         listen('guild_updated', refreshTrials);
         listen('guild_trial_signup_updated', refreshTrials);
-        listen('leaderboard_updated', refreshLeaderboard);
 
         this.initialized = true;
 
@@ -927,25 +913,6 @@ class GuildXPDisplay {
         const num = parseFloat(m[1]);
         const mult = m[2]?.toUpperCase() === 'M' ? 1_000_000 : m[2]?.toUpperCase() === 'K' ? 1_000 : 1;
         return num * mult;
-    }
-
-    // ─── Guild Leaderboard tab ───────────────────────────────────────────────
-
-    _renderGuildLeaderboard(tableEl) {
-        if (tableEl.querySelector(`th.${CSS_PREFIX}`)) return;
-
-        const allHistories = guildXPTracker.getAllGuildHistories();
-        if (!allHistories || Object.keys(allHistories).length === 0) return;
-
-        renderXPLeaderboard(tableEl, CSS_PREFIX, (name) => guildXPTracker.getGuildStats(name, false));
-    }
-
-    _refreshGuildLeaderboardIfVisible() {
-        const tableEl = document.querySelector('[class*="GuildPanel"] [class*="LeaderboardPanel_leaderboardTable"]');
-        if (tableEl) {
-            tableEl.querySelectorAll(`th.${CSS_PREFIX}, td.${CSS_PREFIX}`).forEach((el) => el.remove());
-            this._renderGuildLeaderboard(tableEl);
-        }
     }
 
     // ─── Chart tooltip handlers ──────────────────────────────────────────────

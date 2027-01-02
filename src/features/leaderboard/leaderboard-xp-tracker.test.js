@@ -4,8 +4,13 @@ vi.mock('../../core/config.js', () => ({ default: { getSetting: () => true } }))
 vi.mock('../../core/storage.js', () => ({ default: { get: vi.fn(), set: vi.fn() } }));
 vi.mock('../../core/websocket.js', () => ({ default: { on: vi.fn(), off: vi.fn() } }));
 
+vi.mock('../guild/guild-xp-tracker.js', () => ({
+    guildXPTracker: { getAllGuildHistories: vi.fn(() => ({})) },
+}));
+
 import storage from '../../core/storage.js';
 import webSocketHook from '../../core/websocket.js';
+import { guildXPTracker } from '../guild/guild-xp-tracker.js';
 import { leaderboardXPTracker as tracker } from './leaderboard-xp-tracker.js';
 
 const hour = 3600000;
@@ -96,7 +101,7 @@ test('the refresh count is kept over a reload and starts over with the server', 
     const [, clock] = storage.set.mock.calls.find(([key]) => key === 'refreshClock');
     tracker.disable();
     tracker.playerXPHistory = history;
-    tracker.clock = clock;
+    tracker.clocks = { refreshClock: clock };
     expect(look(21 * minute, 51, 2000).lastXPH).toBe(3000);
     expect(look(22 * minute, 1, 3000).lastXPH).toBe(3000);
     expect(look(41 * minute, 2, 4000).lastXPH).toBe(3000);
@@ -130,7 +135,7 @@ test('boards without player experience are neither recorded nor given rates', ()
         },
     });
     expect(tracker.getLastLeaderboardCategory()).toBeNull();
-    look(0, 10, 5, { leaderboardType: 'guild', leaderboardCategory: 'guild' });
+    look(0, 10, 5, { leaderboardType: 'guild', leaderboardCategory: 'guild_points' });
     expect(tracker.getLastLeaderboardCategory()).toBeNull();
     expect(tracker.playerXPHistory).toEqual({});
     look(0, 10, 5);
@@ -148,4 +153,38 @@ test('a player inside the top 100 is recorded once, though the board lists them 
     look(0, 10, 100, { personalRow: { name: 'Player', value2: 100 } });
     look(20 * minute, 11, 300, { personalRow: { name: 'Player', value2: 300 } });
     expect(tracker.playerXPHistory.milking_Player).toHaveLength(2);
+});
+
+const GUILD = { leaderboardType: 'guild', leaderboardCategory: 'guild' };
+const guildRates = () => tracker.getPlayerStats('Player', 'guild');
+
+test('the guild board is timed by its refreshes too', () => {
+    look(19 * minute, 50, 1000, GUILD);
+    expect(tracker.getLastLeaderboardCategory()).toBe('guild');
+    look(21 * minute, 51, 2000, GUILD);
+    expect(guildRates().lastXPH).toBe(3000);
+});
+
+test('the guild and player boards do not disturb each other, whatever their refresh counts', () => {
+    look(0, 50, 1000);
+    look(minute, 900, 1000, GUILD);
+    expect(look(20 * minute, 51, 2000).lastXPH).toBe(3000);
+    look(21 * minute, 901, 5000, GUILD);
+    expect(guildRates().lastXPH).toBe(12000);
+});
+
+test('a guild starts from what the guild tracker had recorded, without points ahead of the board', () => {
+    const earlier = [
+        { t: now - 24 * hour, xp: 0 },
+        { t: now - 5 * minute, xp: 23900 },
+        { t: now - hour, xp: 99999 },
+    ];
+    guildXPTracker.getAllGuildHistories.mockReturnValueOnce({ Player: earlier });
+    look(0, 10, 23000, GUILD);
+    expect(tracker.playerXPHistory.guild_Player).toEqual([
+        { t: now - 24 * hour, xp: 0 },
+        { t: now - hour / 3, xp: 23000 },
+    ]);
+    expect(guildRates().lastDayXPH).toBeCloseTo(972, 0);
+    expect(earlier).toHaveLength(3);
 });
