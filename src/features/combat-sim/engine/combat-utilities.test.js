@@ -228,3 +228,36 @@ describe('CombatUtilities.processAttack - target-aware Task Damage on direct hit
         expect(result.thornDamageDone).toBe(13);
     });
 });
+
+describe('CombatUtilities.processAttack - Mayhem and Pierce on the last enemy', () => {
+    beforeEach(() => {
+        vi.spyOn(CombatUtilities, 'randomInt').mockReturnValue(1000);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    const hit = (combatStats, lastEnemy) =>
+        CombatUtilities.processAttack(
+            makeCombatant({ combatStats }),
+            makeCombatant({ isPlayer: false, combatDetails: { totalArmor: 100 } }),
+            null,
+            lastEnemy
+        ).damageDone;
+
+    test('Mayhem deals 5% more damage to the last enemy only', () => {
+        expect(hit({ mayhem: 0.8 }, false)).toBe(500);
+        expect(hit({ mayhem: 0.8 }, true)).toBe(525);
+    });
+
+    test('Pierce gains 10% armor penetration on the last enemy only', () => {
+        expect(hit({ pierce: 0.25 }, false)).toBe(500);
+        // Armor 100 / 1.1 = 90.9: 1000 * 100 / 190.9 = 523.8
+        expect(hit({ pierce: 0.25 }, true)).toBe(524);
+    });
+
+    test('other weapons gain nothing on the last enemy', () => {
+        expect(hit({}, true)).toBe(500);
+    });
+});

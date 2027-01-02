@@ -7,6 +7,11 @@ function damageTakenRatio(resistance) {
     return resistance < 0 ? (100 - resistance) / 100 : 100 / (100 + resistance);
 }
 
+// December 2026 patch: auto attacks against the last living enemy deal 5% more damage with Mayhem
+// (Chaotic Flail) and gain 10% armor penetration with Pierce (Sundering Crossbow).
+const MAYHEM_LAST_ENEMY_DAMAGE = 0.05;
+const PIERCE_LAST_ENEMY_PENETRATION = 0.1;
+
 class CombatUtilities {
     /**
      * Task Damage is only earned while undertaking the relevant task (CSIM-AUD-023): a player's
@@ -70,7 +75,7 @@ class CombatUtilities {
         }
     }
 
-    static processAttack(source, target, abilityEffect = null) {
+    static processAttack(source, target, abilityEffect = null, lastEnemy = false) {
         const combatStyle = abilityEffect
             ? abilityEffect.combatStyleHrid
             : source.combatDetails.combatStats.combatStyleHrid;
@@ -123,6 +128,9 @@ class CombatUtilities {
                 sourceDamageMultiplier = 1 + source.combatDetails.combatStats.physicalAmplify;
                 sourceResistance = source.combatDetails.totalArmor;
                 sourcePenetration = source.combatDetails.combatStats.armorPenetration;
+                if (lastEnemy && source.combatDetails.combatStats.pierce > 0) {
+                    sourcePenetration += PIERCE_LAST_ENEMY_PENETRATION;
+                }
                 targetResistance = target.combatDetails.totalArmor;
                 targetThornPower = target.combatDetails.combatStats.physicalThorns;
                 targetPenetration = target.combatDetails.combatStats.armorPenetration;
@@ -199,6 +207,9 @@ class CombatUtilities {
         damageRoll *= 1 + target.combatDetails.combatStats.damageTaken;
         if (!abilityEffect) {
             damageRoll += damageRoll * source.combatDetails.combatStats.autoAttackDamage;
+            if (lastEnemy && source.combatDetails.combatStats.mayhem > 0) {
+                damageRoll *= 1 + MAYHEM_LAST_ENEMY_DAMAGE;
+            }
         } else {
             damageRoll *= 1 + source.combatDetails.combatStats.abilityDamage;
         }

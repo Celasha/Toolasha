@@ -95,14 +95,14 @@ describe('Monster attackInterval - resets from game data every call, not just wh
     });
 });
 
-describe('Monster initial ability cooldown - fixed half in the Labyrinth, random in zones', () => {
+describe('Monster initial ability cooldown - random, with an earlier window in the Labyrinth', () => {
     const COOLDOWN = 20_000_000_000;
     const START = 5_000_000_000;
 
-    function buildMonsterWithAbility(roomLevel) {
+    function buildMonsterWithAbility(roomLevel, abilityHrid = '/abilities/test_ability') {
         setGameData({
             abilityDetailMap: {
-                '/abilities/test_ability': {
+                [abilityHrid]: {
                     manaCost: 0,
                     cooldownDuration: COOLDOWN,
                     castDuration: 0,
@@ -114,7 +114,7 @@ describe('Monster initial ability cooldown - fixed half in the Labyrinth, random
             combatMonsterDetailMap: {
                 '/monsters/test_monster': {
                     ...makeGameMonster(),
-                    abilities: [{ abilityHrid: '/abilities/test_ability', level: 1, minDifficultyTier: 0 }],
+                    abilities: [{ abilityHrid, level: 1, minDifficultyTier: 0 }],
                 },
             },
         });
@@ -127,13 +127,17 @@ describe('Monster initial ability cooldown - fixed half in the Labyrinth, random
         vi.restoreAllMocks();
     });
 
-    test('Labyrinth monster is ready exactly half a cooldown after the encounter starts, whatever the RNG', () => {
-        for (const roll of [0, 0.5, 0.999]) {
+    test.each([
+        ['/abilities/test_ability', 0.3, 0.7],
+        ['/abilities/test_aura', 0.1, 0.4],
+        ['/abilities/insanity', 0.1, 0.4],
+    ])('Labyrinth monster first uses %s at a random point from %f to %f of its cooldown', (hrid, from, to) => {
+        for (const roll of [0, 0.5, 1]) {
             vi.spyOn(Math, 'random').mockReturnValue(roll);
-            const monster = buildMonsterWithAbility(100);
+            const monster = buildMonsterWithAbility(100, hrid);
             monster.resetCooldowns(START);
-            const ability = monster.abilities[0];
-            expect(ability.lastUsed + ability.cooldownDuration - START).toBe(COOLDOWN / 2);
+            const share = (monster.abilities[0].lastUsed + COOLDOWN - START) / COOLDOWN;
+            expect(share).toBeCloseTo(from + roll * (to - from), 6);
             vi.restoreAllMocks();
         }
     });
